@@ -1,12 +1,13 @@
 //! Incoming call routing endpoints (`POST /incoming-call/voice` and
 //! `POST /incoming-call/dial-status/{callLogId}/{callLogItemId}`), ported from Node's
-//! `packages/App/FeatureSet/Notification/API/IncomingCall.ts` (`#13925`).
+//! `packages/App/FeatureSet/Notification/API/IncomingCall.ts` (`#13925`), and
+//! `POST /incoming-call/ended`, which hears that a call is over.
 //!
 //! Routes incoming voice calls through `IncomingCallPolicy`, `IncomingCallPolicyPhoneNumber`,
 //! `IncomingCallPolicyEscalationRule`, `UserIncomingCallNumber`/`UserCall`, and records
 //! `IncomingCallLog` + `IncomingCallLogItem` in PostgreSQL.
 
-use crate::missed_calls::{tell_owners_of_missed_call, MissedCallReason};
+use crate::missed_calls::{tell_owners_of_missed_call, CallEnd, MissedCallReason};
 use crate::on_call_duty::OnCallDutyRelay;
 use crate::phone_number_providers::NumberAccount;
 use async_trait::async_trait;
@@ -289,6 +290,10 @@ pub trait IncomingCallStore: Send + Sync + fmt::Debug {
         call_log_id: &str,
     ) -> Result<Option<IncomingCallLogRecord>, DbError>;
 
+    /// Has a call that is over end in its log after a little while, unless what became of the
+    /// phone that rang ends it before.
+    async fn end_call(&self, end: &CallEnd) -> Result<(), DbError>;
+
     /// Writes what becomes of a call. The write that ends one which reached nobody also sees to
     /// it that the policy's owners are told ([`crate::missed_calls`]).
     async fn update_call_log(
@@ -543,7 +548,7 @@ fn call_log_item_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallLogItemRecor
 }
 
 /// Whether the write that made the log `now` of `before` ended a call that reached nobody.
-fn was_missed_now(before: &Value, now: &Value) -> bool {
+pub(crate) fn was_missed_now(before: &Value, now: &Value) -> bool {
     let text = |name: &str| now.get(name).and_then(Value::as_str);
     let is_over = |log: &Value| log.get("endedAt").is_some_and(|ended| !ended.is_null());
     !is_over(before)
@@ -552,19 +557,17 @@ fn was_missed_now(before: &Value, now: &Value) -> bool {
 }
 
 /// Writes `patch` into the log `id`, in the transaction `connection` is in: the row before and
-/// after it, unless there is none. The write that ends a call which reached nobody also queues the
-/// job that tells the policy's owners.
-async fn write_call_log(
+/// after it, unless there is none.
+pub(crate) async fn write_call_log(
     connection: &mut PgConnection,
     id: Uuid,
     patch: &IncomingCallLogPatch,
 ) -> Result<Option<(Value, Value)>, DbError> {
-    let database = |error: sqlx::Error| DbError::Database(error.to_string());
     let answered_by = patch
         .answered_by_user_id
         .as_deref()
         .and_then(|s| Uuid::try_parse(s).ok());
-    let written: Option<(Value, Value)> = sqlx::query_as(
+    sqlx::query_as(
         r#"
         UPDATE "IncomingCallLog" log
         SET "status" = COALESCE($2, log."status"),
@@ -591,22 +594,13 @@ async fn write_call_log(
     .bind(patch.repeat_count)
     .bind(answered_by)
     .bind(patch.ended_at)
-    .fetch_optional(&mut *connection)
+    .fetch_optional(connection)
     .await
-    .map_err(database)?;
-    if let Some((before, now)) = &written {
-        if was_missed_now(before, now) {
-            tell_owners_of_missed_call(id)
-                .queue_on(connection)
-                .await
-                .map_err(database)?;
-        }
-    }
-    Ok(written)
+    .map_err(|error| DbError::Database(error.to_string()))
 }
 
 /// Tells of a write into the log `id` what [`write_call_log`] gave.
-async fn announce_call_log(id: Uuid, written: Option<&(Value, Value)>) {
+pub(crate) async fn announce_call_log(id: Uuid, written: Option<&(Value, Value)>) {
     if let Some((before, now)) = written {
         announce_upsert("IncomingCallLog", id, Some(before), now).await;
     }
@@ -903,6 +897,12 @@ impl IncomingCallStore for PgIncomingCallStore {
         Ok(row.as_ref().map(call_log_from_row))
     }
 
+    async fn end_call(&self, end: &CallEnd) -> Result<(), DbError> {
+        let database = |error: sqlx::Error| DbError::Database(error.to_string());
+        let mut connection = self.pool.acquire().await.map_err(database)?;
+        end.job().queue_on(&mut connection).await.map_err(database)
+    }
+
     async fn update_call_log(
         &self,
         call_log_id: &str,
@@ -912,6 +912,11 @@ impl IncomingCallStore for PgIncomingCallStore {
         let database = |error: sqlx::Error| DbError::Database(error.to_string());
         let mut transaction = self.pool.begin().await.map_err(database)?;
         let written = write_call_log(&mut transaction, uuid, patch).await?;
+        if (written.as_ref()).is_some_and(|(before, now)| was_missed_now(before, now)) {
+            (tell_owners_of_missed_call(uuid).queue_on(&mut transaction))
+                .await
+                .map_err(database)?;
+        }
         transaction.commit().await.map_err(database)?;
         announce_call_log(uuid, written.as_ref()).await;
         Ok(())
@@ -1048,7 +1053,7 @@ pub use formats::{
 pub use handlers::{extract_incoming_call_fields, IncomingCallWebhookFields};
 pub(crate) use handlers::{
     handle_incoming_call_dial_status_path, handle_incoming_call_dial_status_query,
-    handle_incoming_call_voice,
+    handle_incoming_call_ended, handle_incoming_call_voice,
 };
 
 #[cfg(test)]

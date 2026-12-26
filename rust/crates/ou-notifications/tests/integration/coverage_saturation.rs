@@ -44,8 +44,8 @@ use ou_notifications::teams::{
 };
 use ou_notifications::voice_sms::{
     build_twiml_for_call, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, TelephonyProviderKind, TwilioClient,
-    TwimlStep,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallWebhooks, TelephonyProviderKind,
+    TwilioClient, TwimlStep,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -724,8 +724,12 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
         .await
         .is_err());
     assert!(tw_err.list_owned_numbers().await.is_err());
+    let webhooks = CallWebhooks {
+        voice: "https://cb.example/voice".to_owned(),
+        ended: "https://cb.example/ended".to_owned(),
+    };
     assert!(tw_err
-        .purchase_number("+15550001111", "https://cb.example/voice")
+        .purchase_number("+15550001111", &webhooks)
         .await
         .is_err());
     assert!(tw_err.release_number("PN_ERR").await.is_err());

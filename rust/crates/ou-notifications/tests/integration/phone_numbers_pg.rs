@@ -28,6 +28,7 @@ use crate::router_support::{
 
 const PUBLIC_BASE: &str = "https://oneuptime.example.com";
 const VOICE_URL: &str = "https://oneuptime.example.com/notification/incoming-call/voice";
+const ENDED_URL: &str = "https://oneuptime.example.com/notification/incoming-call/ended";
 /// Twilio's paths of the project's own account.
 const OWN_NUMBERS: &str = "/2010-04-01/Accounts/ACproject/IncomingPhoneNumbers";
 const NOT_OF_PROJECT: &str = "Project Call/SMS Config not found for this project";
@@ -542,6 +543,10 @@ async fn a_bought_number_is_attached_for_whoever_bought_it() -> TestResult {
     let request = server.twilio.single_request()?;
     assert_eq!(request.path, format!("{OWN_NUMBERS}.json"));
     assert_eq!(request.form_value("VoiceUrl").as_deref(), Some(VOICE_URL));
+    assert_eq!(
+        request.form_value("StatusCallback").as_deref(),
+        Some(ENDED_URL)
+    );
     server.assert_only_the_projects_account_was_used();
     Ok(())
 }
@@ -567,6 +572,10 @@ async fn an_assigned_number_is_told_where_its_calls_go() -> TestResult {
     assert_eq!(request.method, "POST");
     assert_eq!(request.path, format!("{OWN_NUMBERS}/PN0123.json"));
     assert_eq!(request.form_value("VoiceUrl").as_deref(), Some(VOICE_URL));
+    assert_eq!(
+        request.form_value("StatusCallback").as_deref(),
+        Some(ENDED_URL)
+    );
     assert_eq!(request.form_value("VoiceMethod").as_deref(), Some("POST"));
     assert_eq!(
         server.numbers(policy).await?,

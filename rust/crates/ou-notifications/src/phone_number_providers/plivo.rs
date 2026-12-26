@@ -12,7 +12,8 @@ use super::{
     PhoneNumberError, ProviderSettings, MAX_OWNED_NUMBERS,
 };
 use crate::voice_sms::{
-    AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber,
+    AvailableNumberSearch, AvailablePhoneNumber, CallWebhooks, OwnedPhoneNumber,
+    PurchasedPhoneNumber,
 };
 
 const API_BASE_URL: &str = "https://api.plivo.com";
@@ -157,7 +158,7 @@ impl Plivo {
     pub(super) async fn assign(
         &self,
         id: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, PhoneNumberError> {
         let digits = without_plus(id);
         if let Some(application_id) = &self.application_id {
@@ -166,7 +167,7 @@ impl Plivo {
             self.ask(Method::POST, &path, Sent::Json(&application))
                 .await?;
         }
-        self.answer_calls_with(&digits, webhook_url).await?;
+        self.answer_calls_with(&digits, webhooks).await?;
         Ok(PurchasedPhoneNumber {
             phone_number: with_plus(&digits),
             sid: digits,
@@ -180,17 +181,22 @@ impl Plivo {
             .await
     }
 
-    /// Has `webhook_url` answer the calls the application takes. A number of no application is
+    /// Has `webhooks` answer the calls the application takes. A number of no application is
     /// only named: Plivo answers no call for it.
     pub(super) async fn answer_calls_with(
         &self,
         id: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<(), PhoneNumberError> {
         let (path, settings) = match &self.application_id {
             Some(application_id) => (
                 format!("/Application/{}/", path_segment(application_id)),
-                json!({ "answer_url": webhook_url, "answer_method": "POST" }),
+                json!({
+                    "answer_url": webhooks.voice,
+                    "answer_method": "POST",
+                    "hangup_url": webhooks.ended,
+                    "hangup_method": "POST",
+                }),
             ),
             None => (
                 format!("/Number/{}/", path_segment(&without_plus(id))),

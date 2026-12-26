@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Un compte Twilio, avec son Account SID et son Auth Token | Les numéros et les appels de la politique passent par lui, et Twilio les lui facture. |
 | L'offre **Growth**, sur OneUptime Cloud | Un projet en a besoin pour sa propre configuration Twilio. |
-| Un serveur OneUptime que Twilio peut joindre, si vous l'hébergez vous-même | Twilio envoie chaque appel à `https://<your host>/notification/incoming-call/voice`, et l'issue de chaque sonnerie à `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Un serveur OneUptime que Twilio peut joindre, si vous l'hébergez vous-même | Twilio envoie chaque appel à `https://<your host>/notification/incoming-call/voice`, l'issue de chaque sonnerie à `https://<your host>/notification/incoming-call/dial-status/...`, et la fin d'un appel à `https://<your host>/notification/incoming-call/ended`. |
 | Les **SMS** activés dans le projet | Le numéro de chaque personne est vérifié par un code envoyé par SMS. |
 | Un numéro vérifié pour chaque personne | Une règle ne fait sonner que les personnes qui ont ajouté et vérifié un numéro pour les appels entrants dans le projet. |
 
@@ -142,7 +142,7 @@ Un numéro dont les appels vont déjà ailleurs l'indique par « Currently has a
 3. Cliquez sur **Réserver** à côté d'un numéro, et confirmez avec **Réserver**. Twilio facture le numéro sur votre compte Twilio.
 :::
 
-OneUptime définit le webhook vocal du numéro sur `https://<your host>/notification/incoming-call/voice`, construit à partir de `HOST` et `HTTP_PROTOCOL` sur une installation auto-hébergée. Pour passer une politique sur un autre compte Twilio, libérez d'abord ses numéros : le compte ne peut changer que tant que la politique n'en a aucun.
+OneUptime définit le webhook vocal du numéro sur `https://<your host>/notification/incoming-call/voice` et son webhook de changement d'état d'appel sur `https://<your host>/notification/incoming-call/ended`, tous deux construits à partir de `HOST` et `HTTP_PROTOCOL` sur une installation auto-hébergée. Pour passer une politique sur un autre compte Twilio, libérez d'abord ses numéros : le compte ne peut changer que tant que la politique n'en a aucun.
 
 Pour libérer un numéro, cliquez sur **Libérer le numéro** à côté de lui et confirmez avec **Libérer le numéro**.
 
@@ -197,7 +197,7 @@ Chaque appel figure sur la page **Journaux d'appels** de la politique, sous **Ba
 | **Initié**, **Escaladé** | L'appel est en cours : il est arrivé et un téléphone sonne, ou il est passé à une règle suivante. |
 | **Achevé** | Quelqu'un a décroché, et l'appelant a été mis en relation. |
 | **Pas de réponse** | Toutes les règles d'escalade ont été essayées et personne n'a décroché. L'appelant a entendu votre **Message en cas de non-réponse**. |
-| **L'appelant a raccroché** | L'appelant a raccroché pendant que le téléphone d'une personne sonnait. |
+| **L'appelant a raccroché** | L'appelant a raccroché avant que quelqu'un ne réponde. |
 | **Échec** | Personne n'a pu sonner : aucune règle d'escalade n'avait une personne d'astreinte avec un numéro vérifié pour les appels entrants (l'appelant a entendu votre **Message lorsque personne n'est disponible**), ou **Répondre aux appels** est désactivé. |
 
 ## Appels manqués
@@ -270,6 +270,10 @@ Les messages d'une politique sont ses `greetingMessage`, `noAnswerMessage` et `n
 
 :::details L'appel est pris, mais personne ne sonne
 Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**, dans ce projet. Les règles ne font sonner que des membres du projet.
+:::
+
+:::details Un appelant a raccroché, et le journal d'appels ne le dit qu'un jour plus tard
+Le numéro a été ajouté avant que OneUptime ne demande à Twilio de signaler la fin d'un appel. Dans la console Twilio, ouvrez le numéro et réglez **Call status changes** sur `https://<your host>/notification/incoming-call/ended`, en HTTP POST. Sans cela, un appel dont l'appelant raccroche pendant la lecture d'un message reste **Initié** ou **Escaladé** pendant 26 heures. OneUptime le termine ensuite dans le journal d'appels et prévient les propriétaires de la politique.
 :::
 
 :::details Les appels aboutissent sur une messagerie vocale

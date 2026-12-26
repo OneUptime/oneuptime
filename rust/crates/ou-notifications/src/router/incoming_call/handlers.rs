@@ -17,7 +17,7 @@ use super::formats::{is_bare_digits, with_leading_plus};
 use super::patience::Patience;
 use super::webhook_auth::Webhook;
 use super::*;
-use crate::missed_calls::POLICY_IS_DISABLED;
+use crate::missed_calls::{CallEnd, POLICY_IS_DISABLED};
 use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::router::{parse_form_params, twilio_webhook_urls, NotificationRouterState};
@@ -274,51 +274,148 @@ pub(crate) async fn handle_incoming_call_voice(
     answer_to(new_call(state, &uri, &headers, &body).await)
 }
 
+/// `POST /incoming-call/ended` — the provider says that a call is over. When its caller hung up
+/// while a text was read to them, nothing else says so: no phone was ringing.
+pub(crate) async fn handle_incoming_call_ended(
+    State(state): State<Arc<NotificationRouterState>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    answer_to(call_ended(&state, &uri, &headers, &body).await)
+}
+
+async fn call_ended(
+    state: &NotificationRouterState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Response, Stopped> {
+    let known = KnownCall::of(state, uri, headers, body).await?;
+    if known.is_over() {
+        known.end().await?;
+    }
+    Ok(StatusCode::OK.into_response())
+}
+
+/// What a provider says of a call to the number of a policy, once it is certain that the provider
+/// says it.
+struct KnownCall {
+    store: Arc<dyn IncomingCallStore>,
+    patience: Patience,
+    fields: IncomingCallWebhookFields,
+    /// The number called, as the policy's is kept.
+    routing_phone: String,
+    policy: IncomingCallPolicyRecord,
+    answer: IncomingCallAnswerFormat,
+}
+
+impl KnownCall {
+    async fn of(
+        state: &NotificationRouterState,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Result<Self, Stopped> {
+        let params = parse_form_params(body);
+        let fields = extract_incoming_call_fields(body, &params);
+        let Some(called_phone) = fields.called_phone.as_deref() else {
+            return Err(refused(StatusCode::BAD_REQUEST, "Bad Request"));
+        };
+        let Some(store) = state.incoming_call_store.clone() else {
+            return Err(refused(StatusCode::BAD_REQUEST, "Configuration error"));
+        };
+        let patience = Patience::from_now();
+
+        // Vonage and Plivo name the number called by its digits alone, without the `+` it was
+        // bought and is kept with: the policy is found by either.
+        let mut routing_phone = called_phone.to_owned();
+        let mut found = patience
+            .again(|| store.find_policy_by_phone(called_phone))
+            .await?;
+        if found.is_none() && is_bare_digits(called_phone) {
+            routing_phone = with_leading_plus(called_phone);
+            found = patience
+                .again(|| store.find_policy_by_phone(&routing_phone))
+                .await?;
+        }
+        let Some((policy, config_id)) = found else {
+            return Err(refused(StatusCode::NOT_FOUND, "Policy not found"));
+        };
+
+        let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+        let webhook = Webhook {
+            headers,
+            urls: &urls,
+            params: &params,
+            body,
+        };
+        let config_id = config_id.as_deref();
+        let config =
+            config_that_signed(&webhook, store.as_ref(), patience, config_id, &NEW_CALL).await?;
+        Ok(Self {
+            answer: IncomingCallAnswerFormat::of(&config),
+            store,
+            patience,
+            fields,
+            routing_phone,
+            policy,
+        })
+    }
+
+    /// Whether the provider says that the call is over. One that comes in rings.
+    fn is_over(&self) -> bool {
+        let status = self.fields.call_status.as_deref().unwrap_or_default();
+        matches!(
+            status.to_ascii_lowercase().as_str(),
+            "completed"
+                | "busy"
+                | "failed"
+                | "rejected"
+                | "no-answer"
+                | "timeout"
+                | "unanswered"
+                | "cancel"
+                | "canceled"
+                | "cancelled"
+        )
+    }
+
+    /// Has the log of the call end.
+    async fn end(&self) -> Result<(), DbError> {
+        let Some(call_id) = &self.fields.provider_call_id else {
+            return Ok(());
+        };
+        let end = CallEnd {
+            incoming_call_policy_id: parse_uuid(&self.policy.id)?,
+            call_provider_call_id: call_id.clone(),
+            ended_at: Utc::now(),
+        };
+        self.patience.again(|| self.store.end_call(&end)).await
+    }
+}
+
 async fn new_call(
     state: Arc<NotificationRouterState>,
     uri: &Uri,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<Response, Stopped> {
-    let params = parse_form_params(body);
-    let fields = extract_incoming_call_fields(body, &params);
-    let Some(called_phone) = fields.called_phone.as_deref() else {
-        return Err(refused(StatusCode::BAD_REQUEST, "Bad Request"));
-    };
-    let caller_phone = fields.caller_phone.unwrap_or_else(|| "unknown".to_owned());
-
-    let Some(store) = state.incoming_call_store.clone() else {
-        return Err(refused(StatusCode::BAD_REQUEST, "Configuration error"));
-    };
-    let patience = Patience::from_now();
-
-    // Vonage and Plivo name the number called by its digits alone, without the `+` it was
-    // bought and is kept with: the policy is found by either.
-    let mut routing_phone = called_phone.to_owned();
-    let mut found = patience
-        .again(|| store.find_policy_by_phone(called_phone))
-        .await?;
-    if found.is_none() && is_bare_digits(called_phone) {
-        routing_phone = with_leading_plus(called_phone);
-        found = patience
-            .again(|| store.find_policy_by_phone(&routing_phone))
-            .await?;
+    let known = KnownCall::of(&state, uri, headers, body).await?;
+    if known.is_over() {
+        // Vonage says so here, and Plivo when its application names no other address for it.
+        known.end().await?;
+        return Ok(known.answer.hangup(None, None));
     }
-    let Some((policy, config_id)) = found else {
-        return Err(refused(StatusCode::NOT_FOUND, "Policy not found"));
-    };
-
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
-    let webhook = Webhook {
-        headers,
-        urls: &urls,
-        params: &params,
-        body,
-    };
-    let config_id = config_id.as_deref();
-    let config =
-        config_that_signed(&webhook, store.as_ref(), patience, config_id, &NEW_CALL).await?;
-    let answer = IncomingCallAnswerFormat::of(&config);
+    let KnownCall {
+        store,
+        patience,
+        fields,
+        routing_phone,
+        policy,
+        answer,
+    } = known;
+    let caller_phone = fields.caller_phone.unwrap_or_else(|| "unknown".to_owned());
     // The caller's number with its `+`, as Node logged Vonage's and Plivo's
     // (`parseIncomingCallWebhook`).
     let caller_phone = if answer.names_numbers_without_plus() && caller_phone != "unknown" {
@@ -368,6 +465,10 @@ async fn new_call(
             let why = "OneUptime could not be reached when the call came in.";
             return Ok(call.was_missed(missed_at, why).await?);
         }
+    }
+    if missed_at.is_some() {
+        // Told a second time. Nobody is on the line to hear anything.
+        return Ok(call.hang_up());
     }
     Ok(call.begin().await?)
 }

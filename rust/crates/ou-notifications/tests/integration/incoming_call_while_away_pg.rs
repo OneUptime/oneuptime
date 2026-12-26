@@ -1,6 +1,7 @@
 //! A call to an on-call number while the database does not answer, or that its provider asks about
-//! twice, or that the SIP voice gateway tells of later (#17767), through the app's routes against
-//! a real PostgreSQL. Ann is rung first and Ben after her; Olga owns the policy.
+//! twice, or that the SIP voice gateway tells of later (#17767), or whose caller hangs up while a
+//! text is read to them (#18250), through the app's routes against a real PostgreSQL. Ann is rung
+//! first and Ben after her; Olga owns the policy.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +11,9 @@ use axum::Router;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_notifications::missed_calls::TELL_OWNERS_OF_MISSED_CALL_JOB;
+use ou_notifications::missed_calls::{
+    END_CALL_JOB, END_FORGOTTEN_CALLS_JOB, TELL_OWNERS_OF_MISSED_CALL_JOB,
+};
 use ou_notifications::router::NotificationRouterState;
 use ou_sip_gateway::webhook::NOT_KNOWN;
 use ou_workers::ExecutorDeps;
@@ -34,6 +37,8 @@ const NOBODY_THERE: &str = "Nobody is on call.";
 /// The provider whose calls reach OneUptime through its own gateway.
 const GATEWAY: &str = "SipVoiceGateway";
 const RULES: &str = "IncomingCallPolicyEscalationRule";
+const VOICE: &str = "/incoming-call/voice";
+const ENDED: &str = "/incoming-call/ended";
 
 const HOTLINE: &str = r#"
     INSERT INTO "Project" ("_id", "version", "name", "slug")
@@ -54,7 +59,7 @@ const HOTLINE: &str = r#"
         (gen_random_uuid(), 1, '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-00000000000b', '+14155550102', TRUE, '654321');
     INSERT INTO "ProjectCallSMSConfig" ("_id", "version", "projectId", "name", "slug", "providerType", "usedFor", "twilioAuthToken", "providerConfig", "providerSecrets")
     VALUES ('00000000-0000-4000-8000-000000000003', 1, '00000000-0000-4000-8000-000000000001', 'Provider', 'provider',
-            '$provider', 'Calls and SMS', '$secret', '{}', '{"sharedSecret": "$secret"}');
+            '$provider', 'Calls and SMS', '$secret', '{}', '{"sharedSecret": "$secret", "authToken": "$secret", "signatureSecret": "$secret"}');
     INSERT INTO "IncomingCallPolicy" ("_id", "version", "projectId", "name", "slug", "isEnabled", "projectCallSMSConfigId", "routingPhoneNumber", "noAnswerMessage", "noOneAvailableMessage", "repeatPolicyIfNoOneAnswers")
     VALUES ('00000000-0000-4000-8000-000000000004', 1, '00000000-0000-4000-8000-000000000001', 'Hotline', 'hotline', TRUE,
             '00000000-0000-4000-8000-000000000003', '+14155550100', 'All engineers busy.', 'Nobody is on call.', FALSE);
@@ -107,14 +112,50 @@ impl Hotline {
 
     /// The provider asks what to do with the call `id`.
     async fn call(&self, id: &str) -> Result<Reply, BoxError> {
-        let fields = if self.provider == GATEWAY {
-            [("to", NUMBER), ("from", CALLER), ("callId", id)]
-        } else {
-            [("To", NUMBER), ("From", CALLER), ("CallSid", id)]
-        };
-        Webhook::by(self.provider, SECRET, "/incoming-call/voice", &fields)?
+        Webhook::by(self.provider, SECRET, VOICE, &self.names(id))?
             .post_to(&self.app)
             .await
+    }
+
+    /// How the provider names the call `id`.
+    fn names<'a>(&self, id: &'a str) -> [(&'static str, &'a str); 3] {
+        let [number, caller] = [NUMBER, CALLER].map(|number| number.trim_start_matches('+'));
+        match self.provider {
+            GATEWAY => [("to", NUMBER), ("from", CALLER), ("callId", id)],
+            "Plivo" => [("To", number), ("From", caller), ("CallUUID", id)],
+            "Vonage" => [("to", number), ("from", caller), ("uuid", id)],
+            _ => [("To", NUMBER), ("From", CALLER), ("CallSid", id)],
+        }
+    }
+
+    /// The provider says on `path` that the call `id` is over.
+    async fn is_over(&self, path: &str, id: &str) -> Result<Reply, BoxError> {
+        let status = if self.provider == "Vonage" {
+            "status"
+        } else {
+            "CallStatus"
+        };
+        let mut fields = self.names(id).to_vec();
+        fields.push((status, "completed"));
+        Webhook::by(self.provider, SECRET, path, &fields)?
+            .post_to(&self.app)
+            .await
+    }
+
+    /// Runs the jobs `name` that wait, and answers what each did.
+    async fn run_jobs(&self, name: &str) -> Result<Vec<u64>, BoxError> {
+        let jobs: Vec<(String, Value)> = sqlx::query_as(
+            r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1
+               RETURNING "queue", "payload""#,
+        )
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut done = Vec::new();
+        for (queue, payload) in jobs {
+            done.push(run_by_worker(&self.worker, &queue, payload).await?);
+        }
+        Ok(done)
     }
 
     /// The provider says on `path` that nobody answered there.
@@ -200,17 +241,9 @@ impl Hotline {
 
     /// The notices the worker sends of the calls missed since this was last asked, each to Olga.
     async fn notices(&self) -> Result<Vec<String>, BoxError> {
-        let jobs: Vec<(String, Value)> = sqlx::query_as(
-            r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1
-               RETURNING "queue", "payload""#,
-        )
-        .bind(TELL_OWNERS_OF_MISSED_CALL_JOB)
-        .fetch_all(&self.pool)
-        .await?;
-        let missed = jobs.len();
-        for (queue, payload) in jobs {
-            assert_eq!(run_by_worker(&self.worker, &queue, payload).await?, 1);
-        }
+        let told = self.run_jobs(TELL_OWNERS_OF_MISSED_CALL_JOB).await?;
+        assert!(told.iter().all(|told| *told == 1), "{told:?}");
+        let missed = told.len();
         let notices = self.post.take().into_iter().map(|posted| posted.email);
         let notices: Vec<String> = notices
             .inspect(|email| assert_eq!(email.to, OLGA))
@@ -488,5 +521,166 @@ async fn the_gateway_knows_a_number_and_a_call_oneuptime_does_not_know() -> Test
         assert_eq!(reply.status, StatusCode::NOT_FOUND);
         assert!(NOT_KNOWN.contains(&reply.text().as_str()), "{path}");
     }
+    Ok(())
+}
+
+/// No phone rings while a text is read, so only the end of the call says that its caller hung up.
+#[tokio::test]
+async fn a_caller_who_hangs_up_while_a_text_is_read_is_missed() -> TestResult {
+    for is_between_two_people in [false, true] {
+        let Some(hotline) = Hotline::on("Twilio").await? else {
+            return Ok(());
+        };
+        let (_, path) = rings(&hotline.call("a-call").await?)?;
+        let mut attempts = vec![attempt(ANN, "CallerHungUp")];
+        if is_between_two_people {
+            assert_eq!(rings(&hotline.no_answer(&path).await?)?.0, BEN);
+            attempts = vec![attempt(ANN, "NoAnswer"), attempt(BEN, "CallerHungUp")];
+        }
+
+        let forged = Webhook::by("Twilio", "another-secret", ENDED, &hotline.names("a-call"))?;
+        let forged = forged.post_to(&hotline.app).await?;
+        assert_eq!(forged.status, StatusCode::FORBIDDEN);
+        assert!(hotline.run_jobs(END_CALL_JOB).await?.is_empty());
+
+        let hung_up_at = Utc::now();
+        for _ in 0..2 {
+            let heard = hotline.is_over(ENDED, "a-call").await?;
+            assert_eq!(heard.status, StatusCode::OK, "{}", heard.text());
+        }
+        // What became of a phone that rang may be told after it.
+        assert!(hotline.rows("IncomingCallLog").await?[0]["endedAt"].is_null());
+        let waits =
+            r#"SELECT bool_and("available_at" > NOW() + INTERVAL '30 seconds') FROM "ou_jobs""#;
+        let waits: Option<bool> = sqlx::query_scalar(waits).fetch_one(&hotline.pool).await?;
+        assert_eq!(waits, Some(true));
+
+        assert_eq!(hotline.run_jobs(END_CALL_JOB).await?, [1]);
+        let logs = hotline.rows("IncomingCallLog").await?;
+        assert_eq!(logs[0]["status"], "CallerHungUp");
+        let after = time(&logs[0], "endedAt")? - hung_up_at;
+        assert!(after.abs() < TimeDelta::seconds(5), "{after}");
+        assert_eq!(hotline.attempts().await?, attempts);
+        let notices = hotline.notices().await?;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("Caller hung up before anyone answered"));
+
+        hotline.is_over(ENDED, "a-call").await?;
+        assert_eq!(hotline.run_jobs(END_CALL_JOB).await?, [0]);
+        assert!(hotline.notices().await?.is_empty());
+    }
+    Ok(())
+}
+
+/// What became of the phone that rang, and that the call is over, are told at once and in any
+/// order.
+#[tokio::test]
+async fn whichever_report_comes_first_a_call_ends_once() -> TestResult {
+    let Some(hotline) = Hotline::on("Twilio").await? else {
+        return Ok(());
+    };
+    let mut ended = Vec::new();
+    for (dialled, status, missed) in [
+        ("completed", "Completed", 0),
+        ("no-answer", "CallerHungUp", 1),
+    ] {
+        for is_first in [true, false] {
+            let id = format!("{dialled}-{is_first}");
+            let (_, path) = rings(&hotline.call(&id).await?)?;
+            if is_first {
+                hotline.is_over(ENDED, &id).await?;
+            }
+            let fields = [("DialCallStatus", dialled), ("CallStatus", "completed")];
+            let outcome = Webhook::by("Twilio", SECRET, &path, &fields)?;
+            outcome.post_to(&hotline.app).await?;
+            if !is_first {
+                hotline.is_over(ENDED, &id).await?;
+            }
+            assert_eq!(hotline.run_jobs(END_CALL_JOB).await?, [0], "{id}");
+            ended.push(status.to_owned());
+            assert_eq!(hotline.calls().await?, ended, "{id}");
+            assert_eq!(hotline.notices().await?.len(), missed, "{id}");
+        }
+    }
+
+    // Ann did answer, and only the end of the call could not be written.
+    hotline.call("answered").await?;
+    let answered = r#"UPDATE "IncomingCallLogItem" SET "isAnswered" = TRUE, "status" = 'Connected'
+                      WHERE "status" = 'Ringing'"#;
+    run(&hotline.pool, answered.to_owned()).await?;
+    hotline.is_over(ENDED, "answered").await?;
+    assert_eq!(hotline.run_jobs(END_CALL_JOB).await?, [1]);
+    let logs = hotline.rows("IncomingCallLog").await?;
+    assert_eq!(logs[4]["status"], "Completed");
+    assert_eq!(
+        logs[4]["answeredByUserId"],
+        "00000000-0000-4000-8000-00000000000a"
+    );
+    assert!(hotline.notices().await?.is_empty());
+    Ok(())
+}
+
+/// A number may be of before its provider was asked to tell the end of a call: Vonage and Plivo
+/// say it where they ask what to do with one.
+#[tokio::test]
+async fn the_end_of_a_call_is_heard_where_calls_are_answered() -> TestResult {
+    for provider in ["Vonage", "Plivo"] {
+        let Some(hotline) = Hotline::on(provider).await? else {
+            return Ok(());
+        };
+        let answer = hotline.call("a-call").await?;
+        assert_eq!(
+            answer.status,
+            StatusCode::OK,
+            "{provider}: {}",
+            answer.text()
+        );
+        let heard = hotline.is_over(VOICE, "a-call").await?;
+        assert_eq!(heard.status, StatusCode::OK, "{provider}: {}", heard.text());
+        assert_eq!(hotline.run_jobs(END_CALL_JOB).await?, [1], "{provider}");
+        assert_eq!(hotline.calls().await?, ["CallerHungUp"], "{provider}");
+        assert_eq!(hotline.notices().await?.len(), 1, "{provider}");
+    }
+    Ok(())
+}
+
+/// Nobody tells the end of some calls. They end by themselves, and Olga hears of those that are
+/// news.
+#[tokio::test]
+async fn a_call_nobody_tells_the_end_of_ends_by_itself() -> TestResult {
+    let Some(hotline) = Hotline::on("Twilio").await? else {
+        return Ok(());
+    };
+    for (id, ago) in [
+        ("now", "4 hours"),
+        ("before", "27 hours"),
+        ("old", "90 days"),
+    ] {
+        hotline.call(id).await?;
+        let sql = format!(
+            r#"UPDATE "IncomingCallLog" SET "startedAt" = "startedAt" - INTERVAL '{ago}',
+                   "updatedAt" = "updatedAt" - INTERVAL '{ago}'
+               WHERE "callProviderCallId" = '{id}'"#
+        );
+        run(&hotline.pool, sql).await?;
+    }
+    let job = json!({ "jobName": END_FORGOTTEN_CALLS_JOB });
+    for ended in [2, 0] {
+        let done = run_by_worker(&hotline.worker, "Worker", job.clone()).await?;
+        assert_eq!(done, ended);
+    }
+    let logs = hotline.rows("IncomingCallLog").await?;
+    assert!(logs[0]["endedAt"].is_null());
+    for log in &logs[1..] {
+        assert_eq!(log["status"], "CallerHungUp");
+        assert_eq!(log["statusMessage"], "OneUptime was not told how this call ended. Most likely the caller hung up while a message was read to them.");
+        let lasted = time(log, "endedAt")? - time(log, "startedAt")?;
+        assert!(lasted < TimeDelta::minutes(1), "{lasted}");
+    }
+    let notices = hotline.notices().await?;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("OneUptime was not told how this call ended."));
+    // Nobody knows how long the caller waited.
+    assert!(!notices[0].contains("seconds"), "{notices:?}");
     Ok(())
 }

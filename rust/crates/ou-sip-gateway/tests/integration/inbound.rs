@@ -2,7 +2,8 @@
 //! SIP users, OPTIONS and the allowed peers, an inbound UDP call that
 //! speaks a greeting, moves on from a busy responder to one who answers in
 //! PCMA and bridges the audio both ways, and a caller who hangs up over TCP
-//! while the responder's phone rings.
+//! while the responder's phone rings. A caller may also hang up before
+//! anybody's phone does.
 use crate::common;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::common::calls::{inbound_config, ring, Caller, People, Voice, ANSWERS, BUSY};
 use crate::common::{
     ack, eventually, port_of, recv_from, reply, udp, HttpRecorder, Shared, TestResult,
 };
@@ -708,5 +710,64 @@ async fn a_webhook_that_answers_no_steps_until_the_patience_is_over_hangs_up() -
     let voice = hooks.find("/voice").ok_or("no webhook")?;
     assert_eq!(voice.json["from"], "300");
     server.stop().await;
+    Ok(())
+}
+
+/// No phone rings while a text is read, so only the gateway knows that the caller hung up then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oneuptime_hears_of_a_caller_who_hangs_up_while_a_text_is_read() -> TestResult {
+    let long = "Please wait while we connect you to the on-call engineer. ".repeat(5);
+    for (first_text, cut_short, rung) in [
+        (long.as_str(), "/dial-status/first", vec![]),
+        ("Hello.", "/dial-status/second", vec![BUSY.to_string()]),
+    ] {
+        let (people, voice) = (People::on_call().await?, Voice::new("en_US")?);
+        let oneuptime = HttpRecorder::start().await?;
+        let base = oneuptime.base_url.clone();
+        let (first_text, long) = (first_text.to_string(), long.clone());
+        oneuptime.respond_with(move |path, _| {
+            let (text, person, status) = match path {
+                "/voice" => (&first_text, BUSY, "first"),
+                _ => (&long, ANSWERS, "second"),
+            };
+            let status_url = format!("{base}/dial-status/{status}");
+            ring(text, "en-US", person, &status_url).to_string()
+        });
+        let webhook = format!("{}/voice", oneuptime.base_url);
+        let gateway = SipInboundServer::new(SipInboundServerConfig {
+            frame_interval_ms: None,
+            tts: synthetic(),
+            ..inbound_config(webhook, &people, &voice)
+        });
+        let (sip_port, _) = gateway.start().await?;
+
+        let (caller, _) = Caller::call(sip_port, "gives-up@pbx.example").await?;
+        let is_read = if rung.is_empty() {
+            "/voice"
+        } else {
+            "/dial-status/first"
+        };
+        let wait = Duration::from_secs(10);
+        let asked = oneuptime.wait_for(is_read, wait).await;
+        asked.ok_or("OneUptime was not asked")?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        caller.hang_up().await?;
+
+        let told = oneuptime.wait_for(cut_short, Duration::from_secs(2)).await;
+        let told = told.ok_or("OneUptime was not told")?;
+        assert_eq!(told.json["status"], "canceled");
+        assert_eq!(told.json["callerHungUp"], true);
+        assert_eq!(told.json["callId"], "gives-up@pbx.example");
+        gateway.stop().await;
+        assert_eq!(people.rung.get(), rung);
+        let times = |path: &str| {
+            let recorded = oneuptime.recorded();
+            recorded
+                .iter()
+                .filter(|request| request.path == path)
+                .count()
+        };
+        assert_eq!(times(cut_short), 1);
+    }
     Ok(())
 }
