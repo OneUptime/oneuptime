@@ -868,8 +868,8 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 /// required tags' (`cloud_tags`), the moves off the metrics clouds deprecate
 /// (`retired_cloud_metrics`), the telemetry ingestion budgets' metrics
 /// (`telemetry_ingestion_budget_metrics`), what a change of a monitor left open
-/// (`monitors_parity`) and what a device management connection that is off or deleted did
-/// (`device_management`).
+/// (`monitors_parity`), what a device management connection that is off or deleted did
+/// (`device_management`) and what could not be done of a delivery of the GitHub App (`github`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -884,6 +884,7 @@ pub fn register_executors(
     telemetry_ingestion_budget_metrics::register_executors(registry, deps);
     monitors_parity::register_executors(registry, deps);
     device_management::gone::register_executors(registry, deps);
+    github::installation_repositories::register_executors(registry, deps);
 }
 
 #[cfg(test)]
