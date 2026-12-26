@@ -1,11 +1,10 @@
 //! Guarded resource command execution, Proxmox API executor, and Resource/Host AI collector loops.
 
-use crate::docker_ai::OwnContainerReport;
-use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
-
+use super::agent::run_resource_ai_loop;
 use super::before_change::refusal_before_change;
-use super::client_and_proxmox::*;
 use super::*;
+use crate::ai_agent::jobs::StopRequest;
+use crate::ai_agent::stopped;
 use std::future::Future;
 
 // ---------------------------------------------------------------------------
@@ -212,11 +211,13 @@ pub async fn execute_proxmox_api_command(
 
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
 /// credential env mapping, container `nsenter` support, and native API clients.
-pub async fn execute_resource_guarded_command(
+/// `stop` is asked where a change can still be held back: a cloud's, right before its call.
+pub(crate) async fn execute_resource_guarded_command(
     config: &ResourceAiConfig,
     env: &EnvSource,
     guarded: &GuardedCommand,
     program_override: Option<&str>,
+    stop: &StopRequest,
 ) -> ResourceCommandExecutionResult {
     if guarded.tier != ResourceCommandTier::Read {
         if let Some(refusal) = refusal_before_change(config, env, guarded, program_override).await {
@@ -349,181 +350,9 @@ pub async fn execute_resource_guarded_command(
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
         | AiResourceType::GoogleCloudProject => {
-            crate::cloud_ai::execute(config, env, guarded).await
+            crate::cloud_ai::execute(config, env, guarded, stop.clone()).await
         }
     }
-}
-
-/// Per-invocation options for [`handle_resource_command_job_with_env`].
-#[derive(Debug, Clone, Copy)]
-pub struct ResourceCommandJobOptions<'a> {
-    pub agent_resource_id: Option<&'a str>,
-    pub executor_protected_targets: &'a [String],
-    pub program_override: Option<&'a str>,
-    pub job_heartbeat_interval: Duration,
-}
-
-impl Default for ResourceCommandJobOptions<'_> {
-    fn default() -> Self {
-        Self {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: None,
-            job_heartbeat_interval: DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
-        }
-    }
-}
-
-/// Process a single claimed resource AI command job end-to-end:
-/// `PrepareGuard` -> lease renewal + `stop` cancellation -> execute -> redact/cap -> `submit_job_result`.
-pub async fn handle_resource_command_job(
-    config: &ResourceAiConfig,
-    client: &ResourceAiIngestClient,
-    job: &ResourceCommandJob,
-    agent_resource_id: Option<&str>,
-    executor_protected_targets: &[String],
-    program_override: Option<&str>,
-) -> Result<ResourceCommandExecutionResult, AgentError> {
-    let env = EnvSource::from_process_env().unwrap_or_default();
-    handle_resource_command_job_with_env(
-        config,
-        &env,
-        client,
-        job,
-        ResourceCommandJobOptions {
-            agent_resource_id,
-            executor_protected_targets,
-            program_override,
-            job_heartbeat_interval: DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
-        },
-    )
-    .await
-}
-
-/// Environment-aware handler supporting periodic 10s lease renewal and `stop: true` abort.
-pub async fn handle_resource_command_job_with_env(
-    config: &ResourceAiConfig,
-    env: &EnvSource,
-    client: &ResourceAiIngestClient,
-    job: &ResourceCommandJob,
-    options: ResourceCommandJobOptions<'_>,
-) -> Result<ResourceCommandExecutionResult, AgentError> {
-    let ResourceCommandJobOptions {
-        agent_resource_id,
-        executor_protected_targets,
-        program_override,
-        job_heartbeat_interval,
-    } = options;
-    let checked = PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets)
-        .and_then(|guarded| match executor_refusal(config, env, &guarded) {
-            Some(refusal) => Err(refusal),
-            None => Ok(guarded),
-        });
-    let (outcome, was_stopped) = match checked {
-        Ok(guarded) => {
-            // Check initial lease / stop signal before executing.
-            if matches!(
-                client
-                    .job_heartbeat_check(&job.job_id, &config.agent_id)
-                    .await,
-                Ok(true)
-            ) {
-                return Ok(ResourceCommandExecutionResult {
-                    success: false,
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    error: Some("stopped by OneUptime before execution".to_string()),
-                });
-            }
-
-            // Renew job lease every 10s while command runs; abort if `stop: true` or 404.
-            let (stop_tx, mut stop_rx) = watch::channel(false);
-            let (done_tx, mut done_rx) = watch::channel(false);
-            let hb_client = client.clone();
-            let hb_job_id = job.job_id.clone();
-            let hb_agent_id = config.agent_id.clone();
-            let hb_handle = tokio::spawn(async move {
-                let mut tick = tokio::time::interval(job_heartbeat_interval);
-                tick.tick().await;
-                loop {
-                    tokio::select! {
-                        _ = done_rx.changed() => break,
-                        _ = tick.tick() => {
-                            match hb_client.job_heartbeat_check(&hb_job_id, &hb_agent_id).await {
-                                Ok(true) => {
-                                    let _ = stop_tx.send(true);
-                                    break;
-                                }
-                                Ok(false) => {}
-                                Err(err) => {
-                                    warn!(
-                                        job_id = %hb_job_id,
-                                        error = %err,
-                                        "resource-ai periodic job heartbeat failed"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            let mut stopped = false;
-            let res = tokio::select! {
-                _ = async {
-                    let _ = stop_rx.wait_for(|v| *v).await;
-                } => {
-                    stopped = true;
-                    ResourceCommandExecutionResult {
-                        success: false,
-                        exit_code: -1,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        truncated: false,
-                        error: Some("stopped by OneUptime".to_string()),
-                    }
-                }
-                r = execute_resource_guarded_command(config, env, &guarded, program_override) => r,
-            };
-            let _ = done_tx.send(true);
-            let _ = hb_handle.await;
-            (res, stopped)
-        }
-        Err(refusal) => (
-            ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: refusal.clone(),
-                truncated: false,
-                error: Some(refusal),
-            },
-            false,
-        ),
-    };
-
-    if !was_stopped {
-        // A cloud command's output is its own lines, the first of which the server reads (the
-        // write path, the value a change replaced), never a program's labelled streams.
-        if config.resource_type.is_some_and(AiResourceType::is_cloud) {
-            client
-                .submit_job_result_with_output(&job.job_id, &outcome, outcome.stdout.clone())
-                .await?;
-        } else if config.resource_type == Some(AiResourceType::XcpNgPool) {
-            client
-                .submit_job_result_with_output(
-                    &job.job_id,
-                    &outcome,
-                    crate::xcp_ng_ai::format_xcp_ng_output(&outcome),
-                )
-                .await?;
-        } else {
-            client.submit_job_result(&job.job_id, &outcome).await?;
-        }
-    }
-    Ok(outcome)
 }
 
 /// Why the executor itself refuses a command every `PrepareGuard` check allowed, with the
@@ -541,53 +370,6 @@ pub(super) fn executor_refusal(
         return crate::xcp_ng_ai::prepare_refusal(config, env, guarded);
     }
     None
-}
-
-/// What the executor sees of its resource, and what its engine calls the agent's own container:
-/// asked once now, before the agent registers, then every minute on tasks of their own, so no
-/// heartbeat and no command waits for a slow resource. They end with the returned set.
-async fn start_looks(
-    prober: &PostureProber,
-    own_container: &OwnContainerReport,
-    shutdown: &watch::Receiver<bool>,
-) -> tokio::task::JoinSet<()> {
-    tokio::join!(prober.refresh(), own_container.refresh());
-    let mut looks = tokio::task::JoinSet::new();
-    let (prober, stop) = (prober.clone(), shutdown.clone());
-    looks.spawn(async move { prober.refresh_every(DEFAULT_PROBE_REFRESH, stop).await });
-    let (own_container, stop) = (own_container.clone(), shutdown.clone());
-    looks.spawn(async move {
-        own_container
-            .refresh_every(DEFAULT_PROBE_REFRESH, stop)
-            .await
-    });
-    looks
-}
-
-/// Ids of jobs already handled, so a re-delivered job is not run twice. The whole
-/// set is forgotten once it grows past `cap`.
-#[derive(Debug)]
-pub(super) struct RecentJobs {
-    ids: HashSet<String>,
-    cap: usize,
-}
-
-impl RecentJobs {
-    pub(super) fn new(cap: usize) -> Self {
-        Self {
-            ids: HashSet::new(),
-            cap,
-        }
-    }
-
-    /// `true` the first time `id` is seen since the set was last forgotten.
-    pub(super) fn first_seen(&mut self, id: &str) -> bool {
-        let fresh = self.ids.insert(id.to_string());
-        if self.ids.len() > self.cap {
-            self.ids.clear();
-        }
-        fresh
-    }
 }
 
 /// How long an agent waits before it asks again which resource it serves: doubling from the
@@ -608,310 +390,25 @@ where
     let mut wait = IDENTITY_RETRY_INITIAL;
     let mut attempts: u32 = 1;
     loop {
-        match ask().await {
+        let asked = tokio::select! {
+            biased;
+            () = stopped(shutdown) => return None,
+            asked = ask() => asked,
+        };
+        match asked {
             Ok(identity) => return Some((identity, attempts)),
             Err(problem) => {
                 warn!(error = %problem, "{unknown} It asks again, less and less often, until it can.");
             }
         }
         tokio::select! {
+            biased;
+            () = stopped(shutdown) => return None,
             () = tokio::time::sleep(wait) => {}
-            changed = shutdown.changed() => {
-                if changed.is_err() {
-                    return None;
-                }
-            }
-        }
-        if *shutdown.borrow() {
-            return None;
         }
         attempts += 1;
         wait = (wait * 2).min(IDENTITY_RETRY_MAX);
     }
-}
-
-/// Shared collector runner for both `resource-ai` and `host-ai`.
-pub(super) async fn run_resource_ai_loop(
-    collector_name: &'static str,
-    config: ResourceAiConfig,
-    ctx: CollectorContext,
-    mut shutdown: watch::Receiver<bool>,
-) -> Result<(), AgentError> {
-    if config.ingestion_key.trim().is_empty() {
-        return Err(AgentError::Config(ConfigError::MissingRequired(
-            "ONEUPTIME_INGESTION_KEY".to_string(),
-        )));
-    }
-    if let Some(problem) = &config.identity_problem {
-        let variables = config
-            .resource_type
-            .map(|kind| kind.info().identity_env_vars);
-        return Err(AgentError::Config(ConfigError::InvalidValue {
-            key: variables.unwrap_or_default().join(" / "),
-            reason: problem.clone(),
-        }));
-    }
-    let mut config = config;
-    if config.resource_identifier.is_empty() {
-        ctx.health.set_phase("resolving identity");
-        let served = if config.resource_type == Some(AiResourceType::XcpNgPool) {
-            crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await
-        } else {
-            crate::cloud_ai::identity::await_account(&config, &ctx.env, &mut shutdown).await
-        };
-        match served {
-            Some(served) => config.adopt_resource_identifier(&served),
-            // Shut down while it was still asking.
-            None => return Ok(()),
-        }
-    }
-    let http = build_http_client_with_proxy(
-        ctx.config.http_proxy.as_deref(),
-        ctx.config.https_proxy.as_deref(),
-        ctx.config.no_proxy.as_deref(),
-        Duration::from_secs(config.claim_wait_seconds + 15),
-        true,
-    )?;
-    let client = ResourceAiIngestClient::new(&config.oneuptime_url, &config.ingestion_key, http);
-    // What a previous life of the agent left behind: the private directories of the commands
-    // it was running when it stopped.
-    let swept = spawn_sandbox::sweep_orphaned_job_dirs_in(&spawn_sandbox::job_dir_parent());
-    if swept > 0 {
-        info!(swept, "removed job directories an earlier run left behind");
-    }
-    // What this agent never changes: the configured targets and what its executor protects of
-    // itself (its own units, engine and process tree). Every check of a change asks with this
-    // list, and the posture reports it.
-    let protected_targets = merge_targets(&[
-        &crate::host_ai::executor_protected_targets(
-            config.resource_type,
-            &config.protected_targets,
-            &ctx.env,
-        ),
-        &crate::cloud_ai::protected_targets(&config, &ctx.env),
-    ]);
-    let prober = PostureProber::new(&config, &ctx.env);
-    let own_container = OwnContainerReport::new(config.resource_type, &ctx.env);
-    let _looks = start_looks(&prober, &own_container, &shutdown).await;
-
-    // Build Proxmox guest power-task poller up front so it runs even while registration retries.
-    let pve_poller = if config.proxmox_guest_tasks_enabled {
-        let candidates = parse_pve_candidates(ctx.env.get("PVE_HOST"), ctx.env.get("PVE_NODES"));
-        if candidates.is_empty() {
-            None
-        } else {
-            let pve_cfg = ProxmoxClientConfig {
-                candidates,
-                token_id: ctx
-                    .env
-                    .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_ID")
-                    .or_else(|| ctx.env.get_non_empty("PVE_API_TOKEN_ID")),
-                token_secret: ctx
-                    .env
-                    .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_SECRET")
-                    .or_else(|| ctx.env.get_non_empty("PVE_API_TOKEN_SECRET")),
-                verify_tls: ctx
-                    .env
-                    .get_non_empty("PVE_VERIFY_SSL")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-                timeout: Duration::from_secs(15),
-            };
-            let ca_file = ctx.env.get_non_empty("PVE_CA_FILE");
-            let cluster = ctx
-                .env
-                .get_non_empty("PROXMOX_CLUSTER_NAME")
-                .unwrap_or_else(|| config.resource_identifier.clone());
-            ProxmoxClient::new_with_ca(pve_cfg, ca_file.as_deref())
-                .ok()
-                .map(|c| (c, cluster, Arc::clone(&ctx.otlp)))
-        }
-    } else {
-        None
-    };
-
-    // Only while its owner turned it on: an agent that is off asks for nothing. On a task of
-    // its own, as Node's collector ran: no heartbeat and no command waits for a database of
-    // thousands of tables to be read. Dropped, and so stopped, with the agent.
-    let mut data_observability = tokio::task::JoinSet::new();
-    if config.data_observability.is_on {
-        info!(
-            collector = collector_name,
-            "Reading this database server's databases for Data Observability when OneUptime asks"
-        );
-        data_observability.spawn(run_data_observability_rounds(
-            client.clone(),
-            Arc::new(DatabaseAgentCollect::new(
-                config.data_observability.clone(),
-                &ctx.env,
-            )),
-            shutdown.clone(),
-            FIRST_ROUND_DELAY,
-            DEFAULT_DATA_OBSERVABILITY_POLL_INTERVAL,
-        ));
-    }
-
-    let mut registered_agent_id: Option<String> = None;
-    let mut resource_id: Option<String> = None;
-    let mut previous_agent_key: Option<String> = None;
-    let mut register_failures: u32 = 0;
-
-    let mut heartbeat_tick = tokio::time::interval(config.heartbeat_interval);
-    let mut poll_tick = tokio::time::interval(config.poll_interval);
-    let mut pve_tick = tokio::time::interval(config.proxmox_guest_tasks_interval);
-    let mut pve_cursor: usize = 0;
-    let mut recent_jobs = RecentJobs::new(256);
-
-    loop {
-        if *shutdown.borrow() {
-            break;
-        }
-        if registered_agent_id.is_none() {
-            ctx.health.set_phase("registering");
-            let protected_targets = own_container.added_to(&protected_targets);
-            let posture = config.build_posture_probed(
-                &protected_targets,
-                prober.latest().as_ref(),
-                chrono::Utc::now(),
-            );
-            match client
-                .register_with_posture(
-                    &config,
-                    &protected_targets,
-                    posture,
-                    previous_agent_key.as_deref(),
-                )
-                .await
-            {
-                Ok(reg) => {
-                    let agent_id = reg.agent_id.unwrap_or_else(|| config.agent_id.clone());
-                    if let Some(k) = reg.agent_key {
-                        previous_agent_key = Some(k);
-                    }
-                    if reg.resource_id.is_some() {
-                        resource_id = reg.resource_id;
-                    }
-                    registered_agent_id = Some(agent_id.clone());
-                    register_failures = 0;
-                    ctx.health.set_agent_id(Some(agent_id.clone()));
-                    ctx.health.set_ready(true);
-                    ctx.health.set_phase("running");
-                    let (collector, resource_type) = (collector_name, config.resource_type);
-                    info!(collector, %agent_id, ?resource_type, "registered resource AI agent");
-                }
-                Err(err) => {
-                    register_failures = register_failures.saturating_add(1);
-                    ctx.health.set_last_export_error(Some(err.to_string()));
-                    let shift = register_failures.saturating_sub(1).min(5);
-                    let wait = config
-                        .poll_interval
-                        .saturating_mul(1u32 << shift)
-                        .min(Duration::from_secs(60));
-                    warn!(collector = collector_name, error = %err, "resource AI registration failed; retrying");
-                    // Still tick Proxmox guest power tasks while waiting to register!
-                    if let Some((pve_client, cluster, exporter)) = &pve_poller {
-                        if let Err(pve_err) = poll_proxmox_guest_power_tasks_round_robin(
-                            pve_client,
-                            cluster,
-                            exporter,
-                            &mut pve_cursor,
-                        )
-                        .await
-                        {
-                            warn!(collector = collector_name, error = %pve_err, "proxmox guest power task poll failed");
-                        }
-                    }
-                    tokio::select! {
-                        _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => break,
-                        _ = tokio::time::sleep(wait) => {}
-                    }
-                    continue;
-                }
-            }
-        }
-
-        let Some(agent_id) = registered_agent_id.clone() else {
-            continue;
-        };
-
-        tokio::select! {
-            // Stop on `true`, and also once the shutdown sender is gone.
-            _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => {
-                if let Err(err) = client.disconnect(&agent_id).await {
-                    warn!(
-                        collector = collector_name,
-                        error = %err,
-                        "resource-ai disconnect notification failed during shutdown"
-                    );
-                }
-                ctx.health.set_ready(false);
-                return Ok(());
-            }
-            _ = heartbeat_tick.tick() => {
-                let posture = config.build_posture_probed(
-                    &own_container.added_to(&protected_targets),
-                    prober.latest().as_ref(),
-                    chrono::Utc::now(),
-                );
-                if let Err(err) = client
-                    .heartbeat_with_posture(&agent_id, Some(&config.agent_version), Some(&posture))
-                    .await
-                {
-                    warn!(collector = collector_name, error = %err, "resource AI heartbeat failed");
-                }
-            }
-            _ = pve_tick.tick(), if pve_poller.is_some() => {
-                if let Some((pve_client, cluster, exporter)) = &pve_poller {
-                    if let Err(err) = poll_proxmox_guest_power_tasks_round_robin(
-                        pve_client,
-                        cluster,
-                        exporter,
-                        &mut pve_cursor,
-                    )
-                    .await
-                    {
-                        warn!(collector = collector_name, error = %err, "proxmox guest power task poll failed");
-                    }
-                }
-            }
-            _ = poll_tick.tick() => {
-                match client.claim_next_job(&agent_id, config.claim_wait_seconds).await {
-                    Ok(Some(job)) if recent_jobs.first_seen(&job.job_id) => {
-                        let mut job_cfg = config.clone();
-                        job_cfg.agent_id = agent_id.clone();
-                        if let Err(err) = handle_resource_command_job_with_env(
-                            &job_cfg,
-                            &ctx.env,
-                            &client,
-                            &job,
-                            ResourceCommandJobOptions {
-                                agent_resource_id: resource_id.as_deref(),
-                                executor_protected_targets: &protected_targets,
-                                program_override: None,
-                                job_heartbeat_interval: DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
-                            },
-                        ).await {
-                            warn!(collector = collector_name, job_id = %job.job_id, error = %err, "failed to submit resource AI job result");
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        warn!(collector = collector_name, error = %err, "claim-next-job failed");
-                    }
-                }
-            }
-        }
-    }
-    if let Some(agent_id) = registered_agent_id {
-        if let Err(err) = client.disconnect(&agent_id).await {
-            warn!(
-                collector = collector_name,
-                error = %err,
-                "resource-ai disconnect notification failed during shutdown"
-            );
-        }
-    }
-    ctx.health.set_ready(false);
-    Ok(())
 }
 
 /// Modular `resource-ai` collector replacing `agents/ResourceAIAgent`.

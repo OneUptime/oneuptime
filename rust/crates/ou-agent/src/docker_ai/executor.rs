@@ -24,16 +24,11 @@ use crate::resource_ai::{
 };
 use ou_config::EnvSource;
 use ou_resource_policy::{get_write_scope_refusal, AiResourceType};
-use parking_lot::Mutex;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// How long the engine may take to say what a change touches; never more than the command's own
 /// budget.
 const TARGET_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long it may take to describe the agent's own container for the agent's report.
-const OWN_CONTAINER_REPORT_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Whether a resource of this type is a container engine, driven with the docker CLI.
 pub(crate) fn is_container_engine(resource_type: AiResourceType) -> bool {
@@ -47,7 +42,7 @@ pub(crate) fn is_container_engine(resource_type: AiResourceType) -> bool {
 
 /// The container the agent itself runs in, as its engine knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum OwnContainer {
+pub(super) enum OwnContainer {
     /// Nothing of the agent's to protect on this engine: it does not run in a container, or the
     /// engine knows none by its id (which stays protected).
     NotHere(Option<String>),
@@ -59,7 +54,7 @@ enum OwnContainer {
 /// What OneUptime AI never changes through this agent: its own container (by its id, its name
 /// and its Swarm service), OneUptime's docker-family agent containers and, in a stack, their
 /// services, OneUptime's other agent containers on this engine, and the configured targets.
-fn protected_with(own: &OwnContainer, configured: &[String]) -> Vec<String> {
+pub(super) fn protected_with(own: &OwnContainer, configured: &[String]) -> Vec<String> {
     let mut mine: Vec<String> = Vec::new();
     let mut stack_services: Vec<String> = Vec::new();
     match own {
@@ -105,12 +100,12 @@ fn command_timeout(guarded: &GuardedCommand) -> Duration {
 /// The executor of one container engine.
 #[derive(Debug, Clone)]
 pub(crate) struct DockerExecutor {
-    cli: DockerCli,
+    pub(super) cli: DockerCli,
     /// Why the agent cannot use the engine address it was given.
-    address_problem: Option<String>,
+    pub(super) address_problem: Option<String>,
     /// The agent was told that its Swarm node is a worker.
     on_swarm_worker: bool,
-    process: DockerProcess,
+    pub(super) process: DockerProcess,
     lookup_timeout: Duration,
 }
 
@@ -157,7 +152,7 @@ impl DockerExecutor {
                 refusal_prefix(Some(self.cli.resource_type))
             ));
         }
-        self.cli.run(&guarded.args, command_timeout(guarded)).await
+        self.cli.run(guarded, command_timeout(guarded)).await
     }
 
     /// Why this change does not run, by what the engine says of the agent's own container and of
@@ -222,7 +217,7 @@ impl DockerExecutor {
     }
 
     /// Which container the agent runs in, asked of the engine now.
-    async fn own_container(&self, timeout: Duration) -> OwnContainer {
+    pub(super) async fn own_container(&self, timeout: Duration) -> OwnContainer {
         let Some(id) = self.process.own_container_id() else {
             return OwnContainer::NotHere(None);
         };
@@ -326,71 +321,5 @@ impl DockerExecutor {
                 config.write_targets.join(",")
             )
         })
-    }
-}
-
-/// What the engine calls the agent's own container, as last asked, for the agent's report: its
-/// name, its Swarm service and its stack's OneUptime services. No change relies on it - each
-/// asks the engine anew.
-#[derive(Debug, Clone)]
-pub(crate) struct OwnContainerReport {
-    executor: Option<DockerExecutor>,
-    last: Arc<Mutex<Option<OwnContainer>>>,
-}
-
-impl OwnContainerReport {
-    /// The report of an agent of this type; one of another kind of resource has nothing to ask.
-    pub(crate) fn new(resource_type: Option<AiResourceType>, env: &EnvSource) -> Self {
-        Self::of_executor(
-            resource_type
-                .filter(|resource_type| is_container_engine(*resource_type))
-                .map(|resource_type| DockerExecutor::new(resource_type, env, None))
-                .filter(|executor| executor.address_problem.is_none()),
-        )
-    }
-
-    pub(super) fn of_executor(executor: Option<DockerExecutor>) -> Self {
-        Self {
-            executor,
-            last: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    /// `protected` and what the engine last called the agent's own container.
-    pub(crate) fn added_to(&self, protected: &[String]) -> Vec<String> {
-        match &*self.last.lock() {
-            Some(own) => merge_targets(&[&protected_with(own, &[]), protected]),
-            None => protected.to_vec(),
-        }
-    }
-
-    /// Asks the engine once. An answer it does not give leaves the last one.
-    pub(crate) async fn refresh(&self) {
-        let Some(executor) = &self.executor else {
-            return;
-        };
-        let own = executor.own_container(OWN_CONTAINER_REPORT_TIMEOUT).await;
-        if matches!(own, OwnContainer::Unknown(..)) {
-            return;
-        }
-        *self.last.lock() = Some(own);
-    }
-
-    /// Asks every `every`, until `shutdown` says stop.
-    pub(crate) async fn refresh_every(
-        &self,
-        every: Duration,
-        mut shutdown: tokio::sync::watch::Receiver<bool>,
-    ) {
-        if self.executor.is_none() {
-            return;
-        }
-        loop {
-            tokio::select! {
-                _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => return,
-                () = tokio::time::sleep(every) => {}
-            }
-            self.refresh().await;
-        }
     }
 }

@@ -373,3 +373,99 @@ fn resource_ai_stdout_is_pure_json_even_when_tracing_logs_emit() -> TestResult {
     );
     Ok(())
 }
+
+/// How an AI agent stops, with a OneUptime of the test's own.
+#[cfg(unix)]
+mod stopping {
+    use super::{TestResult, BIN};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    /// The paths a OneUptime of the test's own was asked for.
+    type Asked = Arc<Mutex<Vec<String>>>;
+
+    fn asked(asked: &Asked) -> Vec<String> {
+        let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.clone()
+    }
+
+    /// Answers one request of an AI agent as OneUptime does: it registers the agent, and holds a
+    /// request for work for 25 seconds.
+    fn answer(stream: TcpStream, asked: &Asked) -> std::io::Result<()> {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let path = line.split(' ').nth(1).unwrap_or_default().to_string();
+        let mut length = 0;
+        loop {
+            line.clear();
+            reader.read_line(&mut line)?;
+            let header = line.trim_end().to_ascii_lowercase();
+            if let Some(value) = header.strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+            if header.is_empty() {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        let path = path.trim_start_matches("/resource-ai-agent-ingest");
+        asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_string());
+        if path == "/claim-next-job" {
+            std::thread::sleep(Duration::from_secs(25));
+        }
+        let answer = r#"{"agentId":"agent-1","agentKey":"key-1","job":null}"#;
+        write!(
+            reader.get_mut(),
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+            answer.len()
+        )
+    }
+
+    /// `docker stop`, and Ctrl-C, for an AI agent that waits for work: it signs off and ends long
+    /// before the 10 seconds a container is given.
+    #[test]
+    fn an_ai_agent_that_waits_for_work_signs_off_and_ends_when_it_is_stopped() -> TestResult {
+        for signal in ["-TERM", "-INT"] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let url = format!("http://{}", listener.local_addr()?);
+            let seen = Asked::default();
+            let answering = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let seen = Arc::clone(&answering);
+                    std::thread::spawn(move || answer(stream, &seen));
+                }
+            });
+            let mut agent = Command::new(BIN)
+                .env("ONEUPTIME_URL", &url)
+                .env("ONEUPTIME_INGESTION_KEY", "key")
+                .env("HOST_NAME", "web-01")
+                .args(["--collector", "host-ai", "--no-health-server"])
+                .stderr(Stdio::null())
+                .spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !asked(&seen).iter().any(|path| path == "/claim-next-job") {
+                assert!(Instant::now() < deadline, "no request for work");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let told = Instant::now();
+            let killed = Command::new("kill")
+                .args([signal, &agent.id().to_string()])
+                .status()?;
+            assert!(killed.success());
+            let status = agent.wait()?;
+            assert!(status.success(), "{signal}: {status}");
+            assert!(told.elapsed() < Duration::from_secs(8), "{signal}");
+            assert_eq!(asked(&seen).last().map(String::as_str), Some("/disconnect"));
+        }
+        Ok(())
+    }
+}

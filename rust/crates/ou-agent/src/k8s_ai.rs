@@ -1,55 +1,45 @@
-//! Native Kubernetes AI Agent replacing `agents/KubernetesAIAgent`.
+//! The AI agent of a Kubernetes cluster (Node's `agents/KubernetesAIAgent`): what it lets
+//! OneUptime AI do, and how it runs a kubectl command.
 //!
-//! - `/kubernetes-ai-agent-ingest` protocol: `register`, `heartbeat`, adaptive
-//!   long-poll `claim-next-job`, `job/:id/heartbeat`, `job/:id/result` (gzip > 1 KiB
-//!   with automatic uncompressed fallback on 400/401/403/415), `disconnect`
-//! - Credential-key refusal on claimed jobs (in-cluster ServiceAccount only)
-//! - Ephemeral `0700` job directory + `0600` kubeconfig referencing mounted
-//!   `tokenFile` & `certificate-authority`, closed allowlisted spawn environment,
-//!   and bounded `[stdout]`/`[stderr]` output formatting (1 MiB total, 8 KB stderr tail)
+//! - It uses the ServiceAccount of its own pod and refuses a job that carries a credential.
+//! - Each command gets a private directory with a kubeconfig that names the mounted token and
+//!   CA, an environment of its own, and a bounded `[stdout]`/`[stderr]` output (1 MB, of which
+//!   the last 8 kB are stderr's).
+//!
+//! What it does with OneUptime is in [`agent`].
 
+mod agent;
+
+use crate::ai_agent::jobs::JobReport;
+use crate::ai_agent::RegistrationPace;
 use crate::config::{parse_csv_list, resolve_ingestion_key};
-use crate::framework::{
-    build_http_client, build_http_client_with_proxy, parse_retry_after, AgentResult, Collector,
-    CollectorContext, MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
-};
+use crate::framework::{AgentResult, Collector, CollectorContext};
 use crate::kubectl_guard::{
     reword_scope_refusal_for_agent, KubectlArgvGuard, KubectlCommandTier, KubectlPolicy,
     KubectlWriteScope, WriteScopeInput, WriteScopeRefusalCode,
 };
-use crate::otlp::gzip_bytes;
 use crate::resource_ai::{resolve_agent_ai_settings, AgentAiSettings};
+use crate::spawn_sandbox::{
+    capture_prepared_in, describe_kill, last_stderr_line, sweep_orphaned_job_dirs_in, JobPaths,
+    SandboxCapture, SandboxRequest,
+};
 use async_trait::async_trait;
-use chrono::Utc;
 use ou_config::EnvSource;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde::Serialize;
+use serde_json::{Map, Value};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tracing::{info, warn};
-use uuid::Uuid;
+use tracing::warn;
 
 /// Wire prefix for Kubernetes AI agent ingress routes.
 pub const K8S_AI_INGEST_PATH: &str = "/kubernetes-ai-agent-ingest";
-
-/// RFC 3986 unreserved characters (matching JS `encodeURIComponent`) for URL path segments.
-const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
-
-/// Payloads larger than 1 KiB are gzipped on `job/:id/result`.
-pub const GZIP_MIN_PAYLOAD_BYTES: usize = 1024;
 
 /// Maximum combined formatted output bytes returned for a kubectl job (1 MiB).
 pub const MAX_OUTPUT_BYTES: usize = 1_000_000;
@@ -57,26 +47,14 @@ pub const MAX_OUTPUT_BYTES: usize = 1_000_000;
 /// Reserved tail budget for stderr so kubectl's final error line is never truncated by stdout.
 pub const STDERR_MAX_BYTES: usize = 8_000;
 
-/// Minimum adaptive long-poll wait seconds before dropping to 0 (short polling).
-pub const MIN_CLAIM_WAIT_SECONDS: u64 = 5;
-
 /// A claim's long-poll wait when `ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS` is unset or not a
 /// whole number, and the most it may be: under the 60-second read timeout of OneUptime's
 /// nginx and the usual load balancers, and the longest OneUptime holds a claim.
 const DEFAULT_CLAIM_WAIT_SECONDS: u64 = 25;
 const MAX_CLAIM_WAIT_SECONDS: u64 = 25;
 
-/// Upper bound on server-requested `pollAfterSeconds`.
-pub const MAX_POLL_AFTER_SECONDS: u64 = 30;
-
 /// Default job lease-renewal heartbeat interval while a command runs (10s for a 30s lease).
 pub const DEFAULT_JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
-
-/// Consecutive auth/404 rejections before dropping identity and re-registering.
-pub const MAX_CONSECUTIVE_AUTH_REJECTIONS: u32 = 3;
-
-/// Maximum attempts to deliver a completed job result before giving up.
-pub const MAX_RESULT_SUBMIT_ATTEMPTS: u32 = 6;
 
 /// Parent directory name under temp dir for ephemeral kubeconfig sandboxes.
 pub const JOB_DIR_PARENT_NAME: &str = "oneuptime-kubectl";
@@ -102,168 +80,6 @@ const PAYLOAD_CREDENTIAL_FIELDS: &[&str] = &[
 const VALID_AI_ORIGINS: &[&str] = &["AiInvestigation", "AiAutoRemediation", "AiRemediation"];
 
 const REFUSED_PREFIX: &str = "Refused by the Kubernetes AI agent";
-
-/// Classified outcome of any `/kubernetes-ai-agent-ingest` or `/resource-ai-agent-ingest` POST.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IngestOutcomeKind {
-    /// 2xx with JSON object body.
-    Ok,
-    /// Transport error, timeout, 408, 429, or 5xx.
-    Transient,
-    /// 404/405 or non-JSON/HTML response.
-    ApiMissing,
-    /// 401 or 403 with JSON body.
-    Auth,
-    /// Redirect (3xx) or other permanent 4xx (400, 415, 422...).
-    Other,
-}
-
-/// Classified HTTP response from OneUptime's AI agent ingest API.
-#[derive(Debug, Clone)]
-pub struct IngestResponse {
-    /// Classified outcome category.
-    pub kind: IngestOutcomeKind,
-    /// HTTP status code, or `None` on network/timeout failure.
-    pub status: Option<u16>,
-    /// Parsed JSON object body, if any.
-    pub body: Option<Map<String, Value>>,
-    /// Safe operator-readable summary (never carries credentials).
-    pub message: String,
-    /// Server-requested retry delay in seconds (body `retryAfterSeconds` or `Retry-After` header).
-    pub retry_after_seconds: Option<u64>,
-}
-
-/// Classifies an HTTP response matching `IngestClient.classifyResponse`.
-pub fn classify_ingest_response(
-    status: u16,
-    content_type: Option<&str>,
-    body_text: &str,
-    retry_after_header: Option<&str>,
-    location: Option<&str>,
-) -> IngestResponse {
-    let ct = content_type.unwrap_or("").to_ascii_lowercase();
-    let body = if ct.contains("html") || body_text.trim().is_empty() {
-        None
-    } else {
-        serde_json::from_str::<Value>(body_text)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-    };
-    let retry_after_seconds = body
-        .as_ref()
-        .and_then(|b| b.get("retryAfterSeconds"))
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            parse_retry_after(
-                retry_after_header,
-                Utc::now(),
-                MIN_RETRY_AFTER_SECS,
-                MAX_RETRY_AFTER_SECS,
-            )
-            .map(|d| d.as_secs())
-        });
-
-    let server_msg = body
-        .as_ref()
-        .and_then(|b| {
-            b.get("message")
-                .or_else(|| b.get("error"))
-                .and_then(Value::as_str)
-        })
-        .map(|s| s.trim().chars().take(500).collect::<String>());
-
-    let respond = |kind: IngestOutcomeKind, message: String| IngestResponse {
-        kind,
-        status: Some(status),
-        body: body.clone(),
-        message,
-        retry_after_seconds,
-    };
-
-    if status == 408 || status == 429 || status >= 500 {
-        let msg = match server_msg {
-            Some(m) if !m.is_empty() => format!("OneUptime answered HTTP {status}: {m}"),
-            _ => format!("OneUptime answered HTTP {status}"),
-        };
-        return respond(IngestOutcomeKind::Transient, msg);
-    }
-    if status == 404 || status == 405 {
-        let msg = match server_msg {
-            Some(m) if !m.is_empty() => format!("OneUptime answered HTTP {status}: {m}"),
-            _ => format!("OneUptime answered HTTP {status}"),
-        };
-        return respond(IngestOutcomeKind::ApiMissing, msg);
-    }
-    if (300..400).contains(&status) {
-        let loc_part = location.map_or_else(String::new, |l| format!(" to {l}"));
-        return respond(
-            IngestOutcomeKind::Other,
-            format!("OneUptime answered with a redirect (HTTP {status}{loc_part})"),
-        );
-    }
-    if body.is_none() {
-        return respond(
-            IngestOutcomeKind::ApiMissing,
-            format!("OneUptime answered HTTP {status} without a JSON object body"),
-        );
-    }
-    if (200..300).contains(&status) {
-        return respond(IngestOutcomeKind::Ok, format!("HTTP {status}"));
-    }
-    if status == 401 || status == 403 {
-        return respond(
-            IngestOutcomeKind::Auth,
-            server_msg.unwrap_or_else(|| format!("HTTP {status}")),
-        );
-    }
-    respond(
-        IngestOutcomeKind::Other,
-        format!(
-            "OneUptime answered HTTP {status}: {}",
-            server_msg.unwrap_or_else(|| format!("HTTP {status}"))
-        ),
-    )
-}
-
-/// Returns `true` when a gzipped result POST was rejected by a server that
-/// could not decompress `Content-Encoding: gzip` (400/401/403/415, JSON or plain text).
-pub fn refused_gzipped_body(resp: &IngestResponse) -> bool {
-    resp.kind == IngestOutcomeKind::Auth || matches!(resp.status, Some(400 | 401 | 403 | 415))
-}
-
-/// Returns `true` when a `job/:id/heartbeat` response instructs the agent to abort
-/// (`{"stop": true}` or HTTP 404 lease lost).
-pub fn is_job_heartbeat_stop(resp: &IngestResponse) -> bool {
-    resp.status == Some(404)
-        || resp
-            .body
-            .as_ref()
-            .and_then(|b| b.get("stop"))
-            .and_then(Value::as_bool)
-            == Some(true)
-}
-
-/// Credentials issued by OneUptime on `/register`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct K8sAiCredentials {
-    /// Server-assigned agent ID.
-    pub agent_id: String,
-    /// Server-assigned agent key.
-    pub agent_key: String,
-    /// Optional cluster ID.
-    pub cluster_id: Option<String>,
-}
-
-impl std::fmt::Debug for K8sAiCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("K8sAiCredentials")
-            .field("agent_id", &self.agent_id)
-            .field("agent_key", &"[REDACTED]")
-            .field("cluster_id", &self.cluster_id)
-            .finish()
-    }
-}
 
 /// Mounted ServiceAccount file paths.
 #[derive(Debug, Clone)]
@@ -313,22 +129,6 @@ pub struct K8sAgentPosture {
     /// What the chart lets OneUptime AI do here, or the agent's defaults when it names neither
     /// setting.
     pub ai_settings: AgentAiSettings,
-}
-
-/// Execution result returned for a single kubectl job.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KubectlExecResult {
-    /// Whether command exited 0 without refusal.
-    pub success: bool,
-    /// Formatted `[stdout]`/`[stderr]` output (bounded to 1 MiB, NUL replaced).
-    pub output: String,
-    /// Process exit code (`None` when refused before spawning).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-    /// Error or refusal message.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_message: Option<String>,
 }
 
 /// Claimed job parsed from `/claim-next-job`.
@@ -448,6 +248,15 @@ pub fn format_request_timeout(ms: u64) -> String {
 
 /// Replaces NUL bytes (`\0`) with `\u{FFFD}` and formats `[stdout]`/`[stderr]` within `max_output_bytes`.
 pub fn format_kubectl_output(stdout: &str, stderr: &str, max_output_bytes: usize) -> String {
+    format_streams(stdout, (stderr, false), max_output_bytes)
+}
+
+/// The same, for a stderr of which only the end is there when its flag says so.
+fn format_streams(
+    stdout: &str,
+    (stderr, is_stderr_cut): (&str, bool),
+    max_output_bytes: usize,
+) -> String {
     let clean_stdout = stdout.replace('\0', "\u{FFFD}");
     let clean_stderr = stderr.replace('\0', "\u{FFFD}");
 
@@ -458,7 +267,7 @@ pub fn format_kubectl_output(stdout: &str, stderr: &str, max_output_bytes: usize
         }
         (&clean_stderr[start..], true)
     } else {
-        (clean_stderr.as_str(), false)
+        (clean_stderr.as_str(), is_stderr_cut)
     };
 
     let stderr_section = if stderr_trimmed.is_empty() {
@@ -731,437 +540,152 @@ impl KubectlExecutor {
             .map(ToString::to_string)
     }
 
-    /// Executes a validated kubectl job inside an ephemeral `0700` directory with an
-    /// ephemeral `0600` kubeconfig and a closed environment allowlist.
-    pub async fn execute(&self, job: &ClaimedK8sJob) -> KubectlExecResult {
-        let (_tx, rx) = watch::channel(false);
-        self.execute_with_cancel(job, rx).await.0
+    /// Runs the kubectl command of `job` once every gate has let it through.
+    pub(crate) async fn execute(&self, job: &ClaimedK8sJob) -> JobReport {
+        match self.checked_job(job) {
+            Ok((args, api_server)) => {
+                let timeout = Duration::from_millis(job.timeout_ms);
+                self.run(&args, api_server, timeout).await
+            }
+            Err(refusal) => JobReport::never_started(refusal),
+        }
     }
 
-    /// Executes a validated kubectl job while watching `cancel` (`true` aborts and kills
-    /// the child process). Returns `(result, was_cancelled)`.
-    pub async fn execute_with_cancel(
+    /// Runs kubectl with these arguments in a private directory, which also holds the
+    /// kubeconfig that names the cluster and the pod's own ServiceAccount.
+    async fn run(
         &self,
-        job: &ClaimedK8sJob,
-        mut cancel: watch::Receiver<bool>,
-    ) -> (KubectlExecResult, bool) {
-        let (args, (api_host, api_port)) = match self.checked_job(job) {
-            Ok(checked) => checked,
-            Err(refusal) => {
-                return (
-                    KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(refusal),
-                    },
-                    false,
-                );
-            }
+        args: &[String],
+        api_server: &(String, String),
+        timeout: Duration,
+    ) -> JobReport {
+        let request = SandboxRequest {
+            binary: self.kubectl_binary.clone(),
+            args: Vec::new(),
+            private_dirs: vec!["cache".to_string()],
+            timeout,
+            max_output_bytes: MAX_OUTPUT_BYTES,
         };
-
         let parent = self.tmp_dir.join(JOB_DIR_PARENT_NAME);
-        let job_dir = parent.join(format!("job-{}", Uuid::new_v4()));
-        let home_dir = job_dir.join("home");
-        let cache_dir = job_dir.join("cache");
-        let kubeconfig_path = job_dir.join("config");
-
-        let setup_res: std::io::Result<()> = (|| {
-            let mut db = fs::DirBuilder::new();
-            db.recursive(true);
-            // Only the agent's own user may read the job's kubeconfig. The
-            // agent runs in a Linux pod; elsewhere the directory's own access
-            // rules apply.
-            #[cfg(unix)]
-            db.mode(0o700);
-            db.create(&parent)?;
-            db.create(&home_dir)?;
-            db.create(&cache_dir)?;
-            let mut options = OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            options.mode(0o600);
-            let mut f = options.open(&kubeconfig_path)?;
-            let kc = build_in_cluster_kubeconfig(
-                api_host,
-                api_port,
-                self.pod_namespace.as_deref(),
-                &self.service_account,
-            );
-            f.write_all(kc.as_bytes())?;
-            Ok(())
-        })();
-
-        if let Err(err) = setup_res {
-            let _ = fs::remove_dir_all(&job_dir);
-            return (
-                KubectlExecResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(format!("could not prepare ephemeral kubeconfig: {err}")),
-                },
-                false,
-            );
-        }
-
-        let mut final_args = vec![
-            "--kubeconfig".to_string(),
-            kubeconfig_path.to_string_lossy().to_string(),
-        ];
-        let has_req_timeout = args.iter().any(|a| {
-            let norm = a.replace('_', "-");
-            norm == "--request-timeout" || norm.starts_with("--request-timeout=")
+        let captured = capture_prepared_in(&parent, &request, |paths| {
+            let kubeconfig = self.write_kubeconfig(paths, api_server)?;
+            let mut all = vec!["--kubeconfig".to_string(), kubeconfig.clone()];
+            if !names_a_request_timeout(args) {
+                let bound = compute_request_timeout_ms(millis(timeout));
+                all.push(format!(
+                    "--request-timeout={}",
+                    format_request_timeout(bound)
+                ));
+            }
+            all.extend_from_slice(args);
+            Ok((all, self.command_environment(paths, kubeconfig)))
         });
-        if !has_req_timeout {
-            final_args.push(format!(
-                "--request-timeout={}",
-                format_request_timeout(compute_request_timeout_ms(job.timeout_ms))
-            ));
-        }
-        final_args.extend(args);
-
-        let mut cmd = Command::new(&self.kubectl_binary);
-        cmd.args(&final_args)
-            .current_dir(&home_dir)
-            .env_clear()
-            .env("PATH", &self.spawn_path)
-            .env("HOME", &home_dir)
-            .env("KUBECACHEDIR", &cache_dir)
-            .env("KUBERC", "off")
-            .env("KUBECTL_KUBERC", "false")
-            .env("KUBECONFIG", &kubeconfig_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&job_dir);
-                return (
-                    KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("failed to spawn kubectl: {err}")),
-                    },
-                    false,
-                );
-            }
-        };
-
-        let mut cancelled = false;
-        let result = tokio::select! {
-            _ = async {
-                let _ = cancel.wait_for(|v| *v).await;
-            } => {
-                cancelled = true;
-                KubectlExecResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some("stopped by OneUptime".to_string()),
-                }
-            }
-            outcome = tokio::time::timeout(Duration::from_millis(job.timeout_ms), child.wait_with_output()) => {
-                match outcome {
-                    Ok(Ok(out)) => {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let stderr = String::from_utf8_lossy(&out.stderr);
-                        let formatted = format_kubectl_output(&stdout, &stderr, MAX_OUTPUT_BYTES);
-                        let code = out.status.code();
-                        let success = out.status.success();
-                        let err_msg = if success {
-                            None
-                        } else {
-                            let last = stderr
-                                .lines()
-                                .map(str::trim)
-                                .rfind(|l| !l.is_empty())
-                                .unwrap_or("kubectl exited with non-zero status");
-                            Some(last.chars().take(500).collect())
-                        };
-                        KubectlExecResult {
-                            success,
-                            output: formatted,
-                            exit_code: code,
-                            error_message: err_msg,
-                        }
-                    }
-                    Ok(Err(err)) => KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("failed to spawn kubectl: {err}")),
-                    },
-                    Err(_) => KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("kubectl timed out after {}ms", job.timeout_ms)),
-                    },
-                }
-            }
-        };
-
-        let _ = fs::remove_dir_all(&job_dir);
-        (result, cancelled)
+        report_of(captured.await, timeout)
     }
 
-    /// Removes any orphaned job directories left behind by a prior crashed process.
-    pub fn sweep_orphaned_job_dirs(&self) -> usize {
-        let parent = self.tmp_dir.join(JOB_DIR_PARENT_NAME);
-        let Ok(entries) = fs::read_dir(&parent) else {
-            return 0;
-        };
-        let mut removed = 0usize;
-        for entry in entries.flatten() {
-            if fs::remove_dir_all(entry.path()).is_ok() {
-                removed += 1;
-            }
-        }
-        removed
-    }
-}
-
-// ============================================================================
-// HTTP Ingest Client & Adaptive Long-Poll Collector Loop
-// ============================================================================
-
-/// HTTP client for `/kubernetes-ai-agent-ingest/*`.
-#[derive(Clone)]
-pub struct K8sAiIngestClient {
-    base_url: String,
-    api_key: String,
-    user_agent: String,
-    http: Client,
-}
-
-impl std::fmt::Debug for K8sAiIngestClient {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("K8sAiIngestClient")
-            .field("base_url", &self.base_url)
-            .field("api_key", &"[REDACTED]")
-            .field("user_agent", &self.user_agent)
-            .finish_non_exhaustive()
-    }
-}
-
-impl K8sAiIngestClient {
-    /// Creates a new client using manual redirects (`redirect::Policy::none()`), honoring
-    /// separate `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` settings.
-    pub fn new_with_proxies(
-        oneuptime_url: &str,
-        api_key: impl Into<String>,
-        agent_version: &str,
-        http_proxy: Option<&str>,
-        https_proxy: Option<&str>,
-        no_proxy: Option<&str>,
-    ) -> AgentResult<Self> {
-        let http = build_http_client_with_proxy(
-            http_proxy,
-            https_proxy,
-            no_proxy,
-            Duration::from_secs(60),
-            false,
-        )?;
-        Ok(Self {
-            base_url: format!(
-                "{}{K8S_AI_INGEST_PATH}",
-                oneuptime_url.trim_end_matches('/')
-            ),
-            api_key: api_key.into(),
-            user_agent: format!("oneuptime-kubernetes-ai-agent/{agent_version}"),
-            http,
-        })
-    }
-
-    /// Creates a new client using manual redirects (`redirect::Policy::none()`).
-    pub fn new(
-        oneuptime_url: &str,
-        api_key: impl Into<String>,
-        agent_version: &str,
-        proxy_url: Option<&str>,
-    ) -> AgentResult<Self> {
-        let http = build_http_client(proxy_url, Duration::from_secs(60), false)?;
-        Ok(Self {
-            base_url: format!(
-                "{}{K8S_AI_INGEST_PATH}",
-                oneuptime_url.trim_end_matches('/')
-            ),
-            api_key: api_key.into(),
-            user_agent: format!("oneuptime-kubernetes-ai-agent/{agent_version}"),
-            http,
-        })
-    }
-
-    /// Issues one classified JSON POST (optionally gzipping payloads > 1 KiB).
-    pub async fn post_json(
+    /// The kubeconfig of one command, which only the agent's own user may read.
+    fn write_kubeconfig(
         &self,
-        path: &str,
-        body: &Value,
-        extra_token: Option<&str>,
-        gzip_if_large: bool,
-    ) -> IngestResponse {
-        let url = format!("{}{path}", self.base_url);
-        // A `Value` always serializes; its Display is the compact JSON encoding.
-        let raw = body.to_string().into_bytes();
-        let gzipped = if gzip_if_large && raw.len() > GZIP_MIN_PAYLOAD_BYTES {
-            gzip_bytes(&raw).ok()
+        paths: &JobPaths<'_>,
+        (host, port): &(String, String),
+    ) -> io::Result<String> {
+        let path = paths.job.path().join("config");
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let namespace = self.pod_namespace.as_deref();
+        let config = build_in_cluster_kubeconfig(host, port, namespace, &self.service_account);
+        options.open(&path)?.write_all(config.as_bytes())?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// All of the environment kubectl gets.
+    fn command_environment(
+        &self,
+        paths: &JobPaths<'_>,
+        kubeconfig: String,
+    ) -> Vec<(String, String)> {
+        let home = paths.job.home().to_string_lossy().into_owned();
+        let cache = paths.private_dir("cache").unwrap_or(paths.job.home());
+        let cache = cache.to_string_lossy().into_owned();
+        [
+            ("PATH", self.spawn_path.clone()),
+            ("HOME", home),
+            ("KUBECACHEDIR", cache),
+            ("KUBERC", "off".to_string()),
+            ("KUBECTL_KUBERC", "false".to_string()),
+            ("KUBECONFIG", kubeconfig),
+        ]
+        .map(|(name, value)| (name.to_string(), value))
+        .to_vec()
+    }
+
+    /// Removes the directories of commands a former life of the agent left behind.
+    pub(crate) fn sweep_orphaned_job_dirs(&self) -> usize {
+        sweep_orphaned_job_dirs_in(&self.tmp_dir.join(JOB_DIR_PARENT_NAME))
+    }
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether the command sets a bound of its own to how long kubectl waits for an answer.
+fn names_a_request_timeout(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let flag = arg.replace('_', "-");
+        flag == "--request-timeout" || flag.starts_with("--request-timeout=")
+    })
+}
+
+/// What kubectl did, as OneUptime stores it. A command that was cut off begins with "Killed (",
+/// by which OneUptime knows that it ran.
+fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
+    if let Some(problem) = captured.setup_error {
+        return JobReport::never_started(format!(
+            "Could not prepare a private directory for kubectl: {problem}"
+        ));
+    }
+    if let Some((is_missing, problem)) = captured.spawn_error {
+        return JobReport::never_started(if is_missing {
+            "kubectl is not installed in this container. Use the oneuptime/kubernetes-ai-agent image, which includes kubectl.".to_string()
         } else {
-            None
-        };
-        // Only claim `Content-Encoding: gzip` when the body really is gzipped.
-        let use_gzip = gzipped.is_some();
-        let wire = gzipped.unwrap_or(raw);
-        let mut req = self
-            .http
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .header("User-Agent", &self.user_agent)
-            .body(wire);
-        if use_gzip {
-            req = req.header("Content-Encoding", "gzip");
-        }
-        if let Some(tok) = extra_token {
-            req = req.header("x-oneuptime-token", tok);
-        }
-        match req.send().await {
-            Ok(resp) => {
-                let status = resp.status().as_u16();
-                let ct = resp
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .map(ToString::to_string);
-                let ra = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .map(ToString::to_string);
-                let loc = resp
-                    .headers()
-                    .get("location")
-                    .and_then(|v| v.to_str().ok())
-                    .map(ToString::to_string);
-                let text = resp.text().await.unwrap_or_default();
-                classify_ingest_response(
-                    status,
-                    ct.as_deref(),
-                    &text,
-                    ra.as_deref(),
-                    loc.as_deref(),
-                )
-            }
-            Err(err) => IngestResponse {
-                kind: IngestOutcomeKind::Transient,
-                status: None,
-                body: None,
-                message: format!("Could not reach OneUptime at {}: {err}", self.base_url),
-                retry_after_seconds: None,
-            },
-        }
-    }
-
-    /// `POST /register` with `x-oneuptime-token`.
-    pub async fn register(
-        &self,
-        cluster_name: &str,
-        agent_version: &str,
-        previous_agent_key: Option<&str>,
-        posture: &K8sAgentPosture,
-    ) -> IngestResponse {
-        let mut body = json!({
-            "clusterName": cluster_name,
-            "agentVersion": agent_version,
-            "posture": posture,
+            format!("Could not start kubectl: {problem}")
         });
-        if let Some(prev) = previous_agent_key {
-            body["previousAgentKey"] = json!(prev);
-        }
-        self.post_json("/register", &body, Some(&self.api_key), false)
-            .await
     }
-
-    /// `POST /heartbeat`.
-    pub async fn heartbeat(
-        &self,
-        creds: &K8sAiCredentials,
-        agent_version: &str,
-        posture: &K8sAgentPosture,
-    ) -> IngestResponse {
-        let body = json!({
-            "agentId": creds.agent_id,
-            "agentKey": creds.agent_key,
-            "agentVersion": agent_version,
-            "posture": posture,
-        });
-        self.post_json("/heartbeat", &body, None, false).await
-    }
-
-    /// `POST /claim-next-job` with optional long-poll `waitSeconds`.
-    pub async fn claim_next_job(
-        &self,
-        creds: &K8sAiCredentials,
-        wait_seconds: u64,
-    ) -> IngestResponse {
-        let mut body = json!({
-            "agentId": creds.agent_id,
-            "agentKey": creds.agent_key,
-        });
-        if wait_seconds > 0 {
-            body["waitSeconds"] = json!(wait_seconds);
-        }
-        self.post_json("/claim-next-job", &body, None, false).await
-    }
-
-    /// `POST /job/:id/heartbeat`.
-    pub async fn job_heartbeat(&self, creds: &K8sAiCredentials, job_id: &str) -> IngestResponse {
-        let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
-        let body = json!({ "agentId": creds.agent_id, "agentKey": creds.agent_key });
-        self.post_json(&format!("/job/{enc}/heartbeat"), &body, None, false)
-            .await
-    }
-
-    /// `POST /job/:id/result` (gzips payloads > 1 KiB and automatically retries uncompressed
-    /// if an older server refuses gzipped JSON with 400/401/403/415).
-    pub async fn submit_job_result(
-        &self,
-        creds: &K8sAiCredentials,
-        job_id: &str,
-        result: &KubectlExecResult,
-    ) -> IngestResponse {
-        let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
-        let path = format!("/job/{enc}/result");
-        let mut obj = Map::new();
-        obj.insert("agentId".to_string(), json!(creds.agent_id));
-        obj.insert("agentKey".to_string(), json!(creds.agent_key));
-        obj.insert("success".to_string(), json!(result.success));
-        obj.insert("output".to_string(), json!(result.output));
-        if let Some(code) = result.exit_code {
-            obj.insert("exitCode".to_string(), json!(code));
-        }
-        if let Some(ref msg) = result.error_message {
-            obj.insert("errorMessage".to_string(), json!(msg));
-        }
-        let body = Value::Object(obj);
-        let is_large = serde_json::to_vec(&body)
-            .map(|v| v.len() > GZIP_MIN_PAYLOAD_BYTES)
-            .unwrap_or(false);
-        let resp = self.post_json(&path, &body, None, is_large).await;
-        if is_large && refused_gzipped_body(&resp) {
-            return self.post_json(&path, &body, None, false).await;
-        }
-        resp
-    }
-
-    /// `POST /disconnect`.
-    pub async fn disconnect(&self, creds: &K8sAiCredentials) -> IngestResponse {
-        let body = json!({ "agentId": creds.agent_id, "agentKey": creds.agent_key });
-        self.post_json("/disconnect", &body, None, false).await
+    let (stdout, stderr) = (&captured.stdout, &captured.stderr);
+    let output = format_streams(
+        stdout,
+        (stderr, captured.stderr_truncated),
+        MAX_OUTPUT_BYTES,
+    );
+    let error_message = if captured.timed_out {
+        let has_printed = !stdout.trim().is_empty() || !stderr.trim().is_empty();
+        Some(if has_printed {
+            describe_kill(timeout, true, "kubectl")
+        } else {
+            format!("Killed (timeout {}ms): kubectl produced no output at all, so the in-cluster Kubernetes API server is probably unreachable from this agent. Check network policies that apply to the agent's pod.", timeout.as_millis())
+        })
+    } else if captured.signaled {
+        Some("Killed (by a signal): kubectl did not come to its end.".to_string())
+    } else if captured.exit_code == Some(0) {
+        None
+    } else {
+        let code = captured.exit_code;
+        let code = code.map_or_else(|| "?".to_string(), |code| code.to_string());
+        let reason = last_stderr_line(stderr);
+        let reason = Some(reason).filter(|reason| !reason.is_empty());
+        let reason = reason
+            .map(|reason| format!(": {reason}"))
+            .unwrap_or_default();
+        Some(format!("Exit code {code}{reason}"))
+    };
+    JobReport {
+        success: error_message.is_none(),
+        output,
+        exit_code: captured.exit_code,
+        error_message,
     }
 }
 
@@ -1177,50 +701,6 @@ fn parse_claim_wait_seconds(raw: Option<&str>) -> u64 {
     raw.parse::<u64>()
         .unwrap_or(u64::MAX)
         .min(MAX_CLAIM_WAIT_SECONDS)
-}
-
-/// Adaptive long-poll wait controller (halves wait on mid-wait proxy timeout down to 5s then 0).
-#[derive(Debug, Clone)]
-pub struct AdaptiveClaimWait {
-    configured_secs: u64,
-    current_secs: u64,
-    cut_at: Option<Instant>,
-}
-
-impl AdaptiveClaimWait {
-    /// Creates a controller initialized to `configured_secs`.
-    pub fn new(configured_secs: u64) -> Self {
-        Self {
-            configured_secs,
-            current_secs: configured_secs,
-            cut_at: None,
-        }
-    }
-
-    /// Returns the `waitSeconds` to send on the next claim (restores full wait after 1h).
-    pub fn next_wait_seconds(&mut self, now: Instant) -> u64 {
-        if let Some(cut) = self.cut_at {
-            if now.saturating_duration_since(cut) >= Duration::from_secs(3600) {
-                self.current_secs = self.configured_secs;
-                self.cut_at = None;
-            }
-        }
-        self.current_secs
-    }
-
-    /// Records a failed long-poll claim; halves wait when failure happened after >= 5s.
-    pub fn note_failed(&mut self, wait_secs: u64, elapsed: Duration, now: Instant) {
-        if wait_secs == 0 || elapsed < Duration::from_secs(MIN_CLAIM_WAIT_SECONDS) {
-            return;
-        }
-        let halved = wait_secs / 2;
-        self.current_secs = if halved >= MIN_CLAIM_WAIT_SECONDS {
-            halved
-        } else {
-            0
-        };
-        self.cut_at = Some(now);
-    }
 }
 
 /// Resolves the Kubernetes AI agent cluster name (`ONEUPTIME_KUBERNETES_CLUSTER_NAME`
@@ -1251,8 +731,8 @@ fn parse_interval_ms(env: &EnvSource, key: &str, default_ms: u64, min_ms: u64) -
 pub struct K8sAiCollector {
     poll_interval_override: Option<Duration>,
     heartbeat_interval_override: Option<Duration>,
-    job_heartbeat_interval: Duration,
-    result_retry_base_delay: Duration,
+    renew_every: Duration,
+    registration: RegistrationPace,
     service_account_override: Option<ServiceAccountPaths>,
     kubectl_binary_override: Option<String>,
     /// Where the commands' private job directories go, and are swept from (a test's own, so
@@ -1272,8 +752,8 @@ impl K8sAiCollector {
         Self {
             poll_interval_override: None,
             heartbeat_interval_override: None,
-            job_heartbeat_interval: DEFAULT_JOB_HEARTBEAT_INTERVAL,
-            result_retry_base_delay: Duration::from_secs(1),
+            renew_every: DEFAULT_JOB_HEARTBEAT_INTERVAL,
+            registration: RegistrationPace::default(),
             service_account_override: None,
             kubectl_binary_override: None,
             job_dir_tmp_override: None,
@@ -1290,19 +770,19 @@ impl K8sAiCollector {
     ) -> Self {
         self.poll_interval_override = Some(poll_interval);
         self.heartbeat_interval_override = Some(heartbeat_interval);
-        self.job_heartbeat_interval = poll_interval.max(Duration::from_millis(20));
-        self.result_retry_base_delay = Duration::from_millis(10);
+        self.renew_every = poll_interval.max(Duration::from_millis(20));
+        self.registration = RegistrationPace {
+            first_retry: poll_interval,
+            retry: poll_interval,
+            waiting: poll_interval,
+            refused: poll_interval,
+            ..RegistrationPace::default()
+        };
         // A test's own temporary directory holds its jobs: the collector sweeps the job
         // directories it finds at start-up and shutdown, and another test's would be among them.
         self.job_dir_tmp_override = sa.token.parent().map(Path::to_path_buf);
         self.service_account_override = Some(sa);
         self.kubectl_binary_override = Some(kubectl_binary.into());
-        self
-    }
-
-    /// Overrides the in-flight job lease renewal interval (for fast unit tests).
-    pub fn with_job_heartbeat_interval(mut self, interval: Duration) -> Self {
-        self.job_heartbeat_interval = interval;
         self
     }
 
@@ -1390,190 +870,6 @@ impl K8sAiCollector {
         };
         (executor, posture)
     }
-
-    async fn try_register_once(
-        ctx: &CollectorContext,
-        client: &K8sAiIngestClient,
-        last_key: &mut Option<String>,
-        posture: &K8sAgentPosture,
-        register_failures: &mut u32,
-        poll_interval: Duration,
-    ) -> Result<K8sAiCredentials, Duration> {
-        let cluster_name = posture.cluster_identifier.as_str();
-        let resp = client
-            .register(
-                cluster_name,
-                &ctx.config.agent_version,
-                last_key.as_deref(),
-                posture,
-            )
-            .await;
-        if resp.kind == IngestOutcomeKind::Ok {
-            if let Some(body) = resp.body {
-                if let (Some(id), Some(key)) = (
-                    body.get("agentId").and_then(Value::as_str),
-                    body.get("agentKey").and_then(Value::as_str),
-                ) {
-                    let c = K8sAiCredentials {
-                        agent_id: id.to_string(),
-                        agent_key: key.to_string(),
-                        cluster_id: body
-                            .get("clusterId")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string),
-                    };
-                    *last_key = Some(c.agent_key.clone());
-                    *register_failures = 0;
-                    ctx.health.set_agent_id(Some(c.agent_id.clone()));
-                    ctx.health.set_phase("running");
-                    ctx.health.set_api_missing(false);
-                    ctx.health.set_last_export_error(None);
-                    ctx.health.set_health(true, Vec::new());
-                    info!(agent_id = %c.agent_id, cluster = %cluster_name, "registered Kubernetes AI agent");
-                    return Ok(c);
-                }
-            }
-        }
-        *register_failures = register_failures.saturating_add(1);
-        ctx.health
-            .set_api_missing(resp.kind == IngestOutcomeKind::ApiMissing);
-        ctx.health.set_last_export_error(Some(resp.message.clone()));
-        let backoff = resp
-            .retry_after_seconds
-            .map(Duration::from_secs)
-            .unwrap_or_else(|| {
-                let shift = register_failures.saturating_sub(1).min(5);
-                poll_interval
-                    .saturating_mul(1u32 << shift)
-                    .min(Duration::from_secs(60))
-            });
-        warn!(
-            reason = %resp.message,
-            retry_in_ms = backoff.as_millis(),
-            "k8s-ai registration failed; retrying"
-        );
-        Err(backoff)
-    }
-
-    async fn execute_claimed_job(
-        &self,
-        exec_ctx: &K8sJobExecutionContext<'_>,
-        active: &K8sAiCredentials,
-        job: &ClaimedK8sJob,
-        shutdown: &mut watch::Receiver<bool>,
-    ) {
-        let ctx = exec_ctx.ctx;
-        let client = exec_ctx.client;
-        let executor = exec_ctx.executor;
-        let posture = exec_ctx.posture;
-        let heartbeat_interval = exec_ctx.heartbeat_interval;
-        ctx.health.set_running_job(Some(job.job_id.clone()));
-
-        // Initial lease check before spawning kubectl: honor stop: true or 404 immediately.
-        let pre_hb = client.job_heartbeat(active, &job.job_id).await;
-        if is_job_heartbeat_stop(&pre_hb) {
-            warn!(job_id = %job.job_id, "k8s-ai job stopped or lease lost before start; skipping");
-            ctx.health.set_running_job(None);
-            return;
-        }
-
-        // Spawn periodic lease renewal task while kubectl runs (default every 10s).
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (done_tx, mut done_rx) = watch::channel(false);
-        let hb_client = client.clone();
-        let hb_creds = active.clone();
-        let hb_job_id = job.job_id.clone();
-        let hb_cadence = self.job_heartbeat_interval;
-        let hb_agent_version = ctx.config.agent_version.clone();
-        let hb_posture = posture.clone();
-        let hb_handle = tokio::spawn(async move {
-            let mut job_hb_tick = tokio::time::interval(hb_cadence);
-            job_hb_tick.tick().await; // initial heartbeat already sent above
-            let mut agent_hb_at = Instant::now();
-            loop {
-                tokio::select! {
-                    _ = done_rx.changed() => break,
-                    _ = job_hb_tick.tick() => {
-                        let resp = hb_client.job_heartbeat(&hb_creds, &hb_job_id).await;
-                        if is_job_heartbeat_stop(&resp) {
-                            let _ = cancel_tx.send(true);
-                            break;
-                        }
-                        if resp.kind != IngestOutcomeKind::Ok {
-                            warn!(
-                                job_id = %hb_job_id,
-                                status = ?resp.status,
-                                msg = %resp.message,
-                                "k8s-ai periodic job heartbeat failed"
-                            );
-                        }
-                        if agent_hb_at.elapsed() >= heartbeat_interval {
-                            let hb_resp = hb_client
-                                .heartbeat(&hb_creds, &hb_agent_version, &hb_posture)
-                                .await;
-                            if hb_resp.kind != IngestOutcomeKind::Ok {
-                                warn!(
-                                    job_id = %hb_job_id,
-                                    status = ?hb_resp.status,
-                                    msg = %hb_resp.message,
-                                    "k8s-ai periodic agent heartbeat failed during job execution"
-                                );
-                            }
-                            agent_hb_at = Instant::now();
-                        }
-                    }
-                }
-            }
-        });
-
-        let (result, was_cancelled) = executor.execute_with_cancel(job, cancel_rx).await;
-        let _ = done_tx.send(true);
-        let _ = hb_handle.await;
-
-        if !was_cancelled {
-            // Retry result submission with backoff so transient errors never drop results.
-            for attempt in 0..MAX_RESULT_SUBMIT_ATTEMPTS {
-                let resp = client.submit_job_result(active, &job.job_id, &result).await;
-                if resp.kind == IngestOutcomeKind::Ok {
-                    break;
-                }
-                if resp.status == Some(404)
-                    || matches!(
-                        resp.kind,
-                        IngestOutcomeKind::Other | IngestOutcomeKind::Auth
-                    )
-                {
-                    warn!(job_id = %job.job_id, status = ?resp.status, msg = %resp.message, "k8s-ai job result permanently rejected");
-                    break;
-                }
-                if attempt + 1 < MAX_RESULT_SUBMIT_ATTEMPTS {
-                    let delay = resp
-                        .retry_after_seconds
-                        .map(Duration::from_secs)
-                        .unwrap_or_else(|| {
-                            self.result_retry_base_delay
-                                .saturating_mul(1u32 << attempt.min(4))
-                                .min(Duration::from_secs(15))
-                        });
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = shutdown.changed() => break,
-                    }
-                }
-            }
-        } else {
-            warn!(job_id = %job.job_id, "k8s-ai job cancelled during execution by stop signal");
-        }
-        ctx.health.set_running_job(None);
-    }
-}
-
-struct K8sJobExecutionContext<'a> {
-    ctx: &'a CollectorContext,
-    client: &'a K8sAiIngestClient,
-    executor: &'a KubectlExecutor,
-    posture: &'a K8sAgentPosture,
-    heartbeat_interval: Duration,
 }
 
 async fn enter_config_standby(
@@ -1597,11 +893,7 @@ impl Collector for K8sAiCollector {
         "k8s-ai"
     }
 
-    async fn run(
-        &self,
-        ctx: CollectorContext,
-        mut shutdown: watch::Receiver<bool>,
-    ) -> AgentResult<()> {
+    async fn run(&self, ctx: CollectorContext, shutdown: watch::Receiver<bool>) -> AgentResult<()> {
         let Some(oneuptime_url) = ctx.env.get_non_empty("ONEUPTIME_URL") else {
             return enter_config_standby(
                 &ctx,
@@ -1645,215 +937,47 @@ impl Collector for K8sAiCollector {
             .build_executor_and_posture(&ctx.env, &cluster_name)
             .await;
 
-        let client = match K8sAiIngestClient::new_with_proxies(
-            &oneuptime_url,
+        let settings = agent::AgentSettings {
+            oneuptime_url,
             api_key,
-            &ctx.config.agent_version,
-            ctx.config.http_proxy.as_deref(),
-            ctx.config.https_proxy.as_deref(),
-            ctx.config.no_proxy.as_deref(),
-        ) {
-            Ok(c) => c,
-            Err(err) => {
-                return enter_config_standby(
-                    &ctx,
-                    format!("invalid HTTP/proxy configuration: {err}"),
-                    shutdown,
-                )
-                .await;
-            }
+            claim_every: poll_interval,
+            claim_wait_seconds: claim_wait_secs,
+            heartbeat_every: heartbeat_interval,
+            renew_every: self.renew_every,
+            registration: self.registration.clone(),
         };
-
-        ctx.health.set_phase("registering");
-        let mut creds: Option<K8sAiCredentials> = None;
-        let mut last_key: Option<String> = None;
-        let mut wait_ctl = AdaptiveClaimWait::new(claim_wait_secs);
-        let mut last_hb = Instant::now();
-        let mut register_failures: u32 = 0;
-        let mut claim_failures: u32 = 0;
-        let mut consecutive_auth_rejections: u32 = 0;
-
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            if creds.is_none() {
-                match Self::try_register_once(
-                    &ctx,
-                    &client,
-                    &mut last_key,
-                    &posture,
-                    &mut register_failures,
-                    poll_interval,
-                )
-                .await
-                {
-                    Ok(c) => {
-                        consecutive_auth_rejections = 0;
-                        creds = Some(c);
-                        last_hb = Instant::now();
-                    }
-                    Err(backoff) => {
-                        tokio::select! {
-                            _ = tokio::time::sleep(backoff) => {}
-                            _ = shutdown.changed() => break,
-                        }
-                    }
-                }
-                continue;
-            }
-
-            let Some(active) = creds.clone() else {
-                continue;
-            };
-            if last_hb.elapsed() >= heartbeat_interval {
-                let hb = client
-                    .heartbeat(&active, &ctx.config.agent_version, &posture)
-                    .await;
-                last_hb = Instant::now();
-                if matches!(
-                    hb.kind,
-                    IngestOutcomeKind::Auth | IngestOutcomeKind::ApiMissing
-                ) {
-                    consecutive_auth_rejections = consecutive_auth_rejections.saturating_add(1);
-                    if consecutive_auth_rejections >= MAX_CONSECUTIVE_AUTH_REJECTIONS {
-                        creds = None;
-                        consecutive_auth_rejections = 0;
-                        ctx.health.set_agent_id(None);
-                        ctx.health.set_phase("registering");
-                        continue;
-                    }
-                } else if hb.kind == IngestOutcomeKind::Ok {
-                    consecutive_auth_rejections = 0;
-                }
-            }
-
-            let started = Instant::now();
-            let wsecs = wait_ctl.next_wait_seconds(started);
-            let claim = client.claim_next_job(&active, wsecs).await;
-            if matches!(
-                claim.kind,
-                IngestOutcomeKind::Auth | IngestOutcomeKind::ApiMissing
-            ) {
-                consecutive_auth_rejections = consecutive_auth_rejections.saturating_add(1);
-                if consecutive_auth_rejections >= MAX_CONSECUTIVE_AUTH_REJECTIONS {
-                    creds = None;
-                    consecutive_auth_rejections = 0;
-                    ctx.health.set_agent_id(None);
-                    ctx.health.set_phase("registering");
-                    continue;
-                }
-                let delay = claim
-                    .retry_after_seconds
-                    .map(Duration::from_secs)
-                    .unwrap_or(poll_interval);
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = shutdown.changed() => break,
-                }
-                continue;
-            }
-            if claim.kind != IngestOutcomeKind::Ok {
-                claim_failures = claim_failures.saturating_add(1);
-                wait_ctl.note_failed(wsecs, started.elapsed(), Instant::now());
-                let backoff = claim
-                    .retry_after_seconds
-                    .map(Duration::from_secs)
-                    .unwrap_or_else(|| {
-                        let shift = claim_failures.saturating_sub(1).min(4);
-                        poll_interval
-                            .saturating_mul(1u32 << shift)
-                            .min(Duration::from_secs(30))
-                    });
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff) => {}
-                    _ = shutdown.changed() => break,
-                }
-                continue;
-            }
-            claim_failures = 0;
-            consecutive_auth_rejections = 0;
-
-            if let Some(raw_job) = claim
-                .body
-                .as_ref()
-                .and_then(|b| b.get("job"))
-                .filter(|v| !v.is_null())
-            {
-                if let Some(job) = parse_claimed_k8s_job(raw_job) {
-                    let exec_ctx = K8sJobExecutionContext {
-                        ctx: &ctx,
-                        client: &client,
-                        executor: &executor,
-                        posture: &posture,
-                        heartbeat_interval,
-                    };
-                    self.execute_claimed_job(&exec_ctx, &active, &job, &mut shutdown)
-                        .await;
-                    continue;
-                }
-            }
-
-            let delay = claim
-                .body
-                .as_ref()
-                .and_then(|b| b.get("pollAfterSeconds"))
-                .and_then(Value::as_u64)
-                .filter(|&s| s > 0)
-                .map(|s| Duration::from_secs(s.min(MAX_POLL_AFTER_SECONDS)))
-                .unwrap_or(poll_interval);
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = shutdown.changed() => break,
-            }
-        }
-
-        if let Some(active) = creds {
-            ctx.health.set_phase("stopping");
-            let resp = client.disconnect(&active).await;
-            if resp.kind != IngestOutcomeKind::Ok {
-                warn!(
-                    status = ?resp.status,
-                    msg = %resp.message,
-                    "k8s-ai agent disconnect notification failed during shutdown"
-                );
-            }
-        }
-        let _ = executor.sweep_orphaned_job_dirs();
-        Ok(())
+        agent::run(&ctx, settings, executor, posture, shutdown).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_agent::ingest::{
+        classify_ingest_response, refused_gzipped_body, Ingest, IngestCall, IngestOutcomeKind,
+    };
+    use crate::ai_agent::pacing::AdaptiveClaimWait;
     use crate::config::{AgentRuntimeConfig, CollectorKind};
+    use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::resource_ai::AgentAiFixesMode;
     use crate::test_support::{joined, write_script, LogCapture};
     use axum::http::HeaderMap;
     use axum::routing::post;
     use axum::Router;
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
+    use serde_json::json;
     use std::future::IntoFuture;
     use std::io::Read;
     use std::net::SocketAddr;
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tempfile::tempdir;
     use tokio::net::TcpListener;
+    use tokio::time::Instant;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    /// What an agent that was told nothing reports.
-    const UNTOLD: AgentAiSettings = AgentAiSettings {
-        investigation: true,
-        fixes: AgentAiFixesMode::Disabled,
-        is_configured: false,
-    };
 
     /// Serves `app` on an ephemeral loopback port for the rest of the test.
     async fn serve(app: Router) -> Result<SocketAddr, Box<dyn std::error::Error>> {
@@ -1902,14 +1026,6 @@ mod tests {
         })
     }
 
-    fn test_creds() -> K8sAiCredentials {
-        K8sAiCredentials {
-            agent_id: "a1".to_string(),
-            agent_key: "k1".to_string(),
-            cluster_id: None,
-        }
-    }
-
     #[test]
     fn classify_falls_back_to_the_status_when_the_body_has_no_message() {
         let auth = classify_ingest_response(401, Some("application/json"), "{}", None, None);
@@ -1917,7 +1033,7 @@ mod tests {
         assert_eq!(auth.message, "HTTP 401");
         let other = classify_ingest_response(422, Some("application/json"), "{}", None, None);
         assert_eq!(other.kind, IngestOutcomeKind::Other);
-        assert_eq!(other.message, "OneUptime answered HTTP 422: HTTP 422");
+        assert_eq!(other.message, "OneUptime answered HTTP 422");
     }
 
     #[test]
@@ -2024,17 +1140,14 @@ mod tests {
         assert!(!res.success);
         let msg = res.error_message.ok_or("setup error")?;
         assert!(
-            msg.starts_with("could not prepare ephemeral kubeconfig:"),
+            msg.starts_with("Could not prepare a private directory for kubectl:"),
             "{msg}"
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn ingest_client_surfaces_retry_after_redirects_and_omits_missing_exit_codes(
-    ) -> TestResult {
-        let results = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let sink = results.clone();
+    async fn a_redirect_is_not_followed_and_names_the_setting_of_the_chart() -> TestResult {
         let app = Router::new()
             .route(
                 "/kubernetes-ai-agent-ingest/claim-next-job",
@@ -2054,61 +1167,23 @@ mod tests {
                         [("location", "https://elsewhere.test/login")],
                     )
                 }),
-            )
-            .route(
-                "/kubernetes-ai-agent-ingest/job/{id}/result",
-                post(move |axum::Json(body): axum::Json<Value>| {
-                    let sink = sink.clone();
-                    async move {
-                        sink.lock().push(body);
-                        axum::Json(json!({"ok": true}))
-                    }
-                }),
             );
-        let base_url = format!("http://{}", serve(app).await?);
-        let client = K8sAiIngestClient::new(&base_url, "k", "1.0", None)?;
-        let creds = test_creds();
-
-        let throttled = client.claim_next_job(&creds, 0).await;
+        let client = agent::ingest_client(
+            &format!("http://{}", serve(app).await?),
+            "k",
+            "1.0",
+            build_http_client(None, Duration::from_secs(5), false)?,
+        );
+        let throttled = IngestCall::new("/claim-next-job", json!({}));
+        let throttled = client.post(throttled).await;
         assert_eq!(throttled.kind, IngestOutcomeKind::Transient);
-        assert_eq!(throttled.retry_after_seconds, Some(7));
+        assert_eq!(throttled.retry_after, Some(Duration::from_secs(7)));
 
-        let posture = K8sAgentPosture {
-            cluster_identifier: "c1".to_string(),
-            in_cluster: false,
-            allow_writes: false,
-            allow_node_operations: false,
-            write_namespaces: Vec::new(),
-            pod_namespace: None,
-            kubectl_version: None,
-            agent_chart_version: None,
-            ai_settings: UNTOLD,
-        };
-        let moved = client.heartbeat(&creds, "1.0", &posture).await;
+        let moved = client.post(IngestCall::new("/heartbeat", json!({}))).await;
         assert_eq!(moved.kind, IngestOutcomeKind::Other);
         assert_eq!(
             moved.message,
-            "OneUptime answered with a redirect (HTTP 302 to https://elsewhere.test/login)"
-        );
-
-        let timed_out = KubectlExecResult {
-            success: false,
-            output: String::new(),
-            exit_code: None,
-            error_message: Some("kubectl timed out after 50ms".to_string()),
-        };
-        let stored = client.submit_job_result(&creds, "j/1", &timed_out).await;
-        assert_eq!(stored.kind, IngestOutcomeKind::Ok);
-        let body = results.lock().first().cloned().ok_or("result body")?;
-        assert_eq!(
-            body,
-            json!({
-                "agentId": "a1",
-                "agentKey": "k1",
-                "success": false,
-                "output": "",
-                "errorMessage": "kubectl timed out after 50ms"
-            })
+            "OneUptime answered with a redirect (HTTP 302 to https://elsewhere.test/login). Set ONEUPTIME_URL (oneuptime.url on the chart) to the address it redirects to."
         );
         Ok(())
     }
@@ -2321,8 +1396,8 @@ mod tests {
                 None,
                 None
             )
-            .retry_after_seconds,
-            Some(12)
+            .retry_after,
+            Some(Duration::from_secs(12))
         );
         assert_eq!(
             classify_ingest_response(
@@ -2561,27 +1636,6 @@ mod tests {
             );
 
         let base_url = format!("http://{}", serve(app).await?);
-
-        // Test large gzipped result fallback directly too
-        let client = K8sAiIngestClient::new(&base_url, "ing-key", "18.7.0", None)?;
-        let creds = K8sAiCredentials {
-            agent_id: "ag-1".to_string(),
-            agent_key: "key-1".to_string(),
-            cluster_id: None,
-        };
-        let big_resp = client
-            .submit_job_result(
-                &creds,
-                "job-big",
-                &KubectlExecResult {
-                    success: true,
-                    output: "x".repeat(2048),
-                    exit_code: Some(0),
-                    error_message: None,
-                },
-            )
-            .await;
-        assert_eq!(big_resp.kind, IngestOutcomeKind::Ok);
 
         // Run collector loop end-to-end
         let mut env = EnvSource::new();
@@ -2845,10 +1899,9 @@ mod tests {
         timeout_job.timeout_ms = 50;
         let to_out = exec.execute(&timeout_job).await;
         assert!(!to_out.success);
-        assert!(to_out
-            .error_message
-            .as_deref()
-            .is_some_and(|m| m.contains("timed out")));
+        assert!(to_out.error_message.as_deref().is_some_and(
+            |m| m.starts_with("Killed (timeout 50ms): kubectl produced no output at all")
+        ));
 
         // Spawn error
         exec.kubectl_binary = "/nonexistent-kubectl-binary-xyz".to_string();
@@ -2866,94 +1919,6 @@ mod tests {
             }
             .sweep_orphaned_job_dirs(),
             0
-        );
-
-        // IngestClient: gzip rejected with 415 -> retries uncompressed, plus register w/ previous_agent_key & transport error
-        let saw_plain = Arc::new(Mutex::new(false));
-        let sp = Arc::clone(&saw_plain);
-        let fallback_app = Router::new()
-            .route(
-                "/kubernetes-ai-agent-ingest/job/j1/result",
-                post(move |headers: axum::http::HeaderMap| {
-                    let sp = Arc::clone(&sp);
-                    async move {
-                        if headers.get("content-encoding").is_some() {
-                            (
-                                axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                                axum::Json(json!({"error": "no gzip"})),
-                            )
-                        } else {
-                            *sp.lock() = true;
-                            (axum::http::StatusCode::OK, axum::Json(json!({"ok": true})))
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/kubernetes-ai-agent-ingest/register",
-                post(|| async { axum::Json(json!({"agentId": "a1", "agentKey": "k1"})) }),
-            )
-            .route(
-                "/kubernetes-ai-agent-ingest/heartbeat",
-                post(|| async { axum::Json(json!({"ok": true})) }),
-            )
-            .route(
-                "/kubernetes-ai-agent-ingest/job/j1/heartbeat",
-                post(|| async { axum::Json(json!({"ok": true})) }),
-            );
-        let a = serve(fallback_app).await?;
-        let client = K8sAiIngestClient::new(&format!("http://{a}"), "k", "1.0", None)?;
-        let creds = K8sAiCredentials {
-            agent_id: "a1".to_string(),
-            agent_key: "k1".to_string(),
-            cluster_id: None,
-        };
-        let posture = K8sAgentPosture {
-            cluster_identifier: "c1".to_string(),
-            in_cluster: true,
-            allow_writes: false,
-            allow_node_operations: false,
-            write_namespaces: Vec::new(),
-            pod_namespace: Some("oneuptime".to_string()),
-            kubectl_version: Some("v1.31.0".to_string()),
-            agent_chart_version: None,
-            ai_settings: UNTOLD,
-        };
-        assert_eq!(
-            client
-                .register("c1", "1.0", Some("prev-key"), &posture)
-                .await
-                .kind,
-            IngestOutcomeKind::Ok
-        );
-        assert_eq!(
-            client.heartbeat(&creds, "1.0", &posture).await.kind,
-            IngestOutcomeKind::Ok
-        );
-        assert_eq!(
-            client.job_heartbeat(&creds, "j1").await.kind,
-            IngestOutcomeKind::Ok
-        );
-        let fb_res = client
-            .submit_job_result(
-                &creds,
-                "j1",
-                &KubectlExecResult {
-                    success: false,
-                    output: "z".repeat(2048),
-                    exit_code: Some(1),
-                    error_message: Some("err".to_string()),
-                },
-            )
-            .await;
-        assert_eq!(fb_res.kind, IngestOutcomeKind::Ok);
-        assert!(*saw_plain.lock());
-
-        // Transport error -> Transient
-        let dead = K8sAiIngestClient::new("http://127.0.0.1:1", "k", "1.0", None)?;
-        assert_eq!(
-            dead.claim_next_job(&creds, 0).await.kind,
-            IngestOutcomeKind::Transient
         );
 
         // Collector default & missing key / missing CLUSTER_NAME / write-flag env parsing
@@ -3000,8 +1965,8 @@ mod tests {
         .is_some());
         assert_eq!(
             classify_ingest_response(429, Some("application/json"), "{}", Some("12"), None)
-                .retry_after_seconds,
-            Some(12)
+                .retry_after,
+            Some(Duration::from_secs(12))
         );
         assert!(classify_ingest_response(
             500,
@@ -3017,11 +1982,6 @@ mod tests {
                 .message
                 .contains("502")
         );
-        assert_eq!(
-            dead.claim_next_job(&creds, 10).await.kind,
-            IngestOutcomeKind::Transient
-        );
-
         let def_col = K8sAiCollector::default();
         assert_eq!(def_col.name(), "k8s-ai");
         let empty_env = Arc::new(EnvSource::new());
@@ -3073,25 +2033,13 @@ mod tests {
     }
 
     #[test]
-    fn k8s_ai_secrets_are_redacted_in_debug() -> Result<(), Box<dyn std::error::Error>> {
-        let creds = K8sAiCredentials {
-            agent_id: "agent-1".to_string(),
-            agent_key: "k8s-ai-agent-secret-999".to_string(),
-            cluster_id: Some("cluster-1".to_string()),
-        };
-        let creds_dbg = format!("{creds:?}");
-        assert!(creds_dbg.contains("[REDACTED]"));
-        assert!(!creds_dbg.contains("k8s-ai-agent-secret-999"));
-
-        let client = K8sAiIngestClient::new(
-            "https://oneuptime.example.com",
-            "k8s-ai-api-secret-888",
-            "1.0.0",
-            None,
-        )?;
-        let client_dbg = format!("{client:?}");
-        assert!(client_dbg.contains("[REDACTED]"));
-        assert!(!client_dbg.contains("k8s-ai-api-secret-888"));
+    fn the_api_key_never_shows_in_debug_output() -> TestResult {
+        let http = build_http_client(None, Duration::from_secs(5), false)?;
+        let url = "https://oneuptime.example.com";
+        let client = agent::ingest_client(url, "k8s-ai-api-secret-888", "1.0.0", http);
+        let shown = format!("{client:?}");
+        assert!(shown.contains("[REDACTED]"));
+        assert!(!shown.contains("k8s-ai-api-secret-888"));
         Ok(())
     }
 
@@ -3130,8 +2078,8 @@ mod tests {
             json!({ "investigation": false, "fixes": "Disabled", "isConfigured": true })
         );
 
-        // 3. Long-running kubectl job receives periodic lease renewals AND is killed on `stop: true`,
-        // while a second job retries result submission after a transient 503.
+        // 3. Told to stop a command that already runs, the agent leaves it to finish and reports
+        // it (#18255); the report of a second job is sent again after a transient 503.
         let dir = tempfile::tempdir()?;
         let sa = ServiceAccountPaths {
             token: dir.path().join("token"),
@@ -3144,7 +2092,7 @@ mod tests {
         let fake_kubectl = dir.path().join("kubectl-slow-and-fast");
         write_script(
             &fake_kubectl,
-            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"slow-pod\" ]; then sleep 120; echo slow-done; exit 0; fi\n  if [ \"$a\" = \"--client\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\ndone\necho fast-ok\n",
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"slow-pod\" ]; then sleep 0.5; echo slow-done; exit 0; fi\n  if [ \"$a\" = \"--client\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\ndone\necho fast-ok\n",
         )?;
 
         let claim_n = Arc::new(AtomicUsize::new(0));
@@ -3188,7 +2136,6 @@ mod tests {
                                     "jobId": "job-slow",
                                     "origin": "AiInvestigation",
                                     "stepType": "Kubectl",
-                                    // Longer than the test waits: only the stop ends it.
                                     "timeoutInMs": 120000,
                                     "payload": {
                                         "clusterIdentifier": "prod-stop",
@@ -3219,7 +2166,7 @@ mod tests {
                     async move {
                         if id == "job-slow" {
                             let n = hsn.fetch_add(1, Ordering::SeqCst);
-                            // Initial heartbeat ok, second renewal sends stop: true!
+                            // OneUptime says to stop once the command runs.
                             if n >= 1 {
                                 return axum::Json(json!({"stop": true}));
                             }
@@ -3279,19 +2226,16 @@ mod tests {
             health: Arc::new(HealthState::new("test")),
             http: build_http_client(None, Duration::from_secs(5), true)?,
         };
-        let col = K8sAiCollector::new()
-            .with_test_overrides(
-                Duration::from_millis(20),
-                Duration::from_secs(5),
-                sa,
-                fake_kubectl.to_string_lossy(),
-            )
-            .with_job_heartbeat_interval(Duration::from_millis(40));
+        let col = K8sAiCollector::new().with_test_overrides(
+            Duration::from_millis(20),
+            Duration::from_secs(5),
+            sa,
+            fake_kubectl.to_string_lossy(),
+        );
         let (tx, rx) = watch::channel(false);
         let h = tokio::spawn(async move { col.run(ctx, rx).await });
         // The event itself, however long a loaded machine takes to get there: the fast job's second
-        // result attempt. Jobs run one at a time, so by then the slow job has ended - stopped at its
-        // second renewal, or not, which the assertions below say.
+        // report. Jobs run one at a time, so by then the slow job has ended.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while result_fast_n.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -3307,9 +2251,13 @@ mod tests {
             slow_result_body.lock(),
             result_fast_n.load(Ordering::SeqCst)
         );
-        // Stopped slow job renewed lease, was killed early, and never submitted a stale result.
         assert!(hb_slow_n.load(Ordering::SeqCst) >= 2, "{counts}");
-        assert_eq!(result_slow_seen.load(Ordering::SeqCst), 0, "{counts}");
+        assert_eq!(result_slow_seen.load(Ordering::SeqCst), 1, "{counts}");
+        let slow = slow_result_body.lock().clone();
+        assert!(
+            slow.contains("slow-done") && slow.contains("\"exitCode\":0"),
+            "{counts}"
+        );
         // Fast job retried result submission after 503 and succeeded on attempt 2.
         assert_eq!(result_fast_n.load(Ordering::SeqCst), 2, "{counts}");
         // Posture included kubectlVersion, agentChartVersion, and aiSettings.
@@ -3533,14 +2481,12 @@ mod tests {
             health: Arc::new(HealthState::new("test")),
             http: build_http_client(None, Duration::from_secs(5), true)?,
         };
-        let col = K8sAiCollector::new()
-            .with_test_overrides(
-                Duration::from_millis(20),
-                Duration::from_millis(60),
-                sa,
-                fake_kubectl.to_string_lossy(),
-            )
-            .with_job_heartbeat_interval(Duration::from_millis(60));
+        let col = K8sAiCollector::new().with_test_overrides(
+            Duration::from_millis(20),
+            Duration::from_millis(60),
+            sa,
+            fake_kubectl.to_string_lossy(),
+        );
         let (tx, rx) = watch::channel(false);
         let h = tokio::spawn(async move { col.run(ctx, rx).await });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -3561,9 +2507,10 @@ mod tests {
 
         let captured = logs.text()?;
         for expected in [
-            "k8s-ai periodic job heartbeat failed",
-            "k8s-ai periodic agent heartbeat failed during job execution",
-            "k8s-ai agent disconnect notification failed during shutdown",
+            "Could not tell OneUptime the command is starting; running it anyway.",
+            "Could not tell OneUptime that the command still runs",
+            "Heartbeat failed: ",
+            "Could not sign off from OneUptime",
         ] {
             assert!(
                 captured.contains(expected),
