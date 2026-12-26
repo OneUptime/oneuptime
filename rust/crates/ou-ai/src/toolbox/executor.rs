@@ -291,6 +291,18 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
+    /// The rows of `query`, held to the project and to what the caller may read.
+    pub(super) async fn run_ch_select(&self, query: &ChSelectQuery) -> Result<Vec<Value>, String> {
+        let Some(ch) = &self.clickhouse else {
+            return Err(
+                "ClickHouse query client is not configured for telemetry tool execution."
+                    .to_string(),
+            );
+        };
+        let sql = self.build_ch_select_sql(query).await?;
+        ch.query_json_rows(&sql).await
+    }
+
     /// Reads cloud accounts live through `reader` rather than the server's.
     #[must_use]
     pub fn with_cloud_live_reader(
@@ -568,14 +580,13 @@ impl PgClickHouseToolExecutor {
             | "query_rum_applications"
             | "query_on_call_policies"
             | "get_on_call_status"
-            | "query_runbooks" => self.tool_shared_read(tool_name, args).await,
+            | "query_runbooks"
+            | "get_data_table_freshness"
+            | "get_data_table_lineage" => self.tool_shared_read(tool_name, args).await,
             "query_workflows" => self.tool_query_workflows(args).await,
             "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
             "query_data_security_proposals" | "draft_data_security_rule" => {
                 self.tool_data_security_read(tool_name, args).await
-            }
-            "get_data_table_freshness" | "get_data_table_lineage" => {
-                self.tool_data_observability(tool_name, args).await
             }
             "list_code_repositories" => self.tool_list_code_repositories(args).await,
             "find_code_for_exception" | "search_code" | "read_code_file" => {
@@ -609,13 +620,13 @@ impl PgClickHouseToolExecutor {
             | "query_rum_web_vitals"
             | "query_containers"
             | "search_security_events"
-            | "security_event_summary" => self.tool_shared_read(tool_name, args).await,
+            | "security_event_summary"
+            | "security_entity_activity"
+            | "lookup_threat_intel" => self.tool_shared_read(tool_name, args).await,
             "query_network_transceivers" => self.tool_query_network_transceivers(args).await,
             "get_profile_hotspots" | "compare_profiles" | "get_profile_function" => {
                 self.tool_ch_profiles(tool_name, args).await
             }
-            "security_entity_activity" => self.tool_security_entity_activity(args).await,
-            "lookup_threat_intel" => self.tool_ch_threat_intel(args).await,
             _ => return None,
         })
     }

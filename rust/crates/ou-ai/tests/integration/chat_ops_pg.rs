@@ -1850,7 +1850,14 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
 
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (ch_db, clickhouse) = ou_testkit::or_skip!(
-        ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3", "SecurityEventItemV1"]).await?
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "LogItemV3",
+            "SecurityEventItemV1",
+            "ProfileItemV3",
+            "ProfileSampleItemV3",
+            "ProfileStackV1",
+        ])
+        .await?
     );
     crate::shared_reads::install();
 
@@ -1939,21 +1946,20 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
         .insert_json_each_row_bytes("LogItemV3", log_rows.as_bytes())
         .await?;
     for (service, user) in [(allowed_svc, "alice"), (hidden_svc, "bob")] {
-        let sign_in = json!({
-            "_id": Uuid::new_v4().to_string(),
-            "projectId": project_id.to_string(),
-            "primaryEntityId": service.to_string(),
-            "time": ch_ts,
-            "className": "Authentication",
-            "principalUser": user,
-            "attributes": {},
-            "retentionDate": "2099-01-01 00:00:00",
-            "createdAt": ch_created,
-        });
-        clickhouse
-            .insert_json_each_row_bytes("SecurityEventItemV1", sign_in.to_string().as_bytes())
-            .await?;
+        crate::shared_reads::store_sign_in(&clickhouse, project_id, service, user).await?;
     }
+    clickhouse
+        .execute(&format!(
+            "INSERT INTO ProfileSampleItemV3 (_id, createdAt, projectId, primaryEntityId, \
+             profileId, time, retentionDate, stacktrace, stacktraceHash, frameTypes, value, \
+             profileType) \
+             SELECT toString(generateUUIDv4()), now(), '{project_id}', service, 'one', \
+             now64(3) - INTERVAL 2 MINUTE, toDateTime('2099-01-01 00:00:00'), \
+             [concat(function, '@src/app.ts:1')], function, ['js'], 10, 'cpu' \
+             FROM values('service String, function String', \
+             ('{allowed_svc}', 'priceCart'), ('{hidden_svc}', 'paySalaries'))"
+        ))
+        .await?;
 
     let server = ch_db.server();
     let ch_client: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
@@ -1967,8 +1973,7 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
         PgServiceConfig::default(),
     ));
 
-    // Label-scoped viewer: holds ReadTelemetryServiceLog + ReadSecurityEvent + ReadService ONLY for
-    // `allowed_label`.
+    // A viewer who reads logs, security events, profiles and services only of `allowed_label`.
     let mut viewer_props = InteractionProps {
         is_root: false,
         is_master_admin: false,
@@ -1983,6 +1988,7 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
             permissions: [
                 "ReadTelemetryServiceLog",
                 "ReadSecurityEvent",
+                "ReadTelemetryServiceProfiles",
                 "ReadService",
             ]
             .into_iter()
@@ -2004,10 +2010,9 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
     let unwired_viewer = unwired
         .for_viewer(Arc::clone(&pg_service), viewer_props.clone(), project_id)
         .ok_or("expected viewer executor")?;
-    let people = Map::from_iter([("values".to_string(), json!(["alice", "bob"]))]);
     let project = project_id.to_string();
     let unwired_res = unwired_viewer
-        .execute_observability_tool(&project, "security_entity_activity", &people)
+        .execute_observability_tool(&project, "get_profile_hotspots", &Map::new())
         .await;
     let unwired_failed = match &unwired_res {
         Err(err) => err.contains(TELEMETRY_NOT_HELD_MESSAGE),
@@ -2018,7 +2023,7 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
         "unwired executor must fail closed for label-scoped viewer: {unwired_res:?}"
     );
 
-    // With TelemetryReadScopes wired -> returns permitted service logs & filters hidden service!
+    // With TelemetryReadScopes wired, the permitted service's profiles are read, and no other's.
     let scopes: Arc<dyn TelemetryReadScopes> = Arc::new(FixedServiceScopes {
         allowed: vec![allowed_svc.to_string()],
     });
@@ -2028,21 +2033,24 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
         .for_viewer(Arc::clone(&pg_service), viewer_props, project_id)
         .ok_or("expected viewer executor")?;
     let outcome = wired_viewer
-        .execute_observability_tool(&project, "security_entity_activity", &people)
+        .execute_observability_tool(&project, "get_profile_hotspots", &Map::new())
         .await
         .map_err(|err| format!("wired label-scoped viewer failed: {err}"))?;
     assert!(outcome.success, "expected success: {outcome:?}");
     let body: Value = serde_json::from_str(&outcome.text)?;
-    assert_eq!(body["count"], json!(1), "{body}");
-    assert_eq!(body["activity"][0]["events"], json!(1), "{body}");
     assert_eq!(
-        body["activity"][1]["note"],
-        json!("not seen in window"),
+        body["hotspots"][0]["function"],
+        json!("priceCart"),
+        "{body}"
+    );
+    assert!(
+        !outcome.text.contains("paySalaries"),
         "hidden service must never leak: {body}"
     );
 
     // What is shared with the MCP server is read where the viewer's labels are looked up already:
     // it needs no TelemetryReadScopes to leave the hidden service out.
+    let people = Map::from_iter([("values".to_string(), json!(["alice", "bob"]))]);
     for viewer in [&unwired_viewer, &wired_viewer] {
         let outcome = viewer
             .execute_observability_tool(&project, "search_logs", &Map::new())
@@ -2053,6 +2061,17 @@ async fn chat_ops_label_scoped_viewer_queries_permitted_telemetry_through_for_vi
             crate::shared_reads::fields(&outcome.text, "body"),
             ["checkout payment timeout"],
             "hidden service log must never leak: {}",
+            outcome.text
+        );
+        let outcome = viewer
+            .execute_observability_tool(&project, "security_entity_activity", &people)
+            .await
+            .map_err(|err| format!("label-scoped viewer entity activity failed: {err}"))?;
+        assert!(outcome.success, "expected success: {outcome:?}");
+        assert_eq!(
+            crate::shared_reads::fields(&outcome.text, "events"),
+            ["1", "0"],
+            "hidden service's events must never leak: {}",
             outcome.text
         );
     }

@@ -16,6 +16,7 @@ use crate::resources::make;
 use crate::responses::id;
 use crate::shared_reads::{a_run_about, member, person, AnyResult, Server};
 use crate::shared_telemetry::fields;
+use crate::shown::shown;
 
 fn askers() -> AnyResult<[InteractionProps; 3]> {
     Ok([member(), a_run_about(&[])?, InteractionProps::root()])
@@ -411,6 +412,33 @@ async fn a_probe_is_told_with_when_it_was_last_alive_and_how_much_it_checks() ->
             "{own}"
         );
     }
+
+    let table = shown(&server, "query_probes", json!({})).await?;
+    assert_eq!(table["title"], "Probes (3)");
+    let warehouse = &table["data"]["rows"][1];
+    assert_eq!(
+        *warehouse,
+        json!({
+            "name": "Warehouse", "status": "Disconnected", "lastAlive": iso(went_quiet),
+            "probeVersion": "1.2.3", "monitorsServed": 0, "isGlobalProbe": "No",
+        })
+    );
+    let cell = |status: &str, is_global: &str| json!({ "status": { "term": status }, "isGlobalProbe": { "term": is_global } });
+    assert_eq!(
+        table["data"]["tableWords"],
+        json!({
+            "title": {
+                "template": "Probes ({{count}})", "values": { "count": { "figure": 3 } },
+            },
+            "description": {
+                "template": "Disconnected = no heartbeat in the last {{minutes}} minutes",
+                "values": { "minutes": { "figure": 3 } },
+            },
+            "cells": [
+                cell("Connected", "No"), cell("Disconnected", "No"), cell("Connected", "Yes"),
+            ],
+        })
+    );
     Ok(())
 }
 
@@ -601,6 +629,88 @@ async fn a_status_page_is_told_with_what_is_on_it_and_where_it_is() -> TestResul
     );
     assert_eq!(fields(&one, "name"), ["Shop status"]);
     assert!(fields(&one, "activeSubscriberCount").is_empty(), "{one}");
+
+    let table = shown(&server, "query_status_pages", json!({})).await?;
+    assert_eq!(table["title"], "Status pages (2)");
+    assert_eq!(
+        table["data"]["rows"][1],
+        json!({
+            "name": "Shop status", "description": "What customers see", "visibility": "Public",
+            "publicUrl": "https://status.example.com",
+        })
+    );
+    assert_eq!(
+        table["data"]["tableWords"]["cells"],
+        json!([{ "visibility": { "term": "Private" } }, { "visibility": { "term": "Public" } }])
+    );
+    // One page is a card, its resources in words.
+    let card = shown(
+        &server,
+        "query_status_pages",
+        json!({ "statusPageId": page }),
+    )
+    .await?;
+    assert_eq!(
+        (&card["type"], &card["title"], &card["data"]["subheading"]),
+        (
+            &json!("ResourceCard"),
+            &json!("Status page: Shop status"),
+            &json!("What customers see")
+        )
+    );
+    assert_eq!(
+        card["data"]["fields"],
+        json!([
+            { "label": "Visibility", "value": "Public" },
+            { "label": "Public URL", "value": "https://status.example.com" },
+            {
+                "label": "Resources shown",
+                "value": "4: Search (monitor: Search API), Reports (monitor: Nightly job) - not monitored, Checkout page, Everything (monitor group: Shop)",
+            },
+            { "label": "Active subscribers", "value": "2" },
+        ])
+    );
+    let of_monitor = |name: &str, monitor: &str| json!({ "template": "{{name}} (monitor: {{monitor}})", "values": { "name": name, "monitor": monitor } });
+    let resources = json!([
+        of_monitor("Search", "Search API"),
+        {
+            "template": "{{resource}} - not monitored",
+            "values": { "resource": { "list": [of_monitor("Reports", "Nightly job")] } },
+        },
+        { "template": "{{name}}", "values": { "name": "Checkout page" } },
+        {
+            "template": "{{name}} (monitor group: {{group}})",
+            "values": { "name": "Everything", "group": "Shop" },
+        },
+    ]);
+    assert_eq!(
+        card["data"]["words"]["facts"][2],
+        json!({
+            "label": { "term": "Resources shown" },
+            "value": {
+                "template": "{{count}}: {{items}}",
+                "values": { "count": { "figure": 4 }, "items": { "list": resources } },
+            },
+        })
+    );
+    let old = shown(
+        &server,
+        "query_status_pages",
+        json!({ "statusPageId": id("Old page") }),
+    )
+    .await?;
+    let old = &old["data"]["words"]["facts"];
+    assert_eq!(
+        old[1],
+        json!({
+            "label": { "term": "Archived" }, "value": { "term": "Yes - offline, sends nothing" },
+        })
+    );
+    // Nothing is on it.
+    assert_eq!(
+        old[3],
+        json!({ "label": { "term": "Resources shown" }, "value": { "figure": 0 } })
+    );
     Ok(())
 }
 
@@ -661,6 +771,23 @@ async fn announcements_are_told_by_when_they_were_shown_and_where() -> TestResul
         let theirs = told(json!({ "statusPageId": id("Their page") })).await?;
         assert!(fields(&theirs, "title").is_empty(), "{theirs}");
     }
+
+    let table = shown(&server, "query_status_page_announcements", json!({})).await?;
+    assert_eq!(
+        (&table["title"], &table["description"]),
+        (
+            &json!("Status page announcements (2)"),
+            &json!("Shown in the last 30d")
+        )
+    );
+    // One that ends at no time has no such cell.
+    assert_eq!(
+        table["data"]["rows"][0],
+        json!({
+            "title": "New search", "showAnnouncementAt": iso(now - Duration::days(2)),
+            "statusPages": "Shop status",
+        })
+    );
     Ok(())
 }
 
@@ -732,7 +859,7 @@ async fn maintenance_is_told_thirty_days_back_and_ahead() -> TestResult {
         .await?;
         assert!(
             year.starts_with(
-                "Scheduled maintenance, -365d/+365d (1 of 5)\nShowing rows 5\u{2013}5 of 5 total."
+                "Scheduled maintenance, -365d/+365d (5 found)\nShowing rows 5\u{2013}5 of 5 total."
             ),
             "{year}"
         );
@@ -750,6 +877,37 @@ async fn maintenance_is_told_thirty_days_back_and_ahead() -> TestResult {
         let theirs = told(json!({ "scheduledMaintenanceId": id("Theirs") })).await?;
         assert!(fields(&theirs, "title").is_empty(), "{theirs}");
     }
+
+    let table = shown(&server, "query_scheduled_maintenance", json!({})).await?;
+    let (starts, ends) = (iso(now + Duration::days(2)), iso(now + Duration::days(3)));
+    assert_eq!(
+        (&table["title"], &table["description"]),
+        (
+            &json!("Scheduled maintenance (3)"),
+            &json!("Windows overlapping the last 30d and next 30d")
+        )
+    );
+    assert_eq!(
+        table["data"]["rows"][0],
+        json!({
+            "scheduledMaintenanceNumber": 7, "title": "Database upgrade", "state": "Scheduled",
+            "startsAt": starts, "endsAt": ends,
+        })
+    );
+    let one = shown(
+        &server,
+        "query_scheduled_maintenance",
+        json!({ "scheduledMaintenanceId": upgrade }),
+    )
+    .await?;
+    assert_eq!(one["title"], "Maintenance event #7");
+    assert_eq!(
+        one["data"]["rows"],
+        json!([{
+            "title": "Database upgrade", "state": "Scheduled", "startsAt": starts,
+            "endsAt": ends, "affectedMonitors": "Checkout page",
+        }])
+    );
     Ok(())
 }
 
@@ -767,6 +925,13 @@ async fn a_team_is_told_with_those_who_have_not_answered_yet() -> TestResult {
     .await?;
     let payments = id("payments team");
     let fleet = make(pool, "Team", PROJECT_A, json!({ "name": "Fleet" })).await?;
+    let nobody = make(
+        pool,
+        "Team",
+        PROJECT_A,
+        json!({ "name": "Night shift", "description": "From ten to six" }),
+    )
+    .await?;
     let theirs = make(pool, "Team", PROJECT_B, json!({ "name": "Theirs" })).await?;
     for (project, team, user, invited_as, minutes) in [
         (PROJECT_A, &payments, USER, None, 10),
@@ -790,16 +955,16 @@ async fn a_team_is_told_with_those_who_have_not_answered_yet() -> TestResult {
     for props in askers()? {
         let told = |arguments: Value| server.told(&props, "query_teams", arguments);
         let teams = told(json!({})).await?;
-        assert!(teams.starts_with("Teams (2 found)\n"), "{teams}");
-        assert_eq!(fields(&teams, "name"), ["Fleet", "Payments"]);
-        assert_eq!(fields(&teams, "memberCount"), ["1", "2"]);
+        assert!(teams.starts_with("Teams (3 found)\n"), "{teams}");
+        assert_eq!(fields(&teams, "name"), ["Fleet", "Night shift", "Payments"]);
+        assert_eq!(fields(&teams, "memberCount"), ["1", "0", "2"]);
         let next = told(json!({ "limit": 1, "skip": 1 })).await?;
         assert!(
-            next.starts_with("Teams (1 of 2)\nShowing rows 2\u{2013}2 of 2 total."),
+            next.starts_with("Teams (1 of 3)\nShowing rows 2\u{2013}2 of 3 total."),
             "{next}"
         );
         let one = told(json!({ "teamId": payments })).await?;
-        assert!(one.starts_with("Team: Payments\n"), "{one}");
+        assert!(one.starts_with("Team \"Payments\" (2 members)\n"), "{one}");
         assert_eq!(
             fields(&one, "name"),
             ["Payments", "Ana Silva", "Bo Larsson"],
@@ -813,6 +978,56 @@ async fn a_team_is_told_with_those_who_have_not_answered_yet() -> TestResult {
         let theirs = told(json!({ "teamId": theirs })).await?;
         assert!(fields(&theirs, "name").is_empty(), "{theirs}");
     }
+
+    let page = shown(&server, "query_teams", json!({ "limit": 2 })).await?;
+    assert_eq!(
+        (&page["title"], &page["description"]),
+        (&json!("Teams (2)"), &json!("Showing 2 of 3 teams"))
+    );
+    assert_eq!(
+        page["data"]["rows"][1],
+        json!({ "name": "Night shift", "memberCount": 0, "description": "From ten to six" })
+    );
+    // The person who asks sees the addresses, which the model is not told.
+    let team = shown(&server, "query_teams", json!({ "teamId": payments })).await?;
+    assert_eq!(team["title"], "Team: Payments");
+    assert_eq!(
+        team["data"]["rows"][1],
+        json!({
+            "name": "Bo Larsson", "email": "bo@example.com",
+            "status": "Invited (not yet accepted)",
+        })
+    );
+    assert_eq!(
+        team["data"]["tableWords"]["cells"],
+        json!([
+            { "status": { "term": "Member" } },
+            { "status": { "term": "Invited (not yet accepted)" } },
+        ])
+    );
+    let empty = shown(&server, "query_teams", json!({ "teamId": nobody })).await?;
+    assert_eq!(
+        empty,
+        json!({
+            "id": "",
+            "type": "ResourceCard",
+            "title": "Team",
+            "data": {
+                "resourceType": "Team",
+                "heading": "Night shift",
+                "subheading": "No members",
+                "fields": [{ "label": "Description", "value": "From ten to six" }],
+                "words": {
+                    "kind": { "term": "Team" },
+                    "line": [{ "template": "No members" }],
+                    "facts": [{
+                        "label": { "term": "Description" }, "value": "From ten to six",
+                    }],
+                },
+                "origin": "Read",
+            },
+        })
+    );
     Ok(())
 }
 
