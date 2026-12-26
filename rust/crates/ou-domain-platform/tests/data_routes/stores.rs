@@ -474,6 +474,111 @@ async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> Test
     Ok(())
 }
 
+/// The names of what `list` of `answer` holds, in order.
+fn names<'a>(answer: &'a Value, list: &str) -> Vec<&'a str> {
+    let stores = answer[list].as_array().into_iter().flatten();
+    let mut names: Vec<&str> = stores.filter_map(|store| store["name"].as_str()).collect();
+    names.sort_unstable();
+    names
+}
+
+/// A database is in the lists once something reads it, and the ones that nothing reads take no
+/// place of it there, however many the project knows of.
+#[tokio::test]
+async fn every_database_that_something_reads_is_listed() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectAdmin").await?;
+    let (server, probe, cloud) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DatabaseServer" ("_id", "version", "projectId", "name", "slug",
+                                                 "databaseIdentifier", "dbSystem")
+                   VALUES ('{server}', 1, '{{project}}', 'orders-db', 'orders-db', 'orders-db', 'postgresql')"#
+            ),
+            &format!(
+                r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe")
+                   VALUES ('{probe}', 1, '{{project}}', 'Office', 'office', 'k1', '1.0.0', false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled")
+                   VALUES ('{cloud}', 1, '{{project}}', 'acme', 'gcp', '{{}}'::jsonb, '', true)"#
+            ),
+            // Each way a store is read, and what comes close to one.
+            &format!(
+                r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "connectionString",
+                                            "scanProbeId", "tableHealthDatabaseServerId", "cloudConnectionId",
+                                            "watchedPaths", "databaseServerId")
+                   SELECT 1, '{{project}}', way."name", way."name", way."kind", way."connection",
+                          way."probe"::uuid, way."agent"::uuid, way."cloud"::uuid, way."paths", way."server"::uuid
+                   FROM (VALUES
+                       ('found', 'PostgreSQL', '', NULL, NULL, '{cloud}', NULL, '{server}'),
+                       ('by-probe', 'PostgreSQL', NULL, '{probe}', NULL, NULL, NULL, NULL),
+                       ('by-agent', 'MySQL', NULL, NULL, '{server}', NULL, NULL, '{server}'),
+                       ('dataset', 'Google BigQuery Dataset', NULL, NULL, NULL, '{cloud}', NULL, NULL),
+                       ('bucket', 'AWS S3 Bucket', NULL, NULL, NULL, '{cloud}', NULL, NULL),
+                       ('bucket-watched', 'AWS S3 Bucket', NULL, NULL, NULL, '{cloud}', 'daily/', NULL)
+                   ) way ("name", "kind", "connection", "probe", "agent", "cloud", "paths", "server")"#
+            ),
+            // Many of either: the first by name are read by nothing.
+            r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "connectionString")
+               SELECT 1, '{project}', named."name", named."name", 'PostgreSQL', named."connection"
+               FROM (
+                   SELECT 'a-found-' || n::text AS "name", NULL AS "connection" FROM generate_series(1, 600) n
+                   UNION ALL
+                   SELECT 'orders-' || n::text, 'kept' FROM generate_series(1, 600) n
+               ) named"#,
+        ])
+        .await?;
+
+    let listed = platform.ask(&ada, "/stores", json!({})).await?;
+    let (of_orders, others): (Vec<&str>, Vec<&str>) = names(&listed, "stores")
+        .into_iter()
+        .partition(|name| name.starts_with("orders-"));
+    assert_eq!(of_orders.len(), 600);
+    assert_eq!(
+        others,
+        ["bucket-watched", "by-agent", "by-probe", "dataset"]
+    );
+    let overview = platform.ask(&ada, "/overview", json!({})).await?;
+    assert_eq!(overview["storeCount"], 604);
+
+    let of_server = json!({ "databaseServerId": server });
+    let listed = platform
+        .ask(&ada, "/stores/of-database-server", of_server)
+        .await?;
+    assert_eq!(names(&listed, "stores"), ["by-agent"]);
+    Ok(())
+}
+
+/// The databases a cloud has are suggested, however many buckets it has besides.
+#[tokio::test]
+async fn a_database_is_suggested_among_thousands_of_buckets() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectAdmin").await?;
+    platform
+        .run(&[
+            r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "discoveredFrom", "connectionString")
+               SELECT 1, '{project}', found."name", found."name", found."kind", 'Cloud inventory', found."connection"
+               FROM (
+                   SELECT 'bucket-' || n::text AS "name", 'AWS S3 Bucket' AS "kind", NULL AS "connection"
+                   FROM generate_series(1, 5500) n
+                   UNION ALL VALUES
+                       ('orders', 'AWS RDS Instance', NULL),
+                       ('ledger', 'PostgreSQL', NULL),
+                       ('payments', 'PostgreSQL', 'kept')
+               ) found"#,
+        ])
+        .await?;
+    let suggested = platform.ask(&ada, "/stores/suggestions", json!({})).await?;
+    assert_eq!(names(&suggested, "suggestions"), ["ledger", "orders"]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn who_may_read_and_who_may_connect() -> TestResult {
     let Some(platform) = Platform::start(None).await? else {
