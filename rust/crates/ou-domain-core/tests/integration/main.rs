@@ -61,6 +61,7 @@ mod global_probes_pg;
 mod guided_setup_run_pg;
 mod hosts_needing_attention_pg;
 mod infra_inventory_pg;
+mod inventory_pages_pg;
 mod invitation_emails_pg;
 mod invited_phone_pg;
 mod leaving_a_project_cleanup_pg;

@@ -2180,42 +2180,6 @@ async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
 // Inventory and hosts
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn the_inventory_overview_counts_hosts_devices_and_sites() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    seed_hosts(&fx);
-    let reply = fx
-        .post("/api/inventory-item/overview")
-        .by_member()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "counts": {
-                "total": 8,
-                "discovered": 0,
-                "mirrored": 0,
-                "manual": 0,
-                "stale": 0,
-            },
-            "countsByType": {
-                "Host": 2,
-                "NetworkDevice": 3,
-                "NetworkSite": 3,
-            },
-            "recentlyAdded": [],
-            "projectId": PROJECT,
-            "hosts": 2,
-            "networkDevices": 3,
-            "networkSites": 3,
-        })
-    );
-    Ok(())
-}
-
 /// A host's cloud machine is the cloud resource it is, if any, under the key
 /// the Dashboard reads (`CloudHostMachineJSON`; Postgres links them as Node
 /// did, `cloud_host_links`); a host of another project is none of the
