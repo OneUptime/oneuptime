@@ -139,9 +139,9 @@ pub(super) struct Round {
     // Dropped with the test, and its database with it.
     _database: TestPgDatabase,
     pub(super) pool: PgPool,
-    fix: Suggestion,
+    pub(super) fix: Suggestion,
     run_id: Uuid,
-    cluster: Option<ClusterTarget>,
+    pub(super) cluster: Option<ClusterTarget>,
     resource: Option<ResourceTarget>,
     agent: JoinHandle<()>,
 }

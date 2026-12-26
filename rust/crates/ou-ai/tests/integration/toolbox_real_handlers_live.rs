@@ -1062,6 +1062,25 @@ async fn live_ch_rollback_profiles_security_events_and_baseline_anomaly() -> Tes
         "{non_deploy_err}"
     );
 
+    // However many other changes the project recorded since, a later rollout is seen.
+    let other_changes = (0..600)
+        .map(|number| {
+            json!({
+                "projectId": pid,
+                "time": ch_time_str(now - ChronoDuration::minutes(25)),
+                "eventType": "ConfigChange",
+                "title": format!("Setting {number} changed"),
+                "attributes": { "k8s.namespace.name": "prod" },
+                "retentionDate": retention,
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": ch_date_str(now),
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    ch.insert_json_each_row_bytes("ChangeEventV1", other_changes.as_bytes())
+        .await?;
     let superseded_err = exec
         .execute_observability_tool(
             &pid,
