@@ -15,6 +15,8 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::DashboardUrl;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -390,6 +392,11 @@ impl World {
         .bind(id)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// What writes on the feeds, and tells the channels.
+    pub fn feeds(&self) -> RecordFeeds {
+        RecordFeeds::new(DashboardUrl::default(), self.channels.clone())
     }
 
     /// What the incident's feed says, the first first.

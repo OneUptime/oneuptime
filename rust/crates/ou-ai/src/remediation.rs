@@ -3,12 +3,19 @@
 //! (`#14463` Findings 2, 3, 5).
 
 use crate::auto_remediation::approval::{fix_not_found, Approver};
+use crate::auto_remediation::chat_message::{
+    approval_step_changed_message, read_person_name, RemediationApprovalStep,
+};
 use crate::auto_remediation::command_access::{denied, refusal_of_approval};
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::command_tools::is_evacuation;
-use crate::auto_remediation::mcp_plan::{change_count, McpCallPlan, McpCallStatus};
+use crate::auto_remediation::decision_entries::{
+    after_first_approval, approval_entry, first_approval_entry, post_decision,
+};
+use crate::auto_remediation::feed::INDIGO_500;
+use crate::auto_remediation::mcp_plan::{McpCallPlan, McpCallStatus};
 use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
-use crate::auto_remediation::suggestion::{Subject, Suggestion, COLUMNS};
+use crate::auto_remediation::suggestion::{Subject, Suggestion, SuggestionType, COLUMNS};
 use crate::auto_remediation::DEFAULT_PRODUCT_NAME;
 use crate::code_webhooks::ProductNameSource;
 use crate::AiError;
@@ -118,9 +125,25 @@ pub const DEFAULT_VERIFICATION_WINDOW_MINUTES: i64 = 15;
 /// Node's message when `expectedPlanFingerprint` mismatches.
 pub const PLAN_CHANGED_MESSAGE: &str = "This fix changed since it was shown to you, so nothing was done. Look at what it runs now before you approve.";
 
-/// Node's message when the same user attempts to be both first and second approver.
-pub const ALREADY_APPROVED_FIRST_MESSAGE: &str =
-    "You already gave the first approval for this fix. A different team member must give the second approval.";
+/// What whoever gave the first of two approvals is told when they press Approve again, in the
+/// Dashboard and in the chats alike. The Dashboard knows the refusal by these words.
+pub const ALREADY_APPROVED_FIRST_MESSAGE: &str = "You already approved this fix. It holds a riskier change, and this project asks two people to approve one, so it runs once someone else approves it too.";
+
+/// Why an approval that names no step it was offered as does nothing
+/// (`getUnknownApprovalStepMessage`).
+const UNKNOWN_APPROVAL_STEP_MESSAGE: &str = "This approval does not say what it was offered as, so nothing was done. Review the fix again before you approve.";
+
+/// How often an approval reads the fix that something else wrote between its checks and its claim,
+/// while that still waits for approval.
+const MAX_APPROVAL_ATTEMPTS: usize = 3;
+
+/// Why an approval gave up: the fix kept changing under it (`getFixKeepsChangingMessage`).
+const FIX_KEEPS_CHANGING_MESSAGE: &str = "This fix changed while it was being approved, and kept changing, so nothing was done. Refresh, and approve it again.";
+
+/// Why a fix that does not wait for approval any more is not approved.
+pub(crate) fn cannot_be_approved(status: &str) -> String {
+    format!("Only suggested remediations can be approved — this one is {status}.")
+}
 
 // ============================================================================
 // Plan Fingerprint & Two-Approver Policy
@@ -283,9 +306,15 @@ pub struct ApproveSuggestionOutcome {
 /// - Sets `verificationStatus = 'Pending'` and `verificationDeadlineAt`.
 /// - Actually executes the fix: starts `RunbookExecution` + `ou_jobs` for `Runbook`, or
 ///   queues the run of a `CommandPlan`, whose commands run one after the other.
+/// - Says who approved it, and in which chat, on the feed of its incident or alert and in that
+///   record's channels, with `feeds`.
+///
+/// It approves only what it checked: a fix that something else wrote meanwhile, such as somebody
+/// else's first approval, is read and checked again.
 #[allow(clippy::too_many_arguments)]
 pub async fn approve_and_execute_suggestion_pg(
     pool: &PgPool,
+    feeds: &RecordFeeds,
     project_id: Uuid,
     suggestion_id: Uuid,
     approver: Approver<'_>,
@@ -293,6 +322,41 @@ pub async fn approve_and_execute_suggestion_pg(
     expected_approval_step: Option<&str>,
     approved_from: &str,
 ) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
+    for _ in 0..MAX_APPROVAL_ATTEMPTS {
+        let outcome = approve_as_read(
+            pool,
+            feeds,
+            project_id,
+            suggestion_id,
+            approver,
+            expected_plan_fingerprint,
+            expected_approval_step,
+            approved_from,
+        )
+        .await?;
+        if let Some(outcome) = outcome {
+            return Ok(outcome);
+        }
+    }
+    Err((
+        http::StatusCode::CONFLICT,
+        FIX_KEEPS_CHANGING_MESSAGE.to_string(),
+    ))
+}
+
+/// One attempt at an approval, on the fix as it is read now: none when something else wrote the
+/// fix before it was claimed (`approveAsRead`).
+#[allow(clippy::too_many_arguments)]
+async fn approve_as_read(
+    pool: &PgPool,
+    feeds: &RecordFeeds,
+    project_id: Uuid,
+    suggestion_id: Uuid,
+    approver: Approver<'_>,
+    expected_plan_fingerprint: Option<&str>,
+    expected_approval_step: Option<&str>,
+    approved_from: &str,
+) -> Result<Option<ApproveSuggestionOutcome>, (http::StatusCode, String)> {
     let approver_user_id = approver.user_id().map_err(refused)?;
     let row = sqlx::query(AssertSqlSafe(format!(
         r#"SELECT {COLUMNS}, s."version", s."status",
@@ -301,104 +365,66 @@ pub async fn approve_and_execute_suggestion_pg(
                   COALESCE(p."requireTwoApprovalsForRiskierFixes", FALSE) AS "requireTwoApprovals"
            FROM "AutoRemediationSuggestion" s
            INNER JOIN "Project" p ON p."_id" = s."projectId" AND p."deletedAt" IS NULL
-           WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#
+           WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL"#
     )))
     .bind(suggestion_id)
+    .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let row = row.filter(|row| row.try_get("projectId").ok() == Some(project_id));
+    .map_err(failed)?;
     let Some(row) = row else {
         return Err((
             http::StatusCode::NOT_FOUND,
             fix_not_found(&suggestion_id.to_string()),
         ));
     };
-    let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
-    let alert_id: Option<Uuid> = row.try_get("alertId").ok().flatten();
-    let subject = incident_id
-        .map(Subject::Incident)
-        .or_else(|| alert_id.map(Subject::Alert));
+    let fix = Suggestion::of_row(&row).map_err(failed)?;
     approver
-        .assert_may_approve(project_id, suggestion_id, subject)
+        .assert_may_approve(project_id, suggestion_id, fix.subject())
         .await
         .map_err(refused)?;
 
-    let enable_ai: bool = row.try_get("enableAi").unwrap_or(true);
-    if !enable_ai {
+    if !row.try_get::<bool, _>("enableAi").map_err(failed)? {
         return Err((
             http::StatusCode::BAD_REQUEST,
             "OneUptime AI is disabled for this project.".to_string(),
         ));
     }
 
-    let status: String = row.try_get("status").unwrap_or_default();
+    let status: String = row.try_get("status").map_err(failed)?;
     if status != "Suggested" {
-        return Err((
-            http::StatusCode::BAD_REQUEST,
-            format!(
-                "Only suggestions in 'Suggested' status can be approved (current status: '{status}')."
-            ),
-        ));
+        return Err((http::StatusCode::BAD_REQUEST, cannot_be_approved(&status)));
     }
 
-    let version: i32 = row.try_get("version").unwrap_or(1);
-    let suggestion_type: String = row
-        .try_get::<Option<String>, _>("suggestionType")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Runbook".to_string());
-    let runbook_id: Option<Uuid> = row.try_get("runbookId").ok().flatten();
-    let ai_run_id: Option<Uuid> = row.try_get("aiRunId").ok().flatten();
-    let command_plan: Option<Value> = row.try_get("commandPlan").ok().flatten();
-    let mcp_plan: Option<Value> = row.try_get("mcpToolCallPlan").ok().flatten();
-    let window_mins: i64 = row
-        .try_get::<Option<i32>, _>("verificationWindowMinutes")
-        .ok()
-        .flatten()
-        .map(i64::from)
-        .unwrap_or(DEFAULT_VERIFICATION_WINDOW_MINUTES)
+    let version: i32 = row.try_get("version").map_err(failed)?;
+    let require_two: bool = row.try_get("requireTwoApprovals").map_err(failed)?;
+    let first_approver: Option<Uuid> = row.try_get("firstApprovedByUserId").map_err(failed)?;
+    let first_fp: Option<String> = row
+        .try_get("firstApprovedPlanFingerprint")
+        .map_err(failed)?;
+    let window_mins = fix
+        .verification_window_minutes
+        .map_or(DEFAULT_VERIFICATION_WINDOW_MINUTES, i64::from)
         .max(1);
-    let require_two: bool = row.try_get("requireTwoApprovals").unwrap_or(false);
-    let first_approver: Option<Uuid> = row.try_get("firstApprovedByUserId").ok().flatten();
-    let first_fp: Option<String> = row.try_get("firstApprovedPlanFingerprint").ok().flatten();
+    let suggestion_type = fix.suggestion_type.as_str();
+    let command_plan = fix.command_plan.as_ref();
+    let mcp_plan = fix.mcp_tool_call_plan.as_ref();
 
-    let runbook_id_str = runbook_id.map(|u| u.to_string());
     let current_fp = compute_remediation_plan_fingerprint(
-        &suggestion_type,
-        runbook_id_str.as_deref(),
-        command_plan.as_ref(),
-        mcp_plan.as_ref(),
+        suggestion_type,
+        fix.runbook_id.map(|id| id.to_string()).as_deref(),
+        command_plan,
+        mcp_plan,
     );
-
     if let Some(expected_fp) = expected_plan_fingerprint {
         if !is_valid_plan_fingerprint(expected_fp) || expected_fp != current_fp {
             return Err((http::StatusCode::CONFLICT, PLAN_CHANGED_MESSAGE.to_string()));
         }
     }
 
-    if suggestion_type == "CommandPlan" {
-        if let Some(reason) = refusal_of_plan(command_plan.as_ref()) {
-            return Err((http::StatusCode::FORBIDDEN, reason));
-        }
-        // Its commands run as OneUptime: here is where the person's own permissions count.
-        if let Some(plan) = CommandPlan::parse(command_plan.as_ref()) {
-            approver
-                .assert_may_change_what(project_id, &plan)
-                .await
-                .map_err(refused)?;
-            // Asked before the approval is kept: a fix whose agent is away waits for it.
-            let fix = Suggestion::of_row(&row)
-                .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            if let Some(reason) = refusal_of_approval(pool, &fix, &plan).await {
-                return Err((http::StatusCode::BAD_REQUEST, reason));
-            }
-        }
-    }
-    match suggestion_type.as_str() {
-        "Runbook" => {
-            let Some(runbook) = runbook_id else {
+    match fix.suggestion_type {
+        SuggestionType::Runbook => {
+            let Some(runbook) = fix.runbook_id else {
                 return Err((
                     http::StatusCode::BAD_REQUEST,
                     "This suggestion has no runbook to start.".to_string(),
@@ -409,89 +435,157 @@ pub async fn approve_and_execute_suggestion_pg(
                 .await
                 .map_err(refused)?;
         }
-        "McpToolCalls" => {
-            if let Some(refusal) = refusal_of_mcp_changes(pool, project_id, mcp_plan.as_ref())
+        SuggestionType::CommandPlan => {
+            if let Some(reason) = refusal_of_plan(command_plan) {
+                return Err((http::StatusCode::FORBIDDEN, reason));
+            }
+            // Its commands run as OneUptime: here is where the person's own permissions count.
+            if let Some(plan) = CommandPlan::parse(command_plan) {
+                approver
+                    .assert_may_change_what(project_id, &plan)
+                    .await
+                    .map_err(refused)?;
+                // Asked before the approval is kept: a fix whose agent is away waits for it.
+                if let Some(reason) = refusal_of_approval(pool, &fix, &plan).await {
+                    return Err((http::StatusCode::BAD_REQUEST, reason));
+                }
+            }
+        }
+        SuggestionType::McpToolCalls => {
+            if let Some(refusal) = refusal_of_mcp_changes(pool, project_id, mcp_plan)
                 .await
-                .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .map_err(failed)?
             {
                 return Err((http::StatusCode::BAD_REQUEST, refusal));
             }
         }
-        _ => {}
     }
 
-    let approvals_needed =
-        determine_approvals_needed(require_two, &suggestion_type, command_plan.as_ref());
-    let first_approver_str = first_approver.map(|u| u.to_string());
+    let approvals_needed = determine_approvals_needed(require_two, suggestion_type, command_plan);
     let current_step = compute_approval_step(
         approvals_needed,
         &current_fp,
-        first_approver_str.as_deref(),
+        first_approver.map(|id| id.to_string()).as_deref(),
         first_fp.as_deref(),
     );
-
-    if let Some(expected_step) = expected_approval_step {
-        if !expected_step.eq_ignore_ascii_case(&current_step) {
-            return Err((
-                http::StatusCode::CONFLICT,
-                format!(
-                    "Approval step changed from '{expected_step}' to '{current_step}'. Refresh before approving."
-                ),
-            ));
-        }
+    // Whose approval this one would come after.
+    let first_approver = first_approver.filter(|_| current_step.starts_with("second:"));
+    if let Some(refusal) = refusal_of_press(
+        pool,
+        &current_step,
+        first_approver,
+        expected_approval_step,
+        approver_user_id,
+    )
+    .await
+    {
+        return Err(refusal);
     }
 
     let now = Utc::now();
 
     // Case 1: 1st of 2 required approvals.
     if current_step == "first" {
-        return record_first_approval_in_pg(
+        let is_recorded = record_first_approval_in_pg(
             pool,
             suggestion_id,
             version,
             approver_user_id,
             approved_from,
             &current_fp,
-            suggestion_type,
             now,
         )
-        .await;
+        .await?;
+        if !is_recorded {
+            return Ok(None);
+        }
+        let said = first_approval_entry(&fix, approved_from);
+        post_decision(pool, feeds, &fix, approver_user_id, &said, true, now).await;
+        return Ok(Some(ApproveSuggestionOutcome {
+            suggestion_id,
+            status: "Suggested".to_string(),
+            suggestion_type: suggestion_type.to_string(),
+            is_waiting_for_second_approval: true,
+            runbook_execution_id: None,
+        }));
     }
 
     // Case 2: 2nd of 2 required approvals, or single approval path.
-    let deadline_at = now + ChronoDuration::minutes(window_mins);
-    record_final_approval_in_pg(
+    let is_claimed = record_final_approval_in_pg(
         pool,
         suggestion_id,
         version,
-        &current_step,
         approver_user_id,
         first_approver,
         approved_from,
         &current_fp,
         now,
-        deadline_at,
+        now + ChronoDuration::minutes(window_mins),
     )
     .await?;
+    if !is_claimed {
+        return Ok(None);
+    }
 
-    dispatch_approved_remediation_execution(
-        (pool, approver.records()),
-        project_id,
+    let runbook_execution_id =
+        dispatch_approved_remediation_execution((pool, approver.records()), &fix, approver_user_id)
+            .await?;
+
+    let after_first = match first_approver {
+        Some(first) => after_first_approval(read_person_name(pool, first).await.as_deref()),
+        None => String::new(),
+    };
+    let said = approval_entry(&fix, approved_from, &after_first);
+    post_decision(pool, feeds, &fix, approver_user_id, &said, true, now).await;
+
+    Ok(Some(ApproveSuggestionOutcome {
         suggestion_id,
-        &suggestion_type,
-        runbook_id,
-        incident_id,
-        alert_id,
-        ai_run_id,
-        approver_user_id,
-        mcp_plan.as_ref(),
-        approved_from,
-        now,
-    )
-    .await
+        status: "Approved".to_string(),
+        suggestion_type: suggestion_type.to_string(),
+        is_waiting_for_second_approval: false,
+        runbook_execution_id,
+    }))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Why a press of Approve does nothing, which now would be `current_step` (`assertMayPress`):
+/// whoever gave the first of two approvals pressed again, or the press was offered as another
+/// step than it is now, since somebody approved first or the project's rule changed.
+async fn refusal_of_press(
+    pool: &PgPool,
+    current_step: &str,
+    first_approver: Option<Uuid>,
+    offered_as: Option<&str>,
+    approver_user_id: Option<Uuid>,
+) -> Option<(http::StatusCode, String)> {
+    if first_approver.is_some() && first_approver == approver_user_id {
+        return Some((
+            http::StatusCode::BAD_REQUEST,
+            ALREADY_APPROVED_FIRST_MESSAGE.to_string(),
+        ));
+    }
+    let offered_as = offered_as.filter(|step| !step.is_empty())?;
+    let offered_as = RemediationApprovalStep::decode(&offered_as.to_ascii_lowercase());
+    let current_step = RemediationApprovalStep::decode(current_step);
+    let (Some(offered_as), Some(current_step)) = (offered_as, current_step) else {
+        return Some((
+            http::StatusCode::BAD_REQUEST,
+            UNKNOWN_APPROVAL_STEP_MESSAGE.to_string(),
+        ));
+    };
+    if offered_as == current_step {
+        return None;
+    }
+    let first_name = match first_approver {
+        Some(first) => read_person_name(pool, first).await,
+        None => None,
+    };
+    Some((
+        http::StatusCode::CONFLICT,
+        approval_step_changed_message(&current_step, first_name.as_deref()),
+    ))
+}
+
+/// Keeps the first of two approvals: whether it was kept, on the fix as `version` was.
 async fn record_first_approval_in_pg(
     pool: &PgPool,
     suggestion_id: Uuid,
@@ -499,16 +593,15 @@ async fn record_first_approval_in_pg(
     approver_user_id: Option<Uuid>,
     approved_from: &str,
     current_fp: &str,
-    suggestion_type: String,
     now: DateTime<Utc>,
-) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
+) -> Result<bool, (http::StatusCode, String)> {
     let Some(user_id) = approver_user_id else {
         return Err((
             http::StatusCode::BAD_REQUEST,
             "An authenticated user is required for two-person approval.".to_string(),
         ));
     };
-    let res = sqlx::query(
+    let recorded = sqlx::query(
         r#"UPDATE "AutoRemediationSuggestion"
            SET "firstApprovedByUserId" = $1,
                "firstApprovedAt" = $2,
@@ -530,57 +623,32 @@ async fn record_first_approval_in_pg(
     .bind(version)
     .execute(pool)
     .await
-    .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    if res.rows_affected() == 0 {
-        return Err((
-            http::StatusCode::CONFLICT,
-            "Suggestion changed concurrently while recording first approval.".to_string(),
-        ));
-    }
-
-    Ok(ApproveSuggestionOutcome {
-        suggestion_id,
-        status: "Suggested".to_string(),
-        suggestion_type,
-        is_waiting_for_second_approval: true,
-        runbook_execution_id: None,
-    })
+    .map_err(failed)?;
+    Ok(recorded.rows_affected() > 0)
 }
 
+/// Approves the fix as `version` was, for the second time when `first_approver` did first:
+/// whether it was approved.
 #[allow(clippy::too_many_arguments)]
 async fn record_final_approval_in_pg(
     pool: &PgPool,
     suggestion_id: Uuid,
     version: i32,
-    current_step: &str,
     approver_user_id: Option<Uuid>,
     first_approver: Option<Uuid>,
     approved_from: &str,
     current_fp: &str,
     now: DateTime<Utc>,
     deadline_at: DateTime<Utc>,
-) -> Result<(), (http::StatusCode, String)> {
-    if current_step.starts_with("second:") {
+) -> Result<bool, (http::StatusCode, String)> {
+    let approved = if let Some(first_id) = first_approver {
         let Some(user_id) = approver_user_id else {
             return Err((
                 http::StatusCode::BAD_REQUEST,
                 "An authenticated user is required for the second approval.".to_string(),
             ));
         };
-        let Some(first_id) = first_approver else {
-            return Err((
-                http::StatusCode::CONFLICT,
-                "First approval is no longer present.".to_string(),
-            ));
-        };
-        if user_id == first_id {
-            return Err((
-                http::StatusCode::BAD_REQUEST,
-                ALREADY_APPROVED_FIRST_MESSAGE.to_string(),
-            ));
-        }
-        let res = sqlx::query(
+        sqlx::query(
             r#"UPDATE "AutoRemediationSuggestion"
                SET "status" = 'Approved',
                    "approvedByUserId" = $1,
@@ -608,15 +676,8 @@ async fn record_final_approval_in_pg(
         .bind(current_fp)
         .execute(pool)
         .await
-        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        if res.rows_affected() == 0 {
-            return Err((
-                http::StatusCode::CONFLICT,
-                "Suggestion changed concurrently during second approval.".to_string(),
-            ));
-        }
     } else {
-        let res = sqlx::query(
+        sqlx::query(
             r#"UPDATE "AutoRemediationSuggestion"
                SET "status" = 'Approved',
                    "approvedByUserId" = $1,
@@ -639,141 +700,79 @@ async fn record_final_approval_in_pg(
         .bind(version)
         .execute(pool)
         .await
-        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        if res.rows_affected() == 0 {
-            return Err((
-                http::StatusCode::CONFLICT,
-                "Suggestion was already approved or modified concurrently.".to_string(),
-            ));
-        }
-    }
-    Ok(())
+    };
+    Ok(approved.map_err(failed)?.rows_affected() > 0)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Runs the approved `fix`, and answers with the run of its runbook when it is one, which the
+/// audit log hears of through `records`.
 async fn dispatch_approved_remediation_execution(
     (pool, records): (&PgPool, Option<&PgService>),
-    project_id: Uuid,
-    suggestion_id: Uuid,
-    suggestion_type: &str,
-    runbook_id: Option<Uuid>,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    ai_run_id: Option<Uuid>,
+    fix: &Suggestion,
     approver_user_id: Option<Uuid>,
-    mcp_plan: Option<&Value>,
-    approved_from: &str,
-    now: DateTime<Utc>,
-) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
-    let mut runbook_execution_id = None;
-
-    match suggestion_type {
-        "Runbook" => {
-            if let Some(rb_id) = runbook_id {
-                let started = start_runbook_execution_in_pg(
-                    (pool, records),
-                    project_id,
-                    rb_id,
-                    incident_id,
-                    alert_id,
-                    "AutoRemediation",
-                    approver_user_id,
-                )
-                .await;
-                let exec_id = match started {
-                    Ok(exec_id) => exec_id,
-                    Err(reason) => {
-                        give_approval_back(pool, suggestion_id).await;
-                        return Err((
-                            http::StatusCode::BAD_REQUEST,
-                            format!("The proposed runbook could not be started, so nothing was approved. {reason}"),
-                        ));
-                    }
-                };
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "AutoRemediationSuggestion"
-                       SET "runbookExecutionId" = $1, "updatedAt" = NOW()
-                       WHERE "_id" = $2"#,
-                )
-                .bind(exec_id)
-                .bind(suggestion_id)
-                .execute(pool)
-                .await
-                {
-                    // The runbook is already running at this point — match Node's
-                    // RemediationApproval.ts: best-effort persist, never silently dropped.
-                    tracing::error!(
-                        %project_id,
-                        %suggestion_id,
-                        runbook_execution_id = %exec_id,
-                        "AutoRemediationAPI: failed to persist runbookExecutionId after approve: {err}"
-                    );
-                }
-                runbook_execution_id = Some(exec_id);
-            }
-        }
-        "CommandPlan" | "McpToolCalls" => {
-            // Its commands, or its changes through MCP servers, are made one after the other,
-            // which takes minutes: the workers do it.
-            enqueue_ou_job(
-                pool,
-                "Worker",
-                &format!("{RUN_APPROVED_PLAN_JOB}:{suggestion_id}"),
-                json!({
-                    "jobName": RUN_APPROVED_PLAN_JOB,
-                    "data": { "suggestionId": suggestion_id.to_string() },
-                }),
-            )
-            .await
-            .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        }
-        _ => {}
-    }
-
-    let approved_what = if suggestion_type == "McpToolCalls" {
-        let proposed = McpCallPlan::parse(mcp_plan).map_or(0, |plan| {
-            plan.calls
-                .iter()
-                .filter(|call| call.status == McpCallStatus::Proposed)
-                .count()
-        });
-        format!(
-            "⚡ Approved the **fix through MCP servers**{} ({}). The changes are being made; verification will watch the monitors for recovery.",
-            approved_where(approved_from),
-            change_count(proposed)
+) -> Result<Option<Uuid>, (http::StatusCode, String)> {
+    let (suggestion_id, project_id) = (fix.id, fix.project_id);
+    if fix.suggestion_type != SuggestionType::Runbook {
+        // Its commands, or its changes through MCP servers, are made one after the other, which
+        // takes minutes: the workers do it.
+        enqueue_ou_job(
+            pool,
+            "Worker",
+            &format!("{RUN_APPROVED_PLAN_JOB}:{suggestion_id}"),
+            json!({
+                "jobName": RUN_APPROVED_PLAN_JOB,
+                "data": { "suggestionId": suggestion_id.to_string() },
+            }),
         )
-    } else {
-        format!("**Auto-remediation approved & started** ({suggestion_type}).")
+        .await
+        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(None);
+    }
+    let Some(runbook) = fix.runbook_id else {
+        return Ok(None);
     };
-    post_remediation_feed(
-        pool,
+    let started = start_runbook_execution_in_pg(
+        (pool, records),
         project_id,
-        incident_id,
-        alert_id,
-        ai_run_id,
-        &approved_what,
-        now,
+        runbook,
+        fix.incident_id,
+        fix.alert_id,
+        "AutoRemediation",
+        approver_user_id,
     )
     .await;
-
-    Ok(ApproveSuggestionOutcome {
-        suggestion_id,
-        status: "Approved".to_string(),
-        suggestion_type: suggestion_type.to_string(),
-        is_waiting_for_second_approval: false,
-        runbook_execution_id,
-    })
-}
-
-/// Where an approval was pressed, as its feed entry says it (`describeWhere`): nothing for the
-/// AI card.
-fn approved_where(approved_from: &str) -> &'static str {
-    match approved_from {
-        "Slack" => " from Slack",
-        "MicrosoftTeams" => " from Microsoft Teams",
-        "Mattermost" => " from Mattermost",
-        _ => "",
+    let exec_id = match started {
+        Ok(exec_id) => exec_id,
+        Err(reason) => {
+            give_approval_back(pool, suggestion_id).await;
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                format!(
+                    "The proposed runbook could not be started, so nothing was approved. {reason}"
+                ),
+            ));
+        }
+    };
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "runbookExecutionId" = $1, "updatedAt" = NOW()
+           WHERE "_id" = $2"#,
+    )
+    .bind(exec_id)
+    .bind(suggestion_id)
+    .execute(pool)
+    .await
+    {
+        // The runbook is already running at this point — match Node's
+        // RemediationApproval.ts: best-effort persist, never silently dropped.
+        tracing::error!(
+            %project_id,
+            %suggestion_id,
+            runbook_execution_id = %exec_id,
+            "AutoRemediationAPI: failed to persist runbookExecutionId after approve: {err}"
+        );
     }
+    Ok(Some(exec_id))
 }
 
 /// Why the changes through MCP servers of a fix cannot be approved as the project is now
@@ -816,6 +815,11 @@ async fn refusal_of_mcp_changes(
             call.server_name_snapshot
         )
     }))
+}
+
+/// What an approval answers that PostgreSQL failed.
+fn failed(error: sqlx::Error) -> (http::StatusCode, String) {
+    (http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
 /// What `error` says of an approval, as this module's answers say it.
@@ -887,43 +891,57 @@ pub async fn post_remediation_feed_with_feeds(
     markdown: &str,
     now: DateTime<Utc>,
 ) -> bool {
-    let (event_type, record_id, feed_event) = if let Some(inc_id) = incident_id {
-        (
-            WorkspaceEventType::Incident,
-            inc_id,
-            IncidentFeedEventType::AUTO_REMEDIATION.as_str(),
-        )
-    } else if let Some(al_id) = alert_id {
-        (
-            WorkspaceEventType::Alert,
-            al_id,
-            AlertFeedEventType::AUTO_REMEDIATION.as_str(),
-        )
-    } else {
+    let subject = incident_id
+        .map(Subject::Incident)
+        .or_else(|| alert_id.map(Subject::Alert));
+    let Some(subject) = subject else {
         return false;
     };
+    write_fix_entry(pool, feeds, project_id, subject, markdown, |entry| {
+        let entry = entry.at(now).posted();
+        match ai_run_id {
+            Some(run_id) => entry.of_ai_run(&run_id.to_string()),
+            None => entry,
+        }
+    })
+    .await
+}
 
+/// Writes an entry about a fix that says `markdown`, and what `finish` adds to it, on the feed of
+/// `subject` with `feeds`, which post it in that record's channels where it is to be: whether it
+/// was written.
+pub(crate) async fn write_fix_entry(
+    pool: &PgPool,
+    feeds: &RecordFeeds,
+    project_id: Uuid,
+    subject: Subject,
+    markdown: &str,
+    finish: impl FnOnce(RecordEntry) -> RecordEntry,
+) -> bool {
+    let (event_type, record_id, feed_event) = match subject {
+        Subject::Incident(id) => (
+            WorkspaceEventType::Incident,
+            id,
+            IncidentFeedEventType::AUTO_REMEDIATION.as_str(),
+        ),
+        Subject::Alert(id) => (
+            WorkspaceEventType::Alert,
+            id,
+            AlertFeedEventType::AUTO_REMEDIATION.as_str(),
+        ),
+    };
     let db = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::without_key(),
     );
     let record = WorkspaceRecord::new(project_id.to_string(), event_type, record_id.to_string());
-    let mut entry = RecordEntry::new(feed_event, markdown.to_string())
-        .color("#6366f1")
-        .at(now)
-        .posted();
-    if let Some(run_id) = ai_run_id {
-        entry = entry.of_ai_run(&run_id.to_string());
-    }
-
+    let entry = finish(RecordEntry::new(feed_event, markdown).color(INDIGO_500));
     match feeds.write_checked(&db, &record, entry).await {
         Ok(_) => true,
         Err(error) => {
             tracing::error!(
                 %project_id,
-                ?incident_id,
-                ?alert_id,
-                ?ai_run_id,
+                ?subject,
                 %error,
                 "AI: could not post remediation feed entry"
             );

@@ -46,9 +46,6 @@ pub const APPROVAL_MESSAGE_NOTE: &str =
 pub const TWO_APPROVALS_MESSAGE_NOTE: &str =
     "Review and approve shows the whole fix first. Nothing runs until two people approve it.";
 
-/// Why pressing approve again does nothing for the first approver (`ALREADY_APPROVED_FIRST_MESSAGE`).
-pub const ALREADY_APPROVED_FIRST_CHAT_MESSAGE: &str = "You already approved this fix. It holds a riskier change, and this project asks two people to approve one, so it runs once someone else approves it too.";
-
 const MAX_RATIONALE_CHARS: usize = 400;
 const MAX_DRY_RUN_SUMMARY_CHARS: usize = 400;
 const MAX_REACH_NAMES_IN_CHAT: usize = 8;
