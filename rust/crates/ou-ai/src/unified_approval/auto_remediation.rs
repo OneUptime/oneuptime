@@ -6,14 +6,15 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DatabaseRequestType, PgService};
 use ou_markdown::escape::escape_markdown_inline;
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::runbook_access::RUNBOOK_RUN_REFUSED_MESSAGE;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use super::ApprovalError;
@@ -24,11 +25,13 @@ use super::{
     PREVIEW_MAX_LENGTH,
 };
 use crate::auto_remediation::approval::{Approver, Person};
+use crate::auto_remediation::decision_entries::{describe_where, post_decision};
+use crate::auto_remediation::suggestion::{Suggestion, COLUMNS};
 use crate::code_webhooks::ProductNameSource;
 use crate::remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
     compute_remediation_plan_fingerprint, determine_approvals_needed, is_valid_plan_fingerprint,
-    post_remediation_feed_with_feeds, record_feeds_for_remediation, resolve_product_name,
+    record_feeds_for_remediation, resolve_product_name,
 };
 use crate::AiError;
 
@@ -279,37 +282,22 @@ impl AutoRemediationApprovals {
             .await?;
         let project_uuid = Uuid::parse_str(&context.project_id)
             .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
-        let user_uuid = Uuid::parse_str(&context.user_id).ok();
-        let now = Utc::now();
-        // Suggested, or still Planning: atomic CAS dismissal cancels the proposal cleanly (`#16119`).
-        match dismiss_suggestion_cas_pg(&self.pool, project_uuid, suggestion_id, user_uuid, now)
-            .await
-            .map_err(|error| AiError::Internal(error.to_string()))?
-        {
-            Ok(()) => {}
-            Err(current_status) => {
-                return Err(ApprovalError::bad_data(format!(
-                    "Only suggested or planning remediations can be dismissed — this one is {}.",
-                    current_status.unwrap_or_default()
-                )));
-            }
-        }
-        let uuid_of = |key: &str| row_text(&row, key).and_then(|id| Uuid::parse_str(&id).ok());
         let feeds = record_feeds_for_remediation(
             self.dashboard_url.as_deref(),
             self.workspace_messaging.as_ref(),
         );
-        let _ = post_remediation_feed_with_feeds(
+        dismiss_fix(
             &self.pool,
             &feeds,
             project_uuid,
-            uuid_of("incidentId"),
-            uuid_of("alertId"),
-            None,
-            &dismissal_markdown(&row, request.from.as_deref()),
-            now,
+            suggestion_id,
+            Uuid::parse_str(&context.user_id).ok(),
+            request.from.as_deref(),
+            Utc::now(),
         )
-        .await;
+        .await
+        .map_err(|error| AiError::Internal(error.to_string()))?
+        .map_err(|status| ApprovalError::bad_data(cannot_be_dismissed(status.as_deref())))?;
         if let Some(messaging) = self.workspace_messaging.as_deref() {
             let product_name = resolve_product_name(self.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
@@ -364,8 +352,13 @@ impl AutoRemediationApprovals {
             service: &self.service,
             props: &context.props,
         });
+        let feeds = record_feeds_for_remediation(
+            self.dashboard_url.as_deref(),
+            self.workspace_messaging.as_ref(),
+        );
         let outcome = approve_and_execute_suggestion_pg(
             &self.pool,
+            &feeds,
             project_uuid,
             suggestion_id,
             approver,
@@ -436,22 +429,10 @@ impl AutoRemediationApprovals {
     }
 }
 
-/// Where an approval was made, as the suggestion keeps it (`getRemediationApprovalSource`).
-fn approval_source(from: Option<&str>) -> &'static str {
-    match from {
-        Some("Slack") => "Slack",
-        Some("MicrosoftTeams") => "MicrosoftTeams",
-        _ => "Dashboard",
-    }
-}
-
-/// " from Slack", when a decision came from a chat (`describeWhere`).
-fn describe_where(from: Option<&str>) -> String {
-    match from {
-        Some("MicrosoftTeams") => " from Microsoft Teams".to_string(),
-        Some(chat) => format!(" from {chat}"),
-        None => String::new(),
-    }
+/// Where an approval was made, as the suggestion keeps it: a chat, or the Dashboard
+/// (`getRemediationApprovalSource`).
+fn approval_source(from: Option<&str>) -> &str {
+    from.unwrap_or("Dashboard")
 }
 
 /// The commands of a command plan.
@@ -488,32 +469,63 @@ fn count_of(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+/// Why a fix that neither waits for approval nor is still worked out is not dismissed.
+pub(crate) fn cannot_be_dismissed(status: Option<&str>) -> String {
+    format!(
+        "Only suggested or planning remediations can be dismissed — this one is {}.",
+        status.unwrap_or("deleted")
+    )
+}
+
 /// Atomically transitions a `Suggested` or `Planning` remediation suggestion to `Dismissed`
-/// (`#16119`), shared between `unified_approval::auto_remediation` and
-/// `pipelines::insights_remediation`. Returns `Ok(Ok(()))` on success or `Ok(Err(current_status))`
-/// when a concurrent transition already moved the suggestion out of `Suggested`/`Planning`.
-pub(crate) async fn dismiss_suggestion_cas_pg(
+/// (`#16119`), wherever that was pressed, and says who dismissed it on the feed of its incident
+/// or alert (`RemediationApproval.dismiss`). Returns `Ok(Ok(()))` on success or
+/// `Ok(Err(current_status))` when a concurrent transition already moved the suggestion out of
+/// `Suggested`/`Planning`.
+pub(crate) async fn dismiss_fix(
     pool: &PgPool,
+    feeds: &RecordFeeds,
     project_id: Uuid,
     suggestion_id: Uuid,
     dismissed_by_user_id: Option<Uuid>,
-    now: chrono::DateTime<Utc>,
+    from: Option<&str>,
+    now: DateTime<Utc>,
 ) -> Result<Result<(), Option<String>>, sqlx::Error> {
-    let dismissed = sqlx::query(
-        r#"UPDATE "AutoRemediationSuggestion"
+    // Read as it was dismissed: a run that fixes without asking may have made a change since the
+    // fix was shown.
+    let dismissed = sqlx::query(AssertSqlSafe(format!(
+        r#"UPDATE "AutoRemediationSuggestion" AS s
            SET "status" = 'Dismissed', "dismissedByUserId" = $1, "dismissedAt" = $2,
-               "updatedAt" = $2, "version" = "version" + 1
-           WHERE "_id" = $3 AND "projectId" = $4
-             AND "status" IN ('Suggested', 'Planning') AND "deletedAt" IS NULL
-           RETURNING "status""#,
-    )
+               "updatedAt" = $2, "version" = s."version" + 1
+           WHERE s."_id" = $3 AND s."projectId" = $4
+             AND s."status" IN ('Suggested', 'Planning') AND s."deletedAt" IS NULL
+           RETURNING {COLUMNS}"#
+    )))
     .bind(dismissed_by_user_id)
     .bind(now)
     .bind(suggestion_id)
     .bind(project_id)
     .fetch_optional(pool)
     .await?;
-    if dismissed.is_some() {
+    if let Some(row) = dismissed {
+        let fix = Suggestion::of_row(&row)?;
+        let kind = fix.suggestion_type.as_str();
+        let (commands, calls) = (fix.command_plan.as_ref(), fix.mcp_tool_call_plan.as_ref());
+        let runbook = fix.runbook_name_snapshot.as_deref();
+        let markdown = dismissal_markdown_for_fields(kind, commands, calls, runbook, from);
+        // Its channels hear of a dismissal only when some of the fix ran: what becomes of that,
+        // nobody but a person decides now.
+        let is_told = already_made(kind, commands, calls) > 0;
+        post_decision(
+            pool,
+            feeds,
+            &fix,
+            dismissed_by_user_id,
+            &markdown,
+            is_told,
+            now,
+        )
+        .await;
         return Ok(Ok(()));
     }
     let current_status: Option<String> = sqlx::query_scalar(
@@ -527,33 +539,33 @@ pub(crate) async fn dismiss_suggestion_cas_pg(
     Ok(Err(current_status))
 }
 
-/// What the incident's or alert's feed says of a dismissed fix (`RemediationApproval.dismiss`),
-/// shared by unified approval inbox and `/api/ai/auto-remediation/dismiss` (`#16119`).
-pub(crate) fn dismissal_markdown_for_fields(
+/// How many commands a fix ran, or changes through MCP servers it sent, so far.
+fn already_made(
+    suggestion_type: &str,
+    command_plan: Option<&Value>,
+    mcp_plan: Option<&Value>,
+) -> usize {
+    match suggestion_type {
+        "CommandPlan" => plan_commands(command_plan)
+            .into_iter()
+            .filter(|command| command.get("execution").is_some_and(|run| !run.is_null()))
+            .count(),
+        "McpToolCalls" => mcp_calls_in(mcp_plan, &["Running", "Succeeded", "Failed"]).len(),
+        _ => 0,
+    }
+}
+
+/// What the incident's or alert's feed says of a dismissed fix (`RemediationApproval.dismiss`).
+fn dismissal_markdown_for_fields(
     suggestion_type: &str,
     command_plan: Option<&Value>,
     mcp_plan: Option<&Value>,
     runbook_name_snapshot: Option<&str>,
     from: Option<&str>,
 ) -> String {
-    let command_plan = command_plan.filter(|plan| !plan.is_null());
-    let mcp_plan = mcp_plan.filter(|plan| !plan.is_null());
     let is_command_plan = suggestion_type == "CommandPlan";
     let is_mcp = suggestion_type == "McpToolCalls";
-    let executed_commands = if is_command_plan {
-        plan_commands(command_plan)
-            .into_iter()
-            .filter(|command| command.get("execution").is_some_and(|run| !run.is_null()))
-            .count()
-    } else {
-        0
-    };
-    let sent_calls = if is_mcp {
-        mcp_calls_in(mcp_plan, &["Running", "Succeeded", "Failed"]).len()
-    } else {
-        0
-    };
-    let already = executed_commands + sent_calls;
+    let already = already_made(suggestion_type, command_plan, mcp_plan);
     let place = describe_where(from);
     if already > 0 && is_mcp {
         format!(
@@ -582,19 +594,6 @@ pub(crate) fn dismissal_markdown_for_fields(
             "⚡ Dismissed the **auto-remediation suggestion**{place}: runbook \"{runbook}\" will not be run."
         )
     }
-}
-
-/// What the incident's or alert's feed says of a dismissed fix (`RemediationApproval.dismiss`).
-fn dismissal_markdown(row: &Map<String, Value>, from: Option<&str>) -> String {
-    let suggestion_type = row_text(row, "suggestionType").unwrap_or_default();
-    let runbook_name = row_text(row, "runbookNameSnapshot");
-    dismissal_markdown_for_fields(
-        &suggestion_type,
-        row.get("commandPlan"),
-        row.get("mcpToolCallPlan"),
-        runbook_name.as_deref(),
-        from,
-    )
 }
 
 /// A suggestion as the inbox shows it (`normalizeSuggestion`).

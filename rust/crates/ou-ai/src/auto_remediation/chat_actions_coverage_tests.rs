@@ -94,7 +94,6 @@ async fn chat_actions_read_subject_header_covers_alert_and_fallback_and_runbook_
             approvals_needed: 1,
         },
         status: SuggestionStatus::Suggested,
-        ai_run_id: None,
         approved_by_user_id: None,
         approved_at: None,
         first_approved_by_user_id: None,
