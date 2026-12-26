@@ -4,6 +4,8 @@
 
 #[path = "support/identity.rs"]
 mod identity;
+#[path = "support/logged.rs"]
+mod logged;
 
 use std::sync::Arc;
 
@@ -18,6 +20,7 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
+use logged::Logged;
 use ou_app::licensing::{CloudMarketplace, EnterpriseLicensing};
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_cache::LocalCacheBackend;
@@ -34,7 +37,7 @@ use ou_ee::license::{
     MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
 };
 use ou_ee::pg_billing::BillingMailer;
-use ou_ee::pg_license::{ACTIVITY_PAGE_LINK_EMAIL, DELIVERY_SENT};
+use ou_ee::pg_license::{ACTIVITY_LICENSE_KEY_SHOWN, ACTIVITY_PAGE_LINK_EMAIL, DELIVERY_SENT};
 use ou_security::CaptchaVerifier;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1403,6 +1406,34 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["licenseKey"], "cloud-key-1");
+    // It is shown when that cannot be recorded too, and the log says what is missing (#17876).
+    let history = r#"ALTER TABLE "EnterpriseLicenseActivity""#;
+    let refuse = format!(r#"{history} ADD CONSTRAINT "refused" CHECK (false) NOT VALID"#);
+    sqlx::query(sqlx::AssertSqlSafe(refuse))
+        .execute(&pool)
+        .await?;
+    let (logged, guard) = Logged::start();
+    let (st, body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/license-key",
+        &[],
+        Some(json!({"token": portal_token})),
+    )
+    .await?;
+    drop(guard);
+    assert_eq!(
+        (st, &body["licenseKey"]),
+        (StatusCode::OK, &json!("cloud-key-1"))
+    );
+    let missing = format!(
+        "Enterprise license server: could not record {ACTIVITY_LICENSE_KEY_SHOWN} for license {lic_id}"
+    );
+    assert_eq!(logged.with(&missing).len(), 1);
+    let allow = format!(r#"{history} DROP CONSTRAINT "refused""#);
+    sqlx::query(sqlx::AssertSqlSafe(allow))
+        .execute(&pool)
+        .await?;
 
     // Portal offline-token validations: missing instanceId, bad instanceId, unknown token, expired license, success, 10-install limit!
     assert_eq!(

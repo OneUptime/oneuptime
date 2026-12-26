@@ -22,6 +22,8 @@
 mod fake_valkey;
 #[path = "support/identity.rs"]
 mod identity;
+#[path = "support/logged.rs"]
+mod logged;
 #[path = "support/put_off_check.rs"]
 mod put_off_check;
 #[allow(dead_code)]
@@ -37,6 +39,7 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
+use logged::Logged;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::store::pg::PgAiStore;
 use ou_app::ai_billing::BillingProviderAiCreditCharger;
@@ -6990,6 +6993,68 @@ async fn a_subscription_that_cannot_be_read_does_not_hold_up_the_other() -> Test
         "GET /subscriptions/cus_half_usage",
     ];
     assert_eq!(mock.routes(), both);
+    Ok(())
+}
+
+/// An invoice is paid, and the database does not take what comes of it. The person reads that it is
+/// paid, and the log says what is missing (#17876).
+#[tokio::test]
+async fn a_payment_that_cannot_be_written_down_is_in_the_log() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let plan = Some("price_growth_m");
+    let project_id = insert_ended_project(&pool, "cus_late", plan, Some(2)).await?;
+    sqlx::query(
+        r#"INSERT INTO "BillingInvoice"
+               (_id, version, "projectId", amount, "currencyCode", "downloadableLink", status,
+                "paymentProviderCustomerId", "paymentProviderInvoiceId", "invoiceDate", "invoiceNumber")
+           VALUES (uuid_generate_v4(), 1, $1, 1000, 'usd', 'https://a', 'open', 'cus_late', 'in_late',
+                   NOW(), 'N1')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(
+        r#"ALTER TABLE "BillingInvoice" ADD CHECK (status <> 'paid') NOT VALID;
+           ALTER TABLE "Project"
+               ADD CHECK ("paymentProviderSubscriptionStatus" <> 'active') NOT VALID"#,
+    )
+    .execute(&pool)
+    .await?;
+    let mock = MockStripe::default();
+    subscriptions_are(&mock, "cus_late", "active");
+    let open = json!({ "id": "in_late", "customer": "cus_late", "status": "open" });
+    mock.on("GET /invoices/in_late", vec![reply(200, open)]);
+    let paid = json!({ "id": "in_late", "status": "paid" });
+    mock.on("POST /invoices/in_late/pay", vec![reply(200, paid)]);
+    mock.customer_holds("cus_late", &["pm_late"]);
+    let stripe = StripeBillingProvider::new("sk_test_late", Some(mock.serve().await?))?
+        .with_retry_scale_ms(1);
+    let store = Arc::new(PgBillingStore::new(pool.clone()));
+    let state = PgBillingApiState::new(true, "whsec_late", Some(Arc::new(stripe)), store);
+    let ids = Identities::new();
+    let project = ids.known_project(&project_id.to_string());
+    let owner = ids.member(project, &["ProjectOwner"])?;
+    let app = build_pg_billing_router(Arc::new(state), ids.auth());
+
+    let (logged, _guard) = Logged::start();
+    let body = json!({ "data": { "paymentProviderInvoiceId": "in_late" } });
+    let (status, answer) = send(
+        &app,
+        "POST",
+        "/billing-invoices/pay",
+        &[owner, tenant(project)],
+        Some(serde_json::to_vec(&body)?),
+    )
+    .await?;
+    assert_eq!(
+        (status, &answer["status"]),
+        (StatusCode::OK, &json!("paid"))
+    );
+    let after = format!("After a payment of invoice in_late of project {project_id}, ");
+    let said = logged.with(&after);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("the invoice's status could not be written"));
+    assert!(said[1].contains("its subscription's status could not be brought up to date"));
     Ok(())
 }
 
