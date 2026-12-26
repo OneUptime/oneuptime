@@ -46,12 +46,15 @@ async fn a_run_that_oneuptime_fails_is_in_the_audit_log_with_when_and_why() -> T
         .await?;
     let is_started = start_scheduled_runbook_execution(
         &deps,
-        project_id,
-        Uuid::parse_str(&runbook)?,
-        "Restart the API",
-        Some(&steps),
-        json!({}),
-        now,
+        pool.begin().await?,
+        ScheduledRun {
+            project_id,
+            runbook_id: Uuid::parse_str(&runbook)?,
+            runbook_name: "Restart the API",
+            steps: Some(&steps),
+            trigger_details: json!({}),
+            now,
+        },
     )
     .await?;
     assert!(!is_started);

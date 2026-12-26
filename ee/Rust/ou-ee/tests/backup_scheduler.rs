@@ -56,6 +56,17 @@ printf 'PGDMP whole'
     )
 }
 
+/// Has the database take no run that is queued, or take them again.
+async fn refuse_runs(pool: &PgPool, is_refused: bool) -> Result<(), sqlx::Error> {
+    let sql = match is_refused {
+        true => {
+            r#"ALTER TABLE "BackupRun" ADD CONSTRAINT refused CHECK (status <> 'queued') NOT VALID"#
+        }
+        false => r#"ALTER TABLE "BackupRun" DROP CONSTRAINT refused"#,
+    };
+    sqlx::query(sql).execute(pool).await.map(|_| ())
+}
+
 async fn heartbeat(pool: &PgPool, id: Uuid) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(r#"SELECT "heartbeatAt" FROM "BackupRun" WHERE _id = $1"#)
         .bind(id)
@@ -239,6 +250,39 @@ async fn a_scheduled_backup_a_restart_cut_short_runs_again_once() -> TestResult 
     Ok(())
 }
 
+/// The next backup's time is set, and a retry that waits is taken away, with the run that is
+/// queued (#18842). Where that run cannot be written, the backup is still due.
+#[tokio::test]
+async fn a_backup_that_could_not_be_queued_is_queued_by_the_next_tick() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    acme.change_schedule(json!({ "nextBackupAt": in_minutes(-1),
+                                  "retryBackupAt": in_minutes(-2) }))
+        .await?;
+    let next = acme.setting("nextBackupAt").await?;
+    let retry = acme.setting("retryBackupAt").await?;
+
+    refuse_runs(&pool, true).await?;
+    assert!(acme.tick().await.is_err());
+    assert_eq!(acme.setting("nextBackupAt").await?, next);
+    assert_eq!(acme.setting("retryBackupAt").await?, retry);
+    assert!(acme.runs().await?.is_empty());
+
+    refuse_runs(&pool, false).await?;
+    let ticked = acme.run_next().await?.summary;
+    assert!(ticked.contains("queued the scheduled backup"), "{ticked}");
+    assert_eq!(
+        acme.runs().await?,
+        [run("backup", "scheduled", "succeeded")]
+    );
+    assert!(acme.scheduled("nextBackupAt").await? > Some(Utc::now()));
+    assert_eq!(acme.setting("retryBackupAt").await?, Value::Null);
+    Ok(())
+}
+
 #[tokio::test]
 async fn another_worker_holding_the_backup_lock_runs_the_tick() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -392,6 +436,12 @@ async fn the_weekly_restore_drill_follows_the_backups_and_restores_the_newest() 
     acme.tools.every_dump_holds(&held);
     assert_eq!(acme.back_up(false).await?.status, "succeeded");
     due().await?;
+    // The drill cannot be queued: it is still due (#18842).
+    let due_at = acme.scheduled("nextDrillAt").await?;
+    refuse_runs(&pool, true).await?;
+    assert!(acme.tick().await.is_err());
+    assert_eq!(acme.scheduled("nextDrillAt").await?, due_at);
+    refuse_runs(&pool, false).await?;
     let drilled = acme.run_next().await?.summary;
     assert!(
         drilled.contains("queued the weekly restore drill"),
