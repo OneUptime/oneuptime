@@ -2,8 +2,8 @@
 //! `Server/Utils/DataSecurity/DataSecurityEvaluator.ts` at `9d77202ce4e`).
 //!
 //! Run after every scan and configuration read, after a person changes anything that decides a
-//! check, and once a day for every project. For each store, from what the scans found in the
-//! last [`FINDING_FRESHNESS_IN_DAYS`] days and what its configuration says:
+//! check, and once a day for every project. For each store, from what its scans found lately and
+//! what its configuration says:
 //!
 //! 1. its sensitivity and data types - a person's override wins;
 //! 2. its exposure, and whose data it holds;
@@ -23,7 +23,7 @@ use super::access::{read_access, AccessRow};
 use super::ai::jobs::queue_telemetry_fixes;
 use super::checks::{
     custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput, CheckResult,
-    CheckedFinding, EvaluatedCheck, FINDING_FRESHNESS_IN_DAYS,
+    CheckedFinding, EvaluatedCheck,
 };
 use super::cloud::principal_type;
 use super::content_scan::findings::password_fields_of;
@@ -68,6 +68,8 @@ struct CustomDataType {
 /// What an evaluation reads of one store beside its row (`StoreFacts`).
 #[derive(Debug, Default)]
 struct StoreFacts {
+    /// Since when a scan must have seen a finding that counts.
+    counted_since: DateTime<Utc>,
     findings: Vec<SensitivityFinding>,
     unscrubbed: BTreeSet<String>,
     /// A telemetry store's data types a scrub rule hides at ingest.
@@ -134,7 +136,9 @@ pub async fn evaluate_project(
     }
     // Flows and copies first: a copy of production data is a check's evidence, and so is when a
     // service last used a store.
-    let calls = compute_project_flows(pool, deps.clickhouse.as_ref(), project_id, &stores, now)
+    let scan_interval = Duration::hours(settings.content_scan_interval_in_hours);
+    let clickhouse = deps.clickhouse.as_ref();
+    let calls = compute_project_flows(pool, clickhouse, project_id, &stores, scan_interval, now)
         .await
         .unwrap_or_else(|error| {
             tracing::error!(
@@ -144,7 +148,13 @@ pub async fn evaluate_project(
         });
     let mut facts: Facts = stores
         .iter()
-        .map(|store| (store.id, StoreFacts::default()))
+        .map(|store| {
+            let facts = StoreFacts {
+                counted_since: store.counted_since(now, scan_interval),
+                ..StoreFacts::default()
+            };
+            (store.id, facts)
+        })
         .collect();
     let custom = read_custom_types(pool, project_id).await.map_err(failed)?;
     let names: HashMap<String, String> = custom
@@ -152,7 +162,7 @@ pub async fn evaluate_project(
         .filter(|(_, custom)| !custom.name.is_empty())
         .map(|(id, custom)| (id.clone(), custom.name.clone()))
         .collect();
-    read_findings(pool, project_id, now, &custom, &mut facts)
+    read_findings(pool, project_id, &custom, &mut facts)
         .await
         .map_err(failed)?;
     read_owners(pool, project_id, &mut facts)
@@ -454,6 +464,7 @@ struct FindingRow {
     is_confirmed: bool,
     is_ai_suggested: bool,
     fixed_at: Option<DateTime<Utc>>,
+    last_seen_at: DateTime<Utc>,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for FindingRow {
@@ -468,6 +479,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for FindingRow {
             is_confirmed: row.try_get("isConfirmed")?,
             is_ai_suggested: row.try_get("isAiSuggested")?,
             fixed_at: row.try_get("fixedAt")?,
+            last_seen_at: row.try_get("lastSeenAt")?,
         })
     }
 }
@@ -475,20 +487,20 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for FindingRow {
 async fn read_findings(
     pool: &PgPool,
     project_id: Uuid,
-    now: DateTime<Utc>,
     custom: &HashMap<String, CustomDataType>,
     facts: &mut Facts,
 ) -> Result<(), sqlx::Error> {
+    let since = facts.values().map(|facts| facts.counted_since).min();
     let findings: Vec<FindingRow> = sqlx::query_as(
         r#"SELECT "dataStoreId", "dataTypeId", "confidence", "isScrubbed", "matchCount",
-                  "isConfirmed", "isAiSuggested", "fixedAt"
+                  "isConfirmed", "isAiSuggested", "fixedAt", "lastSeenAt"
            FROM "DataStoreFinding"
            WHERE "projectId" = $1 AND "isSuppressed" = false AND "lastSeenAt" >= $2
              AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT $3"#,
     )
     .bind(project_id)
-    .bind(now - Duration::days(FINDING_FRESHNESS_IN_DAYS))
+    .bind(since)
     .bind(MAX_STORES_PER_EVALUATION * 20)
     .fetch_all(pool)
     .await?;
@@ -496,6 +508,9 @@ async fn read_findings(
         let Some(facts) = facts.get_mut(&finding.data_store_id) else {
             continue;
         };
+        if finding.last_seen_at < facts.counted_since {
+            continue;
+        }
         let checked = CheckedFinding {
             confidence: Some(&finding.confidence),
             match_count: i64::from(finding.match_count),

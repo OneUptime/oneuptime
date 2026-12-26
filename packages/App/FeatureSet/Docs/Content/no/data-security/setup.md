@@ -272,7 +272,7 @@ Slå av **Behold maskerte prøver** i prosjektets innstillinger for å beholde b
 
 Kopier av data mellom datalagre finnes ved hjelp av fingeravtrykk, ikke verdier: 128 tall på 16 biter for hver datatype, hashet med prosjektets egen nøkkel (se [Hvordan fingeravtrykk holdes private](/docs/data-security/flows-access-residency#slik-holdes-fingeravtrykk-private)).
 
-Et funn teller for datalageret sitt i 30 dager etter at en skanning sist så det, siden en prøve kan gå glipp av noe som fortsatt er der. Et funn som ikke er sett på 90 dager, slettes. Et datalager har høyst 2 000 funn.
+Et funn teller for datalageret sitt i 30 dager etter at en skanning sist så det, siden en prøve kan gå glipp av noe som fortsatt er der. Når et datalager skannes sjeldnere enn hver 15. dag, teller også det som de to siste skanningene så. Et funn som ikke er sett på 90 dager, slettes. Et datalager har høyst 2 000 funn.
 
 ## Innstillinger
 

@@ -12,9 +12,11 @@ use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
 use crate::data_security::ai::jobs::{
     queue_data_type_discovery, queue_field_suggestions, queue_finding_verdicts,
 };
+use crate::data_security::checks::counted_since;
 use crate::data_security::data_type_proving::record_store_scan as record_proving_store_scan;
 use crate::data_security::field_suggestion_state::with_pending_fields;
-use crate::data_security::fingerprints::{counted, kept};
+use crate::data_security::fingerprints::{counted, kept, Fingerprint};
+use crate::data_security::store::SCAN_BEFORE_KEY;
 use crate::data_security::store_row::StoreRow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::LocationFindings;
@@ -25,7 +27,7 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// How long an unseen finding is kept, for its history, before it goes.
@@ -512,6 +514,11 @@ async fn record_scan_with_kind(
     password_fields.dedup();
     password_fields.truncate(MAX_PLAINTEXT_PASSWORD_FIELDS);
     state.insert(PASSWORD_FIELDS_KEY.to_string(), json!(password_fields));
+    let (fingerprints, scanned_at) = known_before(pool, scan.data_store_id).await?;
+    if let Some(at) = scanned_at {
+        state.insert(SCAN_BEFORE_KEY.to_string(), json!(iso(at)));
+    }
+    let since = counted_since(now, Duration::hours(interval_in_hours), scanned_at);
     let is_ai_enabled = if written > 0 || !result.unplaced_fields.is_empty() {
         let enabled: Option<Option<bool>> = sqlx::query_scalar(
             r#"SELECT "enableAi" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -537,7 +544,11 @@ async fn record_scan_with_kind(
             ("contentScanState", Value::Object(state)),
             (
                 "fingerprints",
-                merged_fingerprints(pool, scan.data_store_id, result, now).await?,
+                merged_fingerprints(
+                    counted(fingerprints.as_ref(), scanned_at.unwrap_or(now), since),
+                    result,
+                    now,
+                ),
             ),
         ]
         .map(|(column, value)| (column.to_string(), value)),
@@ -608,14 +619,11 @@ async fn kept_state(pool: &PgPool, data_store_id: Uuid) -> Result<Map<String, Va
     })
 }
 
-/// The store's fingerprints: those of the data types this scan found, and of the others the ones
-/// it has, as long as they count.
-async fn merged_fingerprints(
+/// The store's fingerprints, and when the last scan before this one was.
+async fn known_before(
     pool: &PgPool,
     data_store_id: Uuid,
-    result: &ContentScanResult,
-    now: DateTime<Utc>,
-) -> Result<Value, String> {
+) -> Result<(Option<Value>, Option<DateTime<Utc>>), String> {
     let row: Option<(Option<Value>, Option<DateTime<Utc>>)> = sqlx::query_as(
         r#"SELECT "fingerprints", "contentScannedAt" FROM "DataStore" WHERE "_id" = $1"#,
     )
@@ -623,15 +631,24 @@ async fn merged_fingerprints(
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
-    let (column, scanned_at) = row.unwrap_or_default();
-    let mut fingerprints: Map<String, Value> = counted(column.as_ref(), scanned_at, now)
+    Ok(row.unwrap_or_default())
+}
+
+/// The fingerprints a store keeps: of the data types this scan found, and of the others those of
+/// `known`, which still count.
+fn merged_fingerprints(
+    known: BTreeMap<&str, Fingerprint<'_>>,
+    result: &ContentScanResult,
+    now: DateTime<Utc>,
+) -> Value {
+    let mut fingerprints: Map<String, Value> = known
         .into_iter()
         .map(|(id, known)| (id.to_string(), kept(&json!(known.slots), known.found_at)))
         .collect();
     for (data_type_id, fingerprint) in &result.fingerprints {
         fingerprints.insert(data_type_id.clone(), kept(&json!(fingerprint), now));
     }
-    Ok(Value::Object(fingerprints))
+    Value::Object(fingerprints)
 }
 
 /// `recordFailedScan`: a scan that could not run at all, recorded so the store says why.

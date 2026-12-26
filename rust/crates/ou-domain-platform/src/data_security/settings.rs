@@ -23,6 +23,8 @@ pub struct Settings {
     pub incident_severity_id: Option<Uuid>,
     /// Whether a store's owners are emailed about its new issues.
     pub notify_owners: bool,
+    /// How many hours lie between two scans of a store.
+    pub content_scan_interval_in_hours: i64,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Settings {
@@ -37,6 +39,9 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Settings {
                 .try_get("declareIncidentsForCriticalIssues")?,
             incident_severity_id: row.try_get("incidentSeverityId")?,
             notify_owners: row.try_get("notifyOwners")?,
+            content_scan_interval_in_hours: row
+                .try_get::<i32, _>("contentScanIntervalInHours")?
+                .into(),
         })
     }
 }
@@ -45,7 +50,8 @@ async fn read(pool: &PgPool, project_id: Uuid) -> Result<Option<Settings>, sqlx:
     sqlx::query_as(
         r#"SELECT "isConfigurationScanEnabled", "openCasesForCriticalIssues",
                   "raiseAlertsForCriticalIssues", "alertSeverityId",
-                  "declareIncidentsForCriticalIssues", "incidentSeverityId", "notifyOwners"
+                  "declareIncidentsForCriticalIssues", "incidentSeverityId", "notifyOwners",
+                  "contentScanIntervalInHours"
            FROM "DataSecuritySetting" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
