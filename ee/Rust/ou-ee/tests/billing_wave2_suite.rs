@@ -1504,22 +1504,27 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         vec![reply(200, json!({ "id": "pm_h2" }))],
     );
 
-    // Invoice hooks: refreshSubscriptionStatus sees unpaid -> getInvoices sees all paid -> calls reactiveSubscription -> marks active & resumes MonitorProbe!
-    mock.on("GET /subscriptions/sub_hooks_plan", vec![
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
-        // Inside reactiveSubscription -> change_plan_full:
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
-        // Post-reactivation status read:
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
-        // Second BillingInvoice find after cache invalidation:
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
-    ]);
-    mock.on("GET /subscriptions/sub_hooks_metered", vec![
-        reply(200, json!({ "id": "sub_hooks_metered", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_hooks_metered", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_hooks_metered", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_hooks_metered", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
-    ]);
+    // Invoice hooks: refreshSubscriptionStatus sees unpaid -> getInvoices sees all paid -> calls reactiveSubscription
+    // -> replaces both, as Stripe charges an unpaid one no more -> marks active & resumes MonitorProbe!
+    for (old, new) in [
+        ("sub_hooks_plan", "sub_hooks_plan_2"),
+        ("sub_hooks_metered", "sub_hooks_metered_2"),
+    ] {
+        let is = |id: &str, status: &str| {
+            let items = json!({ "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] });
+            reply(
+                200,
+                json!({ "id": id, "status": status, "customer": "cus_hooks", "items": items }),
+            )
+        };
+        // Read by refreshSubscriptionStatus, and inside reactiveSubscription -> change_plan_full:
+        let route = format!("GET /subscriptions/{old}");
+        mock.on(&route, vec![is(old, "unpaid"); 2]);
+        mock.on("POST /subscriptions", vec![is(new, "active")]);
+        // Post-reactivation status read, and second BillingInvoice find after cache invalidation:
+        let route = format!("GET /subscriptions/{new}");
+        mock.on(&route, vec![is(new, "active"); 2]);
+    }
     mock.on("GET /invoices", vec![
         // 1st inside refresh_subscription_status (all paid -> reactivate!)
         list(json!([
@@ -1693,14 +1698,15 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         .await?;
     assert_eq!(inv_res.rows.len(), 2);
 
-    let (plan_st, met_st): (Option<String>, Option<String>) = sqlx::query_as(
-        r#"SELECT "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus" FROM "Project" WHERE _id = $1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(plan_st.as_deref(), Some("active"));
-    assert_eq!(met_st.as_deref(), Some("active"));
+    let of = |text: &str| Some(text.to_string());
+    let new_ones = (of("sub_hooks_plan_2"), of("sub_hooks_metered_2"));
+    let (plan, usage, plan_status, usage_status) = named_subscriptions(&pool, project_id).await?;
+    assert_eq!((plan, usage), new_ones);
+    assert_eq!((plan_status, usage_status), (of("active"), of("active")));
+    let routes = mock.routes();
+    for old in ["sub_hooks_plan", "sub_hooks_metered"] {
+        assert!(routes.contains(&format!("DELETE /subscriptions/{old}")));
+    }
 
     // The project is served again: its probe has the check that was put off to do now.
     assert_eq!(

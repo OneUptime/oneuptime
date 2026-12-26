@@ -584,7 +584,8 @@ async fn a_reactivation_is_told_with_the_subscriptions_to_cancel_by_hand() -> Te
     };
     stripe.customer_holds("cus_back", &["pm_1"]);
     // The first payment for its plan never went through, twice: it is subscribed anew each time.
-    // Stripe cancels the first of these subscriptions, and not the second.
+    // Stripe cancels the first of these subscriptions, and not the second, however often it is
+    // asked.
     for (replaced, by) in [("sub_first", "sub_second"), ("sub_second", "sub_third")] {
         let incomplete = vec![is(replaced, "incomplete"); 2];
         stripe.on(&format!("GET /subscriptions/{replaced}"), incomplete);
@@ -600,8 +601,9 @@ async fn a_reactivation_is_told_with_the_subscriptions_to_cancel_by_hand() -> Te
         );
     }
     let refused = refusal(400, "invalid_request_error", None, "Not now.");
-    stripe.on("DELETE /subscriptions/sub_second", vec![refused]);
-    let provider = StripeBillingProvider::new("sk_test_back", Some(stripe.serve().await?))?;
+    stripe.on("DELETE /subscriptions/sub_second", vec![refused; 3]);
+    let provider = StripeBillingProvider::new("sk_test_back", Some(stripe.serve().await?))?
+        .with_retry_scale_ms(1);
     let slack = FakeMarketplace::default();
     let webhook = format!("{}/services/T000/B000/secret", slack.serve().await?);
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));

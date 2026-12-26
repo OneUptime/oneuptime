@@ -918,10 +918,13 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     );
     mock.on(
         "GET /subscriptions/sub_acme_met",
-        vec![reply(
-            200,
-            json!({ "id": "sub_acme_met", "customer": "cus_acme", "status": "canceled", "items": { "data": [] } }),
-        )],
+        vec![
+            reply(
+                200,
+                json!({ "id": "sub_acme_met", "customer": "cus_acme", "status": "canceled", "items": { "data": [] } }),
+            );
+            2
+        ],
     );
     mock.on(
         "POST /subscriptions",
@@ -1777,7 +1780,8 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .await?;
     assert_eq!(ext_out.metered_subscription_id, "sub_met_fresh");
 
-    // 1c. change_plan_full: active flat sub with empty items -> creates replacement + cancels old (cancel fails -> pending_cancel)
+    // 1c. change_plan_full: active flat sub with empty items -> creates replacement + cancels old
+    //     (each of three cancels fails, with the two retries of the client -> pending_cancel)
     mock.on(
         "GET /subscriptions/sub_empty_items",
         vec![reply(
@@ -1794,11 +1798,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     );
     mock.on(
         "DELETE /subscriptions/sub_empty_items",
-        vec![
-            refusal(500, "api_error", None, "cancel boom"),
-            refusal(500, "api_error", None, "cancel boom"),
-            refusal(500, "api_error", None, "cancel boom"),
-        ],
+        vec![refusal(500, "api_error", None, "cancel boom"); 9],
     );
     let rep_out = stripe_prov
         .change_plan_full(ChangePlanRequest {
