@@ -15,6 +15,7 @@
 //! - `roll_back_change` (cluster rounds with ClickHouse): builds and proposes or runs a
 //!   deterministic `kubectl rollout undo` from a recorded `ChangeEventV1` row.
 
+mod openstack_reach;
 mod rollback_rules;
 mod validation_and_exec;
 
@@ -29,6 +30,7 @@ use ou_resource_policy::cloud_catalog::{
     get_cloud_undo_command, is_cloud_change_operation, is_same_cloud_resource_id,
     parse_cloud_command, read_cloud_replaced_value, CloudProvider, CloudUndoResult,
 };
+use ou_resource_policy::openstack::describe_openstack_change_reach_counts;
 use ou_resource_policy::{render_resource_display_command, tokenize_resource_command};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -59,11 +61,13 @@ use super::suggestion::Suggestion;
 use super::target_access::{
     KubernetesAgentPosture, LinkedCloudResourceInfo, ResourceAiAgentPosture, TargetRemediationMode,
 };
+use openstack_reach::READ_THE_REACH_YOURSELF;
 use rollback_rules::{
     has_riskier_rollback, RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE, ROLLBACK_ON_A_RESOURCE,
     ROLLBACK_ON_RUNNERS_AND_CLUSTERS,
 };
 
+pub(crate) use openstack_reach::is_evacuation;
 pub(super) use rollback_rules::undo_of_cloud_change;
 
 /// Heartbeat touch interval while waiting for a command job to finish.
@@ -278,15 +282,13 @@ impl RemediationCommandToolkit {
                 ));
             }
             cmd.policy_verdict = PolicyVerdict::RequiresApproval;
-            if cmd.resource_type == Some(AiResourceType::OpenStackCloud) {
-                if let Some(refusal) = self.inspect_openstack_reach(&mut cmd, false).await {
-                    return Err(refusal);
-                }
-            }
         } else if cmd.step_type == CommandStepType::Kubectl {
             cmd.policy_verdict = PolicyVerdict::RequiresApproval;
-            self.enrich_proposed_command(&mut cmd).await;
         }
+        // Whoever reads why it is refused is a person: nobody is there to read it another way.
+        self.enrich_proposed_command(&mut cmd)
+            .await
+            .map_err(|refusal| refusal.replace(READ_THE_REACH_YOURSELF, ""))?;
         let plan = CommandPlan {
             commands: vec![cmd.clone()],
             execution_status: Some(PlanExecutionStatus::NotStarted),
@@ -490,16 +492,16 @@ impl RemediationCommandToolkit {
                 return tool_error(format!("commands[{idx}] must be an object."));
             };
             let seq = i64::try_from(idx + 1).unwrap_or(1);
-            match self.parse_and_validate_command(obj, seq, false, None).await {
-                Ok(mut cmd) => {
-                    // Best-effort GitOps inspection & OpenStack reach for proposed commands.
-                    self.enrich_proposed_command(&mut cmd).await;
-                    validated.push(cmd);
-                }
+            let mut cmd = match self.parse_and_validate_command(obj, seq, false, None).await {
+                Ok(cmd) => cmd,
                 Err(reason) => {
                     return tool_error(format!("Command #{seq} rejected: {reason}"));
                 }
+            };
+            if let Err(reason) = self.enrich_proposed_command(&mut cmd).await {
+                return tool_error(format!("Command #{seq} rejected: {reason}"));
             }
+            validated.push(cmd);
         }
 
         let count = validated.len();
@@ -514,6 +516,18 @@ impl RemediationCommandToolkit {
                 cmd.command,
                 cmd.policy_verdict.as_str()
             ));
+        }
+        let touched: Vec<String> = validated
+            .iter()
+            .filter_map(|cmd| {
+                let counts = describe_openstack_change_reach_counts(cmd.reach.as_ref()?);
+                Some(format!("- Command {}: {counts}", cmd.sequence))
+            })
+            .collect();
+        if !touched.is_empty() {
+            summary_lines.push("\nWhat the cloud's AI agent read these commands touch, which the person approving them is shown:".to_string());
+            summary_lines.extend(touched);
+            summary_lines.push("Use these numbers in your analysis, and no others.".to_string());
         }
 
         self.state.lock().await.proposed_commands = validated;
@@ -615,14 +629,13 @@ impl RemediationCommandToolkit {
             gitops_inspection = inspection;
         }
 
-        // OpenStack reach inspection (dry-run before write).
-        if cmd.step_type == CommandStepType::ResourceCommand
-            && cmd.resource_type == Some(AiResourceType::OpenStackCloud)
-        {
-            if let Some(refusal) = self.inspect_openstack_reach(&mut cmd, true).await {
-                self.record_needing_approval(cmd).await;
-                return tool_error(refusal);
-            }
+        // What an OpenStack change touches, read before anything decides whether it runs, so the
+        // command carries it wherever it ends up: run, or proposed. What the agent says it would
+        // refuse is not kept.
+        if let Err(refusal) = self.inspect_openstack_reach(&mut cmd).await {
+            return tool_error(format!(
+                "{refusal} The command was neither run nor recorded."
+            ));
         }
 
         // Cloud managedAsCode refusal for unattended execution.
@@ -833,7 +846,9 @@ impl RemediationCommandToolkit {
                     .await
                 {
                     Ok(mut cmd) => {
-                        self.enrich_proposed_command(&mut cmd).await;
+                        if let Err(refusal) = self.enrich_proposed_command(&mut cmd).await {
+                            return tool_error(refusal);
+                        }
                         let cmd_text = cmd.command.clone();
                         self.state.lock().await.proposed_commands.push(cmd);
                         RunToolOutcome {
@@ -1218,6 +1233,8 @@ fn command_item_schema(about_rollbacks: &str) -> Value {
     })
 }
 
+#[cfg(test)]
+mod test_round;
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;

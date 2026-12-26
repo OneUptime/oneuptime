@@ -4,6 +4,7 @@
 use super::super::*;
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, ResourceAiConfig};
 use ou_config::EnvSource;
+use ou_resource_policy::openstack::read_openstack_change_reach;
 use ou_resource_policy::{tokenize_resource_command, AiResourceType};
 use serde_json::json;
 use std::collections::HashMap;
@@ -420,7 +421,7 @@ other_top_level:
     pnames.insert("proj-1".to_string(), "Payments".to_string());
     let reach = build_openstack_change_reach(OpenStackChangeReachInput {
         route: "server evacuate",
-        kind: "changes",
+        kind: OpenStackReachKind::Changes,
         instances: &[inst1],
         project_names: &pnames,
         hosts: &[OpenStackReachHost {
@@ -547,6 +548,13 @@ async fn openstack_executor_end_to_end_reads_dry_runs_writes_and_errors() -> Tes
             );
         }
         if target.starts_with("/nova/v2.1/os-services") && method == "PUT" {
+            if body.contains("ghost-host") {
+                return (
+                    404,
+                    vec![],
+                    json!({"itemNotFound": {"code": 404, "message": "Compute host ghost-host could not be found."}}).to_string(),
+                );
+            }
             return (200, vec![], json!({"service": {"status": "disabled"}}).to_string());
         }
         if target.starts_with("/cinder/v3/os-services") {
@@ -766,13 +774,15 @@ async fn openstack_executor_end_to_end_reads_dry_runs_writes_and_errors() -> Tes
         &mk_guarded("openstack compute service set --disable --disable-reason maint ghost-host nova-compute")?,
     )
     .await;
+    // Nova says it, not a read made first: whether its host is there is nothing the lists of
+    // protected and write targets are compared with, and reading it takes an administrator.
     assert!(!w_ghost.success);
     assert!(
         w_ghost
             .error
             .as_deref()
             .unwrap_or_default()
-            .contains("no nova-compute"),
+            .contains("Compute host ghost-host could not be found."),
         "{:?}",
         w_ghost.error
     );

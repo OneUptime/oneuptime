@@ -12,6 +12,7 @@
 //! is left out, and the plan stays.
 
 use ou_model_hooks::js;
+use ou_resource_policy::openstack::OpenStackChangeReach;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -249,9 +250,9 @@ pub struct PlanCommand {
     /// What its agent said a dry run of it would do, as stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_run: Option<Value>,
-    /// What a change of an OpenStack cloud touches, as stored.
+    /// What a change of an OpenStack cloud touches, as its agent read it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reach: Option<Value>,
+    pub reach: Option<OpenStackChangeReach>,
     /// How the same change went the last times it was made there, as stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_record: Option<Value>,
@@ -331,7 +332,9 @@ impl PlanCommand {
             revert_watch: RevertWatch::parse(kubectl_fact("revertWatch")),
             git_ops_lasting_fix: GitOpsLastingFix::parse(kubectl_fact("gitOpsLastingFix")),
             dry_run: object_fact(stored, "dryRun"),
-            reach: object_fact(stored, "reach"),
+            reach: stored
+                .get("reach")
+                .and_then(OpenStackChangeReach::parse_stored),
             track_record: object_fact(stored, "trackRecord"),
             execution: CommandRun::parse(stored.get("execution")),
             rollback_execution: CommandRun::parse(stored.get("rollbackExecution")),
