@@ -4094,13 +4094,15 @@ describe("npm start", () => {
       }).toEqual({ key, placeholder: false });
     }
     // Compose starts; npm start records the release the app runs (RunningVersion.js).
-    expect(result.calls.slice(-4)).toEqual([
+    expect(result.calls.slice(-5)).toEqual([
       "compose up --remove-orphans -d",
       "compose ps --all --quiet app",
       expect.stringMatching(
         /^ps --all --quiet --filter label=com\.docker\.compose\.project\.working_dir=/,
       ),
       "status-check",
+      // Which services config.env turns off (StopTurnedOffServices.js --after-start).
+      "compose config --format json",
     ]);
   });
 

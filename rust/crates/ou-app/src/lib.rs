@@ -78,6 +78,7 @@ pub mod telemetry_import;
 #[cfg(test)]
 mod test_server;
 mod trial_features;
+pub mod valkey_copy;
 pub mod workers;
 pub mod workflow;
 mod written_behind;

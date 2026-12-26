@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::support::{composition, on_a_stack_of_its_own, Services, TestResult, LIMIT};
 
 const ENCRYPTION_SECRET: &str = concat!("kept-beside-valkey-", "0123456789");
-const A_WHILE: Duration = Duration::from_secs(10 * 60);
+pub const A_WHILE: Duration = Duration::from_secs(10 * 60);
 
 /// A connection to database `number` of the test's Valkey that reads and writes there whatever the
 /// key.

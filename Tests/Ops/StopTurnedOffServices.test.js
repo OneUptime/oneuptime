@@ -12,6 +12,10 @@
  * memory the overlay is there to free. npm start now stops and removes the
  * containers of this install's services that Compose no longer starts.
  *
+ * The bundled Valkey's goes in a step of its own once OneUptime has started,
+ * and only when OneUptime says that it has taken over what that Valkey held
+ * (#18704).
+ *
  * Docker is a fake here: these tests never ask the Docker of the computer
  * they run on to change anything. Where Compose is installed, one test asks
  * it to render the compose files, which changes nothing.
@@ -26,9 +30,11 @@ const {
   turnedOffContainersOf,
   bundledValkeyUsersOf,
   valkeySettingOf,
+  leftInValkeyOf,
   describeRemoved,
   describeNotRemoved,
   stopTurnedOffServices,
+  stopTurnedOffValkey,
 } = require("../../Scripts/Install/StopTurnedOffServices");
 const {
   applyChangedDefaults,
@@ -46,6 +52,7 @@ const { hasDockerCompose, renderCompose } = require("./Utils/ComposePorts");
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/StopTurnedOffServices.js";
 const STEP = `node ${SCRIPT_PATH}`;
+const STEP_AFTER_START = `${STEP} --after-start`;
 const COMPOSE_UP_STEP =
   "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ";
 const ROOT_PACKAGE = JSON.parse(
@@ -54,6 +61,9 @@ const ROOT_PACKAGE = JSON.parse(
 
 const PROJECT = "oneuptime";
 const LIST_CONTAINERS = `docker ps --all --no-trunc --filter label=com.docker.compose.project=${PROJECT} --filter label=com.docker.compose.oneoff=False --format {{.ID}} {{.Label "com.docker.compose.service"}}`;
+
+// The question to the app what only the Valkey before still holds.
+const ASK_THE_APP = "docker compose exec -T app oneuptime in-container doctor";
 
 const containerId = (digit) => {
   return digit.repeat(64);
@@ -80,8 +90,9 @@ const FULL_STACK_CONTAINERS = [
 /*
  * A Docker that answers from `given`: the services Compose renders (null:
  * it fails) and the project name it renders (null: none), this project's
- * containers ({ id, service }), whether docker ps fails, and what docker
- * stop and docker rm say (`stopFails`, `rmFails`). It records each call and
+ * containers ({ id, service }), whether docker ps fails, what docker
+ * stop and docker rm say (`stopFails`, `rmFails`), and what the app answers
+ * the doctor (`answer`; none: it does not answer). It records each call and
  * its options, and removes what docker rm is given.
  */
 function fakeDocker(given) {
@@ -92,6 +103,7 @@ function fakeDocker(given) {
     psFails: Boolean(given.psFails),
     stopFails: given.stopFails || null,
     rmFails: given.rmFails || null,
+    answer: given.answer || null,
   };
   const calls = [];
   const options = {};
@@ -131,6 +143,14 @@ function fakeDocker(given) {
                 return `${container.id} ${container.service}\n`;
               })
               .join(""),
+          );
+    }
+
+    if (line === ASK_THE_APP) {
+      return world.answer === null
+        ? answer("", 1, 'service "app" is not running')
+        : answer(
+            `oneuptime-doctor-answer:${JSON.stringify({ status: 200, body: JSON.stringify(world.answer) })}\n`,
           );
     }
 
@@ -174,9 +194,9 @@ function workspace(config) {
   return directory;
 }
 
-const stopIn = (directory, docker) => {
+const stopIn = (directory, docker, step) => {
   const lines = [];
-  const result = stopTurnedOffServices({
+  const result = (step || stopTurnedOffServices)({
     cwd: directory,
     env: {},
     log: (line) => {
@@ -411,26 +431,43 @@ const updated = (contents, keep) => {
   }).contents;
 };
 
-describe("the valkey container a release before left running (#14400)", () => {
-  test("npm run update empties VALKEY_HOST, and npm start then stops and removes the valkey container, and says so", () => {
+// The app's answer once nothing is left in the Valkey before.
+const ALL_TAKEN_OVER = { leftInValkey: [] };
+
+describe("the valkey container a release before left running (#14400, #18704)", () => {
+  test("npm run update empties VALKEY_HOST, and npm start stops and removes the valkey container once OneUptime runs and has taken over what it held, and says so", () => {
     const config = updated("HOST=oneuptime.example.com\nVALKEY_HOST=valkey\n");
     const directory = workspace(config);
     const docker = fakeDocker({
       services: stockServices(""),
       containers: NODE_RELEASE_CONTAINERS,
+      answer: ALL_TAKEN_OVER,
     });
 
     try {
       expect(readSettings(config).get("VALKEY_HOST")).toBe("");
 
-      const { result, lines } = stopIn(directory, docker);
+      // Before Compose starts anything, only the others go: nobody asks the app that is about to be replaced.
+      const before = stopIn(directory, docker);
 
-      expect(changes(docker.calls)).toEqual([
-        `docker stop ${containerId("e")} ${containerId("f")}`,
-        `docker rm ${containerId("e")} ${containerId("f")}`,
+      expect(before.result).toEqual({
+        removed: [CLAMAV_CONTAINER],
+        failed: [],
+        kept: [],
+      });
+      expect(before.lines).toEqual([REMOVED_CLAMAV]);
+      expect(docker.calls).not.toContain(ASK_THE_APP);
+      docker.calls.length = 0;
+
+      const { result, lines } = stopIn(directory, docker, stopTurnedOffValkey);
+
+      expect(docker.calls.slice(2)).toEqual([
+        ASK_THE_APP,
+        `docker stop ${containerId("e")}`,
+        `docker rm ${containerId("e")}`,
       ]);
       expect(result).toEqual({
-        removed: [VALKEY_CONTAINER, CLAMAV_CONTAINER],
+        removed: [VALKEY_CONTAINER],
         failed: [],
         kept: [],
       });
@@ -440,11 +477,83 @@ describe("the valkey container a release before left running (#14400)", () => {
         }),
       ).toEqual(["app", "postgres", "ingress"]);
       expect(lines).toEqual([
-        "  ✓ Stopped and removed the clamav and valkey containers: with config.env's settings, Compose no longer starts those services, and would have left them running. Their volumes stay.",
+        "  ✓ Stopped and removed the valkey container: OneUptime runs without Valkey now, and has taken over what it held. Its volumes stay.",
       ]);
+      // The next npm start finds nothing to do.
+      docker.calls.length = 0;
+      expect(stopIn(directory, docker, stopTurnedOffValkey).lines).toEqual([]);
+      expect(docker.calls).not.toContain(ASK_THE_APP);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  test.each([
+    [
+      "OneUptime has read nothing of it",
+      { leftInValkey: ["values", "queues"] },
+      "has not taken over all it holds yet (records such as approvals and webhooks, and queued jobs)",
+    ],
+    [
+      "jobs are left in its queues",
+      { leftInValkey: ["queues"] },
+      "has not taken over all it holds yet (queued jobs)",
+    ],
+    [
+      "OneUptime cannot read what is left, as while PostgreSQL does not answer",
+      { leftInValkey: null },
+      "did not say whether it has taken over what it holds",
+    ],
+    [
+      "an earlier release runs, which does not say",
+      { findings: [] },
+      "did not say whether it has taken over what it holds",
+    ],
+    [
+      "the app does not answer",
+      null,
+      "did not say whether it has taken over what it holds",
+    ],
+  ])(
+    "%s: the valkey container stays, and npm start says why",
+    (_case, answer, why) => {
+      const directory = workspace("HOST=oneuptime.example.com\nVALKEY_HOST=\n");
+      const docker = fakeDocker({
+        services: stockServices(""),
+        containers: NODE_RELEASE_CONTAINERS,
+        answer: answer,
+      });
+
+      try {
+        const { result, lines } = stopIn(
+          directory,
+          docker,
+          stopTurnedOffValkey,
+        );
+
+        expect(changes(docker.calls)).toEqual([]);
+        expect(result).toEqual({
+          removed: [],
+          failed: [],
+          kept: [VALKEY_CONTAINER],
+        });
+        expect(lines).toEqual([
+          `  ! Left the valkey container as it is: OneUptime runs without Valkey now, but ${why}. Do not remove it: run npm start again in a few minutes, which removes it once OneUptime has.`,
+        ]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("pure: what the app says is left", () => {
+    expect(leftInValkeyOf({ json: { leftInValkey: ["values"] } })).toEqual([
+      "values",
+    ]);
+    expect(leftInValkeyOf({ json: { leftInValkey: "values" } })).toBe(null);
+    expect(leftInValkeyOf({ json: null, status: 503 })).toBe(null);
+    expect(leftInValkeyOf({ error: "no answer" })).toBe(null);
+    expect(leftInValkeyOf(null)).toBe(null);
   });
 
   test.each([
@@ -466,34 +575,30 @@ describe("the valkey container a release before left running (#14400)", () => {
       "REDIS_HOST",
     ],
   ])(
-    "%s: the valkey container the app still reaches is left running, and said; the others still go",
+    "%s: the valkey container the app still reaches is left running, and said",
     (_case, config, host, reached, setting) => {
       const directory = workspace(config);
       const docker = fakeDocker({
         services: stockServices(host),
         containers: NODE_RELEASE_CONTAINERS,
+        answer: ALL_TAKEN_OVER,
       });
 
       try {
-        const { result, lines } = stopIn(directory, docker);
+        const { result, lines } = stopIn(
+          directory,
+          docker,
+          stopTurnedOffValkey,
+        );
 
-        expect(changes(docker.calls)).toEqual([
-          `docker stop ${containerId("f")}`,
-          `docker rm ${containerId("f")}`,
-        ]);
+        expect(changes(docker.calls)).toEqual([]);
         expect(result).toEqual({
-          removed: [CLAMAV_CONTAINER],
+          removed: [],
           failed: [],
           kept: [VALKEY_CONTAINER],
         });
-        expect(
-          docker.world.containers.map((container) => {
-            return container.service;
-          }),
-        ).toContain("valkey");
         expect(lines).toEqual([
-          REMOVED_CLAMAV,
-          `  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app and ingress services still reach Valkey there (${reached}), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env. To run without Valkey, as OneUptime then keeps its cache in its own process, empty ${setting} in config.env: npm start removes it once no service reaches it.`,
+          `  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app and ingress services still reach Valkey there (${reached}), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env. To run without Valkey, as OneUptime then keeps its cache in its own process, empty ${setting} in config.env: npm start removes it once OneUptime runs without it.`,
         ]);
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });
@@ -509,14 +614,15 @@ describe("the valkey container a release before left running (#14400)", () => {
     const docker = fakeDocker({
       services: stockServices(""),
       containers: NODE_RELEASE_CONTAINERS,
+      answer: ALL_TAKEN_OVER,
     });
 
     try {
       expect(readSettings(config).get("VALKEY_HOST")).toBe("");
 
-      const { result } = stopIn(directory, docker);
+      const { result } = stopIn(directory, docker, stopTurnedOffValkey);
 
-      expect(result.removed).toEqual([VALKEY_CONTAINER, CLAMAV_CONTAINER]);
+      expect(result.removed).toEqual([VALKEY_CONTAINER]);
       expect(result.kept).toEqual([]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -537,17 +643,17 @@ describe("the valkey container a release before left running (#14400)", () => {
     const docker = fakeDocker({
       services: services,
       containers: NODE_RELEASE_CONTAINERS,
+      answer: ALL_TAKEN_OVER,
     });
 
     try {
       expect(readSettings(config).get("VALKEY_HOST")).toBe("valkey");
 
-      const { result, lines } = stopIn(directory, docker);
+      const { result, lines } = stopIn(directory, docker, stopTurnedOffValkey);
 
       expect(result.kept).toEqual([VALKEY_CONTAINER]);
       expect(lines).toEqual([
-        REMOVED_CLAMAV,
-        "  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app service still reaches Valkey there (VALKEY_HOST=valkey), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env. To run without Valkey, as OneUptime then keeps its cache in its own process, empty VALKEY_HOST in config.env: npm start removes it once no service reaches it.",
+        "  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app service still reaches Valkey there (VALKEY_HOST=valkey), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env. To run without Valkey, as OneUptime then keeps its cache in its own process, empty VALKEY_HOST in config.env: npm start removes it once OneUptime runs without it.",
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -561,12 +667,13 @@ describe("the valkey container a release before left running (#14400)", () => {
     const docker = fakeDocker({
       services: stockServices("cache.internal.example"),
       containers: NODE_RELEASE_CONTAINERS,
+      answer: ALL_TAKEN_OVER,
     });
 
     try {
-      const { result } = stopIn(directory, docker);
+      const { result } = stopIn(directory, docker, stopTurnedOffValkey);
 
-      expect(result.removed).toEqual([VALKEY_CONTAINER, CLAMAV_CONTAINER]);
+      expect(result.removed).toEqual([VALKEY_CONTAINER]);
       expect(result.kept).toEqual([]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -586,11 +693,13 @@ describe("the valkey container a release before left running (#14400)", () => {
     });
 
     try {
-      const { result, lines } = stopIn(directory, docker);
+      for (const step of [stopTurnedOffServices, stopTurnedOffValkey]) {
+        const { result, lines } = stopIn(directory, docker, step);
 
-      expect(changes(docker.calls)).toEqual([]);
-      expect(result).toEqual({ removed: [], failed: [], kept: [] });
-      expect(lines).toEqual([]);
+        expect(changes(docker.calls)).toEqual([]);
+        expect(result).toEqual({ removed: [], failed: [], kept: [] });
+        expect(lines).toEqual([]);
+      }
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -650,6 +759,20 @@ describe("npm start runs it", () => {
     expect(startStepsOf(REPO_ROOT, fs).before).toContain(STEP);
   });
 
+  test("and for the bundled Valkey once OneUptime is up, before the doctor looks", () => {
+    const { from } = startStepsOf(REPO_ROOT, fs);
+    const at = from.indexOf(STEP_AFTER_START);
+
+    expect(at).toBeGreaterThan(
+      from.findIndex((step) => {
+        return step.endsWith("npm run status-check");
+      }),
+    );
+    expect(at).toBeLessThan(
+      from.indexOf("node ./Scripts/Install/Doctor.js --after-start"),
+    );
+  });
+
   test("run as a script with no Docker at all, it says nothing and exits 0", () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-turned-off-script-"),
@@ -673,14 +796,16 @@ describe("npm start runs it", () => {
         "HOST=oneuptime.example.com\nONEUPTIME_COMPOSE_OVERLAY=low-ram\n",
       );
 
-      const result = spawnSync(process.execPath, [SCRIPT_PATH], {
-        cwd: directory,
-        env: { PATH: emptyPath, HOME: directory },
-        encoding: "utf8",
-      });
+      for (const args of [[], ["--after-start"]]) {
+        const result = spawnSync(process.execPath, [SCRIPT_PATH].concat(args), {
+          cwd: directory,
+          env: { PATH: emptyPath, HOME: directory },
+          encoding: "utf8",
+        });
 
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe("");
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe("");
+      }
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
       fs.rmSync(emptyPath, { recursive: true, force: true });

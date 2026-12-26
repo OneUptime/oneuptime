@@ -3972,14 +3972,16 @@ describe("npm run update", () => {
       ]);
       /*
        * Compose starts the app, then npm start records the release it runs;
-       * once it is up, the images of earlier releases go (#12845).
+       * once it is up, a Valkey that no service reaches any more goes
+       * (#18704), and the images of earlier releases (#12845).
        */
-      expect(recorded.slice(-7)).toEqual(
+      expect(recorded.slice(-8)).toEqual(
         [
           "docker compose up --remove-orphans -d",
           "docker compose ps --all --quiet app",
           "docker inspect 0123456789ab",
           "status-check",
+          "docker compose config --format json",
         ].concat(OLD_IMAGES_CALLS),
       );
       expect(output).toContain(
@@ -4132,10 +4134,12 @@ describe("npm run update", () => {
       expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
       /*
        * npm start's preflight, the services it starts, for the containers
-       * of those it no longer does (#13069), then the images the compose
-       * files name, for the removal of old ones (#12845).
+       * of those it no longer does (#13069) and, once OneUptime is up, for
+       * its Valkey's (#18704), then the images the compose files name, for
+       * the removal of old ones (#12845).
        */
       expect(compose("config")).toEqual([
+        `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
