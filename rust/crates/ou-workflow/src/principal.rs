@@ -19,8 +19,9 @@ use ou_db_pg::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
-use crate::types::WorkflowRunAs;
+use crate::types::{WorkflowError, WorkflowRunAs};
 
 /// The columns of a code repository that decide what the project's Runners run: its commands and
 /// the Runner it picks (`CODE_REPOSITORY_COMMAND_COLUMNS`, `CODE_REPOSITORY_RUNNER_COLUMNS`).
@@ -93,6 +94,10 @@ const GLOBAL_PERMISSIONS: [&str; 4] = ["Public", "User", "CurrentUser", "Authent
 
 /// What a workflow run with the default permissions holds (`WorkflowPrincipal.PERMISSION`).
 const DEFAULT_PERMISSION: &str = "ProjectAdmin";
+
+/// Why a step does nothing in a project that is not its run's.
+const NOT_THE_RUNS_PROJECT: &str =
+    "This step is not of a run of this project, so OneUptime cannot tell what it may do here.";
 
 /// What a workflow was given to run as (`WorkflowRunAs`), as its grant names it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -305,6 +310,18 @@ impl RunPrincipal {
                 run_as_title(&self.run_as)
             )),
         }
+    }
+
+    /// The caller a step of this run is in the project `project_id`, for whatever OneUptime does
+    /// there for the step: it reads, starts and writes what this caller may, and nothing where
+    /// this refuses - in another project than the run's, or before the run's grant is resolved.
+    pub fn caller_in(&self, project_id: Uuid) -> Result<InteractionProps, WorkflowError> {
+        let grant = self.grant().map_err(WorkflowError::StepRefused)?;
+        let props = self.props(&grant);
+        if props.normalized_tenant_id() == Some(project_id.to_string()) {
+            return Ok(props);
+        }
+        Err(WorkflowError::StepRefused(NOT_THE_RUNS_PROJECT.to_string()))
     }
 
     /// The caller the run's steps are (`WorkflowPrincipal.getProps`). For the audit log alone, it

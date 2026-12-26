@@ -1041,7 +1041,11 @@ struct FakePageBackend {
 
 #[async_trait]
 impl OnCallPageBackend for FakePageBackend {
-    async fn page(&self, req: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError> {
+    async fn page(
+        &self,
+        req: OnCallPageRequest,
+        _principal: &RunPrincipal,
+    ) -> Result<OnCallPageResult, WorkflowError> {
         match *self.mode.lock() {
             0 => Ok(OnCallPageResult {
                 succeeded: true,
@@ -1080,6 +1084,7 @@ impl RunbookStartBackend for FakeRunbookBackend {
     async fn start_runbook(
         &self,
         _req: RunbookStartRequest,
+        _principal: &RunPrincipal,
     ) -> Result<RunbookStartResult, WorkflowError> {
         match *self.mode.lock() {
             0 => Ok(RunbookStartResult {
@@ -1109,6 +1114,7 @@ impl AiTextBackend for FakeAiBackend {
     async fn generate(
         &self,
         req: AiGenerateTextRequest,
+        _principal: &RunPrincipal,
     ) -> Result<AiGenerateTextResult, WorkflowError> {
         match *self.mode.lock() {
             0 => Ok(AiGenerateTextResult {
@@ -1568,6 +1574,7 @@ impl OpenStackFixProposer for FakeOpenStackProposer {
     async fn propose(
         &self,
         _req: OpenStackFixProposalRequest,
+        _principal: &RunPrincipal,
     ) -> Result<OpenStackFixProposalOutcome, WorkflowError> {
         match *self.mode.lock() {
             0 => Ok(OpenStackFixProposalOutcome::Proposed {

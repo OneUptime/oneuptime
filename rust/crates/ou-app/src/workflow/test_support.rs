@@ -5,6 +5,7 @@ use ou_db_pg::UserPermission;
 use ou_workflow::principal::{RunAsGrant, RunAsKind};
 use ou_workflow::{RunPrincipal, WorkflowRunAs};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::test_server::TestServer;
 
@@ -76,6 +77,26 @@ pub(super) fn run_by_default() -> RunPrincipal {
         workflow_id: WORKFLOW.to_string(),
         workflow_name: Some("Page on-call".to_string()),
         ..RunPrincipal::default()
+    }
+}
+
+/// [`run_by_default`], of a workflow of the project `project`.
+pub(super) fn run_in(project: Uuid) -> RunPrincipal {
+    RunPrincipal {
+        project_id: project.to_string(),
+        ..run_by_default()
+    }
+}
+
+/// A run of the workflow with the project owner's permissions.
+pub(super) fn run_as_the_owner() -> RunPrincipal {
+    RunPrincipal {
+        run_as: WorkflowRunAs::ProjectOwner,
+        grant: Some(RunAsGrant {
+            run_as: RunAsKind::ProjectOwner,
+            ..RunAsGrant::default()
+        }),
+        ..run_by_default()
     }
 }
 

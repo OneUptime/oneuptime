@@ -8,7 +8,7 @@ use std::sync::Arc;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// What a page's backend was asked, and as whom.
-type AskedPage = (OnCallPageRequest, Option<(String, String)>);
+type AskedPage = (OnCallPageRequest, (String, String));
 
 /// A paging backend that keeps what it is asked, and answers what the test says.
 #[derive(Debug)]
@@ -37,16 +37,12 @@ impl Pager {
 
 #[async_trait]
 impl OnCallPageBackend for Pager {
-    async fn page(&self, request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError> {
-        self.page_with_principal(request, None).await
-    }
-
-    async fn page_with_principal(
+    async fn page(
         &self,
         request: OnCallPageRequest,
-        principal: Option<&RunPrincipal>,
+        principal: &RunPrincipal,
     ) -> Result<OnCallPageResult, WorkflowError> {
-        let caller = principal.map(|run| (run.project_id.clone(), run.workflow_id.clone()));
+        let caller = (principal.project_id.clone(), principal.workflow_id.clone());
         self.asked.lock().push((request, caller));
         self.answer.lock().clone()
     }
@@ -129,7 +125,7 @@ async fn a_page_step_pages_as_its_run_whom_its_setting_names() -> TestResult {
         let ran = run_on_call_page_step(step, &args, Some(&pager), &mut harness.context()).await?;
 
         let caller = pager.asked.lock()[0].1.clone();
-        assert_eq!(caller, Some(("proj-1".to_string(), "wf-1".to_string())));
+        assert_eq!(caller, ("proj-1".to_string(), "wf-1".to_string()));
         let asked = pager.asked()?;
         assert_eq!(asked.project_id, "proj-1");
         assert_eq!(asked.target_kind.argument_id(), setting);
@@ -661,10 +657,56 @@ async fn runbook_run_queues_execution_on_out_port() {
     assert_eq!(empty_out.execute_port, "error");
 }
 
+/// A backend that starts no runbook, for the reason it holds.
+#[derive(Debug)]
+struct StartsNone(WorkflowError);
+
+#[async_trait]
+impl RunbookStartBackend for StartsNone {
+    async fn start_runbook(
+        &self,
+        _request: RunbookStartRequest,
+        _principal: &RunPrincipal,
+    ) -> Result<RunbookStartResult, WorkflowError> {
+        Err(self.0.clone())
+    }
+}
+
+/// A runbook that the workflow's role may not start takes the Error output, which says why, as
+/// does the run's log; a fault of OneUptime's says no more than it is.
+#[tokio::test]
+async fn a_runbook_the_role_may_not_start_takes_error_and_says_why() -> TestResult {
+    let refusal = "You do not have permission to start runbook executions in this project.";
+    for (answer, why) in [
+        (
+            WorkflowError::NotAuthorized(refusal.to_string()),
+            format!("\"Run Runbook\" was refused. This workflow runs as the custom role \"Reporter\", so its steps can do only what that role allows: {refusal}"),
+        ),
+        (
+            WorkflowError::Internal("Run the workflow again.".to_string()),
+            "Run the workflow again.".to_string(),
+        ),
+    ] {
+        let mut harness = StepHarness::as_role("Reporter");
+        let args = object(json!({ "runbookId": RECORD }));
+        let backend = StartsNone(answer);
+        let ran = run_runbook_step(&args, Some(&backend), &mut harness.context()).await?;
+        assert_eq!(ran.execute_port, "error");
+        assert_eq!(ran.execute_port_reason.as_deref(), Some(why.as_str()));
+        assert_eq!(
+            ran.return_values,
+            json!({ "runbookExecutionId": "", "status": "", "error": why })
+        );
+        let said = harness.logs.to_vec();
+        assert_eq!(said.last(), Some(&format!("Failed to start runbook: {why}")));
+    }
+    Ok(())
+}
+
 /// An AI backend that keeps what it is asked, and answers what the test says.
 #[derive(Debug)]
 struct Model {
-    asked: Mutex<Vec<(AiGenerateTextRequest, Option<String>)>>,
+    asked: Mutex<Vec<(AiGenerateTextRequest, String)>>,
     answer: Result<AiGenerateTextResult, WorkflowError>,
 }
 
@@ -682,16 +724,9 @@ impl AiTextBackend for Model {
     async fn generate(
         &self,
         request: AiGenerateTextRequest,
+        principal: &RunPrincipal,
     ) -> Result<AiGenerateTextResult, WorkflowError> {
-        self.generate_with_principal(request, None).await
-    }
-
-    async fn generate_with_principal(
-        &self,
-        request: AiGenerateTextRequest,
-        principal: Option<&RunPrincipal>,
-    ) -> Result<AiGenerateTextResult, WorkflowError> {
-        let workflow = principal.map(|run| run.workflow_id.clone());
+        let workflow = principal.workflow_id.clone();
         self.asked.lock().push((request, workflow));
         self.answer.clone()
     }
@@ -740,7 +775,7 @@ async fn an_ai_step_asks_for_its_prompt_as_its_run() -> TestResult {
     let ran = run_ai_generate_text(&args, Some(&model), &mut harness.context()).await?;
 
     let (asked, workflow) = model.asked.lock().pop().ok_or("the model was not asked")?;
-    assert_eq!(workflow.as_deref(), Some("wf-1"));
+    assert_eq!(workflow, "wf-1");
     assert_eq!(asked.project_id, "proj-1");
     assert_eq!(
         asked.system_prompt,

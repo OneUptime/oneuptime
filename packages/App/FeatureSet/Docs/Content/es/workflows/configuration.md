@@ -214,7 +214,7 @@ De forma predeterminada, un flujo de trabajo se ejecuta con los permisos anterio
 
 - Predeterminado: los permisos anteriores.
 - Propietario del proyecto: lo que un **Propietario del proyecto** puede hacer en este proyecto, incluido cambiar quién está en un equipo y lo que un equipo puede hacer. Solo un Propietario del proyecto puede elegirlo.
-- Un rol personalizado: exactamente lo que permite uno de los roles personalizados del proyecto. Solo alguien que pudiera dar ese rol a un equipo puede elegirlo.
+- Un rol personalizado: exactamente lo que permite uno de los roles personalizados del proyecto. Solo alguien que pudiera dar ese rol a un equipo puede elegirlo. Un paso **Ejecutar runbook** inicia entonces solo los runbooks que ese rol puede ejecutar, y un paso **Proponer una corrección de OpenStack** requiere lo mismo que aprobar una corrección: permiso para iniciar ejecuciones de runbooks en el proyecto.
 
 Se ejecute como se ejecute, un paso nunca lee configuraciones que contienen credenciales, nunca ve incidentes, alertas ni episodios privados y nunca cambia claves de API, el inicio de sesión único ni los ajustes de SCIM. Cuando da a un equipo un permiso o un rol, solo puede dar lo que tiene él mismo, y si le falta algo, el registro de la ejecución nombra el permiso.
 

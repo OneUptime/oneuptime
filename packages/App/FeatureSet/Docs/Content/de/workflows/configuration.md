@@ -214,7 +214,7 @@ Standardmäßig läuft ein Workflow mit den oben beschriebenen Berechtigungen, u
 
 - Standard: die oben beschriebenen Berechtigungen.
 - Projektinhaber: was ein **Projektinhaber** in diesem Projekt darf, einschließlich zu ändern, wer in einem Team ist und was ein Team darf. Nur ein Projektinhaber kann das wählen.
-- Eine benutzerdefinierte Rolle: genau das, was eine der benutzerdefinierten Rollen des Projekts erlaubt. Nur wer diese Rolle einem Team geben könnte, kann sie wählen.
+- Eine benutzerdefinierte Rolle: genau das, was eine der benutzerdefinierten Rollen des Projekts erlaubt. Nur wer diese Rolle einem Team geben könnte, kann sie wählen. Ein Schritt **Runbook ausführen** startet dann nur die Runbooks, die diese Rolle ausführen darf, und ein Schritt **OpenStack-Korrektur vorschlagen** erfordert dasselbe, wie eine Korrektur zu genehmigen: die Berechtigung, im Projekt Runbook-Ausführungen zu starten.
 
 Womit der Workflow auch läuft: Ein Schritt liest nie Einstellungen mit Zugangsdaten, sieht nie private Vorfälle, Warnungen oder Episoden und ändert nie API-Schlüssel, Single Sign-On oder SCIM-Einstellungen. Wenn er einem Team eine Berechtigung oder eine Rolle gibt, kann er nur geben, was er selbst hat, und fehlt ihm etwas, nennt das Protokoll der Ausführung die Berechtigung.
 
