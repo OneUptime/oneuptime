@@ -2,12 +2,18 @@
 //! policies page them from now on; somebody who leaves a team, which no longer do. A job of the
 //! on-call side's decides that and tells them ([`MEMBER_JOINED_JOB`], [`MEMBERS_LEFT_JOB`]). It is
 //! queued here: for whoever joined, with the settings they are told through
-//! ([`crate::member_set_up`]).
+//! ([`crate::member_set_up`]); for whoever left, with the delete of their membership
+//! ([`TeamsLeft`]).
 
+use async_trait::async_trait;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::reads_with_delete::ReadsWithDelete;
+use ou_db_pg::{DbError, PostgresErrorTranslator};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, Row};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -122,41 +128,113 @@ pub struct RuleOfTeam {
     pub rule_order: Option<i32>,
 }
 
-/// Queues the job for `leavers` of teams of `project`, unless no escalation rule names one of the
-/// teams, as for most. They have left already, so what fails is logged.
-pub async fn tell_who_left(pool: &PgPool, project: Uuid, leavers: Vec<Leaver>) {
-    let told = async {
-        let mut teams: Vec<Uuid> = leavers
-            .iter()
-            .flat_map(|leaver| leaver.team_ids.iter().copied())
-            .collect();
-        teams.sort_unstable();
-        teams.dedup();
-        let rules = rules_of_teams(pool, project, &teams).await?;
-        if rules.is_empty() {
-            return Ok(());
+/// A membership somebody accepted: its id, the project, the person and the team.
+type Accepted = (Uuid, Uuid, Uuid, Uuid);
+
+/// The teams a delete of memberships takes people out of. The job that tells them is queued in the
+/// delete's own transaction: no membership goes without it.
+#[derive(Debug)]
+pub struct TeamsLeft {
+    memberships: Vec<Uuid>,
+    /// Those of them there were before the delete: an invitation nobody accepted paged nobody.
+    had: Mutex<Vec<Accepted>>,
+}
+
+impl TeamsLeft {
+    /// The teams people leave with `memberships`, where the delete takes them.
+    pub fn with(memberships: impl IntoIterator<Item = Uuid>) -> Self {
+        Self {
+            memberships: memberships.into_iter().collect(),
+            had: Mutex::default(),
         }
-        let left = MembersLeft {
-            project_id: project,
-            leavers,
-            rules,
-        };
-        let job = JobWithRecord {
-            queue: "Worker",
-            idempotency_key: format!("{MEMBERS_LEFT_JOB}:{}", Uuid::new_v4()),
-            payload: json!({ "jobName": MEMBERS_LEFT_JOB, "data": left }),
-            held_for: Duration::ZERO,
-        };
-        queue(pool, &job).await
-    };
-    if let Err(error) = told.await {
-        tracing::error!(%project, %error, "Could not queue what those who left a team are told of the on-call policies it is on");
     }
+}
+
+fn failed(error: sqlx::Error) -> DbError {
+    PostgresErrorTranslator::translate_sqlx(&error, Some("TeamMember"))
+}
+
+#[async_trait]
+impl ReadsWithDelete for TeamsLeft {
+    async fn before(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let had = sqlx::query_as(
+            r#"SELECT "_id", "projectId", "userId", "teamId" FROM "TeamMember"
+               WHERE "_id" = ANY($1) AND "hasAcceptedInvitation" AND "deletedAt" IS NULL
+                 AND "teamId" IS NOT NULL
+               ORDER BY "_id" FOR UPDATE"#,
+        )
+        .bind(&self.memberships)
+        .fetch_all(connection)
+        .await
+        .map_err(failed)?;
+        *self.had.lock() = had;
+        Ok(())
+    }
+
+    async fn after(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let still_there: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "TeamMember" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&self.memberships)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        let still_there = BTreeSet::from_iter(still_there);
+        let had = std::mem::take(&mut *self.had.lock());
+        let mut projects: BTreeMap<Uuid, BTreeMap<Uuid, Vec<Uuid>>> = BTreeMap::new();
+        for (membership, project, person, team) in had {
+            if !still_there.contains(&membership) {
+                let people = projects.entry(project).or_default();
+                people.entry(person).or_default().push(team);
+            }
+        }
+        for (project, people) in projects {
+            let leavers = people
+                .into_iter()
+                .map(|(user_id, team_ids)| Leaver { user_id, team_ids })
+                .collect();
+            tell_who_left(&mut *connection, project, leavers)
+                .await
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
+/// Queues the job for `leavers` of teams of `project` in `conn`'s transaction, unless no
+/// escalation rule names one of the teams, as for most.
+async fn tell_who_left(
+    conn: &mut PgConnection,
+    project: Uuid,
+    leavers: Vec<Leaver>,
+) -> Result<(), sqlx::Error> {
+    let mut teams: Vec<Uuid> = leavers
+        .iter()
+        .flat_map(|leaver| leaver.team_ids.iter().copied())
+        .collect();
+    teams.sort_unstable();
+    teams.dedup();
+    let rules = rules_of_teams(&mut *conn, project, &teams).await?;
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let left = MembersLeft {
+        project_id: project,
+        leavers,
+        rules,
+    };
+    let job = JobWithRecord {
+        queue: "Worker",
+        idempotency_key: format!("{MEMBERS_LEFT_JOB}:{}", Uuid::new_v4()),
+        payload: json!({ "jobName": MEMBERS_LEFT_JOB, "data": left }),
+        held_for: Duration::ZERO,
+    };
+    job.queue_on(conn).await
 }
 
 /// The rules that page `teams`; an archived policy pages nobody.
 async fn rules_of_teams(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     project: Uuid,
     teams: &[Uuid],
 ) -> Result<Vec<RuleOfTeam>, sqlx::Error> {
@@ -176,7 +254,7 @@ async fn rules_of_teams(
     )
     .bind(project)
     .bind(teams)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     rows.iter()
         .map(|row| {
@@ -196,9 +274,4 @@ async fn rules_of_teams(
             })
         })
         .collect()
-}
-
-async fn queue(pool: &PgPool, job: &JobWithRecord) -> Result<(), sqlx::Error> {
-    let mut connection = pool.acquire().await?;
-    job.queue_on(&mut connection).await
 }
