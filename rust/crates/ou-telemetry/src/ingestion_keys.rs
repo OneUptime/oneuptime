@@ -28,7 +28,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_crypto::{
-    decrypt_with_rotation, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
+    decrypt_with_rotation, encrypt, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -165,6 +165,14 @@ impl KeySecrets {
             self.previous_encryption_secret.as_deref(),
         )
         .ok()
+    }
+
+    /// A new key's `secret` as its row holds it: encrypted, and the hash a presented key is
+    /// looked up by. `PgService` stores every key so by itself; this is for a key written into a
+    /// transaction of the caller's own.
+    pub fn stored(&self, secret: &str) -> (String, String) {
+        let (lookup_hash, _) = self.lookup_hashes(&normalize_key(secret));
+        (encrypt(secret, &self.encryption_secret), lookup_hash)
     }
 
     /// A presented key's lookup hash under the current secret, and under the
@@ -854,8 +862,18 @@ impl KeyLookup for PgIngestionKeys {
 
 #[cfg(test)]
 mod tests {
-    use super::SingleFlight;
+    use super::{KeySecrets, SingleFlight};
     use tokio::sync::Notify;
+
+    /// A key is stored under the hash it is looked up by, and is the key that is found there.
+    #[test]
+    fn a_key_is_stored_as_it_is_looked_up() {
+        let secrets = KeySecrets::new("today's", Some("yesterday's".to_string()));
+        let (stored, lookup_hash) = secrets.stored(" 9F-3a ");
+        assert_eq!(secrets.lookup_hashes("9f-3a").0, lookup_hash);
+        assert!(secrets.holds("9f-3a", &stored));
+        assert_eq!(secrets.reveal(&stored).as_deref(), Some(" 9F-3a "));
+    }
 
     /// Two reads of one key that overlap share the first one's read. Whichever
     /// ends second finds the read already gone and leaves the map as it is, so

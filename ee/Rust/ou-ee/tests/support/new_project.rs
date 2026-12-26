@@ -4,7 +4,9 @@
 use crate::fake_marketplace::FakeMarketplace;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
+use ou_app::enterprise::EnterpriseModule;
 use ou_base_api::PgAuthResolver;
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, CreateBy, InteractionProps, PermissionRefresher, PgRow, PgService, UserType,
@@ -13,6 +15,7 @@ use ou_domain_core::saas_analytics::{
     ProductAnalyticsClient, ProductAnalyticsConfig, SaasAnalytics,
 };
 use ou_ee::marketplace::NewProjects;
+use ou_ee::server::OneUptimeEnterprise;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::slack::SlackClient;
 use serde_json::{json, Value};
@@ -41,12 +44,23 @@ const ITS_OWN: [&str; 10] = [
 ];
 
 /// Who hears of a new project.
-#[derive(Default)]
 pub struct Hearers {
     /// The operator's Slack channel for new projects.
     pub slack: FakeMarketplace,
     /// Where the product's analytics go.
     pub analytics: FakeMarketplace,
+    /// Where the installation's servers hear what the others changed.
+    pub cache: Arc<LocalCacheBackend>,
+}
+
+impl Default for Hearers {
+    fn default() -> Self {
+        Self {
+            slack: FakeMarketplace::default(),
+            analytics: FakeMarketplace::default(),
+            cache: Arc::new(LocalCacheBackend::new(1_000)),
+        }
+    }
 }
 
 impl Hearers {
@@ -73,7 +87,9 @@ impl Hearers {
     ) -> Fallible<NewProjects> {
         let mut datastores = Datastores::connect(env, Duration::ZERO).await?;
         datastores.postgres = pool.clone();
-        let database = AppDatabase::new(env, &datastores)?;
+        datastores.local_cache = Arc::clone(&self.cache);
+        let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+        let database = AppDatabase::with_enterprise(env, &datastores, Some(&module))?;
         let refresher: Arc<dyn PermissionRefresher> = access.clone();
         assert!(database.permissions().relay_to(refresher));
         Ok(NewProjects {
