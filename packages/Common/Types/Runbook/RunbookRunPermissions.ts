@@ -15,7 +15,8 @@ import Permission from "../Permission";
  * (Server/Utils/Runbook/RunbookRunAccess) - as a Workflow Member's
  * grant decides which workflows they run. The granular permissions (Create
  * Runbook Execution, Edit Runbook Execution) are about runs, which carry no
- * labels, so they reach every runbook of the project.
+ * labels, so they reach every runbook of the project or, scoped to Owned,
+ * those their team owns.
  *
  * Kept free of server and React code, so the server, the dashboard and the
  * tests read the same lists.
@@ -54,8 +55,9 @@ export const RUNBOOK_RUN_ROLE_PERMISSIONS: ReadonlyArray<Permission> = [
 ];
 
 /*
- * The granular run permissions: about runs, so they reach every runbook.
- * Edit Runbook Execution moves a run along and does not start one.
+ * The granular run permissions: about runs, so they reach every runbook, or
+ * the owned ones when scoped to Owned. Edit Runbook Execution moves a run
+ * along and does not start one.
  */
 export const RUNBOOK_RUN_GRANULAR_PERMISSIONS: ReadonlyArray<Permission> = [
   Permission.CreateRunbookExecution,

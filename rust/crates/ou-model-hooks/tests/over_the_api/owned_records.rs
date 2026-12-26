@@ -1,6 +1,8 @@
-//! What belongs to a record follows its owners (#18503): a permission limited to what a team owns
-//! adds, changes and deletes a status page's resources, rules and announcements, a host's log
-//! sessions and a service's source maps where the team owns the page, the host or the service.
+//! What belongs to a record follows its owners (#18503, #18600): a permission limited to what a
+//! team owns adds, changes and deletes a status page's resources, rules and announcements, a
+//! host's log sessions, a service's source maps, a cloud's budgets and what is attached to a
+//! network device where the team owns the page, the host, the service, the cloud or the device. A
+//! link between two devices or two sites belongs to both.
 
 use crate::server::{allow, Caller, Grant, Server, TestResult};
 use http::{Method, StatusCode};
@@ -18,6 +20,8 @@ struct Kind {
     /// The role that writes such records, and the permissions that each allow one write.
     role: &'static str,
     permissions: &'static [&'static str],
+    /// Whether a request adds one: the others are OneUptime's to add.
+    is_added: bool,
     /// The column a change writes, for a kind that can be changed.
     changes: Option<&'static str>,
     is_deleted: bool,
@@ -34,6 +38,7 @@ const ANNOUNCEMENT: Kind = Kind {
         "EditStatusPageAnnouncement",
         "DeleteStatusPageAnnouncement",
     ],
+    is_added: true,
     changes: Some("title"),
     is_deleted: true,
 };
@@ -49,7 +54,36 @@ const TEMPLATE: Kind = Kind {
     ..ANNOUNCEMENT
 };
 
-const KINDS: [Kind; 7] = [
+const DEVICE_LINK: Kind = Kind {
+    path: "/network-device-link",
+    table: "NetworkDeviceLink",
+    parent: "NetworkDevice",
+    key: "fromDeviceId",
+    role: "NetworkMember",
+    permissions: &[
+        "CreateNetworkDeviceLink",
+        "EditNetworkDeviceLink",
+        "DeleteNetworkDeviceLink",
+    ],
+    is_added: true,
+    changes: Some("name"),
+    is_deleted: true,
+};
+
+const SITE_LINK: Kind = Kind {
+    path: "/network-site-link",
+    table: "NetworkSiteLink",
+    parent: "NetworkSite",
+    key: "fromSiteId",
+    permissions: &[
+        "CreateNetworkSiteLink",
+        "EditNetworkSiteLink",
+        "DeleteNetworkSiteLink",
+    ],
+    ..DEVICE_LINK
+};
+
+const KINDS: [Kind; 9] = [
     Kind {
         path: "/status-page-resource",
         table: "StatusPageResource",
@@ -95,6 +129,7 @@ const KINDS: [Kind; 7] = [
         key: "hostId",
         role: "HostMember",
         permissions: &["EditHost"],
+        is_added: true,
         changes: Some("status"),
         is_deleted: false,
     },
@@ -105,8 +140,33 @@ const KINDS: [Kind; 7] = [
         key: "serviceId",
         role: "ServiceAdmin",
         permissions: &["CreateTelemetrySourceMap", "DeleteTelemetrySourceMap"],
+        is_added: true,
         changes: None,
         is_deleted: true,
+    },
+    Kind {
+        path: "/openstack-budget",
+        table: "OpenStackBudget",
+        parent: "OpenStackCloud",
+        key: "openStackCloudId",
+        role: "OpenStackMember",
+        permissions: &[
+            "CreateOpenStackCloud",
+            "EditOpenStackCloud",
+            "DeleteOpenStackCloud",
+        ],
+        is_added: true,
+        changes: Some("name"),
+        is_deleted: true,
+    },
+    Kind {
+        path: "/network-endpoint",
+        table: "NetworkEndpoint",
+        key: "attachedNetworkDeviceId",
+        permissions: &["EditNetworkEndpoint", "DeleteNetworkEndpoint"],
+        is_added: false,
+        changes: Some("classification"),
+        ..DEVICE_LINK
     },
 ];
 
@@ -140,24 +200,58 @@ impl Scene {
 
     /// Something records of `kind` belong to, which `team` owns.
     async fn parent(&self, kind: &Kind, team: Option<&str>) -> TestResult<String> {
-        let id = if kind.parent == "Host" {
+        // What a host and a network device are known by on the network, beside a name.
+        let known_by = match kind.parent {
+            "Host" => Some("hostIdentifier"),
+            "NetworkDevice" => Some("hostname"),
+            _ => None,
+        };
+        let id = if let Some(known_by) = known_by {
             let name = Uuid::new_v4().to_string();
-            let host = json!({ "name": name, "slug": name, "hostIdentifier": name });
-            self.server.row(kind.parent, host).await?
+            let known = json!({ "name": name, "slug": name, known_by: name });
+            self.server.row(kind.parent, known).await?
         } else {
             self.server.named(kind.parent).await?
         };
         if let Some(team) = team {
-            let key = match kind.parent {
-                "Host" => "hostId",
-                "Service" => "serviceId",
-                _ => "statusPageId",
-            };
-            let owner = json!({ key: id, "teamId": team });
-            let owners = format!("{}OwnerTeam", kind.parent);
-            self.server.row(&owners, owner).await?;
+            self.own(kind, &id, team).await?;
         }
         Ok(id)
+    }
+
+    /// Makes `team` an owner of `parent`, something records of `kind` belong to.
+    async fn own(&self, kind: &Kind, parent: &str, team: &str) -> TestResult {
+        let key = match kind.parent {
+            "Host" => "hostId",
+            "NetworkDevice" => "networkDeviceId",
+            "NetworkSite" => "networkSiteId",
+            "OpenStackCloud" => "openStackCloudId",
+            "Service" => "serviceId",
+            _ => "statusPageId",
+        };
+        let owner = json!({ key: parent, "teamId": team });
+        let owners = format!("{}OwnerTeam", kind.parent);
+        self.server.row(&owners, owner).await?;
+        Ok(())
+    }
+
+    /// The records of `kind` that somebody lists whose team owns `parent`, and whose one
+    /// permission is `kind`'s role for what the team owns.
+    async fn listed_by_an_owner_of(&self, kind: &Kind, parent: &str) -> TestResult<Vec<String>> {
+        let role = Grant {
+            is_owned: true,
+            ..allow(kind.role, &[])
+        };
+        let team = self.server.team(&[role]).await?;
+        self.own(kind, parent, &team).await?;
+        let reader = self.server.member_of(&team).await?;
+        let path = format!("{}/get-list", kind.path);
+        let asked = json!({ "query": {}, "select": { "_id": true }, "sort": {} });
+        let (status, answer) = self.server.ask(&reader, Method::POST, &path, asked).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let rows = answer["data"].as_array().ok_or("no list")?;
+        let ids = rows.iter().filter_map(|row| row["_id"].as_str());
+        Ok(ids.map(str::to_string).collect())
     }
 
     /// What a request says to add a record of `kind` to `parents`.
@@ -186,6 +280,8 @@ impl Scene {
                 "monitorGroupNamePattern": "Checkout",
             }),
             "HostLogSession" => json!({}),
+            "NetworkEndpoint" => json!({ "macAddress": Uuid::new_v4().to_string() }),
+            "OpenStackBudget" => json!({ "name": "Checkout", "monthlyAmount": 100 }),
             "TelemetrySourceMap" => json!({
                 "bundlePath": "checkout.js",
                 "serviceVersion": "1.0.0",
@@ -265,11 +361,16 @@ async fn what_belongs_to_a_record_follows_its_owners() -> TestResult {
             let ours = scene.parent(kind, Some(&team)).await?;
             let other = scene.parent(kind, None).await?;
 
-            let data = scene.data(kind, &[&other]).await?;
-            scene.is_not_added(&caller, kind, data.clone()).await?;
-            let others = server.create(&scene.owner, kind.path, data).await?;
-            let data = scene.data(kind, &[&ours]).await?;
-            let own = server.create(&caller, kind.path, data).await?;
+            let of_ours = scene.data(kind, &[&ours]).await?;
+            let of_other = scene.data(kind, &[&other]).await?;
+            let (own, others) = if kind.is_added {
+                scene.is_not_added(&caller, kind, of_other.clone()).await?;
+                let others = server.create(&scene.owner, kind.path, of_other).await?;
+                (server.create(&caller, kind.path, of_ours).await?, others)
+            } else {
+                let others = server.row(kind.table, of_other).await?;
+                (server.row(kind.table, of_ours).await?, others)
+            };
 
             // Whoever reads everything reads both.
             for id in [&own, &others] {
@@ -353,5 +454,76 @@ async fn an_announcement_goes_on_the_pages_its_writer_owns() -> TestResult {
     assert_eq!(status, StatusCode::OK, "{answer}");
     let pages = sorted(&[&ours, &other, &ours_too]);
     assert_eq!(scene.pages_of(&both).await?, pages);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_link_belongs_to_whoever_owns_one_of_its_ends() -> TestResult {
+    let Some(scene) = Scene::new().await? else {
+        return Ok(());
+    };
+    let server = &scene.server;
+    for (kind, to) in [(&DEVICE_LINK, "toDeviceId"), (&SITE_LINK, "toSiteId")] {
+        for permissions in [&[kind.role][..], kind.permissions] {
+            let case = format!("{} {permissions:?}", kind.table);
+            let (caller, team) = scene.member(permissions).await?;
+            let ours = scene.parent(kind, Some(&team)).await?;
+            let other = scene.parent(kind, None).await?;
+            let another = scene.parent(kind, None).await?;
+            let link =
+                |ends: [&str; 2]| json!({ "name": "Uplink", kind.key: ends[0], to: ends[1] });
+
+            // Drawn from or to one of the team's own.
+            let others = link([&other, &another]);
+            scene.is_not_added(&caller, kind, others.clone()).await?;
+            let others = server.create(&scene.owner, kind.path, others).await?;
+            let from_ours = link([&ours, &other]);
+            let from_ours = server.create(&caller, kind.path, from_ours).await?;
+            let to_ours = link([&other, &ours]);
+            let to_ours = server.create(&caller, kind.path, to_ours).await?;
+
+            // Listed there too. Whoever reads sites reads all of them, with the links between.
+            let listed = scene.listed_by_an_owner_of(kind, &ours).await?;
+            let is_listed = [&others, &from_ours, &to_ours].map(|id| listed.contains(id));
+            let sites = kind.parent == "NetworkSite";
+            assert_eq!(is_listed, [sites, true, true], "{case}");
+
+            // Changed as long as one of its ends is the team's.
+            let moved = || json!({ to: another, "name": "Moved" });
+            scene.change(&caller, kind, &others, moved()).await?;
+            for (id, expected) in [
+                (&from_ours, StatusCode::OK),
+                (&to_ours, StatusCode::UNPROCESSABLE_ENTITY),
+            ] {
+                let (status, answer) = scene.change(&caller, kind, id, moved()).await?;
+                assert_eq!(status, expected, "{case} {answer}");
+            }
+            let turned = json!({ kind.key: another, to: ours, "name": "Turned" });
+            let (status, answer) = scene.change(&caller, kind, &from_ours, turned).await?;
+            assert_eq!(status, StatusCode::OK, "{case} {answer}");
+            let now = scene.stored(kind).await?;
+            let name_of = |id: &String| {
+                let row = now.iter().find(|(stored, _)| stored == id);
+                row.and_then(|(_, name)| name.as_deref())
+            };
+            let names = [&others, &from_ours, &to_ours].map(name_of);
+            assert_eq!(
+                names,
+                [Some("Uplink"), Some("Turned"), Some("Uplink")],
+                "{case}"
+            );
+
+            for id in [&others, &from_ours, &to_ours] {
+                let path = format!("{}/{id}", kind.path);
+                server
+                    .ask(&caller, Method::DELETE, &path, json!({}))
+                    .await?;
+            }
+            let left = scene.stored(kind).await?;
+            let is_left = |id: &String| left.iter().any(|(stored, _)| stored == id);
+            let is_left = [&others, &from_ours, &to_ours].map(is_left);
+            assert_eq!(is_left, [true, false, false], "{case}");
+        }
+    }
     Ok(())
 }

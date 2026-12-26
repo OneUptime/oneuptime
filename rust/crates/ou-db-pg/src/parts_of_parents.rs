@@ -330,8 +330,9 @@ mod tests {
     fn reached_through(table: &PgTableDescriptor) -> Vec<(String, String)> {
         let mut through = Vec::new();
         if let Some(owned) = owned_through(table.table_name) {
-            for parent in owned.parents {
-                through.push((owned.key.to_string(), (*parent).to_string()));
+            for key in owned.keys() {
+                let parents = owned.parents.iter().map(ToString::to_string);
+                through.extend(parents.map(|parent| (key.to_string(), parent)));
             }
         }
         let read = parent_access_rule(table);

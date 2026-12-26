@@ -6,6 +6,7 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -39,6 +40,7 @@ import Permission from "../../Types/Permission";
  * Transient, like MonitorTest: the service hard-deletes rows after two days.
  */
 @EnableDocumentation()
+@OwnedThrough("networkDeviceId", NetworkDevice)
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [

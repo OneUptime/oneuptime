@@ -5,14 +5,15 @@
 //!
 //! A role that runs runbooks runs those its own grant reaches: a read with the person's rows of
 //! these roles alone, and their blocks, decides. So their labels and owned scope count, and a
-//! grant that only shows runbooks widens nothing. The granular grants are about runs, which
-//! carry no labels: they reach every runbook of the project.
+//! grant that only shows runbooks widens nothing. The single permissions are about runs, which
+//! carry no labels: they reach every runbook of the project or, scoped to Owned, those their team
+//! owns.
 
 use crate::cloud_cost_report::holds_any_of;
 use ou_db_pg::record_privacy::{private_record_write_reason, PrivateRecordKind};
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, InteractionProps, PgService,
-    UserGlobalAccessPermission, UserTenantAccessPermission,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -28,12 +29,10 @@ const RUNBOOK_RUN_ROLE_PERMISSIONS: [&str; 5] = [
     "RunbookMember",
 ];
 
-/// The grants that start a run of every runbook of the project
-/// (`RUNBOOK_RUN_GRANULAR_PERMISSIONS`).
+/// The single permissions that start a run (`RUNBOOK_RUN_GRANULAR_PERMISSIONS`).
 pub const RUNBOOK_RUN_GRANULAR_PERMISSIONS: [&str; 1] = ["CreateRunbookExecution"];
 
-/// The grants that move along a run of every runbook of the project
-/// (`RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS`).
+/// The single permissions that move a run along (`RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS`).
 pub const RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS: [&str; 2] =
     ["CreateRunbookExecution", "EditRunbookExecution"];
 
@@ -78,9 +77,45 @@ fn props_holding_only(
     held
 }
 
+/// `props` holding, in `project_id`, the `granular` permissions they have for what they own, as
+/// rows on reading runbooks: a read with them finds the runbooks whose runs those reach.
+fn props_reading_their_own(
+    props: &InteractionProps,
+    project_id: &str,
+    granular: &[&str],
+) -> InteractionProps {
+    let mut held = props_holding_only(props, project_id, granular);
+    for access in held.user_tenant_access_permission.values_mut() {
+        access.permissions.retain(UserPermission::is_owned_scoped);
+        for row in &mut access.permissions {
+            row.permission = "ReadRunbook".to_string();
+        }
+    }
+    held
+}
+
+/// Whether a read as `held` finds the runbook `runbook`.
+async fn finds_runbook(
+    service: &PgService,
+    runbook: Uuid,
+    held: &InteractionProps,
+) -> Result<bool, DbError> {
+    let runbooks = find_table("Runbook")
+        .ok_or_else(|| DbError::Database("No table is named Runbook.".to_string()))?;
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    match service
+        .find_one_by_id(runbooks, runbook, Some(&select), held)
+        .await
+    {
+        Ok(found) => Ok(found.is_some()),
+        Err(DbError::NotAuthorized(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Whether a grant of `props` that lets them run runbooks reaches the runbook `runbook` of
-/// `project` (`RunbookRunAccess.reaches`): a run role's own, or one of the `granular` grants. A
-/// master admin is not asked.
+/// `project` (`RunbookRunAccess.reaches`): a run role's own, or one of the `granular` permissions,
+/// for every runbook or for those its team owns. A master admin is not asked.
 pub async fn reaches_runbook(
     service: &PgService,
     project: Uuid,
@@ -94,19 +129,25 @@ pub async fn reaches_runbook(
     let project_id = project.to_string();
     if holds_any_of(props, &project_id, &RUNBOOK_RUN_ROLE_PERMISSIONS) {
         let held = props_holding_only(props, &project_id, &RUNBOOK_RUN_ROLE_PERMISSIONS);
-        let runbooks = find_table("Runbook")
-            .ok_or_else(|| DbError::Database("No table is named Runbook.".to_string()))?;
-        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-        match service
-            .find_one_by_id(runbooks, runbook, Some(&select), &held)
-            .await
-        {
-            Ok(Some(_)) => return Ok(true),
-            Ok(None) | Err(DbError::NotAuthorized(_)) => {}
-            Err(error) => return Err(error),
+        if finds_runbook(service, runbook, &held).await? {
+            return Ok(true);
         }
     }
-    Ok(holds_any_of(props, &project_id, granular))
+    if !holds_any_of(props, &project_id, granular) {
+        return Ok(false);
+    }
+    let reaches_every_runbook = props.tenant_access(&project_id).is_some_and(|access| {
+        access.permissions.iter().any(|row| {
+            granular.contains(&row.permission.as_str())
+                && row.is_allow_row()
+                && !row.is_owned_scoped()
+        })
+    });
+    if reaches_every_runbook {
+        return Ok(true);
+    }
+    let held = props_reading_their_own(props, &project_id, granular);
+    finds_runbook(service, runbook, &held).await
 }
 
 /// Refuses `props` who may not start a run of the runbook `runbook` of `project`
