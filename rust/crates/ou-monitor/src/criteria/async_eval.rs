@@ -220,6 +220,8 @@ pub(super) struct JudgedCriteria {
     pub(super) is_undecided: bool,
     /// Whether it was in effect until now, and its recovery condition ends that.
     pub(super) has_recovered: bool,
+    /// Whether it is met only because its recovery condition is not met yet.
+    pub(super) is_held: bool,
     /// How near each filter on a metric that is not met yet is to it, by its place.
     pub(super) nearness: Vec<(usize, Nearness)>,
 }
@@ -236,6 +238,7 @@ impl JudgedCriteria {
         }
         let (finding, message) = describe_recovery_held(&recovery.result);
         self.finding = Some(finding);
+        self.is_held = true;
         self.result.met = true;
         self.result.message = message;
     }
@@ -269,6 +272,24 @@ pub(super) async fn judge_criteria_async(
         text_of(criteria, "filterCondition"),
         judged,
     ))
+}
+
+/// What the filters that a criteria is met by found: with "Any" what the first of them did, with
+/// "All" a list of them all.
+pub(super) fn told_by_filters(condition: &str, findings: &[String]) -> Option<String> {
+    let first = findings.first()?;
+    if condition == "Any" {
+        let told = FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(first)]);
+        return Some(told.into_string());
+    }
+    let items: Vec<MarkdownText> = findings
+        .iter()
+        .map(|finding| FeedMarkdown::template(&["\n- ", ""], &[MarkdownArg::Text(finding)]))
+        .collect();
+    let args: Vec<MarkdownArg<'_>> = items.iter().map(MarkdownArg::Markdown).collect();
+    let joined = FeedMarkdown::join(&args, "");
+    let told = FeedMarkdown::template(&["All filters met.", ""], &[MarkdownArg::Markdown(&joined)]);
+    Some(told.into_string())
 }
 
 /// What a list of filters of a criteria comes to, by the judgement of each of them.
@@ -309,25 +330,10 @@ pub(super) fn sum_up(
         });
     }
 
-    let summary_text = if filter_condition == "Any" {
-        met_findings
-            .first()
-            .map(|finding| FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(finding)]))
-            .map(MarkdownText::into_string)
-    } else if filter_count == 0 || met_findings.len() < filter_count {
-        None
-    } else {
-        let items: Vec<MarkdownText> = met_findings
-            .iter()
-            .map(|finding| FeedMarkdown::template(&["\n- ", ""], &[MarkdownArg::Text(finding)]))
-            .collect();
-        let args: Vec<MarkdownArg<'_>> = items.iter().map(MarkdownArg::Markdown).collect();
-        let joined = FeedMarkdown::join(&args, "");
-        Some(
-            FeedMarkdown::template(&["All filters met.", ""], &[MarkdownArg::Markdown(&joined)])
-                .into_string(),
-        )
-    };
+    let are_enough = filter_condition == "Any" || met_findings.len() == filter_count;
+    let summary_text = are_enough
+        .then(|| told_by_filters(&filter_condition, &met_findings))
+        .flatten();
 
     // With "Any", one more filter that is met is enough; with "All", every other one has to be.
     let is_undecided = summary_text.is_none()
@@ -347,6 +353,7 @@ pub(super) fn sum_up(
         result,
         is_undecided,
         has_recovered: false,
+        is_held: false,
         nearness,
     }
 }

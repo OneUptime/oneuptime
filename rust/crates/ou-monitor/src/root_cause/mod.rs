@@ -191,30 +191,10 @@ impl<'a> Reasons<'a> {
             let lines = self.container_logs(worst, met, &found).await;
             sections.extend(kubernetes::logs_of(worst, &lines));
         }
-        self.reason(root_cause, &sections)
-    }
-
-    /// The reason of each series with what is known of it alone, in their order.
-    pub(crate) async fn of_each_series(&self, met: Met<'_>) -> Vec<String> {
-        let found = self.find(met, self.described(met).as_ref()).await;
-        let reason_of = |one: &&PerSeriesMatch| {
-            let alone = Met {
-                series: &[*one],
-                ..met
-            };
-            let compared = self.described(alone);
-            let affected = self.affected(alone, compared.as_ref(), &found);
-            let sections = self.sections(alone, compared.as_ref(), &affected, &found);
-            self.reason(&one.root_cause, &sections)
-        };
-        met.series.iter().map(reason_of).collect()
-    }
-
-    fn reason(&self, root_cause: &str, sections: &[MarkdownText]) -> String {
         if sections.is_empty() {
             return root_cause.to_string();
         }
-        let context = list::joined(sections, "\n");
+        let context = list::joined(&sections, "\n");
         placed(self.monitor.monitor_type, root_cause, &context)
     }
 

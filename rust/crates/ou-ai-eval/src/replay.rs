@@ -565,6 +565,8 @@ impl PgReplayCorpus {
         Ok(cases)
     }
 
+    /// The root cause of a record when people wrote it. What OneUptime writes as it opens one has
+    /// many forms; the record's Created entry has it word for word.
     async fn get_human_root_cause(
         &self,
         subject_type: GoldenCaseSubjectType,
@@ -572,7 +574,14 @@ impl PgReplayCorpus {
     ) -> Result<Option<String>, String> {
         let raw: Option<String> = match subject_type {
             GoldenCaseSubjectType::Incident => sqlx::query_scalar(
-                r#"SELECT "rootCause" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                r#"SELECT r."rootCause" FROM "Incident" r
+                   WHERE r."_id" = $1 AND r."deletedAt" IS NULL
+                     AND (r."createdByUserId" IS NOT NULL OR NOT EXISTS (
+                         SELECT 1 FROM "IncidentFeed" f
+                         WHERE f."incidentId" = r."_id"
+                           AND f."incidentFeedEventType" = 'IncidentCreated'
+                           AND strpos(f."feedInfoInMarkdown", btrim(r."rootCause", E' \n')) > 0
+                     ))"#,
             )
             .bind(subject_id)
             .fetch_optional(&self.pool)
@@ -580,7 +589,13 @@ impl PgReplayCorpus {
             .map_err(|e| format!("Failed reading Incident.rootCause: {e}"))?
             .flatten(),
             GoldenCaseSubjectType::Alert => sqlx::query_scalar(
-                r#"SELECT "rootCause" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                r#"SELECT r."rootCause" FROM "Alert" r
+                   WHERE r."_id" = $1 AND r."deletedAt" IS NULL
+                     AND (r."createdByUserId" IS NOT NULL OR NOT EXISTS (
+                         SELECT 1 FROM "AlertFeed" f
+                         WHERE f."alertId" = r."_id" AND f."alertFeedEventType" = 'AlertCreated'
+                           AND strpos(f."feedInfoInMarkdown", btrim(r."rootCause", E' \n')) > 0
+                     ))"#,
             )
             .bind(subject_id)
             .fetch_optional(&self.pool)

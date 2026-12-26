@@ -94,8 +94,8 @@ pub(super) async fn judge_step_without_series(
                 *message = format!("{message} {COUNTED_AS_ZERO}");
                 let root_cause =
                     render_root_cause(judged.criteria, &finding, context.as_ref(), None);
-                judged.met_without_series =
-                    Some(format!("{root_cause}\n**Series**: {COUNTED_AS_ZERO}\n"));
+                let root_cause = format!("{root_cause}\n**Series**: {COUNTED_AS_ZERO}\n");
+                judged.root_cause = Some(root_cause);
             } else {
                 on_check.result.met = false;
                 on_check.result.message = if counts_as_zero {
