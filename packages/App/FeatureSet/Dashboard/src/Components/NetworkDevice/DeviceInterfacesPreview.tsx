@@ -1,5 +1,6 @@
 import {
   isProblemInterface,
+  isUnknownInterface,
   rankInterfacesForAttention,
 } from "./InterfaceAttentionUtil";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
@@ -106,6 +107,15 @@ const DeviceInterfacesPreview: FunctionComponent<ComponentProps> = (
   const getStatusDot: GetStatusDotFunction = (
     row: NetworkInterface,
   ): ReactElement => {
+    if (isUnknownInterface(row)) {
+      return (
+        <span
+          title={translator.translateText("Unknown")}
+          className="inline-block h-2 w-2 rounded-full bg-gray-300"
+        ></span>
+      );
+    }
+
     if (!row.isAdministrativelyUp) {
       return (
         <span

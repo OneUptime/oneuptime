@@ -876,7 +876,7 @@ Kriterier kontrollerar varje avsökningsresultat och varje trap, och skapar inci
 | SNMP OID Value | Värdet som en OID returnerade. | Utvärderas inte |
 | SNMP OID Exists | Om en OID returnerar ett värde. | Utvärderas inte |
 | SNMP OID Rate (per second) | Hur snabbt en räknar-OID har vuxit per sekund sedan förra avsökningen: en räknare växer bara, så varna för detta och inte för dess värde. Inget utfall förrän den har lästs två gånger. | Utvärderas inte |
-| SNMP Interface Is Down | Sant när ett administrativt aktiverat gränssnitt är nere i drift. | Utvärderas inte |
+| SNMP Interface Is Down | Sant när ett administrativt aktiverat gränssnitt är nere i drift, eller när enheten inte längre listar det gränssnitt som kriteriet anger. | Utvärderas inte |
 | SNMP Interface Utilization (in %) | Länkutnyttjandet på det mest belastade gränssnittet. | Utvärderas inte |
 | SNMP Interface Errors (per second) | Felfrekvensen på det sämsta gränssnittet. | Utvärderas inte |
 | SNMP Fibre Channel Counter (per second) | En Fibre Channel-räknare för en SAN-switchs portar — CRC-fel, kasserade ramar, kreditförlust och resten — per sekund, på den sämsta porten i omfånget; `*` utlöser ett larm per port. | Utvärderas inte |

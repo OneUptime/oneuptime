@@ -105,6 +105,13 @@ pub fn attach_interface_rates(
         let Some(prev) = prev_by_idx.get(&idx).copied() else {
             continue;
         };
+        // A device that numbered its ports anew counts another port under this number now.
+        let names = [iface.get("name"), prev.get("name")].map(|name| name.and_then(Value::as_str));
+        if let [Some(name), Some(prev_name)] = names {
+            if name != prev_name {
+                continue;
+            }
+        }
         let Some(obj) = iface.as_object_mut() else {
             continue;
         };
@@ -281,6 +288,18 @@ pub fn attach_oid_rates(
     }
 }
 
+/// Says in a `lastWalkLog` that the last list of ports was empty. The ports before are kept, for
+/// their counters.
+const LISTED_NO_PORT: &str = "listedNoPort";
+
+/// The ports in the last list that a device gave of them.
+pub(crate) fn ports_listed_last(walk_log: &Value) -> Option<&Value> {
+    if walk_log.get(LISTED_NO_PORT).is_some() {
+        return None;
+    }
+    walk_log.pointer("/snmpResponse/interfaces")
+}
+
 /// Builds the compact `lastWalkLog` baseline stored on `NetworkDevice`, containing ONLY
 /// stripped interface counter baselines and `oidCounters.{values, readAt}` (NEVER raw walk
 /// payloads), and refusing to regress over a newer stored timestamp.
@@ -299,13 +318,19 @@ pub fn build_rate_baseline_walk_log(
     let should_update_ifaces = prev_monitored.is_none_or(|prev| received_at > prev);
     if should_update_ifaces {
         if let Some(ifaces) = snmp_response.get("interfaces").and_then(Value::as_array) {
-            if !ifaces.is_empty() {
+            if ifaces.is_empty() {
+                out.insert(LISTED_NO_PORT.to_string(), json!(true));
+            } else {
+                out.remove(LISTED_NO_PORT);
                 let stripped: Vec<Value> = ifaces
                     .iter()
                     .filter_map(|iface| {
                         let idx = interface_index_of(iface)?;
                         let mut m = Map::new();
                         m.insert("index".to_string(), json!(idx));
+                        if let Some(name) = iface.get("name").and_then(Value::as_str) {
+                            m.insert("name".to_string(), json!(name));
+                        }
                         for k in ["inOctets", "outOctets", "inErrors", "outErrors"] {
                             if let Some(v) = finite_f64(iface.get(k)) {
                                 m.insert(k.to_string(), json!(v));
