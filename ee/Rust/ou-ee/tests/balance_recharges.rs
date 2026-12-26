@@ -7,6 +7,8 @@
 mod identity;
 #[path = "support/stripe_invoices.rs"]
 mod stripe_invoices;
+#[path = "support/waiting_statements.rs"]
+mod waiting_statements;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -44,6 +46,7 @@ use stripe_invoices::{Lost, Pays, Step, StripeInvoices};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
+use waiting_statements::until_statements_wait;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -226,19 +229,6 @@ impl World {
         .fetch_one(&self.pool)
         .await?;
         Ok(cents)
-    }
-
-    /// Until a statement waits for what another transaction holds.
-    async fn until_the_database_waits(&self) -> TestResult {
-        let waits = r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock')"#;
-        for _ in 0..1000 {
-            if sqlx::query_scalar(waits).fetch_one(&self.pool).await? {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        Err("nothing waits".into())
     }
 
     /// What was added to a balance since the start.
@@ -433,10 +423,45 @@ async fn the_same_payment_heard_of_from_all_sides_is_added_once() -> TestResult 
     Ok(())
 }
 
+/// The job has found a recharge open, and Stripe's event adds it before the job takes it over. The
+/// job leaves it alone.
+#[tokio::test]
+async fn a_recharge_that_is_added_before_the_job_comes_to_it_is_left_alone() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    for balance in BALANCES {
+        world.ends_after_the_payment(balance).await?;
+        world.ten_minutes_pass().await?;
+        let invoice = world.stripe.newest_invoice();
+        // The event has the recharge and waits for its project. The job waits for the recharge.
+        let mut elsewhere = world.pool.begin().await?;
+        sqlx::query(r#"SELECT 1 FROM "Project" FOR NO KEY UPDATE"#)
+            .execute(&mut *elsewhere)
+            .await?;
+        let (told, settled, went) = tokio::join!(
+            world.is_told_of(&invoice),
+            async {
+                until_statements_wait(&world.pool, 1).await?;
+                TestResult::Ok(world.job().await?)
+            },
+            async {
+                until_statements_wait(&world.pool, 2).await?;
+                TestResult::Ok(elsewhere.commit().await?)
+            },
+        );
+        went?;
+        assert_eq!((told?, settled?), (StatusCode::OK, 0), "{balance:?}");
+        assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
+    }
+    assert_eq!(world.stripe.taken(), 4000);
+    Ok(())
+}
+
 /// The database refuses to add what was paid for. Nobody is told that the payment failed, Stripe
 /// is asked for its event again, and the first who can adds it.
 #[tokio::test]
 async fn what_the_database_could_not_add_is_added_later() -> TestResult {
+    ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = World::on(pool).await?;
     for balance in BALANCES {
@@ -465,6 +490,40 @@ async fn what_the_database_could_not_add_is_added_later() -> TestResult {
         assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
     }
     assert_eq!(world.stripe.taken(), 4000);
+    Ok(())
+}
+
+/// Nobody knows whether a payment went through, and the database does not take back whose it is to
+/// look that up. It stays with whoever charged it for its ten minutes: nobody is charged for
+/// another meanwhile. After them the job adds it, once.
+#[tokio::test]
+async fn a_recharge_that_cannot_be_let_go_is_looked_up_after_ten_minutes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    for balance in BALANCES {
+        let refuses = r#"ALTER TABLE "ou_balance_recharges" ADD CONSTRAINT "not_now"
+            CHECK ("busy_until" > now()) NOT VALID"#;
+        sqlx::query(refuses).execute(&world.pool).await?;
+        let taken = world.stripe.taken();
+        world.stripe.loses(Step::Pay, Lost::Done);
+        world.stripe.loses(Step::Look, Lost::NotDone);
+        let answer = world.recharge(balance, 20.0).await;
+        assert!(says(&answer, "Please look at the balance"), "{answer:?}");
+        world.stripe.answers_again();
+        assert_eq!(world.job().await?, 0, "it is still somebody's to look up");
+        let another = world.recharge(balance, 20.0).await;
+        assert!(says(&another, "still under way"), "{another:?}");
+        assert_eq!(world.added_to(balance).await?, 0);
+
+        sqlx::query(r#"ALTER TABLE "ou_balance_recharges" DROP CONSTRAINT "not_now""#)
+            .execute(&world.pool)
+            .await?;
+        world.ten_minutes_pass().await?;
+        assert_eq!(world.job().await?, 1);
+        assert_eq!(world.job().await?, 0);
+        assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
+        assert_eq!(world.stripe.taken(), taken + 2000, "{balance:?}");
+    }
     Ok(())
 }
 
@@ -868,7 +927,7 @@ async fn a_marketplace_bills_nothing_when_the_server_ends_in_between() -> TestRe
             .await?;
         let asking = world.clone();
         let recharge = tokio::spawn(async move { asking.recharge_there(balance, 20.0).await });
-        world.until_the_database_waits().await?;
+        until_statements_wait(&world.pool, 1).await?;
         assert_eq!(world.billed_for(balance).await?, 0, "{balance:?}");
         recharge.abort();
         assert!(recharge.await.is_err(), "it was still waiting");

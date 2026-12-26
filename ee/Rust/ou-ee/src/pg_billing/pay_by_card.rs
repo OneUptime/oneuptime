@@ -3,8 +3,8 @@
 //! customer there until its first card is added.
 
 use super::routes::{
-    billing_error_response, checked_billing_request, load_project_customer, log_billing_error,
-    no_customer, provider_of, PgBillingApiState,
+    billing_error_response, checked_billing_request, log_billing_error, no_customer, project_of,
+    provider_of, PgBillingApiState,
 };
 use super::store_core::{find_subscription_status, ProjectBillingRecord};
 use super::store_metered::build_initial_metered_plans;
@@ -136,7 +136,7 @@ pub(super) async fn pg_pay_by_card(
     if plan.is_custom_pricing() {
         return Err(refused(CUSTOM_PRICING_MARKETPLACE_MESSAGE));
     }
-    let (project_id, _) = load_project_customer(&state, session.project_id(), &headers).await?;
+    let project_id = project_of(session.project_id())?;
     let provider = provider_of(&state, &headers)?;
     let to_card = ToCard {
         state: &state,
