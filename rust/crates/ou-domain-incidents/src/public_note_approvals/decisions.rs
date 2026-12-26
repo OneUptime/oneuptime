@@ -248,6 +248,7 @@ impl PublicNoteAsks {
         if !is_approval {
             round.rejection = Some(decided);
             self.write(&note, writes::rejected(&round)).await?;
+            self.tell_sender(&note, &round, user_id, Some(&said));
             self.write_turn(&note, Turn::Rejected { reason: &said }, None, props)
                 .await;
             return Ok(Decided {
@@ -265,6 +266,7 @@ impl PublicNoteAsks {
             round.published_at = Some(now);
             self.write(&note, writes::published(&note, Some(&round), now))
                 .await?;
+            self.tell_sender(&note, &round, user_id, None);
             self.write_turn(&note, Turn::Approved, None, props).await;
             self.announce(&note, &round, props).await;
             return Ok(Decided {
