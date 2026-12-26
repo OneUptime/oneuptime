@@ -470,7 +470,17 @@ async fn parallel_alerts_with_group_into_existing_incident_create_exactly_one_in
         let b = Arc::clone(&barrier);
         handles.push(tokio::spawn(async move {
             b.wait().await;
-            evaluate_alert_incident_rules(&p, &svc, TEST_SECRET, project_id, aid, now).await
+            let dashboard_url = ou_model_hooks::DashboardUrl::default();
+            evaluate_alert_incident_rules(
+                &p,
+                &svc,
+                TEST_SECRET,
+                &dashboard_url,
+                project_id,
+                aid,
+                now,
+            )
+            .await
         }));
     }
 
