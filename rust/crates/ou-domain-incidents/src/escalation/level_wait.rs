@@ -1,5 +1,6 @@
 //! When a level's wait for an answer runs out (Node's `OnCallEscalationWait`): one reading of it
-//! for the job that moves a run on and for whatever tells when the next level is paged.
+//! for the job that moves a run on and for whatever tells when the next level is paged. A person's
+//! own rules, such as "call me after 5 minutes", wait by the same clock.
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -7,6 +8,12 @@ use chrono::{DateTime, Duration, Utc};
 /// milliseconds early as often as late: the level it paged a minute ago would otherwise hold
 /// the next one back for a whole minute more than the policy says.
 const ALMOST_OVER: Duration = Duration::seconds(5);
+
+/// How many minutes a page that began at `started_at` has waited for an answer at `now`, for its
+/// person's later rules: a minute that ends in a moment counts, as it does for a level.
+pub(crate) fn minutes_waited(started_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    (now - started_at + ALMOST_OVER).num_minutes().max(0)
+}
 
 /// How long a run waits on a level: the minutes its rule said when the level started.
 #[derive(Debug, Clone, Copy)]
@@ -53,5 +60,19 @@ mod tests {
         assert_eq!(none.ends_at(), started_at);
         assert!(none.is_over_at(started_at));
         assert!(LevelWait::new(started_at, -3).is_over_at(started_at));
+    }
+
+    #[test]
+    fn a_minute_counts_at_the_job_that_comes_a_moment_early() {
+        let started_at = Utc::now();
+        let waited =
+            |millis| minutes_waited(started_at, started_at + Duration::milliseconds(millis));
+        assert_eq!(waited(-20_000), 0);
+        assert_eq!(waited(0), 0);
+        assert_eq!(waited(54_999), 0);
+        assert_eq!(waited(59_700), 1);
+        assert_eq!(waited(60_000), 1);
+        assert_eq!(waited(299_700), 5);
+        assert_eq!(waited(330_000), 5);
     }
 }
