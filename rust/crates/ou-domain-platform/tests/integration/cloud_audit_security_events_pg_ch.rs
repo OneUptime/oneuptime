@@ -1128,6 +1128,7 @@ async fn a_read_that_could_not_tell_whether_audit_logs_are_on_leaves_them_to_the
                 &pool,
                 connection_id,
                 SECRET,
+                None,
                 Some(&reading),
                 Some(&sink),
                 at,
