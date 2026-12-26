@@ -20,7 +20,7 @@
 pub(super) use crate::code_agent::{
     memory_brief_section, task_id_prefix, CodeAgentRunOutcome, CodeFixBackendClient,
     CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent, OpenPullRequestRequest,
-    RecordPullRequestRequest, TaskHandlerSpec, VerificationOutcome,
+    ProductionQuestion, RecordPullRequestRequest, TaskHandlerSpec, VerificationOutcome,
 };
 pub(super) use crate::code_fix_git::{
     add_paths, checkout_new_branch, clone_repository, commit_changes, parse_code_repositories,
