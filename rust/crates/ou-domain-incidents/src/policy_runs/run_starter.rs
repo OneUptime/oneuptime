@@ -18,10 +18,10 @@ use crate::policy_runs::run_message::RunMessageConfig;
 use crate::record_on_call::{answer_own_pages, AcknowledgedBy, RecordStateChange};
 use crate::state::{NotificationDispatcher, OnCallStore, SystemClock};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedTeller};
-use ou_db_pg::PgService;
+use ou_db_pg::{PgService, StepsLeft};
 use sqlx::PgPool;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
@@ -98,8 +98,14 @@ impl RunStarter {
         self.page_first_levels(observers).await;
     }
 
-    /// Whoever acknowledged a record with `change` answers their own pages about it.
-    async fn answer_pages(&self, change: RecordStateChange) {
+    /// Whoever acknowledged a record with `change` answers their own pages about it, of those
+    /// written up to `up_to`, when given. One that cannot be answered is `left`.
+    async fn answer_pages(
+        &self,
+        change: RecordStateChange,
+        up_to: Option<DateTime<Utc>>,
+        left: &StepsLeft,
+    ) {
         let Some(user_id) = change.changed_by_user_id else {
             return;
         };
@@ -114,7 +120,7 @@ impl RunStarter {
             record_id: change.record_id,
             user_id,
         };
-        answer_own_pages(&self.pool, &engine, acknowledged).await;
+        answer_own_pages(&self.pool, &engine, acknowledged, up_to, left).await;
     }
 
     async fn page_first_levels(&self, runs: Vec<PendingRunRow>) {
@@ -171,10 +177,16 @@ impl RunStarterRelay {
     }
 
     /// Answers the pages about a record of whoever acknowledged it with `change`, which their
-    /// acknowledgement of the record did not end yet.
-    pub(crate) async fn answer_pages(&self, change: RecordStateChange) {
+    /// acknowledgement of the record did not end yet: those written up to `up_to`, when given. One
+    /// that cannot be answered is `left`.
+    pub(crate) async fn answer_pages(
+        &self,
+        change: RecordStateChange,
+        up_to: Option<DateTime<Utc>>,
+        left: &StepsLeft,
+    ) {
         if let Some(starter) = self.0.get() {
-            starter.answer_pages(change).await;
+            starter.answer_pages(change, up_to, left).await;
         }
     }
 

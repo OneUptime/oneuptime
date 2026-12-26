@@ -1125,7 +1125,7 @@ impl ModelHooks for EpisodeHooks {
             .await?;
         if is_rule_input_written && self.postgres.is_some() {
             queue_pages_with_update(&mut update_by, names.triggered_kind, &before, |_, _| {
-                Changed::Details
+                Some(Changed::Details)
             });
         }
         Ok(OnUpdate::with_carry_forward(

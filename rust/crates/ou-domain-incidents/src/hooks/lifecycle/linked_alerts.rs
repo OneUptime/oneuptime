@@ -3,7 +3,8 @@
 //! resolved, and the incident is resolved with the last of its alerts.
 
 use super::super::moved_together::{
-    keep_incident, take_along, tell, write_linked_alerts_moved, TakenAlongBy, ALERTS,
+    keep_incident, take_along, tell, write_linked_alerts_moved, LeadingIncident, TakenAlongBy,
+    ALERTS,
 };
 use super::*;
 use crate::on_their_way;
@@ -13,27 +14,29 @@ use ou_markdown::{FeedMarkdown, MarkdownArg};
 /// How many alerts of an incident move at the same time.
 const MOVED_AT_ONCE: usize = 5;
 
-/// Has the alerts linked to `incident` follow it, behind whoever moved it. When its episode took
+/// Has the alerts linked to an incident follow it, behind whoever moved it. When its episode took
 /// it along, they follow with the alerts of the episode's other incidents.
 pub(crate) fn follow_incident(
     ctx: HookContext<'_>,
     pool: &PgPool,
     feeds: &RecordFeeds,
-    incident: TakenAlongBy,
+    incident: LeadingIncident,
 ) {
-    if let Some(incident) = keep_incident(incident) {
-        follow_incidents(ctx, pool, feeds, vec![incident.clone()], incident);
+    if let Some(leading) = keep_incident(incident) {
+        let by = leading.incident.clone();
+        follow_incidents(ctx, pool, feeds, vec![leading], by);
     }
 }
 
-/// Has the alerts linked to `incidents` follow them, behind whoever moved them. The feed of each
-/// incident then says how many did, and the alerts' channels are told once of all that moved with
-/// `by`: the incident itself, or the episode that took the incidents along.
+/// Has the alerts linked to `incidents` follow them, behind whoever moved them, and ends what each
+/// move set off. The feed of each incident then says how many did, and the alerts' channels are
+/// told once of all that moved with `by`: the incident itself, or the episode that took the
+/// incidents along.
 pub(crate) fn follow_incidents(
     ctx: HookContext<'_>,
     pool: &PgPool,
     feeds: &RecordFeeds,
-    incidents: Vec<TakenAlongBy>,
+    incidents: Vec<LeadingIncident>,
     by: TakenAlongBy,
 ) {
     if incidents.is_empty() {
@@ -47,20 +50,22 @@ pub(crate) fn follow_incidents(
             table,
         };
         let mut moved = Vec::new();
-        for incident in &incidents {
-            let following = follow(ctx, &pool, &incident.record);
+        for LeadingIncident { incident, steps } in incidents {
+            let following = follow(ctx, &pool, &incident.record, steps.left());
             let ((), taken) = take_along(ALERTS, following).await;
-            write_linked_alerts_moved(ctx, &feeds, incident, &taken.moved).await;
+            write_linked_alerts_moved(ctx, &feeds, &incident, &taken.moved).await;
             moved.extend(taken.moved);
+            steps.end().await;
         }
         tell(ctx, &feeds, by, moved).await;
     });
 }
 
 /// Moves every alert linked to an incident where the incident takes it. One that cannot be moved is
-/// logged, and the others go on.
-async fn follow(ctx: HookContext<'_>, pool: &PgPool, incident: &WorkspaceRecord) {
+/// logged and `left`, and the others go on.
+async fn follow(ctx: HookContext<'_>, pool: &PgPool, incident: &WorkspaceRecord, left: &StepsLeft) {
     let failed = |alert_id: Option<Uuid>, error: DbError| {
+        left.leave_unless_refused(&error);
         tracing::error!(
             project_id = %incident.project_id,
             incident_id = %incident.id,
@@ -305,12 +310,14 @@ async fn states_of(
 
 /// Resolves the incidents that an alert, resolved just now, was the last unresolved one of, when
 /// the project wants that (`resolveLinkedIncidentsIfAllAlertsResolved`). Their owners are told, and
-/// their status page subscribers when they were told of the incident.
+/// their status page subscribers when they were told of the incident. One that cannot be resolved
+/// is logged and `left`, and the others go on.
 pub(crate) async fn resolve_incidents_of(
     ctx: HookContext<'_>,
     pool: &PgPool,
     alert_states: &[StateDefinition],
     (project_id, alert_id): (Uuid, Uuid),
+    left: &StepsLeft,
 ) -> Result<(), DbError> {
     let incidents: Vec<(Uuid, Uuid, bool, Vec<Uuid>)> = sqlx::query_as(
         r#"SELECT i."_id", i."currentIncidentStateId",
@@ -368,6 +375,7 @@ pub(crate) async fn resolve_incidents_of(
         };
         // An alert that was resolved at the same time may have resolved it.
         if !is_incident_resolved(pool, project_id, incident_id).await {
+            left.leave_unless_refused(&error);
             tracing::error!(
                 %project_id,
                 %incident_id,

@@ -4,7 +4,8 @@
 //!
 //! Wires:
 //! - Follow-up job enqueues onto PostgreSQL `"ou_jobs"` (`QueueName::RecordCreatedFollowUp`):
-//!   `RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, and `EpisodeMembersAddedPost`.
+//!   `RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, `RecordStateChangeSteps`,
+//!   `EpisodeMembersAddedPost`, and `RecordChangedPaging`.
 //! - Immediate activity feed entries on `IncidentFeed`, `AlertFeed`, `IncidentEpisodeFeed`,
 //!   `AlertEpisodeFeed`, `ScheduledMaintenanceFeed`, and `OnCallDutyPolicyFeed` for creates,
 //!   state changes, edits, owners added/removed, internal notes, episode members, and on-call
@@ -17,6 +18,7 @@
 
 use super::records::{add_owners, run_feed, topic_follows_edit};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
+use super::state_steps::StateSteps;
 use super::{
     columns, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle, moment_of,
     moved_together, project_of, queue_follow_up_with_record, refuse, request_network_site_rollups,
@@ -167,12 +169,13 @@ pub(crate) fn follow_up_job(job_name: &str, data: Value, idempotency_key: String
     }
 }
 
+async fn try_enqueue_follow_up_job(pool: &PgPool, job: &JobWithRecord) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    job.queue_on(&mut conn).await
+}
+
 pub(crate) async fn enqueue_follow_up_job(pool: &PgPool, job: JobWithRecord) {
-    let queued = match pool.acquire().await {
-        Ok(mut conn) => job.queue_on(&mut conn).await,
-        Err(err) => Err(err),
-    };
-    if let Err(err) = queued {
+    if let Err(err) = try_enqueue_follow_up_job(pool, &job).await {
         warn!(
             idempotency_key = %job.idempotency_key,
             error = %err,
@@ -182,27 +185,65 @@ pub(crate) async fn enqueue_follow_up_job(pool: &PgPool, job: JobWithRecord) {
 }
 
 /// Writes in a record's feed that it moved into another state, and tells its channels: the updates
-/// it was posted as, none when it was not posted.
+/// it was posted as, none when it was not posted. What fails is one of `steps` that is left.
+///
+/// Whoever goes on with the change's line, `state_change_id`, leaves out what the feed tells
+/// already.
 ///
 /// A record that moves along with another is told with the rest of them
 /// ([`super::moved_together`]). A writer that may not wait for a workspace - a monitor's evaluation
 /// - has it posted by the record's follow-up queue (`deferStateChangeFeed`).
-pub(crate) async fn tell_state_changed(
+pub(super) async fn tell_state_changed(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
     pool: Option<&PgPool>,
-    misc_data_props: &PgRow,
+    on_create: &OnCreate,
     state_change_id: &str,
     change: &StateChange<'_>,
+    steps: &StateSteps,
 ) -> Option<Vec<WorkspaceUpdateKind>> {
-    feeds.show_state(change).await;
-    let mut post = feeds.state_change_post(ctx.service, change).await?;
+    let told = try_tell_state_changed(ctx, feeds, pool, on_create, state_change_id, change, steps);
+    steps.left().or_left(
+        told.await,
+        None,
+        &format!(
+            "That {} {} moved into another state could not be written in its feed",
+            change.record.event_type.as_str(),
+            change.record.id
+        ),
+    )
+}
+
+async fn try_tell_state_changed(
+    ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
+    pool: Option<&PgPool>,
+    on_create: &OnCreate,
+    state_change_id: &str,
+    change: &StateChange<'_>,
+    steps: &StateSteps,
+) -> Result<Option<Vec<WorkspaceUpdateKind>>, DbError> {
+    let is_told =
+        on_create.resumed.is_some() && feeds.is_told_of(ctx.service, change, steps.since()).await?;
+    if !is_told {
+        feeds.show_state(change).await;
+    }
+    let Some(mut post) = feeds.try_state_change_post(ctx.service, change).await? else {
+        return Ok(None);
+    };
     if moved_together::is_along(change) {
         post = post.for_its_feed_alone();
     }
     let posted_as = post.posted_as();
-    let defers =
-        change.props.is_root && misc_data_props.get("deferStateChangeFeed") == Some(&json!(true));
+    if is_told {
+        return Ok(posted_as);
+    }
+    let defers = change.props.is_root
+        && on_create
+            .create_by
+            .misc_data_props
+            .get("deferStateChangeFeed")
+            == Some(&json!(true));
     match (pool, change.record.event_type.table()) {
         (Some(pool), Some(table)) if defers => {
             let record = &change.record;
@@ -218,15 +259,21 @@ pub(crate) async fn tell_state_changed(
                 "post": post.to_json(),
             });
             let job = follow_up_job(RECORD_STATE_CHANGE_FOLLOW_UP_JOB, job, key);
-            enqueue_follow_up_job(pool, job).await;
+            try_enqueue_follow_up_job(pool, &job)
+                .await
+                .map_err(|error| DbError::Database(error.to_string()))?;
         }
         _ => {
-            feeds
+            let is_written = feeds
                 .post_state_change(ctx.service, &change.record, post)
                 .await;
+            if !is_written {
+                steps.left().leave();
+                return Ok(None);
+            }
         }
     }
-    posted_as
+    Ok(posted_as)
 }
 
 /// Has the follow-up queue tell of the records `added_by` added to an episode at once
