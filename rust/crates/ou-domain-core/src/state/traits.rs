@@ -343,6 +343,26 @@ pub trait UserStore: Send + Sync {
     ) -> Result<bool, DomainError> {
         self.change_account(user_id, change).await
     }
+    /// [`AccountChange::SavedSettingsCleared`] of `user_id`, `told` with it, and the end of their
+    /// live sessions not signed in with SSO: how many ended, or `None`, with nothing done, when
+    /// the account was not there to be changed.
+    async fn clear_saved_settings_and_tell(
+        &self,
+        user_id: &str,
+        is_master_admin_included: bool,
+        told: Option<&JobWithRecord>,
+    ) -> Result<Option<u32>, DomainError> {
+        let everything_saved = AccountChange::SavedSettingsCleared {
+            is_master_admin_included,
+        };
+        if !self
+            .change_account_and_tell(user_id, everything_saved, told)
+            .await?
+        {
+            return Ok(None);
+        }
+        self.end_user_sessions_without_sso(user_id).await.map(Some)
+    }
     /// Records in the audit log of each person's projects that their saved sign-in settings
     /// were cleared; nothing on an edition with no audit log.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
