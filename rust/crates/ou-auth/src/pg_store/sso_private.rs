@@ -407,6 +407,13 @@ impl PgIdentityStore {
         if !self.has_room_for(&mut write, project, user).await? {
             return Ok(SsoTeamMembershipOutcome::NoRoom);
         }
+        // Two sign-ins of one person at the same moment join one after the other: the second
+        // finds the memberships of the first.
+        sqlx::query(r#"SELECT 1 FROM "User" WHERE "_id" = $1 FOR NO KEY UPDATE"#)
+            .bind(user)
+            .execute(&mut *write)
+            .await
+            .map_err(failed)?;
         let mut memberships = Vec::new();
         for team in teams.iter().filter_map(|team| id_of(team)) {
             let membership = Uuid::new_v4();
@@ -973,6 +980,57 @@ impl PgIdentityStore {
             project_id: project.to_string(),
             ..user
         })
+    }
+
+    /// `private_user_of_provider`. Who adds somebody holds their address at that page meanwhile,
+    /// so another sign-in of theirs waits, and then finds them.
+    pub(super) async fn pg_private_user_of_provider(
+        &self,
+        resource: &PrivateResourceConfig,
+        email: &str,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        let (kind, resource_id) = (resource.kind, &resource.resource_id);
+        let email = email.trim().to_ascii_lowercase();
+        let known = self.pg_find_private_user_by_email(kind, resource_id, &email);
+        if let Some(user) = known.await? {
+            return Ok(user);
+        }
+        let tables = private_tables(kind);
+        let (id, page) = (Uuid::new_v4(), id_of(resource_id));
+        let theirs = page.map(|page| format!("{}:{page}:{email}", tables.users));
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(theirs)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let sql = format!(
+            r#"INSERT INTO "{users}" ("_id", "projectId", "{owner}", "email", "isSsoUser",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               SELECT $1, r."projectId", r."_id", $3, true, 1, $4, now(), now()
+               FROM "{resource}" r
+               WHERE r."_id" = $2 AND NOT EXISTS (SELECT 1 FROM "{users}" u
+                   WHERE u."{owner}" = $2 AND u."email" = $3 AND u."deletedAt" IS NULL)
+               RETURNING to_jsonb("{users}")"#,
+            users = tables.users,
+            owner = tables.owner,
+            resource = tables.resource,
+        );
+        let added: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(page)
+            .bind(&email)
+            .bind(SYSTEM_ACTOR)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        if let Some(added) = added {
+            announce_upsert(tables.users, id, None, &added).await;
+        }
+        let now = self.pg_find_private_user_by_email(kind, resource_id, &email);
+        now.await?
+            .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))
     }
 
     pub(super) async fn pg_keep_private_user_link(

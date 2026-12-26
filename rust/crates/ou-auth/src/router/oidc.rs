@@ -829,6 +829,9 @@ pub(super) async fn sso_invite_refusal_response(
     sso_message_response(title, default_message, mobile_error, is_mobile)
 }
 
+/// Makes the account of `email`, which an identity provider vouches for, under the `name` it
+/// gives, as much of it as an account holds. When another sign-in of the same person makes it
+/// at the same moment, that account is theirs, and both sign in.
 pub(super) async fn create_sso_or_provider_user(
     state: &IdentityAppState,
     email: &str,
@@ -848,7 +851,10 @@ pub(super) async fn create_sso_or_provider_user(
     let record = UserRecord {
         id: Uuid::new_v4().to_string(),
         email: email.to_ascii_lowercase(),
-        name: name.unwrap_or_default().to_string(),
+        name: name
+            .map(cut_to_account_name)
+            .unwrap_or_default()
+            .to_string(),
         timezone: None,
         clock_format: None,
         language: None,
@@ -865,13 +871,26 @@ pub(super) async fn create_sso_or_provider_user(
         magic_link_token: None,
         magic_link_expires_at: None,
     };
+    let store = &state.store;
     let saved = if attribution.is_some() {
-        state
-            .store
-            .create_user_with_attribution(record, attribution)
-            .await?
+        let created = store.create_user_with_attribution(record, attribution);
+        created.await
     } else {
-        state.store.upsert_user(record).await?
+        store.upsert_user(record).await
+    };
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(error) => {
+            // Only an account this sign-in would have made itself: any other one is asked, at
+            // the next sign-in, what every account is asked.
+            let made_meanwhile = store.find_user_by_email(email).await?.filter(|user| {
+                user.is_email_verified
+                    && !user.is_blocked
+                    && !user.is_master_admin
+                    && !user.enable_two_factor_auth
+            });
+            return made_meanwhile.ok_or(error);
+        }
     };
     state.notify_user_created(CreatedUserEvent {
         user_id: saved.id.clone(),

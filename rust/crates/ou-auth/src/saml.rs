@@ -918,7 +918,7 @@ pub(crate) fn decode_message_base64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// The longest name an account holds (Node's `ColumnLength.Name`).
-const SAML_NAME_MAX_LENGTH: usize = 50;
+const ACCOUNT_NAME_MAX_LENGTH: usize = 50;
 
 /// As `SSOUtil.getNameFromAssertion`: a display name, else given and family
 /// name, else the name claim unless it holds an "@"; cut to what an
@@ -942,8 +942,14 @@ fn extract_display_name(attributes: &[(String, &XmlElement)]) -> Result<Option<S
         } else {
             name_claim
         });
-    let name = cut_to_utf16_units(&full_name, SAML_NAME_MAX_LENGTH).trim();
+    let name = cut_to_account_name(&full_name);
     Ok((!name.is_empty()).then(|| name.to_string()))
+}
+
+/// What an account holds of `name`, the name its owner's identity provider gives: a longer one
+/// is cut, so it still signs its owner in.
+pub(crate) fn cut_to_account_name(name: &str) -> &str {
+    cut_to_utf16_units(name.trim(), ACCOUNT_NAME_MAX_LENGTH).trim()
 }
 
 /// The longest prefix of `text` of at most `limit` UTF-16 code units, as

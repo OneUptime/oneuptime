@@ -1386,6 +1386,38 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(user)
     }
 
+    async fn private_user_of_provider(
+        &self,
+        resource: &PrivateResourceConfig,
+        email: &str,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        let email = email.trim().to_ascii_lowercase();
+        let users = &mut self.inner.write().private_users;
+        let theirs = |user: &&PrivateUserRecord| {
+            user.kind == resource.kind
+                && user.resource_id == resource.resource_id
+                && user.email == email
+        };
+        if let Some(user) = users.values().find(theirs) {
+            return Ok(user.clone());
+        }
+        let user = PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: resource.kind,
+            resource_id: resource.resource_id.clone(),
+            project_id: resource.project_id.clone(),
+            email,
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        };
+        users.insert(user.id.clone(), user.clone());
+        Ok(user)
+    }
+
     async fn keep_private_user_link(
         &self,
         kind: PrivateResourceKind,
