@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "读取值班策略和计划。不能更改任何内容。",
   "Read only": "只读",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "只读取了 {{index}} 的 {{read}} 个文档：再读取更多文档，其值占用的内存会超过 {{size}} MB。",
   "Read operations": "读取操作",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "最新报告中每秒读取操作数（IOPS），由阵列自身计算。如果最近没有报告，则显示短横线。",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "所有协议每秒的读取操作数（dimension reads_per_sec，protocol all）。",

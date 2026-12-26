@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "Читать политики и расписания дежурств. Ничего не менять.",
   "Read only": "Только чтение",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "Из {{index}} прочитана только часть документов ({{read}}): значения большего числа документов заняли бы больше {{size}} МБ памяти.",
   "Read operations": "Операции чтения",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "Операции чтения в секунду (IOPS) в последнем отчёте, вычисленные самим массивом. Показывает прочерк, если давно не было отчётов.",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "Операции чтения в секунду по всем протоколам (dimension reads_per_sec, protocol all).",

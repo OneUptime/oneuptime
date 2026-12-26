@@ -1090,7 +1090,7 @@ async fn sample_single_search_group(
                     push_warning(
                         warnings,
                         format!(
-                            "Read only {} documents of {}: the values of more of them would take over {MAX_VALUES_MB}\u{a0}MB of memory.",
+                            "Read only {} documents of {}: the values of more of them would take over {MAX_VALUES_MB} MB of memory.",
                             sources.len(),
                             group.name
                         ),
@@ -2590,6 +2590,12 @@ mod tests {
             .any(|w| w.contains("read its 10 bytes")));
         bytes_srv.abort();
 
+        // The Dashboard knows each of these sentences, and shows it in the language of its reader.
+        let known = ou_testkit::ScanWarnings::read()?;
+        for sampled in [&expired_res, &cat_err, &res, &res_fail, &res_bytes] {
+            let said = &sampled.warnings;
+            assert!(known.unknown(said).is_empty(), "{said:?}");
+        }
         Ok(())
     }
 
@@ -2630,8 +2636,11 @@ mod tests {
         assert!(!result.is_complete);
         assert_eq!(
             result.warnings,
-            ["Read only 200 documents of events: the values of more of them would take over 256\u{a0}MB of memory."]
+            ["Read only 200 documents of events: the values of more of them would take over 256 MB of memory."]
         );
+        let known = ou_testkit::ScanWarnings::read()?;
+        let warning = &result.warnings[0];
+        assert_eq!(known.key_of(warning), Some("searchDocumentsOutOfMemory"));
         Ok(())
     }
 }

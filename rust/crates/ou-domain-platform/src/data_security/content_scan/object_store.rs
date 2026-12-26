@@ -2250,6 +2250,13 @@ mod tests {
         assert!(!acct_res.shadow_counts.is_empty());
         assert!(!acct_res.plaintext_password_fields.is_empty());
         assert!(acct_res.estimated_records.is_some());
+
+        // The Dashboard knows each of these sentences, and shows it in the language of its reader.
+        let known = ou_testkit::ScanWarnings::read()?;
+        for sampled in [&res_err, &res_exp, &res_to, &res_full, &res_tiny, &acct_res] {
+            let said = &sampled.warnings;
+            assert!(known.unknown(said).is_empty(), "{said:?}");
+        }
         Ok(())
     }
 

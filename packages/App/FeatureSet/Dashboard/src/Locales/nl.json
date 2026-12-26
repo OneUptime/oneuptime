@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "Bereikbaarheidsbeleid en -schema's lezen. Niets wijzigen.",
   "Read only": "Alleen-lezen",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "De scan heeft slechts {{read}} van de documenten van {{index}} gelezen: de waarden van meer documenten zouden meer dan {{size}} MB geheugen innemen.",
   "Read operations": "Leesbewerkingen",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "Leesbewerkingen per seconde (IOPS) in het nieuwste rapport, door het array zelf berekend. Toont een streepje als er recent niets is gemeld.",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "Leesbewerkingen per seconde over alle protocollen (dimension reads_per_sec, protocol all).",

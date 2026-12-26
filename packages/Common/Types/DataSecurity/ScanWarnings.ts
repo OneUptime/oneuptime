@@ -140,6 +140,7 @@ export type ScanWarningKey =
   | "searchTimeLimitAfterIndices"
   | "searchBytesAfterIndices"
   | "searchFailuresInARow"
+  | "searchDocumentsOutOfMemory"
   | "searchExposureNotChecked"
   | "bigQueryTablesNotListedAtLimit"
   | "bigQueryCouldNotListTables"
@@ -317,6 +318,12 @@ export const SCAN_WARNINGS: Readonly<
       "The scan stopped after {{count}} indices in a row could not be read.",
     ),
     values: { count: COUNT },
+  },
+  searchDocumentsOutOfMemory: {
+    english: translationKey(
+      "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.",
+    ),
+    values: { read: COUNT, index: NAME, size: COUNT },
   },
   searchExposureNotChecked: {
     english: translationKey(
