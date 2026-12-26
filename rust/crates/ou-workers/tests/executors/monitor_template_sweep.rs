@@ -584,9 +584,10 @@ async fn a_change_asked_for_as_a_job_ends_is_not_left_waiting() -> TestResult {
     Ok(())
 }
 
-/// A monitor linked to a template with the template's settings takes its interval and keeps its own
-/// labels, one of which the template has too, and what was typed into its custom fields: a change
-/// of template never brings the template's (#17360).
+/// A monitor linked to a template with the template's settings takes its interval and its probe
+/// agreement, an empty one too (#20534), and keeps its own labels, one of which the template has
+/// too, and what was typed into its custom fields: a change of template never brings the template's
+/// (#17360).
 #[tokio::test]
 async fn a_linked_monitor_keeps_its_own_labels_and_custom_fields() -> TestResult {
     ou_testkit::trace_everything();
@@ -603,7 +604,8 @@ async fn a_linked_monitor_keeps_its_own_labels_and_custom_fields() -> TestResult
             json!({ "Vendor": "to be filled in", "Room": "unknown" }),
         ),
         (
-            r#"UPDATE "Monitor" SET "customFields" = $2 WHERE "_id" = $1"#,
+            r#"UPDATE "Monitor" SET "customFields" = $2, "minimumProbeAgreement" = 1
+               WHERE "_id" = $1"#,
             monitor_id,
             own_fields.clone(),
         ),
@@ -678,6 +680,12 @@ async fn a_linked_monitor_keeps_its_own_labels_and_custom_fields() -> TestResult
     assert_eq!(linked_to, Some(template_id));
     assert_eq!(interval.as_deref(), Some("* * * * *"));
     assert_eq!(fields, Some(own_fields));
+    let agreement: Option<i32> =
+        sqlx::query_scalar(r#"SELECT "minimumProbeAgreement" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(monitor_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(agreement, None);
     let labels: Vec<String> = sqlx::query_scalar(
         r#"SELECT l.name FROM "MonitorLabel" ml JOIN "Label" l ON l."_id" = ml."labelId"
            WHERE ml."monitorId" = $1 ORDER BY l.name"#,
