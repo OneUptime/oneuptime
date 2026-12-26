@@ -8,8 +8,9 @@ use async_trait::async_trait;
 use sqlx::PgConnection;
 use std::fmt;
 
-/// Other rows that change with each row an update writes ([`crate::hooks::UpdateBy::writes`]), or
-/// that a create writes with its record ([`crate::hooks::CreateBy::writes`]).
+/// Other rows that change with each row an update writes ([`crate::hooks::UpdateBy::writes`]), that
+/// a create writes with its record ([`crate::hooks::CreateBy::writes`]), or that change with a row
+/// that is moved in its list ([`crate::hooks::ModelHooks::writes_with_move`]).
 #[async_trait]
 pub trait WritesWithRecord: fmt::Debug + Send + Sync {
     /// The columns of the record they depend on.

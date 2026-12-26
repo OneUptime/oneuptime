@@ -85,7 +85,7 @@ In **Promemoria**, impostate **Intervallo del promemoria (minuti)**, ogni quanto
 
 L'API e Terraform rifiutano una regola che attenderebbe l'inizio dell'evento e si fermerebbe quando inizia: non invierebbe mai un promemoria. Una regola più vecchia salvata così è contrassegnata nell'elenco con **Non invia mai promemoria**, e il suo modulo vi chiede di scegliere quando ricordare.
 
-I proprietari ricevono ogni promemoria come **Promemoria manutenzione**, attivo via e-mail per ogni nuovo membro. Salvare, modificare o eliminare una regola di promemoria riassegna la regola a ogni evento non ancora completato. Per fermare i promemoria di un evento, disattivate **Invia promemoria** nella sua pagina **Impostazioni**; salva nel momento in cui lo spostate.
+I proprietari ricevono ogni promemoria come **Promemoria manutenzione**, attivo via e-mail per ogni nuovo membro. Salvare, modificare o eliminare una regola di promemoria riassegna la regola a ogni evento non ancora completato. Se ne cambiate solo il nome o la descrizione, i prossimi promemoria restano come sono. Per fermare i promemoria di un evento, disattivate **Invia promemoria** nella sua pagina **Impostazioni**; salva nel momento in cui lo spostate.
 
 Questi promemoria sono per il vostro team. I promemoria che gli iscritti delle vostre pagine di stato ricevono prima dell'inizio di un evento si impostano sull'evento stesso, in **Promemoria prima dell'evento**. Un promemoria che non può partire quando è previsto viene ritentato ogni minuto finché l'evento non inizia o non è il momento del suo promemoria successivo, e nessuno lo riceve due volte. Il feed dell'evento dice quando uno è stato abbandonato.
 

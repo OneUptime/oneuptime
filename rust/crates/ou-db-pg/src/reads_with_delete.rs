@@ -14,6 +14,7 @@ pub trait ReadsWithDelete: fmt::Debug + Send + Sync {
     /// until the delete is through.
     async fn before(&self, connection: &mut PgConnection) -> Result<(), DbError>;
 
-    /// Reads on `connection` once the rows are gone, before the transaction ends.
+    /// Reads on `connection` once the rows are gone, before the transaction ends. A job that what
+    /// it finds asks for is queued there, too.
     async fn after(&self, connection: &mut PgConnection) -> Result<(), DbError>;
 }

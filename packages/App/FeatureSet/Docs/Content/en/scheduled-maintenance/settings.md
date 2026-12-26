@@ -85,7 +85,7 @@ On **Reminders**, set **Reminder Interval (minutes)**, how often owners are remi
 
 The API and Terraform refuse a rule that would wait for the event to start and stop when it starts: it would never send a reminder. An older rule saved that way is marked **Never reminds** in the list, and its form asks you to pick when to remind.
 
-Owners get each reminder as **Maintenance reminder**, which is on by email for every new member. Saving, changing or deleting a reminder rule matches every event that is not completed again. To stop the reminders for one event, turn **Send reminders** off on its **Settings** page; it saves the moment you flip it.
+Owners get each reminder as **Maintenance reminder**, which is on by email for every new member. Saving, changing or deleting a reminder rule matches every event that is not completed again. Changing only its name or description leaves the next reminders as they are. To stop the reminders for one event, turn **Send reminders** off on its **Settings** page; it saves the moment you flip it.
 
 These reminders are for your team. The reminders your status page subscribers get before an event starts are set on the event itself, under **Reminders before the event**. A reminder that cannot go out when it is due is tried again every minute until the event starts or its next reminder is due, and nobody gets it twice. The event's feed says when one was given up.
 

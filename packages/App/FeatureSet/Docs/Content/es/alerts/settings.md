@@ -60,7 +60,7 @@ Las reglas se diferencian en cómo se resuelven varias coincidencias:
 
 **Reglas de guardia**, **Reglas del propietario**, **Reglas de etiquetas** y **Reglas de privacidad** tienen dos pestañas: **Reglas de alerta**, para las alertas, y **Reglas de episodios**, que actúan igual sobre cada episodio de alerta nuevo. Una regla nueva empieza habilitada; desactiva **Habilitado** en su formulario de edición para pausarla, y la lista muestra un **Habilitado** verde o un **Deshabilitado** gris para cada regla.
 
-La mayoría de las reglas actúan sobre las alertas y los episodios creados después de guardarlas. Para aplicar una regla de propietario, de etiquetas o de privacidad a los que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now). Las reglas de recordatorio son la excepción: al guardar una se vuelven a comprobar todas las alertas abiertas.
+La mayoría de las reglas actúan sobre las alertas y los episodios creados después de guardarlas. Para aplicar una regla de propietario, de etiquetas o de privacidad a los que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now). Las reglas de recordatorio son la excepción: al guardar una se vuelven a comprobar todas las alertas abiertas. Si solo cambias su nombre o su descripción, los próximos recordatorios quedan como están.
 
 ### Condiciones
 

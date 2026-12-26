@@ -85,7 +85,7 @@ En **Recordatorios**, fija el **Intervalo de recordatorio (minutos)**, cada cuá
 
 La API y Terraform rechazan una regla que esperaría a que empiece el evento y se detendría cuando empieza: nunca enviaría un recordatorio. Una regla antigua guardada así aparece en la lista con **Nunca envía recordatorios**, y su formulario te pide que elijas cuándo recordar.
 
-Los propietarios reciben cada recordatorio como **Recordatorio de mantenimiento**, activado por correo electrónico para cada miembro nuevo. Guardar, cambiar o eliminar una regla de recordatorio vuelve a asignar regla a cada evento que no está completado. Para detener los recordatorios de un evento, desactiva **Enviar recordatorios** en su página **Ajustes**; se guarda en cuanto lo cambias.
+Los propietarios reciben cada recordatorio como **Recordatorio de mantenimiento**, activado por correo electrónico para cada miembro nuevo. Guardar, cambiar o eliminar una regla de recordatorio vuelve a asignar regla a cada evento que no está completado. Si solo cambias su nombre o su descripción, los próximos recordatorios quedan como están. Para detener los recordatorios de un evento, desactiva **Enviar recordatorios** en su página **Ajustes**; se guarda en cuanto lo cambias.
 
 Estos recordatorios son para tu equipo. Los recordatorios que reciben los suscriptores de tus páginas de estado antes de que empiece un evento se configuran en el propio evento, en **Recordatorios antes del evento**. Un recordatorio que no puede salir cuando toca se vuelve a intentar cada minuto hasta que empieza el evento o toca su siguiente recordatorio, y nadie lo recibe dos veces. El feed del evento dice cuándo se dejó de intentar uno.
 

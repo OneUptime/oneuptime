@@ -237,8 +237,13 @@ pub trait LockedList: Send {
     /// Every row of the list, as read once the lock was had.
     fn places(&self) -> &[ListPlace];
     /// Gives each of `changed` its number, in one statement of the transaction that holds the list,
-    /// and lets the list go.
-    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError>;
+    /// writes what goes with it, each with the row of that id, and lets the list go. The in-memory
+    /// list has no transaction, and leaves that.
+    async fn write(
+        self: Box<Self>,
+        changed: &[MovedRow],
+        writes: &[(Uuid, Arc<dyn WritesWithRecord>)],
+    ) -> Result<(), DbError>;
 }
 
 /// The conditions holding a statement to one list (Node's `ContiguousOrder.getListConditions`):
@@ -841,9 +846,14 @@ impl LockedList for SqlxLockedList {
         &self.places
     }
 
-    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+    async fn write(
+        self: Box<Self>,
+        changed: &[MovedRow],
+        writes: &[(Uuid, Arc<dyn WritesWithRecord>)],
+    ) -> Result<(), DbError> {
         let SqlxLockedList { mut tx, req, .. } = *self;
         if !changed.is_empty() {
+            let before = rows_before(&mut tx, req.table, writes).await?;
             let compiled = compile_list_write(&req, changed)?;
             let sql_owned = compiled.sql;
             let params_owned = compiled.params;
@@ -857,9 +867,26 @@ impl LockedList for SqlxLockedList {
             })
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+            for ((id, writes), before) in writes.iter().zip(before) {
+                write_with_record(&mut tx, req.table, *id, writes, before).await?;
+            }
         }
         tx.commit().await.map_err(database_error)
     }
+}
+
+/// What each of `writes` is told of its row as it is before the change, which nobody else changes
+/// before `tx` ends.
+async fn rows_before(
+    tx: &mut TimedTransaction,
+    table: &'static PgTableDescriptor,
+    writes: &[(Uuid, Arc<dyn WritesWithRecord>)],
+) -> Result<Vec<Option<PgRow>>, DbError> {
+    let mut rows = Vec::with_capacity(writes.len());
+    for (id, writes) in writes {
+        rows.push(stored_columns(tx, table, *id, writes.columns(), true).await?);
+    }
+    Ok(rows)
 }
 
 /// `columns` of the row `id` as they are stored, or nothing where there is no such row. With
@@ -993,10 +1020,7 @@ struct ListWrite<'a> {
 /// transaction (Node: TypeORM's save of the relation, and `updateRowWithListEntries`). So is what
 /// goes with a row.
 async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result<u64, DbError> {
-    let mut rows_before = Vec::with_capacity(req.writes.len());
-    for (id, writes) in &req.writes {
-        rows_before.push(stored_columns(tx, req.table, *id, writes.columns(), true).await?);
-    }
+    let rows_before = rows_before(tx, req.table, &req.writes).await?;
     let awaited = match &req.awaited {
         Some(awaited) => {
             let columns = awaited.columns();

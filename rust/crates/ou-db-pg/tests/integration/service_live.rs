@@ -552,7 +552,7 @@ async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
         "a move went ahead while another held its list"
     );
     // The holder puts the first rule back on top: first, third, second.
-    held.write(&[
+    let changed = [
         MovedRow {
             id: ids[0].to_string(),
             order: 1,
@@ -561,8 +561,8 @@ async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
             id: ids[2].to_string(),
             order: 2,
         },
-    ])
-    .await?;
+    ];
+    held.write(&changed, &[]).await?;
     // The second rule then takes the third's place as it is now, the second.
     let moved = waiting.await?;
     assert_eq!(

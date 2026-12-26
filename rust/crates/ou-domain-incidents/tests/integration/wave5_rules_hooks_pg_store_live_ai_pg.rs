@@ -64,6 +64,7 @@ use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -632,6 +633,7 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         ReminderRecordKind::Incident,
         env.project_id,
         now,
+        &JobDeadline::none(),
     )
     .await?;
     assert!(

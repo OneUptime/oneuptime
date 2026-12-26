@@ -69,6 +69,7 @@ mod monitor_holds_pg;
 mod monitor_record_resources_pg;
 mod monitor_status_of_checks_pg;
 mod moved_with_episode_pg;
+mod next_reminders_pg;
 mod notices_behind_pg;
 mod notification_methods_pg;
 mod on_a_policy_pg;

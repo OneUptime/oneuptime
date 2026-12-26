@@ -60,7 +60,7 @@ Die Regeln unterscheiden sich darin, wie mehrere Treffer aufgelöst werden:
 
 **Bereitschaftsregeln**, **Eigentümerregeln**, **Beschriftungsregeln** und **Datenschutzregeln** haben zwei Tabs: **Warnungsregeln** für Warnungen und **Episodenregeln**, die auf jede neue Warnungsepisode genauso wirken. Eine neue Regel beginnt aktiviert; schalten Sie **Aktiviert** im Bearbeitungsformular aus, um sie zu pausieren, und die Liste zeigt für jede Regel ein grünes **Aktiviert** oder ein graues **Deaktiviert**.
 
-Die meisten Regeln wirken auf Warnungen und Episoden, die nach dem Speichern erstellt werden. Um eine Eigentümer-, Beschriftungs- oder Datenschutzregel auf bereits vorhandene anzuwenden, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now). Erinnerungsregeln sind die Ausnahme: Das Speichern einer solchen gleicht jede offene Warnung neu ab.
+Die meisten Regeln wirken auf Warnungen und Episoden, die nach dem Speichern erstellt werden. Um eine Eigentümer-, Beschriftungs- oder Datenschutzregel auf bereits vorhandene anzuwenden, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now). Erinnerungsregeln sind die Ausnahme: Das Speichern einer solchen gleicht jede offene Warnung neu ab. Wenn Sie nur den Namen oder die Beschreibung ändern, bleiben die nächsten Erinnerungen, wie sie sind.
 
 ### Bedingungen
 

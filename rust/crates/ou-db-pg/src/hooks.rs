@@ -859,6 +859,12 @@ pub trait ModelHooks: Send + Sync {
         Ok(())
     }
 
+    /// What else is written with a move, in the transaction that writes it: each is handed the row
+    /// moved, as it was and as it is then. Asked whatever the props say.
+    fn writes_with_move(&self) -> Vec<Arc<dyn WritesWithRecord>> {
+        Vec::new()
+    }
+
     /// Node's `onMoveInListSuccess`: the move is written; `row` is the row moved, as read
     /// before the move. Run whatever the props say.
     async fn on_move_in_list_success(
@@ -1524,6 +1530,12 @@ impl ModelHooks for Layered {
         self.own
             .on_before_move_in_list(ctx, id, changed_rows, props)
             .await
+    }
+
+    fn writes_with_move(&self) -> Vec<Arc<dyn WritesWithRecord>> {
+        let mut writes = self.base.writes_with_move();
+        writes.extend(self.own.writes_with_move());
+        writes
     }
 
     async fn on_move_in_list_success(

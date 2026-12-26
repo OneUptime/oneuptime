@@ -1571,7 +1571,12 @@ impl PgService {
                 .replica_router
                 .mark_write(props, table.table_name, &record_tenants)
                 .await;
-            held.write(&changed).await?;
+            let writes: Vec<_> = hooks
+                .into_iter()
+                .flat_map(|hooks| hooks.writes_with_move())
+                .map(|writes| (id, writes))
+                .collect();
+            held.write(&changed, &writes).await?;
             self.config
                 .replica_router
                 .mark_write(props, table.table_name, &record_tenants)

@@ -1,7 +1,10 @@
 //! Incident SLA rules and unresolved reminder rules.
 
 use super::*;
+use futures::{stream, StreamExt};
 use ou_db_pg::announce_update;
+use ou_workers::execution::JobDeadline;
+use serde::{Deserialize, Serialize};
 
 // ============================================================================
 // 4. Incident SLA Rules & State Transitions
@@ -562,8 +565,11 @@ pub async fn recalculate_sla_for_incident(
 // 6. Unresolved Reminder Rules (`*ReminderRuleService`)
 // ============================================================================
 
+/// How many records have their next reminder worked out at the same time.
+const WORKED_OUT_AT_ONCE: usize = 8;
+
 /// Which record family a reminder rule governs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReminderRecordKind {
     Incident,
     Alert,
@@ -1010,14 +1016,16 @@ async fn write_next_reminder(
     Ok(next_at)
 }
 
-/// Refreshes `nextReminderNotificationAt` on all currently open records in `project_id`
-/// whenever a reminder rule is created, updated, or deleted.
+/// Works out when each open record in `project_id` is next reminded of, counted from `now`, once a
+/// reminder rule is created, updated, moved or deleted. One that fails holds up no other. Answers
+/// how many there are, and fails where one of them is left, for that or for `deadline`.
 pub async fn refresh_open_records_for_reminder_rule(
     pool: &PgPool,
     kind: ReminderRecordKind,
     project_id: Uuid,
     now: DateTime<Utc>,
-) -> Result<usize, DomainError> {
+    deadline: &JobDeadline,
+) -> Result<u64, DomainError> {
     let (table_name, state_col, open_state_ids) = match kind {
         ReminderRecordKind::Incident | ReminderRecordKind::Alert => {
             let (table_name, state_col, state_table) = match kind {
@@ -1062,18 +1070,25 @@ pub async fn refresh_open_records_for_reminder_rule(
     .await
     .map_err(|e| pg_failed("refresh_open_records", e))?;
 
-    let mut refreshed = 0usize;
-    for rec_id in record_ids {
-        if let Err(err) = refresh_reminder_schedule(pool, kind, project_id, rec_id, now).await {
-            tracing::error!(
-                project_id = %project_id,
-                record_id = %rec_id,
-                error = %err,
-                "Failed refreshing reminder schedule for open record"
-            );
-        } else {
-            refreshed += 1;
-        }
+    let all = record_ids.len();
+    let left: Vec<String> = stream::iter(record_ids)
+        .map(|record_id| async move {
+            if deadline.has_passed() {
+                return Some("no time was left".to_string());
+            }
+            let worked_out = refresh_reminder_schedule(pool, kind, project_id, record_id, now);
+            let error = worked_out.await.err()?;
+            Some(format!("{table_name} {record_id}: {error}"))
+        })
+        .buffer_unordered(WORKED_OUT_AT_ONCE)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    match left.first() {
+        None => Ok(u64::try_from(all).unwrap_or(u64::MAX)),
+        Some(first) => Err(DomainError::Internal(format!(
+            "The next reminder of {} of {all} open records of the project {project_id} is still to be worked out: {first}",
+            left.len(),
+        ))),
     }
-    Ok(refreshed)
 }

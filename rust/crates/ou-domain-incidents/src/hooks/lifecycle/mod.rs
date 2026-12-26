@@ -23,8 +23,7 @@ use crate::postmortem_drafts::want_draft;
 pub(super) use crate::record_locks::{LockName, LockTimes, RecordLock};
 pub(super) use crate::rules::{
     load_maintenance_states, load_state_definitions, on_incident_state_changed_sla,
-    refresh_open_records_for_reminder_rule, stop_or_restart_reminders,
-    try_stop_or_restart_reminders, ReminderRecordKind,
+    stop_or_restart_reminders, try_stop_or_restart_reminders, ReminderRecordKind,
 };
 pub(super) use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, StateDefinition, StateTimelineRecordKind,
@@ -38,7 +37,7 @@ pub(super) use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceReco
 pub(super) use ou_db_pg::PgService;
 pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, StepsLeft, UpdateBy,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, StepsLeft, UpdateBy,
 };
 pub(super) use ou_model_hooks::entry_words::{
     alert_link_changed, declared_from_alerts, incident_link_changed, linked_mention, with_number,
@@ -60,6 +59,7 @@ mod episode_members;
 mod following;
 mod linked_alerts;
 mod model_hooks;
+mod reminder_rules;
 mod unsaved;
 
 pub(crate) use episode_members::{take_members_along, EpisodeMove, MembersAlong};
@@ -67,6 +67,7 @@ pub(crate) use following::{follow_incident, go_on_with_those_along};
 use linked_alerts::resolve_incidents_of;
 pub(crate) use linked_alerts::{follow_as_linked, takes_alerts_along};
 pub(crate) use model_hooks::*;
+use reminder_rules::ReminderRuleHooks;
 pub(crate) use unsaved::{Part, Unsaved};
 
 /// Registers `IncidentAlertHooks`, `ScheduledMaintenanceTemplateHooks`, and the three
@@ -96,13 +97,7 @@ pub(super) fn register(
             ReminderRecordKind::ScheduledMaintenance,
         ),
     ] {
-        registry.register_additional(
-            table_name,
-            Arc::new(ReminderRuleHooks {
-                kind,
-                postgres: deps.postgres.clone(),
-            }),
-        )?;
+        registry.register_additional(table_name, Arc::new(ReminderRuleHooks(kind)))?;
     }
     Ok(())
 }
