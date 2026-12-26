@@ -23,6 +23,8 @@ use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod owed_alerts;
+
 /// The worker's stores on `pool`, the service holding the alerts' hooks as the server's does.
 fn deps(pool: &PgPool) -> Result<ExecutorDeps, AnyError> {
     let mut hooks = PgHookRegistry::new();

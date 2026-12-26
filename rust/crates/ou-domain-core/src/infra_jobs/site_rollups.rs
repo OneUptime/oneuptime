@@ -6,7 +6,9 @@
 //!   site and every site above it due and queues the job
 //!   ([`ou_model_hooks::network_device_status::request_site_rollups`]); the job rolls up each of
 //!   the project's due sites once, the deepest first, a few seconds later. What it leaves due
-//!   is rolled up by the job that it queues after itself.
+//!   is rolled up by the job that it queues after itself, and a site whose rollup failed by the
+//!   job's next attempt. A job of its name that says what a site owes its alert
+//!   (`crate::network_site_rollup::alerts`) does that, and comes again until it is done.
 //! - `NetworkSite:RecomputeStaleRollups` is the five-minute backstop: the sites never rolled
 //!   up, then the longest due - a device on the freshness fallback that went stale with no
 //!   event to say so, a safety net come round, a rollup that failed - at most
@@ -17,13 +19,17 @@
 //! transition, and leave two open timeline rows or a second alert. A run stops between sites
 //! once its deadline has passed, or its soft budget is spent; what it did not reach stays due.
 
+use crate::network_site_rollup::alerts::{settle, OwedAlert, TRIED_AGAIN_IN};
 use crate::network_site_rollup::{
-    find_sites_due_for_rollup, recompute_rollups, SiteRollupRun, SiteRollupWriter,
+    find_sites_due_for_rollup, mark_unfinished_rollups_due_now, recompute_rollups, SiteRollupRun,
+    SiteRollupWriter,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::DbError;
-use ou_model_hooks::network_device_status::{queue_site_rollup_job, NETWORK_SITE_ROLLUP_JOB};
+use ou_model_hooks::network_device_status::{
+    queue_site_rollup_job, request_site_rollups, NETWORK_SITE_ROLLUP_JOB,
+};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -126,6 +132,15 @@ fn alerts_disabled(deps: &ExecutorDeps) -> bool {
     )
 }
 
+/// What the rollups write through.
+fn writer_of(deps: &ExecutorDeps) -> SiteRollupWriter<'_> {
+    SiteRollupWriter {
+        service: deps.service.as_ref(),
+        pool: &deps.pool,
+        alerts_disabled: alerts_disabled(deps),
+    }
+}
+
 /// What a sweep did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StaleRollupSweep {
@@ -178,11 +193,7 @@ pub async fn sweep_stale_rollups(
             None => projects.push((site.project_id, vec![site.site_id])),
         }
     }
-    let writer = SiteRollupWriter {
-        service: deps.service.as_ref(),
-        pool: &deps.pool,
-        alerts_disabled: alerts_disabled(deps),
-    };
+    let writer = writer_of(deps);
     let out_of_time = || why_out_of_time().is_some();
     for (index, (project_id, site_ids)) in projects.iter().enumerate() {
         if let Some(why) = why_out_of_time() {
@@ -206,6 +217,10 @@ pub async fn sweep_stale_rollups(
         sweep.rolled_up += run.rolled_up;
         sweep.failed += run.failed.len() as u64;
         sweep.left += run.not_reached.len() as u64;
+        // Not left to the next sweep: one that went down has an alert to open.
+        if !run.failed.is_empty() {
+            request_site_rollups(&deps.pool, *project_id, &run.failed).await;
+        }
     }
     Ok(sweep)
 }
@@ -236,8 +251,8 @@ async fn due_sites_of_project(
 
 /// A project's rollup job (`recomputeDueRollups`): each of its due sites once, the deepest
 /// first, again while changes during the run made more due, until the deadline. A site whose
-/// rollup fails is due at once, and left to the sweep rather than tried again and again. `None`
-/// when another rollup of the project held its lock.
+/// rollup fails is due at once, and left to the job's next attempt. `None` when another rollup of
+/// the project held its lock.
 pub async fn recompute_due_rollups(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -247,11 +262,7 @@ pub async fn recompute_due_rollups(
     let Some(lock) = ProjectRollupLock::try_acquire(&deps.pool, project_id).await? else {
         return Ok(None);
     };
-    let writer = SiteRollupWriter {
-        service: deps.service.as_ref(),
-        pool: &deps.pool,
-        alerts_disabled: alerts_disabled(deps),
-    };
+    let writer = writer_of(deps);
     let out_of_time = || deadline.has_passed();
     let mut total = SiteRollupRun::default();
     let result = async {
@@ -315,6 +326,23 @@ struct DueRollups {
     deps: ExecutorDeps,
 }
 
+impl DueRollups {
+    /// Does what a site owes its alert. What fails is no attempt of the job's: it comes again
+    /// until it is done.
+    async fn settle(&self, owed: &OwedAlert) -> Result<JobExecutionResult, HandlerError> {
+        if let Err(err) = settle(&writer_of(&self.deps), owed).await {
+            let reason = format!("{owed} failed: {err}");
+            tracing::error!("{NETWORK_SITE_ROLLUP_JOB}: {reason}");
+            let wait = TRIED_AGAIN_IN;
+            return Err(HandlerError::NotItsTurn { wait, reason });
+        }
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("{NETWORK_SITE_ROLLUP_JOB}: {owed} is done."),
+        })
+    }
+}
+
 #[async_trait]
 impl DomainJobExecutor for DueRollups {
     async fn execute(
@@ -322,6 +350,10 @@ impl DomainJobExecutor for DueRollups {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
+        if let Some(owed) = OwedAlert::of_job(&ctx.payload) {
+            let owed = owed.map_err(|err| HandlerError::Failed(err.to_string()))?;
+            return self.settle(&owed).await;
+        }
         let Some(project_id) = project_of(&ctx.payload) else {
             tracing::warn!(
                 "{NETWORK_SITE_ROLLUP_JOB}: a job that does not say which project it is for was dropped."
@@ -331,6 +363,9 @@ impl DomainJobExecutor for DueRollups {
                 summary: "A rollup job that names no project was dropped.".to_string(),
             });
         };
+        if ctx.attempt > 1 {
+            mark_unfinished_rollups_due_now(&self.deps.pool, project_id).await;
+        }
         let ran = recompute_due_rollups(&self.deps, project_id, &ctx.deadline, &Utc::now)
             .await
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
@@ -355,6 +390,12 @@ impl DomainJobExecutor for DueRollups {
             run.rolled_up
         );
         tracing::debug!("{line}");
+        if !run.failed.is_empty() {
+            return Err(HandlerError::Failed(format!(
+                "{line} {} could not be rolled up.",
+                run.failed.len()
+            )));
+        }
         Ok(JobExecutionResult {
             records_processed: run.rolled_up,
             summary: line,
