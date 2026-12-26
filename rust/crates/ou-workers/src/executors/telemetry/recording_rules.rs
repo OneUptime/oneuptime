@@ -2,6 +2,7 @@
 
 use super::minute_values::MinuteValues;
 use super::recording_rule_window::{newest_minute_end, RecordingRuleWindow};
+use super::written_metric::list_written_metric;
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -435,6 +436,17 @@ fn is_grouped_by(key: &str) -> bool {
     !key.is_empty() && !key.starts_with("oneuptime.derived.")
 }
 
+/// The attributes that a log rule writes one series for each value of.
+pub(super) fn groups_of_log_rule(def: &Value) -> Vec<String> {
+    listed_in(def, "groupByAttributes")
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|key| is_grouped_by(key))
+        .take(5)
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The attributes a trace rule's source is held to: those it lists, then the one of a rule from
 /// before there was a list, each key once (Node's `getSourceAttributeFilters`).
 pub(super) fn trace_attribute_filters(source: &Value) -> Vec<(String, String)> {
@@ -594,14 +606,16 @@ pub(super) struct RecordingRuleEvalContext<'a> {
     pub(super) retention_days: i64,
 }
 
-pub(super) struct RecordingRuleJobRow<'a> {
+/// A recording rule, as it is stored.
+pub(super) struct RecordingRuleJobRow {
     pub(super) source: RecordingRuleSource,
-    pub(super) table: &'a str,
     pub(super) rule_id: Uuid,
     pub(super) project_id: Uuid,
-    pub(super) output_name: &'a str,
+    pub(super) name: String,
+    pub(super) description: Option<String>,
+    pub(super) output_name: String,
     pub(super) prev_until: Option<DateTime<Utc>>,
-    pub(super) def: Option<&'a Value>,
+    pub(super) def: Option<Value>,
 }
 
 pub(super) async fn evaluate_log_recording_rule(
@@ -634,19 +648,7 @@ pub(super) async fn evaluate_log_recording_rule(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let group_by: Vec<String> = def
-        .and_then(|d| d.get("groupByAttributes"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|key| is_grouped_by(key))
-                .take(5)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let group_by = def.map(groups_of_log_rule).unwrap_or_default();
 
     let mut conditions = rule_window(project_id, "time", window_start, window_end);
 
@@ -674,8 +676,9 @@ pub(super) async fn evaluate_log_recording_rule(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            // The log explorer and the monitors find a text in any case, whatever its letters.
             conditions.push(bound_text(
-                "positionCaseInsensitive(body, ",
+                "positionCaseInsensitiveUTF8(body, ",
                 body_sub,
                 ") > 0",
             ));
@@ -1109,7 +1112,8 @@ pub(super) async fn compute_recording_rules(
     let concurrency = recording_rule_concurrency_from_env(&deps.env);
 
     let select_sql = format!(
-        r#"SELECT "_id", "projectId", "outputMetricName", "computedUntil", "definition"
+        r#"SELECT "_id", "projectId", "name", "description", "outputMetricName",
+                  "computedUntil", "definition"
            FROM "{table}"
            WHERE "deletedAt" IS NULL
              AND "isEnabled" = TRUE
@@ -1142,37 +1146,27 @@ pub(super) async fn compute_recording_rules(
         let mut rules = Vec::with_capacity(page_len);
         for row in rows {
             let rule_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let output_name: String = row.try_get("outputMetricName").unwrap_or_default();
-            let prev_until: Option<DateTime<Utc>> = row.try_get("computedUntil").ok().flatten();
-            let def: Option<Value> = row.try_get("definition").ok().flatten();
             after_id = Some(rule_id);
-            rules.push((rule_id, project_id, output_name, prev_until, def));
+            rules.push(RecordingRuleJobRow {
+                source,
+                rule_id,
+                project_id: row.try_get("projectId").map_err(failed)?,
+                name: row.try_get("name").map_err(failed)?,
+                description: row.try_get("description").map_err(failed)?,
+                output_name: row.try_get("outputMetricName").unwrap_or_default(),
+                prev_until: row.try_get("computedUntil").ok().flatten(),
+                def: row.try_get("definition").ok().flatten(),
+            });
         }
 
         for chunk in rules.chunks(concurrency) {
             if deadline.has_passed() {
                 break 'pages;
             }
-            let outcomes = join_all(chunk.iter().map(
-                |(rule_id, project_id, output_name, prev_until, def)| {
-                    compute_single_recording_rule(
-                        deps,
-                        RecordingRuleJobRow {
-                            source,
-                            table,
-                            rule_id: *rule_id,
-                            project_id: *project_id,
-                            output_name: output_name.as_str(),
-                            prev_until: *prev_until,
-                            def: def.as_ref(),
-                        },
-                        now,
-                    )
-                },
-            ))
-            .await;
-            for outcome in outcomes {
+            let computed = chunk
+                .iter()
+                .map(|rule| compute_single_recording_rule(deps, rule, now));
+            for outcome in join_all(computed).await {
                 if outcome? {
                     processed += 1;
                 }
@@ -1223,18 +1217,17 @@ async fn rollback_recording_rule_watermark(
 
 pub(super) async fn compute_single_recording_rule(
     deps: &ExecutorDeps,
-    rule: RecordingRuleJobRow<'_>,
+    rule: &RecordingRuleJobRow,
     now: DateTime<Utc>,
 ) -> Result<bool, HandlerError> {
-    let RecordingRuleJobRow {
+    let &RecordingRuleJobRow {
         source,
-        table,
         rule_id,
         project_id,
-        output_name,
         prev_until,
-        def,
+        ..
     } = rule;
+    let table = source.pg_table();
     let Some(window) = RecordingRuleWindow::at(now, prev_until) else {
         return Ok(false);
     };
@@ -1245,11 +1238,11 @@ pub(super) async fn compute_single_recording_rule(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(false);
     };
-    let output_name = output_name.trim();
+    let output_name = rule.output_name.trim();
     if output_name.is_empty() {
         return Ok(false);
     }
-    let normalized_def = match validate_recording_rule_definition(source, def) {
+    let normalized_def = match validate_recording_rule_definition(source, rule.def.as_ref()) {
         Ok(valid) => valid,
         Err(reason) => {
             tracing::warn!(
@@ -1331,16 +1324,7 @@ pub(super) async fn compute_single_recording_rule(
                 return Ok(false);
             }
             if !metric_rows.is_empty() {
-                ensure_metric_type_catalog_entries(
-                    &deps.pool,
-                    project_id,
-                    &[(
-                        output_name,
-                        Some("Derived metric computed by recording rule"),
-                        unit.as_deref(),
-                    )],
-                )
-                .await;
+                list_written_metric(deps, rule, &normalized_def, unit).await;
             }
         }
         Err(err) => {

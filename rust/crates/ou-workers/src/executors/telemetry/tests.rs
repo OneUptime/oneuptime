@@ -1025,14 +1025,15 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
     let bad_def = json!({ "aggregationType": "Count" });
     let ok_flag = compute_single_recording_rule(
         &deps_bad_ch,
-        RecordingRuleJobRow {
+        &RecordingRuleJobRow {
             source: RecordingRuleSource::Logs,
-            table: "LogRecordingRule",
             rule_id: bad_ch_rule,
             project_id,
-            output_name: "derived.bad.ch",
+            name: "BadCHRule".to_string(),
+            description: None,
+            output_name: "derived.bad.ch".to_string(),
             prev_until: None,
-            def: Some(&bad_def),
+            def: Some(bad_def),
         },
         w_end,
     )
