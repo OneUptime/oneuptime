@@ -5,10 +5,11 @@ use super::super::dashboard_pg_service;
 use super::mattermost::encode_path_segment;
 use super::{
     db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
-    json_error_response, parse_json_body, pinned_json_call, platform_origin,
-    upsert_workspace_project_token, workspace_callers,
+    json_error_response, parse_json_body, pinned_json_call, platform_origin, server_address,
+    typed_address, workspace_callers,
 };
 use crate::state::PlatformDomainState;
+use crate::workspace_connecting::{Connecting, NewConnection, NotKept, StoredConnection};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -17,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use ou_crypto::{constant_time_eq_bytes, encrypt as encrypt_secret};
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_members::{
     member_props, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
@@ -156,19 +158,6 @@ fn has_whitespace_or_control_char(value: &str) -> bool {
     value.bytes().any(|b| b <= 32 || b == 127)
 }
 
-fn has_url_scheme(value: &str) -> bool {
-    let Some(idx) = value.find("://") else {
-        return false;
-    };
-    let scheme = &value[..idx];
-    let mut chars = scheme.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic()
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-}
-
 pub(super) fn normalize_matrix_homeserver_url(raw: Option<&Value>) -> Result<String, &'static str> {
     let text = raw
         .and_then(Value::as_str)
@@ -178,14 +167,8 @@ pub(super) fn normalize_matrix_homeserver_url(raw: Option<&Value>) -> Result<Str
     if text.len() > MATRIX_MAX_URL_LENGTH {
         return Err("The Matrix homeserver address is too long.");
     }
-    let with_scheme = if has_url_scheme(text) {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
-    };
-    let parsed = reqwest::Url::parse(&with_scheme).map_err(|_| {
-        "The Matrix homeserver address is not a valid web address. Please enter it as https://matrix.internal.gov."
-    })?;
+    let not_an_address = "The Matrix homeserver address is not a valid web address. Please enter it as https://matrix.internal.gov.";
+    let parsed = typed_address(text).ok_or(not_an_address)?;
     if !matches!(parsed.scheme(), "https" | "http") {
         return Err("The Matrix homeserver address must start with https:// or http://.");
     }
@@ -199,17 +182,7 @@ pub(super) fn normalize_matrix_homeserver_url(raw: Option<&Value>) -> Result<Str
             "Please enter only the base URL of your Matrix homeserver, without query parameters or fragments.",
         );
     }
-    let Some(host) = parsed.host_str() else {
-        return Err(
-            "The Matrix homeserver address is not a valid web address. Please enter it as https://matrix.internal.gov.",
-        );
-    };
-    let port_suffix = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
-    let clean_path = parsed.path().trim_end_matches('/');
-    Ok(format!(
-        "{}://{host}{port_suffix}{clean_path}",
-        parsed.scheme()
-    ))
+    server_address(&parsed).ok_or(not_an_address)
 }
 
 pub(super) fn normalize_matrix_web_client_url(
@@ -227,14 +200,9 @@ pub(super) fn normalize_matrix_web_client_url(
     if text.len() > MATRIX_MAX_URL_LENGTH {
         return Err("The Matrix web client address is too long.");
     }
-    let with_scheme = if has_url_scheme(text) {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
-    };
-    let parsed = reqwest::Url::parse(&with_scheme).map_err(|_| {
-        "The Matrix web client address is not a valid web address. Please enter it as https://element.internal.gov."
-    })?;
+    let parsed = typed_address(text).ok_or(
+        "The Matrix web client address is not a valid web address. Please enter it as https://element.internal.gov.",
+    )?;
     if !matches!(parsed.scheme(), "https" | "http") {
         return Err("The Matrix web client address must start with https:// or http://.");
     }
@@ -247,15 +215,9 @@ pub(super) fn normalize_matrix_web_client_url(
             "Please enter only the base URL of your Matrix web client, without credentials, query parameters, or fragments.",
         );
     }
-    let Some(host) = parsed.host_str() else {
-        return Err("The Matrix web client address is not a valid web address.");
-    };
-    let port_suffix = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
-    let clean_path = parsed.path().trim_end_matches('/');
-    Ok(Some(format!(
-        "{}://{host}{port_suffix}{clean_path}",
-        parsed.scheme()
-    )))
+    let address = server_address(&parsed)
+        .ok_or("The Matrix web client address is not a valid web address.")?;
+    Ok(Some(address))
 }
 
 pub(super) fn normalize_matrix_access_token(raw: Option<&Value>) -> Result<String, &'static str> {
@@ -708,6 +670,31 @@ pub(in super::super) async fn matrix_test_connection(
     .into_response()
 }
 
+/// Keeps the project's one connection to Matrix, under what it is kept under now: links that members
+/// were sent, and what was posted, name it by that.
+async fn keep_matrix_connection(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    homeserver_url: &str,
+    encrypted_token: &str,
+    misc_data: &Value,
+) -> Result<(), NotKept> {
+    let connecting = Connecting::begin(pool, project_id, WorkspaceType::Matrix).await?;
+    let kept_under = connecting
+        .stored()
+        .and_then(StoredConnection::kept_under)
+        .unwrap_or(homeserver_url)
+        .to_owned();
+    let new = NewConnection {
+        workspace_project_id: &kept_under,
+        replaces: None,
+        encrypted_token,
+        expires_at: None,
+        misc_data,
+    };
+    connecting.keep(&new).await
+}
+
 pub(in super::super) async fn matrix_connect(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -848,35 +835,10 @@ pub(in super::super) async fn matrix_connect(
     let misc = Value::Object(misc_map);
 
     if let Some(pool) = state.store.pg_pool() {
-        let existing_workspace_project_id: Option<String> = sqlx::query_scalar(
-            r#"SELECT "workspaceProjectId"
-               FROM "WorkspaceProjectAuthToken"
-               WHERE "projectId" = $1
-                 AND "workspaceType" = 'Matrix'
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .filter(|s: &String| !s.trim().is_empty());
-        let workspace_project_id =
-            existing_workspace_project_id.unwrap_or_else(|| homeserver_url.clone());
-
-        if let Err(err) = upsert_workspace_project_token(
-            pool,
-            project_id,
-            "Matrix",
-            &workspace_project_id,
-            &encrypted,
-            &misc,
-        )
-        .await
+        if let Err(err) =
+            keep_matrix_connection(pool, project_id, &homeserver_url, &encrypted, &misc).await
         {
-            return answer_unexplained(err, ErrorField::Message);
+            return answer_unexplained(err.to_string(), ErrorField::Message);
         }
     }
     Json(json!({

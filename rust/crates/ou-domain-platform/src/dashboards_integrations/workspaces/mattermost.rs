@@ -10,9 +10,10 @@ use super::super::{
 use super::{
     db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
     json_error_response, parse_json_body, pinned_json_call, platform_origin, product_name,
-    upsert_workspace_project_token, MATTERMOST_DIALOG, MATTERMOST_PRESS,
+    server_address, typed_address, MATTERMOST_DIALOG, MATTERMOST_PRESS,
 };
 use crate::state::PlatformDomainState;
+use crate::workspace_connecting::{Connecting, NewConnection, NotKept, StoredConnection};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -21,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_crypto::encrypt as encrypt_secret;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use ou_notifications::chat_members::{
     member_for_record, member_in_project, project_of_record, ChatMember, ChatRecordKind,
@@ -43,6 +45,7 @@ use ou_notifications::workspace_bot_posts::{
     MattermostPressedAction,
 };
 use ou_notifications::workspace_message_time;
+use ou_notifications::workspace_refusal::describe_mattermost_refusal;
 use ou_notifications::PressedAt;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
@@ -58,6 +61,8 @@ const MATTERMOST_NOT_CONNECTED_MESSAGE: &str =
 const MATTERMOST_UNSUPPORTED_PRESS_MESSAGE: &str =
     "This button cannot be used in Mattermost. Open the record in OneUptime instead.";
 const MATTERMOST_TEAMS_STALE_MINS: i64 = 5;
+const MATTERMOST_MAX_URL_LENGTH: usize = 2_048;
+const MATTERMOST_MAX_ACCESS_TOKEN_LENGTH: usize = 256;
 
 /// Percent-encodes a single URL path segment so untrusted values (e.g., Mattermost `team_id`
 /// or user email addresses containing `/`, `?`, `#`, `%`, `@`, `+`) cannot alter URL path
@@ -160,6 +165,69 @@ impl MattermostBotInfo {
     }
 }
 
+/// A Mattermost server's address as somebody typed it ("chat.example.com",
+/// "https://example.com/mattermost/"), as OneUptime calls it, or what is wrong with it.
+pub(super) fn normalize_mattermost_server_url(raw: Option<&Value>) -> Result<String, &'static str> {
+    let text = raw
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Please enter the address of your Mattermost server, for example https://chat.example.com.")?;
+    if text.len() > MATTERMOST_MAX_URL_LENGTH {
+        return Err("The Mattermost server address is too long.");
+    }
+    let not_an_address = "The Mattermost server address is not a valid web address. Please enter it as https://chat.example.com.";
+    let parsed = typed_address(text).ok_or(not_an_address)?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("The Mattermost server address must start with https:// or http://.");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "Please enter the Mattermost server address without a user name or password in it.",
+        );
+    }
+    server_address(&parsed).ok_or(not_an_address)
+}
+
+/// The bot's access token as somebody typed it, or what is wrong with it: never the token itself.
+fn normalize_mattermost_access_token(raw: Option<&Value>) -> Result<String, &'static str> {
+    let token = raw
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Please enter the access token of the Mattermost bot account.")?;
+    let is_token = token.len() <= MATTERMOST_MAX_ACCESS_TOKEN_LENGTH
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if !is_token {
+        return Err(
+            "The Mattermost access token is not valid. Copy the token Mattermost showed when you created it for the bot account.",
+        );
+    }
+    Ok(token.to_owned())
+}
+
+/// The server's address and the bot's token as somebody typed them, or what is wrong with them:
+/// neither is used before it can be right.
+fn entered_connection(payload: &Value) -> Result<(String, String), &'static str> {
+    Ok((
+        normalize_mattermost_server_url(payload.get("serverUrl"))?,
+        normalize_mattermost_access_token(payload.get("accessToken"))?,
+    ))
+}
+
+/// What a request that came back without an answer of Mattermost's is told as, in the guide's words.
+fn not_reached(why: &str) -> String {
+    format!("OneUptime could not reach the Mattermost server: {why}")
+}
+
+/// What a request that the server refused is told as.
+fn refused_with(status: StatusCode, answer: &Value) -> String {
+    let text = |key: &str| answer.get(key).and_then(Value::as_str).unwrap_or_default();
+    describe_mattermost_refusal(Some(status.as_u16()), text("id"), text("message"))
+}
+
 async fn fetch_mattermost_bot(base: &str, access_token: &str) -> Result<MattermostBotInfo, String> {
     let policy = webhook_ssrf_policy_from_process_env();
     match pinned_json_call(
@@ -173,13 +241,19 @@ async fn fetch_mattermost_bot(base: &str, access_token: &str) -> Result<Mattermo
     )
     .await
     {
-        Ok((st, val)) if st.is_success() => Ok(MattermostBotInfo::from_api_value(&val)),
+        Ok((st, val)) if st.is_success() => {
+            let bot = MattermostBotInfo::from_api_value(&val);
+            if bot.id.is_empty() {
+                return Err(not_reached("the answer names no Mattermost account."));
+            }
+            Ok(bot)
+        }
         Ok((StatusCode::UNAUTHORIZED, _)) => Err(
             "Mattermost did not accept the access token. Check that you copied the bot account's token, and that it has not been revoked."
                 .to_owned(),
         ),
-        Ok((st, _)) => Err(format!("Mattermost rejected access token (HTTP {st}).")),
-        Err(err) => Err(err),
+        Ok((st, _)) => Err(not_reached(&format!("it answered {st}."))),
+        Err(err) => Err(not_reached(&err)),
     }
 }
 
@@ -214,8 +288,8 @@ async fn fetch_mattermost_teams(
             "Mattermost no longer accepts the bot's access token. Disconnect Mattermost and connect it again with a new token."
                 .to_owned(),
         ),
-        Ok((st, _)) => Err(format!("Mattermost teams API returned HTTP {st}")),
-        Err(err) => Err(err),
+        Ok((st, val)) => Err(refused_with(st, &val)),
+        Err(err) => Err(not_reached(&err)),
     }
 }
 
@@ -436,28 +510,15 @@ pub(in super::super) async fn mattermost_list_teams(
     if state.store.pg_pool().is_none() {
         return MATTERMOST_CONNECTING.unavailable_response();
     }
-    let Some(server_url) = payload
-        .get("serverUrl")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "serverUrl is required.");
+    let (server_url, access_token) = match entered_connection(&payload) {
+        Ok(entered) => entered,
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
-    let Some(access_token) = payload
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
-    };
-    let base = server_url.trim_end_matches('/');
-    let bot = match fetch_mattermost_bot(base, access_token).await {
+    let bot = match fetch_mattermost_bot(&server_url, &access_token).await {
         Ok(b) => b,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
-    let teams = match fetch_mattermost_teams(base, access_token).await {
+    let teams = match fetch_mattermost_teams(&server_url, &access_token).await {
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
@@ -477,6 +538,33 @@ pub(in super::super) async fn mattermost_list_teams(
     .into_response()
 }
 
+/// What the connection to the server at `server_url`, where the bot is in `teams`, is kept under:
+/// what the project's connection to that server is kept under already, whichever team is chosen now,
+/// else the team that was `chosen`. A server is known by its address or, when that has changed, by
+/// the team the connection is kept under.
+fn connection_kept_under(
+    state: &PlatformDomainState,
+    stored: Option<&StoredConnection>,
+    server_url: &str,
+    teams: &[MattermostTeamInfo],
+    chosen: &str,
+) -> String {
+    let Some((stored, team_id)) = stored.and_then(|it| Some((it, it.kept_under()?))) else {
+        return chosen.to_owned();
+    };
+    let connected_to = parse_mattermost_connection(state, &stored.auth_token, &stored.misc_data)
+        .and_then(|(address, ..)| normalize_mattermost_server_url(Some(&json!(address))).ok());
+    let is_same_server = teams.iter().any(|team| team.id == team_id)
+        || connected_to
+            .is_some_and(|address| without_scheme(&address) == without_scheme(server_url));
+    let kept_under = if is_same_server { team_id } else { chosen };
+    kept_under.to_owned()
+}
+
+fn without_scheme(address: &str) -> &str {
+    address.split_once("://").map_or(address, |(_, rest)| rest)
+}
+
 pub(in super::super) async fn mattermost_connect(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -493,28 +581,15 @@ pub(in super::super) async fn mattermost_connect(
         Ok(ids) => ids,
         Err(resp) => return resp,
     };
-    let Some(server_url) = payload
-        .get("serverUrl")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "serverUrl is required.");
+    let (server_url, access_token) = match entered_connection(&payload) {
+        Ok(entered) => entered,
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
-    let Some(access_token) = payload
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
-    };
-    let base = server_url.trim_end_matches('/');
-    let bot = match fetch_mattermost_bot(base, access_token).await {
+    let bot = match fetch_mattermost_bot(&server_url, &access_token).await {
         Ok(b) => b,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
-    let teams = match fetch_mattermost_teams(base, access_token).await {
+    let teams = match fetch_mattermost_teams(&server_url, &access_token).await {
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
@@ -524,23 +599,8 @@ pub(in super::super) async fn mattermost_connect(
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
 
-    // Keep the existing `workspaceProjectId` on reconnect if the bot is still in it (`getTeamToStoreUnder`).
-    let existing_workspace_project_id: Option<String> = sqlx::query_scalar(
-        r#"SELECT "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
-           ORDER BY "updatedAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let workspace_project_id = existing_workspace_project_id
-        .filter(|stored| teams.iter().any(|t| t.id == *stored))
-        .unwrap_or_else(|| chosen.id.clone());
-
     let conn_json = json!({
-        "serverUrl": base,
+        "serverUrl": server_url,
         "accessToken": access_token,
         "teamId": chosen.id,
         "botUserId": bot.id,
@@ -552,7 +612,7 @@ pub(in super::super) async fn mattermost_connect(
         .now()
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let misc = json!({
-        "serverUrl": base,
+        "serverUrl": server_url,
         "teamId": chosen.id,
         "teamName": chosen.name,
         "teamDisplayName": chosen.display_name,
@@ -563,17 +623,25 @@ pub(in super::super) async fn mattermost_connect(
         "teamsReadAt": now_iso,
         "isDefault": true,
     });
-    if let Err(err) = upsert_workspace_project_token(
-        pool,
-        project_id,
-        "Mattermost",
-        &workspace_project_id,
-        &encrypted,
-        &misc,
-    )
-    .await
-    {
-        return answer_unexplained(err, ErrorField::Message);
+    let connecting = match Connecting::begin(pool, project_id, WorkspaceType::Mattermost).await {
+        Ok(connecting) => connecting,
+        Err(err) => return answer_unexplained(err.to_string(), ErrorField::Message),
+    };
+    let kept_under =
+        connection_kept_under(&state, connecting.stored(), &server_url, &teams, &chosen.id);
+    let new = NewConnection {
+        workspace_project_id: &kept_under,
+        replaces: None,
+        encrypted_token: &encrypted,
+        expires_at: None,
+        misc_data: &misc,
+    };
+    match connecting.keep(&new).await {
+        Ok(()) => {}
+        Err(err @ NotKept::AnotherWorkspace(_)) => {
+            return json_error_response(StatusCode::BAD_REQUEST, err.to_string());
+        }
+        Err(err) => return answer_unexplained(err.to_string(), ErrorField::Message),
     }
     Json(json!({
         "connected": true,

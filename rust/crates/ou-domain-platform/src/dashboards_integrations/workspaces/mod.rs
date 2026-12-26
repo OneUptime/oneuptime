@@ -243,7 +243,10 @@ pub(crate) async fn pinned_json_call(
         send_pinned_request(policy, &retry, method, url, ips, headers, body),
     )
     .await
-    .map_err(|_| "Workspace provider request timed out.".to_owned())?
+    .map_err(|_| {
+        let waited = WORKSPACE_HTTP_TIMEOUT.as_secs();
+        format!("No answer came within {waited} seconds.")
+    })?
     .map_err(|e| e.to_string())?;
     let json_val = serde_json::from_slice::<Value>(&resp.body).unwrap_or_else(|_| json!({}));
     Ok((resp.status, json_val))
@@ -283,67 +286,34 @@ pub(super) fn extract_project_and_user_from_headers(
     Ok((project_id, user_id))
 }
 
-pub(super) async fn upsert_workspace_project_token(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    workspace_type: &str,
-    workspace_project_id: &str,
-    encrypted_token: &str,
-    misc_data: &Value,
-) -> Result<Uuid, String> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1
-             AND "workspaceType" = $2
-             AND "workspaceProjectId" = $3
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(workspace_type)
-    .bind(workspace_project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    if let Some(id) = existing {
-        sqlx::query(
-            r#"UPDATE "WorkspaceProjectAuthToken"
-               SET "authToken" = $2,
-                   "miscData" = $3,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#,
-        )
-        .bind(id)
-        .bind(encrypted_token)
-        .bind(misc_data)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(id)
+/// The address of a chat server as somebody typed it: `https` unless it says otherwise. None when
+/// it is no web address.
+pub(super) fn typed_address(typed: &str) -> Option<reqwest::Url> {
+    if has_url_scheme(typed) {
+        reqwest::Url::parse(typed).ok()
     } else {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "WorkspaceProjectAuthToken" (
-                   "_id", "createdAt", "updatedAt", "version",
-                   "projectId", "workspaceType", "workspaceProjectId",
-                   "authToken", "miscData", "createdByActorType"
-               ) VALUES (
-                   $1, NOW(), NOW(), 1,
-                   $2, $3, $4,
-                   $5, $6, 'System'
-               )"#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(workspace_type)
-        .bind(workspace_project_id)
-        .bind(encrypted_token)
-        .bind(misc_data)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(id)
+        reqwest::Url::parse(&format!("https://{typed}")).ok()
     }
+}
+
+fn has_url_scheme(value: &str) -> bool {
+    let Some(idx) = value.find("://") else {
+        return false;
+    };
+    let scheme = &value[..idx];
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// The server at `url`, with the path it is under: no slash at the end, no query, no fragment.
+/// None without a host.
+pub(super) fn server_address(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    Some(format!("{}://{host}{port}{path}", url.scheme()))
 }
