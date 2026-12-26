@@ -24,17 +24,21 @@ pub mod g711;
 pub mod goertzel;
 pub mod inbound;
 pub mod js;
+mod leg;
 pub mod registrar;
 pub mod rtp;
 pub mod sdp;
 pub mod server;
 pub mod sip_message;
+mod sound;
 pub mod srtp;
+mod transaction;
 pub mod transport;
 pub mod tts;
 
 pub use callbacks::{sign_gateway_body, verify_gateway_signature, SIGNATURE_HEADER};
 pub use config::{run, GatewaySettings};
+pub use transaction::SipTimers;
 
 /// What went wrong, in the words the Node.js gateway used where it had them.
 #[derive(Debug, thiserror::Error)]

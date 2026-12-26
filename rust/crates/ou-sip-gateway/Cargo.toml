@@ -42,6 +42,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The pauses between two messages, without waiting for them.
+tokio = { workspace = true, features = ["test-util"] }
 # A certificate authority made as the TLS tests run (no key is committed), and
 # a test run again in a child with NODE_EXTRA_CA_CERTS set.
 ou-http-kit = { workspace = true, features = ["testing"] }

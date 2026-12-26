@@ -215,13 +215,14 @@ async fn your_own_ca_is_trusted_through_node_extra_ca_certs() -> TestResult {
                     let (messages, remainder) = extract_sip_stream_messages(&buf);
                     buf = remainder;
                     for msg in messages {
-                        if msg.method.as_deref() == Some("OPTIONS") {
-                            let to =
-                                format!("{};tag=mockpbxtls", msg.header("to").unwrap_or_default());
-                            let _ = writer
-                                .write_all(&reply(&msg, 200, "OK", &to, &[], None))
-                                .await;
-                        }
+                        let to = format!("{};tag=mockpbxtls", msg.header("to").unwrap_or_default());
+                        let answer = match msg.method.as_deref() {
+                            Some("OPTIONS") => reply(&msg, 200, "OK", &to, &[], None),
+                            // Nobody picks up.
+                            Some("INVITE") => reply(&msg, 180, "Ringing", &to, &[], None),
+                            _ => continue,
+                        };
+                        let _ = writer.write_all(&answer).await;
                     }
                 }
             });

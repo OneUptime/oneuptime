@@ -6,6 +6,7 @@ mod common;
 mod asterisk;
 mod gateway;
 mod inbound;
+mod lossy_udp;
 mod node_vectors;
 mod registrar;
 mod security_and_hardening;

@@ -19,6 +19,8 @@ use tokio::task::JoinHandle;
 
 use ou_sip_gateway::sip_message::{serialize_sip_response, SipMessage};
 
+pub mod telephone_system;
+
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;
 pub type TestResult = Result<(), TestError>;
 
