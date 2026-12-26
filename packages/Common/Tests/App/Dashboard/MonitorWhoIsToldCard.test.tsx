@@ -2066,6 +2066,99 @@ describe("the card says an owner the page reaches first is not emailed as an own
 });
 
 /*
+ * OWNERS THE READER CAN'T SEE (#20117). The Created email also goes to the
+ * owners of a network device, host, cluster or service the event is about.
+ * The server names them to who may read that resource, and tells anybody
+ * else that there are some (hasHiddenOwners).
+ */
+describe("the card says that the email also goes to owners the reader can't see", () => {
+  function withHidden(
+    overrides: Partial<WhoIsToldEvent["owners"]> = {},
+  ): WhoIsToldEvent["owners"] {
+    return {
+      source: WhoIsToldOwnersSource.Named,
+      userNames: ["Ben Ito"],
+      teamNames: [],
+      hasHiddenOwners: true,
+      ...overrides,
+    };
+  }
+
+  test("after the owners it names, however many those are", () => {
+    expect(getOwnersSentences(withHidden(), translator)).toEqual([
+      "It emails its owners (Ben Ito and owners you can't see).",
+    ]);
+    expect(
+      getOwnersSentences(
+        withHidden({
+          source: WhoIsToldOwnersSource.OwnerRules,
+          userNames: ["Ana Lopez", "Ben Ito", "Cara Diaz"],
+          teamNames: ["Checkout SRE"],
+        }),
+        translator,
+      ),
+    ).toEqual([
+      "It emails the owners added by owner rules (Ana Lopez, Ben Ito, Cara Diaz, 1 more and owners you can't see).",
+    ]);
+  });
+
+  test("with nobody to name, the sentence names nobody", () => {
+    const nobodyNamed: WhoIsToldEvent["owners"] = withHidden({ userNames: [] });
+
+    expect(getOwnersSentences(nobodyNamed, translator)).toEqual([
+      "It emails its owners.",
+    ]);
+    expect(
+      getOwnersSentences(
+        { ...nobodyNamed, pagedOwners: [{ userId: ANA, name: "Ana Lopez" }] },
+        translator,
+      ),
+    ).toEqual([
+      "It emails its owners.",
+      "Ana Lopez is paged, so isn't emailed as an owner too.",
+    ]);
+  });
+
+  describe("in the chain", () => {
+    afterEach(() => {
+      cleanup();
+      jest.restoreAllMocks();
+    });
+
+    test.each([
+      { userNames: ["Ben Ito"], row: "EmailsBen Ito, owners you can't see" },
+      { userNames: [], row: "EmailsOwners you can't see" },
+    ])(
+      "the Emails row says it: $row",
+      async (data: { userNames: Array<string>; row: string }) => {
+        jest.spyOn(WhoIsToldApi, "getForMonitor").mockResolvedValue(
+          result([
+            offline({
+              events: [
+                event({ owners: withHidden({ userNames: data.userNames }) }),
+              ],
+            }),
+          ]),
+        );
+
+        render(
+          <MemoryRouter>
+            <MonitorWhoIsToldCard monitorId={MONITOR_ID} />
+          </MemoryRouter>,
+        );
+
+        fireEvent.click(await screen.findByTestId("who-is-told-chain-toggle"));
+
+        const chain: HTMLElement = screen.getByTestId("who-is-told-chain");
+
+        expect(chain).toHaveTextContent(data.row);
+        expect(chain).not.toHaveTextContent("Nobody");
+      },
+    );
+  });
+});
+
+/*
  * WHAT A NEW RECORD'S OWN RULES MAKE OF IT, ON THE CARD (#7212, #7213,
  * #7214, #7216, #7572): private records and who may see them, the label
  * rules that change who is paged, the group a status page shows the monitor

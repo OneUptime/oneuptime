@@ -493,6 +493,9 @@ pub struct EmailedOwners {
     pub user_ids: Vec<String>,
     pub team_ids: Vec<String>,
     pub recipients: Vec<OwnerRecipient>,
+    /// Who else it goes to, by id: they own the record through a resource that a card's reader
+    /// may not read. That others are told is said, and not who they are.
+    pub hidden_recipients: Vec<String>,
 }
 
 /// Who an incident or alert is owned by (`EventOwners`).
@@ -500,12 +503,53 @@ pub struct EmailedOwners {
 pub struct EventOwners {
     /// Its owners as the record will have them, whether an email reaches them or not.
     pub owner_ids: OwnerIds,
+    /// Those of them that a card's reader may be told of, when that is not all of them.
+    pub shown_ids: Option<OwnerIds>,
     /// Whom its Created email goes to.
     pub emailed: EmailedOwners,
     /// The owner rules that add somebody the email reaches.
     pub owner_rules: Vec<Rule>,
     /// The owners the Created email never reaches.
     pub not_reached: Vec<OwnerNotReached>,
+}
+
+impl EventOwners {
+    /// These owners for a reader who may not read every resource that they come from: `shown` is
+    /// who owns the record without those resources. The reader is told of nobody else by name;
+    /// what a resolve goes by - who owns it, and which rules add somebody - stays.
+    pub fn shown_as(self, shown: Self) -> Self {
+        let named = &shown.emailed.recipients;
+        let everybody = self.emailed.recipients.into_iter();
+        let hidden_recipients = everybody
+            .map(|owner| owner.user_id)
+            .filter(|id| {
+                let mut named = named.iter();
+                !named.any(|owner| owner.user_id.eq_ignore_ascii_case(id))
+            })
+            .collect();
+        Self {
+            owner_ids: self.owner_ids,
+            shown_ids: Some(shown.owner_ids),
+            emailed: EmailedOwners {
+                source: self.emailed.source,
+                hidden_recipients,
+                ..shown.emailed
+            },
+            owner_rules: self.owner_rules,
+            not_reached: shown.not_reached,
+        }
+    }
+
+    /// Of these owners of the record, the ones that the reader may be told of.
+    pub fn shown_among(&self, mut ids: Vec<String>) -> Vec<String> {
+        if let Some(shown) = &self.shown_ids {
+            ids.retain(|id| {
+                let mut told = shown.user_ids.iter().chain(&shown.team_ids);
+                told.any(|shown| shown.eq_ignore_ascii_case(id))
+            });
+        }
+        ids
+    }
 }
 
 /// Who an incident or alert is owned by (`getEventOwners`): its named owners and its device's -
@@ -575,6 +619,7 @@ pub async fn event_owners(
         recipients: reached.recipients(&user_ids, &team_ids),
         user_ids: user_ids.clone(),
         team_ids,
+        hidden_recipients: Vec::new(),
     };
     let all_teams = unique_ids(named_teams.iter().chain(&additions.team_ids));
     reached.read_team_names(pool, project, &all_teams).await?;
@@ -592,6 +637,7 @@ pub async fn event_owners(
                 .filter(|id| reached.is_project_team(id))
                 .collect(),
         },
+        shown_ids: None,
         emailed,
         owner_rules,
         not_reached,

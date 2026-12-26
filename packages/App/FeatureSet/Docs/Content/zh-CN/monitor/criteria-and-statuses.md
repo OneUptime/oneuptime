@@ -219,7 +219,7 @@ flowchart TB
 
 答案最多是一分钟前的，**重新检查** 会重新推算。重新检查失败时，卡片会保留上一次的答案，并在下方说明原因。
 
-卡片只显示您可以读取的名称。您无法查看的值班策略、规则、状态页面或监视器组会保留位置但不显示名称，您将无法查看的私有事件或警报只会说明它会创建并且是私有的。
+卡片只显示您可以读取的名称。您无法查看的值班策略、规则、状态页面或监视器组会保留位置但不显示名称，您将无法查看的私有事件或警报只会说明它会创建并且是私有的。 When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## 事件或警报会从检查中保留什么
 

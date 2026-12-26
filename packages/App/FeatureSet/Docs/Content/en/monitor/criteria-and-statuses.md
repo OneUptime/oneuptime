@@ -219,7 +219,7 @@ Owners who aren't emailed are listed after the breaks, each with why and where t
 
 The answer is at most a minute old, and **Recheck** works it out again. When a recheck fails, the card keeps the last answer and says why under it.
 
-The card names only what you can read. An on-call policy, a rule, a status page or a monitor group you can't see keeps its place without its name, and a private incident or alert you won't be able to see says only that it opens and that it is private.
+The card names only what you can read. An on-call policy, a rule, a status page or a monitor group you can't see keeps its place without its name, and a private incident or alert you won't be able to see says only that it opens and that it is private. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## What an incident or alert keeps of the check
 

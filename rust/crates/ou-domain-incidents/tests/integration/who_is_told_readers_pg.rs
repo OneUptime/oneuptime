@@ -1,8 +1,12 @@
 //! What each reader is told by "When this goes down" and by a monitor's fire drill, asked over
-//! HTTP on PostgreSQL: of a private record only who may read it once it is open, and of an
-//! on-call policy they may not read neither its name nor whom it pages.
+//! HTTP on PostgreSQL: of a private record only who may read it once it is open, of an on-call
+//! policy they may not read neither its name nor whom it pages, and of a device or a host they may
+//! not read not who owns it.
 
-use crate::on_call_world::{Kind, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, PROJECT};
+use crate::on_call_world::{
+    policies_json, run_sql, Kind, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, EVE,
+    PROJECT,
+};
 use crate::who_is_told_pg::{add_monitor, monitor_steps, object_id};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -74,6 +78,23 @@ impl Site {
             resolver,
             offline,
         }))
+    }
+
+    /// Sets up the server's email, so that a page by email reaches somebody at once.
+    pub(crate) async fn set_up_email(&self) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "emailServerType", "smtpHost", "smtpPort",
+                   "smtpFromEmail", "smtpFromName")
+               VALUES ($1, 1, 'Custom SMTP', 'smtp.example.com', 587, 'alerts@example.com', 'OneUptime')
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+                   "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+                   "smtpFromName" = EXCLUDED."smtpFromName""#,
+        )
+        .bind(Uuid::nil())
+        .execute(&self.world.pool)
+        .await?;
+        Ok(())
     }
 
     /// `person`, signed in with `permissions` in the project.
@@ -538,5 +559,161 @@ async fn a_monitor_s_last_drill_is_told_to_who_may_read_the_monitor_and_every_te
     let (status, refused) = site.last_drill(&of_another, monitor).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["message"], "Monitor not found.");
+    Ok(())
+}
+
+/// Who owns a network device or a host owns what a monitor of it opens. The card names them to who
+/// may read that device or host, and tells anybody else that there are others.
+#[tokio::test]
+async fn owners_that_come_from_a_resource_are_named_to_who_may_read_it() -> TestResult {
+    let site = ou_testkit::or_skip!(Site::new().await?);
+    let world = &site.world;
+    let mut incident = opens(Kind::Incident, "down", "It is down", &[]);
+    incident["ownerUserIds"] = json!([object_id(BOB)]);
+    let mut alert = opens(Kind::Alert, "slow", "It is slow", &[]);
+    alert["ownerUserIds"] = json!([object_id(DAN)]);
+    alert["isPrivate"] = json!(true);
+    let (device, host) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut steps = monitor_steps(site.offline, Some(incident), Some(alert));
+    steps["value"]["monitorStepsInstanceArray"][0]["value"]["networkDeviceMonitor"] =
+        json!({ "networkDeviceId": device });
+    let monitor = add_monitor(
+        &world.pool,
+        (PROJECT, site.offline),
+        "Core switch",
+        "Network Device",
+        false,
+        steps,
+    )
+    .await?;
+    // Cat owns the device, and Eve, whom no email reaches; Ada owns the host.
+    run_sql(
+        &world.pool,
+        format!(
+            r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname")
+               VALUES ('{device}', 1, '{PROJECT}', 'Core switch', 'core-switch', 'core.example.com');
+               INSERT INTO "NetworkDeviceOwnerUser" ("version", "projectId", "networkDeviceId", "userId")
+               VALUES (1, '{PROJECT}', '{device}', '{CAT}'), (1, '{PROJECT}', '{device}', '{EVE}');
+               INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
+               VALUES ('{host}', 1, '{PROJECT}', 'web-1', 'web-1', 'web-1');
+               INSERT INTO "HostOwnerUser" ("version", "projectId", "hostId", "userId")
+               VALUES (1, '{PROJECT}', '{host}', '{ADA}');
+               INSERT INTO "MonitorHost" ("monitorId", "hostId") VALUES ('{monitor}', '{host}');"#
+        ),
+    )
+    .await?;
+    for table in ["IncidentOwnerRule", "AlertOwnerRule"] {
+        let owners = json!({
+            "projectId": PROJECT, "name": "Host owners", "isEnabled": true,
+            "inheritOwnersFromHosts": true,
+        });
+        world.create_row(table, owners).await?;
+    }
+    // The alert becomes an incident that takes its owners, and Cat makes an on-call rule match it.
+    let declare = json!({
+        "projectId": PROJECT, "name": "Declare", "isEnabled": true,
+        "incidentSeverityId": Kind::Incident.severity(Severity::Critical),
+    });
+    world.create_row("AlertIncidentRule", declare).await?;
+    let policy = world.policy("Primary", &[(&[BOB], 5)]).await?;
+    let on_call = json!({
+        "projectId": PROJECT, "name": "What Cat owns", "isEnabled": true,
+        "criteria": { "schemaVersion": 1, "filterCondition": "All",
+            "filters": [{ "field": "alertOwners", "operator": "HasAnyOf", "value": [CAT] }] },
+        "onCallDutyPolicies": policies_json(&[policy]),
+    });
+    let on_call = world.create_row("AlertOnCallRule", on_call).await?;
+
+    // Of the incident, the alert and the incident it becomes: who is emailed, whether others are,
+    // and the device whose owner no email reaches. Then who makes the on-call rule match.
+    let told = async |reader: &str| -> TestResult<Value> {
+        let card = site.card(reader, monitor).await?;
+        let events = &card["criteria"][0]["events"];
+        let owners = |event: &Value| {
+            let owners = &event["owners"];
+            json!([
+                owners["userNames"],
+                owners["hasHiddenOwners"],
+                owners["notReached"][0]["networkDeviceId"]
+            ])
+        };
+        assert_eq!(events[1]["rules"][0]["id"], json!(on_call), "{card}");
+        Ok(json!({
+            "incident": owners(&events[0]),
+            "alert": owners(&events[1]),
+            "declared": owners(&events[1]["declares"]["incident"]),
+            "matches": events[1]["ownerMatches"],
+        }))
+    };
+    let everybody = json!({
+        "incident": [["Bob Kahn", "Cat Stevens", "Ada Lovelace"], null, device],
+        "alert": [["Dan Rather", "Cat Stevens", "Ada Lovelace"], null, device],
+        "declared": [["Dan Rather", "Cat Stevens", "Ada Lovelace"], null, null],
+        "matches": [{ "ruleId": on_call, "ownerNames": ["Cat Stevens"] }],
+    });
+    assert_eq!(told(&site.with(ADA, "ProjectOwner")?).await?, everybody);
+
+    let dan_reads = |more: Vec<UserPermission>| {
+        let mut permissions = vec![
+            UserPermission::allow("ReadProjectMonitor"),
+            UserPermission::allow("ReadAlertOnCallRule"),
+        ];
+        permissions.extend(more);
+        site.sign_in(DAN, permissions)
+    };
+    assert_eq!(
+        told(&dan_reads(Vec::new())?).await?,
+        json!({
+            "incident": [["Bob Kahn"], true, null],
+            "alert": [["Dan Rather"], true, null],
+            "declared": [["Dan Rather"], true, null],
+            "matches": null,
+        })
+    );
+    // Every device, and the hosts with a label that this one does not have.
+    let label = site.new_label("Payments").await?.to_string();
+    let some = dan_reads(vec![
+        UserPermission::allow("ReadNetworkDevice"),
+        UserPermission::allow("ReadHost").with_labels([label.as_str()]),
+    ])?;
+    assert_eq!(
+        told(&some).await?,
+        json!({
+            "incident": [["Bob Kahn", "Cat Stevens"], true, device],
+            "alert": [["Dan Rather", "Cat Stevens"], true, device],
+            "declared": [["Dan Rather", "Cat Stevens"], true, null],
+            "matches": [{ "ruleId": on_call, "ownerNames": ["Cat Stevens"] }],
+        })
+    );
+    let all = dan_reads(vec![
+        UserPermission::allow("ReadNetworkDevice"),
+        UserPermission::allow("ReadHost"),
+    ])?;
+    assert_eq!(told(&all).await?, everybody);
+
+    // A page that reaches both of them as the alert opens takes them out of its email, which
+    // goes to nobody else then. That is said to who may read the policy that pages them, and only
+    // once the server can send email: before, a page by email reaches nobody.
+    let both = world.policy("Both", &[(&[CAT, ADA], 5)]).await?;
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "AlertOnCallRuleOnCallDutyPolicy" SET "onCallDutyPolicyId" = '{both}'
+               WHERE "alertOnCallRuleId" = '{on_call}'"#
+        ),
+    )
+    .await?;
+    let reads_policies = || dan_reads(vec![UserPermission::allow("ReadProjectOnCallDutyPolicy")]);
+    let others_too = json!([["Dan Rather"], true, null]);
+    assert_eq!(told(&reads_policies()?).await?["alert"], others_too);
+    site.set_up_email().await?;
+    assert_eq!(told(&dan_reads(Vec::new())?).await?["alert"], others_too);
+    let told = told(&reads_policies()?).await?;
+    assert_eq!(told["alert"], json!([["Dan Rather"], null, null]), "{told}");
+    assert_eq!(
+        told["incident"],
+        json!([["Bob Kahn"], true, null]),
+        "{told}"
+    );
     Ok(())
 }
