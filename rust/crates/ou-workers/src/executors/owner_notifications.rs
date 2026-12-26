@@ -12,7 +12,8 @@
 //! What a record's events tell its owners - created, a state changed, a note posted, members
 //! added, an announcement - and what somebody given a role on an incident is told are
 //! [`super::owner_events`]' (in Node's words, with Node's feed items); the owners added to a
-//! record are [`super::owner_added`]'. This module runs the jobs, resolves owners (explicit
+//! record are [`super::owner_added`]', and a missed call to an incoming call policy is
+//! [`super::missed_calls`]'. This module runs the jobs, resolves owners (explicit
 //! user/team owners with the `ProjectOwner` fallback, honoring `isBlockPermission` and
 //! label-scoped blocks), delivers each owner's notification once across their opted-in channels
 //! through [`UserNotificationService`] and its `"OwnerNotificationDelivery"` row
@@ -25,6 +26,7 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::missed_calls;
 use crate::executors::owner_added::{self, OwnerAddedSpec};
 use crate::executors::owner_events::{self, date_for};
 use crate::executors::support::{failed, ExecutorDeps};
@@ -42,6 +44,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::missed_calls::TELL_OWNERS_OF_MISSED_CALL_JOB;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_from_map, WhatsAppTemplateId};
 use serde_json::{Map, Value};
@@ -61,6 +64,7 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> =
         Arc::new(OwnerNotificationsExecutor::new(deps.clone()));
     registry.register_domain(JobDomain::OwnerNotifications, executor);
+    registry.register_extra_jobs(&missed_calls::JOBS_NODE_DID_NOT_HAVE);
 }
 
 /// Executes `ou-workers`-owned dispatched owner notification jobs against PostgreSQL.
@@ -107,14 +111,16 @@ impl DomainJobExecutor for OwnerNotificationsExecutor {
             });
         }
 
-        let Some(job) = self.jobs_by_name.get(spec.name) else {
+        let processed = if spec.name == TELL_OWNERS_OF_MISSED_CALL_JOB {
+            missed_calls::tell_owners(&self.deps, ctx).await?
+        } else if let Some(job) = self.jobs_by_name.get(spec.name) {
+            execute_owner_job(&self.deps, job, &ctx.deadline).await?
+        } else {
             return Err(HandlerError::Failed(format!(
                 "OwnerNotificationsExecutor has no definition for {}",
                 spec.name
             )));
         };
-
-        let processed = execute_owner_job(&self.deps, job, &ctx.deadline).await?;
         Ok(JobExecutionResult {
             records_processed: processed,
             summary: format!("{}: processed {processed} owner notification(s)", spec.name),

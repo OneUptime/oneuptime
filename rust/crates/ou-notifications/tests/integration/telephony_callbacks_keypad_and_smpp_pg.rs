@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -32,14 +31,7 @@ use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, EmailServerType, SendGridConfig, ServerEmailEnvironmentReading,
-    ServerEmailSettings,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::router::alt_callbacks::{
     apply_smpp_delivery_receipt, project_call_sms_config_to_alternative_config,
@@ -69,7 +61,6 @@ use ou_notifications::voice_sms::{
     sign_sinch_voice_request, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallAndSmsGatewayClient, TelephonyError, TelephonyProviderKind, TwimlStep,
 };
-use parking_lot::Mutex;
 use rcgen::{CertificateParams, CertifiedIssuer, DnType, KeyPair as RcgenKeyPair, SanType};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -86,47 +77,6 @@ use crate::router_support::{
     post_json, post_json_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
 use crate::telephony_support::project_config;
-
-#[derive(Debug)]
-struct Batch4MailTransport {
-    sent: Arc<Mutex<Vec<EmailMessage>>>,
-}
-
-#[async_trait]
-impl MailTransport for Batch4MailTransport {
-    fn provider_name(&self) -> &'static str {
-        "Batch4Test"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.sent.lock().push(message.clone());
-        Ok(Some("b4-msg-1".to_owned()))
-    }
-}
-
-#[derive(Debug)]
-struct Batch4MailTransports {
-    sent: Arc<Mutex<Vec<EmailMessage>>>,
-}
-
-#[async_trait]
-impl MailTransports for Batch4MailTransports {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(Batch4MailTransport {
-            sent: Arc::clone(&self.sent),
-        }))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(Batch4MailTransport {
-            sent: Arc::clone(&self.sent),
-        })
-    }
-}
 
 const PUBLIC_BASE: &str = "https://oneuptime.test";
 
@@ -1536,32 +1486,10 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
 
     let auth_fix = TestAuthFixture::build()?;
     let tg_mock = FakeProvider::start(StatusCode::OK, r#"{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"OU","username":"ou_test_bot","url":"https://oneuptime.test/notification/telegram/webhook"}}"#).await?;
-    let sent_emails = Arc::new(Mutex::new(Vec::<EmailMessage>::new()));
-    let mail_service = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&service))),
-        Arc::new(Batch4MailTransports {
-            sent: Arc::clone(&sent_emails),
-        }),
-        ServerEmailEnvironmentReading {
-            is_set: true,
-            server_type: Some(EmailServerType::Sendgrid),
-            settings: Some(ServerEmailSettings {
-                email_server_type: Some(EmailServerType::Sendgrid.as_str().to_owned()),
-                sendgrid_api_key: Some("SG.batch4-key".to_owned()),
-                sendgrid_from_email: Some("noreply@oneuptime.test".to_owned()),
-                sendgrid_from_name: Some("OneUptime".to_owned()),
-                ..ServerEmailSettings::default()
-            }),
-            ..ServerEmailEnvironmentReading::default()
-        },
-        EmailRenderSettings::default(),
-        PUBLIC_BASE.to_owned(),
-    ));
     let app = router(
         NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
             twilio_webhook_auth_token: Some("inc-tw-tok".to_owned()),
-            mail_service: Some(mail_service),
             telegram_client: Some(Arc::new(TelegramClient::new(tg_mock.base_url.clone()))),
             ..NotificationRouterState::default()
         }
@@ -1678,7 +1606,7 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
         StatusCode::BAD_REQUEST
     );
 
-    // Exhaust repeat limit -> Missed Call owner email sent!
+    // Nobody answers, also when the rules are tried again: the policy's owners are told, once.
     let r_miss_start = post_tw(
         "/incoming-call/voice",
         &[
@@ -1715,13 +1643,13 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
             .fetch_one(&pool)
             .await?;
     assert_eq!(miss_st, "NoAnswer");
-    assert!(
-        sent_emails
-            .lock()
-            .iter()
-            .any(|m| m.subject.contains("Missed incoming call")),
-        "expected missed-call owner email"
-    );
+    let told_of: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "payload" #>> '{data,incomingCallLogId}' FROM "ou_jobs"
+           WHERE "payload" ->> 'jobName' = 'IncomingCallPolicyOwner:SendMissedCallNotification'"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(told_of, [Some(miss_log_id.to_string())]);
 
     // 3) Telegram Master Admin routes: connect, verify-bot, register-webhook (create + rotate), webhook-info, test
     let ma_headers = auth_fix.master_admin_headers();

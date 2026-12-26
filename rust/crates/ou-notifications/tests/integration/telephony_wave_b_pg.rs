@@ -3,11 +3,11 @@
 //!   - The person of a schedule's rule, over live PostgreSQL: whoever the incidents domain says
 //!     is on call, whatever roster the schedule keeps, and whom they cover for once they left
 //!   - `first_rule.order != 1` updating `currentEscalationRuleOrder`
-//!   - No on-call engineer available -> `NoAnswer` + `notify_missed_call` + spoken hangup
+//!   - Nobody of any rule on call -> `Failed` + spoken hangup
 //!   - Policy not found (404), dial-status log not found (404), item not found (hangup), item
 //!     mismatched call log (400), Plivo bad signature (403), a policy without a configuration
 //!     of its own (400), whatever the server's own Twilio token signed
-//!   - Faulty `IncomingCallStore` covering every DB error -> 500 branch & default trait methods
+//!   - Faulty `IncomingCallStore` covering every DB error -> 500 branch
 //! - `router::alt_callbacks::handlers`:
 //!   - Azure Event Grid `SubscriptionValidationEvent` (`validationResponse`), `CreateCallFailed`
 //!     subCode 480 (`Missed Call`) & 500 (`Error`), `RecognizeCompleted` (`"two"` / `"three"`)
@@ -443,12 +443,11 @@ async fn incoming_call_pg_schedule_person_on_call_and_missed_call() -> TestResul
 }
 
 // ============================================================================
-// 2. Faulty IncomingCallStore covering all DB-error -> 500 paths & defaults
+// 2. Faulty IncomingCallStore covering all DB-error -> 500 paths
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailPoint {
-    None,
     FindPolicyByPhone,
     FindCallSmsConfig,
     CreateCallLog,
@@ -685,20 +684,6 @@ async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult
             "expected 500 for dial-status {fp:?}"
         );
     }
-
-    // Also exercise default trait methods on a minimal IncomingCallStore impl
-    let minimal = FaultyIncomingCallStore {
-        fail: FailPoint::None,
-    };
-    minimal
-        .notify_missed_call(
-            None,
-            PUBLIC_BASE,
-            &FaultyIncomingCallStore::sample_policy(),
-            &FaultyIncomingCallStore::sample_log(),
-            "no answer",
-        )
-        .await;
     Ok(())
 }
 
