@@ -6,7 +6,7 @@ use chrono::Utc;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore, STORE_UNAVAILABLE_MESSAGE};
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, DomainError, EpisodeKind, IncidentsStore, NoteKind,
-    OnCallStore, StateTimelineRecordKind, UserReadinessProfile, WhoWasToldEntry,
+    OnCallStore, StateTimelineRecordKind, UserReadinessProfile,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -54,29 +54,6 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
 
     // Every newly ported IncidentsStore and OnCallStore method hits PostgreSQL and maps a
     // gone database to STORE_UNAVAILABLE_MESSAGE rather than a stub or made-up answer.
-    assert_eq!(
-        unavailable(incidents.list_who_was_told(PROJECT, "incident", USER).await),
-        try_again
-    );
-    assert_eq!(
-        unavailable(
-            incidents
-                .add_who_was_told(WhoWasToldEntry {
-                    id: USER.to_string(),
-                    project_id: PROJECT.to_string(),
-                    record_kind: "incident".to_string(),
-                    record_id: USER.to_string(),
-                    channel: "Email".to_string(),
-                    recipient_label: "a***@example.com".to_string(),
-                    status: "Sent".to_string(),
-                    sent_at: now,
-                    restricted: false,
-                    ..WhoWasToldEntry::default()
-                })
-                .await
-        ),
-        try_again
-    );
     assert_eq!(
         unavailable(incidents.list_ai_activity_logs(PROJECT).await),
         try_again
@@ -186,14 +163,6 @@ async fn an_id_that_is_no_uuid_finds_nothing_without_asking_the_database() -> Te
     assert!(incidents.get_video_call(bad).await?.is_none());
     assert!(incidents.list_status_pages(bad).await?.is_empty());
     assert!(incidents.list_affected_resources(bad).await?.is_empty());
-    assert!(incidents
-        .list_who_was_told(bad, "incident", USER)
-        .await?
-        .is_empty());
-    assert!(incidents
-        .list_who_was_told(PROJECT, "incident", bad)
-        .await?
-        .is_empty());
     assert!(incidents.list_ai_activity_logs(bad).await?.is_empty());
     assert!(oncall.list_policies(bad).await?.is_empty());
     assert!(oncall.list_escalation_rules(bad).await?.is_empty());

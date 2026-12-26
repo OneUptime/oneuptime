@@ -780,29 +780,11 @@ async fn call_transcripts_and_reviews_follow_what_the_call_has() -> TestResult {
     Ok(())
 }
 
-/// A told person or channel, sent at `t0`.
-fn told(id: &str, record: (&str, &str), restricted: bool) -> WhoWasToldEntry {
-    WhoWasToldEntry {
-        id: id.to_string(),
-        project_id: PROJ.to_string(),
-        record_kind: record.0.to_string(),
-        record_id: record.1.to_string(),
-        channel: "Email".to_string(),
-        recipient_label: "ops@example.com".to_string(),
-        status: "Sent".to_string(),
-        sent_at: t0(),
-        restricted,
-        ..WhoWasToldEntry::default()
-    }
-}
-
 /// `WhoWasToldService` finds no incident (alert) that is none of the project's or is private
-/// to others ("Incident not found.", "Alert not found."), and counts the entries a caller
-/// may not read rather than listing them.
-// In memory only: tests the synthetic `restricted: true` flag on in-memory entries (Node's
-// notification log tables have no `restricted` column).
+/// to others ("Incident not found.", "Alert not found."). What it tells of the others is asked
+/// over PostgreSQL (`who_was_told_pg`).
 #[tokio::test]
-async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
+async fn who_was_told_finds_what_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
     let mut secret = incident(INC_2);
@@ -812,20 +794,6 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
     let mut secret_alert = alert("e2222222-2222-4222-8222-222222222222");
     secret_alert.privacy = private_to(&[OWNER], &[]);
     w.store.upsert_alert(secret_alert).await?;
-    w.store
-        .add_who_was_told(told(
-            "71000000-0000-4000-8000-000000000001",
-            ("incident", INC_1),
-            false,
-        ))
-        .await?;
-    w.store
-        .add_who_was_told(told(
-            "71000000-0000-4000-8000-000000000002",
-            ("incident", INC_1),
-            true,
-        ))
-        .await?;
     let member = w.sign_in(MEMBER, &["IncidentViewer", "AlertViewer", "ReadEmailLog"])?;
 
     for (uri, message) in [
@@ -855,25 +823,6 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
     assert!(body["people"].is_array());
     assert!(body["notPaged"].is_array());
     assert!(body["runs"].is_array());
-    assert_eq!(
-        body["channels"][0]["notifications"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
-    );
-    assert_eq!(
-        body["channels"][0]["notifications"][0]["id"],
-        "71000000-0000-4000-8000-000000000001"
-    );
-    assert_eq!(body["hiddenNotificationCount"], 1);
-    let (_, body) = w.get(&uri, &w.owner()?).await?;
-    assert_eq!(
-        body["channels"][0]["notifications"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
-    assert_eq!(body["hiddenNotificationCount"], 0);
     Ok(())
 }
 
@@ -1201,30 +1150,15 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             created_at: t0(),
         })
         .await?;
-    sqlx::query(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" SET "notificationChannels" = '["Push"]'
-           WHERE "_id" = $1::uuid"#,
-    )
-    .bind(step_id)
+           WHERE "_id" = '{step_id}';
+           INSERT INTO "WorkspaceNotificationLog" ("version", "projectId", "incidentId",
+               "workspaceType", "actionType", "channelName", "status")
+           VALUES (1, '{PROJ}', '{INC_1}', 'Slack', 'SendMessage', '#incidents', 'Success');"#
+    )))
     .execute(&ou_domain_incidents::testing::pool().ok_or("no database")?)
     .await?;
-    w.store
-        .add_who_was_told(WhoWasToldEntry {
-            id: "67000000-0000-4000-8000-000000000001".to_string(),
-            project_id: PROJ.to_string(),
-            record_kind: "incident".to_string(),
-            record_id: INC_1.to_string(),
-            channel: "Slack".to_string(),
-            recipient_label: "#incidents".to_string(),
-            status: "Success".to_string(),
-            sent_at: t0(),
-            restricted: false,
-            workspace_type: Some("Slack".to_string()),
-            channel_name: Some("#incidents".to_string()),
-            ..WhoWasToldEntry::default()
-        })
-        .await?;
-
     let (status, body) = w
         .get(&format!("/who-was-told/incident/{INC_1}"), &w.owner()?)
         .await?;
