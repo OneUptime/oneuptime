@@ -50,7 +50,12 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     the note or by the list's message, not again in every stopped facet;
  *   - a facet that may fold away while empty (a resource type, a security
  *     event facet) is never folded into "N empty filters hidden" when it was
- *     stopped: not counted is not empty.
+ *     stopped: not counted is not empty;
+ *   - a count that failed for another reason (`failedFacets`) reads the same,
+ *     with the server's words in the note, and the note names each filter
+ *     that was not counted;
+ *   - a facet counted in the newest spans alone (`sampledFacets`) says so, or
+ *     its numbers would read as those of the whole time range.
  */
 
 const STOPPED_LINE: string = "Not counted";
@@ -66,6 +71,8 @@ function value(id: string, count: number, name?: string): FacetValue {
 interface SidebarOptions {
   facetData: FacetData;
   timedOutFacets?: Array<string> | undefined;
+  failedFacets?: Record<string, string> | undefined;
+  sampledFacets?: Record<string, number> | undefined;
   facetError?: TelemetryLoadError | undefined;
   onRetryFacets?: (() => void) | undefined;
   showCountsNotice?: boolean | undefined;
@@ -102,6 +109,7 @@ function sidebarElement(
         onSavedViewSelect={jest.fn()}
         onClearSavedView={jest.fn()}
         timedOutFacets={options.timedOutFacets}
+        failedFacets={options.failedFacets}
         facetError={options.facetError}
         onRetryFacets={options.onRetryFacets}
         showCountsNotice={options.showCountsNotice}
@@ -118,6 +126,8 @@ function sidebarElement(
       onIncludeFilter={jest.fn()}
       onExcludeFilter={jest.fn()}
       timedOutFacets={options.timedOutFacets}
+      failedFacets={options.failedFacets}
+      sampledFacets={options.sampledFacets}
       facetError={options.facetError}
       onRetryFacets={options.onRetryFacets}
       showCountsNotice={options.showCountsNotice}
@@ -237,6 +247,51 @@ describe.each(CASES)(
       );
 
       expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    test("REGRESSION: the note names the filters that were not counted, and no other", () => {
+      render(
+        sidebarElement(testCase.sidebar, {
+          facetData: testCase.facetData,
+          timedOutFacets: testCase.stopped,
+        }),
+      );
+
+      const titles: Array<string> = [testCase.plainTitle, "Service"];
+
+      // In the order of the sidebar.
+      expect([
+        `Not counted: ${titles.join(", ")}`,
+        `Not counted: ${titles.reverse().join(", ")}`,
+      ]).toContain(within(note()!).getByText(/^Not counted: /).textContent);
+      expect(note()).not.toHaveTextContent(testCase.countedTitle);
+    });
+
+    test("REGRESSION: a count that failed is named with the server's words, and the others stay", () => {
+      render(
+        sidebarElement(testCase.sidebar, {
+          facetData: testCase.facetData,
+          failedFacets: {
+            [testCase.stopped[0]!]: "The query read too many rows.",
+          },
+          onRetryFacets: () => {},
+        }),
+      );
+
+      expect(note()).toHaveAttribute("data-kind", "failed");
+      expect(note()).toHaveTextContent("Filter counts could not load");
+      expect(note()).toHaveTextContent("The query read too many rows.");
+      expect(note()).toHaveTextContent(`Not counted: ${testCase.plainTitle}`);
+
+      const failed: HTMLElement = sectionFor(testCase.plainTitle);
+      expect(stoppedLine(failed)?.textContent).toBe(STOPPED_LINE);
+      expect(failed).not.toHaveTextContent(EMPTY_LINE);
+
+      const counted: HTMLElement = sectionFor(testCase.countedTitle);
+      expect(stoppedLine(counted)).toBeNull();
+      expect(
+        within(counted).getByText(testCase.countedCount),
+      ).toBeInTheDocument();
     });
 
     test("REGRESSION: a stopped facet says 'Not counted', not 'No values'", () => {
@@ -537,6 +592,49 @@ describe("a facet that folds away while empty, stopped at the time limit", () =>
       screen.queryByRole("button", { name: /^Docker Host/ }),
     ).not.toBeInTheDocument();
     expect(footer()).toHaveTextContent("1 empty filter hidden");
+  });
+});
+
+describe("a facet counted in the newest spans alone", () => {
+  const SAMPLED_LINE_TEST_ID: string = "facet-count-sampled";
+  const FACET_DATA: FacetData = {
+    statusCode: [value("1", 91559)],
+    primaryEntityId: [value("svc-1", 91559, "checkout")],
+    kind: [value("SPAN_KIND_SERVER", 7400), value("SPAN_KIND_CLIENT", 2600)],
+  };
+
+  test("its section says in how many, and the others say nothing", () => {
+    render(
+      sidebarElement("telemetry", {
+        facetData: FACET_DATA,
+        sampledFacets: { kind: 10000 },
+      }),
+    );
+
+    const kind: HTMLElement = sectionFor("Span Kind");
+    expect(within(kind).getByTestId(SAMPLED_LINE_TEST_ID).textContent).toBe(
+      "Counted in the newest 10,000 spans",
+    );
+    expect(within(kind).getByText("7,400")).toBeInTheDocument();
+
+    expect(screen.getAllByTestId(SAMPLED_LINE_TEST_ID)).toHaveLength(1);
+    // Nothing is missing, so there is no note.
+    expect(note()).not.toBeInTheDocument();
+  });
+
+  test("not counted after all: it says only that", () => {
+    render(
+      sidebarElement("telemetry", {
+        facetData: { ...FACET_DATA, kind: [] },
+        sampledFacets: { kind: 10000 },
+        timedOutFacets: ["kind"],
+      }),
+    );
+
+    expect(screen.queryByTestId(SAMPLED_LINE_TEST_ID)).not.toBeInTheDocument();
+    expect(stoppedLine(sectionFor("Span Kind"))?.textContent).toBe(
+      STOPPED_LINE,
+    );
   });
 });
 

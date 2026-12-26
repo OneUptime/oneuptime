@@ -390,6 +390,28 @@ describe("fetchNetworkEvents", () => {
     ).rejects.toBe(error);
   });
 
+  test.each([
+    ["stopped at the time limit", { timedOutFacets: ["eventKind"] }],
+    ["that failed", { failedFacets: { eventKind: "Too many rows." } }],
+  ])(
+    "REGRESSION: a count %s is an error for the page to say, not a count of 0",
+    async (_name: string, more: JSONObject) => {
+      answerList([eventLog(0)]);
+      postMock.mockResolvedValue({ data: { facets: {}, ...more } });
+
+      await expect(
+        fetchNetworkEvents({ scope: NETWORK, filters: {}, window: WINDOW }),
+      ).rejects.toBeInstanceOf(HTTPErrorResponse);
+
+      // Nor is it "nothing arrives", on a range with nothing in it.
+      answerList([]);
+
+      await expect(
+        fetchNetworkEventsBackground(NETWORK),
+      ).rejects.toBeInstanceOf(HTTPErrorResponse);
+    },
+  );
+
   test("a list that fails is thrown too", async () => {
     const error: Error = new Error("The time range is too long.");
     getListMock.mockRejectedValue(error);

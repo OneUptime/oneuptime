@@ -14,8 +14,8 @@ use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use ou_database_agent::js::is_js_uuid;
 use ou_database_agent::rows::js_date_parse;
 use ou_db_ch::{
-    format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, QueryGuardrailTier,
-    QuerySettings, Statement, TimeoutOverflowMode,
+    format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
+    Statement, TimeoutOverflowMode,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_telemetry::otlp_codec::TABLE_SCRUB_RULE_VALUE_COUNT_V1;
@@ -354,7 +354,6 @@ async fn populate_containment_rule_counts(
     let settings = QuerySettings {
         max_execution_time_secs: Some(15),
         timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        tier: Some(QueryGuardrailTier::Interactive),
         ..QuerySettings::default()
     };
     match ch.query_statement_json_values(&statement, &settings).await {

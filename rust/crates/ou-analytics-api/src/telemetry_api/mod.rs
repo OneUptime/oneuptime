@@ -9,9 +9,11 @@
 mod attribute_lists;
 mod attributes_facets;
 mod charts;
+mod facet_counts;
 mod logs;
 mod logs_context;
 mod metrics_exceptions_profiles;
+mod minute_sums;
 mod resource_facets;
 mod trace_charts;
 mod traces_llm;
@@ -19,9 +21,11 @@ mod traces_llm;
 use attribute_lists::*;
 use attributes_facets::*;
 use charts::*;
+use facet_counts::run_signal_facets;
 use logs::*;
 use logs_context::logs_context;
 use metrics_exceptions_profiles::*;
+use minute_sums::*;
 use resource_facets::*;
 use trace_charts::traces_analytics;
 pub use traces_llm::*;
@@ -75,8 +79,8 @@ pub(super) use ou_db_ch::{
     append_attribute_operator_filter, escape_ilike_pattern, format_clickhouse_datetime,
     format_clickhouse_datetime64, is_mutable_metric_name, parse_datetime_value,
     rows_with_attribute, validate_and_canonicalize_timezone, ChParamType, ExceptionSpanScope,
-    FindRequest, ParamOptions, QuerySettings, SortOrder, Statement, StatementGenerator,
-    MAX_WILDCARD_PATTERNS,
+    FindRequest, ParamOptions, QueryGuardrailTier, QuerySettings, SortOrder, Statement,
+    StatementGenerator, MAX_WILDCARD_PATTERNS,
 };
 pub(super) use ou_model_hooks::metric_name::stored_metric_name;
 pub(super) use ou_schema_ir::ChTableDescriptor;
@@ -1155,6 +1159,16 @@ pub(super) fn append_common_where(
     }
     req.service_filter
         .append_to_statement(stmt, sig.resource_col);
+    append_row_filters(stmt, sig, req)
+}
+
+/// The filters that any signal may have and only its rows can answer: the resources they came
+/// from, their attributes, and the exception that spans were recorded in.
+pub(super) fn append_row_filters(
+    stmt: &mut Statement,
+    sig: SignalSpec,
+    req: &ScopedSignalRequest,
+) -> Result<(), AnalyticsApiError> {
     if !req.resource_scopes.is_empty() {
         append_resource_scopes_to_statement(stmt, &req.resource_scopes);
     }

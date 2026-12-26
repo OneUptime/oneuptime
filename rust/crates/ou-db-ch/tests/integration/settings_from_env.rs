@@ -333,6 +333,7 @@ fn each_read_tier_takes_the_limits_its_settings_set() {
         DEFAULT_BACKGROUND_MAX_RESULT_ROWS
     );
     assert!(QuerySettings::interactive()
+        .with_tier(QueryGuardrailTier::Interactive)
         .to_sql_clause()
         .contains("max_rows_to_read = 123"));
     assert!(QuerySettings::export()

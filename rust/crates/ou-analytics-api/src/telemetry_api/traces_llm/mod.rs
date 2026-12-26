@@ -137,23 +137,21 @@ pub(in crate::telemetry_api) async fn traces_histogram(
         req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
     let tz = bucket_timezone_opt(&req.body, bucket_mins);
-    let bucket_expr = bucket_sql_expr(SIG_TRACE.ts_col, bucket_mins, tz.as_deref());
-
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT {bucket_expr} AS {BUCKET}, statusCode AS series, count() AS count FROM "
-    ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
-    push_newest_points(&mut stmt, &["series"]);
-
+    let stmt = bars_statement(
+        st.client.database(),
+        SIG_TRACE,
+        &req,
+        bucket_mins,
+        tz.as_deref(),
+        ("statusCode", "series"),
+    )?;
+    let settings = QuerySettings::interactive()
+        .with_tier(QueryGuardrailTier::Interactive)
+        .with_bound_scan_memory(true)
+        .with_projections(true);
     let rows = st
         .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
+        .query_statement_json_values(&stmt, &settings)
         .await?;
     let buckets: Vec<Value> = points_as_drawn(rows)
         .iter()
@@ -210,12 +208,12 @@ pub(in crate::telemetry_api) async fn traces_session_count(
     append_common_where(&mut stmt, SIG_TRACE, &req)?;
     append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
 
+    let settings = QuerySettings::interactive()
+        .with_tier(QueryGuardrailTier::Interactive)
+        .with_bound_scan_memory(true);
     let rows = st
         .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
+        .query_statement_json_values(&stmt, &settings)
         .await?;
     let mut resp = Map::new();
     resp.insert(
