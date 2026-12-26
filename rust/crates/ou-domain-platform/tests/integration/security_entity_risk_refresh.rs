@@ -343,6 +343,32 @@ async fn an_entry_of_the_criticality_list_changes_the_scores() -> TestResult {
     Ok(())
 }
 
+/// Of a list longer than one read, what somebody wrote counts before the data stores that Data
+/// Security lists (#18163).
+#[tokio::test]
+async fn an_entry_somebody_wrote_counts_however_many_oneuptime_keeps_in_the_list() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, false, 100).await?;
+    for (values, maker) in [
+        ("'data-store:' || generate_series(1, 10000)", "System"),
+        ("'db-1.corp'", "User"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "SecurityEntityCriticality" ("version", "projectId", "value", "criticality",
+                   "createdByActorType")
+               SELECT 1, $1, {values}, 'High', $2"#
+        )))
+        .bind(project)
+        .bind(maker)
+        .execute(&pool)
+        .await?;
+    }
+    let rules = risk(&pool)?.criticality_rules(project).await;
+    assert_eq!(rules.len(), 10_000);
+    assert!(rules.iter().any(|rule| rule.value == "db-1.corp"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_finding_adds_its_points_once_a_firing() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
