@@ -1,13 +1,18 @@
 //! The runs OneUptime AI works about a security case: its triage, and each look while OneUptime
-//! AI works it. The queue's worker hands a run here once it has claimed it.
+//! AI works it. The queue's worker hands a run here once it has claimed it, and the playbook engine
+//! says here that a step OneUptime AI started has ended.
 
-use crate::security_case_ai_response::{stop_working, HandOffRequest};
+use crate::security_case_ai_look;
+use crate::security_case_ai_response::nudge_ai_look_now;
 use crate::security_case_ai_triage;
+use async_trait::async_trait;
 use chrono::Utc;
-use ou_ai::security_case_runs::{SecurityCaseAttempt, SecurityCaseRun, SecurityCaseRunKind};
+use ou_ai::security_case_runs::{SecurityCaseRun, SecurityCaseRunKind};
 use ou_ai::QueuedRunServices;
 use ou_workers::ExecutorDeps;
-use serde_json::json;
+use serde_json::Value;
+use std::sync::Arc;
+use uuid::Uuid;
 
 /// What such a run works with.
 #[derive(Debug, Clone)]
@@ -16,6 +21,31 @@ pub struct CaseRunServices {
     pub runs: QueuedRunServices,
     /// The server's stores, its records' service and the name it goes by.
     pub deps: ExecutorDeps,
+    /// The playbook engine, which takes the steps that change something.
+    pub starter: Arc<dyn AiStepStarter>,
+}
+
+/// One step OneUptime AI has the playbook engine take on a case.
+#[derive(Debug, Clone)]
+pub struct AiStep {
+    /// The id its run gets: the case's log names the run before it is there, so a look that is cut
+    /// short finds it.
+    pub run_id: Uuid,
+    /// The case's project.
+    pub project_id: Uuid,
+    /// The case.
+    pub security_case_id: Uuid,
+    /// The step, as a playbook stores one.
+    pub step: Value,
+    /// What it acts on, as a run stores it; none for a step about the case itself.
+    pub targets: Option<Vec<Value>>,
+}
+
+/// The playbook engine, which is built on this crate, as OneUptime AI has it take a step.
+#[async_trait]
+pub trait AiStepStarter: std::fmt::Debug + Send + Sync {
+    /// Starts `step`'s run; `Err` says why it was refused.
+    async fn start(&self, step: AiStep) -> Result<(), String>;
 }
 
 /// The name OneUptime AI goes by on this server.
@@ -33,7 +63,7 @@ pub async fn run_security_case(services: &CaseRunServices, run: SecurityCaseRun)
             "triage",
             security_case_ai_triage::execute(services, run).await,
         ),
-        SecurityCaseRunKind::Look => ("look", look(services, run).await),
+        SecurityCaseRunKind::Look => ("look", security_case_ai_look::execute(services, run).await),
     };
     if let Err(error) = worked {
         tracing::warn!(
@@ -44,41 +74,19 @@ pub async fn run_security_case(services: &CaseRunServices, run: SecurityCaseRun)
     }
 }
 
-/// A look at a case OneUptime AI works. None of the steps left on a case is one it takes, so its
-/// work on the case ends here: people get the case, saying so, and no further look follows.
-async fn look(services: &CaseRunServices, run: SecurityCaseRun) -> Result<(), String> {
-    let deps = &services.deps;
-    let attempt = SecurityCaseAttempt::begin(&services.runs, run).await?;
-    let ended = async {
-        stop_working(&HandOffRequest {
-            pool: &deps.pool,
-            service: &deps.service,
-            project_id: run.project_id,
-            case_id: run.security_case_id,
-            reason: "OnlyPeopleCanDo",
-            by_user_id: None,
-            ai_name: &ai_name(deps).await,
-            now: Utc::now(),
-        })
-        .await?;
-        let mut connection = deps
-            .pool
-            .acquire()
-            .await
-            .map_err(|error| error.to_string())?;
-        let completed = attempt.complete(&mut connection, None, Utc::now()).await;
-        completed.map_err(|error| error.to_string())
-    };
-    match ended.await {
-        Ok(true) => {
-            let message = "Handed the case to people: what is left on it is theirs to do.";
-            attempt.finish(json!({ "message": message })).await;
-            Ok(())
-        }
-        Ok(false) => Err(SecurityCaseAttempt::superseded()),
-        Err(error) => {
-            let error = format!("OneUptime AI could not finish its look at the case: {error}");
-            Err(attempt.fail(error, false).await)
-        }
+/// A step OneUptime AI started on the case has ended, or waits for a person now, whichever way it
+/// went: OneUptime AI looks at the case again at once, and what follows a close of its own is done.
+/// Never fails the engine.
+pub async fn ai_step_changed(
+    deps: &ExecutorDeps,
+    starter: &dyn AiStepStarter,
+    project_id: Uuid,
+    case_id: Uuid,
+) {
+    nudge_ai_look_now(&deps.pool, project_id, case_id, Utc::now()).await;
+    let followed =
+        security_case_ai_look::after_close::follow_up(deps, starter, project_id, case_id);
+    if let Err(error) = followed.await {
+        tracing::error!(%project_id, %case_id, %error, "OneUptime AI could not do what follows its close of a case");
     }
 }
