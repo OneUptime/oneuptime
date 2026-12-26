@@ -1,6 +1,7 @@
 //! Dropped-asset marking, lineage/spend persistence, database-server linking, and failure recording.
 
 use super::*;
+use crate::data_security::store_row::StoreRow;
 
 /// The tables of `existing`, but those already dropped, that a collection neither names
 /// (`seen_keys`) nor says are not watched any more (`forgotten_keys`).
@@ -174,9 +175,19 @@ pub(super) async fn record_optional_lineage_and_spend(
     }
 }
 
+/// The row of a store. The server's own service tells of what a collection writes there.
+fn row_of(pool: &PgPool, id: Uuid, project_id: Option<Uuid>) -> StoreRow<'_> {
+    StoreRow {
+        service: None,
+        pool,
+        id,
+        project_id,
+    }
+}
+
 pub(super) async fn update_store_table_health_status(
     pool: &PgPool,
-    store_id: Uuid,
+    store: &IngestStore,
     snapshot: &TableHealthSnapshot,
     asset_count: usize,
     collected_at: DateTime<Utc>,
@@ -184,42 +195,27 @@ pub(super) async fn update_store_table_health_status(
     let now = Utc::now();
     let message = (!snapshot.warnings.is_empty())
         .then(|| utf16_prefix(&snapshot.warnings.join("\n"), MAX_MESSAGE_LENGTH).to_string());
-    let update_skipped = snapshot.skipped_tables.is_some();
-    let skipped_json = snapshot
-        .skipped_tables
-        .as_ref()
-        .and_then(|opt| opt.as_ref())
-        .map(|s| s.to_json());
-    sqlx::query(
-        r#"UPDATE "DataStore"
-           SET "tableHealthCollectedAt" = $2,
-               "tableHealthAttemptedAt" = $3,
-               "tableHealthStatus" = $4,
-               "tableHealthMessage" = $5,
-               "tableHealthAssetCount" = $6,
-               "tableHealthTarget" = COALESCE($7, "tableHealthTarget"),
-               "tableHealthSkippedTables" = CASE WHEN $8 THEN $9 ELSE "tableHealthSkippedTables" END,
-               "nextTableHealthCollectionAt" = $10,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
-    .bind(store_id)
-    .bind(collected_at)
-    .bind(now)
-    .bind(TABLE_HEALTH_COLLECTED)
-    .bind(message)
-    .bind(i32::try_from(asset_count).unwrap_or(i32::MAX))
-    .bind(snapshot.target.as_ref().map(TableHealthTarget::to_json))
-    .bind(update_skipped)
-    .bind(skipped_json)
-    .bind(next_collection_time(
-        now,
-        TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES,
-    ))
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    let next_at = next_collection_time(now, TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES);
+    let mut columns = json!({
+        "tableHealthCollectedAt": collected_at,
+        "tableHealthAttemptedAt": now,
+        "tableHealthStatus": TABLE_HEALTH_COLLECTED,
+        "tableHealthMessage": message,
+        "tableHealthAssetCount": i32::try_from(asset_count).unwrap_or(i32::MAX),
+        "nextTableHealthCollectionAt": next_at,
+        "updatedAt": now,
+    });
+    if let Some(target) = &snapshot.target {
+        columns["tableHealthTarget"] = target.to_json();
+    }
+    if let Some(skipped) = &snapshot.skipped_tables {
+        columns["tableHealthSkippedTables"] =
+            (skipped.as_ref()).map_or(Value::Null, |skipped| skipped.to_json());
+    }
+    row_of(pool, store.id, Some(store.project_id))
+        .write(columns)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 const TABLES_FORGOTTEN_PER_DELETE: usize = 100;
@@ -293,23 +289,16 @@ pub async fn record_failure(pool: &PgPool, store_id: Uuid, error: &str) -> Resul
     let now = Utc::now();
     let message = utf16_prefix(error, MAX_MESSAGE_LENGTH).to_string();
     tracing::warn!("Data Observability: the collection of store {store_id} failed: {message}");
-    sqlx::query(
-        r#"UPDATE "DataStore"
-           SET "tableHealthStatus" = $2,
-               "tableHealthMessage" = $3,
-               "tableHealthAttemptedAt" = $4,
-               "nextTableHealthCollectionAt" = $5,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
-    .bind(store_id)
-    .bind(TABLE_HEALTH_FAILED)
-    .bind(message)
-    .bind(now)
-    .bind(now + Duration::minutes(FAILED_COLLECTION_RETRY_IN_MINUTES))
-    .execute(pool)
-    .await?;
-    Ok(())
+    let next_at = now + Duration::minutes(FAILED_COLLECTION_RETRY_IN_MINUTES);
+    row_of(pool, store_id, None)
+        .write(json!({
+            "tableHealthStatus": TABLE_HEALTH_FAILED,
+            "tableHealthMessage": message,
+            "tableHealthAttemptedAt": now,
+            "nextTableHealthCollectionAt": next_at,
+            "updatedAt": now,
+        }))
+        .await
 }
 
 /// Only when there is something to add: most collections find no new column.
@@ -331,16 +320,9 @@ pub(super) async fn write_new_personal_data_columns(
         .await?
         .flatten();
         let merged = merge_new_personal_data_columns(previous.as_ref(), found, collected_at);
-        sqlx::query(
-            r#"UPDATE "DataStore"
-               SET "newPersonalDataColumns" = $2, "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(store.id)
-        .bind(json!(merged))
-        .execute(pool)
-        .await?;
-        Ok::<(), sqlx::Error>(())
+        let row = row_of(pool, store.id, Some(store.project_id));
+        row.write(json!({ "newPersonalDataColumns": merged, "updatedAt": Utc::now() }))
+            .await
     }
     .await;
     if let Err(error) = written {
@@ -393,13 +375,12 @@ pub(super) async fn link_database_server(
     };
     let endpoint = format_database_endpoint(host, target.and_then(|t| t.port));
     let linked = async {
-        let current: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "databaseServerId" FROM "DataStore" WHERE "_id" = $1"#,
-        )
-        .bind(store.id)
-        .fetch_optional(pool)
-        .await?
-        .flatten();
+        let current: Option<Uuid> =
+            sqlx::query_scalar(r#"SELECT "databaseServerId" FROM "DataStore" WHERE "_id" = $1"#)
+                .bind(store.id)
+                .fetch_optional(pool)
+                .await?
+                .flatten();
         if current.is_some() {
             return Ok(());
         }
@@ -414,13 +395,9 @@ pub(super) async fn link_database_server(
         .await?
         .flatten();
         if let Some(server) = server {
-            sqlx::query(
-                r#"UPDATE "DataStore" SET "databaseServerId" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-            )
-            .bind(store.id)
-            .bind(server)
-            .execute(pool)
-            .await?;
+            let row = row_of(pool, store.id, Some(store.project_id));
+            row.write(json!({ "databaseServerId": server, "updatedAt": Utc::now() }))
+                .await?;
         }
         Ok::<(), sqlx::Error>(())
     }

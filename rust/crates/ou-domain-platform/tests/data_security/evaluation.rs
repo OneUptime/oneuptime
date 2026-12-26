@@ -22,7 +22,7 @@ const ISSUES: &str = r#"SELECT "checkId", "title", "severity", "status", "resolu
     "evidence", "reopenCount" FROM "DataSecurityIssue" WHERE "deletedAt" IS NULL ORDER BY "checkId""#;
 
 /// A public S3 bucket its cloud's API was read of, in which a scan found card numbers; its id.
-async fn bucket(h: &Harness) -> TestResult<Uuid> {
+pub(crate) async fn bucket(h: &Harness) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     h.run(&[
         &format!(
@@ -46,7 +46,7 @@ async fn bucket(h: &Harness) -> TestResult<Uuid> {
     Ok(id)
 }
 
-async fn set_posture(h: &Harness, changes: &str) -> TestResult {
+pub(crate) async fn set_posture(h: &Harness, changes: &str) -> TestResult {
     h.run(&[&format!(
         r#"UPDATE "DataStore" SET "posture" = "posture" || '{changes}'"#
     )])

@@ -108,8 +108,11 @@ Ein Datenspeicher ohne Eigentümer kann sie von OneUptime AI erhalten. Sie liest
 **Datenspeicher** und **Datensicherheitsproblem** sind Workflow-Auslöser, jeweils mit **Beim Erstellen**, **Beim Aktualisieren**, **Beim Erstellen oder Aktualisieren** und **Beim Löschen**. Wählen Sie sie im Panel **Auslöser hinzufügen** unter **OneUptime-Ressourcen**.
 
 - **Datensicherheitsproblem → Beim Erstellen** läuft, wenn sich ein Problem zum ersten Mal öffnet. Lesen Sie seinen Schweregrad in einem Block **Wenn / Sonst**, und posten Sie kritische Probleme in einen Kanal oder eröffnen Sie ein Ticket in Ihrem Tracker.
-- **Datensicherheitsproblem → Beim Aktualisieren**, mit **Zu beobachtende Felder** auf seinen Status gesetzt, läuft, wenn ein Problem behoben, akzeptiert oder erneut geöffnet wird.
+- **Datensicherheitsproblem → Beim Aktualisieren**, mit **Beobachtete Felder** auf seinen Status gesetzt, läuft, wenn ein Problem behoben, akzeptiert oder erneut geöffnet wird.
 - **Datenspeicher → Beim Erstellen** läuft, wenn die Erkennung einen Datenspeicher findet, zum Beispiel, um ein Team über jeden neuen Bucket zu informieren.
+- **Datenspeicher → Beim Aktualisieren**, mit **Exponierung** und **Empfindlichkeit** unter **Beobachtete Felder**, läuft, wenn OneUptime feststellt, dass ein Datenspeicher jetzt öffentlich ist oder empfindlichere Daten enthält als zuvor. Beobachten Sie **Archiviert**, um zu erfahren, dass ein Datenspeicher aus Ihrer Cloud verschwunden oder wieder da ist.
+
+OneUptime sieht sich jeden Datenspeicher immer wieder an. Was sich dabei jedes Mal ändert, startet nur einen Workflow, der genau dieses Feld beobachtet: wann der Datenspeicher zuletzt gesehen, gelesen, gescannt oder benutzt wurde, wann er das nächste Mal gescannt wird, wie viel er enthält und wann seine Tabellen zuletzt erfasst wurden, wie viele es waren und was ausgelassen wurde. Ein Workflow ohne **Beobachtete Felder** läuft bei jeder anderen Änderung.
 
 Siehe [Workflow-Auslöser](/docs/workflows/triggers) für die Felder, die jeder Auslöser weitergibt.
 

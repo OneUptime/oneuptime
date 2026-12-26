@@ -110,6 +110,9 @@ Un almacén sin propietarios puede recibirlos de la IA de OneUptime. Lee lo que 
 - **Problema de seguridad de datos → Al crear** se ejecuta cuando un problema se abre por primera vez. Lee su gravedad en un bloque **Si / Si no**, y publica los críticos en un canal o abre un ticket en tu gestor de incidencias.
 - **Problema de seguridad de datos → Al actualizar**, con **Campos que vigilar** en su estado, se ejecuta cuando un problema se resuelve, se acepta o se vuelve a abrir.
 - **Almacén de datos → Al crear** se ejecuta cuando el descubrimiento encuentra un almacén, por ejemplo para avisar a un equipo de cada bucket nuevo.
+- **Almacén de datos → Al actualizar**, con **Exposición** y **Sensibilidad** en **Campos que vigilar**, se ejecuta cuando OneUptime descubre que un almacén ahora es público, o que contiene datos más sensibles que antes. Vigila **Archivado** para saber que un almacén ha desaparecido de tu nube, o que ha vuelto.
+
+OneUptime revisa cada almacén una y otra vez. Lo que cambia en cada pasada inicia solo un workflow que vigila justo ese campo: cuándo se vio, se leyó, se escaneó o se usó el almacén por última vez, cuándo se escanea de nuevo, cuánto contiene, y cuándo se recopilaron sus tablas por última vez, cuántas eran y qué se dejó fuera. Un workflow sin **Campos que vigilar** se ejecuta con cualquier otro cambio.
 
 Consulta [Desencadenantes de workflows](/docs/workflows/triggers) para ver los campos que pasa cada desencadenante.
 

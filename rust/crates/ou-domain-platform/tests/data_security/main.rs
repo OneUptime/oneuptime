@@ -23,6 +23,7 @@ mod production_review;
 mod pure_units;
 mod registry;
 mod rules;
+mod store_workflows;
 mod support;
 mod unread_configuration;
 mod worse_issues;

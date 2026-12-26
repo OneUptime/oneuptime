@@ -14,8 +14,9 @@
 //! the function of the same name, which goes through the server's own service
 //! ([`install_server_service`]), as does whatever is written through a service made without
 //! emitters of its own. An update of one row by its id needs no SQL of its own:
-//! [`PgService::write_columns`]. Bookkeeping that nobody is to hear of has only what is worked out
-//! from it follow: [`PgService::follow_bookkeeping`].
+//! [`PgService::write_columns`]. Bookkeeping in many rows, that only the workflows watching it are
+//! to hear of, is told of by [`PgService::announce_bookkeeping`], and bookkeeping that nobody is to
+//! hear of has only what is worked out from it follow: [`PgService::follow_bookkeeping`].
 
 use super::executor::queue_awaited;
 use super::*;
@@ -255,7 +256,7 @@ impl PgService {
     /// pages open on it read it again. `columns` are the ones the write changed, and `ids` the
     /// rows it changed them in: what was left as it was is no news to anyone (Node's
     /// `isRowChanged`). For bookkeeping that only the workflows watching it should hear, see
-    /// [`OwnUpdate::is_bookkeeping`].
+    /// [`Self::announce_bookkeeping`].
     pub async fn announce_update(&self, table_name: &str, ids: &[Uuid], columns: &[&str]) {
         let Some(table) = announced_table(table_name) else {
             return;
@@ -292,6 +293,41 @@ impl PgService {
                 emitter.emit_workflow(event).await;
             }
             boxed(|| self.emit_realtime(table, update, &record_id, tenant_id)).await;
+        }
+    }
+
+    /// Tells of bookkeeping OneUptime wrote in `columns` of the rows `ids` of `table_name`, all in
+    /// `project_id`, with SQL of its own, such as when each was last seen: only the On Update
+    /// workflows that watch one of `columns` start ([`OwnUpdate::is_bookkeeping`]). Where the
+    /// project has none, no row is read. For a table that has no private records.
+    pub async fn announce_bookkeeping(
+        &self,
+        table_name: &str,
+        project_id: Uuid,
+        ids: &[Uuid],
+        columns: &[&str],
+    ) {
+        let Some(table) = announced_table(table_name).filter(|table| table.workflow_update) else {
+            return;
+        };
+        let (Some(emitter), Some(first)) = (self.workflow_emitter(), ids.first()) else {
+            return;
+        };
+        let event_of = |id: &Uuid, data: PgRow| {
+            let (update, project) = (DatabaseRequestType::Update, Some(project_id.to_string()));
+            let mut event =
+                WorkflowTriggerEvent::of_write(table, update, &id.to_string(), project, data);
+            event.heard_only_where_watched = true;
+            event
+        };
+        let named = (columns.iter()).map(|column| ((*column).to_owned(), Value::Null));
+        if !emitter.is_awaited(&event_of(first, named.collect())).await {
+            return;
+        }
+        for id in ids {
+            if let Some((data, _)) = self.columns_now(table, *id, columns).await {
+                emitter.emit_workflow(event_of(id, data)).await;
+            }
         }
     }
 
@@ -706,6 +742,56 @@ mod tests {
         }
         assert_eq!(told.workflow_events(), []);
         assert_eq!(told.page_events(), []);
+        Ok(())
+    }
+
+    /// Bookkeeping in many rows starts the workflows that watch it and nothing else hears of it.
+    /// Where no workflow of the project waits for it, none is told of any row.
+    #[tokio::test]
+    async fn bookkeeping_in_many_rows_is_told_to_the_workflows_that_watch_it() -> TestResult {
+        struct NobodyWaits(Arc<RecordingWorkflowEmitter>);
+        #[async_trait]
+        impl WorkflowTriggerEmitter for NobodyWaits {
+            async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+                self.0.emit_workflow(event).await;
+            }
+
+            async fn is_awaited(&self, _event: &WorkflowTriggerEvent) -> bool {
+                false
+            }
+        }
+        let told = told();
+        let seen = json!({ "name": "orders", "lastSeenAt": "2026-12-17T08:00:00.000Z" });
+        let stores = [
+            told.seed("DataStore", seen.clone())?,
+            told.seed("DataStore", seen)?,
+        ];
+        let (project, columns) = (Uuid::parse_str(PROJECT)?, ["lastSeenAt"]);
+        (told.service)
+            .announce_bookkeeping("DataStore", project, &stores, &columns)
+            .await;
+        let heard: Vec<_> = (told.workflows.events().into_iter())
+            .map(|event| {
+                let columns: Vec<String> = event.data.keys().cloned().collect();
+                let is_watched_only = event.heard_only_where_watched;
+                (event.trigger, event.record_id, columns, is_watched_only)
+            })
+            .collect();
+        let expected = stores.map(|id| {
+            let columns = columns.map(str::to_owned).to_vec();
+            ("on-update".to_owned(), id.to_string(), columns, true)
+        });
+        assert_eq!(heard, expected);
+        assert_eq!(told.page_events(), []);
+
+        let config = PgServiceConfig {
+            workflow_emitter: Some(Arc::new(NobodyWaits(told.workflows.clone()))),
+            ..PgServiceConfig::default()
+        };
+        PgService::new(told.rows.clone(), config)
+            .announce_bookkeeping("DataStore", project, &stores, &columns)
+            .await;
+        assert_eq!(told.workflows.events().len(), stores.len());
         Ok(())
     }
 

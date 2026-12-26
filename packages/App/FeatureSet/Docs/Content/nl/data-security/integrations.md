@@ -108,8 +108,11 @@ Een opslag zonder eigenaren kan ze van OneUptime AI krijgen. Het leest wat er al
 **Gegevensopslag** en **Gegevensbeveiligingsprobleem** zijn workflowtriggers, elk met **Bij aanmaken**, **Bij bijwerken**, **Bij aanmaken of bijwerken** en **Bij verwijderen**. Kies ze in het paneel **Trigger toevoegen**, onder **OneUptime-resources**.
 
 - **Gegevensbeveiligingsprobleem → Bij aanmaken** draait wanneer een probleem voor het eerst opent. Lees de ernst ervan in een blok **Als / Anders**, en plaats kritieke problemen in een kanaal of open een ticket in je tracker.
-- **Gegevensbeveiligingsprobleem → Bij bijwerken**, met **Te volgen velden** ingesteld op de status, draait wanneer een probleem wordt opgelost, geaccepteerd of opnieuw opent.
+- **Gegevensbeveiligingsprobleem → Bij bijwerken**, met **Velden om te volgen** ingesteld op de status, draait wanneer een probleem wordt opgelost, geaccepteerd of opnieuw opent.
 - **Gegevensopslag → Bij aanmaken** draait wanneer Discovery een opslag vindt, bijvoorbeeld om een team over elke nieuwe bucket te informeren.
+- **Gegevensopslag → Bij bijwerken**, met **Blootstelling** en **Gevoeligheid** onder **Velden om te volgen**, draait wanneer OneUptime ziet dat een opslag nu openbaar is, of gevoeligere gegevens bevat dan eerst. Volg **Gearchiveerd** om te horen dat een opslag uit je cloud is verdwenen, of terug is.
+
+OneUptime bekijkt elke opslag steeds opnieuw. Wat bij elke ronde verandert, start alleen een workflow die precies dat veld volgt: wanneer de opslag voor het laatst is gezien, gelezen, gescand of gebruikt, wanneer hij weer wordt gescand, hoeveel hij bevat, en wanneer zijn tabellen voor het laatst zijn verzameld, hoeveel het er waren en wat is overgeslagen. Een workflow zonder **Velden om te volgen** draait bij elke andere wijziging.
 
 Zie [Workflowtriggers](/docs/workflows/triggers) voor de velden die elke trigger doorgeeft.
 

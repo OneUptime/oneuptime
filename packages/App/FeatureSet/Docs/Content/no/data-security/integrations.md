@@ -108,8 +108,11 @@ Et datalager uten eiere kan få dem fra OneUptime AI. Den leser det som allerede
 **Datalager** og **Datasikkerhetsproblem** er utløsere for arbeidsflyter, hver med **Ved oppretting**, **Ved oppdatering**, **Ved oppretting eller oppdatering** og **Ved sletting**. Velg dem i panelet **Legg til utløser**, under **OneUptime-ressurser**.
 
 - **Datasikkerhetsproblem → Ved oppretting** kjører når et problem åpnes for første gang. Les alvorlighetsgraden i en blokk av typen **Hvis / Ellers**, og post de kritiske i en kanal eller åpne en sak i sporingssystemet ditt.
-- **Datasikkerhetsproblem → Ved oppdatering**, med **Felt som skal overvåkes** satt til statusen, kjører når et problem løses, godtas eller åpnes igjen.
+- **Datasikkerhetsproblem → Ved oppdatering**, med **Felt som overvåkes** satt til statusen, kjører når et problem løses, godtas eller åpnes igjen.
 - **Datalager → Ved oppretting** kjører når discovery finner et datalager, for eksempel for å fortelle et team om hver nye bucket.
+- **Datalager → Ved oppdatering**, med **Eksponering** og **Følsomhet** under **Felt som overvåkes**, kjører når OneUptime ser at et datalager nå er offentlig, eller at det inneholder mer følsomme data enn før. Overvåk **Arkivert** for å få vite at et datalager er borte fra skyen din, eller er tilbake.
+
+OneUptime går gjennom hvert datalager om og om igjen. Det som endres ved hver gjennomgang, starter bare en arbeidsflyt som overvåker akkurat det feltet: når datalageret sist ble sett, lest, skannet eller brukt, når det skannes neste gang, hvor mye det inneholder, og når tabellene sist ble samlet inn, hvor mange det var og hva som ble utelatt. En arbeidsflyt uten **Felt som overvåkes** kjører for alle andre endringer.
 
 Se [Utløsere for arbeidsflyter](/docs/workflows/triggers) for feltene hver utløser sender videre.
 

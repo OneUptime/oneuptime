@@ -1283,7 +1283,7 @@ pub async fn record_snapshot(
     write_new_personal_data_columns(ctx.pool, store, &new_personal_data_columns, collected_at)
         .await;
     link_database_server(ctx.pool, store, snapshot.target.as_ref()).await;
-    update_store_table_health_status(ctx.pool, store.id, snapshot, seen_keys.len(), collected_at)
+    update_store_table_health_status(ctx.pool, store, snapshot, seen_keys.len(), collected_at)
         .await?;
     Ok(result)
 }

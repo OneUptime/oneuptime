@@ -53,7 +53,7 @@ async fn a_scan_of_data_security_is_no_read_of_a_table() -> TestResult {
     };
     let why = "The database closed the connection.";
     let ended_at = hour(11) + Duration::minutes(10);
-    record_failed_scan(&shop.service, scan, FAILED, why, None, ended_at).await;
+    record_failed_scan(&shop.service, &shop.pool, scan, FAILED, why, None, ended_at).await;
     assert_eq!(shop.after_reads(12, 9).await?, unread);
 
     // No scan ran since: somebody uses it.
