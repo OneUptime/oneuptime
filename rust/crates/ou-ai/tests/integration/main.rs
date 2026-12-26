@@ -87,6 +87,7 @@ mod run_queue;
 mod service_knowledge_live;
 mod setup_action_run;
 mod setup_plan_limits;
+mod shared_reads;
 mod structured_output;
 mod telemetry_ai_automatic_fixes;
 mod telemetry_ai_fix;

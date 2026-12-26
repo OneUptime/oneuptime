@@ -1609,6 +1609,7 @@ where
             text: format!("{}\n{note}", serialized.text),
             row_count: Some(serialized.row_count),
             error_message: None,
+            details: None,
         });
     };
 
@@ -1684,6 +1685,7 @@ where
             text: format!("{}\n{note}", serialized.text),
             row_count: Some(serialized.row_count),
             error_message: None,
+            details: None,
         });
     }
 
@@ -1760,6 +1762,7 @@ where
         text: format!("{}\n{note}", serialized.text),
         row_count: Some(serialized.row_count),
         error_message: None,
+        details: None,
     })
 }
 
@@ -1849,6 +1852,7 @@ where
         text: format!("{}\n{note}", serialized.text),
         row_count: Some(serialized.row_count),
         error_message: None,
+        details: None,
     })
 }
 
@@ -1925,6 +1929,7 @@ where
         text: format!("{}\n{note}", serialized.text),
         row_count: Some(serialized.row_count),
         error_message: None,
+        details: None,
     })
 }
 

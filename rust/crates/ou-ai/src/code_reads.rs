@@ -97,6 +97,7 @@ impl CodeReadOutput {
             text: self.result.text,
             row_count: Some(self.result.row_count),
             error_message: None,
+            details: None,
         }
     }
 }

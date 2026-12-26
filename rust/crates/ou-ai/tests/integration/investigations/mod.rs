@@ -183,6 +183,7 @@ impl World {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
+        crate::shared_reads::install();
         // Where a message waits while its record's first one is not out yet.
         ou_jobs::PgJobQueue::new(pool.clone())
             .ensure_schema()

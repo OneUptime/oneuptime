@@ -33,6 +33,7 @@ impl PgClickHouseToolExecutor {
                 text: answer.text_for_llm,
                 row_count: Some(answer.row_count),
                 error_message: None,
+                details: None,
             }),
             Err(
                 ActionFailure::BadData(message)

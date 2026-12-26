@@ -316,6 +316,7 @@ fn failed(text: String) -> ToolExecutionOutcome {
         text: text.clone(),
         row_count: None,
         error_message: Some(text),
+        details: None,
     }
 }
 
@@ -813,6 +814,7 @@ impl McpRunToolkit {
             text: sections.join("\n\n"),
             row_count: Some(count),
             error_message: None,
+            details: None,
         }
     }
 
@@ -1050,6 +1052,7 @@ impl McpRunToolkit {
                         text,
                         row_count: Some(0),
                         error_message: None,
+                        details: None,
                     }
                 }
                 McpChangeDecision::Run(number) => ticket = Some((handler, number)),
@@ -1075,6 +1078,7 @@ impl McpRunToolkit {
                 text: answer_as_data(tool_name, label, is_error, &text),
                 row_count: Some(usize::from(!is_error)),
                 error_message: None,
+                details: None,
             },
             Err(why) => failed(call_failure(tool_name, label, &why)),
         }
