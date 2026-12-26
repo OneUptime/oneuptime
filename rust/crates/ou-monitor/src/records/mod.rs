@@ -17,7 +17,9 @@ use crate::criteria::stored_id;
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::monitor_type;
 use crate::evaluation_summary::OnCallPageTiming;
-use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
+use crate::grouping::{
+    fingerprint_of_open_part, IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT,
+};
 use crate::incoming_request::{to_storable_json, INCOMING_REQUEST};
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{
@@ -930,6 +932,25 @@ fn non_empty(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>
     Ok(text.filter(|text| !text.is_empty()))
 }
 
+/// A column of the open records of the monitor `$1`: whether that watches a network device.
+pub(crate) const IS_OF_NETWORK_DEVICE: &str = r#"EXISTS (SELECT 1 FROM "Monitor" WHERE "_id" = $1
+    AND "monitorType" = 'Network Device') AS "isOfNetworkDevice""#;
+
+/// The series that an open record is about, by the fingerprint that the checks of today give it.
+/// The row has [`IS_OF_NETWORK_DEVICE`].
+pub(crate) fn series_of_open_record(
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<String>, sqlx::Error> {
+    let stored = non_empty(row, "seriesFingerprint")?;
+    let labels: Option<Value> = row.try_get("seriesLabels")?;
+    let is_of_device: bool = row.try_get("isOfNetworkDevice")?;
+    let labels = labels.as_ref().and_then(Value::as_object);
+    Ok(match (stored, labels.filter(|_| is_of_device)) {
+        (Some(stored), Some(labels)) => Some(fingerprint_of_open_part(stored, labels)),
+        (stored, _) => stored,
+    })
+}
+
 fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
     let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
     let labels: Option<Value> = row.try_get("seriesLabels")?;
@@ -937,7 +958,7 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
         id: row.try_get("_id")?,
         created_criteria_id: non_empty(row, "createdCriteriaId")?,
         created_template_id: non_empty(row, "createdTemplateId")?,
-        series_fingerprint: non_empty(row, "seriesFingerprint")?,
+        series_fingerprint: series_of_open_record(row)?,
         series_labels: labels.as_ref().and_then(Value::as_object).cloned(),
         // A JSON column holds whatever was written to it: what is no fingerprint is left out.
         rolled_up_fingerprints: items(rolled_up.as_ref())
