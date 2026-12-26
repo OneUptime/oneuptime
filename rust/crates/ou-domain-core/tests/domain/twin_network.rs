@@ -1099,8 +1099,9 @@ impl NetworkInventoryStore for TwinStore {
         project_id: &str,
         connection_id: Option<&str>,
         resource_id: &str,
+        before: &[CloudAddedMetric],
         metrics: Vec<CloudAddedMetric>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<bool, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self
                 .memory()
@@ -1108,12 +1109,19 @@ impl NetworkInventoryStore for TwinStore {
                     project_id,
                     connection_id,
                     resource_id,
+                    before,
                     metrics,
                 )
                 .await;
         };
-        pg.save_cloud_connection_added_metrics(project_id, connection_id, resource_id, metrics)
-            .await
+        pg.save_cloud_connection_added_metrics(
+            project_id,
+            connection_id,
+            resource_id,
+            before,
+            metrics,
+        )
+        .await
     }
 
     async fn get_resource_ai_agent(

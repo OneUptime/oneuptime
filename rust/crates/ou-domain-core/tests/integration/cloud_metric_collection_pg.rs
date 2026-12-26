@@ -3,7 +3,8 @@
 //! as Node's `CloudResourceMetrics.collectionOf` answered it: how an Azure resource's metrics
 //! were collected - when its connection last read them, and what that read could not read of
 //! it, from what the reads keep on the connection (`azureMetricStatus`) - for whoever may read
-//! the resource; nothing for another cloud's resource.
+//! the resource; nothing for another cloud's resource. And what people add to those metrics at
+//! the same moment.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -19,6 +20,7 @@ use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -26,7 +28,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const VM: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01";
 
-/// A project, a person who may read its cloud resources and nothing more, and the router.
+/// A project, a person of it, and the router.
 struct World {
     pool: PgPool,
     app: axum::Router,
@@ -34,7 +36,13 @@ struct World {
     jwt: String,
 }
 
+/// With a person who may read the project's cloud resources and nothing more: Node answered
+/// whoever may read the resource, not only who may edit connections.
 async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Error>> {
+    world_of(pool, "ReadCloudResource").await
+}
+
+async fn world_of(pool: PgPool, permission: &str) -> Result<World, Box<dyn std::error::Error>> {
     let project_id = Uuid::new_v4();
     let reader_id = Uuid::new_v4();
     sqlx::query(
@@ -67,13 +75,12 @@ async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Error>> {
             global_permissions: vec!["User".to_string()],
         },
     );
-    // Node answered whoever may read the resource: not only who may edit connections.
     resolver.set_user_tenant_permissions(
         reader_id.to_string(),
         project_id.to_string(),
         UserTenantAccessPermission {
             is_sso_sign_in_awaited: false,
-            permissions: vec![UserPermission::allow("ReadCloudResource")],
+            permissions: vec![UserPermission::allow(permission)],
         },
         Vec::new(),
     );
@@ -160,15 +167,25 @@ impl World {
         &self,
         resource_id: Uuid,
     ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        self.post(resource_id, "collection", json!({})).await
+    }
+
+    /// What one of the resource's routes answers.
+    async fn post(
+        &self,
+        resource_id: Uuid,
+        route: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!(
-                "/api/cloud-connection/resource-metrics/{resource_id}/collection"
+                "/api/cloud-connection/resource-metrics/{resource_id}/{route}"
             ))
             .header("cookie", format!("user-token={}", self.jwt))
             .header(HEADER_PROJECT_ID, self.project_id.to_string())
             .header("content-type", "application/json")
-            .body(Body::from("{}"))?;
+            .body(Body::from(body.to_string()))?;
         let response = self.app.clone().oneshot(request).await?;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
@@ -221,6 +238,58 @@ async fn an_azure_machine_s_metrics_a_read_could_not_read_are_said_unsupported_f
             ],
         }})
     );
+    Ok(())
+}
+
+/// Two people add a metric each, and both have read what was added before either is saved: both
+/// metrics are added (#19323).
+#[tokio::test]
+async fn metrics_added_at_the_same_moment_are_all_added() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let w = world_of(pool, "ProjectOwner").await?;
+    let connection = w
+        .connection("azure", true, json!({}), read("success"), None)
+        .await?;
+    let machine = w.machine("azure", connection).await?;
+    let names = ["Network In Total", "OS Disk Queue Depth"];
+    let add = |name: &str| {
+        let metric = json!({ "name": name, "scope": "resource", "aggregation": "Average" });
+        w.post(machine, "add", metric)
+    };
+
+    // Somebody holds the connection until both wait to save theirs.
+    let mut holding = w.pool.begin().await?;
+    sqlx::query(r#"SELECT 1 FROM "CloudConnection" WHERE "_id" = $1 FOR UPDATE"#)
+        .bind(connection)
+        .execute(&mut *holding)
+        .await?;
+    let let_go = async {
+        let waiting = r#"SELECT count(*) FROM pg_stat_activity
+                         WHERE datname = current_database() AND wait_event_type = 'Lock'"#;
+        while sqlx::query_scalar::<_, i64>(waiting)
+            .fetch_one(&w.pool)
+            .await?
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        holding.rollback().await
+    };
+    let both = async { tokio::join!(add(names[0]), add(names[1]), let_go) };
+    let (first, second, let_go) = tokio::time::timeout(Duration::from_secs(60), both).await?;
+    let_go?;
+    let (first, second) = (first?, second?);
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    let stored: Value =
+        sqlx::query_scalar(r#"SELECT "addedMetrics" FROM "CloudConnection" WHERE "_id" = $1"#)
+            .bind(connection)
+            .fetch_one(&w.pool)
+            .await?;
+    let metrics = stored["metrics"].as_array().cloned().unwrap_or_default();
+    let mut added: Vec<&str> = metrics.iter().filter_map(|m| m["name"].as_str()).collect();
+    added.sort_unstable();
+    assert_eq!(added, names);
     Ok(())
 }
 

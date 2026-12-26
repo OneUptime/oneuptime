@@ -242,6 +242,11 @@ pub(super) const RESOURCE_CONNECTION: &str = r#"
     JOIN "CloudConnection" c ON c."_id" = r."cloudConnectionId" AND c."deletedAt" IS NULL
     WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#;
 
+/// What a connection adds to its reads, held until it is changed.
+pub(super) const STORED_ADDED_METRICS: &str = r#"
+    SELECT "addedMetrics" FROM "CloudConnection"
+    WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE"#;
+
 pub(super) const ADDED_METRICS: &str = r#"
     UPDATE "CloudConnection" SET "addedMetrics" = $2, "version" = "version" + 1,
       "updatedAt" = now()

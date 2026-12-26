@@ -1443,17 +1443,20 @@ pub trait NetworkInventoryStore: Send + Sync {
                 .to_string(),
         ))
     }
-    /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`).
+    /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`) in place of
+    /// `before`. `false`, and nothing saved, when it holds another list by now.
     async fn save_cloud_connection_added_metrics(
         &self,
         project_id: &str,
         _connection_id: Option<&str>,
         resource_id: &str,
+        _before: &[CloudAddedMetric],
         metrics: Vec<CloudAddedMetric>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<bool, DomainError> {
         let names: Vec<String> = metrics.into_iter().map(|m| m.name).collect();
         self.set_cloud_resource_metrics(project_id, resource_id, names)
-            .await
+            .await?;
+        Ok(true)
     }
     /// Returns the underlying PostgreSQL pool when this store is backed by Postgres.
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
@@ -1641,7 +1644,7 @@ mod coverage_push_tests {
         let added = ctx.map(|c| c.added_metrics).unwrap_or_default();
         assert_eq!(added.len(), 1);
         store
-            .save_cloud_connection_added_metrics(pid, None, "res-1", added)
+            .save_cloud_connection_added_metrics(pid, None, "res-1", &added, added.clone())
             .await?;
         assert!(store
             .get_cloud_resource_collection_target(pid, "res-1")
@@ -2317,7 +2320,7 @@ mod coverage_push_tests {
             .await?;
         let added = ctx.map(|c| c.added_metrics).unwrap_or_default();
         assert_eq!(added.len(), 1);
-        bare.save_cloud_connection_added_metrics(pid, None, "i-1234", added)
+        bare.save_cloud_connection_added_metrics(pid, None, "i-1234", &added, added.clone())
             .await?;
         assert!(bare
             .get_cloud_resource_collection_target(pid, "i-1234")
