@@ -8,22 +8,24 @@ use ou_cache::LocalCacheBackend;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::regexp::Regex as JsRegex;
 use ou_data_classifier::{find_sensitive_values, Scanner};
+use ou_security::log_parsers::ssh::SSH_AUTHENTICATION_METHODS;
+use ou_security::log_parsers::web_attack::WEB_ATTACK_MARKERS;
 use ou_telemetry::otlp_codec::{
     LogItemV3, MetricItemV3, ScalarEntityKeys, SentAs, SentAttributes, SpanItemV3,
 };
 use ou_telemetry::pipelines::{
     builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
     compile_scrub_rules, evaluate_filter, is_openstack_default_drop_filter,
-    is_reserved_metric_name, matches_security_log_prefilter, parse_key_value_pairs,
-    scrub_hash_token, scrub_mask_value, should_drop_by_sampling, CategoryRule, DropFilterAction,
-    DropFilterRule, InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService,
-    LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
-    LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
-    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
-    PipelineRuleCache, RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
-    ScrubRule, ScrubSidecars, SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping,
-    TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
-    TraceScrubRuleService, SCRUB_REDACTED_TEXT,
+    is_reserved_metric_name, parse_key_value_pairs, scrub_hash_token, scrub_mask_value,
+    should_drop_by_sampling, CategoryRule, DropFilterAction, DropFilterRule,
+    InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline,
+    LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
+    MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
+    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, PipelineRuleCache,
+    RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
+    SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService,
+    TracePipeline, TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
+    SCRUB_REDACTED_TEXT,
 };
 use ou_telemetry::pipelines::{
     compared_scrub_rule_key, does_scrub_rule_find, does_scrub_rule_find_under_key,
@@ -232,7 +234,6 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
     assert!(!should_drop_by_sampling(Some(25.0), 0.10));
     assert!(should_drop_by_sampling(Some(25.0), 0.50));
 
-    // OpenStack default drop filter preserves security-log prefilter lines!
     let os_rule = DropFilterRule {
         id: "os-1".to_string(),
         name: "OpenStack: Drop debug noise".to_string(),
@@ -261,35 +262,6 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
         };
         assert!(is_openstack_default_drop_filter(&rule), "{name}");
     }
-    assert!(matches_security_log_prefilter(
-        "sshd[12]: Failed password for root"
-    ));
-    assert!(!matches_security_log_prefilter("GET /health 200 OK"));
-
-    let compiled_preserve = LogDropFilterService::compile(vec![os_rule.clone()], true);
-    let sec_log = make_log(
-        "keystone: authentication failure for user admin",
-        "Debug",
-        5,
-        &[("openstack.log.level", "DEBUG")],
-    );
-    let normal_log = make_log(
-        "routine heartbeat ping",
-        "Debug",
-        5,
-        &[("openstack.log.level", "DEBUG")],
-    );
-    // Security log preserved! Normal log dropped!
-    assert!(!LogDropFilterService::should_drop_log(
-        &sec_log,
-        &compiled_preserve,
-        || 0.5
-    ));
-    assert!(LogDropFilterService::should_drop_log(
-        &normal_log,
-        &compiled_preserve,
-        || 0.5
-    ));
 
     // Trace drop filters (Drop + Sample + empty query matches nothing)
     let trace_rules = TraceDropFilterService::compile(vec![
@@ -321,6 +293,83 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
         &trace_rules,
         || 0.50
     ));
+}
+
+/// The filters OneUptime adds for OpenStack keep every line Security Events' log scan reads, and
+/// nothing else (#18681).
+#[test]
+fn openstacks_own_drop_filters_keep_what_security_events_reads() {
+    let own = DropFilterRule {
+        id: "os-1".to_string(),
+        name: "OpenStack: DEBUG lines".to_string(),
+        filter_query: "openstack.log.level = 'DEBUG'".to_string(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order: 1,
+    };
+    let is_dropped = |body: &str, rule: &DropFilterRule, security_events_reads_logs: bool| {
+        let filters = LogDropFilterService::compile(vec![rule.clone()], security_events_reads_logs);
+        let line = make_log(body, "Debug", 5, &[("openstack.log.level", "DEBUG")]);
+        LogDropFilterService::should_drop_log(&line, &filters, || 0.5)
+    };
+
+    // Every kind of attack the scan knows, however it is written.
+    let attacks: Vec<String> = WEB_ATTACK_MARKERS
+        .iter()
+        .flat_map(|(_, markers)| markers.iter())
+        .map(|marker| {
+            format!("DEBUG nova.api.openstack.wsgi [req-1] GET /v2.1/servers?name={marker}")
+        })
+        .collect();
+    // And who came in, or did not.
+    let sign_ins = SSH_AUTHENTICATION_METHODS.iter().flat_map(|method| {
+        ["Failed", "Accepted"]
+            .map(|outcome| format!("{outcome} {method} for stack from 203.0.113.9 port 52100 ssh2"))
+    });
+    let others = [
+        "Invalid user admin from 203.0.113.9 port 52100",
+        "stack : TTY=pts/0 ; PWD=/opt/stack ; USER=root ; COMMAND=/usr/bin/id",
+    ];
+    let read = attacks
+        .iter()
+        .cloned()
+        .chain(sign_ins)
+        .chain(others.map(str::to_string));
+    for line in read {
+        assert!(!is_dropped(&line, &own, true), "{line}");
+        // Where Security Events reads no logs, nothing is kept for it.
+        assert!(is_dropped(&line, &own, false), "{line}");
+    }
+
+    // What an OpenStack service writes all day, though it speaks of sign-ins.
+    for line in [
+        "DEBUG keystone.auth.plugins.core [req-1] Checking the token of user 6f1c in project 9b2e",
+        "DEBUG keystone.server.flask.request_processing.middleware.auth_context [-] RBAC: auth_context: {}",
+        "DEBUG keystonemiddleware.auth_token [-] Unauthorized: the service token was refused, asking for another",
+        "DEBUG nova.policy [req-1] Access denied by the policy os_compute_api:servers:show, trying the next",
+        "DEBUG oslo_concurrency.processutils [req-1] Running cmd (subprocess): sudo: nova-rootwrap",
+    ] {
+        assert!(is_dropped(line, &own, true), "{line}");
+    }
+
+    // A filter a person changed is theirs: it drops all it matches.
+    let queries = [
+        (
+            "OpenStack: DEBUG lines",
+            "openstack.log.level IN ('DEBUG', 'TRACE')",
+        ),
+        ("Debug lines of our cloud", "openstack.log.level = 'DEBUG'"),
+    ];
+    for (name, filter_query) in queries {
+        let changed = DropFilterRule {
+            name: name.to_string(),
+            filter_query: filter_query.to_string(),
+            ..own.clone()
+        };
+        for line in &attacks {
+            assert!(is_dropped(line, &changed, true), "{name}: {line}");
+        }
+    }
 }
 
 #[tokio::test]
