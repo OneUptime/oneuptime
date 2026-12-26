@@ -5,6 +5,7 @@ use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind, TRACKED_FRO
 use crate::postmortem_note_action_items::{
     action_items_tracked_markdown, due_date, read_action_items, untracked_action_items,
 };
+use crate::state::IncidentRecord;
 use ou_model_hooks::feed::GRAY_500;
 
 // ============================================================================
@@ -475,12 +476,49 @@ pub(super) fn assert_may_work_on_calls(
     ))
 }
 
-pub(super) async fn load_authorized_call(
+/// The call a request works on (`IncidentVideoCallAPI.getCallToWorkOn`): adds, reads again or
+/// removes its transcript, has its summary written again, or dismisses the root cause suggested
+/// from it. These routes write as OneUptime, so what starting a call of its incident takes is asked
+/// here, and refused in the same words: a permission to start calls that reaches this incident - by
+/// its labels, by who owns it and, for a private one, by whose permission it is. The incident's
+/// page asks the same before it offers any of it (`record_access`).
+pub(super) async fn load_call_to_work_on(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
     call_id_raw: &str,
 ) -> Result<IncidentVideoCallRecord, DomainError> {
+    assert_may_work_on_calls(props, project_id)?;
+    let (call, incident) = load_authorized_call(state, props, project_id, call_id_raw).await?;
+    // A call whose incident is gone is found only by who sees every record of the project: there
+    // is no incident left to ask about.
+    let (Some(service), Some(_)) = (pg_service_for_request(state), incident) else {
+        return Ok(call);
+    };
+    let table = find_table("IncidentVideoCall").ok_or_else(|| {
+        DomainError::Internal("IncidentVideoCall table metadata missing".to_string())
+    })?;
+    let another_call = PgRow::from_iter([
+        ("projectId".to_string(), json!(project_id)),
+        ("incidentId".to_string(), json!(call.incident_id)),
+    ]);
+    let mut caller_props = props.clone();
+    caller_props.tenant_id = Some(project_id.to_string());
+    caller_props.is_multi_tenant_request = false;
+    service
+        .check_caller_may_create(table, another_call, &caller_props)
+        .await
+        .map_err(DomainError::from)?;
+    Ok(call)
+}
+
+/// The call the path names, where the caller may read it, and its incident while there is one.
+pub(super) async fn load_authorized_call(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    call_id_raw: &str,
+) -> Result<(IncidentVideoCallRecord, Option<IncidentRecord>), DomainError> {
     // `IncidentVideoCallAPI.getCall`: an ID as `ObjectID.isValidUUID` reads one, then the call
     // read with the caller's props - refused without a permission to read calls.
     if !is_uuid_text(call_id_raw) {
@@ -517,14 +555,14 @@ pub(super) async fn load_authorized_call(
         .get_incident(&call.incident_id)
         .await?;
     if !reaches_child_of(
-        incident.map(|inc| inc.privacy).as_ref(),
+        incident.as_ref().map(|inc| &inc.privacy),
         project_id,
         props,
         &teams,
     ) {
         return Err(DomainError::NotFound("Video call not found.".to_string()));
     }
-    Ok(call)
+    Ok((call, incident))
 }
 
 pub(super) async fn add_video_call_transcript(
@@ -546,8 +584,7 @@ pub(super) async fn add_video_call_transcript(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
-    assert_may_work_on_calls(&props, &project_id)?;
-    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let mut call = load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?;
 
     let text = body_map
         .get("text")
@@ -638,6 +675,11 @@ pub(super) fn id_of_call(call: &IncidentVideoCallRecord) -> Result<Uuid, DomainE
         .map_err(|_| DomainError::BadData("A valid video call ID is required.".to_string()))
 }
 
+fn incident_id_of(call: &IncidentVideoCallRecord) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(&call.incident_id)
+        .map_err(|_| DomainError::NotFound("Incident not found.".to_string()))
+}
+
 /// What OneUptime AI's reading of a transcript answers with
 /// (`IncidentVideoCallAPI.describeStart`).
 pub(super) fn describe_reading(started: &ReadingStart) -> Map<String, Value> {
@@ -709,9 +751,7 @@ pub(super) async fn read_video_call_transcript_from_provider(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
-    assert_may_work_on_calls(&props, &project_id)?;
-
-    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let mut call = load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?;
     if let Some(transcripts) = state.call_transcripts() {
         return read_call_transcript_from_provider(&transcripts, &call, props.user_id.as_deref())
             .await;
@@ -772,9 +812,7 @@ pub(super) async fn remove_video_call_transcript(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
-    assert_may_work_on_calls(&props, &project_id)?;
-
-    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let mut call = load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?;
     if let Some(transcripts) = state.call_transcripts() {
         let outcome = transcripts
             .remove_by_person(id_of_call(&call)?, props.user_id.as_deref())
@@ -821,9 +859,7 @@ pub(super) async fn regenerate_video_call_summary(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
-    assert_may_work_on_calls(&props, &project_id)?;
-
-    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let mut call = load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?;
     let transcript = call
         .transcript
         .clone()
@@ -888,11 +924,12 @@ pub(super) async fn review_root_cause_suggestion(
     };
 
     // Dismissing (and undoing it) is work on the call; accepting is an edit of the incident.
-    if decision != RootCauseSuggestionStatus::Accepted {
-        assert_may_work_on_calls(&props, &project_id)?;
-    }
-
-    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let mut call = if decision == RootCauseSuggestionStatus::Accepted {
+        let (call, _) = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+        call
+    } else {
+        load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?
+    };
     if call.call_summary_status != CallSummaryStatus::Ready
         || call.suggested_root_cause.is_none()
         || call.root_cause_suggestion_status.is_none()
@@ -930,11 +967,20 @@ pub(super) async fn review_root_cause_suggestion(
                 ]);
                 let data = Map::from_iter([("rootCause".to_string(), json!(root_cause))]);
                 let updated = service
-                    .update_by(inc_table, UpdateBy::new(query, data, caller_props))
+                    .update_by(inc_table, UpdateBy::new(query, data, caller_props.clone()))
                     .await
                     .map_err(DomainError::from)?;
                 if updated == 0 {
-                    return Err(DomainError::NotFound("Incident not found.".to_string()));
+                    // Refused to somebody who reads the incident, and not found by anybody else.
+                    return Err(service
+                        .get_unwritten_by_id_error(
+                            inc_table,
+                            incident_id_of(&call)?,
+                            &caller_props,
+                            DatabaseRequestType::Update,
+                        )
+                        .await
+                        .into());
                 }
             }
         } else {
