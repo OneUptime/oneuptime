@@ -23,7 +23,7 @@ use ou_config::js_json;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decode_budget;
-use ou_telemetry::decode_share::{in_its_share, unpack_in_share, wait_for_share};
+use ou_telemetry::decode_share::{in_its_share, share_is_of, unpack_in_share, wait_for_share};
 use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
 use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
 use serde::de::IgnoredAny;
@@ -99,8 +99,10 @@ pub async fn capture_request_id(request: Request, next: Next) -> Response {
     CURRENT_REQUEST_ID.scope(req_id, next.run(request)).await
 }
 
-/// Notes the project the request being handled belongs to, for [`log_requests_too_large`].
+/// Notes the project the request being handled belongs to, for [`log_requests_too_large`] and
+/// for the memory that all requests of a project may take.
 pub(crate) fn note_project(project_id: &str) {
+    share_is_of(project_id);
     let _ = CURRENT_PROJECT.try_with(|project| project.set(project_id.to_string()));
 }
 

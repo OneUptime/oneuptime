@@ -419,6 +419,7 @@ async fn answer_grpc_export(
         lease: decode_lease,
     } = match unpack_within_budget(
         &decode_budget::global(),
+        &authorized.policy.project_id,
         signal,
         true,
         msg_slice,
