@@ -576,6 +576,19 @@ impl RbacEngine {
         )
     }
 
+    /// Whether `held` may read the records of `target` that a relation reaches, and so `col`, a
+    /// time or the version every record has (Node's `RelationReadersUtil.canReadRelatedColumn`).
+    fn can_read_related_record(
+        &self,
+        target: &PgTableDescriptor,
+        col: &PgColumnDescriptor,
+        held: &HeldPermissions,
+    ) -> bool {
+        let readers = effective_column_permissions(target, col, DatabaseRequestType::Read);
+        self.none_read_reason_sentence(target, held).is_none()
+            && held.reads_column(target, &readers)
+    }
+
     /// Whether `held` may traverse `rel` on `target` in a nested filter or sort.
     fn can_read_related_relation(
         &self,
@@ -675,8 +688,8 @@ impl RbacEngine {
     ///   once, and what the caller may see further is asked of nobody;
     /// - a person's own contact details only in a read held to the caller's own rows: the related
     ///   rows are whichever ones that read drags in;
-    /// - no column but the ids, times and versions that is not marked as read through a relation
-    ///   (`can_read_on_relation_query`);
+    /// - no column that is not marked as read through a relation (`can_read_on_relation_query`),
+    ///   but the times and the version every record has, for who may read the related record;
     /// - a column held to its own read (`relation_readers`) only by who may read it on the related
     ///   record; any other marked one by every reader of the relation.
     #[allow(clippy::too_many_arguments)]
@@ -727,15 +740,16 @@ impl RbacEngine {
                 ));
             }
             pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
-            if is_excluded_for_read_with_props(col.name, props) {
-                continue;
-            }
-            if !col.can_read_on_relation_query {
+            let is_readable = if is_held_to_its_own_read(col) {
+                self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
+            } else if col.can_read_on_relation_query {
+                true
+            } else if is_excluded_for_read_with_props(col.name, props) {
+                self.can_read_related_record(target, col, held)
+            } else {
                 return Err(not_read_through_a_relation());
-            }
-            if is_held_to_its_own_read(col)
-                && !self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
-            {
+            };
+            if !is_readable {
                 let why = self.none_read_reason_sentence(target, held);
                 let perms = Self::related_column_filter_permissions(target, col);
                 return Err(self.deny(
@@ -823,15 +837,15 @@ impl RbacEngine {
             {
                 return false;
             }
-            if is_excluded_for_read_with_props(key, props) {
-                return true;
-            }
             let Some(col) = find_column(target, key) else {
                 return find_relation(target, key).is_none();
             };
-            is_read_by_every_reader_of_relation(col)
-                || (is_held_to_its_own_read(col)
-                    && self.can_read_related_column(target, col, held, props, false))
+            if is_held_to_its_own_read(col) {
+                return self.can_read_related_column(target, col, held, props, false);
+            }
+            col.can_read_on_relation_query
+                || (is_excluded_for_read_with_props(key, props)
+                    && self.can_read_related_record(target, col, held))
         };
         nested
             .iter()
