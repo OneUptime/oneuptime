@@ -213,6 +213,7 @@ impl DeliveryDispatch {
         }
         self.is_ended = true;
         let outcome = self.outcome.unwrap_or(outcome_if_not_marked);
+        self.log_send(outcome, self.failure_reason.as_deref());
         self.record_send(outcome, took);
         count(
             self.channel,
@@ -232,6 +233,22 @@ impl DeliveryDispatch {
         } else {
             DeliveryOutcome::Failed
         });
+    }
+
+    /// Writes to the log that it did not go out, with its channel, which the guide of OneUptime
+    /// Health has an administrator search for, and why, as its provider's code: not whom it was
+    /// for. An email's own sender says more of it than this.
+    fn log_send(&self, outcome: DeliveryOutcome, reason: Option<&str>) {
+        if outcome != DeliveryOutcome::Failed || self.channel == DeliveryChannel::Email {
+            return;
+        }
+        tracing::warn!(
+            provider = self.provider.as_str(),
+            project_id = self.project_id.as_deref(),
+            "A notification could not be sent. Its channel: {}. The reason: {}.",
+            self.channel.name(),
+            reason.unwrap_or("its provider gave none")
+        );
     }
 
     /// Records it in `notification.send.count`, and `took` in
@@ -335,13 +352,15 @@ pub fn count_not_sent(start: DeliveryDispatch) {
 /// and with no time of its own: `notification.send.duration` is how long
 /// providers take (`recordFailedBeforeSend`).
 pub fn count_failed_before_send(start: DeliveryDispatch, failure_reason: Option<String>) {
+    let failure_reason = failure_reason.filter(|code| reason::is_kept(code));
+    start.log_send(DeliveryOutcome::Failed, failure_reason.as_deref());
     start.record_send(DeliveryOutcome::Failed, None);
     count(
         start.channel,
         start.config,
         start.is_on_call_page,
         DeliveryOutcome::Failed,
-        failure_reason.filter(|code| reason::is_kept(code)),
+        failure_reason,
         start.project_id,
     );
 }
@@ -595,6 +614,31 @@ mod tests {
         failed.push((notification::DESTINATION, "direct_message"));
         assert_eq!(notification::SEND_COUNT.sum_of(&failed), 1.0);
         assert_eq!(notification::SEND_DURATION.count_of(&failed), 0);
+    }
+
+    #[test]
+    fn a_message_that_did_not_go_out_is_in_the_log_with_its_channel() {
+        let log = ou_testkit::CapturedLog::default();
+        let listening = log.listen();
+        let mut refused = DeliveryDispatch::start(DeliveryChannel::WhatsApp)
+            .via(DeliveryProvider::MetaWhatsApp)
+            .for_project(Some("p1"));
+        refused.set_failure_reason(Some("meta:131026".to_string()));
+        refused.end_as_sent(false);
+        refused.end_as_sent(false);
+        count_failed_before_send(DeliveryDispatch::start(DeliveryChannel::Telegram), None);
+        // What went out, what was held back on purpose, and an email, whose sender says more.
+        DeliveryDispatch::start(DeliveryChannel::WhatsApp).end_as_sent(true);
+        count_not_sent(DeliveryDispatch::start(DeliveryChannel::Telegram));
+        DeliveryDispatch::start(DeliveryChannel::Email).end_as_sent(false);
+        drop(listening);
+        assert_eq!(
+            log.lines(),
+            [
+                "WARN A notification could not be sent. Its channel: WhatsApp. The reason: meta:131026. provider=\"meta_whatsapp\" project_id=\"p1\"",
+                "WARN A notification could not be sent. Its channel: Telegram. The reason: its provider gave none. provider=\"none\"",
+            ]
+        );
     }
 
     #[test]

@@ -179,6 +179,11 @@ pub async fn read_key_check(pool: &PgPool, settings: &EncryptionSettings) -> &'s
             .map(|(_, result)| result.clone())
     };
     let result = read_for_health(pool, settings).await;
+    if let Some(why) = &result.reason {
+        tracing::warn!(
+            "AdminHealth: could not tell whether ENCRYPTION_SECRET is the key this database was encrypted with: {why}"
+        );
+    }
     // A sample (no check stored) is kept a minute; a stored check is read every time.
     let result = match (&result.sample, kept) {
         (Some(_), Some(kept)) => kept,

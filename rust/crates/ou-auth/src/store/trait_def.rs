@@ -386,6 +386,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
     ) -> Result<HashSet<String>, AuthError>;
 
+    /// The projects a global provider (`"GlobalSSO"` or `"GlobalOIDC"`) is attached to with teams
+    /// of another project, and how many of those each has.
+    async fn teams_of_other_projects(
+        &self,
+        _provider_type: &str,
+        _provider_id: &str,
+    ) -> Result<Vec<(String, i64)>, AuthError> {
+        Ok(Vec::new())
+    }
+
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
     async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
