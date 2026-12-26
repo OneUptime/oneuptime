@@ -282,6 +282,7 @@ mod tests {
             fields_to_scrub: ScrubFieldsTarget::Both,
             attribute_keys: Vec::new(),
             service_id: service_id.map(str::to_string),
+            service_name: None,
             sort_order: 0,
         }])
     }

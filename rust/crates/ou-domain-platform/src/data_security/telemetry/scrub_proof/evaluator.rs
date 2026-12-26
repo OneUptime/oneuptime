@@ -327,6 +327,7 @@ pub(super) fn compile_proof_rule(rule: &ScrubProofRule<'_>) -> Option<CompiledSc
         scrub_action,
         fields_to_scrub,
         service_id: (!rule.service_id.is_empty()).then(|| rule.service_id.to_string()),
+        service_name: None,
         attribute_keys: rule.attribute_keys.to_vec(),
         sort_order: 0,
     }])

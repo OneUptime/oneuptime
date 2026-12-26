@@ -102,6 +102,8 @@ pub const DATABASE_SERVER_ENTITY_TYPE: &str = "DatabaseServer";
 pub const RUM_APPLICATION_ENTITY_TYPE: &str = "RealUserMonitor";
 /// `ServiceType.Unknown`: a row filed under its project.
 pub const UNKNOWN_ENTITY_TYPE: &str = "Unknown";
+/// The attribute of a row filed under a `Service` that holds the name its telemetry came under.
+pub(crate) const SERVICE_NAME_STAMP: &str = "oneuptime.service.name";
 /// Hardcoded fallback retention days (`HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS`).
 pub const HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS: i64 = 15;
 /// The header a sender names the service of a batch whose resources name none in.
@@ -907,6 +909,6 @@ mod pg_store;
 mod resolver;
 
 pub use pg_store::PgTelemetryServiceStore;
-pub(crate) use resolver::truncate_utf16;
 use resolver::*;
 pub use resolver::{rum_client_kind_of_resource, TelemetryServiceResolver};
+pub(crate) use resolver::{same_text, truncate_utf16};

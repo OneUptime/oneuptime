@@ -2082,6 +2082,7 @@ pub(crate) fn log_scrub_rule(
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::Both,
         service_id: service_id.map(str::to_string),
+        service_name: None,
         attribute_keys: attribute_keys.iter().map(|key| key.to_string()).collect(),
         sort_order: 0,
     }

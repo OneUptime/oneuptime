@@ -5,6 +5,7 @@ use super::scrub_rules::compile_for_a_batch;
 use super::*;
 use crate::otlp_codec::{SentAs, SentAttributes};
 use crate::scrub_json_keys::{hide_every_text, HiddenNumbers};
+use crate::service_resolution::{same_text, SERVICE_ENTITY_TYPE, SERVICE_NAME_STAMP};
 use ou_config::js::utf16_len;
 use std::collections::BTreeSet;
 
@@ -444,6 +445,36 @@ pub fn correlation_id_attribute_keys(
     kept
 }
 
+/// The service a record is filed under, as the rules for one service are held to it.
+struct ServiceOfRecord {
+    id: String,
+    /// The name its telemetry came under, in lower case. None for a record that is filed under no
+    /// service.
+    name: Option<String>,
+}
+
+impl ServiceOfRecord {
+    /// The service of a record filed under `id`, read before any rule changes its attributes.
+    fn of(id: &str, entity_type: Option<&str>, attributes: &BTreeMap<String, String>) -> Self {
+        let name = attributes
+            .get(SERVICE_NAME_STAMP)
+            .filter(|_| entity_type == Some(SERVICE_ENTITY_TYPE));
+        Self {
+            id: id.to_string(),
+            name: name.map(|name| same_text(name)),
+        }
+    }
+
+    /// Whether `rule` reads its records: a rule for every service, for this one, or for one whose
+    /// telemetry came under the same name before it was deleted and added back (#20395).
+    fn is_read_by(&self, rule: &ScrubRule) -> bool {
+        let Some(id) = rule.service_id.as_deref().filter(|id| !id.is_empty()) else {
+            return true;
+        };
+        id == self.id || (self.name.is_some() && self.name == rule.service_name)
+    }
+}
+
 /// Fail-closed log scrubbing service.
 #[derive(Debug, Default)]
 pub struct LogScrubRuleService;
@@ -500,19 +531,20 @@ impl LogScrubRuleService {
             .unwrap_or_default();
         // The attributes holding the log's own session id, which its column keeps (#8924).
         let correlation_keys = correlation_id_attribute_keys(&log.attributes, &log.session_id, "");
+        let service = ServiceOfRecord::of(
+            &log.primary_entity_id,
+            log.primary_entity_type.as_deref(),
+            &log.attributes,
+        );
 
         // The Sensitive Attribute Keys rules read the keys of a body that is the JSON text of a
         // list or a map before any rule changes its text, whatever their scope says (#6513): every
         // text under a key that looks secret is hidden, inside a JSON text a string of it holds
         // too (#8993).
-        for compiled in
-            rules.iter().filter(|compiled| {
-                compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys
-                    && compiled.rule.service_id.as_ref().is_none_or(|service| {
-                        service.is_empty() || service == &log.primary_entity_id
-                    })
-            })
-        {
+        for compiled in rules.iter().filter(|compiled| {
+            compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys
+                && service.is_read_by(&compiled.rule)
+        }) {
             if !hidden.room.has_time() {
                 break;
             }
@@ -533,10 +565,8 @@ impl LogScrubRuleService {
         }
 
         for compiled in rules {
-            if let Some(svc_scope) = &compiled.rule.service_id {
-                if !svc_scope.is_empty() && svc_scope != &log.primary_entity_id {
-                    continue;
-                }
+            if !service.is_read_by(&compiled.rule) {
+                continue;
             }
             if !hidden.room.has_time() {
                 hide_log(log, &compiled.rule.id, &mut counts);
@@ -706,12 +736,15 @@ impl TraceScrubRuleService {
         };
         let correlation_keys =
             correlation_id_attribute_keys(&span.attributes, &span.session_id, &conversation_id);
+        let service = ServiceOfRecord::of(
+            &span.primary_entity_id,
+            span.primary_entity_type.as_deref(),
+            &span.attributes,
+        );
 
         for compiled in rules {
-            if let Some(svc_scope) = &compiled.rule.service_id {
-                if !svc_scope.is_empty() && svc_scope != &span.primary_entity_id {
-                    continue;
-                }
+            if !service.is_read_by(&compiled.rule) {
+                continue;
             }
             if !hidden.room.has_time() {
                 hide_span(span, &compiled.rule.id, &mut counts);
@@ -1330,6 +1363,7 @@ mod tests {
             fields_to_scrub: ScrubFieldsTarget::Both,
             attribute_keys: attribute_keys.into_iter().map(str::to_string).collect(),
             service_id: service_id.map(str::to_string),
+            service_name: None,
             sort_order: 0,
         };
         compile_scrub_rules(vec![rule]).remove(0)

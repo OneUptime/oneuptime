@@ -225,6 +225,7 @@ fn rule(pattern_type: ScrubPatternType, custom_regex: Option<String>) -> ScrubRu
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::All,
         service_id: None,
+        service_name: None,
         attribute_keys: Vec::new(),
         sort_order: 1,
     }

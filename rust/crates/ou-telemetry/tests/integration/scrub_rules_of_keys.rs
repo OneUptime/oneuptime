@@ -60,6 +60,7 @@ fn rule(pattern_type: ScrubPatternType, action: ScrubActionType, keys: &[&str]) 
         scrub_action: action,
         fields_to_scrub: ScrubFieldsTarget::Both,
         service_id: None,
+        service_name: None,
         attribute_keys: keys.iter().map(|key| (*key).to_string()).collect(),
         sort_order: 1,
     }

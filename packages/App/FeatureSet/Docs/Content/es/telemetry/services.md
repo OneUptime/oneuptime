@@ -106,7 +106,7 @@ Las reglas dan a los servicios nuevos sus etiquetas y propietarios al crearse, t
 Archive un servicio que ya no vigila pero cuyo historial quiere conservar. Un servicio archivado se oculta en **Todos los servicios**, pero sigue recibiendo telemetría. Archívelo desde su página **Ajustes**, o seleccione varios en la lista. Para recuperar uno, abra **Servicios → Avanzado → Archivado**.
 
 > [!WARNING]
-> Eliminar un servicio también elimina sus source maps, y las reglas de canalización de métricas y los presupuestos de coste de LLM definidos para él. Si OneUptime sigue recibiendo su telemetría, el servicio se vuelve a crear, sin las etiquetas, los propietarios y los ajustes que le dio. Para quitarlo de la lista y conservarlo todo, archívelo en su lugar.
+> Eliminar un servicio también elimina sus source maps, y las reglas de canalización de métricas y los presupuestos de coste de LLM definidos para él. Si OneUptime sigue recibiendo su telemetría, el servicio se vuelve a crear, sin las etiquetas, los propietarios y los ajustes que le dio. Las [reglas de depuración](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles) definidas para él se conservan y depuran esa telemetría como antes. Para quitarlo de la lista y conservarlo todo, archívelo en su lugar.
 
 ## Solución de problemas
 

@@ -93,6 +93,9 @@ pub struct ScrubRule {
     pub fields_to_scrub: ScrubFieldsTarget,
     /// Optional service ID scope (only scrubs records belonging to this service).
     pub service_id: Option<String>,
+    /// The name that service's telemetry comes under, in lower case. When the service was deleted
+    /// and telemetry added it back, it has another ID, and the rule is for it still.
+    pub service_name: Option<String>,
     /// Explicit attribute key names (required for `NamedKeys`; optional narrowing for pattern rules).
     pub attribute_keys: Vec<String>,
     /// Evaluation sort order ascending.
@@ -103,7 +106,8 @@ impl ScrubRule {
     /// About how much memory it takes.
     fn bytes(&self) -> usize {
         let texts = [&self.id, &self.name].into_iter();
-        let texts = texts.chain(&self.custom_regex).chain(&self.attribute_keys);
+        let texts = texts.chain(&self.custom_regex).chain(&self.service_name);
+        let texts = texts.chain(&self.attribute_keys);
         let texts: usize = texts.map(|text| size_of::<String>() + text.len()).sum();
         size_of::<Self>() + texts
     }

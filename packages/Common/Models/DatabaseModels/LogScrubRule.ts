@@ -390,8 +390,12 @@ export default class LogScrubRule extends BaseModel {
    * The service whose logs the rule scrubs (#10433): a rule for one service
    * scrubs the logs that service sends and no other's, as a metric pipeline
    * rule for a service does. None for every service and app of the project,
-   * as every rule saved before a rule could name one. A rule goes with its
-   * service when the service is deleted: no log of it is left to scrub.
+   * as every rule saved before a rule could name one.
+   *
+   * A rule outlives its service (#20395). The database holds no foreign key
+   * for it, whatever onDelete says below: it keeps the name the service's
+   * logs came under on the rule, and gives the rule to the service that has
+   * the name next (the migration KeepScrubRulesOfDeletedServices).
    */
   @ColumnAccessControl({
     create: [

@@ -503,6 +503,7 @@ async fn otlp_http_all_signals_prefixes_encodings_and_error_codes() -> TestResul
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
+            service_name: None,
             attribute_keys: vec![],
             sort_order: 1,
         }],
@@ -2223,6 +2224,7 @@ async fn a_hash_rule_keeps_nothing_of_what_it_hid() -> TestResult {
         scrub_action: ScrubActionType::Hash,
         fields_to_scrub: ScrubFieldsTarget::Both,
         service_id: None,
+        service_name: None,
         attribute_keys: keys,
         sort_order: 1,
     };
@@ -2686,6 +2688,7 @@ async fn a4_t4_03_llm_enrichment_runs_before_trace_drop_filters_and_recomputes_p
             fields_to_scrub: ScrubFieldsTarget::All,
             sort_order: 1,
             service_id: None,
+            service_name: None,
             attribute_keys: Vec::new(),
         }],
     );

@@ -106,7 +106,7 @@ Rules give new services their labels and owners as they are created, discovered 
 Archive a service you no longer watch but whose history you want to keep. An archived service is hidden from **All Services**, but it keeps collecting telemetry. Archive it from its **Settings** page, or select several in the list. To bring one back, open **Services → Advanced → Archived**.
 
 > [!WARNING]
-> Deleting a service also deletes its source maps, and the metric pipeline rules and LLM cost budgets set for it. If OneUptime still receives its telemetry, the service is added back, without the labels, owners and settings you gave it. To take it off the list and keep everything, archive it instead.
+> Deleting a service also deletes its source maps, and the metric pipeline rules and LLM cost budgets set for it. If OneUptime still receives its telemetry, the service is added back, without the labels, owners and settings you gave it. The [scrub rules](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data) for it stay, and scrub that telemetry as before. To take it off the list and keep everything, archive it instead.
 
 ## Troubleshooting
 
