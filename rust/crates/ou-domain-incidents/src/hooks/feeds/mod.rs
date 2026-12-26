@@ -5,7 +5,8 @@
 //! Wires:
 //! - Follow-up job enqueues onto PostgreSQL `"ou_jobs"` (`QueueName::RecordCreatedFollowUp`):
 //!   `RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, `RecordStateChangeSteps`,
-//!   `EpisodeMembersAddedPost`, `RecordChangedPaging`, and `DeclaredAlertsFollowUp`.
+//!   `EpisodeMembersAddedPost`, `RecordChangedPaging`, `DeclaredAlertsFollowUp`, and
+//!   `RecordVideoCalls`.
 //! - Immediate activity feed entries on `IncidentFeed`, `AlertFeed`, `IncidentEpisodeFeed`,
 //!   `AlertEpisodeFeed`, `ScheduledMaintenanceFeed`, and `OnCallDutyPolicyFeed` for creates,
 //!   state changes, edits, owners added/removed, internal notes, episode members, and on-call

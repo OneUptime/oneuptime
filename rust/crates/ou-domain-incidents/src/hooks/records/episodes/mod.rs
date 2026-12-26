@@ -1145,8 +1145,7 @@ impl ModelHooks for EpisodeHooks {
     ) -> Result<(), DbError> {
         // A state the update wrote is a change of the episode's state, recorded on its
         // timeline, which moves its members as every change of its state does.
-        let _ = self
-            .episode
+        self.episode
             .state_written_by_update()
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
