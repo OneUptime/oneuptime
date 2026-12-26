@@ -254,6 +254,7 @@ fn init_log_file_tracing(path: PathBuf) {
         .with_ansi(false)
         .with_writer(move || LogFile { path: path.clone() })
         .try_init();
+    ou_http_kit::warn_if_nothing_is_checked();
 }
 
 /// One event's lines, appended to the log file.

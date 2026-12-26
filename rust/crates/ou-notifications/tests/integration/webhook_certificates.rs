@@ -3,7 +3,7 @@
 //! HTTPS receiver presenting a certificate a CA made for the test signed, and nothing sent where
 //! the certificate is refused, which says why.
 
-use ou_http_kit::testing::TestCa;
+use ou_http_kit::testing::{run_again, TestCa};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{
     send_signed_webhook_checked, CertificateRefusal, CheckedWebhookDelivery,
@@ -97,5 +97,33 @@ async fn a_certificate_for_another_host_is_refused_whoever_signed_it() -> TestRe
     let sent = send(&url, &WebhookCertificateCheck::Skipped).await?;
     assert!(sent.delivery.delivered);
     assert_eq!(taken.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// Set in the child: where the receiver takes webhooks.
+const RECEIVER: &str = "OU_TEST_WEBHOOK_RECEIVER";
+
+/// With `NODE_TLS_REJECT_UNAUTHORIZED=0` an on-call rule's webhook goes to a receiver with any
+/// certificate, and so does one of a step that names a CA (#17957).
+#[tokio::test]
+async fn where_no_certificate_is_checked_every_receiver_gets_its_webhook() -> TestResult {
+    let ca = TestCa::new("Webhook Receivers CA")?;
+    if let Ok(url) = std::env::var(RECEIVER) {
+        let by_another = WebhookCertificateCheck::ByCaCertificate(ca.pem());
+        for check in [WebhookCertificateCheck::AsEveryRequest, by_another] {
+            let sent = send(&url, &check).await?;
+            assert!(sent.delivery.delivered, "{:?}", sent.delivery.error);
+        }
+        return Ok(());
+    }
+    let (base, taken) = https_server(&ca, &["hooks.example.com"]).await?;
+    let set = [
+        (RECEIVER, format!("{base}/hooks").into()),
+        ("NODE_TLS_REJECT_UNAUTHORIZED", "0".into()),
+    ];
+    let test =
+        "webhook_certificates::where_no_certificate_is_checked_every_receiver_gets_its_webhook";
+    run_again(test, &set, &[]).await?;
+    assert_eq!(taken.load(Ordering::SeqCst), 2);
     Ok(())
 }

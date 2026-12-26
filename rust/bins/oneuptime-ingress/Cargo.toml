@@ -16,3 +16,6 @@ features = ["testing"]
 ou-ingress.workspace = true
 ou-runtime.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+ou-http-kit.workspace = true

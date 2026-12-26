@@ -166,8 +166,7 @@ pub struct ProcessSample {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessConfig {
-    /// `NODE_TLS_REJECT_UNAUTHORIZED=0` turned TLS verification off. This
-    /// release's processes turn nothing off for it.
+    /// `NODE_TLS_REJECT_UNAUTHORIZED=0` turned TLS verification off.
     pub is_tls_verify_disabled: bool,
     /// `ENCRYPTION_SECRET` unset, or a value this repository ships.
     pub is_encryption_secret_shipped: bool,

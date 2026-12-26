@@ -176,7 +176,7 @@ impl ProviderAnswer {
 /// The client the providers' APIs are asked with: through the outbound proxy, trusting this
 /// process's roots, as every other request of the server is, and never redirected.
 fn client() -> Result<Client, String> {
-    let tls = node_tls_config(CertificateCheck::Required)
+    let tls = node_tls_config(CertificateCheck::of_process())
         .map_err(|err| format!("The DNS provider's HTTP client could not be set up: {err}"))?;
     through_the_outbound_proxy(tls.onto(Client::builder()))
         .redirect(redirect::Policy::none())

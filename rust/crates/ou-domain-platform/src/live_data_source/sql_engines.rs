@@ -9,8 +9,10 @@ use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
 use ou_database_agent::statements::SqlReadOnlyDialect;
-use ou_http_kit::client::{send_pinned_request, RetryConfig};
-use ou_http_kit::{behind_a_port, connect_to_one_of, AnswerSize, CountedAnswers};
+use ou_http_kit::client::{HttpClientError, PinnedRequest, RetryConfig};
+use ou_http_kit::{
+    behind_a_port, connect_to_one_of, AnswerSize, CertificateCheck, CountedAnswers, TlsOptions,
+};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
@@ -39,6 +41,7 @@ pub(super) struct PinnedHttpRequest<'a> {
     pub(super) body: Option<Bytes>,
     pub(super) timeout: Duration,
     pub(super) include_default_auth: bool,
+    pub(super) certificate_check: CertificateCheck,
 }
 
 impl LiveDataSourceExecutor {
@@ -60,6 +63,7 @@ impl LiveDataSourceExecutor {
                 body,
                 timeout,
                 include_default_auth: true,
+                certificate_check: CertificateCheck::of_process(),
             },
         )
         .await
@@ -77,6 +81,7 @@ impl LiveDataSourceExecutor {
             body,
             timeout,
             include_default_auth,
+            certificate_check,
         } = req;
         let (_parsed_url, resolved_ips) = resolve_and_validate_url(url, &self.ssrf_policy).await?;
         let mut headers = if include_default_auth {
@@ -95,21 +100,22 @@ impl LiveDataSourceExecutor {
             max_attempts: 1,
             ..RetryConfig::default()
         };
-        let resp = tokio::time::timeout(
-            timeout,
-            send_pinned_request(
-                &self.ssrf_policy,
-                &retry,
-                method,
-                url,
-                resolved_ips,
-                headers,
-                body,
-            ),
-        )
-        .await
-        .map_err(|_| "Request to data source timed out.".to_string())?
-        .map_err(|err| format!("Data source request failed: {err}"))?;
+        let request = PinnedRequest {
+            method,
+            url,
+            resolved_ips,
+            headers,
+            body,
+            certificate_check,
+            tls_options: TlsOptions::default(),
+        };
+        let resp = tokio::time::timeout(timeout, request.send(&self.ssrf_policy, &retry))
+            .await
+            .map_err(|_| "Request to data source timed out.".to_string())?
+            .map_err(|err| {
+                let err = HttpClientError::from(err);
+                format!("Data source request failed: {err}")
+            })?;
         Ok((resp.status.as_u16(), resp.body))
     }
 
@@ -509,6 +515,15 @@ impl LiveDataSourceExecutor {
         Ok(format!("{scheme}://{host}:{port}"))
     }
 
+    /// Always checked, unless the data source's options switch that off, as Node's connector had
+    /// it.
+    fn clickhouse_certificate_check(source: &DataSourceRecord) -> CertificateCheck {
+        match option_bool(source.additional_options.as_ref(), "sslRejectUnauthorized") {
+            Some(false) => CertificateCheck::Skipped,
+            _ => CertificateCheck::Required,
+        }
+    }
+
     pub(super) fn clickhouse_auth_headers(
         &self,
         source: &DataSourceRecord,
@@ -549,6 +564,7 @@ impl LiveDataSourceExecutor {
                     body: Some(Bytes::from_static(b"SELECT 1")),
                     timeout: self.connect_timeout,
                     include_default_auth: false,
+                    certificate_check: Self::clickhouse_certificate_check(source),
                 },
             )
             .await?;
@@ -601,6 +617,7 @@ impl LiveDataSourceExecutor {
                     body: Some(Bytes::from(query_body)),
                     timeout: self.query_timeout,
                     include_default_auth: false,
+                    certificate_check: Self::clickhouse_certificate_check(source),
                 },
             )
             .await?;
@@ -1422,6 +1439,7 @@ mod tests {
     use chrono::TimeZone as _;
     use ou_http_kit::SsrfPolicy;
     use ou_testkit::{FreshMySql, MySqlLogin};
+    use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -1649,6 +1667,36 @@ mod tests {
             let table = exec.query_mysql(&source, &request).await?;
             assert_eq!(table.result["rows"], json!([{ "answer": "1" }]));
             assert_eq!(database.signed_in(), 2);
+        }
+        Ok(())
+    }
+
+    /// A ClickHouse data source says itself whether its certificate is checked: it is, unless its
+    /// option `sslRejectUnauthorized` is `false`.
+    #[tokio::test]
+    async fn a_clickhouse_data_source_says_whether_its_certificate_is_checked() -> TestResult {
+        let certificate = Certificate::self_signed(Wanted::default()).map_err(|e| e.to_string())?;
+        let context = Speaks::Tls13.server(&certificate, None);
+        let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n";
+        let server = Server::answering(context.map_err(|e| e.to_string())?, answer).await;
+        let server = server.map_err(|e| e.to_string())?;
+        let mut source = base_source("ClickHouse", "");
+        source.database_host = Some("127.0.0.1".to_string());
+        source.database_port = Some(server.port());
+        for (options, is_taken) in [
+            (
+                json!({ "sslEnabled": true, "sslRejectUnauthorized": false }),
+                true,
+            ),
+            (
+                json!({ "sslEnabled": true, "sslRejectUnauthorized": true }),
+                false,
+            ),
+            (json!({ "sslEnabled": true }), false),
+        ] {
+            source.additional_options = Some(options.clone());
+            let answered = permissive_executor(10_000).test_clickhouse(&source).await;
+            assert_eq!(answered.is_ok(), is_taken, "{options}: {answered:?}");
         }
         Ok(())
     }
