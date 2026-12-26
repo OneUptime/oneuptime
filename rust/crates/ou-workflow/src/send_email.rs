@@ -16,7 +16,8 @@ use serde_json::{json, Map, Value};
 
 use crate::approval_cards::fit_text_to_length;
 use crate::egress_target::allowed_server_addresses;
-use crate::live_integration::{optional_str, required_str};
+use crate::live_integration::optional_str;
+use crate::message_settings::required_setting;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
@@ -24,6 +25,81 @@ use crate::types::WorkflowError;
 const SMTP_TIME: Duration = Duration::from_secs(15);
 /// How much is said of what could not be read as an address.
 const MAX_UNREAD_CHARS: usize = 500;
+
+/// The settings of a Send Email step.
+pub(crate) struct EmailSettings {
+    to: String,
+    from: String,
+    from_name: Option<String>,
+    reply_to: Option<String>,
+    subject: String,
+    html: String,
+    /// The mail server it names; none when something else is to send its email.
+    server: Option<MailServer>,
+}
+
+/// A mail server, and the login for it.
+struct MailServer {
+    host: String,
+    port: u16,
+    is_secure: bool,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+impl EmailSettings {
+    /// The settings in `args`, or what is wrong with the first that cannot work.
+    pub(crate) fn read(
+        args: &Map<String, Value>,
+        needs_mail_server: bool,
+    ) -> Result<Self, WorkflowError> {
+        let required = |keys: &[&str], name| required_setting(args, keys, name, "Send Email");
+        let to = required(&["to", "toEmail"], "To Email")?;
+        let from = required(&["from", "fromEmail"], "From Email")?;
+        let host = ["smtp-host", "smtpHost"];
+        let server = if needs_mail_server || optional_str(args, &host).is_some() {
+            Some(MailServer::read(required(&host, "SMTP HOST")?, args)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            to,
+            from,
+            from_name: optional_str(args, &["from-name", "fromName"]),
+            reply_to: optional_str(args, &["reply-to", "replyTo"]),
+            subject: optional_str(args, &["subject"]).unwrap_or_default(),
+            // The Builder saves the body under `email-body`; workflows written by hand may
+            // have it under another name.
+            html: optional_str(args, &["email-body", "body", "html", "text"]).unwrap_or_default(),
+            server,
+        })
+    }
+}
+
+impl MailServer {
+    /// The mail server at `host`, with the port and the login in `args`.
+    fn read(host: String, args: &Map<String, Value>) -> Result<Self, WorkflowError> {
+        // TLS from the start only when the step asks for it; else STARTTLS when the server
+        // offers it, as Node does it.
+        let is_secure = match args.get("secure") {
+            Some(Value::Bool(secure)) => *secure,
+            Some(Value::String(secure)) => secure.trim().eq_ignore_ascii_case("true"),
+            Some(Value::Number(secure)) => secure.as_i64() == Some(1),
+            _ => false,
+        };
+        Ok(Self {
+            // An IPv6 address is usually written in brackets next to a port.
+            host: host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned(),
+            port: smtp_port(args)?,
+            is_secure,
+            username: optional_str(args, &["smtp-username", "smtpUsername"]),
+            password: optional_str(args, &["smtp-password", "smtpPassword"]),
+        })
+    }
+}
 
 /// What a Send Email step sends with.
 pub(crate) struct EmailSender<'a> {
@@ -35,30 +111,26 @@ pub(crate) struct EmailSender<'a> {
 }
 
 impl EmailSender<'_> {
-    /// Sends the email of a step with `args`, and says in `logs` who did not get it.
+    /// Sends a step's `email`, and says in `logs` who did not get it.
     pub(crate) async fn send(
         &self,
-        args: &Map<String, Value>,
+        email: &EmailSettings,
         logs: &mut StepLog,
     ) -> Result<Value, WorkflowError> {
-        let to = required_str(args, &["to", "toEmail"])?;
-        let from = required_str(args, &["from", "fromEmail"])?;
-        for part in unread_addresses("To", &to)? {
+        for part in unread_addresses("To", &email.to)? {
             logs.push(format!(
                 "{part} in To could not be read as an email address, so nothing was sent to it."
             ));
         }
-        unread_addresses("From", &from)?;
+        unread_addresses("From", &email.from)?;
         let message = EmailMessage {
-            to,
+            to: email.to.clone(),
             cc: Vec::new(),
-            from_email: from,
-            from_name: optional_str(args, &["from-name", "fromName"]),
-            reply_to: optional_str(args, &["reply-to", "replyTo"]),
-            subject: optional_str(args, &["subject"]).unwrap_or_default(),
-            // The Builder saves the body under `email-body`; workflows written by hand may
-            // have it under another name.
-            html: optional_str(args, &["email-body", "body", "html", "text"]).unwrap_or_default(),
+            from_email: email.from.clone(),
+            from_name: email.from_name.clone(),
+            reply_to: email.reply_to.clone(),
+            subject: email.subject.clone(),
+            html: email.html.clone(),
             text: None,
             inline_images: Vec::new(),
             attachments: Vec::new(),
@@ -66,10 +138,8 @@ impl EmailSender<'_> {
             idempotency_key: None,
         };
 
-        if let Some(host) = optional_str(args, &["smtp-host", "smtpHost"]) {
-            // An IPv6 address is usually written in brackets next to a port.
-            let host = host.trim_start_matches('[').trim_end_matches(']');
-            let transport = self.mail_server(host.to_owned(), args).await?;
+        if let Some(server) = &email.server {
+            let transport = self.transport_of(server).await?;
             let sent = transport
                 .deliver(&message)
                 .await
@@ -84,8 +154,8 @@ impl EmailSender<'_> {
         }
 
         let Some(transport) = self.default_transport else {
-            return Err(WorkflowError::BadData(
-                "smtp-host is required when no global mail transport is configured".to_owned(),
+            return Err(WorkflowError::ServiceUnavailable(
+                "No mail server is set up to send the email.".to_owned(),
             ));
         };
         let message_id = transport
@@ -96,34 +166,13 @@ impl EmailSender<'_> {
         Ok(sent_answer(transport.provider_name(), message_id))
     }
 
-    /// The mail server at `host`, with the port and the login the step gives.
-    async fn mail_server(
-        &self,
-        host: String,
-        args: &Map<String, Value>,
-    ) -> Result<SmtpTransport, WorkflowError> {
-        let port = smtp_port(args)?;
-        let addresses = allowed_server_addresses(
-            SMTP_SERVER_LABEL,
-            (&host, port),
-            self.policy,
-            self.dns_lookup,
-        )
-        .await
-        .map_err(WorkflowError::BadData)?;
-        // TLS from the start only when the step asks for it; else STARTTLS when the server
-        // offers it, as Node does it.
-        let is_secure = match args.get("secure") {
-            Some(Value::Bool(secure)) => *secure,
-            Some(Value::String(secure)) => secure.trim().eq_ignore_ascii_case("true"),
-            Some(Value::Number(secure)) => secure.as_i64() == Some(1),
-            _ => false,
-        };
-        let auth = match (
-            optional_str(args, &["smtp-username", "smtpUsername"]),
-            optional_str(args, &["smtp-password", "smtpPassword"]),
-        ) {
-            (Some(username), Some(password)) => SmtpAuth::Plain { username, password },
+    /// What sends through `server`, or why nothing may.
+    async fn transport_of(&self, server: &MailServer) -> Result<SmtpTransport, WorkflowError> {
+        let auth = match (&server.username, &server.password) {
+            (Some(username), Some(password)) => SmtpAuth::Plain {
+                username: username.clone(),
+                password: password.clone(),
+            },
             (None, None) => SmtpAuth::None,
             _ => {
                 return Err(WorkflowError::BadData(
@@ -131,11 +180,19 @@ impl EmailSender<'_> {
                 ));
             }
         };
+        let addresses = allowed_server_addresses(
+            SMTP_SERVER_LABEL,
+            (&server.host, server.port),
+            self.policy,
+            self.dns_lookup,
+        )
+        .await
+        .map_err(WorkflowError::BadData)?;
         Ok(SmtpTransport {
-            host,
-            port,
+            host: server.host.clone(),
+            port: server.port,
             pinned_addresses: addresses,
-            tls_mode: if is_secure {
+            tls_mode: if server.is_secure {
                 SmtpTlsMode::ImplicitTls
             } else {
                 SmtpTlsMode::None
@@ -162,18 +219,14 @@ fn sent_answer(provider: &str, message_id: Option<String>) -> Value {
 
 /// The port the step names, a number or a text that begins with one.
 fn smtp_port(args: &Map<String, Value>) -> Result<u16, WorkflowError> {
-    let port = match args.get("smtp-port").or_else(|| args.get("smtpPort")) {
-        Some(Value::Number(port)) => port.as_f64(),
-        Some(Value::String(port)) => js::parse_int_i64(port).map(|port| port as f64),
-        _ => None,
-    };
-    let Some(port) = port.filter(|port| *port != 0.0) else {
-        return Err(WorkflowError::BadData("SMTP Port not found".to_owned()));
-    };
-    if port.fract() != 0.0 || !(1.0..=f64::from(u16::MAX)).contains(&port) {
-        return Err(WorkflowError::BadData(format!("Invalid smtp-port: {port}")));
-    }
-    Ok(port as u16)
+    let keys = ["smtp-port", "smtpPort"];
+    let named = required_setting(args, &keys, "SMTP Port", "Send Email")?;
+    js::parse_int_i64(&named)
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| {
+            WorkflowError::BadData("SMTP Port must be a number between 1 and 65535.".to_owned())
+        })
 }
 
 /// The parts of `text`, the setting `field` of the step, that hold no address, each in quotes.
