@@ -879,61 +879,38 @@ impl JsValue {
     /// `assertNoFunctions` names it from `path`: `path.key` in an object,
     /// `path[i]` in an array. Cycle-safe.
     pub fn function_path(&self, path: &str) -> Option<String> {
-        let mut seen = HashSet::new();
-        self.function_path_inner(path, &mut seen, 0)
+        let steps = self.steps_to_function(&mut HashSet::new(), 0)?;
+        (!steps.is_empty()).then(|| path.to_string() + &steps.into_iter().rev().collect::<String>())
     }
 
+    /// The steps from this value to the first function in it, the last one
+    /// first; none from a function itself. They are written on the way back
+    /// from the function, not for every value looked into.
+    ///
     /// Each array and object is looked into once: one held in many places
     /// (`a = [a, a]`, again and again) has as many paths to it as it has
     /// places, which a walk of every path would follow for ever. Nothing
     /// deeper than [`MAX_VALUE_DEPTH`] is looked into: a copy fails there.
-    pub(super) fn function_path_inner(
-        &self,
-        path: &str,
-        seen: &mut HashSet<usize>,
-        depth: usize,
-    ) -> Option<String> {
-        if depth >= MAX_VALUE_DEPTH {
-            return None;
-        }
-        match self {
-            Self::Array(cell) => {
-                if !seen.insert(cell.addr()) {
-                    return None;
-                }
+    fn steps_to_function(&self, seen: &mut HashSet<usize>, depth: usize) -> Option<Vec<String>> {
+        let (mut steps, step) = match self {
+            Self::Array(cell) if depth < MAX_VALUE_DEPTH && seen.insert(cell.addr()) => {
                 let items = cell.snapshot();
-                items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| item.may_hold_a_function())
-                    .find_map(|(index, item)| {
-                        let place = format!("{path}[{index}]");
-                        if item.is_function() {
-                            Some(place)
-                        } else {
-                            item.function_path_inner(&place, seen, depth + 1)
-                        }
-                    })
+                items.iter().enumerate().find_map(|(index, item)| {
+                    let steps = item.steps_to_function(seen, depth + 1)?;
+                    Some((steps, format!("[{index}]")))
+                })?
             }
-            Self::Object(cell) => {
-                if !seen.insert(cell.addr()) {
-                    return None;
-                }
+            Self::Object(cell) if depth < MAX_VALUE_DEPTH && seen.insert(cell.addr()) => {
                 let entries = cell.lock().enumerable_entries_cloned();
-                entries
-                    .iter()
-                    .filter(|(_, item)| item.may_hold_a_function())
-                    .find_map(|(key, item)| {
-                        let place = format!("{path}.{key}");
-                        if item.is_function() {
-                            Some(place)
-                        } else {
-                            item.function_path_inner(&place, seen, depth + 1)
-                        }
-                    })
+                entries.iter().find_map(|(key, item)| {
+                    let steps = item.steps_to_function(seen, depth + 1)?;
+                    Some((steps, format!(".{key}")))
+                })?
             }
-            _ => None,
-        }
+            _ => return self.is_function().then(Vec::new),
+        };
+        steps.push(step);
+        Some(steps)
     }
 
     /// Whether this value is an object to JavaScript: no primitive.
@@ -953,10 +930,6 @@ impl JsValue {
     /// Whether `typeof` this value is `"function"`.
     pub fn is_function(&self) -> bool {
         self.type_of() == "function"
-    }
-
-    pub(super) fn may_hold_a_function(&self) -> bool {
-        self.is_function() || matches!(self, Self::Array(_) | Self::Object(_))
     }
 
     /// Converts a `serde_json::Value` into a `JsValue`.
