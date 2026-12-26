@@ -40,8 +40,11 @@ export enum PingFallbackCause {
 }
 
 export default interface PingFallback {
-  // The TCP port the check connected to instead of pinging.
-  port: number;
+  /*
+   * The TCP port the check connected to instead of pinging. None in the
+   * result of a network device whose probe, from before 18.8.0, did not try.
+   */
+  port?: number | undefined;
   cause: PingFallbackCause;
   /*
    * What the probe's ICMP self-check found, as the probe says it. Empty in
@@ -70,15 +73,16 @@ export class PingFallbackUtil {
     }
 
     const json: JSONObject = value as JSONObject;
-    const port: unknown = json["port"];
+    const port: unknown = json["port"] ?? undefined;
     const cause: unknown = json["cause"];
     const reason: unknown = json["reason"];
 
     if (
-      typeof port !== "number" ||
-      !Number.isInteger(port) ||
-      port < 1 ||
-      port > 65535
+      port !== undefined &&
+      (typeof port !== "number" ||
+        !Number.isInteger(port) ||
+        port < 1 ||
+        port > 65535)
     ) {
       return undefined;
     }
@@ -90,7 +94,7 @@ export class PingFallbackUtil {
     }
 
     return {
-      port: port,
+      ...(port === undefined ? {} : { port: port }),
       cause: cause as PingFallbackCause,
       reason:
         typeof reason === "string"
@@ -122,7 +126,7 @@ export class PingFallbackUtil {
     }
 
     return {
-      port: fallback.port,
+      ...(fallback.port === undefined ? {} : { port: fallback.port }),
       cause: fallback.cause,
       reason: data.isGlobalProbe === false ? fallback.reason : "",
       ...(data.isGlobalProbe === true ? { isGlobalProbe: true } : {}),

@@ -166,6 +166,8 @@ Ping मॉनिटर बॉक्स टिक करने पर **Ping fro
 
 प्रोब उन IPv4 डिवाइसों को, जिनके पोल एक साथ शुरू होते हैं, एक ही `fping` प्रोसेस से पिंग करता है, और हर डिवाइस को एक सेकंड के अंतर पर वही दो एको भेजता है जो `ping` भेजता। जो डिवाइस किसी का जवाब नहीं देता, उसे ऑपरेटिंग सिस्टम के `ping` से फिर से पिंग किया जाता है, जो वजह बताता है। होस्ट नेम या IPv6 पते से दिए गए डिवाइस, और बिना `fping` वाले प्रोब के सभी डिवाइस, `ping` से पिंग किए जाते हैं, जिसमें प्रोब का CPU ज़्यादा लगता है।
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | परिणाम | केवल-Ping डिवाइस | SNMP क्रेडेंशियल वाला डिवाइस |
 | --- | --- | --- |
 | स्थिति (Up या Down) | Ping से | Ping या वॉक से: किसी एक का जवाब काफ़ी है |
@@ -1240,6 +1242,8 @@ PDF में होता है:
 - **कोई प्रोब नहीं**: एक प्रोब असाइन करें, या **Polling Enabled** फिर से चालू करें। तब तक डिवाइस को कुछ पोल नहीं करता।
 - **कोई मॉनिटर नहीं**: डिवाइस [बाउंड-मॉनिटर ओवरराइड](#बाउंड-मॉनिटर-ओवरराइड) पर है और कुछ भी बाउंड नहीं है। एक मॉनिटर बाँधें, या उसके प्रोब से उसे Ping कराने के लिए **Switch to Probe Polling** इस्तेमाल करें।
 - कोई क्वालिफ़ायर ही नहीं: डिवाइस के पास प्रोब है और वह अपने पहले पोल का इंतज़ार कर रहा है। बड़े बेड़े पर प्रोब हर चक्र में सीमित संख्या में डिवाइस देता है, इसलिए पहले पोल में डिवाइस के अंतराल से ज़्यादा समय लग सकता है।
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 अगर कोई केवल-Ping डिवाइस घंटों लंबित रहता है जबकि उसी प्रोब पर क्रेडेंशियल वाले डिवाइस ठीक हैं, तो उस प्रोब का संस्करण जाँचें। Ping-पहले पोलिंग से पहले का प्रोब किसी डिवाइस को Ping नहीं कर सकता, और उसे बिना क्रेडेंशियल का डिवाइस सौंपने से वह डिफ़ॉल्ट कम्युनिटी से वॉक करेगा और एक स्वस्थ डिवाइस को Down बताएगा। इसलिए सर्वर पुराने प्रोब से केवल-Ping डिवाइस रोक लेता है और हर बैच में एक चेतावनी लॉग करता है जिसमें प्रोब का नाम और रोके गए डिवाइसों की संख्या होती है। वे डिवाइस प्रोब अपग्रेड होने तक लंबित रहते हैं, साफ़ तौर पर इंतज़ार करते हुए और कभी ग़लती से Down नहीं; फिर वे अगले चक्र पर बिना कुछ और किए रिपोर्ट करने लगते हैं।
 :::

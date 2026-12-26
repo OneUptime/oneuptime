@@ -936,10 +936,13 @@ export default class MonitorOverviewPresentationUtil {
         (input.probes !== null &&
           input.probes.enabledCount > 0 &&
           input.probes.disconnectedCount === input.probes.enabledCount));
-    const noProbeCanCheckReason: string | null =
-      isProbeCheck && !isNoProbeEnabled && !isAllProbesDisconnected
-        ? input.probeFlags.noProbeCanCheckReason?.trim() || null
-        : null;
+    // The probe that polls a network device is the device's, not the monitor's.
+    const hasProbe: boolean =
+      family === MonitorOverviewFamily.NetworkDevice ||
+      (isProbeCheck && !isNoProbeEnabled && !isAllProbesDisconnected);
+    const noProbeCanCheckReason: string | null = hasProbe
+      ? input.probeFlags.noProbeCanCheckReason?.trim() || null
+      : null;
     const isNotChecking: boolean =
       isNoProbeEnabled ||
       isAllProbesDisconnected ||
@@ -1728,10 +1731,10 @@ export default class MonitorOverviewPresentationUtil {
           { reason: data.context.noProbeCanCheckReason },
         ),
         lastKnownStatus: data.lastKnownStatus,
-        callToAction: {
-          text: t.translateTemplate("Check probes"),
-          linkKey: "probes",
-        },
+        callToAction:
+          data.context.family === MonitorOverviewFamily.NetworkDevice
+            ? undefined
+            : { text: t.translateTemplate("Check probes"), linkKey: "probes" },
       };
     }
 

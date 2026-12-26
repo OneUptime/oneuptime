@@ -933,11 +933,14 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         Some(9)
     );
 
-    sqlx::query(r#"UPDATE "NetworkDevice" SET "lastPolledAt" = $2 WHERE "_id" = $1"#)
-        .bind(device_id)
-        .bind(now - ChronoDuration::minutes(20))
-        .execute(&pg.pool)
-        .await?;
+    sqlx::query(
+        r#"UPDATE "NetworkDevice" SET "lastPolledAt" = $2, "lastPollReceivedAt" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(device_id)
+    .bind(now - ChronoDuration::minutes(20))
+    .execute(&pg.pool)
+    .await?;
     let cov = ReceivingCoverage::new(pg.pool.clone());
     let cache = LocalCacheBackend::new(256);
     let sweep1 =

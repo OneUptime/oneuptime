@@ -166,6 +166,8 @@ flowchart TB
 
 Зонд пингует IPv4-устройства, опросы которых начинаются одновременно, из одного процесса `fping`, отправляя каждому те же два эхо-запроса с интервалом в секунду, что и `ping`. Устройство, не ответившее ни на один, пингуется ещё раз через `ping` операционной системы, который сообщает причину. Устройства, заданные именем хоста или IPv6-адресом, и все устройства на зонде без `fping` пингуются через `ping`, что стоит зонду больше CPU.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | Результат | Устройство только с ping | Устройство с учётными данными SNMP |
 | --- | --- | --- |
 | Статус (Up или Down) | По ping | По ping или обходу: достаточно ответа любого из них |
@@ -1240,6 +1242,8 @@ PDF содержит:
 - **Без зонда**: назначьте зонд или снова включите **Polling Enabled**. Пока вы этого не сделаете, устройство никто не опрашивает.
 - **Нет монитора**: устройство использует [переопределение с привязанным монитором](#переопределение-с-привязанным-монитором), а ничего не привязано. Привяжите монитор или используйте **Switch to Probe Polling**, чтобы его пинговал зонд.
 - Уточнения нет вовсе: у устройства есть зонд, и оно ждёт первого опроса. В большом парке зонд раздаёт ограниченное число устройств за цикл, поэтому первый опрос может занять больше времени, чем интервал устройства.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 Если устройство только с ping остаётся в статусе «Ожидание» часами, а устройства с учётными данными на том же зонде в порядке, проверьте версию этого зонда. Зонд, выпущенный до опроса с приоритетом ping, не умеет пинговать устройство, а если передать ему устройство без учётных данных, он обошёл бы его с community по умолчанию и объявил бы исправное устройство Down. Поэтому сервер не передаёт старому зонду устройства только с ping и записывает в журнал одно предупреждение на партию с именем зонда и числом удержанных устройств. Эти устройства остаются в статусе «Ожидание» — явно ждут и никогда не становятся ошибочно Down, — пока зонд не обновят; после этого они отчитываются в следующем цикле без каких-либо других действий.
 :::

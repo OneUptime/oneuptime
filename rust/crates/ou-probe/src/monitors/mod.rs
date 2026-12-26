@@ -465,6 +465,7 @@ impl MonitorExecutor {
                     resolved_address: None,
                     packets_sent: None,
                     packets_received: None,
+                    ping_fallback: None,
                 },
                 None,
             );
@@ -520,6 +521,7 @@ impl MonitorExecutor {
                     resolved_address,
                     packets_sent: Some(packets_sent),
                     packets_received: Some(packets_received),
+                    ping_fallback: Some(self.icmp.ping_fallback()),
                 },
                 Some(ping_resp),
             );
@@ -552,6 +554,7 @@ impl MonitorExecutor {
                         resolved_address,
                         packets_sent: packets.map(|p| p.packets_sent),
                         packets_received: packets.map(|p| p.packets_received),
+                        ping_fallback: None,
                     },
                     out.statistics,
                 )
@@ -566,6 +569,7 @@ impl MonitorExecutor {
                     resolved_address: None,
                     packets_sent: None,
                     packets_received: None,
+                    ping_fallback: None,
                 },
                 None,
             ),
@@ -1523,6 +1527,7 @@ fn device_reachability_refused(
             resolved_address: None,
             packets_sent: Some(0),
             packets_received: Some(0),
+            ping_fallback: None,
         },
         Some(PingMonitorResponse {
             packets_sent: 0,

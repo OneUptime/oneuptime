@@ -8,6 +8,7 @@ import { PROBE_MESSAGE_LINE_TEST_ID } from "../../../../App/FeatureSet/Dashboard
 import SnmpMonitorView from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/SnmpMonitorView";
 import { SUMMARY_FACT_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/SummaryFacts";
 import ObjectID from "../../../Types/ObjectID";
+import { PingFallbackCause } from "../../../Types/Probe/PingFallback";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
 import {
   ProbeFailureCause,
@@ -230,6 +231,37 @@ describe("SnmpMonitorView ICMP ping summary", () => {
       }
     },
   );
+
+  test("a device that its probe could not ping is not Offline: its state is unknown, and why (#17751)", () => {
+    const reason: string = "It has no CAP_NET_RAW.";
+
+    for (const port of [80, undefined]) {
+      const { container, unmount } = renderIn(
+        "en",
+        <SnmpMonitorView
+          probeMonitorResponse={buildResponse({
+            isOnline: undefined,
+            pingFallback: {
+              ...(port ? { port: port } : {}),
+              cause: PingFallbackCause.NoIcmpOnProbe,
+              reason: reason,
+            },
+          })}
+        />,
+      );
+
+      expect(factValue(container, "en", "Status")).toBe("Unknown");
+      expect(factTitles(container)).not.toContain("ICMP Reachability");
+
+      const checkedWith: string = factValue(container, "en", "Checked With");
+      expect(checkedWith).toContain(reason);
+      // A probe from before 18.8.0 connected to nothing.
+      expect(checkedWith.includes("A TCP connection to port 80")).toBe(
+        port === 80,
+      );
+      unmount();
+    }
+  });
 
   test("ping-only device failure does not duplicate the same message in both Error and Ping Error", () => {
     const pingCause: string = writeProbeFailureCause(

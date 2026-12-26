@@ -245,6 +245,7 @@ fn failed_device_poll(
             resolved_address: None,
             packets_sent: None,
             packets_received: None,
+            ping_fallback: None,
         },
         snmp_response: None,
         monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),

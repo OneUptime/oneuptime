@@ -552,7 +552,9 @@ describe("the device Overview status hero", () => {
 
       const tooltips: Array<string> = tooltipsAfterHovering("Pending");
 
-      expect(tooltips).toContain("This device has not been polled yet.");
+      expect(tooltips).toContain(
+        "No poll has said yet whether this device is up. If that does not change, check that its probe is online and can send pings.",
+      );
       expect(tooltips).not.toContain(UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP);
       expect(tooltips).not.toContain(BOUND_MONITOR_PENDING_TOOLTIP);
     });

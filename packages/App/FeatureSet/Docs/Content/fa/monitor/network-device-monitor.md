@@ -166,6 +166,8 @@ flowchart TB
 
 پراب دستگاه‌های IPv4 را که سرکشی‌شان هم‌زمان شروع می‌شود از یک فرایند `fping` پینگ می‌کند، با همان دو اکو با فاصلهٔ یک ثانیه که `ping` به هر کدام می‌داد. دستگاهی که به هیچ‌کدام پاسخ ندهد یک بار دیگر با `ping` سیستم‌عامل پینگ می‌شود که علت را گزارش می‌کند. دستگاه‌هایی که با نام میزبان یا نشانی IPv6 مشخص شده‌اند، و همهٔ دستگاه‌های پرابی که `fping` ندارد، با `ping` پینگ می‌شوند که CPU بیشتری از پراب می‌گیرد.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | نتیجه | دستگاه فقط-پینگ | دستگاه با اعتبارنامهٔ SNMP |
 | --- | --- | --- |
 | وضعیت (Up یا Down) | از پینگ | از پینگ یا پیمایش: پاسخ هر کدام کافی است |
@@ -1240,6 +1242,8 @@ OneUptime هر سی ثانیه کاربران SNMPv3 هر پراب را به آ�
 - **بدون پراب**: پرابی تخصیص دهید، یا **پرس‌وجو فعال است** را دوباره روشن کنید. تا این کار را نکنید هیچ چیز دستگاه را سرکشی نمی‌کند.
 - **بدون مانیتور**: دستگاه [بازنویسی مانیتور مقید](#بازنویسی-مانیتور-مقید) را بدون هیچ مانیتور مقیدی دارد. مانیتوری مقید کنید، یا از **تغییر به پایش دوره‌ای با پراب** استفاده کنید تا پرابش آن را پینگ کند.
 - اصلاً توصیف‌گری نیست: دستگاه پراب دارد و منتظر نخستین سرکشی‌اش است. در یک ناوگان بزرگ پراب در هر چرخه شمار محدودی دستگاه را پخش می‌کند، پس نخستین سرکشی ممکن است بیشتر از فاصلهٔ زمانی دستگاه طول بکشد.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 اگر دستگاهی فقط-پینگ ساعت‌ها «در انتظار» بماند در حالی که دستگاه‌های دارای اعتبارنامه روی همان پراب سالم‌اند، نسخهٔ آن پراب را بررسی کنید. پرابی از پیش از سرکشیِ اول‌پینگ نمی‌تواند دستگاهی را پینگ کند، و سپردن دستگاهی بی‌اعتبارنامه به آن باعث می‌شد با یک community پیش‌فرض پیمایش کند و دستگاهی سالم را Down گزارش دهد. پس سرور دستگاه‌های فقط-پینگ را از پراب قدیمی دریغ می‌کند و برای هر دسته یک هشدار ثبت می‌کند که پراب و شمار دستگاه‌های دریغ‌شده را نام می‌برد. آن دستگاه‌ها «در انتظار» می‌مانند، آشکارا منتظر و هرگز به‌نادرست Down، تا پراب به‌روز شود؛ سپس بی‌آنکه کار دیگری لازم باشد در چرخهٔ بعدی گزارش می‌دهند.
 :::

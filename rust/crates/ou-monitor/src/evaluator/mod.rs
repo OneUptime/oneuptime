@@ -1428,7 +1428,8 @@ mod without_ping;
 
 use helpers::*;
 use result_order::{ProbeResult, ProbeResultOrder};
-use without_ping::{says_nothing, summary_of};
+pub(crate) use without_ping::says_nothing;
+use without_ping::summary_of;
 
 #[cfg(test)]
 mod silent_window_tests {

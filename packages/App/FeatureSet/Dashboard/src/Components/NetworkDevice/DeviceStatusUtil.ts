@@ -182,17 +182,18 @@ export const PROBE_POLLED_DOWN_TOOLTIP: string = translationKey(
 );
 
 export const NEVER_POLLED_PENDING_TOOLTIP: string = translationKey(
-  "This device has not been polled yet.",
+  "No poll has said yet whether this device is up. If that does not change, check that its probe is online and can send pings.",
 );
 
 /**
  * The amber "Stale" pill's tooltip. Staleness annotates the verdict rather
  * than replacing it — see DeviceReachabilityUtil — so the sentence says
- * what it is: nobody has asked lately, check the probe, not the device.
+ * what it is: nobody has asked lately, or could not, check the probe, not the
+ * device.
  */
 export function getStaleTooltip(staleWindowInMinutes: number): string {
   return translateTemplate(
-    "No poll has been attempted in the last {{minutes}} minutes, so this verdict may be out of date — check that this device's probe is online and keeping up with its fleet.",
+    "No poll in the last {{minutes}} minutes has said whether this device is up, so this verdict may be out of date. Check that its probe is online, can send pings and keeps up with its fleet.",
     { minutes: staleWindowInMinutes },
   );
 }
