@@ -106,9 +106,10 @@ fn plan_of(kind: SecurityTelemetrySourceKind) -> Plan {
         SecurityTelemetrySourceKind::Traces => (60, 60, false),
         SecurityTelemetrySourceKind::NetworkFlows => (60, 60, true),
         SecurityTelemetrySourceKind::RumSessions => (2 * 60, 0, true),
-        SecurityTelemetrySourceKind::AuditLog | SecurityTelemetrySourceKind::CloudAudit => {
-            (15, 0, true)
-        }
+        // An entry is in the audit log within half a minute of its time
+        // (`store_audit_log_entries`).
+        SecurityTelemetrySourceKind::AuditLog => (60, 0, true),
+        SecurityTelemetrySourceKind::CloudAudit => (15, 0, true),
     };
     Plan {
         settle: Duration::seconds(settle_seconds),

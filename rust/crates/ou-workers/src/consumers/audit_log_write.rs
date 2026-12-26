@@ -1,10 +1,13 @@
 //! `AuditLogWrite` queue consumer (`QueueName::AuditLogWrite`, job `"AuditLogWrite"`).
 //!
 //! An audited change queues its entries ([`audit_log_write_job`]) and goes on; a worker stores
-//! them in ClickHouse's `AuditLogV2` ([`store_audit_log_entries`]). An entry is timed when it is
-//! stored, so audit exports and security scans never miss one stored late. When ClickHouse
-//! refuses the entries or does not answer, `HandlerError::Failed` has the queue try the job
-//! again, and keep it once its tries are used up.
+//! them in ClickHouse's `AuditLogV2` ([`store_audit_log_entries`]). When ClickHouse refuses the
+//! entries or does not answer, `HandlerError::Failed` has the queue try the job again, and keep
+//! it once its tries are used up.
+//!
+//! An audit log export and the scan for security events read the log on from the entry they read
+//! last, up to those of a minute ago. So an entry is timed when its insert goes out, whatever its
+//! job waited for before, and is stored within half a minute of that or not at all.
 //!
 //! An entry is stored once, however often its job is tried (#17261). ClickHouse can still carry
 //! out an insert whose answer nobody waits for any more, so:
@@ -40,6 +43,10 @@ const DEFAULT_RETENTION_DAYS: i64 = 365;
 /// Entries older than this may have been tried before, even by a job on its first try: a person
 /// can queue a job again whose tries are used up, and they are then counted anew.
 const FRESH_FOR: ChronoDuration = ChronoDuration::minutes(30);
+
+/// How long ClickHouse may take over an insert of entries, in seconds: half of what those who read
+/// the audit log on from their last entry leave to it.
+const INSERT_LIMIT_SECONDS: &str = "30";
 
 /// How far two servers' clocks may be apart, when entries stored earlier are looked for.
 const CLOCKS_APART: ChronoDuration = ChronoDuration::minutes(5);
@@ -88,8 +95,8 @@ impl WorkerJobHandler for AuditLogWriteConsumer {
     }
 }
 
-/// Stores the entries of an [`audit_log_write_job`], timed now, as the job's try `attempt`: what
-/// a worker does with the job, and a recorder whose job the queue did not take.
+/// Stores the entries of an [`audit_log_write_job`], timed as they are stored, as the job's try
+/// `attempt`: what a worker does with the job, and a recorder whose job the queue did not take.
 pub async fn store_audit_log_entries(
     clickhouse: &ClickHouseClient,
     payload: &Value,
@@ -102,8 +109,13 @@ pub async fn store_audit_log_entries(
     };
     // Synchronous, whatever the server's own insert settings say: a job that is done has its
     // entries in ClickHouse, and an asynchronous insert into a distributed table is known by
-    // the token of whichever entry was first in its batch.
-    let mut settings = clickhouse.insert_settings().synchronous();
+    // the token of whichever entry was first in its batch. On a cluster each shard has its
+    // entries too: none wait on another server's disk for a shard that is away.
+    let mut settings = clickhouse
+        .insert_settings()
+        .synchronous()
+        .with_additional("distributed_foreground_insert", "1")
+        .with_additional("max_execution_time", INSERT_LIMIT_SECONDS);
     if let Some(id) = text_of(first, "_id") {
         settings = settings.with_additional(
             "insert_deduplication_token",
@@ -122,14 +134,17 @@ pub async fn store_audit_log_entries(
         }
     }
 
-    let mut lines = Vec::with_capacity(entries.len() * 256);
-    for entry in entries {
-        let row = Value::Object(row_stored_at(entry, now));
-        lines.extend_from_slice(row.to_string().as_bytes());
-        lines.push(b'\n');
-    }
     clickhouse
-        .insert_json_each_row_bytes_with_settings(AUDIT_LOG_CLICKHOUSE_TABLE, &lines, &settings)
+        .insert_json_each_row_made_in_turn(AUDIT_LOG_CLICKHOUSE_TABLE, &settings, || {
+            let now = Utc::now();
+            let mut lines = Vec::with_capacity(entries.len() * 256);
+            for entry in entries {
+                let row = Value::Object(row_stored_at(entry, now));
+                lines.extend_from_slice(row.to_string().as_bytes());
+                lines.push(b'\n');
+            }
+            lines
+        })
         .await
 }
 

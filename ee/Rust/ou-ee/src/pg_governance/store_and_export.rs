@@ -137,6 +137,9 @@ pub const AUDIT_LOG_EXPORT_LOCK_NAMESPACE: &str = "AuditLogExport";
 /// How long an export's lock lasts each time it is kept: longer than one batch can take.
 pub const AUDIT_LOG_EXPORT_LOCK_TIMEOUT: Duration = Duration::from_secs(6 * 60);
 
+/// How far, in seconds, a replica may be behind for an export to read it while another is not.
+const MAX_REPLICA_DELAY_SECS: u32 = 20;
+
 /// Why a project's export does not run on OneUptime Cloud.
 pub const AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE: &str = "Audit log export needs the Enterprise plan. It resumes, from where it stopped, when the project is back on the Enterprise plan.";
 
@@ -1070,10 +1073,14 @@ impl PgGovernanceStore {
              apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName, workflowId, workflowName, \
              workflowRunAs, workflowRunAsCustomRoleName, workflowRunAsGiverUserId, \
              workflowRunAsGiverApiKeyId, workflowRunAsGiverName, changes \
-             FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT {limit}",
+             FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT {limit} \
+             SETTINGS max_replica_delay_for_distributed_queries = {MAX_REPLICA_DELAY_SECS}",
             where_parts.join(" AND ")
         );
+        // The export goes on from the last entry it reads here: one that a copy of the audit log
+        // does not have yet would never be sent.
         self.clickhouse
+            .reading_from_primary()
             .query_json_rows::<Value>(&sql)
             .await
             .map_err(|err| format!("the audit log could not be read: {err}"))
