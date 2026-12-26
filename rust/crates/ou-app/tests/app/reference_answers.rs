@@ -29,6 +29,32 @@ fn words(language: &str) -> TestResult<String> {
     )?)
 }
 
+/// A new API key of `project` with `permissions`, made by the one `headers` are of.
+pub(crate) async fn key_with(
+    router: &axum::Router,
+    headers: &[(&str, &str)],
+    project: &str,
+    permissions: &[&str],
+) -> TestResult<String> {
+    let expires = json!({ "_type": "DateTime", "value": "2099-01-01T00:00:00.000Z" });
+    let key = json!({
+        "data": { "projectId": project, "name": permissions.join(", "), "expiresAt": expires }
+    });
+    let key = post_json(router, "/api/api-key", &key, headers).await?;
+    assert_eq!(key.status, StatusCode::OK, "{}", key.body);
+    let key = key.json()?;
+    for permission in permissions {
+        let given = json!({ "data": {
+            "projectId": project, "apiKeyId": key["_id"], "permission": permission
+        } });
+        let given = post_json(router, "/api/api-key-permission", &given, headers).await?;
+        assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    }
+    let secret = &key["apiKey"];
+    let secret = secret["value"].as_str().or(secret.as_str());
+    Ok(secret.ok_or("the create answers no key")?.to_string())
+}
+
 #[test]
 fn the_api_answers_as_its_reference_says() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -72,27 +98,12 @@ fn the_api_answers_as_its_reference_says() -> TestResult {
         let cookie = signed_in_owner(&pool, &env, Uuid::new_v4(), project).await?;
         let project = project.to_string();
         let as_owner = [("cookie", cookie.as_str()), ("tenantid", project.as_str())];
-        let expires = json!({ "_type": "DateTime", "value": "2099-01-01T00:00:00.000Z" });
-        let key = json!({
-            "data": { "projectId": project, "name": "Reports", "expiresAt": expires }
-        });
-        let key = post_json(router, "/api/api-key", &key, &as_owner).await?;
-        assert_eq!(key.status, StatusCode::OK, "{}", key.body);
-        let key = key.json()?;
-        let secret = &key["apiKey"];
-        let secret = secret["value"].as_str().or(secret.as_str());
-        let secret = secret.ok_or("the create answers no key")?.to_string();
-        for permission in [
+        let permissions = [
             "CreateProjectLabel",
             "ReadProjectLabel",
             "ReadTelemetryServiceLog",
-        ] {
-            let given = json!({ "data": {
-                "projectId": project, "apiKeyId": key["_id"], "permission": permission
-            } });
-            let given = post_json(router, "/api/api-key-permission", &given, &as_owner).await?;
-            assert_eq!(given.status, StatusCode::OK, "{}", given.body);
-        }
+        ];
+        let secret = key_with(router, &as_owner, &project, &permissions).await?;
         let with_key = [("apikey", secret.as_str())];
 
         // What it is asked rightly.

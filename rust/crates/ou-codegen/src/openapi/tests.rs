@@ -1377,6 +1377,8 @@ async fn openapi_node_parity_default_v3_0_schemas_operations_count_by_group_dele
         "#/components/schemas/LogItemV3GroupBySchema"
     );
     assert_eq!(log_req["limit"]["$ref"], "#/components/schemas/ListLimit");
+    assert_eq!(schemas["ListLimit"]["default"], json!(10));
+    assert_eq!(schemas["ListLimit"]["maximum"], json!(10_000));
 
     // Every operation across the entire spec has non-empty summary and description.
     for (path_key, path_item) in paths {

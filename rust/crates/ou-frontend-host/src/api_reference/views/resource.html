@@ -1,0 +1,229 @@
+<div class="py-8">
+   <article class="prose ref-console">
+      <div class="mb-10 grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start xl:gap-10">
+         <div class="min-w-0 xl:col-span-6">
+            <div class="mb-3.5 flex flex-wrap items-center gap-2">
+               <span class="ref-eyebrow-pill">
+                  <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
+                  </svg>
+                  <span>{{ t("pages.model.badge") }}</span>
+               </span>
+               <code class="rounded-full border border-line bg-surface-soft px-2.5 py-0.5 font-mono text-xs text-ink-subtle" dir="ltr">{{ pageData.apiPath }}</code>
+            </div>
+            <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">{{ pageData.title }}</h1>
+            {# The schema's words are English in every language: isolated, their full stop stays at their end on a page read from right to left. #}
+            <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]">
+               <bdi>{{ pageData.description }}</bdi>
+            </p>
+         </div>
+
+         <div class="not-prose min-w-0 overflow-hidden rounded-2xl border border-line bg-surface shadow-sm xl:col-span-6">
+            <div class="flex items-center justify-between gap-2 border-b border-line bg-surface-soft px-4 py-2.5">
+               <span class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">{{ t("pages.model.endpointsOverviewTitle") }}</span>
+               <span class="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-medium text-ink-subtle">{{ pageData.operations | length }}</span>
+            </div>
+            <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+               {% for operation in pageData.operations %}
+               <li class="m-0">
+                  <a href="#{{ operation.id }}"
+                     class="group flex items-center gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-surface-soft/80">
+                     {% with method = operation.method, tone = "light" %}{% include "method_badge.html" %}{% endwith %}
+                     <span class="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted group-hover:text-ink" dir="ltr">{{ operation.path }}</span>
+                     <span class="max-sm:hidden shrink-0 text-xs font-medium text-ink-faint group-hover:text-accent sm:inline">{{ t(operation.words ~ "Heading", title=pageData.title) }}</span>
+                     <svg class="rtl-mirror h-3.5 w-3.5 shrink-0 text-ink-faint transition-colors group-hover:text-accent" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
+                     </svg>
+                  </a>
+               </li>
+               {% endfor %}
+            </ul>
+         </div>
+      </div>
+
+      <h2 id="the-{{ currentPage }}-model" class="mt-12 mb-6 scroll-mt-24 text-xl font-semibold text-ink">
+         {{ t("pages.model.modelHeading", title=pageData.title) }}
+      </h2>
+
+      <h3 id="properties" class="mb-4 scroll-mt-24 text-base font-semibold text-ink">{{ t("pages.model.properties") }}</h3>
+      <div class="my-6 overflow-hidden rounded-xl border border-line bg-surface" data-schema-explorer>
+         <div class="schema-toolbar not-prose">
+            <div class="schema-filter-box">
+               <svg class="h-3.5 w-3.5 shrink-0 text-ink-faint" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
+               </svg>
+               <input id="schema-filter-input" type="search" data-schema-filter
+                  placeholder="{{ t("pages.model.schemaFilterPlaceholder") }}"
+                  aria-label="{{ t("pages.model.schemaFilterPlaceholder") }}"
+                  autocomplete="off" spellcheck="false"
+                  class="schema-filter-box__input">
+               <button type="button" data-schema-filter-clear hidden
+                  aria-label="{{ t("pages.model.schemaFilterClear") }}"
+                  class="ref-nav-filter__clear">
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"></path>
+                  </svg>
+               </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="{{ t("pages.model.properties") }}">
+               {% for pill in [
+                  {"mode": "all", "label": "schemaFilterAll", "count": pageData.counts.all},
+                  {"mode": "required", "label": "schemaFilterRequired", "count": pageData.counts.required},
+                  {"mode": "writable", "label": "schemaFilterWritable", "count": pageData.counts.writable},
+                  {"mode": "readonly", "label": "schemaFilterReadOnly", "count": pageData.counts.readOnly}
+               ] %}
+               <button type="button" data-schema-filter-mode="{{ pill.mode }}" aria-pressed="{{ "true" if loop.first else "false" }}" class="schema-pill{{ " is-active" if loop.first else "" }}">
+                  <span>{{ t("pages.model." ~ pill.label) }}</span>
+                  <span class="schema-pill__count">{{ pill.count }}</span>
+               </button>
+               {% endfor %}
+            </div>
+         </div>
+
+         <p class="not-prose px-5 py-6 text-center text-sm text-ink-subtle" data-schema-filter-empty hidden>
+            {{ t("pages.model.schemaFilterEmpty") }}
+         </p>
+
+         <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft p-0">
+            {% for field in pageData.fields %}
+            {% include "schema_property.html" %}
+            {% endfor %}
+         </ul>
+
+         {% if pageData.foldedFields %}
+         {# The rest of a long list opens without the page's script, and the browser's own search opens it to show what it found. #}
+         <details class="schema-more not-prose" data-schema-more>
+            <summary class="schema-more__summary">
+               <span class="schema-more__when-closed">{{ t("pages.model.schemaShowAll", count=pageData.counts.all) }}</span>
+               <span class="schema-more__when-open">{{ t("pages.model.schemaShowFewer") }}</span>
+               <svg class="schema-more__chevron h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"></path>
+               </svg>
+            </summary>
+            <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft border-t border-line-soft p-0">
+               {% for field in pageData.foldedFields %}
+               {% include "schema_property.html" %}
+               {% endfor %}
+            </ul>
+         </details>
+         {% endif %}
+      </div>
+
+      {% for operation in pageData.operations %}
+      <section class="ref-endpoint" aria-labelledby="{{ operation.id }}">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="{{ operation.id }}" data-http-method="{{ operation.method }}" class="ref-endpoint__title">{{ t(operation.words ~ "Heading", title=pageData.title) }}</h2>
+               {% include "endpoint.html" %}
+               <p class="ref-endpoint__intro">{{ t(operation.words ~ "Intro", title=operation.names) }}</p>
+               {% for list in operation.takes %}
+               {% include "param_list.html" %}
+               {% endfor %}
+               {% if operation.isAggregate %}
+               <h4 class="mt-5 mb-2 text-xs font-semibold uppercase tracking-wider text-ink-subtle">{{ t("pages.model.aggregateFieldsHeading") }}</h4>
+               <div class="overflow-hidden rounded-lg border border-line bg-surface-soft/50">
+                  <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0 text-xs">
+                     {% for name, type in [
+                        ["startTimestamp", "ISO Date"],
+                        ["endTimestamp", "ISO Date"],
+                        ["aggregationType", "Count | Sum | Avg | Min | Max | P50 | P75 | P90 | P95 | P99"],
+                        ["aggregateColumnName", "string"],
+                        ["aggregationTimestampColumnName", "string"],
+                        ["groupBy", "object (optional)"],
+                        ["query", "query (optional)"]
+                     ] %}
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">{{ name }}</code>
+                        <span class="font-mono text-ink-subtle">{{ type }}</span>
+                     </li>
+                     {% endfor %}
+                  </ul>
+               </div>
+               {% endif %}
+               {% if operation.alternativeWords %}
+               <div class="ref-endpoint__aside">
+                  <h3 class="mt-0 mb-2 text-sm font-semibold text-ink">{{ t("pages.model.alternativeMethods") }}</h3>
+                  <p class="mb-4 text-sm text-ink-muted">{{ t(operation.alternativeWords) }}</p>
+                  <div class="flex flex-wrap items-center gap-2 sm:gap-x-3">
+                     {% with method = "POST", tone = "light" %}{% include "method_badge.html" %}{% endwith %}
+                     <code class="break-all font-mono text-xs text-ink-muted">{{ operation.alternativePath }}</code>
+                  </div>
+               </div>
+               {% endif %}
+               {% if operation.refusalKeys %}
+               <div class="ref-endpoint__aside">
+                  <h3 class="mt-0 mb-2 text-sm font-semibold text-ink">{{ t("pages.modelEndpoints.refusalsHeading") }}</h3>
+                  {% for key in operation.refusalKeys %}
+                  <p class="mb-2 text-sm text-ink-muted last:mb-0">{{ t(key) }}</p>
+                  {% endfor %}
+               </div>
+               {% endif %}
+            </div>
+
+            <div class="ref-endpoint__examples">
+               {% with title = t(operation.words ~ "RequestTitle"), requestUrl = operation.requestUrl, requestType = operation.method, codeExamples = operation.codeExamples %}{% include "code_tabs.html" %}{% endwith %}
+               {% include "response_tabs.html" %}
+            </div>
+         </div>
+      </section>
+      {% endfor %}
+
+      <div class="mt-14 border-t border-line pt-10">
+         <h2 id="permissions" class="mb-4 scroll-mt-24 text-xl font-semibold text-ink">{{ t("pages.model.permissionsHeading") }}</h2>
+
+         {% if pageData.permissions is not none %}
+         <p class="mb-8 leading-relaxed text-ink-muted">{{ t("pages.model.permissionsIntro") | safe }}</p>
+
+         <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+            {% for card in pageData.permissions %}
+            <div class="overflow-hidden rounded-xl border border-line bg-surface">
+               <div class="border-b border-line bg-surface-soft px-4 py-3">
+                  <h3 class="mt-0 text-sm font-semibold text-ink">{{ t("pages.model." ~ card.operation ~ "Permissions") }}</h3>
+                  <p class="mt-0.5 mb-0 text-xs text-ink-subtle">{{ t("pages.model." ~ card.operation ~ "PermissionsBody", title=pageData.plural) }}</p>
+               </div>
+               {% if card.permissions %}
+               <ul role="list" class="m-0 divide-y divide-line-soft p-0">
+                  {% for one in card.permissions %}
+                  <li class="m-0 px-4 py-3">
+                     <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <dt class="sr-only">{{ t("ui.srName") }}</dt>
+                        <dd><code class="inline-code text-xs">{{ one.permission }}</code></dd>
+                        <dt class="sr-only">{{ t("ui.srType") }}</dt>
+                        <dd class="font-mono text-xs text-ink-subtle">{{ one.title }}</dd>
+                        <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
+                        <dd class="mt-1 w-full text-xs text-ink-muted"><bdi>{{ one.description }}</bdi></dd>
+                     </dl>
+                  </li>
+                  {% endfor %}
+               </ul>
+               {% else %}
+               <div class="px-4 py-4">
+                  <div class="flex items-center gap-2 text-ink-subtle">
+                     <svg aria-hidden="true" class="h-4 w-4 text-ink-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
+                     </svg>
+                     <span class="text-sm">{{ t("pages.model.cannot" ~ (card.operation | capitalize) ~ "Resource") }}</span>
+                  </div>
+               </div>
+               {% endif %}
+            </div>
+            {% endfor %}
+         </div>
+         {% else %}
+         <div class="rounded-xl border border-warn/30 bg-warn-soft p-5">
+            <div class="flex gap-3">
+               <div class="flex-shrink-0">
+                  <svg class="h-5 w-5 text-warn" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                     <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+                  </svg>
+               </div>
+               <div>
+                  <h3 class="mt-0 mb-1 text-sm font-semibold text-warn">{{ t("pages.model.masterAdminOnlyTitle") }}</h3>
+                  <p class="mb-0 text-sm text-warn">{{ t("pages.model.masterAdminOnlyBody") | safe }}</p>
+               </div>
+            </div>
+         </div>
+         {% endif %}
+      </div>
+   </article>
+</div>

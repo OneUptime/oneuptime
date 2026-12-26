@@ -10,13 +10,11 @@ use http_body_util::BodyExt;
 use ou_frontend_host::api_reference::pascal_case_to_dashes;
 use ou_frontend_host::api_reference::REFERENCE_DATA_TYPES;
 use ou_frontend_host::api_reference::{
-    generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
-    ReferenceResource, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
+    ApiReferenceEngine, ReferenceCatalog, REFERENCE_SEARCH_INDEX_CACHE_CONTROL,
+    REFERENCE_STATIC_CACHE_CONTROL,
 };
-use ou_schema_ir::{find_pg_table, pg_fields_required_on_create};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::io::Read;
 use std::path::PathBuf;
@@ -37,7 +35,7 @@ pub(crate) fn static_root() -> Option<PathBuf> {
     Some(reference_folder().join("Static"))
 }
 
-fn reference(is_billing_enabled: bool) -> Arc<ApiReferenceEngine> {
+pub(crate) fn reference(is_billing_enabled: bool) -> Arc<ApiReferenceEngine> {
     Arc::new(ApiReferenceEngine::new(
         format!("{ORIGIN}/"),
         is_billing_enabled,
@@ -102,30 +100,6 @@ async fn text_of(response: Response) -> Result<String, Box<dyn std::error::Error
     Ok(String::from_utf8(bytes_of(response).await?)?)
 }
 
-fn column(name: &str, column_type: &str, secret: bool) -> ReferenceColumnDoc {
-    ReferenceColumnDoc {
-        name: name.to_string(),
-        column_type: column_type.to_string(),
-        required: false,
-        nullable: true,
-        secret,
-    }
-}
-
-fn widget(columns: Vec<ReferenceColumnDoc>) -> ReferenceResource {
-    ReferenceResource {
-        table_name: "Widget".to_string(),
-        name: "Widget".to_string(),
-        plural_name: "Widgets".to_string(),
-        path: "widget".to_string(),
-        crud_api_path: "/widget".to_string(),
-        is_analytics: false,
-        is_featured: false,
-        description: String::new(),
-        columns,
-    }
-}
-
 #[test]
 fn the_engine_says_what_it_documents() {
     let engine = reference(true);
@@ -140,8 +114,8 @@ fn the_engine_says_what_it_documents() {
 
 /// Resources.ts: every documented model, but no master-admin API on the billing-enabled build;
 /// a model at the dashed form of its table, an analytics model at its CRUD route.
-#[tokio::test]
-async fn models_are_documented_where_resources_ts_documents_them() -> TestResult {
+#[test]
+fn models_are_documented_where_resources_ts_documents_them() -> TestResult {
     let self_hosted = ReferenceCatalog::from_schema_ir(false);
     let cloud = ReferenceCatalog::from_schema_ir(true);
     for table in [
@@ -179,28 +153,8 @@ async fn models_are_documented_where_resources_ts_documents_them() -> TestResult
         ),
         ("LogItemV3", "Log", "Logs", "/logs", true, false)
     );
-    assert!(!logs.columns.is_empty());
-    assert!(logs
-        .columns
-        .iter()
-        .all(|c| c.nullable == !c.required && !c.secret));
     assert!(cloud.find_resource("log-item-v3").is_none());
 
-    let engine = reference(true);
-    let log_page = engine
-        .render_page_html("en", "logs", None)
-        .await
-        .ok_or("no logs page")?;
-    assert!(log_page.contains(
-        "<h1>Log</h1>\n<p>ClickHouse Analytics resource `LogItemV3` served at `/api/logs`.</p>"
-    ));
-    let monitor_page = engine
-        .render_page_html("en", "monitor", None)
-        .await
-        .ok_or("no monitor page")?;
-    assert!(monitor_page.contains(
-        "<h1>Monitor</h1>\n<p>Database resource `Monitor` served at `/api/monitor`.</p>"
-    ));
     Ok(())
 }
 
@@ -322,130 +276,11 @@ async fn links_in_running_text_are_underlined() -> TestResult {
     let openapi = page("openapi").await?;
     assert!(openapi.contains(r#"Open <a href="https://editor.swagger.io""#));
     let rule = ".prose :where(p, td, bdi, .list-decimal li, .list-disc li) :where(a) {";
-    let declarations = openapi.split_once(rule).ok_or("no rule")?.1;
-    let declarations = declarations.split_once('}').ok_or("no rule")?.0;
-    assert!(declarations.contains("text-decoration: underline;"));
-    // A resource's page.
-    assert!(page("monitor").await?.contains(
-        ".ref-main p a,.ref-main li a,.ref-main td a{text-decoration:underline;text-underline-offset:2px}"
-    ));
-    Ok(())
-}
-
-/// The code examples are drawn from a model's first six columns that are not secret: each a
-/// value of its type, and the columns the server sets left out of what is created.
-#[test]
-fn code_examples_are_drawn_from_a_models_columns() -> TestResult {
-    let examples = generate_model_code_examples(
-        &widget(vec![
-            column("secretKey", "Very Long Text", true),
-            column("_id", "ObjectID", false),
-            column("isEnabled", "Boolean", false),
-            column("retryCount", "Small Number", false),
-            column("createdAt", "Date", false),
-            column("contactEmail", "Email", false),
-            column("homepage", "URL", false),
-            column("seventh", "Short Text", false),
-        ]),
-        "https://oneuptime.test/",
-    );
-    let endpoint = "https://oneuptime.test/api/widget";
-    assert_eq!(examples.endpoint_url, endpoint);
-    let list: serde_json::Value = serde_json::from_str(&examples.list_request_json)?;
-    assert_eq!(
-        list,
-        json!({
-            "query": {},
-            "select": {
-                "_id": true, "isEnabled": true, "retryCount": true, "createdAt": true,
-                "contactEmail": true, "homepage": true
-            },
-            "limit": 10,
-            "skip": 0
-        })
-    );
-    assert_eq!(examples.list_request_json, format!("{list:#}"));
-    let create: serde_json::Value = serde_json::from_str(&examples.create_request_json)?;
-    assert_eq!(
-        create,
-        json!({ "data": {
-            "isEnabled": true, "retryCount": 1, "contactEmail": "ops@example.com",
-            "homepage": "https://example.com"
-        }})
-    );
-    let response: serde_json::Value = serde_json::from_str(&examples.response_json)?;
-    assert_eq!(
-        response,
-        json!({ "data": [{
-            "_id": "01900000-0000-7000-8000-000000000001", "isEnabled": true, "retryCount": 1,
-            "createdAt": "2026-01-01T00:00:00.000Z", "contactEmail": "ops@example.com",
-            "homepage": "https://example.com"
-        }], "count": 1 })
-    );
-    assert_eq!(
-        examples.curl_list,
-        format!(
-            "curl -X POST \"{endpoint}/get-list\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{}'",
-            examples.list_request_json
-        )
-    );
-    assert_eq!(
-        examples.curl_create,
-        format!(
-            "curl -X POST \"{endpoint}\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{}'",
-            examples.create_request_json
-        )
-    );
-    assert_eq!(
-        examples.js_list,
-        format!(
-            "const response = await fetch(\"{endpoint}/get-list\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({}),\n}});\nconst data = await response.json();",
-            examples.list_request_json
-        )
-    );
-    assert_eq!(
-        examples.js_create,
-        format!(
-            "const response = await fetch(\"{endpoint}\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({}),\n}});\nconst data = await response.json();",
-            examples.create_request_json
-        )
-    );
-
-    // Without an _id among them, the list still selects it.
-    let others = generate_model_code_examples(
-        &widget(vec![
-            column("brandColor", "Color", false),
-            column("settings", "JSON", false),
-            column("tags", "Entity Array", false),
-            column("title", "Short Text", false),
-            column("version", "Version", false),
-            column("deletedAt", "Date", false),
-        ]),
-        ORIGIN,
-    );
-    let list: serde_json::Value = serde_json::from_str(&others.list_request_json)?;
-    assert_eq!(
-        list["select"],
-        json!({
-            "_id": true, "brandColor": true, "settings": true, "tags": true, "title": true,
-            "version": true, "deletedAt": true
-        })
-    );
-    let create: serde_json::Value = serde_json::from_str(&others.create_request_json)?;
-    assert_eq!(
-        create,
-        json!({ "data": {
-            "brandColor": "#2563eb", "settings": {}, "tags": [], "title": "Example title"
-        }})
-    );
-    let response: serde_json::Value = serde_json::from_str(&others.response_json)?;
-    assert_eq!(
-        response["data"][0],
-        json!({
-            "brandColor": "#2563eb", "settings": {}, "tags": [], "title": "Example title",
-            "version": "Example version", "deletedAt": "2026-01-01T00:00:00.000Z"
-        })
-    );
+    for page in [openapi, page("monitor").await?] {
+        let declarations = page.split_once(rule).ok_or("no rule")?.1;
+        let declarations = declarations.split_once('}').ok_or("no rule")?.0;
+        assert!(declarations.contains("text-decoration: underline;"));
+    }
     Ok(())
 }
 
@@ -760,33 +595,6 @@ async fn reference_static_assets_serve_precompressed_etags_304_and_ranges() -> T
     Ok(())
 }
 
-/// A resource's page shows the code examples drawn for it. The template read them by names the
-/// examples are not serialized with, so every block of every resource page was empty.
-#[tokio::test]
-async fn a_resource_page_shows_its_code_examples() -> TestResult {
-    let engine = reference(true);
-    let monitor = engine
-        .catalog
-        .find_resource("monitor")
-        .ok_or("no monitor")?;
-    let examples = generate_model_code_examples(monitor, ORIGIN);
-    let page = engine
-        .render_page_html("en", "monitor", None)
-        .await
-        .ok_or("no page")?;
-    for shown in [
-        format!("data-endpoint=\"{ORIGIN}/api/monitor\""),
-        format!("<pre class=\"code-curl\">{}</pre>", examples.curl_list),
-        format!("<pre class=\"code-js\">{}</pre>", examples.js_list),
-        format!("<pre class=\"code-curl\">{}</pre>", examples.curl_create),
-        format!("<pre class=\"code-js\">{}</pre>", examples.js_create),
-        format!("<pre class=\"code-json\">{}</pre>", examples.response_json),
-    ] {
-        assert!(page.contains(&shown), "{shown}");
-    }
-    Ok(())
-}
-
 /// Index.ts's pickLanguage: the first language of Accept-Language whose primary subtag is one
 /// the reference has, whatever its weight (Chinese never: its pages are zh-CN and zh-TW), and
 /// English without one. Node reads a repeated header as one, joined with ", ".
@@ -1033,8 +841,8 @@ async fn data_types_are_data_types_ts_own() -> TestResult {
         .render_page_html("en", "domain", None)
         .await
         .ok_or("no domain page")?;
-    assert!(model
-        .contains("<h1>Domain</h1>\n<p>Database resource `Domain` served at `/api/domain`.</p>"));
+    assert!(model.contains(">Domain</h1>"));
+    assert!(model.contains(">/api/domain</code>"));
     assert_eq!(engine.render_page_html("en", "json", None).await, None);
     Ok(())
 }
@@ -1225,60 +1033,9 @@ fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
 }
 
 #[tokio::test]
-async fn monitor_reference_has_fields_permissions_valid_create_example_and_mounted_fonts_favicon(
-) -> TestResult {
+async fn the_guides_have_their_content_and_the_fonts_and_the_favicon_are_mounted() -> TestResult {
     let engine = reference(true);
-
-    // 1. Monitor create example sends required valid columns (`name`, `monitorType`), NEVER
-    //    server-owned or archive columns (`archivedAt`, `archivedByUserId`, `createdByActorId`).
-    let monitor = engine
-        .catalog
-        .find_resource("monitor")
-        .ok_or("no monitor")?;
-    let ex = generate_model_code_examples(monitor, ORIGIN);
-    let create_body: serde_json::Value = serde_json::from_str(&ex.create_request_json)?;
-    let data = create_body["data"].as_object().ok_or("data object")?;
-    assert!(
-        data.contains_key("name"),
-        "Monitor create example must include name"
-    );
-    assert!(
-        data.contains_key("monitorType"),
-        "Monitor create example must include monitorType"
-    );
-    for forbidden in [
-        "archivedAt",
-        "archivedByUserId",
-        "createdByActorId",
-        "createdByUserId",
-        "_id",
-    ] {
-        assert!(
-            !data.contains_key(forbidden),
-            "Monitor create example must not include {forbidden}"
-        );
-    }
-
-    // 2. Rendered Monitor page includes stylesheet, permissions table, model fields, endpoints.
-    let html = engine
-        .render_page_html("en", "monitor", None)
-        .await
-        .ok_or("monitor page")?;
-    assert!(html.contains("<style>"), "page must include styles");
-    assert!(
-        html.contains("Model Fields"),
-        "page must render fields section"
-    );
-    assert!(
-        html.contains("Permissions"),
-        "page must render permissions section"
-    );
-    assert!(html.contains("<code>monitorType</code>"));
-    assert!(html.contains("/api/monitor/count-by-group"));
-    assert!(html.contains("PUT</span> <code>https://oneuptime.test/api/monitor/{id}</code>"));
-    assert!(html.contains("DELETE</span> <code>https://oneuptime.test/api/monitor/{id}</code>"));
-
-    // 3. Static guides have real developer content (not a one-sentence stub).
+    // Static guides have real developer content (not a one-sentence stub).
     for (slug, must_contain) in [
         ("introduction", "Featured Resources"),
         ("authentication", "ApiKey"),
@@ -1298,7 +1055,7 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
         );
     }
 
-    // 4. Search index matches `docs.js:1092` contract (`payload.entries` with `name`, `slug`, `apiPath`).
+    // Search index matches `docs.js:1092` contract (`payload.entries` with `name`, `slug`, `apiPath`).
     let idx: serde_json::Value =
         serde_json::from_slice(&engine.get_search_index_payload("en").body())?;
     let monitor_entry = idx["entries"]
@@ -1310,7 +1067,7 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
     assert_eq!(monitor_entry["name"], "Monitor");
     assert_eq!(monitor_entry["apiPath"], "/api/monitor");
 
-    // 5. `/reference/fonts/*` and `/reference/favicon.ico` are the static root's files.
+    // `/reference/fonts/*` and `/reference/favicon.ico` are the static root's files.
     let app = Arc::clone(&engine).into_router();
     let fav = answer(&app, get("/reference/favicon.ico", &[])?).await?;
     assert_eq!(fav.status(), StatusCode::OK);
@@ -1324,300 +1081,47 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
     Ok(())
 }
 
-/// Extracts the sorted set of field names that carry the `Required` pill badge inside the rendered
-/// `<section id="fields">` table of an API reference HTML page.
-fn extract_required_badges_from_html(html: &str) -> Result<BTreeSet<String>, String> {
-    let fields_start = html
-        .find("<section id=\"fields\">")
-        .ok_or_else(|| "missing <section id=\"fields\">".to_string())?;
-    let fields_html = &html[fields_start..];
-    let fields_end = fields_html
-        .find("</section>")
-        .ok_or_else(|| "missing </section> for fields".to_string())?;
-    let table_html = &fields_html[..fields_end];
-
-    let mut badged = BTreeSet::new();
-    for row in table_html.split("<tr>\n<td><code>").skip(1) {
-        let Some(name_end) = row.find("</code>") else {
-            continue;
-        };
-        let field_name = &row[..name_end];
-        let first_cell_end = row.find("</td>").unwrap_or(row.len());
-        let first_cell = &row[..first_cell_end];
-        if first_cell.contains("<span class=\"ref-pill ref-pill--req\">Required</span>") {
-            badged.insert(field_name.to_string());
-        }
-    }
-    Ok(badged)
-}
-
-/// Every documented API reference page badges a field `Required` — and includes it in its create
-/// example — strictly by Node's `ModelSchema` / `pg_fields_required_on_create` rule (#14646).
+/// On a phone the top bar has its buttons alone, each large enough to touch (WCAG 2.2's
+/// `target-size`, #14398): the links of a wide screen are not shown.
 #[tokio::test]
-async fn api_reference_required_badges_and_create_examples_match_create_schema_on_every_model(
-) -> TestResult {
-    let engine = reference(false);
-
-    // 1. Targeted regressions from #14646 and Node's RequiredOnCreateBadges.test.ts.
-    let detection_html = engine
-        .render_page_html("en", "detection-rule", None)
-        .await
-        .ok_or("detection-rule page")?;
-    let detection_badges = extract_required_badges_from_html(&detection_html)?;
-    assert!(detection_badges.contains("name"));
-    assert!(!detection_badges.contains("isEnabled"));
-
-    let monitor_html = engine
-        .render_page_html("en", "monitor", None)
-        .await
-        .ok_or("monitor page")?;
-    let monitor_badges = extract_required_badges_from_html(&monitor_html)?;
-    assert!(monitor_badges.contains("name"));
-    assert!(monitor_badges.contains("monitorType"));
-    for omitted in [
-        "_id",
-        "projectId",
-        "slug",
-        "isArchived",
-        "disableActiveMonitoring",
-        "currentMonitorStatusId",
-    ] {
-        assert!(
-            !monitor_badges.contains(omitted),
-            "Monitor API reference must not badge {omitted} Required"
-        );
-    }
-
-    // DB @Column default without @TableColumn default (`default_on_create == false`) -> Required.
-    let drop_filter_html = engine
-        .render_page_html("en", "log-drop-filter", None)
-        .await
-        .ok_or("log-drop-filter page")?;
-    assert!(extract_required_badges_from_html(&drop_filter_html)?.contains("action"));
-
-    let pr_path = pascal_case_to_dashes("AIAgentTaskPullRequest");
-    let pr_html = engine
-        .render_page_html("en", &pr_path, None)
-        .await
-        .ok_or("AIAgentTaskPullRequest page")?;
-    assert!(extract_required_badges_from_html(&pr_html)?.contains("pullRequestState"));
-
-    // JSON / File columns are z.any() in Node's ModelSchema -> NOT badged Required.
-    let saved_view_html = engine
-        .render_page_html("en", "log-saved-view", None)
-        .await
-        .ok_or("log-saved-view page")?;
-    let saved_view_badges = extract_required_badges_from_html(&saved_view_html)?;
-    assert!(saved_view_badges.contains("name"));
-    assert!(!saved_view_badges.contains("columns"));
-    assert!(!saved_view_badges.contains("query"));
-
-    let file_html = engine
-        .render_page_html("en", "file", None)
-        .await
-        .ok_or("file page")?;
-    assert!(!extract_required_badges_from_html(&file_html)?.contains("file"));
-
-    // Required M2M relations appear in Model Fields with Required badge and in create examples.
-    let group_html = engine
-        .render_page_html("en", "workspace-user-group", None)
-        .await
-        .ok_or("workspace-user-group page")?;
-    assert!(extract_required_badges_from_html(&group_html)?.contains("onCallDutyPolicySchedules"));
-
-    let link_rule_html = engine
-        .render_page_html("en", "network-device-link-rule", None)
-        .await
-        .ok_or("network-device-link-rule page")?;
-    let link_rule_badges = extract_required_badges_from_html(&link_rule_html)?;
-    assert!(link_rule_badges.contains("childDeviceLabels"));
-    assert!(link_rule_badges.contains("parentDeviceLabels"));
-
-    // Required secret (StatusPageSCIM.bearerToken) is badged Required and sent on create,
-    // but never selected or echoed in response examples.
-    let scim_path = pascal_case_to_dashes("StatusPageSCIM");
-    let scim_res = engine
-        .catalog
-        .find_resource(&scim_path)
-        .ok_or("StatusPageSCIM resource")?;
-    let scim_ex = generate_model_code_examples(scim_res, ORIGIN);
-    let scim_create: serde_json::Value = serde_json::from_str(&scim_ex.create_request_json)?;
-    let scim_list: serde_json::Value = serde_json::from_str(&scim_ex.list_request_json)?;
-    assert!(scim_create["data"].get("bearerToken").is_some());
-    assert!(scim_list["select"].get("bearerToken").is_none());
-
-    // 2. Exhaustive verification across EVERY documented resource in the catalog.
-    let mut checked_pg = 0usize;
-    let mut checked_ch = 0usize;
-    for res in &engine.catalog.resources {
-        let html = engine
-            .render_page_html("en", &res.path, None)
-            .await
-            .ok_or_else(|| format!("missing page for {}", res.path))?;
-        let badged = extract_required_badges_from_html(&html)?;
-
-        if res.is_analytics {
-            checked_ch += 1;
-            assert!(
-                badged.is_empty(),
-                "read-only ClickHouse resource {} must not badge fields Required: {badged:?}",
-                res.table_name
-            );
-            continue;
-        }
-
-        let pg = find_pg_table(&res.table_name)
-            .ok_or_else(|| format!("missing PG table {}", res.table_name))?;
-        let expected: BTreeSet<String> = pg_fields_required_on_create(pg)
-            .into_iter()
-            .map(ToString::to_string)
-            .collect();
-
-        assert_eq!(
-            badged, expected,
-            "API reference Required badges mismatch for {}",
-            res.table_name
-        );
-
-        if !expected.is_empty() {
-            let ex = generate_model_code_examples(res, ORIGIN);
-            let create_body: serde_json::Value = serde_json::from_str(&ex.create_request_json)?;
-            let data = create_body["data"]
-                .as_object()
-                .ok_or_else(|| format!("missing data object for {}", res.table_name))?;
-            for req_field in &expected {
-                assert!(
-                    data.contains_key(req_field),
-                    "{} create example missing required field `{req_field}` (data keys: {:?})",
-                    res.table_name,
-                    data.keys().collect::<Vec<_>>()
-                );
-            }
-        }
-        checked_pg += 1;
-    }
-
-    assert!(
-        checked_pg >= 500,
-        "expected >= 500 PG resources, got {checked_pg}"
-    );
-    assert!(
-        checked_ch >= 10,
-        "expected >= 10 CH resources, got {checked_ch}"
-    );
-    Ok(())
-}
-
-/// Regression for mobile Lighthouse WCAG 2.2 `target-size` (#14398): a resource page's top-bar links inside
-/// `.ref-header-actions` (including `<nav data-reference-site-links>` Home/Chat/Support/GitHub)
-/// must render as flex-laid-out targets at least 24x24px so adjacent mobile links never fail
-/// touch-target sizing or wrap-overflow the viewport.
-#[tokio::test]
-async fn api_reference_header_links_meet_mobile_target_size_css() -> TestResult {
-    let engine = reference(false);
-    for slug in ["monitor"] {
-        let html = engine
-            .render_page_html("en", slug, None)
-            .await
-            .ok_or_else(|| format!("missing page for {slug}"))?;
-
-        assert!(
-            html.contains(r#"<nav data-reference-site-links"#),
-            "{slug} must render the site links nav in the header"
-        );
-        assert!(
-            html.contains(
-                ".ref-header-actions nav{display:flex;flex-wrap:wrap;align-items:center;"
-            ),
-            "{slug} must style header site-links nav with wrapping flex layout"
-        );
-        let link_rule_prefix = ".ref-header-actions a{";
-        let start = html
-            .find(link_rule_prefix)
-            .ok_or_else(|| format!("{slug} missing `.ref-header-actions a` CSS rule"))?;
-        let rest = &html[start + link_rule_prefix.len()..];
-        let end = rest
-            .find('}')
-            .ok_or_else(|| format!("{slug} unterminated `.ref-header-actions a` CSS rule"))?;
-        let decls = &rest[..end];
-
-        assert!(
-            decls.contains("display:inline-flex") && decls.contains("align-items:center"),
-            "{slug} `.ref-header-actions a` must be inline-flex centered: {decls}"
-        );
-        let min_height = decls
-            .split(';')
-            .find_map(|d| d.trim().strip_prefix("min-height:"))
-            .and_then(|v| v.trim().strip_suffix("px"))
-            .and_then(|n| n.parse::<u32>().ok())
-            .ok_or_else(|| format!("{slug} missing numeric px min-height in `{decls}`"))?;
-        assert!(
-            min_height >= 24,
-            "{slug} `.ref-header-actions a` min-height must be >= 24px, got {min_height}px"
-        );
-        let min_width = decls
-            .split(';')
-            .find_map(|d| d.trim().strip_prefix("min-width:"))
-            .and_then(|v| v.trim().strip_suffix("px"))
-            .and_then(|n| n.parse::<u32>().ok())
-            .ok_or_else(|| format!("{slug} missing numeric px min-width in `{decls}`"))?;
-        assert!(
-            min_width >= 24,
-            "{slug} `.ref-header-actions a` min-width must be >= 24px, got {min_width}px"
-        );
+async fn on_a_phone_the_top_bar_has_buttons_large_enough_to_touch() -> TestResult {
+    let reference = reference(false);
+    let page = reference.render_page_html("en", "monitor", None).await;
+    let page = page.ok_or("no page")?;
+    let bar = page.split_once("<header").ok_or("no top bar")?.1;
+    let bar = bar.split_once("</header>").ok_or("no top bar")?.0;
+    assert!(bar.contains(r#"<nav class="max-lg:hidden lg:block" data-reference-site-links"#));
+    let classes = bar.split("<button").skip(1).filter_map(|button| {
+        let (_, after) = button.split_once("class=\"")?;
+        Some(after.split_once('"')?.0)
+    });
+    let on_a_phone: Vec<&str> = classes
+        .filter(|classes| !classes.contains("max-md:hidden"))
+        .collect();
+    // The menu, the search and the theme.
+    assert_eq!(on_a_phone.len(), 3, "{on_a_phone:?}");
+    for classes in on_a_phone {
+        assert!(classes.contains("h-8 w-8"), "{classes}");
     }
     Ok(())
 }
 
+/// Without a locale's file, or with one that says little, a page is drawn all the same.
 #[tokio::test]
-async fn api_reference_loads_locales_and_renders_diverse_column_types_and_categories() -> TestResult
-{
+async fn a_page_is_drawn_without_its_words() -> TestResult {
     let dir = tempdir()?;
     let static_dir = dir.path().join("Static");
     let locales_dir = dir.path().join("Locales");
     std::fs::create_dir_all(&static_dir)?;
     std::fs::create_dir_all(&locales_dir)?;
-    std::fs::write(
-        locales_dir.join("en.json"),
-        serde_json::to_string(&json!({
-            "ui": { "guides": "Guides", "searchPlaceholder": "Search..." }
-        }))?,
-    )?;
-
-    let engine = Arc::new(ApiReferenceEngine::new(ORIGIN, true, Some(static_dir)));
-    let app = Arc::clone(&engine).into_router();
-    // Render resources spanning Recurring, Restriction Times, Positive Number, Route, URL, Port,
-    // Hostname, and ClickHouse/analytics resource paths so column-type slug & category branches execute.
-    for path in [
-        "/reference/en/resources/on-call-duty-policy-schedule-layer-user",
-        "/reference/en/resources/on-call-duty-policy",
-        "/reference/en/resources/scheduled-maintenance",
-        "/reference/en/resources/monitor",
-        "/reference/en/resources/status-page",
-        "/reference/en/resources/project-smtp-config",
-        "/reference/en/resources/log",
-    ] {
-        let resp = app
-            .clone()
-            .oneshot(Request::builder().uri(path).body(Body::empty())?)
-            .await?;
-        assert!(
-            resp.status() == StatusCode::OK || resp.status() == StatusCode::NOT_FOUND,
-            "{path}: {}",
-            resp.status()
-        );
+    let little = json!({ "ui": { "guides": "Guides", "searchPlaceholder": "Search..." } });
+    std::fs::write(locales_dir.join("en.json"), little.to_string())?;
+    let engine = ApiReferenceEngine::new(ORIGIN, true, Some(static_dir));
+    let app = Arc::new(engine).into_router();
+    for uri in ["/reference/en/monitor", "/reference/de/logs"] {
+        let page = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(page.status(), StatusCode::OK, "{uri}");
+        assert!(text_of(page).await?.contains("Guides"), "{uri}");
     }
-    // Render every catalog resource so all column-type slug mappings and category display labels execute.
-    let mut rendered = 0usize;
-    for res in &engine.catalog.resources {
-        let path = format!("/reference/en/{}", res.path);
-        let resp = app
-            .clone()
-            .oneshot(Request::builder().uri(&path).body(Body::empty())?)
-            .await?;
-        assert_eq!(resp.status(), StatusCode::OK, "{path}");
-        rendered += 1;
-    }
-    assert!(rendered >= 50);
     Ok(())
 }

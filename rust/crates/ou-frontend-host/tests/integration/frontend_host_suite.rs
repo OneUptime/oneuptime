@@ -5,8 +5,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
 use http_body_util::BodyExt;
 use ou_frontend_host::api_reference::{
-    generate_model_code_examples, is_master_admin_api_table, pascal_case_to_dashes,
-    ApiReferenceEngine,
+    is_master_admin_api_table, pascal_case_to_dashes, ApiReferenceEngine,
 };
 use ou_frontend_host::docs::{
     read_bounded_report_body, scrub_search_query_pii, DocsContentStore, DocsEngine, DocsNavGroup,
@@ -300,10 +299,10 @@ async fn docs_engine_17_locales_search_pii_scrub_and_api_reference_router() -> T
         None,
     ));
     assert!(!api_ref.catalog.resources.is_empty());
-    if let Some(inc) = api_ref.catalog.find_resource("incident") {
-        let ex = generate_model_code_examples(inc, "https://oneuptime.test");
-        assert!(ex.curl_list.contains("/api/"));
-    }
+    let incident = api_ref.catalog.find_resource("incident");
+    let examples = incident.map(|incident| incident.examples());
+    let listed = examples.as_ref().and_then(|examples| examples.first());
+    assert!(listed.is_some_and(|list| list.path.starts_with("/api/incident/get-list")));
     let ref_app = api_ref.into_router();
     for path in [
         "/reference/en/introduction",

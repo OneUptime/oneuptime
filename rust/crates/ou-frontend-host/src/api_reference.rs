@@ -12,7 +12,6 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use minijinja::Environment;
 use moka::future::Cache as FutureCache;
 use ou_cache::record_moka_eviction;
 use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
@@ -29,21 +28,24 @@ mod guides;
 mod kept;
 mod navigation;
 mod page;
-mod render;
 mod request_examples;
+mod resource_endpoints;
+mod resource_examples;
+mod resource_fields;
+mod resource_page;
 mod views;
 mod words;
 
 use catalog::escape_sitemap_text;
 pub use catalog::{
-    api_resource_category, generate_model_code_examples, is_master_admin_api_table,
-    pascal_case_to_dashes, ModelCodeExamples, ReferenceCatalog, ReferenceColumnDoc,
+    api_resource_category, is_master_admin_api_table, pascal_case_to_dashes, ReferenceCatalog,
     ReferenceDataType, ReferenceResource, FEATURED_RESOURCE_TABLES, MASTER_ADMIN_API_TABLES,
     REFERENCE_DATA_TYPES, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
 };
 use kept::{Kept, KEPT_PAGES_BYTES};
 use navigation::Navigation;
-use render::REFERENCE_PAGE_TEMPLATE;
+pub use resource_endpoints::ReferenceExample;
+pub use resource_fields::ReferenceField;
 use views::ReferenceViews;
 use words::ReferenceWords;
 
@@ -113,8 +115,6 @@ pub struct ApiReferenceEngine {
     page_cache: FutureCache<String, Arc<Kept>>,
     /// Each language's search index.
     search_index_cache: RwLock<HashMap<String, Arc<Kept>>>,
-    /// The template of the resources' pages.
-    jinja: Environment<'static>,
 }
 
 impl fmt::Debug for ApiReferenceEngine {
@@ -140,8 +140,6 @@ impl ApiReferenceEngine {
             .and_then(Path::parent)
             .map(|reference| ReferenceWords::load(&reference.join("Locales")));
         let words = Arc::new(words.unwrap_or_default());
-        let mut jinja = Environment::new();
-        let _ = jinja.add_template("reference_page", REFERENCE_PAGE_TEMPLATE);
         Self {
             public_origin: public_origin.into().trim_end_matches('/').to_string(),
             catalog: ReferenceCatalog::from_schema_ir(is_billing_enabled),
@@ -163,7 +161,6 @@ impl ApiReferenceEngine {
                 })
                 .build(),
             search_index_cache: RwLock::new(HashMap::new()),
-            jinja,
         }
     }
 
@@ -245,10 +242,7 @@ impl ApiReferenceEngine {
         }
         let key = format!("{lang}|{page}|{}", DocsSiteLinks::cache_key(links));
         let drawn = async {
-            let html = match self.catalog.find_resource(page) {
-                Some(resource) => self.draw_resource(lang, resource, links),
-                None => self.views.draw(&self.page_view(lang, page, links)?),
-            };
+            let html = self.views.draw(&self.page_view(lang, page, links)?);
             let html = html.inspect_err(|error| {
                 tracing::error!(%error, page, lang, "a page of the API reference could not be drawn");
             });

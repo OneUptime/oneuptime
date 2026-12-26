@@ -2202,7 +2202,7 @@
             field.spellcheck = false;
             field.className = 'try-it-input font-mono text-xs';
             field.value = paramsObj[key] || '';
-            field.placeholder = prefix === 'path' ? 'Enter ' + key + '...' : key;
+            field.placeholder = key;
             field.addEventListener('input', function () {
                paramsObj[key] = field.value;
                syncUrlAndCurl();
@@ -2408,7 +2408,7 @@
 
          var codeTabs = trigger.closest('.code-tabs-container');
          if (!codeTabs) {
-            var sectionContainer = trigger.closest('.border-t');
+            var sectionContainer = trigger.closest('.ref-endpoint');
             if (sectionContainer) {
                codeTabs = sectionContainer.querySelector('.code-tabs-container');
                if (!title) {

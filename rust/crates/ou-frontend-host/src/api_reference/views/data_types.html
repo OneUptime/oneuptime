@@ -31,7 +31,7 @@
             {{ t("pages.dataTypesGuide.select") }}
         </h2>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.selectBody") }}</p>
 
                 <div class="my-6">
@@ -44,7 +44,7 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle ">Select</dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0">
                                     <p>{{ t("pages.dataTypesGuide.selectDescription") }}</p>
                                 </dd>
                             </dl>
@@ -52,7 +52,7 @@
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleSelectTitle"), requestUrl = "", requestType = "", code = pageData.selectCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -61,7 +61,7 @@
             {{ t("pages.dataTypesGuide.sort") }}
         </h2>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.sortBody") }}</p>
 
                 <div class="my-6">
@@ -74,7 +74,7 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle ">Sort</dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0">
                                     <p>{{ t("pages.dataTypesGuide.sortDescription") | safe }}</p>
                                 </dd>
                             </dl>
@@ -82,7 +82,7 @@
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleSortTitle"), requestUrl = "", requestType = "", code = pageData.sortCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -91,10 +91,10 @@
             {{ t("pages.dataTypesGuide.sortThroughRelation") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.sortThroughRelationBody") | safe }}</p>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleSortThroughRelationTitle"), requestUrl = "", requestType = "", code = pageData.sortThroughRelationCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -107,7 +107,7 @@
             {{ t("pages.dataTypesGuide.equalTo") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.equalToBody") }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -118,13 +118,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/equal-to" class="text-accent hover:text-accent-strong hover:underline">EqualTo</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.equalToDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.equalToDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleEqualToTitle"), requestUrl = "", requestType = "", code = pageData.equalToCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -133,7 +133,7 @@
             {{ t("pages.dataTypesGuide.notEqualTo") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.notEqualToBody") }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -144,13 +144,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/not-equal" class="text-accent hover:text-accent-strong hover:underline">NotEqual</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.notEqualToDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.notEqualToDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleNotEqualToTitle"), requestUrl = "", requestType = "", code = pageData.notEqualToCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -159,7 +159,7 @@
             {{ t("pages.dataTypesGuide.equalToOrNull") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.equalToOrNullBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -170,13 +170,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/equal-to-or-null" class="text-accent hover:text-accent-strong hover:underline">EqualToOrNull</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.equalToOrNullDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.equalToOrNullDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleEqualToOrNullTitle"), requestUrl = "", requestType = "", code = pageData.equalToOrNullCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -185,7 +185,7 @@
             {{ t("pages.dataTypesGuide.isNull") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.isNullBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -196,13 +196,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/is-null" class="text-accent hover:text-accent-strong hover:underline">IsNull</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.isNullDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.isNullDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleIsNullTitle"), requestUrl = "", requestType = "", code = pageData.isNullCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -211,7 +211,7 @@
             {{ t("pages.dataTypesGuide.isNotNull") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.isNotNullBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -222,13 +222,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/not-null" class="text-accent hover:text-accent-strong hover:underline">NotNull</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.isNotNullDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.isNotNullDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleIsNotNullTitle"), requestUrl = "", requestType = "", code = pageData.notNullCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -237,7 +237,7 @@
             {{ t("pages.dataTypesGuide.greaterThan") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.greaterThanBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -248,13 +248,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/greater-than" class="text-accent hover:text-accent-strong hover:underline">GreaterThan</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.greaterThanDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.greaterThanDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleGreaterThanTitle"), requestUrl = "", requestType = "", code = pageData.greaterThanCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -263,7 +263,7 @@
             {{ t("pages.dataTypesGuide.greaterThanOrEqual") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.greaterThanOrEqualBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -274,13 +274,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/greater-than-or-equal" class="text-accent hover:text-accent-strong hover:underline">GreaterThanOrEqual</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.greaterThanOrEqualDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.greaterThanOrEqualDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleGreaterThanOrEqualTitle"), requestUrl = "", requestType = "", code = pageData.greaterThanOrEqualCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -289,7 +289,7 @@
             {{ t("pages.dataTypesGuide.greaterThanOrNull") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.greaterThanOrNullBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -300,13 +300,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/greater-than-or-null" class="text-accent hover:text-accent-strong hover:underline">GreaterThanOrNull</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.greaterThanOrNullDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.greaterThanOrNullDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleGreaterThanOrNullTitle"), requestUrl = "", requestType = "", code = pageData.greaterThanOrNullCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -315,7 +315,7 @@
             {{ t("pages.dataTypesGuide.lessThan") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.lessThanBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -326,13 +326,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/less-than" class="text-accent hover:text-accent-strong hover:underline">LessThan</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.lessThanDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.lessThanDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleLessThanTitle"), requestUrl = "", requestType = "", code = pageData.lessThanCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -341,7 +341,7 @@
             {{ t("pages.dataTypesGuide.lessThanOrEqual") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.lessThanOrEqualBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -352,13 +352,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/less-than-or-equal" class="text-accent hover:text-accent-strong hover:underline">LessThanOrEqual</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.lessThanOrEqualDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.lessThanOrEqualDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleLessThanOrEqualTitle"), requestUrl = "", requestType = "", code = pageData.lessThanOrEqualCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -367,7 +367,7 @@
             {{ t("pages.dataTypesGuide.lessThanOrNull") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.lessThanOrNullBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -378,13 +378,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/less-than-or-null" class="text-accent hover:text-accent-strong hover:underline">LessThanOrNull</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.lessThanOrNullDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.lessThanOrNullDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleLessThanOrNullTitle"), requestUrl = "", requestType = "", code = pageData.lessThanOrNullCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>
@@ -393,7 +393,7 @@
             {{ t("pages.dataTypesGuide.includes") }}
         </h3>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.dataTypesGuide.includesBody") | safe }}</p>
                 <div class="my-6">
                     <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
@@ -404,13 +404,13 @@
                                 <dt class="sr-only">{{ t("ui.srType") }}</dt>
                                 <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/{{ lang }}/includes" class="text-accent hover:text-accent-strong hover:underline">Includes</a></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.includesDescription") }}</p></dd>
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0"><p>{{ t("pages.dataTypesGuide.includesDescription") }}</p></dd>
                             </dl>
                         </li>
                     </ul>
                 </div>
             </div>
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 {% with title = t("pages.dataTypesGuide.exampleIncludesTitle"), requestUrl = "", requestType = "", code = pageData.includesCode %}{% include "code.html" %}{% endwith %}
             </div>
         </div>

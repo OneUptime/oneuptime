@@ -415,7 +415,7 @@ pub(super) fn parse_aggregate_request(
 
     let aggregation_timestamp_column_name =
         read_required_column(obj, "aggregationTimestampColumnName")?;
-    let aggregate_column_name = read_required_column(obj, "aggregateColumnName")?;
+    let mut aggregate_column_name = read_required_column(obj, "aggregateColumnName")?;
     if table.find_column(&aggregate_column_name).is_none() {
         return Err(AnalyticsApiError::BadData(format!(
             "Invalid aggregateColumnName: {aggregate_column_name}"
@@ -428,6 +428,16 @@ pub(super) fn parse_aggregate_request(
         return Err(AnalyticsApiError::BadData(format!(
             "Invalid aggregationTimestampColumnName: {aggregation_timestamp_column_name}"
         )));
+    }
+    // The statement has one name for the time of a bucket and one for its value. A count is the
+    // same by any column that always has a value.
+    if aggregate_column_name == aggregation_timestamp_column_name {
+        if agg_type != AggregationType::Count {
+            return Err(AnalyticsApiError::BadData(format!(
+                "Invalid aggregateColumnName: {aggregate_column_name}. It is the aggregationTimestampColumnName, which can only be counted (Count). Name another column."
+            )));
+        }
+        aggregate_column_name = "_id".to_string();
     }
 
     // Node's AggregateBy types both ends of the window as required and reads

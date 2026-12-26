@@ -73,11 +73,13 @@ async fn reference_pages_render_non_empty_escaped_meta_description() -> TestResu
         ),
         (
             "/reference/en/monitor",
-            "Database resource `Monitor` served at `/api/monitor`.",
+            "Monitor is anything that monitors your API, Websites, IP, Network or more. You can also \
+             create static monitor that does not monitor anything.",
         ),
         (
             "/reference/en/logs",
-            "ClickHouse Analytics resource `LogItemV3` served at `/api/logs`.",
+            "OpenTelemetry log records ingested from your services. Query, filter, and aggregate \
+             structured logs across your project.",
         ),
         (
             "/reference/en/master-admin-apis",
