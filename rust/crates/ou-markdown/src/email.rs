@@ -20,6 +20,7 @@ pub(super) use std::num::NonZeroUsize;
 pub(super) use std::sync::OnceLock;
 pub(super) use uuid::Uuid;
 
+mod bare_addresses;
 mod plain_text;
 mod styled_tags;
 
@@ -239,7 +240,8 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> (String, bool)
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
 
-    let parser = Parser::new_ext(markdown, options);
+    let parser = Parser::new_ext(markdown, options).into_offset_iter();
+    let parser = bare_addresses::as_links(markdown, parser);
     let mut out = String::with_capacity(markdown.len() + 64);
 
     // Track whether the current open `<a>` had an allowed href (if false, drop tag and keep text).
@@ -448,6 +450,7 @@ fn write_img_tag(out: &mut String, src: &str, alt: &str, title: &str, width: Opt
 /// - Applies `Base64Data`, `OverLongText`, and `SlowMarkdown(EMAIL_SLOW_MARKDOWN_LIMITS)`.
 /// - Caps raw Markdown handed to `pulldown-cmark` to `MAX_MARKED_EMAIL_MARKDOWN_LENGTH` (1 MiB).
 /// - Enforces `{http, https, mailto}` link allowlist and `{http, https}` + raster `data:` image allowlist.
+/// - Makes a link of a web address that stands in the text by itself.
 /// - Escapes all raw HTML.
 /// - Gives tables, lists and code the inline styles of Node's email renderer.
 /// - Fits the rendered field HTML (abstracting inline images to `cid:`) within
