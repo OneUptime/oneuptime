@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Deployment در Kubernetes همچنین `enableServiceLinks: false` را تنظیم می‌کند. در غیر این صورت Kubernetes برای هر Service در namespace پراب یک متغیر به آن می‌دهد، و Serviceی به نام `redis`، `database` یا `clickhouse` مقداری مانند `REDIS_PORT=tcp://10.96.12.7:6379` را با نام یکی از تنظیمات OneUptime به آن می‌دهد: پراب آن را نادیده می‌گیرد و این را در لاگش می‌گوید. Kubernetes وقتی `/status/live` دیگر پاسخ ندهد پراب را دوباره راه‌اندازی می‌کند، و وقتی `/status/ready` بگوید به OneUptime وصل شده است آن را آماده به شمار می‌آورد.
 
-This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
+این روش همهٔ انواع مانیتور را به‌جز سینتتیک‌ها اجرا می‌کند. برای آن‌ها پراب به یک `browser-runner` در کنار خود نیاز دارد که اسکریپت نصب آن را هم راه می‌اندازد: [اجرای مانیتورهای سینتتیک](#run-synthetic-monitors) را ببینید.
 
 ### بررسی اتصال
 
@@ -178,13 +178,13 @@ This runs every kind of monitor but synthetic ones. For those the probe needs a 
 > [!TIP]
 > پرابی که باید نشانی‌های خصوصی، مانند `http://10.0.0.5/health`، را بررسی کند به `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` نیاز دارد. پراب‌ها نشانی‌های خصوصی را رد می‌کنند تا وقتی که اجازه‌شان را بدهید: [دسترسی به شبکه خصوصی](/docs/self-hosted/private-network-access) را ببینید. اگر به دریافت غیرفعال Syslog یا جریان روی پورت‌های میزبان نیاز ندارید، `PROBE_SYSLOG_RECEIVER_ENABLED=false` و `PROBE_NETFLOW_RECEIVER_ENABLED=false` را تنظیم کنید (یا از اسکریپت `/install/probe` سرور خود استفاده کنید که به‌طور پیش‌فرض آن‌ها را خاموش می‌کند).
 
-## Run synthetic monitors
+## اجرای مانیتورهای سینتتیک
 
-The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+پراب مرورگری از خودش ندارد. [مانیتورهای سینتتیک](/docs/monitor/synthetic-monitor) در کانتینر دومی کنار آن اجرا می‌شوند، `browser-runner` (`oneuptime/browser-runner`)، که Chromium و Firefox را در خود دارد. بدون آن، پراب همهٔ انواع دیگر مانیتور را بررسی می‌کند، اما مانیتور سینتتیکی که هیچ پراب دیگری آن را بررسی نمی‌کند اصلاً بررسی نمی‌شود: صفحه‌اش این را می‌گوید و به مالکانش یک بار خبر داده می‌شود. اسکریپت نصب یک `browser-runner` کنار پراب راه می‌اندازد. در روش‌های دیگر، پراب را این‌گونه راه‌اندازی کنید:
 
 :::tabs
 @tab Docker
-Start the browser runner:
+کانتینر `browser-runner` را راه بیندازید:
 
 ```bash
 docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
@@ -193,7 +193,7 @@ docker run --name oneuptime-browser-runner --network host --restart unless-stopp
   -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
 ```
 
-Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+سپس پراب را با `docker rm -f oneuptime-probe` حذف کنید و آن را با سه خط بیشتر دوباره اجرا کنید:
 
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
@@ -236,9 +236,9 @@ volumes:
   browser-runner-key:
 ```
 
-Then start both with `docker compose up -d`.
+سپس هر دو را با `docker compose up -d` راه بیندازید.
 @tab Kubernetes
-Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+کانتینر `browser-runner` را در `oneuptime-probe.yaml` به پاد پراب اضافه کنید، و این خط‌ها را به کانتینر خود پراب:
 
 ```yaml title="oneuptime-probe.yaml"
 spec:
@@ -279,12 +279,12 @@ spec:
 اسکریپت نصب هر دو را راه می‌اندازد. برای پرابی که پیش از OneUptime 18.8 نصب شده، `install.sh` را با همان شناسه و کلید دوباره اجرا کنید: `browser-runner` را اضافه می‌کند و تنظیمات `.env` پراب را نگه می‌دارد.
 :::
 
-The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+کانتینر `browser-runner` فقط روی `127.0.0.1` گوش می‌دهد و بررسی را فقط با کلیدی می‌پذیرد که در هر راه‌اندازی در پوشهٔ مشترک می‌نویسد، پس فقط پراب از آن استفاده می‌کند. این کانتینر با کاربر پراب، `65532`، اجرا می‌شود تا پراب بتواند کلید را بخواند.
 
 اگر برنامهٔ دیگری پورت 4100 را دارد، مثل سروری که خود OneUptime را اجرا می‌کند، `PORT` را روی `browser-runner` یک پورت آزاد بگذارید، و همان پورت را در `PROBE_BROWSER_RUNNER_URL`. اسکریپت نصب `PROBE_BROWSER_RUNNER_PORT` را می‌گیرد. اگر پراب [از راه پراکسی](#اتصال-از-راه-پراکسی) می‌رود، همان `HTTP_PROXY_URL`، `HTTPS_PROXY_URL` و `NO_PROXY` را به `browser-runner` بدهید: مرورگرهای آن هم از پراکسی می‌روند.
 
-:::details A second global probe on Docker Compose
-Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+:::details پراب سراسری دوم با Docker Compose
+در Docker Compose فقط یک `browser-runner` راه می‌افتد، برای `probe-1`. اگر `probe-2` از `docker-compose.base.yml` را هم اجرا می‌کنید، در `docker-compose.override.yml` یکی برای خودش به آن بدهید و سپس `npm start` را اجرا کنید:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -331,7 +331,7 @@ volumes:
 
 پراب سروری که کانال پایدار را دنبال می‌کند می‌تواند به‌جای آن `oneuptime/probe:stable`، تازه‌ترین نسخهٔ پایدار، را اجرا کند: [کانال‌های انتشار](/docs/installation/upgrading#کانالهای-انتشار) را ببینید.
 
-The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
+کانتینر [`browser-runner`](#run-synthetic-monitors) کنار یک پراب از همان نسخه است: `oneuptime/browser-runner` را همراه پراب و به همان روش به‌روز کنید. `update.sh` هر دو را به‌روز می‌کند.
 
 :::tabs
 @tab Docker
@@ -573,7 +573,7 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | تلاش‌های دوباره پس از نخستین تلاش یک بررسی ناموفق، وقتی یک گام شمار خودش را تعیین نکند، یعنی تا ۴ تلاش. `0` تلاش دوباره را خاموش می‌کند. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | مهلت بررسی یک مانیتور. بررسی‌ای که تا آن زمان تمام نشده باشد ناموفق است، و مانیتور در دور بعد دوباره بررسی می‌شود. وقتی مهلت اسکریپت‌های Synthetic بالا برود، پیش‌فرض هم بزرگ‌تر می‌شود تا هیچ اسکریپتی نیمه‌کاره قطع نشود. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | مهلت اسکریپت‌های مانیتور Synthetic، به میلی‌ثانیه. |
-| `PROBE_BROWSER_RUNNER_URL` | ندارد | نشانی‌ای که `browser-runner` پراب در آن پاسخ می‌دهد، مانند `http://127.0.0.1:4100`. بدون آن، پراب هیچ مانیتور سینتتیکی اجرا نمی‌کند. [Run synthetic monitors](#run-synthetic-monitors) را ببینید. |
+| `PROBE_BROWSER_RUNNER_URL` | ندارد | نشانی‌ای که `browser-runner` پراب در آن پاسخ می‌دهد، مانند `http://127.0.0.1:4100`. بدون آن، پراب هیچ مانیتور سینتتیکی اجرا نمی‌کند. [اجرای مانیتورهای سینتتیک](#run-synthetic-monitors) را ببینید. |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | ندارد | فایلی که `browser-runner` کلید خود را در آن می‌نویسد. پراب این کلید را با هر بررسی می‌فرستد. |
 | `PROBE_BROWSER_RUNNER_KEY` | ندارد | خود کلید، برای یک پراب و یک `browser-runner` که پوشهٔ مشترکی ندارند: روی هر دو یک کلید بگذارید. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | تنظیمی برای `browser-runner`: آن را همان‌جا روی `true` بگذارید تا Chromium در مانیتورهای Synthetic درون سندباکس خودش اجرا شود. فقط وقتی روشنش کنید که کانتینر آن با یک پروفایل seccomp اجرا می‌شود که سندباکس را مجاز می‌کند، مانند پروفایل Playwright: بدون آن، Chromium نمی‌تواند شروع شود. تا وقتی خاموش است، `browser-runner` هنگام شروع یک هشدار در لاگ می‌نویسد. |
@@ -604,7 +604,7 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | حداکثر نتایج ارسال‌نشده دستگاه‌های شبکه در حافظه پراب هنگام شلوغی OneUptime، از 1 تا 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | روی `false` بگذارید تا هیچ‌کدام از هشدارها و خطاهایی که پراب در لاگ ثبت می‌کند، دفعاتی که نتوانست به OneUptime برسد، یا تنظیمات راه‌اندازی‌اش همراه اعلام حضورهایش فرستاده نشود: در لاگ خودش می‌مانند. [پراب هنگام اعلام حضور چه می‌فرستد](#پراب-هنگام-اعلام-حضور-چه-میفرستد) را ببینید. |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+برای پراب‌هایی که یک OneUptime خودمیزبان اجرا می‌کند، `PROBE_SEND_RECENT_LOGS` با Docker Compose همان `GLOBAL_PROBE_1_SEND_RECENT_LOGS` در `config.env` است (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` برای پرابی که نامش در `GLOBAL_PROBE_2_NAME` است)، یا `probes.<name>.sendRecentLogs` در مقادیر چارت Helm.
 
 ### کشف شبکه
 
@@ -721,7 +721,7 @@ For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL
 
 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` را تنظیم کنید تا هر بررسی ناموفق همان‌طور که هست گزارش شود. پرابی که از هنگام راه‌اندازی به هیچ‌کدام از این سایت‌ها نرسیده است، مانند پرابی در یک شبکهٔ ایزوله، هرگز نتیجه‌ای را نگه نمی‌دارد: هر بررسی را همان‌طور که همیشه گزارش می‌کرد گزارش می‌کند.
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+برای پراب‌هایی که یک OneUptime خودمیزبان اجرا می‌کند، با Docker Compose در `config.env` مقدار `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` را بگذارید (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` برای پرابی که نامش در `GLOBAL_PROBE_2_NAME` است) و `npm start` را اجرا کنید، یا `probes.<name>.holdResultsWhenOffline: false` را در مقادیر چارت Helm بگذارید و `helm upgrade` را اجرا کنید.
 
 وقتی بیش از یک پراب همان مانیتورها را بررسی می‌کند، OneUptime پرابی را هم نام می‌برد که در آنچه پراب‌های دیگر موفق می‌شوند ناموفق می‌شود: بیش از ۸۰٪ بررسی‌هایش روی دست‌کم ۱۰ مانیتور که پراب دیگری در ۱۰ دقیقهٔ گذشته آن‌ها را بالا دیده است. سلامت OneUptime این را می‌گوید، و صفحهٔ یک پراب سفارشی زیر **پراب‌های دیگر**.
 

@@ -289,7 +289,7 @@ return {
 
 浏览器随 Docker 镜像 `oneuptime/browser-runner` 一起提供，因此更新该镜像后，自托管的探测器就会获得更新的浏览器。
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose、Helm chart 和探测器的安装脚本会在探测器旁边启动一个 `browser-runner`。以其他方式运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#run-synthetic-monitors)。对于你自己运行的探测器，请在两个容器上都设置上述限制。
 
 ## 故障排除
 
@@ -306,7 +306,7 @@ Docker Compose, the Helm chart and the probe's install script start a browser ru
 :::
 
 :::details 没有探测器可以检查此监视器
-它的探测器都没有能响应的 `browser-runner`，因此检查不会运行。探测器页面的**自检**下会说明原因。使用 Docker Compose 时，`npm start` 会启动 `probe-1` 的那个。你自己运行的探测器需要自己的：参见 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
+它的探测器都没有能响应的 `browser-runner`，因此检查不会运行。探测器页面的**自检**下会说明原因。使用 Docker Compose 时，`npm start` 会启动 `probe-1` 的那个。你自己运行的探测器需要自己的：参见 [运行合成监视器](/docs/probe/custom-probe#run-synthetic-monitors)。
 :::
 
 ## 后续步骤

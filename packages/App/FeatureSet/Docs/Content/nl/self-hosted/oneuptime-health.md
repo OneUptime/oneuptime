@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` start `browser-runner` naast `probe-1`: voer het uit als de lijst er geen heeft. Als de log zegt dat poort 4100 in gebruik is, zet dan `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` op een vrije poort en voer daarna `npm start` uit. Een sonde die u zelf draait, of `probe-2`, heeft een eigen nodig: zie [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+`npm start` start `browser-runner` naast `probe-1`: voer het uit als de lijst er geen heeft. Als de log zegt dat poort 4100 in gebruik is, zet dan `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` op een vrije poort en voer daarna `npm start` uit. Een sonde die u zelf draait, of `probe-2`, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#run-synthetic-monitors).
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
