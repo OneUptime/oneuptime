@@ -17,6 +17,9 @@
 //! Each row is identified the way its Azure Monitor metrics are - by its ARM id, through the
 //! metrics ingest's own resolver - so a listed resource and the one its metrics name are one row.
 
+use super::azure_subscriptions::{
+    is_in_use, keep_not_read, not_read_warning, part_by_access, read_in_full,
+};
 use super::inventory::{
     bound_relationships, normalize_endpoints, normalize_host, normalize_tags, pick_properties,
     read_path, CompleteListing, InventoryAccount, InventoryItem, InventoryResult, Relationship,
@@ -1237,10 +1240,7 @@ impl<'a> Arm<'a> {
             .list_subscriptions()
             .await?
             .into_iter()
-            .filter(|(_, _, state)| {
-                let state = state.to_lowercase();
-                state != "disabled" && state != "deleted"
-            })
+            .filter(|(_, _, state)| is_in_use(state))
             .map(|(id, _, _)| id)
             .collect())
     }
@@ -1503,51 +1503,48 @@ async fn list_inventory(
         budget,
     };
 
-    // The subscriptions to read: the ones the connection names, or every enabled one.
+    // The subscriptions to read: the ones the connection names, or every enabled one. Resource
+    // Graph leaves out what the app may not read without a word, so those that the connection
+    // names are looked up in Azure's list of what the app can read.
     let named = split_list(&settings.config_text("subscriptionIds"));
-    let readable: Vec<(String, String)> = if named.is_empty() {
-        arm.list_subscriptions()
-            .await?
-            .into_iter()
-            .filter(|(_, _, state)| {
-                let state = state.to_lowercase();
-                state != "disabled" && state != "deleted"
-            })
-            .map(|(id, name, _)| (id, name))
-            .collect()
-    } else {
-        named.iter().map(|id| (id.clone(), id.clone())).collect()
-    };
-    let subscriptions: Vec<(String, String)> =
-        readable.iter().take(MAX_SUBSCRIPTIONS).cloned().collect();
-    let subscription_ids: Vec<String> = subscriptions.iter().map(|(id, _)| id.clone()).collect();
-    let mut names: HashMap<String, String> = subscriptions
-        .iter()
-        .filter(|(id, name)| !name.is_empty() && name != id)
-        .map(|(id, name)| (id.to_lowercase(), name.clone()))
-        .collect();
-
-    // Subscriptions the connection names are named by listing them once.
-    if names.is_empty() && !subscription_ids.is_empty() {
-        match arm.list_subscriptions().await {
-            Ok(listed) => {
-                for (id, name, _) in listed {
-                    if !name.is_empty() {
-                        names.insert(id.to_lowercase(), name);
-                    }
-                }
-            }
-            Err(error) if is_budget_spent(&error) => return Err(error),
-            Err(_) => {}
-        }
-    }
-
     // Resource Graph is asked of GUIDs alone (`EntraTokenClient.validateGuid`).
-    if subscription_ids.iter().any(|id| !is_guid(trim_js(id))) {
+    if named.iter().any(|id| !is_guid(trim_js(id))) {
         return Err(CloudError::settings(
             "Each subscription must be a GUID such as 00000000-0000-0000-0000-000000000000.",
         ));
     }
+    let mut warnings = Vec::new();
+    let listed = match arm.list_subscriptions().await {
+        Ok(listed) => Some(listed),
+        Err(error) if named.is_empty() || is_budget_spent(&error) => return Err(error),
+        Err(error) => {
+            warnings.push(format!(
+                "Could not list the subscriptions the app may read, so nothing is taken for deleted this time: {}",
+                error.message
+            ));
+            None
+        }
+    };
+    let (readable, not_read) = match &listed {
+        None => (named, Vec::new()),
+        Some(listed) if named.is_empty() => {
+            let in_use = listed.iter().filter(|(_, _, state)| is_in_use(state));
+            (in_use.map(|(id, _, _)| id.clone()).collect(), Vec::new())
+        }
+        Some(listed) => part_by_access(&named, listed),
+    };
+    if listed.is_some() {
+        keep_not_read(state, &not_read);
+    }
+    warnings.extend(not_read_warning(&not_read));
+    let subscription_ids: Vec<String> = readable.iter().take(MAX_SUBSCRIPTIONS).cloned().collect();
+    let names: HashMap<String, String> = listed
+        .iter()
+        .flatten()
+        .filter(|(id, name, _)| !name.is_empty() && name != id)
+        .map(|(id, name, _)| (id.to_lowercase(), name.clone()))
+        .collect();
+
     let (rows, complete) = if subscription_ids.is_empty() {
         (Vec::new(), true)
     } else {
@@ -1603,7 +1600,12 @@ async fn list_inventory(
         known_types.push(AZURE_SUBNET_TYPE.to_string());
     }
 
-    let mut warnings = Vec::new();
+    // What the listing speaks for: a resource of these that it does not have is gone.
+    let in_full = match &listed {
+        Some(listed) if complete => read_in_full(state, &subscription_ids, listed, &rows),
+        _ => Vec::new(),
+    };
+
     if readable.len() > MAX_SUBSCRIPTIONS {
         warnings.push(format!(
             "The app may read {} subscriptions: the first {MAX_SUBSCRIPTIONS} are listed. Name the ones to read under Subscriptions.",
@@ -1627,18 +1629,14 @@ async fn list_inventory(
             })
             .collect(),
         items,
-        completely_listed: if complete {
-            subscription_ids
-                .iter()
-                .map(|id| CompleteListing {
-                    account_id: id.clone(),
-                    resource_types: known_types.clone(),
-                    regions: None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        },
+        completely_listed: in_full
+            .into_iter()
+            .map(|account_id| CompleteListing {
+                account_id,
+                resource_types: known_types.clone(),
+                regions: None,
+            })
+            .collect(),
         warnings,
         complete,
     })

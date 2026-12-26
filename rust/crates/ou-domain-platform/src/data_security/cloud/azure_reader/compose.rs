@@ -10,6 +10,9 @@ use crate::data_security::cloud::{
 use chrono::SecondsFormat;
 use futures::stream::{self, StreamExt};
 use ou_domain_core::cloud_costs::records::{ReadBudget, CLOUD_MAX_ORGANIZATION_ACCOUNTS};
+use ou_domain_core::cloud_reads::azure_subscriptions::{
+    is_in_use, not_read_warning, part_by_access,
+};
 use ou_domain_core::cloud_savings::azure::{
     explain_expired_secret, is_guid, is_tenant, list_azure_subscriptions,
     query_azure_resource_graph, sign_in,
@@ -769,33 +772,37 @@ pub(super) async fn read_stores(
     let mut warnings: Vec<String> = Vec::new();
     let mut complete = true;
 
-    let mut subscription_ids = configured_subscription_ids(settings);
-    if subscription_ids.is_empty() {
-        let listed = attempt(&issues, SUBSCRIPTIONS_API, "the tenant", || async {
-            if !arm.budget.take() {
-                return Err(CallErr::BudgetSpent);
-            }
-            list_azure_subscriptions(arm.clouds, &arm.management, &arm.token, &arm.secret)
-                .await
-                .map_err(CallErr::Cloud)
-        })
-        .await?;
-        match listed {
-            Attempted::Ok(subs) => {
-                subscription_ids = subs
-                    .into_iter()
-                    .filter(|(_, _, state)| {
-                        !state.eq_ignore_ascii_case("disabled")
-                            && !state.eq_ignore_ascii_case("deleted")
-                    })
-                    .map(|(id, _, _)| id)
-                    .collect();
-            }
-            Attempted::Failed { .. } => {
+    // Resource Graph leaves out what the app may not read without a word, so the subscriptions
+    // that the connection names are looked up in Azure's list of what the app can read.
+    let named = configured_subscription_ids(settings);
+    let listed = attempt(&issues, SUBSCRIPTIONS_API, "the tenant", || async {
+        if !arm.budget.take() {
+            return Err(CallErr::BudgetSpent);
+        }
+        list_azure_subscriptions(arm.clouds, &arm.management, &arm.token, &arm.secret)
+            .await
+            .map_err(CallErr::Cloud)
+    })
+    .await?;
+    let mut subscription_ids = match listed {
+        Attempted::Ok(listed) if named.is_empty() => listed
+            .into_iter()
+            .filter(|(_, _, state)| is_in_use(state))
+            .map(|(id, _, _)| id)
+            .collect(),
+        Attempted::Ok(listed) => {
+            let (readable, not_read) = part_by_access(&named, &listed);
+            if let Some(warning) = not_read_warning(&not_read) {
+                warnings.push(warning);
                 complete = false;
             }
+            readable
         }
-    }
+        Attempted::Failed { .. } => {
+            complete = false;
+            named.clone()
+        }
+    };
 
     if subscription_ids.len() > CLOUD_MAX_ORGANIZATION_ACCOUNTS {
         warnings.push(format!(
@@ -901,6 +908,7 @@ pub(super) async fn read_stores(
     let ours: HashSet<String> = options
         .connected_subscription_ids
         .into_iter()
+        .chain(named)
         .chain(subscription_ids)
         .map(|s| s.trim().to_lowercase())
         .collect();
