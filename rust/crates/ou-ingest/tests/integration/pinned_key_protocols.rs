@@ -135,7 +135,7 @@ async fn a_pinned_key_files_every_protocol_under_its_service() -> TestResult {
             "LogItemV3",
         ),
         (
-            "/datadog/api/v0.2/traces",
+            "/datadog/v0.4/traces",
             datadog,
             br#"[[{"name":"http.request","service":"orders","trace_id":101,"span_id":202,"duration":500000,"meta":{"service.name":"orders"}}]]"#.to_vec(),
             "SpanItemV3",
@@ -212,9 +212,10 @@ async fn an_event_made_of_another_protocol_says_its_time_in_utc() -> TestResult 
     let sentry = format!("Sentry sentry_version=7, sentry_key={KEY}");
     for (uri, header, body) in [
         (
-            "/datadog/api/v0.2/traces",
+            "/datadog/v0.4/traces",
             ("dd-api-key", KEY),
-            br#"[[{"name":"pay","service":"orders","trace_id":101,"span_id":202,"start":1798034576500000000,"duration":500000,"error":1,"meta":{"error.type":"PaymentError","error.message":"Card declined"}}]]"#.to_vec(),
+            // It failed at its end.
+            br#"[[{"name":"pay","service":"orders","trace_id":101,"span_id":202,"start":1798034576499500000,"duration":500000,"error":1,"meta":{"error.type":"PaymentError","error.message":"Card declined"}}]]"#.to_vec(),
         ),
         (
             "/sentry/api/1/envelope",
