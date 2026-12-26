@@ -25,6 +25,7 @@ use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_core::cloud_costs::records::ReadBudget;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_runtime::job_places::WaitsOutside;
 use ou_telemetry::otlp_codec::TABLE_CHANGE_EVENT_V1;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -724,6 +725,7 @@ pub async fn read_connection(
                     credential_report_wait_ms: None,
                 },
             )
+            .outside()
             .await
             .map_err(|err| err.message)?;
             (res, store_provider::AWS)
@@ -737,6 +739,7 @@ pub async fn read_connection(
                     budget: Some(&budget),
                 },
             )
+            .outside()
             .await
             .map_err(|err| err.message)?;
             (res, store_provider::AZURE)
@@ -750,6 +753,7 @@ pub async fn read_connection(
                     budget: Some(&budget),
                 },
             )
+            .outside()
             .await
             .map_err(|err| err.message)?;
             (res, store_provider::GCP)

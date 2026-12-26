@@ -26,6 +26,7 @@ use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::PgService;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -448,7 +449,9 @@ pub async fn scan_store(
             .await;
     setup.model =
         create_server_model_context(setup.wants_model, BudgetScope::Content, ctx.env).await;
-    let sampled = sample_store(ctx, project_id, &store, &setup).await;
+    let sampled = sample_store(ctx, project_id, &store, &setup)
+        .outside()
+        .await;
     // What came through a way in that was changed or closed meanwhile is not kept: the next scan
     // says what the store holds.
     let store_now = read_store(ctx, project_id, data_store_id)

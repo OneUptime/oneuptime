@@ -11,7 +11,10 @@ use ou_domain_platform::data_security::exposure::log_reads::LogUnreadReason;
 use ou_domain_platform::data_security::exposure::reader::read_access_logs;
 use ou_domain_platform::data_security::exposure::s3_access_logs::S3LogReadLimitsInTime;
 use ou_domain_platform::data_security::exposure::window::{Window, WindowEndKind, WindowStartKind};
+use ou_runtime::job_places::JobPlaces;
 use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -78,8 +81,9 @@ async fn what_a_scan_read_is_kept_only_while_its_way_in_is_the_same() -> TestRes
             .await?;
         let google = Google::start(vec![addresses(HELD, 3)]).await?;
         let change = format!(r#"UPDATE "CloudConnection" SET {change}"#);
+        let changes = [change.as_str()];
         let (scanned, changed) =
-            tokio::join!(google.scan(&h, store), google.meanwhile(&h, &change));
+            tokio::join!(google.scan(&h, store), google.meanwhile(h.run(&changes)));
         changed?;
         let is_read = matches!(scanned?, ScanOutcome::Read { .. });
         assert_eq!(is_read, is_kept, "{change}");
@@ -88,6 +92,29 @@ async fn what_a_scan_read_is_kept_only_while_its_way_in_is_the_same() -> TestRes
         let found = count(&h, r#""DataStoreFinding""#).await?;
         assert_eq!(found > 0, is_kept, "{change}");
     }
+    Ok(())
+}
+
+/// While it reads a store, another job may use the database (#20550).
+#[tokio::test]
+async fn a_scan_reads_a_store_without_its_place_at_the_database() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let google = Google::start(vec![addresses(HELD, 3)]).await?;
+    let store = dataset(&h, json!([])).await?;
+    let places = Arc::new(JobPlaces::new(1, &[]));
+    let scan = places
+        .take("Worker")
+        .await
+        .hold_while(google.scan(&h, store));
+    let another = async {
+        let place = tokio::time::timeout(StdDuration::from_secs(5), places.take("Worker")).await;
+        place.is_ok()
+    };
+    let (scanned, has_a_place) = tokio::join!(scan, google.meanwhile(another));
+    assert!(has_a_place);
+    assert!(matches!(scanned?, ScanOutcome::Read { .. }));
     Ok(())
 }
 

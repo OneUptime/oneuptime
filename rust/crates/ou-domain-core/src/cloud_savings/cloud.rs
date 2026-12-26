@@ -11,6 +11,7 @@
 
 use crate::live_clients::decrypt_secrets_text;
 use ou_notifications::WhyNoAnswer;
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::HeaderMap;
 use reqwest::RequestBuilder;
 use serde_json::{json, Map, Value};
@@ -301,8 +302,15 @@ pub(crate) struct RawAnswer {
 
 /// Sends `request` and reads all of its answer, or its first `limit` bytes where it was accepted.
 /// One that breaks off before is none, though the call was accepted: what it did not get to say is
-/// not known. Of a refusal there is what came.
+/// not known. Of a refusal there is what came. A job waits for it without its place at the database.
 pub(crate) async fn raw_answer_to(
+    request: RequestBuilder,
+    limit: Option<usize>,
+) -> Result<RawAnswer, reqwest::Error> {
+    read_answer_to(request, limit).outside().await
+}
+
+async fn read_answer_to(
     request: RequestBuilder,
     limit: Option<usize>,
 ) -> Result<RawAnswer, reqwest::Error> {

@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -92,12 +93,12 @@ impl Google {
         })
     }
 
-    /// Runs `change` while a scan reads [`HELD`].
-    pub async fn meanwhile(&self, h: &Harness, change: &str) -> TestResult {
+    /// Has `work` done while a scan reads [`HELD`].
+    pub async fn meanwhile<T>(&self, work: impl Future<Output = T>) -> T {
         self.held.asked_for.notified().await;
-        h.run(&[change]).await?;
+        let done = work.await;
         self.held.let_go.notify_one();
-        Ok(())
+        done
     }
 
     /// What it was asked since this was called last.

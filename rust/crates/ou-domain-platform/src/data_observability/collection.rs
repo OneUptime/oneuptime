@@ -49,6 +49,7 @@ use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::job_places::WaitsOutside;
 use ou_security_connectors::ConnectorTransport;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1134,6 +1135,7 @@ pub async fn collect_store(
                 &options,
                 transport,
             )
+            .outside()
             .await
         }
     };

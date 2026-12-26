@@ -445,14 +445,9 @@ pub(crate) async fn request(
         call = call
             .bearer_auth(token)
             .header(reqwest::header::ACCEPT, "application/json");
-        let response = match call.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error).into());
-            }
-        };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer_to(call)
+            .await
+            .map_err(|error| CloudError::unreachable(PROVIDER_TITLE, step, &error))?;
         if (200..300).contains(&status) {
             return match serde_json::from_str::<Value>(&text) {
                 Ok(value) if value.is_object() => Ok(value),
