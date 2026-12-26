@@ -10,8 +10,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::InteractionProps;
 use ou_notifications::chat_members::{member_props, ChatRefusal};
+use ou_notifications::voice_sms::provider_error_text;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::caller_guard::holds_any_of;
@@ -28,12 +30,25 @@ pub struct Refusal {
     pub code: ConnectCallbackError,
     /// Why, for the log only.
     pub reason: String,
+    /// The reason the provider gave, in its words, which no page shows.
+    pub said: Option<String>,
+}
+
+impl Refusal {
+    /// All of it, for the server's log.
+    pub(crate) fn for_the_log(&self) -> String {
+        match &self.said {
+            Some(said) => format!("{} It said: {said}", self.reason),
+            None => self.reason.clone(),
+        }
+    }
 }
 
 pub(crate) fn refused(code: ConnectCallbackError, reason: impl Into<String>) -> Refusal {
     Refusal {
         code,
         reason: reason.into(),
+        said: None,
     }
 }
 
@@ -43,21 +58,66 @@ pub(crate) fn could_not_finish(reason: impl Into<String>) -> Refusal {
     refused(ConnectCallbackError::CouldNotFinish, reason)
 }
 
-/// The page the connection started from, told why it was refused
+/// A link that cannot be used, or not any more: no page is known to go back
+/// to.
+pub(crate) fn unusable_link() -> Refusal {
+    refused(
+        ConnectCallbackError::LinkInvalid,
+        "The connection state is unknown, expired, already used, issued for another flow, or brought back by another browser.",
+    )
+}
+
+/// The refusal a provider sent the browser back with, instead of a code
+/// (`ConnectCallback.refusalOfProviderError`).
+pub(crate) fn provider_refusal(query: &HashMap<String, String>) -> Option<Refusal> {
+    let code = oauth_state::provider_error_from_query(query)?;
+    let sent = |name: &str| query.get(name).map(String::as_str);
+    let spent = [
+        sent("state").unwrap_or_default(),
+        sent("code").unwrap_or_default(),
+    ];
+    let said = provider_error_text(sent("error"), sent("error_description"), &spent);
+    Some(refused(
+        code,
+        format!(
+            "The provider answered with an error: {}",
+            said.unwrap_or_default()
+        ),
+    ))
+}
+
+/// What a form for a provider's token endpoint holds that no log line may.
+pub(crate) fn secrets_of<'a>(form: &[(&str, &'a str)]) -> Vec<&'a str> {
+    form.iter()
+        .filter(|(name, _)| matches!(*name, "client_secret" | "code"))
+        .map(|(_, value)| *value)
+        .collect()
+}
+
+/// A provider's answer with an error status, and what it `said` of it.
+pub(crate) fn error_answer(asked: &str, status: StatusCode, said: Option<String>) -> Refusal {
+    Refusal {
+        said,
+        ..could_not_finish(format!("{asked} with HTTP {status}."))
+    }
+}
+
+/// The page the connection started from, or the one for a link of which
+/// nothing is known (no `record`), told why it was refused
 /// (`ConnectCallback.answer`): the reason goes to the log only.
 pub(crate) fn answer_refusal(
     state: &PlatformDomainState,
     provider: ConnectProvider,
-    record: &WorkspaceOAuthStateRecord,
+    record: Option<&WorkspaceOAuthStateRecord>,
     refusal: &Refusal,
 ) -> Response {
     tracing::info!(
         error_code = refusal.code.as_str(),
         provider = provider.as_str(),
         "Connect callback refused: {}",
-        refusal.reason
+        refusal.for_the_log()
     );
-    oauth_state::redirect_with_error(&state.config, provider, Some(record), refusal.code)
+    oauth_state::redirect_with_error(&state.config, provider, record, refusal.code)
 }
 
 /// `{ authorizationUrl }`, with the cookie that binds the state to this
@@ -416,7 +476,7 @@ pub(crate) mod tests {
         let resp = answer_refusal(
             &state,
             ConnectProvider::Slack,
-            &bad_rec,
+            Some(&bad_rec),
             &refused(ConnectCallbackError::NoPermission, "no perm"),
         );
         assert_eq!(resp.status(), StatusCode::FOUND);

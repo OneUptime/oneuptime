@@ -3571,6 +3571,129 @@ async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestRe
     Ok(())
 }
 
+/// Each GitHub connection that is refused or does not finish leaves one line in the server's log:
+/// the code the page was told, and why, with GitHub's own error where it gave one (#18630).
+#[tokio::test]
+async fn a_github_connection_that_is_refused_says_why_in_the_log() -> TestResult {
+    let fx = Fixture::new()?;
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    let refusals = || -> Vec<String> {
+        log.lines()
+            .into_iter()
+            .filter(|line| line.contains("Connect callback refused"))
+            .collect()
+    };
+    let line = |code: &str, why: &str| {
+        format!("INFO Connect callback refused: {why} error_code={code:?} provider=\"github\"")
+    };
+
+    let mut told = 0;
+    for (is_install, sent_back, code, why) in [
+        (
+            true,
+            "error=access_denied&error_description=The%20user%20has%20denied%20your%20application%20access.",
+            "cancelled",
+            "The provider answered with an error: access_denied (The user has denied your application access.)",
+        ),
+        (
+            false,
+            "error=redirect_uri_mismatch",
+            "could-not-finish",
+            "The provider answered with an error: redirect_uri_mismatch",
+        ),
+        (
+            true,
+            "code=spent-code",
+            "github-no-installation",
+            "GitHub sent no installation back.",
+        ),
+        (
+            true,
+            "setup_action=request&code=spent-code",
+            "github-no-installation",
+            "GitHub sent no installation back: an owner of the organization has to approve it first.",
+        ),
+        (
+            true,
+            "installation_id=10042",
+            "github-no-authorization",
+            "GitHub sent no authorization code back: \"Request user authorization (OAuth) during installation\" must be on in the GitHub App's settings.",
+        ),
+        (
+            true,
+            "installation_id=10042&code=unverified-code",
+            "github-not-verified",
+            "The GitHub account that came back does not control the installation.",
+        ),
+        (
+            true,
+            "installation_id=10042&code=fail-oauth",
+            "github-not-verified",
+            "Simulated GitHub verification error.",
+        ),
+        (
+            false,
+            "code=",
+            "could-not-finish",
+            "GitHub sent no authorization code back from signing in.",
+        ),
+        (
+            false,
+            "code=fail-oauth",
+            "could-not-finish",
+            "Simulated GitHub OAuth failure.",
+        ),
+        (
+            false,
+            "code=no-install",
+            "github-no-installation-to-connect",
+            "The GitHub account signed in administers no installation of the app.",
+        ),
+    ] {
+        let (state, cookie) = if is_install {
+            start_github_install(&fx).await?
+        } else {
+            start_github_connect_existing(&fx).await?
+        };
+        let reply = fx
+            .get(&format!("{GITHUB_CALLBACK}?{sent_back}&state={state}"))
+            .header("cookie", &cookie)
+            .send()
+            .await?;
+        assert_eq!(
+            assert_redirect(&reply),
+            format!("http://localhost/dashboard/{PROJECT}/code?error={code}")
+        );
+        told += 1;
+        let refusals = refusals();
+        assert_eq!(refusals.len(), told, "{refusals:?}");
+        assert_eq!(refusals.last(), Some(&line(code, why)));
+        for secret in [state.as_str(), "spent-code"] {
+            assert!(!refusals.concat().contains(secret), "{refusals:?}");
+        }
+    }
+
+    // A link that was used up, and somebody who lost the permission meanwhile.
+    let (state, cookie) = start_github_install(&fx).await?;
+    grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
+    let uri = format!("{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}");
+    for code in ["no-permission", "link-invalid"] {
+        let reply = fx.get(&uri).header("cookie", &cookie).send().await?;
+        assert!(assert_redirect(&reply).ends_with(&format!("error={code}")));
+        told += 1;
+        let refusals = refusals();
+        assert_eq!(refusals.len(), told, "{refusals:?}");
+        assert!(
+            refusals
+                .last()
+                .is_some_and(|line| line.contains(&format!("error_code={code:?}"))),
+            "{refusals:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The start routes enforce `GitHubConnectAccess.assertMayStart` and return
 /// browser-bound install/authorize URLs to authorized members.
 #[tokio::test]

@@ -243,6 +243,13 @@ pub(super) async fn answer(
     message: &TeamsMessage,
     asked: Asked<'_>,
 ) {
+    if matches!(&message.projects, Ok(projects) if projects.is_empty()) {
+        // The guide has the operator look for these words.
+        tracing::warn!(
+            "Project auth not found for tenant ID: {}",
+            message.tenant_id()
+        );
+    }
     let Some(mut place) = TeamsPlace::of(state, message).await else {
         return;
     };

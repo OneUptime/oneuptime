@@ -514,7 +514,7 @@ SMS содержит ту же ссылку — с публичной стран
 
 - Обычный **URL webhook** проверяется при сохранении, при изменении и ещё раз перед каждой отправкой. Адреса loopback, link-local и метаданных облака отклоняются всегда. Приватные адреса, например `10.0.0.0/8` или `192.168.0.0/16`, отклоняются для подписчика, который подписывается на странице статуса, что бы ни разрешал ваш экземпляр. Подписчик по webhook, которого ваша команда добавляет из панели управления, с ключом API или рабочим процессом, может использовать приватный адрес, как только самостоятельно размещённый экземпляр это разрешит (см. [Доступ к частной сети](/docs/self-hosted/private-network-access)); до тех пор он тоже отклоняется.
 - **URL входящего веб-перехватчика Slack** должен начинаться с `https://hooks.slack.com/services/`.
-- **URL входящего веб-перехватчика Microsoft Teams** должен быть адресом `https` на `office.com`, `office365.com`, `logic.azure.com` или `environment.api.powerplatform.com` либо на поддомене одного из них.
+- **URL входящего веб-перехватчика Microsoft Teams** должен быть адресом `https` на `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` или `environment.api.powerplatform.com` либо на поддомене одного из них.
 
 Если подписка через webhook отклоняется при оформлении, первым делом проверьте, не внутренний ли или некорректный URL.
 

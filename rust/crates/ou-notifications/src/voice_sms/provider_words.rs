@@ -33,6 +33,25 @@ pub(crate) fn scrubbed_provider_text(text: &str, secrets: &[&str]) -> String {
     }
 }
 
+/// The error that a provider gave, for the server's log: its code with its sentence behind it,
+/// as [`scrubbed_provider_text`] repeats them. None when it gave neither.
+pub fn provider_error_text(
+    code: Option<&str>,
+    sentence: Option<&str>,
+    secrets: &[&str],
+) -> Option<String> {
+    let said = match (given(code), given(sentence)) {
+        (Some(code), Some(sentence)) => format!("{code} ({sentence})"),
+        (Some(said), None) | (None, Some(said)) => said.to_owned(),
+        (None, None) => return None,
+    };
+    Some(scrubbed_provider_text(&said, secrets))
+}
+
+fn given(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|text| !text.is_empty())
+}
+
 /// What Node's `Providers/*` call the provider when it fails.
 pub(super) fn provider_name(kind: TelephonyProviderKind, is_call: bool) -> &'static str {
     match kind {
@@ -217,6 +236,33 @@ pub(crate) fn unanswered(provider: &str, error: reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_providers_error_is_its_code_and_its_sentence_without_secrets_and_cut() {
+        assert_eq!(
+            provider_error_text(
+                Some("invalid_client"),
+                Some("AADSTS7000215: Invalid client secret.\r\nTrace ID: 1 of KEY-1234"),
+                &["KEY-1234", ""],
+            )
+            .as_deref(),
+            Some(
+                "invalid_client (AADSTS7000215: Invalid client secret. Trace ID: 1 of [redacted])"
+            )
+        );
+        for (code, sentence, said) in [
+            (Some("access_denied"), None, Some("access_denied")),
+            (Some(" "), Some("Not now."), Some("Not now.")),
+            (None, Some(""), None),
+        ] {
+            assert_eq!(provider_error_text(code, sentence, &[]).as_deref(), said);
+        }
+        let long = provider_error_text(Some("invalid_client"), Some(&"x".repeat(5_000)), &[]);
+        assert_eq!(
+            long.map(|said| said.chars().count()),
+            Some(MAX_REPEATED_CHARACTERS + 3)
+        );
+    }
 
     #[test]
     fn a_providers_text_is_one_line_without_secrets_and_cut() {

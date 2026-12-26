@@ -129,7 +129,7 @@ Microsoft Teams のチャンネルにメッセージを投稿します。ブロ�
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **接続済み Teams チーム** | 任意。接続済み Microsoft Teams ワークスペースのチーム、またはチーム ID。接続済み Teams チャネルと一緒に使用します。 |
 | **接続済み Teams チャネル** | 任意。接続済み Microsoft Teams ワークスペースのチャネル、またはチャネル名・ID。下の Teams Incoming Webhook URL を使う場合は空のままにします。 |
-| **Teams 受信 Webhook URL** | 投稿先チャンネルの Webhook。`office.com`、`office365.com`、`logic.azure.com`、`environment.api.powerplatform.com` 上の `https` URL です。Microsoft のガイドで [Teams Workflows を使った作成方法](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams) を確認できます。 |
+| **Teams 受信 Webhook URL** | 投稿先チャンネルの Webhook。`office.com`、`office365.com`、`logic.azure.com`、`logic.azure.us`、`environment.api.gov.powerplatform.microsoft.us`、`environment.api.high.powerplatform.microsoft.us`、`environment.api.appsplatform.us`、`environment.api.powerplatform.com` 上の `https` URL です。Microsoft のガイドで [Teams Workflows を使った作成方法](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams) を確認できます。 |
 | **メッセージのテキスト**               | 送信するテキスト。受信 Webhook が受け付けるサイズ（送信時の形で約 12,000 文字）を超えるメッセージは切り詰められ、"… (truncated — see OneUptime for the full text)" で終わります。                                                               |
 | **再試行回数** | **その他のフィールド**の下、任意。一時的なエラーでリクエストが失敗した場合の再試行回数（0〜5）。既定は 0。 |
 | **再試行遅延 (ms)** | **その他のフィールド**の下、任意。最初の再試行までの初期遅延（ミリ秒、試行ごとに倍増）。既定は 1000。 |

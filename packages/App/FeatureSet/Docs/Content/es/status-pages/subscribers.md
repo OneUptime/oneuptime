@@ -514,7 +514,7 @@ Como suscribirse es una operación pública en una página pública, OneUptime p
 
 - Una **URL del webhook** genérica se comprueba al guardarla, al cambiarla y de nuevo antes de cada envío. Las direcciones de loopback, de enlace local y de metadatos de la nube se rechazan siempre. Las direcciones privadas, como `10.0.0.0/8` o `192.168.0.0/16`, se rechazan para un suscriptor que se registra en la página de estado, permita lo que permita tu instancia. Un suscriptor por webhook que añade tu equipo, desde el panel, con una clave de API o mediante un flujo de trabajo, puede usar una dirección privada en cuanto una instancia autoalojada lo permita (consulta [Acceso a red privada](/docs/self-hosted/private-network-access)); hasta entonces, también se rechaza.
 - Una **URL del webhook entrante de Slack** debe empezar por `https://hooks.slack.com/services/`.
-- Una **URL del webhook entrante de Microsoft Teams** debe ser una dirección `https` de `office.com`, `office365.com`, `logic.azure.com` o `environment.api.powerplatform.com`, o de un subdominio de uno de ellos.
+- Una **URL del webhook entrante de Microsoft Teams** debe ser una dirección `https` de `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` o `environment.api.powerplatform.com`, o de un subdominio de uno de ellos.
 
 Si una suscripción por webhook se rechaza al registrarse, lo primero que hay que comprobar es si la URL es interna o está mal formada.
 

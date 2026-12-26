@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::subscriber_messages::{AddedSubscriber, CountedMessages};
+use crate::webhook_addresses::is_valid_teams_incoming_webhook_url;
 
 // ============================================================================
 // StatusPageSubscriberHooks (#14445 Finding 3)
@@ -87,22 +88,6 @@ pub(super) fn is_valid_subscriber_slack_webhook(raw: &str) -> bool {
             .is_some_and(|h| h.eq_ignore_ascii_case("hooks.slack.com"))
         && url.path().starts_with("/services/")
         && url.path().len() > "/services/".len()
-}
-
-pub(super) fn is_valid_subscriber_teams_webhook(raw: &str) -> bool {
-    let Ok(url) = Url::parse(raw.trim()) else {
-        return false;
-    };
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
-        return false;
-    };
-    host.ends_with(".webhook.office.com")
-        || host.ends_with(".logic.azure.com")
-        || host.ends_with(".environment.api.powerplatform.com")
-        || host.ends_with(".office365.com")
 }
 
 pub(super) fn subscriber_holds_contact(row: &PgRow, now: DateTime<Utc>) -> bool {
@@ -799,7 +784,7 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
         if let Some(t) = extract_str(update_by.data.get("microsoftTeamsIncomingWebhookUrl")) {
-            if !is_valid_subscriber_teams_webhook(&t) {
+            if !is_valid_teams_incoming_webhook_url(&t) {
                 return Err(DbError::BadData(
                     "Invalid Microsoft Teams Incoming Webhook URL.".to_string(),
                 ));
@@ -994,7 +979,7 @@ async fn extract_and_validate_subscriber_contacts(
     }
     let teams = extract_str(create_by.data.get("microsoftTeamsIncomingWebhookUrl"));
     if let Some(ref t) = teams {
-        if !is_valid_subscriber_teams_webhook(t) {
+        if !is_valid_teams_incoming_webhook_url(t) {
             return Err(DbError::BadData(
                 "Invalid Microsoft Teams Incoming Webhook URL.".to_string(),
             ));
@@ -1167,25 +1152,25 @@ mod tests {
         ));
         assert!(!is_valid_subscriber_slack_webhook("not-a-url"));
 
-        assert!(is_valid_subscriber_teams_webhook(
+        assert!(is_valid_teams_incoming_webhook_url(
             "https://org.webhook.office.com/webhookb2/abc"
         ));
-        assert!(is_valid_subscriber_teams_webhook(
+        assert!(is_valid_teams_incoming_webhook_url(
             "https://prod.logic.azure.com/workflows/abc"
         ));
-        assert!(is_valid_subscriber_teams_webhook(
+        assert!(is_valid_teams_incoming_webhook_url(
             "https://x.environment.api.powerplatform.com/invoke"
         ));
-        assert!(is_valid_subscriber_teams_webhook(
+        assert!(is_valid_teams_incoming_webhook_url(
             "https://outlook.office365.com/webhook/abc"
         ));
-        assert!(!is_valid_subscriber_teams_webhook(
+        assert!(!is_valid_teams_incoming_webhook_url(
             "http://org.webhook.office.com/webhookb2/abc"
         ));
-        assert!(!is_valid_subscriber_teams_webhook(
+        assert!(!is_valid_teams_incoming_webhook_url(
             "https://evil.example/webhook"
         ));
-        assert!(!is_valid_subscriber_teams_webhook("not-a-url"));
+        assert!(!is_valid_teams_incoming_webhook_url("not-a-url"));
 
         let now = Utc::now();
         let unsub = json!({ "isUnsubscribed": true })

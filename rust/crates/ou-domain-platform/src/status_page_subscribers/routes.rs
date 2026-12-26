@@ -28,7 +28,7 @@ use ou_model_hooks::resource_defaults::{
     domain_not_allowed_message, free_plan_subscriber_limit, is_email_at_allowed_domain,
     subscriber_phone, SubscriberContactLimit,
 };
-use ou_model_hooks::{AddedSubscriber, CountedMessages};
+use ou_model_hooks::{is_valid_teams_incoming_webhook_url, AddedSubscriber, CountedMessages};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -199,7 +199,7 @@ pub(crate) async fn subscribe(
                     "Microsoft Teams subscribers are not enabled for this status page.".to_string(),
                 ));
             }
-            if !is_valid_teams_webhook(url) {
+            if !is_valid_teams_incoming_webhook_url(url) {
                 return Err(PlatformError::BadData(
                     "Invalid Microsoft Teams Incoming Webhook URL.".to_string(),
                 ));

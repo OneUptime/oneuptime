@@ -514,7 +514,7 @@ Fordi tilmelding er en offentlig handling på en offentlig side, beskytter OneUp
 
 - En generel **Webhook-URL** kontrolleres, når den gemmes, når den ændres og igen før hver afsendelse. Loopback-, link-local- og cloud-metadata-adresser afvises altid. Private adresser, såsom `10.0.0.0/8` eller `192.168.0.0/16`, afvises for en abonnent, der tilmelder sig på statussiden, uanset hvad din instans tillader. En webhook-abonnent, som dit team tilføjer, fra dashboardet, med en API-nøgle eller af en arbejdsgang, må bruge en privat adresse, når en selvhostet instans tillader det (se [Adgang til privat netværk](/docs/self-hosted/private-network-access)); indtil da afvises den også.
 - En **URL til indgående webhook for Slack** skal starte med `https://hooks.slack.com/services/`.
-- En **URL til indgående webhook for Microsoft Teams** skal være en `https`-adresse på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com` eller på et underdomæne af et af dem.
+- En **URL til indgående webhook for Microsoft Teams** skal være en `https`-adresse på `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` eller `environment.api.powerplatform.com` eller på et underdomæne af et af dem.
 
 Hvis et webhook-abonnement afvises ved tilmelding, er en intern eller fejlformateret URL det første, du skal tjekke.
 
