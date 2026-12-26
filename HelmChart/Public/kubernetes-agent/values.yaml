@@ -615,7 +615,7 @@ logs:
       limits:
         cpu: 500m
         memory: 256Mi
-    # Batching and retry tuning. See KubernetesLogTailer/README.md for details.
+    # Batching and retry tuning.
     batchMaxRecords: 500
     batchMaxMs: 5000
     exportMaxRetries: 5
