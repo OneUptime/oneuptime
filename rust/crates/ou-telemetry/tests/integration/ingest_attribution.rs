@@ -1,5 +1,5 @@
 //! What an OTLP export counts, once its rows are stored, on a live
-//! PostgreSQL and Valkey: its project's daily budget at the size it stored,
+//! PostgreSQL, with a Valkey and without one: its project's daily budget at the size it stored,
 //! the budgets of the teams that own its services and of the labels on them,
 //! and each service's usage in the five-minute counters
 //! `TelemetryUsage:PublishTelemetryUsageMetrics` posts (Node's
@@ -8,13 +8,11 @@
 use axum::body::Body;
 use bytes::Bytes;
 use chrono::Utc;
-use fred::clients::Client;
-use fred::interfaces::{ClientLike, KeysInterface};
-use fred::types::{ClusterHash, CustomCommand};
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{CacheBackend, CacheStructures, LocalCacheBackend};
 use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_telemetry::auth::{
@@ -83,7 +81,7 @@ fn quoted(text: impl std::fmt::Display) -> String {
 /// that counts them.
 struct Fixture {
     pool: PgPool,
-    client: Client,
+    cache: Arc<dyn CacheBackend>,
     gate: Arc<PgValkeyBudgetGate>,
     scrub: Arc<InMemoryScrubRuleStore>,
     wal: Arc<WalBatchWriter>,
@@ -100,16 +98,14 @@ impl Fixture {
     /// A project that publishes its usage and has a daily logs budget of a
     /// GiB; its team owns `checkout`, with a daily logs budget of
     /// `team_budget_bytes`, and its label is on `payments`, with one of a GiB.
-    async fn new(team_budget_bytes: u64) -> Result<Option<Self>, AnyError> {
+    /// All of it is counted in `cache`.
+    async fn new(
+        team_budget_bytes: u64,
+        cache: Arc<dyn CacheBackend>,
+    ) -> Result<Option<Self>, AnyError> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
-        let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-            return Ok(None);
-        };
-        let valkey = ValkeyCacheBackend::connect(&url).await?;
-        let client = valkey.client().clone();
-
         let short = Uuid::new_v4().simple().to_string();
         let project = insert(
             &pool,
@@ -184,7 +180,7 @@ impl Fixture {
                 requests_per_minute_limit: None,
             },
         );
-        let gate = Arc::new(PgValkeyBudgetGate::new(pool.clone(), Some(client.clone())));
+        let gate = Arc::new(PgValkeyBudgetGate::new(pool.clone(), Arc::clone(&cache)));
         let scrub = Arc::new(InMemoryScrubRuleStore::default());
         let service = Arc::new(OtlpIngestService {
             switch: Arc::new(TelemetryIngestionSwitch::new(false)),
@@ -205,7 +201,7 @@ impl Fixture {
         });
         Ok(Some(Self {
             pool,
-            client,
+            cache,
             gate,
             scrub,
             wal,
@@ -335,13 +331,7 @@ impl Fixture {
 
     /// A day counter's field.
     async fn counted(&self, key: &str, field: &str) -> Result<u64, AnyError> {
-        let value: Option<String> = self
-            .client
-            .custom(
-                CustomCommand::new_static("HGET", ClusterHash::FirstKey, false),
-                vec![key.to_string(), field.to_string()],
-            )
-            .await?;
+        let value = self.cache.hash_get(key, field).await?;
         Ok(value.map_or(Ok(0), |value| value.parse())?)
     }
 
@@ -353,7 +343,7 @@ impl Fixture {
         let now = usage_bucket_id(Utc::now());
         for bucket in [now - 1, now] {
             entries.extend(
-                read_usage(&self.client, bucket, &project)
+                read_usage(&*self.cache, bucket, &project)
                     .await?
                     .into_iter()
                     .flatten(),
@@ -367,7 +357,7 @@ impl Fixture {
         let day = compute_budget_day(Utc::now(), None, None);
         let now = usage_bucket_id(Utc::now());
         for bucket in [now - 1, now] {
-            delete_usage(&self.client, bucket, &[self.project.to_string()]).await?;
+            delete_usage(&*self.cache, bucket, &[self.project.to_string()]).await?;
         }
         let project = self.project.to_string();
         let mut keys = vec![
@@ -386,24 +376,33 @@ impl Fixture {
                     .map(|signal| format!("{project}|{scope}|{id}|{signal}"))
             })
             .collect();
-        let mut args = vec![budget_active_set_key(&day.id)];
-        args.extend(members);
-        let _: i64 = self
-            .client
-            .custom(
-                CustomCommand::new_static("SREM", ClusterHash::FirstKey, false),
-                args,
-            )
-            .await?;
-        let _: i64 = self.client.del(keys).await?;
+        let active = budget_active_set_key(&day.id);
+        self.cache.set_remove(&active, &members).await?;
+        for key in keys {
+            self.cache.delete(&key).await?;
+        }
         Ok(())
     }
 }
 
+/// Runs `test` on a server that keeps its counters itself and on one with a Valkey, each with a
+/// project of its own.
+async fn on_each_cache(
+    team_budget_bytes: u64,
+    test: impl AsyncFn(&Fixture) -> TestResult,
+) -> TestResult {
+    for cache in each_server_cache().await? {
+        let fixture = ou_testkit::or_skip!(Fixture::new(team_budget_bytes, cache).await?);
+        let outcome = test(&fixture).await;
+        fixture.clean().await?;
+        outcome?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_export_counts_what_it_stored_in_every_budget_and_its_services_usage() -> TestResult {
-    let fixture = ou_testkit::or_skip!(Fixture::new(1024 * 1024).await?);
-    let outcome = async {
+    on_each_cache(1024 * 1024, async |fixture| {
         let status = fixture
             .send_logs(&[
                 ("checkout", "order placed"),
@@ -458,32 +457,24 @@ async fn an_export_counts_what_it_stored_in_every_budget_and_its_services_usage(
         // The budgets are among the day's scopes the budget metrics publish,
         // and the project among the bucket's the usage metrics do.
         let day = compute_budget_day(Utc::now(), None, None);
-        let scopes: Vec<String> = fixture
-            .client
-            .custom(
-                CustomCommand::new_static("SMEMBERS", ClusterHash::FirstKey, false),
-                vec![budget_active_set_key(&day.id)],
-            )
-            .await?;
+        let active = budget_active_set_key(&day.id);
+        let scopes = fixture.cache.set_members(&active).await?;
         for (scope, id) in [("team", fixture.team), ("label", fixture.label)] {
             let member = format!("{}|{scope}|{id}|logs", fixture.project);
             assert!(scopes.contains(&member), "{member}: {scopes:?}");
         }
         let now = usage_bucket_id(Utc::now());
-        let mut counting = list_usage_projects(&fixture.client, now).await?;
-        counting.extend(list_usage_projects(&fixture.client, now - 1).await?);
+        let mut counting = list_usage_projects(&*fixture.cache, now).await?;
+        counting.extend(list_usage_projects(&*fixture.cache, now - 1).await?);
         assert!(counting.contains(&fixture.project.to_string()));
-        TestResult::Ok(())
-    }
-    .await;
-    fixture.clean().await?;
-    outcome
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn an_export_over_grpc_counts_what_it_stored_too() -> TestResult {
-    let fixture = ou_testkit::or_skip!(Fixture::new(1024 * 1024).await?);
-    let outcome = async {
+    on_each_cache(1024 * 1024, async |fixture| {
         let status = fixture
             .send_log_over_grpc("checkout", "order placed")
             .await?;
@@ -498,18 +489,15 @@ async fn an_export_over_grpc_counts_what_it_stored_too() -> TestResult {
         assert_eq!(fixture.counted(&team_day, "used").await?, checkout);
         let usage: Vec<u64> = fixture.usage().await?.iter().map(|e| e.bytes).collect();
         assert_eq!(usage, [checkout]);
-        TestResult::Ok(())
-    }
-    .await;
-    fixture.clean().await?;
-    outcome
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_team_that_used_up_its_budget_has_its_services_dropped_and_no_one_elses() -> TestResult {
     // Any batch of checkout's takes the team past its budget.
-    let fixture = ou_testkit::or_skip!(Fixture::new(100).await?);
-    let outcome = async {
+    on_each_cache(100, async |fixture| {
         let both = [("checkout", "order placed"), ("payments", "charged")];
         assert_eq!(fixture.send_logs(&both).await?, StatusCode::OK);
         let first = fixture.stored().await?;
@@ -541,11 +529,9 @@ async fn a_team_that_used_up_its_budget_has_its_services_dropped_and_no_one_else
         assert_eq!(fixture.counted(&project_day, "used").await?, total);
         let usage: u64 = fixture.usage().await?.iter().map(|entry| entry.bytes).sum();
         assert_eq!(usage, total);
-        TestResult::Ok(())
-    }
-    .await;
-    fixture.clean().await?;
-    outcome
+        Ok(())
+    })
+    .await
 }
 
 /// A team's budget saved on this server, through the service the API saves with, holds for
@@ -554,8 +540,7 @@ async fn a_team_that_used_up_its_budget_has_its_services_dropped_and_no_one_else
 #[tokio::test]
 async fn a_team_budget_saved_on_this_server_holds_for_the_very_next_batch() -> TestResult {
     // A GiB a day: checkout's batches fit, and the budget is remembered for a minute.
-    let fixture = ou_testkit::or_skip!(Fixture::new(GIB as u64).await?);
-    let outcome = async {
+    on_each_cache(GIB as u64, async |fixture| {
         let checkout = [("checkout", "order placed")];
         assert_eq!(fixture.send_logs(&checkout).await?, StatusCode::OK);
         let first = fixture.stored().await?;
@@ -609,17 +594,14 @@ async fn a_team_budget_saved_on_this_server_holds_for_the_very_next_batch() -> T
                 .map(|(rows, _)| *rows),
             rows_of_a_batch.map(|rows| rows * 2)
         );
-        TestResult::Ok(())
-    }
-    .await;
-    fixture.clean().await?;
-    outcome
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_batch_that_could_not_be_stored_counts_nothing() -> TestResult {
-    let fixture = ou_testkit::or_skip!(Fixture::new(1024).await?);
-    let outcome = async {
+    on_each_cache(1024, async |fixture| {
         // Its sender is told to send it again, and it counts then.
         fixture
             .scrub
@@ -640,18 +622,15 @@ async fn a_batch_that_could_not_be_stored_counts_nothing() -> TestResult {
         let total: u64 = fixture.stored().await?.values().map(|(_, b)| b).sum();
         assert!(total > 0);
         assert_eq!(fixture.counted(&project_day, "used").await?, total);
-        TestResult::Ok(())
-    }
-    .await;
-    fixture.clean().await?;
-    outcome
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_sender_nobody_can_answer_is_dropped_over_a_used_up_day_and_never_for_its_rate(
 ) -> TestResult {
-    let fixture = ou_testkit::or_skip!(Fixture::new(1024).await?);
-    let outcome = async {
+    on_each_cache(1024, async |fixture| {
         // A KiB of metrics a day, at a byte a second.
         sqlx::query(
             r#"UPDATE "Project" SET "metricsDailyIngestionBudgetInGB" = $2, "metricsIngestionRateLimitInMBPerSecond" = $3 WHERE "_id" = $1"#,
@@ -679,16 +658,15 @@ async fn a_sender_nobody_can_answer_is_dropped_over_a_used_up_day_and_never_for_
         assert_eq!(fixture.counted(&day, "used").await?, 1_200);
         assert_eq!(fixture.counted(&day, "dropped").await?, 50);
         assert_eq!(fixture.counted(&day, "throttledRequests").await?, 0);
-        TestResult::Ok(())
-    }
-    .await;
-    fixture.clean().await?;
-    outcome
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_budget_counts_every_kind_of_resource_its_team_owns_or_its_label_is_on() -> TestResult {
-    let fixture = ou_testkit::or_skip!(Fixture::new(1024).await?);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let fixture = ou_testkit::or_skip!(Fixture::new(1024, cache).await?);
     let pool = &fixture.pool;
     let project = ("projectId", quoted(fixture.project));
     let short = Uuid::new_v4().simple().to_string();

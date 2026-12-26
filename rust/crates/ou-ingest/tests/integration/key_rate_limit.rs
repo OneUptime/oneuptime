@@ -1,16 +1,19 @@
 //! An ingestion key's requests-per-minute ceiling on the ingest routes, as
 //! Node's `TelemetryIngest` holds a key to it: refused with Node's answer
 //! and wait (`fixtures/node_key_rate_limit.json`, Node's middleware run with
-//! ts-node, its key lookup and limiter's decisions stubbed), and counted on
-//! Valkey under the counter Node's `TelemetryIngestionKeyRateLimiter`
-//! raises, so a request Node counted and one Rust counts are one count.
+//! ts-node, its key lookup and limiter's decisions stubbed), and counted in
+//! the server's cache under the counter Node's
+//! `TelemetryIngestionKeyRateLimiter` raises, so a request Node counted and
+//! one Rust counts are one count, and so are a key's requests whichever way
+//! they come in, with a Valkey and without one.
 use crate::logged::Logged;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use fred::prelude::{Expiration, KeysInterface};
+use fred::prelude::KeysInterface;
 use http_body_util::BodyExt;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::testing::each_server_cache;
+use ou_cache::CacheBackend;
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_ingest::auth::{
     InMemoryTelemetryKeyStore, KeyType, TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
@@ -34,6 +37,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -320,18 +324,20 @@ fn routes(store: PgTelemetryKeyStore) -> axum::Router {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_key_node_wrote_is_counted_on_valkey_with_the_requests_node_counted() -> TestResult {
+async fn a_key_node_wrote_is_counted_with_the_requests_node_counted() -> TestResult {
+    for cache in each_server_cache().await? {
+        count_with_node(cache).await?;
+    }
+    Ok(())
+}
+
+async fn count_with_node(cache: Arc<dyn CacheBackend>) -> TestResult {
     let Some(db) = db().await? else {
         return Ok(());
     };
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = ValkeyCacheBackend::connect(&url).await?;
-    let client = valkey.client();
     let now_ms = SystemWallClock.now_ms();
     let limiter = Arc::new(ValkeyRpmLimiter::with_clock(
-        client.clone(),
+        Arc::clone(&cache),
         Arc::new(ManualWallClock::at(now_ms)),
     ));
     let one_a_minute = key_of(21);
@@ -343,15 +349,8 @@ async fn a_key_node_wrote_is_counted_on_valkey_with_the_requests_node_counted() 
 
     // Node took one request with the key this minute.
     let counter = key_rate_counter(&one_id, now_ms);
-    let _: () = client
-        .set(
-            &counter,
-            1,
-            Some(Expiration::EX(KEY_RATE_TTL_SECONDS as i64)),
-            None,
-            false,
-        )
-        .await?;
+    let counted_for = Duration::from_secs(KEY_RATE_TTL_SECONDS);
+    cache.set(&counter, "1".to_string(), counted_for).await?;
     let refused = send(&app, "loki", &one_a_minute, None).await?;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
@@ -363,8 +362,7 @@ async fn a_key_node_wrote_is_counted_on_valkey_with_the_requests_node_counted() 
         (1..=60 + RETRY_AFTER_JITTER_MAX_SECONDS).contains(&wait),
         "{wait}"
     );
-    let stands: Option<i64> = client.get(&counter).await?;
-    assert_eq!(stands, Some(2));
+    assert_eq!(cache.get(&counter).await?.as_deref(), Some("2"));
     assert_eq!(
         warnings(&logged),
         vec![format!(
@@ -380,11 +378,13 @@ async fn a_key_node_wrote_is_counted_on_valkey_with_the_requests_node_counted() 
     let taken = send(&app, "loki", &two_a_minute, None).await?;
     assert_ne!(taken.status, StatusCode::TOO_MANY_REQUESTS);
     let two_counter = key_rate_counter(&two_id, now_ms);
-    let stands: Option<i64> = client.get(&two_counter).await?;
-    assert_eq!(stands, Some(1));
-    let ttl: i64 = client.ttl(&two_counter).await?;
-    assert!((1..=KEY_RATE_TTL_SECONDS as i64).contains(&ttl), "{ttl}");
-    let _: u64 = client.del(vec![counter, two_counter]).await?;
+    assert_eq!(cache.get(&two_counter).await?.as_deref(), Some("1"));
+    if let Some(valkey) = cache.as_valkey() {
+        let ttl: i64 = valkey.client().ttl(&two_counter).await?;
+        assert!((1..=KEY_RATE_TTL_SECONDS as i64).contains(&ttl), "{ttl}");
+    }
+    cache.delete(&counter).await?;
+    cache.delete(&two_counter).await?;
     Ok(())
 }
 
@@ -404,7 +404,7 @@ async fn a_key_without_a_ceiling_of_its_own_is_not_counted_and_each_process_coun
     }
     let limited = key_of(34);
     insert_key(&db, &limited, Some(1)).await?;
-    // No Valkey limiter: the store counts this process's requests.
+    // Given no limiter, the store counts by itself.
     let store = store_on(&db.pool);
     let counting = store.rate_limiter();
     let app = routes(store);

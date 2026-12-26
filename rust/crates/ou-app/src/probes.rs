@@ -122,14 +122,8 @@ pub fn router(
         datastores.cache.clone(),
         watched_table_billing(env, database),
     );
-    // The same counters the telemetry ingest's gate keeps, in Valkey.
-    let budget_gate = PgValkeyBudgetGate::new(
-        postgres.clone(),
-        datastores
-            .cache
-            .as_ref()
-            .map(|valkey| valkey.client().clone()),
-    );
+    // The same counters the telemetry ingest's gate keeps.
+    let budget_gate = PgValkeyBudgetGate::new(postgres.clone(), datastores.cache_backend());
     // Each App replica writes its probe scheduling view under its own name, its host and
     // process as Node's (`${os.hostname()}:${process.pid}`), so no two replicas share one.
     let replica_name = format!(

@@ -13,7 +13,7 @@ use ou_billing::{
     SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
     SubscriptionStatusPage, Trial,
 };
-use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
     InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
@@ -848,12 +848,8 @@ async fn a_signals_share_is_within_what_its_project_is_given() -> TestResult {
 #[tokio::test]
 async fn a_projects_budgets_saved_here_apply_at_once_to_this_servers_ingest() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(database().await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = ValkeyCacheBackend::connect(&url).await?;
     // This server's ingest: what it reads of the project is kept a minute.
-    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(valkey.client().clone()));
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Arc::new(LocalCacheBackend::new(100)));
     let batch = BatchCount {
         bytes: 100,
         charge: None,

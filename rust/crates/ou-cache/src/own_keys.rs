@@ -226,6 +226,21 @@ impl<'a> OwnKeys<'a> {
         self.changed.insert(key.to_string(), Some(entry));
     }
 
+    /// What the key counts after it.
+    pub fn incrby(&mut self, key: &str, by: i64) -> Result<i64, CacheError> {
+        let entry = self.entry(key).unwrap_or_else(|| TimedEntry {
+            value: Held::Text("0".to_string()),
+            expires_at: self.now + FOREVER,
+        });
+        let count = entry.count()?.checked_add(by).ok_or_else(not_an_integer)?;
+        let entry = TimedEntry {
+            value: Held::Text(count.to_string()),
+            ..entry
+        };
+        self.changed.insert(key.to_string(), Some(entry));
+        Ok(count)
+    }
+
     pub fn hget(&self, key: &str, field: &str) -> Result<Option<String>, CacheError> {
         self.read(key, |hash: &Hash| hash.get(field).cloned())
     }

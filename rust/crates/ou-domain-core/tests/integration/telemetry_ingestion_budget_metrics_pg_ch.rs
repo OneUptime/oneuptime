@@ -1,15 +1,16 @@
 //! Every telemetry ingestion budget the gate counted today is published as
 //! the `oneuptime.telemetry.budget.*` gauges, and its Project Owners told
 //! once a day when it crosses the warning threshold and when it is used up
-//! (Node's `TelemetryIngestionBudgetMetrics`), on a live PostgreSQL,
-//! ClickHouse and Valkey: the project's own budget, a key's, a team's and
-//! the project's total, each with the limit in force for it.
+//! (Node's `TelemetryIngestionBudgetMetrics`), on a live PostgreSQL and
+//! ClickHouse, with a Valkey and without one: the project's own budget, a
+//! key's, a team's and the project's total, each with the limit in force
+//! for it.
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
-use fred::interfaces::{ClientLike, LuaInterface};
 use futures::FutureExt;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -42,8 +43,8 @@ const MIB: i64 = 1024 * 1024;
 const GIB: i64 = 1024 * MIB;
 /// A zone a quarter hour off UTC's hours, which the budget day is read in.
 const TIMEZONE: &str = "Asia/Kathmandu";
-const HSET_LUA: &str = "return redis.call('HSET', KEYS[1], unpack(ARGV))";
-const HGET_LUA: &str = "return redis.call('HGET', KEYS[1], ARGV[1])";
+/// How long the test's counters are kept.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[derive(Debug, Default)]
 struct Mailbox {
@@ -91,8 +92,9 @@ impl MailTransports for ToMailbox {
     }
 }
 
-/// The worker's stores, with a mailbox for what the owners are told.
-fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
+/// The worker's stores, with a mailbox for what the owners are told, on a
+/// server whose cache is `cache`.
+fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -109,16 +111,12 @@ fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
         },
         "https://app.example.com/admin".to_owned(),
     ));
-    ExecutorDeps::new(
-        pool.clone(),
-        service,
-        Arc::new(ou_cache::LocalCacheBackend::new(1000)),
-    )
-    .with_env(EnvSource::from_pairs([
-        ("HTTP_PROTOCOL", "https"),
-        ("HOST", "app.example.com"),
-    ]))
-    .with_mail_service(mail)
+    ExecutorDeps::new(pool.clone(), service, cache)
+        .with_env(EnvSource::from_pairs([
+            ("HTTP_PROTOCOL", "https"),
+            ("HOST", "app.example.com"),
+        ]))
+        .with_mail_service(mail)
 }
 
 /// The job, as the server runs it: the executor its registry resolves.
@@ -161,46 +159,6 @@ async fn clickhouse() -> Result<Option<(TestClickHouseDatabase, ClickHouseClient
     Ok(Some((db, client)))
 }
 
-/// Sets a day hash's fields, as the gate's script leaves them.
-async fn hset(valkey: &ValkeyCacheBackend, key: &str, fields: &[(&str, String)]) -> TestResult {
-    let mut arguments = Vec::new();
-    for (field, value) in fields {
-        arguments.push((*field).to_string());
-        arguments.push(value.clone());
-    }
-    let _: i64 = valkey
-        .client()
-        .eval(HSET_LUA, vec![key.to_string()], arguments)
-        .await?;
-    Ok(())
-}
-
-async fn hget(
-    valkey: &ValkeyCacheBackend,
-    key: &str,
-    field: &str,
-) -> Result<Option<String>, AnyError> {
-    Ok(valkey
-        .client()
-        .eval(HGET_LUA, vec![key.to_string()], vec![field.to_string()])
-        .await?)
-}
-
-async fn command(
-    valkey: &ValkeyCacheBackend,
-    name: &'static str,
-    arguments: Vec<String>,
-) -> TestResult {
-    let _: fred::types::Value = valkey
-        .client()
-        .custom(
-            fred::types::CustomCommand::new_static(name, fred::types::ClusterHash::FirstKey, false),
-            arguments,
-        )
-        .await?;
-    Ok(())
-}
-
 /// The rows published for `project`, by name and scope.
 async fn published(ch: &ClickHouseClient, project: Uuid) -> Result<Vec<Value>, AnyError> {
     Ok(ch
@@ -221,12 +179,14 @@ fn row<'a>(rows: &'a [Value], name: &str, scope: &str, signal: &str) -> Option<&
 
 #[tokio::test]
 async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day() -> TestResult {
+    for cache in each_server_cache().await? {
+        publish_and_tell_once(cache).await?;
+    }
+    Ok(())
+}
+
+async fn publish_and_tell_once(cache: Arc<dyn CacheBackend>) -> TestResult {
     let (_pg, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
-        Ok(url) if !url.trim().is_empty() => url,
-        _ => return Ok(()),
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
     let (_chdb, ch) = or_skip!(clickhouse().await?);
 
     // The budget day resets at a minute this run picks, 3 to 21 hours from
@@ -386,24 +346,25 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
     ];
     let active = budget_active_set_key(&day.id);
     let mut day_keys = Vec::new();
-    let mut members = vec!["not-a-member".to_string()];
+    let member = "not-a-member";
+    cache.set_add_with_expiry(&active, member, KEPT).await?;
     for (scope, scope_id, signal, fields) in &scopes {
         let day_key = budget_day_key(&day.id, scope, scope_id, signal);
         let mut fields = fields.clone();
         fields.push(("createdAt", now.timestamp_millis().to_string()));
-        hset(&valkey, &day_key, &fields).await?;
+        for (field, value) in &fields {
+            let set = cache.hash_set_with_expiry(&day_key, field, value, KEPT);
+            set.await?;
+        }
         day_keys.push(day_key);
-        members.push(format!("{project}|{scope}|{scope_id}|{signal}"));
+        let member = format!("{project}|{scope}|{scope_id}|{signal}");
+        cache.set_add_with_expiry(&active, &member, KEPT).await?;
     }
-    let mut sadd = vec![active.clone()];
-    sadd.extend(members.iter().cloned());
-    command(&valkey, "SADD", sadd).await?;
 
     let outcome = AssertUnwindSafe(async {
         let mailbox = Arc::new(Mailbox::default());
-        let with_stores = deps(&pool, &mailbox)
-            .with_clickhouse(ch.clone())
-            .with_valkey(Arc::clone(&valkey));
+        let on = |cache| deps(&pool, &mailbox, cache);
+        let with_stores = on(Arc::clone(&cache)).with_clickhouse(ch.clone());
 
         let first = run(&with_stores).await??;
         assert_eq!(
@@ -466,7 +427,7 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
             (&day_keys[1], ["exhaustedNoticeAt", "warningNoticeAt"].as_slice()),
         ] {
             for field in fields {
-                assert!(hget(&valkey, day_key, field).await?.is_some(), "{day_key} {field}");
+                assert!(cache.hash_get(day_key, field).await?.is_some(), "{day_key} {field}");
             }
         }
 
@@ -495,17 +456,17 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
         );
         assert_eq!(mailbox.subjects().len(), 2);
 
-        // Without Valkey nothing is known of today, and nothing - never a 0
-        // - is posted.
-        let without_valkey = run(&deps(&pool, &mailbox).with_clickhouse(ch.clone())).await??;
+        // While the counters cannot be read nothing is known of today, and
+        // nothing - never a 0 - is posted.
+        let away = run(&on(Arc::new(ValkeyAway)).with_clickhouse(ch.clone())).await??;
         assert_eq!(
-            without_valkey.summary,
+            away.summary,
             format!("{PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS}: {}, 0 row(s) for 0 scope(s), 0 notice(s).", stop::COUNTERS_UNAVAILABLE)
         );
         assert_eq!(published(&ch, project).await?.len(), 20);
 
         // And without ClickHouse the job fails, saying why.
-        let without_clickhouse = run(&deps(&pool, &mailbox).with_valkey(Arc::clone(&valkey))).await?;
+        let without_clickhouse = run(&on(Arc::clone(&cache))).await?;
         assert!(
             matches!(&without_clickhouse, Err(HandlerError::Failed(why)) if why.contains("needs ClickHouse")),
             "{without_clickhouse:?}"
@@ -516,9 +477,9 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
     .await;
 
     // The test's own keys, gone whatever it found, a failed assertion too.
-    let mut del = day_keys.clone();
-    del.push(active);
-    command(&valkey, "DEL", del).await?;
+    for key in day_keys.iter().chain([&active]) {
+        cache.delete(key).await?;
+    }
     match outcome {
         Ok(outcome) => outcome,
         Err(failed) => std::panic::resume_unwind(failed),
