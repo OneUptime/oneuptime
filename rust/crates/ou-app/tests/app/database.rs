@@ -25,6 +25,8 @@ use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitor
 use ou_domain_core::network_alert_policy_engine::UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE;
 use ou_model_hooks::ModelHookDeps;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
+use ou_workflow::components::BaseModelStore;
+use ou_workflow::{PgBaseModelStore, RunPrincipal};
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -641,6 +643,115 @@ async fn a_status_a_check_changes_reaches_workflows_as_a_persons_change_does() -
     let mut of_the_monitor = runs().await?;
     of_the_monitor.retain(|(name, _)| name != "new event");
     assert_eq!(of_the_monitor, changed_to(up));
+    Ok(())
+}
+
+/// A workflow deletes an incident's states as the state timeline's hooks have it: by a query, all
+/// but the current one; by its ID, the current one too, and the one before is current again, but
+/// never the only one (#17238).
+#[tokio::test]
+async fn a_workflow_deletes_an_incidents_states_by_the_timelines_own_rules() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let pool = &datastores.postgres;
+    ou_app::workers::ensure_queue(pool).await?;
+    let id = |number: u32| format!("7d1e2f30-0000-4000-8000-0000000001{number:02}");
+    let (project, severity) = (id(1), id(2));
+    // Created, Acknowledged and Resolved, and an incident that went through all three, twice.
+    let states = [id(11), id(12), id(13)];
+    let incidents = [id(21), id(22)];
+    let rows = [[id(31), id(32), id(33)], [id(41), id(42), id(43)]];
+    let mut statements = vec![
+        format!(
+            r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ('{project}', 1, 'Acme', 'acme')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order") VALUES ('{severity}', 1, '{project}', 'Major', 'major', '#FF0000', 1)"#
+        ),
+    ];
+    for (order, (state, flag)) in states
+        .iter()
+        .zip(["isCreatedState", "isAcknowledgedState", "isResolvedState"])
+        .enumerate()
+    {
+        statements.push(format!(
+            r##"INSERT INTO "IncidentState" (_id, version, "projectId", name, slug, color, "order", "{flag}") VALUES ('{state}', 1, '{project}', '{flag}', '{state}', '#00FF00', {order}, true)"##
+        ));
+    }
+    for (incident, rows) in incidents.iter().zip(&rows) {
+        statements.push(format!(
+            r#"INSERT INTO "Incident" (_id, version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId") VALUES ('{incident}', 1, '{project}', 'Checkout is down', '{incident}', '{}', '{severity}')"#,
+            states[2]
+        ));
+        for (hour, (row, state)) in rows.iter().zip(&states).enumerate() {
+            let ends = if hour < 2 {
+                format!("'2026-01-01T0{}:00:00Z'", hour + 1)
+            } else {
+                "NULL".to_string()
+            };
+            statements.push(format!(
+                r#"INSERT INTO "IncidentStateTimeline" (_id, version, "projectId", "incidentId", "incidentStateId", "startsAt", "endsAt", "createdAt") VALUES ('{row}', 1, '{project}', '{incident}', '{state}', '2026-01-01T0{hour}:00:00Z', {ends}, '2026-01-01T0{hour}:00:00Z')"#
+            ));
+        }
+    }
+    for statement in statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(pool)
+            .await?;
+    }
+
+    let database = AppDatabase::new(&env, &datastores)?;
+    let store = PgBaseModelStore::new(pool.clone(), database.service());
+    let run = RunPrincipal {
+        project_id: project.clone(),
+        workflow_id: id(51),
+        ..RunPrincipal::default()
+    };
+    let delete = |query: Value| {
+        let query = query.as_object().cloned().unwrap_or_default();
+        let (store, run) = (&store, &run);
+        async move {
+            let deleted = store.delete_many("IncidentStateTimeline", run, &query, 0, 10);
+            deleted.await
+        }
+    };
+    // Each incident's current state, and the rows left of its timeline that are still open.
+    let left = |incident: String| async move {
+        let state: Uuid = sqlx::query_scalar(
+            r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE _id = $1::uuid"#,
+        )
+        .bind(&incident)
+        .fetch_one(pool)
+        .await?;
+        let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT _id, "endsAt" IS NULL FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid ORDER BY "startsAt""#,
+        )
+        .bind(&incident)
+        .fetch_all(pool)
+        .await?;
+        let rows = rows.iter().map(|(id, open)| (id.to_string(), *open));
+        Ok::<_, sqlx::Error>((state.to_string(), rows.collect::<Vec<_>>()))
+    };
+
+    let [resolved, reopened] = incidents;
+    let only = vec![(rows[0][2].clone(), true)];
+    assert_eq!(delete(json!({ "incidentId": resolved })).await?, 2);
+    let after = left(resolved.clone()).await?;
+    assert_eq!(after, (states[2].clone(), only.clone()));
+    let refused = delete(json!({ "_id": rows[0][2] })).await;
+    assert_eq!(
+        refused.map_err(|refused| refused.to_string()),
+        Err("The incident's only state can't be deleted: an incident always has a state. To change it, add a new state.".to_string())
+    );
+    assert_eq!(left(resolved).await?, (states[2].clone(), only));
+
+    assert_eq!(delete(json!({ "_id": rows[1][2] })).await?, 1);
+    let acknowledged = vec![(rows[1][0].clone(), false), (rows[1][1].clone(), true)];
+    let after = left(reopened).await?;
+    assert_eq!(after, (states[1].clone(), acknowledged));
     Ok(())
 }
 
