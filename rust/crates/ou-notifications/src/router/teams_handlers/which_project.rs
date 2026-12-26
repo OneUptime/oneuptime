@@ -27,7 +27,7 @@ use crate::chat_members::{member_in_project, memberships, unreadable, ChatMember
 use crate::chat_project::{
     connected_to_several, member_of_request, named_projects, NamedProject, NoMember, ProjectClues,
 };
-use crate::email_settings::environment::either_of;
+use crate::email_settings::either_of;
 use crate::router::project_choice::{keep, remember, remembered, take, Asker, Choice, NotTaken};
 use crate::router::workspace_common::{database_of, product_name_of};
 use crate::router::NotificationRouterState;

@@ -7,6 +7,8 @@
 //! Each case is a base and what it changes of it; each answer is kept once, in `answers`,
 //! and named by its place there.
 
+use ou_auth::server_sending::is_email_set_up;
+use ou_config::EnvSource;
 use ou_notifications::email_settings::{
     email_server_type, global_email_provider_server, global_smtp_config,
     is_posted_email_server_valid, posted_email_server, posts_email_server,
@@ -264,6 +266,9 @@ fn the_global_email_variables_are_read_as_nodes() -> TestResult {
             ));
             continue;
         }
+        // Sign-up and sign-in take email for set up when the server sends with it.
+        let is_set_up = is_email_set_up(None, &EnvSource::from_pairs(env.clone()));
+        assert_eq!(is_set_up, reading.is_usable(), "{env:?}");
         if case.get("getters").is_some() {
             let read = ServerEmailSettingsRead::new(&reading, None);
             let node = node_getters(answers, &case["getters"])?;
@@ -381,9 +386,7 @@ fn each_server_type_sends_through_the_provider_transport_node_names() -> TestRes
             .and_then(EmailServerType::from_saved)
             .ok_or("no server type")?;
         assert_eq!(
-            server_type
-                .provider_transport()
-                .map(MailTransportType::as_str),
+            MailTransportType::of_server_type(server_type).map(MailTransportType::as_str),
             case["transport"].as_str(),
             "{case}"
         );
