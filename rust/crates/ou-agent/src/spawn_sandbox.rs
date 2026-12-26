@@ -15,10 +15,11 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::pin::pin;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 /// The most stdout bytes one command keeps (`MAX_RESOURCE_AGENT_OUTPUT_BYTES`).
 pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -321,40 +322,39 @@ impl JobPaths<'_> {
     }
 }
 
-async fn read_capped(mut pipe: impl AsyncRead + Unpin, max_bytes: usize) -> (Vec<u8>, bool) {
-    let mut kept = Vec::new();
-    let mut truncated = false;
-    let mut chunk = vec![0u8; 16 * 1024];
-    loop {
-        match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(read) => {
-                let data = chunk.get(..read).unwrap_or_default();
-                if kept.len() < max_bytes {
-                    kept.extend_from_slice(data);
-                } else {
-                    truncated = true;
-                }
-            }
-        }
-    }
-    (kept, truncated)
+/// The start of a program's stdout: what comes after the piece that reaches `max_bytes` is
+/// dropped.
+struct StdoutHead {
+    kept: Vec<u8>,
+    max_bytes: usize,
+    truncated: bool,
 }
 
-async fn read_tail(mut pipe: impl AsyncRead + Unpin) -> StderrTail {
-    let mut tail = StderrTail::new(STDERR_MAX_BYTES);
+impl StdoutHead {
+    fn push(&mut self, piece: &[u8]) {
+        if self.kept.len() < self.max_bytes {
+            self.kept.extend_from_slice(piece);
+        } else {
+            self.truncated = true;
+        }
+    }
+}
+
+/// Hands each piece of `pipe` to `keep` as it comes, to the pipe's end. What came before the
+/// reading is given up stays kept.
+async fn read_pieces(pipe: Option<impl AsyncRead + Unpin>, mut keep: impl FnMut(&[u8])) {
+    let Some(mut pipe) = pipe else { return };
     let mut chunk = vec![0u8; 16 * 1024];
     loop {
         match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(read) => tail.push(chunk.get(..read).unwrap_or_default()),
+            Ok(0) | Err(_) => return,
+            Ok(read) => keep(chunk.get(..read).unwrap_or_default()),
         }
     }
-    tail
 }
 
 /// Kill the program and anything it forked: its whole process group.
-fn kill_group(child: &mut tokio::process::Child) {
+fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) {
         if let Some(group) = rustix::process::Pid::from_raw(pid) {
@@ -366,9 +366,20 @@ fn kill_group(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
 }
 
+/// Waits for the program to end, and kills it when `limit` runs out: how it ended, and whether
+/// it was killed.
+async fn await_end(child: &mut Child, limit: Duration) -> (Option<ExitStatus>, bool) {
+    if let Ok(status) = tokio::time::timeout(limit, child.wait()).await {
+        return (status.ok(), false);
+    }
+    kill_group(child);
+    let status = tokio::time::timeout(KILL_SETTLE, child.wait()).await;
+    (status.ok().and_then(Result::ok), true)
+}
+
 /// A program that is ended with whatever it forked when the agent gives it up, as when the agent
 /// stops.
-struct Running(tokio::process::Child);
+struct Running(Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -462,52 +473,42 @@ pub(crate) async fn capture_prepared_in(
         }
     };
     let child = &mut running.0;
-    let stdout_reader = child
-        .stdout
-        .take()
-        .map(|pipe| tokio::spawn(read_capped(pipe, request.max_output_bytes)));
-    let stderr_reader = child
-        .stderr
-        .take()
-        .map(|pipe| tokio::spawn(read_tail(pipe)));
-
-    let mut timed_out = false;
-    let status =
-        match tokio::time::timeout(request.timeout.max(Duration::from_millis(1)), child.wait())
-            .await
-        {
-            Ok(status) => status.ok(),
-            Err(_) => {
-                timed_out = true;
-                kill_group(child);
-                tokio::time::timeout(KILL_SETTLE, child.wait())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
+    let mut stdout = StdoutHead {
+        kept: Vec::new(),
+        max_bytes: request.max_output_bytes,
+        truncated: false,
+    };
+    let mut stderr = StderrTail::new(STDERR_MAX_BYTES);
+    let (stdout_pipe, stderr_pipe) = (child.stdout.take(), child.stderr.take());
+    let (status, timed_out) = {
+        let mut reading = pin!(async {
+            tokio::join!(
+                read_pieces(stdout_pipe, |piece| stdout.push(piece)),
+                read_pieces(stderr_pipe, |piece| stderr.push(piece)),
+            )
+        });
+        let limit = request.timeout.max(Duration::from_millis(1));
+        let mut ending = pin!(await_end(child, limit));
+        let mut is_all_read = false;
+        let ended = loop {
+            tokio::select! {
+                ended = &mut ending => break ended,
+                _ = &mut reading, if !is_all_read => is_all_read = true,
             }
         };
-
-    // Whatever still holds the pipes, the result does not wait for it past the settle time.
-    let (stdout, stdout_truncated) = match stdout_reader {
-        Some(reader) => match tokio::time::timeout(KILL_SETTLE, reader).await {
-            Ok(Ok(read)) => read,
-            _ => (Vec::new(), false),
-        },
-        None => (Vec::new(), false),
-    };
-    let stderr_tail = match stderr_reader {
-        Some(reader) => match tokio::time::timeout(KILL_SETTLE, reader).await {
-            Ok(Ok(tail)) => tail,
-            _ => StderrTail::new(STDERR_MAX_BYTES),
-        },
-        None => StderrTail::new(STDERR_MAX_BYTES),
+        // Whatever still holds the pipes, the result waits for it no longer than the settle
+        // time, and has what was printed until then.
+        if !is_all_read {
+            let _ = tokio::time::timeout(KILL_SETTLE, reading).await;
+        }
+        ended
     };
     let exit_code = status.and_then(|status| status.code());
     SandboxCapture {
-        stdout: replace_nul_characters(&String::from_utf8_lossy(&stdout)),
-        stderr: replace_nul_characters(&stderr_tail.text()),
-        stdout_truncated,
-        stderr_truncated: stderr_tail.is_truncated(),
+        stdout: replace_nul_characters(&String::from_utf8_lossy(&stdout.kept)),
+        stderr: replace_nul_characters(&stderr.text()),
+        stdout_truncated: stdout.truncated,
+        stderr_truncated: stderr.is_truncated(),
         exit_code,
         signaled: !timed_out && status.is_some() && exit_code.is_none(),
         timed_out,
@@ -538,13 +539,12 @@ pub fn last_stderr_line(stderr: &str) -> String {
     }
 }
 
-/// A kill on timeout (`describeKill`).
-pub fn describe_kill(timeout: Duration, produced_output: bool, program: &str) -> String {
-    let killed = format!("Killed (timeout {}ms)", timeout.as_millis());
-    if produced_output {
-        return killed;
-    }
-    format!("{killed}: {program} produced no output at all, so the resource is probably unreachable from this agent (check the address, the network between them, and that the service is up).")
+/// How the reason of a program that was stopped at its time limit begins, by which OneUptime
+/// knows that it ran (`describeKill`). What it means is for whoever started the program to say:
+/// a change goes on without it, and only a reading that heard nothing says that the resource
+/// does not answer.
+pub fn describe_kill(timeout: Duration) -> String {
+    format!("Killed (timeout {}ms)", timeout.as_millis())
 }
 
 #[cfg(test)]
@@ -672,6 +672,49 @@ mod tests {
         Ok(())
     }
 
+    /// A program that a command starts in a session of its own outlives it, as a daemon does,
+    /// and holds the pipes of the command open.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_was_printed_is_kept_whatever_still_holds_the_pipes() -> TestResult {
+        let parent = tempfile::tempdir()?;
+        let run = |then: &str, limit: Duration| {
+            let script = format!("echo printed; echo why >&2; setsid sleep 9 & {then}");
+            let request = SandboxRequest {
+                binary: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), script],
+                private_dirs: Vec::new(),
+                timeout: limit,
+                max_output_bytes: MAX_OUTPUT_BYTES,
+            };
+            let parent = parent.path();
+            async move {
+                capture_in(parent, &request, |_| {
+                    vec![("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string())]
+                })
+                .await
+            }
+        };
+        let started = std::time::Instant::now();
+        // One that is stopped at its limit, and one that ends by itself.
+        let (stopped, ended) = tokio::join!(
+            run("sleep 30", Duration::from_millis(300)),
+            run("exit 3", Duration::from_secs(30)),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!((stopped.timed_out, stopped.exit_code), (true, None));
+        assert_eq!((ended.timed_out, ended.exit_code), (false, Some(3)));
+        for captured in [stopped, ended] {
+            assert_eq!(captured.stdout, "printed\n");
+            assert_eq!(captured.stderr, "why\n");
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn stdout_is_capped_while_it_is_read() -> TestResult {
@@ -737,16 +780,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_told_by_its_last_line_and_a_kill_by_its_silence() {
+    fn a_failure_is_told_by_its_last_line_and_a_kill_by_its_limit() {
         assert_eq!(
             last_stderr_line("warning\n\nError: no such container\n  \n"),
             "Error: no such container"
         );
         assert_eq!(
-            describe_kill(Duration::from_millis(500), true, "docker"),
+            describe_kill(Duration::from_millis(500)),
             "Killed (timeout 500ms)"
         );
-        assert!(describe_kill(Duration::from_millis(500), false, "govc")
-            .contains("govc produced no output at all"));
     }
 }

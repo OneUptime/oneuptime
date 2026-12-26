@@ -7,6 +7,7 @@ use super::connection::{
 };
 use super::session::{CloudSession, NoAnswer, OpenStackRuntime, OpenStackServiceCall, TimeLimit};
 use super::*;
+use crate::ai_agent::ingest::as_sentence;
 use ou_resource_policy::openstack::OpenStackChangeReach;
 use tokio::time::Instant;
 
@@ -655,10 +656,13 @@ async fn make_change(
             }
             Err(no_answer) => {
                 // It may be the cloud in trouble, so the rest are not sent.
-                made.may_have_happened |= no_answer.may_have_been_sent;
-                made.lines
-                    .push(format!("{path}: no answer: {}", no_answer.message));
-                made.failure = Some(no_answer.message);
+                let mut why = no_answer.message;
+                if no_answer.may_have_been_sent {
+                    made.may_have_happened = true;
+                    why = format!("{} The change may still be carried out: read the state of what it changes before sending it again.", as_sentence(&why));
+                }
+                made.lines.push(format!("{path}: no answer: {why}"));
+                made.failure = Some(why);
                 break;
             }
         }

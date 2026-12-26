@@ -146,7 +146,8 @@ fn told(
     let was_ended = captured.timed_out || captured.signaled;
     let failure = words::classify(&captured.stderr, &connection.keyring.path);
     let printed_nothing = captured.stdout.trim().is_empty() && captured.stderr.trim().is_empty();
-    let never_answered = captured.timed_out && printed_nothing;
+    // A change that heard nothing may have reached the cluster all the same.
+    let never_answered = captured.timed_out && printed_nothing && !is_change;
     let has_run = captured.setup_error.is_none() && captured.spawn_error.is_none();
     let mut result = exec_result_from_capture(
         AiResourceType::CephCluster,
@@ -156,7 +157,7 @@ fn told(
         captured,
     );
     if never_answered {
-        let killed = describe_kill(limit, true, CEPH_PROGRAM);
+        let killed = describe_kill(limit);
         let silence = words::what_silence_means(connection);
         result.error = Some(format!(
             "{killed}: ceph produced no output at all, so {silence}."

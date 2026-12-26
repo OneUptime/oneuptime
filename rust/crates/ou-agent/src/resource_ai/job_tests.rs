@@ -1,6 +1,7 @@
 //! What OneUptime is told of the jobs it hands a resource AI agent.
 
-use super::agent::ResourceAgent;
+use super::agent::{words_of, ResourceAgent};
+use super::settings::NamedSettings;
 use super::*;
 use crate::ai_agent::in_memory::{told_of, usual_pace};
 use crate::ai_agent::jobs::JobReport;
@@ -17,6 +18,14 @@ use std::io::Read;
 use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+/// What the agent of a `kind` says while OneUptime does not let it in yet.
+pub(crate) fn words_while_waiting(kind: AiResourceType) -> Vec<String> {
+    let env = EnvSource::new();
+    let config = ResourceAiConfig::from_env(&env, Some(kind));
+    let words = words_of(&config, &NamedSettings::of(&env, Some(kind)));
+    words.waits_for.into_iter().map(|(_, said)| said).collect()
+}
 
 /// What OneUptime is told of `job` by an agent of this configuration, which starts `program` for
 /// its command when one is given.

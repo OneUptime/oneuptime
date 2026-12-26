@@ -102,35 +102,7 @@ pub(crate) async fn execute_resource_guarded_command(
             None => execute_guarded_command(guarded, program_override).await,
         },
         AiResourceType::VMwareVCenter => {
-            let settings = crate::govc_ai::resolve_govc_settings(env);
-            if let Some(problem) = settings.configuration_problem() {
-                return ResourceCommandExecutionResult {
-                    success: false,
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    error: Some(format!(
-                        "{}: it cannot reach vCenter as configured. {problem}",
-                        refusal_prefix(Some(AiResourceType::VMwareVCenter))
-                    )),
-                };
-            }
-            run_sandboxed(
-                guarded.resource_type,
-                "govc",
-                binary,
-                &guarded.args,
-                &[crate::govc_ai::GOVMOMI_HOME_DIR_NAME],
-                timeout,
-                |paths| {
-                    settings.environment(
-                        paths.job.home(),
-                        paths.private_dir(crate::govc_ai::GOVMOMI_HOME_DIR_NAME),
-                    )
-                },
-            )
-            .await
+            crate::govc_ai::execute(env, guarded, binary, timeout).await
         }
         AiResourceType::CephCluster => crate::ceph_ai::execute(env, guarded, binary, timeout).await,
         AiResourceType::DockerHost
@@ -176,13 +148,16 @@ pub(super) fn executor_refusal(
     None
 }
 
-/// What the log says once, when the agent starts, of a setting that the executor reads another
-/// way than it is written.
-pub(super) fn executor_warning(config: &ResourceAiConfig, env: &EnvSource) -> Option<String> {
-    let is_ceph = config.resource_type == Some(AiResourceType::CephCluster);
-    is_ceph
-        .then(|| crate::ceph_ai::start_warning(env))
-        .flatten()
+/// What the log says once, when the agent starts, of settings that the executor reads another
+/// way than they are written.
+pub(super) fn executor_warnings(config: &ResourceAiConfig, env: &EnvSource) -> Vec<String> {
+    match config.resource_type {
+        Some(AiResourceType::CephCluster) => {
+            crate::ceph_ai::start_warning(env).into_iter().collect()
+        }
+        Some(AiResourceType::VMwareVCenter) => crate::govc_ai::start_warnings(config, env),
+        _ => Vec::new(),
+    }
 }
 
 /// How long an agent waits before it asks again which resource it serves: doubling from the
