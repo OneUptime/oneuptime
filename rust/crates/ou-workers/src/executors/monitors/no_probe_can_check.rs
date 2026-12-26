@@ -7,7 +7,7 @@
 //! hands a monitor out again, queues this job with the monitors it is about. A probe that cannot
 //! ping, and hears nothing of a host otherwise, reports that: what judges its checks queues it.
 
-use super::owner_notices::{tell_owners, Notice, ToldMonitor};
+use super::owner_notices::{requests, send, Notice, ToldMonitor};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_notifications::{build_whatsapp_payload, render_safe_markdown};
 use crate::executors::support::{failed, ExecutorDeps};
@@ -86,16 +86,18 @@ pub(super) async fn say_whether_a_probe_can_check(
         if ctx.deadline.has_passed() {
             break;
         }
+        // The same goes for one whose owners cannot be read now: once it has said its reason, no
+        // check-in names it again.
+        let notices = requests(deps, monitor_id, |monitor| notice(monitor, reason))
+            .await
+            .map_err(failed)?;
         let has_changed = match reason {
             Some(reason) => start_saying(deps, monitor_id, reason, as_of).await?,
             None => write_reason(deps, monitor_id, "NotNull", None).await?,
         };
         if has_changed {
             changed += 1;
-            tell_owners(deps, NO_PROBE_CAN_CHECK_JOB_NAME, monitor_id, |monitor| {
-                notice(monitor, reason)
-            })
-            .await;
+            send(deps, NO_PROBE_CAN_CHECK_JOB_NAME, monitor_id, &notices).await;
         }
     }
     Ok(changed)
