@@ -1172,7 +1172,6 @@ async fn keep_savings(
 
     // Keep the accounts' commitments in step (`CloudCommitmentWriter`) and evaluate commitment
     // alerts against them right away. A list that could not be read at all keeps what it had.
-    let evaluator = CommitmentEvaluator::new(lane.deps);
     if let Some(inventory) = &read.commitment_inventory {
         if inventory.state == CostState::Reading || !inventory.records.is_empty() {
             let fallback_account_id = read
@@ -1186,8 +1185,8 @@ async fn keep_savings(
                         .map(|outcome| outcome.account_id.as_str())
                         .filter(|id| !id.is_empty())
                 });
-            let kept = write_commitments(
-                pool,
+            write_commitments(
+                lane.deps,
                 project_id,
                 provider,
                 inventory,
@@ -1197,11 +1196,9 @@ async fn keep_savings(
                 now,
             )
             .await?;
-            evaluator
-                .resolve_gone(project_id, &kept.orphaned_alert_ids)
-                .await;
         }
     }
+    let evaluator = CommitmentEvaluator::new(lane.deps);
     if let Err(err) = evaluator.evaluate_project(project_id, now).await {
         tracing::error!(
             project_id = %project_id,

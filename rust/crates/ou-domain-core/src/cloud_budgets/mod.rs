@@ -54,6 +54,7 @@ use ou_workers::ExecutorDeps;
 
 /// Puts the cloud budgets' jobs on the worker's executors, reading and writing through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    alerts::register_executors(registry, deps);
     evaluator::register_executors(registry, deps);
     commitments::register_executors(registry, deps);
 }
