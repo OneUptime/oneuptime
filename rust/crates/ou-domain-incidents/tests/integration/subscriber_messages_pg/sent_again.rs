@@ -476,6 +476,40 @@ fn every_message_is_sent_again_as_the_dashboard_asks_for_it() -> TestResult {
     })
 }
 
+/// An announcement that is made without notifying subscribers says so from the start, and not
+/// "Sending Soon" until it is shown (#20514).
+#[test]
+fn an_announcement_that_tells_nobody_says_so_from_the_start() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(shop) = Shop::new().await? else {
+            return Ok(());
+        };
+        let skipped =
+            "Notifications skipped as subscribers are not to be notified for this announcement.";
+        for (tells, status, reason) in [
+            (json!(false), "Skipped", json!(skipped)),
+            (json!(true), "Pending", Value::Null),
+        ] {
+            let announcement = json!({
+                "title": "We are moving",
+                "description": "The office is closed on Monday.",
+                "showAnnouncementAt": Utc::now() + Duration::days(7),
+                "statusPages": listed(&[shop.status_page]),
+                "shouldStatusPageSubscribersBeNotified": tells,
+            });
+            let table = "StatusPageAnnouncement";
+            let made = shop.create(table, announcement, json!({})).await?;
+            let [says, why] = [
+                "subscriberNotificationStatus",
+                "subscriberNotificationStatusMessage",
+            ];
+            let stored = shop.stored((table, made), &[says, why]).await?;
+            assert_eq!(stored, json!({ says: status, why: reason }), "{tells}");
+        }
+        Ok(())
+    })
+}
+
 /// The incident keeps a record of the pages that were told of it, which a send leaves out: whether
 /// it is emptied decides whom Resend and Retry reach.
 #[test]

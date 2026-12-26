@@ -538,8 +538,14 @@ pub(super) const SUBSCRIBER_UPDATE_NOTIFICATION_SPECS: [SubscriberUpdateNotifica
     },
 ];
 
-/// Update hooks for `StatusPageAnnouncement`, `IncidentPublicNote`,
+/// Why the subscribers of a new announcement are not told of it.
+const ANNOUNCEMENT_TELLS_NOBODY_MESSAGE: &str =
+    "Notifications skipped as subscribers are not to be notified for this announcement.";
+
+/// Hooks for `StatusPageAnnouncement`, `IncidentPublicNote`,
 /// `IncidentEpisodePublicNote`, and `ScheduledMaintenancePublicNote` (`#14446`):
+/// - A new announcement that is to tell nobody says so from the start (`#20514`); a note's own
+///   hooks do that for the note.
 /// - Reads `"tell subscribers about this update"` (`miscDataProps.notifySubscribersOfUpdate`
 ///   or `shouldSendSubscriberNotification`) and queues `subscriberNotificationStatusOnAnnouncementUpdated`
 ///   / `subscriberNotificationStatusOnNoteUpdated = 'Pending'` (refusing while `'InProgress'`).
@@ -614,6 +620,23 @@ fn check_caller_may_tell_subscribers(
 
 #[async_trait]
 impl ModelHooks for SubscriberUpdateNotificationHooks {
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let data = &mut on_create.create_by.data;
+        let tells = data.get("shouldStatusPageSubscribersBeNotified");
+        if !self.spec.is_public_note && stored_bool_value(tells) == Some(false) {
+            data.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
+            data.insert(
+                "subscriberNotificationStatusMessage".to_string(),
+                json!(ANNOUNCEMENT_TELLS_NOBODY_MESSAGE),
+            );
+        }
+        Ok(())
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
