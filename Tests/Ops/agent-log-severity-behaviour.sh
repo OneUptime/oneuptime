@@ -31,6 +31,12 @@
 # offset from UTC in numbers. A time in another form than its layout is not
 # read, and the line is filed under the moment the agent read it.
 #
+# What a container writes as one line is one record, with the text it wrote
+# (issue #20568): a runtime writes a long line in parts, and the lines of
+# stdout and stderr in turn. LogSeverityBehaviour.js's LONG_LINES are such
+# containers, read beside the corpus. The chart reads them in the format of a
+# node that runs Docker too.
+#
 # With the documented logs.extraOperators example set (issue #11225; on the
 # Kubernetes agent through its chart, on the container agents through their
 # ONEUPTIME_LOG_OPERATOR_<n> variables), the in-house lines it reads
@@ -137,10 +143,14 @@ run_collector() {
   docker rm -f "${RUN_ID}-${label}" >/dev/null 2>&1 || true
 }
 
-# kubernetes_case <label> [--min-severity LEVEL] [--extra-operators] [helm --set flags...]
+# kubernetes_case <label> [--docker-runtime] [--min-severity LEVEL] [--extra-operators] [helm --set flags...]
 kubernetes_case() {
-  local label="$1"
+  local label="$1" layout=pods
   shift
+  if [ "${1:-}" = "--docker-runtime" ]; then
+    layout=pods-docker
+    shift
+  fi
   local filter=()
   if [ "${1:-}" = "--min-severity" ]; then
     filter=(--min-severity "$2")
@@ -178,7 +188,7 @@ kubernetes_case() {
     node "${HELPER}" config kubernetes "${dir}/rendered.yaml" "${dir}"
   fi
 
-  run_collector "${label}" "$(cat "${dir}/image")" /var/log/pods pods "${filter[@]}"
+  run_collector "${label}" "$(cat "${dir}/image")" /var/log/pods "${layout}" "${filter[@]}"
 }
 
 # agent_case <agent> <layout> <mount point> [--extra-operators]
@@ -323,6 +333,7 @@ kubernetes_case kubernetes-pinned
 # `helm upgrade --reuse-values` keeps the image.tag an older install was
 # given, and the chart pinned 0.96.0 before.
 kubernetes_case kubernetes-0.96.0 --set image.tag=0.96.0
+kubernetes_case kubernetes-docker-runtime --docker-runtime
 # What the issue asked of the filter: drop what is below ERROR at the node,
 # and keep what has no severity.
 kubernetes_case kubernetes-min-error --min-severity ERROR --set filters.logs.minSeverity=ERROR

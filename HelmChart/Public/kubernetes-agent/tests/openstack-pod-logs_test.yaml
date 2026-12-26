@@ -18,7 +18,7 @@ tests:
           pattern: "openstack"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "id: recombine-multiline\\n\\s*output: move-stream"
+          pattern: "id: remove-entry-source\\n\\s*field: attributes.entry_source\\n\\s*output: move-stream"
   - it: joins a stack trace and names the cloud, for the default namespace
     set:
       clusterName: prod-us
@@ -26,7 +26,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "id: recombine-multiline\\n\\s*output: openstack-route"
+          pattern: "id: remove-entry-source\\n\\s*field: attributes.entry_source\\n\\s*output: openstack-route"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: "output: openstack-recombine\\n\\s*expr: 'attributes.namespace in \\[\"openstack\"\\]'"
