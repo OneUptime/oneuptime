@@ -1126,6 +1126,7 @@ impl ModelHooks for EpisodeHooks {
                 self.feeds
                     .tell_edited(ctx.service, &record, data, row, props)
                     .await;
+                topic_follows_edit(&self.feeds, &record, data).await;
             }
         }
 
