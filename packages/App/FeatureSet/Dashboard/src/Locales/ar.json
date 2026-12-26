@@ -34299,6 +34299,7 @@
   "OneUptime does not connect to this address": "لا يتصل OneUptime بهذا العنوان",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "لا يعرف OneUptime المنطقة الزمنية {{timezone}}، لذا يستخدم الجدول UTC.",
   "OneUptime does not know this status.": "لا يعرف OneUptime هذه الحالة.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "لا يعرف OneUptime هذه المنطقة الزمنية، لذلك يقرأ كل الأوقات أدناه بتوقيت UTC. اختر منطقة أخرى.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "لا يدير OneUptime مجمّع هذا المضيف. فقد ثُبّت يدويًا، ويُحتفظ بملف config.yaml الخاص به على المضيف.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "لا يقيس OneUptime نوع SLI هذا. اختر ما يقيسه هدف SLO هذا في «الإعدادات»: وقت تشغيل المراقبة، أو نجاح الطلبات، أو زمن انتقال الطلبات، أو مقياس.",
   "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose what it measures in Settings.": "لا يقيس OneUptime نوع SLI الخاص بهدف SLO هذا، لذا لا يوجد ما يُبلَّغ عنه. اختر ما يقيسه في «الإعدادات».",

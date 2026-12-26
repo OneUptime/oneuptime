@@ -18,6 +18,7 @@ use crate::record_privacy::{narrows_writes, private_parent_write_reason, Private
 use crate::record_rows::{RowInsert, RowWithRecord};
 use crate::relation_id;
 use crate::stored_boolean::{make_switches_booleans, refuse_values_no_switch_stores};
+use crate::time_zones::refuse_unknown_time_zones;
 use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::is_numbers_taken_name;
 use chrono::Utc;
@@ -298,6 +299,7 @@ impl PgService {
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
         refuse_values_no_switch_stores(table, &raw_data)?;
+        refuse_unknown_time_zones(table, &raw_data)?;
         let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
@@ -797,6 +799,7 @@ impl PgService {
                 .rbac
                 .check_create_permission(table, &data, props, fields_left_out)?;
         refuse_values_no_switch_stores(table, &data)?;
+        refuse_unknown_time_zones(table, &data)?;
         let server_only_sent = server_only_columns_sent(table, &checked.data, props);
         let mut create_by = CreateBy {
             data: checked.data,
