@@ -1028,6 +1028,27 @@ impl RbacEngine {
         Self::record_scope_predicates_by(table, props, op, held, (accepted, wildcard))
     }
 
+    /// What the caller's grants of `permissions` reach of `table`'s records, for an action that
+    /// asks for permissions of its own rather than for the table's: nothing to narrow by when they
+    /// reach the whole project, no record when the caller holds none of them, and else the records
+    /// an update by such a grant would write.
+    pub fn reach_of_grants(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        permissions: &[&str],
+    ) -> Vec<ScopePredicate> {
+        if props.is_root || props.is_master_admin {
+            return Vec::new();
+        }
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        if held.matching_allow_rows(permissions, None).is_empty() {
+            return vec![ScopePredicate::False];
+        }
+        let update = DatabaseRequestType::Update;
+        Self::record_scope_predicates_by(table, props, update, &held, (permissions, None))
+    }
+
     /// [`Self::own_record_scope_predicates`], by the grants and blocks of `accepted` and of
     /// `wildcard`: the table's own, or those of a column held to a read of its own.
     pub(crate) fn record_scope_predicates_by(
