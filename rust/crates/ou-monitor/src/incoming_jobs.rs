@@ -1594,9 +1594,12 @@ impl CheckHeartbeat {
                 let cutoff = match silence_cutoffs.get(&window_minutes).copied() {
                     Some(c) => c,
                     None => {
-                        let c = coverage
-                            .get_silence_cutoff(window_minutes, checked_at)
-                            .await;
+                        let read = coverage.get_silence_cutoff(window_minutes, checked_at);
+                        // Nobody is silent while it is not known since when: the next sweep
+                        // looks again (#17766).
+                        let Ok(c) = read.await else {
+                            return (0, 0);
+                        };
                         silence_cutoffs.insert(window_minutes, c);
                         c
                     }

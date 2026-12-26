@@ -1260,9 +1260,22 @@ async fn the_receiving_gaps_are_read_from_the_instances_ledgers_and_backlog() ->
         })
     );
 
+    // While the ledgers cannot be read, that is what is said, and not that there was no gap.
+    let window = json!({ "startsAt": iso(ago(90)), "endsAt": iso(now) });
+    let rename = r#"ALTER TABLE "InstanceReceivingPeriod" RENAME TO "Away""#;
+    sqlx::query(rename).execute(&pool).await?;
+    let unread = post(&router, RECEIVING_GAPS, &owner_headers, &window).await?;
+    assert_eq!(
+        unread.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{:?}",
+        unread.text()
+    );
+    let rename = r#"ALTER TABLE "Away" RENAME TO "InstanceReceivingPeriod""#;
+    sqlx::query(rename).execute(&pool).await?;
+
     // A viewer may read the project's metrics; someone who may only read its
     // services may not, and someone of no project is refused.
-    let window = json!({ "startsAt": iso(ago(90)), "endsAt": iso(now) });
     let viewer = Uuid::new_v4().to_string();
     let viewed = post(
         &router,
