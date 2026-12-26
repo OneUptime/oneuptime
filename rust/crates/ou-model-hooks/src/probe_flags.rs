@@ -5,11 +5,126 @@
 //!
 //! With billing on, a monitor that a global probe checks keeps what it says: OneUptime Cloud
 //! looks after its global probes itself.
+//!
+//! A job of the workers tells the owners of a monitor what changed: of one whose own probes were
+//! switched or taken off ([`tell_owners`]), and of those that OneUptime gave to a probe
+//! ([`tell_owners_of_given_monitors`]).
 
 use crate::monitor_probe::{PROBEABLE_MONITOR_TYPES, PROBE_DISCONNECTED};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
+
+/// The job that tells the owners of a monitor whether its probes check it. `ou-workers` runs it.
+pub const TELL_OWNERS_OF_PROBES_JOB: &str = "Monitor:TellOwnersWhetherItsProbesCheckIt";
+
+/// The job that tells people which of their monitors a probe checks since OneUptime gave them to
+/// it. `ou-workers` runs it.
+pub const TELL_OWNERS_OF_GIVEN_MONITORS_JOB: &str = "Probe:TellOwnersOfTheMonitorsItWasGiven";
+
+/// What changed about the probes of a monitor, as its owners are told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbesNews {
+    /// No probe is switched on for it any more.
+    NoneOn,
+    /// One is switched on for it again.
+    OneOn,
+    /// Every one that is switched on for it stopped answering.
+    NoneAnswers,
+    /// One of them answers again.
+    OneAnswers,
+}
+
+impl ProbesNews {
+    const ALL: [Self; 4] = [
+        Self::NoneOn,
+        Self::OneOn,
+        Self::NoneAnswers,
+        Self::OneAnswers,
+    ];
+
+    /// What to tell when a monitor's flags - no probe is on, none that is on answers - were
+    /// `before` and are `now`; none when nothing is new. A probe switched on that does not answer
+    /// is told as that: nothing checks the monitor.
+    pub fn of(before: (bool, bool), now: (bool, bool)) -> Option<Self> {
+        if before == now {
+            return None;
+        }
+        Some(match now {
+            (true, _) if before.0 => return None,
+            (true, _) => Self::NoneOn,
+            (false, true) => Self::NoneAnswers,
+            (false, false) if before.0 => Self::OneOn,
+            (false, false) => Self::OneAnswers,
+        })
+    }
+
+    /// Its name in the job.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoneOn => "NoneOn",
+            Self::OneOn => "OneOn",
+            Self::NoneAnswers => "NoneAnswers",
+            Self::OneAnswers => "OneAnswers",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|news| news.as_str() == name)
+    }
+}
+
+/// Has a worker tell the owners of `monitor_id` what changed about its probes
+/// (`MonitorService.notifyOwnersWhenNoProbeIsEnabled` and `notifyOwnersProbesDisconnected`). The
+/// change itself is written by now, so a failure is logged.
+pub async fn tell_owners(pool: &PgPool, monitor_id: Uuid, news: ProbesNews) {
+    let data = json!({ "monitorId": monitor_id, "news": news.as_str() });
+    queue(pool, TELL_OWNERS_OF_PROBES_JOB, data).await;
+}
+
+/// Has a worker tell the owners of `changed`, monitors whose flags changed when OneUptime gave
+/// them to `probe_id`: one message for each person and project, however many there are
+/// (`MonitorService.refreshProbeStatus`). Each project has a job of its own, so that one that
+/// fails holds up no other. A failure is logged.
+pub async fn tell_owners_of_given_monitors(
+    pool: &PgPool,
+    probe_id: Uuid,
+    changed: &[ChangedMonitor],
+) {
+    let given = changed.iter().filter(|monitor| monitor.uses_probe);
+    let given: Vec<Uuid> = given.map(|monitor| monitor.id).collect();
+    if given.is_empty() {
+        return;
+    }
+    let projects: Result<Vec<Vec<Uuid>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT ARRAY_AGG("_id" ORDER BY "_id") FROM "Monitor"
+           WHERE "_id" = ANY($1) AND "projectId" IS NOT NULL GROUP BY "projectId""#,
+    )
+    .bind(&given)
+    .fetch_all(pool)
+    .await;
+    match projects {
+        Ok(projects) => {
+            for monitors in projects {
+                let data = json!({ "probeId": probe_id, "monitorIds": monitors });
+                queue(pool, TELL_OWNERS_OF_GIVEN_MONITORS_JOB, data).await;
+            }
+        }
+        Err(error) => {
+            tracing::error!(%probe_id, %error, "Could not read whose monitors a probe was given");
+        }
+    }
+}
+
+async fn queue(pool: &PgPool, job_name: &str, data: Value) {
+    let job = EnqueueJob::new("Worker", json!({ "jobName": job_name, "data": data }));
+    if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
+        tracing::error!(job_name, %error, "Could not queue what monitors' owners are told of their probes");
+    }
+}
 
 /// How many monitors one statement works out.
 const MONITORS_AT_ONCE: i64 = 1_000;

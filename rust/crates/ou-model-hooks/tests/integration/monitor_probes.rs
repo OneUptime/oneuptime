@@ -9,6 +9,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
+use ou_model_hooks::probe_flags::TELL_OWNERS_OF_PROBES_JOB;
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
@@ -61,6 +62,19 @@ impl World {
         );
         Ok(says.bind(monitor).fetch_one(&self.pool).await?)
     }
+
+    /// What the owners of the monitor are told of its probes, one job of the workers for each.
+    async fn news(&self, monitor: Uuid) -> TestResult<Vec<String>> {
+        let news = sqlx::query_scalar(
+            r#"SELECT "payload"->'data'->>'news' FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = $1 AND "payload"->'data'->>'monitorId' = $2
+               ORDER BY "id""#,
+        );
+        let news = news
+            .bind(TELL_OWNERS_OF_PROBES_JOB)
+            .bind(monitor.to_string());
+        Ok(news.fetch_all(&self.pool).await?)
+    }
 }
 
 #[tokio::test]
@@ -93,6 +107,77 @@ async fn a_monitor_says_when_nobody_checks_it() -> TestResult {
     assert_eq!(world.says(monitor).await?, ALL_GONE);
     world.delete(ROW, &[gone_row], &owner).await?;
     assert_eq!(world.says(monitor).await?, NO_PROBE);
+
+    // Its owners hear of each change, once.
+    let told = [
+        "NoneAnswers",
+        "OneAnswers",
+        "NoneAnswers",
+        "NoneOn",
+        "OneOn",
+        "NoneAnswers",
+        "NoneOn",
+    ];
+    assert_eq!(world.news(monitor).await?, told);
+    Ok(())
+}
+
+/// A new monitor gets its probes one by one, and says what they do together. Without any, its
+/// owners hear at once that nothing checks it.
+#[tokio::test]
+async fn a_new_monitor_says_whether_a_probe_checks_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let status = json!({
+        "name": "Operational", "slug": "operational", "color": "#22c55e", "priority": 1,
+        "isOperationalState": true,
+    });
+    world.insert("MonitorStatus", status).await?;
+    let new_monitor = |name: &str| json!({"name": name, "monitorType": "Website"});
+
+    let alone = world.create("Monitor", new_monitor("Shop"), &owner).await?;
+    assert_eq!(world.says(alone).await?, NO_PROBE);
+    assert_eq!(world.news(alone).await?, ["NoneOn"]);
+
+    for connection in ["disconnected", "connected", "disconnected"] {
+        let probe = world.add_probe(connection, false).await?;
+        let on_new_monitors = json!({"shouldAutoEnableProbeOnNewMonitors": true});
+        let root = InteractionProps::root_no_hooks();
+        world
+            .update("Probe", &[probe], on_new_monitors, &root)
+            .await?;
+    }
+    let checked = world.create("Monitor", new_monitor("Blog"), &owner).await?;
+    let rows: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "MonitorProbe" WHERE "monitorId" = $1"#)
+            .bind(checked)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(rows, 3);
+    assert_eq!(world.says(checked).await?, CHECKED);
+    assert_eq!(world.news(checked).await?, [""; 0]);
+    Ok(())
+}
+
+/// A probe that is deleted is gone from the monitors it checked: one that has no other says so.
+#[tokio::test]
+async fn a_monitor_whose_only_probe_is_deleted_says_that_nothing_checks_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let probe = world.add_probe("connected", false).await?;
+    let another = world.add_probe("connected", false).await?;
+    let (alone, shared) = (
+        world.add_monitor("Ping").await?,
+        world.add_monitor("Ping").await?,
+    );
+    for (monitor, probe) in [(alone, probe), (shared, probe), (shared, another)] {
+        world.create(ROW, world.on(monitor, probe), &owner).await?;
+    }
+    world.delete("Probe", &[probe], &owner).await?;
+    assert_eq!(world.says(alone).await?, NO_PROBE);
+    assert_eq!(world.news(alone).await?, ["NoneOn"]);
+    assert_eq!(world.says(shared).await?, CHECKED);
+    assert_eq!(world.news(shared).await?, [""; 0]);
     Ok(())
 }
 
