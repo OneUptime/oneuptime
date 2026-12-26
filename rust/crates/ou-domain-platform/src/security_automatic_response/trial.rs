@@ -324,20 +324,9 @@ pub async fn finish_due_trials(deps: &ExecutorDeps, now: DateTime<Utc>) -> Resul
     Ok(finished)
 }
 
+/// Writes a trial run down as finished, and queues the owners' emails with that: what they say is
+/// read before. False when another sweep had it first.
 async fn finish_trial(deps: &ExecutorDeps, trial: &DueTrial) -> Result<bool, String> {
-    let claimed = sqlx::query(
-        r#"UPDATE "SecurityAutomaticResponsePolicy" SET "trialFinishedAt" = $2
-           WHERE "_id" = $1 AND "trialFinishedAt" IS NULL AND "mode" = $3"#,
-    )
-    .bind(trial.id)
-    .bind(trial.trial_ends_at)
-    .bind(MODE_TRIAL_RUN)
-    .execute(&deps.pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    if claimed.rows_affected() == 0 {
-        return Ok(false);
-    }
     let from = trial.trial_started_at.unwrap_or(trial.trial_ends_at);
     let rows = read_trial_rows(&deps.pool, trial.id, from, trial.trial_ends_at)
         .await
@@ -349,7 +338,7 @@ async fn finish_trial(deps: &ExecutorDeps, trial: &DueTrial) -> Result<bool, Str
         .filter(|name| !name.is_empty())
         .unwrap_or("automatic response");
     let link = automatic_response_page_link(&DashboardUrl::from_env(&deps.env), trial.project_id);
-    owners::tell(
+    let letters = owners::letters(
         deps,
         trial.project_id,
         &format!("Your {name} policy finished its trial run"),
@@ -360,8 +349,28 @@ async fn finish_trial(deps: &ExecutorDeps, trial: &DueTrial) -> Result<bool, Str
             link.as_deref(),
         ),
     )
-    .await;
-    Ok(true)
+    .await?;
+    let finished = async {
+        let mut transaction = deps.pool.begin().await?;
+        let claimed = sqlx::query(
+            r#"UPDATE "SecurityAutomaticResponsePolicy" SET "trialFinishedAt" = $2
+               WHERE "_id" = $1 AND "trialFinishedAt" IS NULL AND "mode" = $3"#,
+        )
+        .bind(trial.id)
+        .bind(trial.trial_ends_at)
+        .bind(MODE_TRIAL_RUN)
+        .execute(&mut *transaction)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        for letter in &letters {
+            letter.queue_on(&mut transaction).await?;
+        }
+        transaction.commit().await?;
+        Ok::<_, sqlx::Error>(true)
+    };
+    finished.await.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

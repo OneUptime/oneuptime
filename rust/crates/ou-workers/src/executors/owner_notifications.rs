@@ -38,8 +38,8 @@ use crate::owner_dispatch::{
 };
 use crate::user_notifications::{
     NoticeOnItsWay, NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService, UserWhatsAppPayload, EVENT_ALERT_REMINDER, EVENT_INCIDENT_REMINDER,
-    EVENT_SCHEDULED_MAINTENANCE_REMINDER,
+    UserNotificationDeliveryOptions, UserNotificationService, UserWhatsAppPayload,
+    EVENT_ALERT_REMINDER, EVENT_INCIDENT_REMINDER, EVENT_SCHEDULED_MAINTENANCE_REMINDER,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -618,6 +618,22 @@ pub async fn start_telling_owner(
     params: &DeliveryRowParams,
     req: &SendUserNotificationRequest,
 ) -> Result<Settled, OwnerDeliveryOutcome> {
+    let options = UserNotificationDeliveryOptions::default();
+    start_telling_owner_with(pool, notif_service, params, req, options).await
+}
+
+/// [`start_telling_owner`] with `options` of its delivery.
+///
+/// # Errors
+///
+/// How it ended, when nobody is told now.
+pub async fn start_telling_owner_with(
+    pool: &PgPool,
+    notif_service: &UserNotificationService,
+    params: &DeliveryRowParams,
+    req: &SendUserNotificationRequest,
+    options: UserNotificationDeliveryOptions,
+) -> Result<Settled, OwnerDeliveryOutcome> {
     let (pool, service) = (pool.clone(), notif_service.clone());
     let (params, req) = (*params, req.clone());
     let telling = async move {
@@ -626,7 +642,9 @@ pub async fn start_telling_owner(
             delivery_id,
             attempts,
             params,
-            notice: service.start_user_notification(&req).await,
+            notice: service
+                .start_user_notification_with_options(&req, &options)
+                .await,
         };
         let (noted, settled) = oneshot::channel();
         notices_on_their_way::start(async move {

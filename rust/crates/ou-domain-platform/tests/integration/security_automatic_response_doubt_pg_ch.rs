@@ -6,9 +6,11 @@ use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_pg::testing::Outage;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_automatic_response::doubt::lift_on_doubt;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -16,6 +18,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::owed_emails::send_queued_emails;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -73,6 +76,7 @@ struct World {
 
 impl World {
     async fn new(pool: PgPool, ch: ClickHouseClient) -> TestResult<Self> {
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let [project, policy, team, user] = [(); 4].map(|()| Uuid::new_v4());
         for (statement, ids) in [
             (
@@ -214,6 +218,15 @@ impl World {
         Ok(())
     }
 
+    /// Whom an email went to since the last look, with its subject, once the queue sent what waits
+    /// in it.
+    async fn told(&self) -> TestResult<Vec<(String, String)>> {
+        send_queued_emails(&self.pool, &self.deps.effective_mail_service()).await?;
+        let sent = std::mem::take(&mut *self.mailbox.0.lock());
+        let sent = sent.into_iter().map(|email| (email.to, email.subject));
+        Ok(sent.collect())
+    }
+
     /// The addresses whose blocks were lifted, and those of trial runs where somebody was seen.
     async fn doubted(&self) -> TestResult<(Vec<String>, Vec<String>)> {
         let lifted = r#"SELECT "value" FROM "SecurityBlock" WHERE "state" = 'Lifted' ORDER BY 1"#;
@@ -261,14 +274,44 @@ async fn a_block_in_force_is_lifted_however_many_newer_ones_there_are() -> TestR
     let (lifted, seen) = world.doubted().await?;
     assert_eq!(lifted, [OFFICE]);
     assert_eq!(seen, ["10.3.0.0"]);
-    let told: Vec<(String, String)> = std::mem::take(&mut *world.mailbox.0.lock())
-        .into_iter()
-        .map(|email| (email.to, email.subject))
-        .collect();
     let subject = format!("Block scanners policy lifted its block of {OFFICE}");
-    assert_eq!(told, [("maya@example.com".to_string(), subject)]);
+    let maya = [("maya@example.com".to_string(), subject)];
+    assert_eq!(world.told().await?, maya);
 
     // Once.
     assert_eq!(lift_on_doubt(&world.deps, world.now).await?, 0);
+    assert!(world.told().await?.is_empty());
+    Ok(())
+}
+
+/// While the queue takes no email the block stays as it is, and is not marked as seen to: the next
+/// pass lifts it and tells who turns policies on, once.
+#[tokio::test]
+async fn a_block_is_seen_to_once_it_is_lifted_and_its_email_is_on_its_way() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["SecurityEventItemV1", "SpanItemV3", "LogItemV3"];
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let world = World::new(pool, ch).await?;
+    world
+        .blocked((OFFICE, 1), "SevenDays", 48, Some("Active"))
+        .await?;
+    world.signs_in(OFFICE, 1).await?;
+    let seen_at = r#"SELECT "doubtSeenAt" FROM "SecurityAutomaticResponseAction""#;
+
+    let outage = Outage::of_writes(&world.pool, &["ou_jobs"]).await?;
+    assert_eq!(lift_on_doubt(&world.deps, world.now).await?, 0);
+    outage.end(&world.pool).await?;
+    assert!(world.doubted().await?.0.is_empty());
+    let seen: Option<DateTime<Utc>> = sqlx::query_scalar(seen_at).fetch_one(&world.pool).await?;
+    assert_eq!(seen, None);
+    assert!(world.told().await?.is_empty());
+
+    assert_eq!(lift_on_doubt(&world.deps, world.now).await?, 1);
+    assert_eq!(world.doubted().await?.0, [OFFICE]);
+    let seen: Option<DateTime<Utc>> = sqlx::query_scalar(seen_at).fetch_one(&world.pool).await?;
+    assert!(seen.is_some());
+    let subject = format!("Block scanners policy lifted its block of {OFFICE}");
+    let maya = [("maya@example.com".to_string(), subject)];
+    assert_eq!(world.told().await?, maya);
     Ok(())
 }

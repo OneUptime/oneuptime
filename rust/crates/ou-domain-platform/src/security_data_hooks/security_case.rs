@@ -5,22 +5,24 @@
 //!   opened in those stages (`SecurityCaseStatuses.getCreatedStatusChange`), computes response
 //!   targets (`getDueTimesForNewCase` + `getTargetBookkeeping`), sets `nextStepCheckAt`, and
 //!   atomically allocates `caseNumber` and `caseNumberWithPrefix` via `Project.securityCaseCounter`.
+//!   The notices of a new case (`security_case_notifications`) are queued in the transaction that
+//!   writes it (`CaseNotices`): no case is there that nobody hears of.
 //! - `on_create_success`: decides whether OneUptime AI holds the case's alerts
-//!   (`security_case_ai_hold::on_case_opened`), queues the notices of a new case
-//!   (`security_case_notifications`), writes the initial `SecurityCaseFeed` timeline entry, and
-//!   launches matching enabled `SecurityPlaybook`s (`trigger = 'Case Opened'`).
+//!   (`security_case_ai_hold::on_case_opened`), writes the initial `SecurityCaseFeed` timeline
+//!   entry, and launches matching enabled `SecurityPlaybook`s (`trigger = 'Case Opened'`).
 //! - `on_before_update`: works out what a new status, priority, assignee or team changes on each
 //!   case (`CaseChange`). Its close/reopen/ack/contain/target stamps
 //!   (`getDueTimesAfterPriorityChange`, `getContainTargetAfterReopen`, `getTargetBookkeeping`),
-//!   the timeline's line about its status and the closing of its source alerts are written in the
-//!   transaction that changes the case (`CaseChanges`): all of it, or none and no change.
+//!   the timeline's line about its status, the closing of its source alerts (`CaseChanges`) and
+//!   the notices of the change (`CaseNotices`) are written in the transaction that changes the
+//!   case: all of it, or none and no change.
 //! - `on_update_success`: marks AI closes undone on reopen
-//!   (`SecurityCaseResponseEvents.closeWasReopened`), queues notices, writes the lines about the
-//!   priority and the assignee in Node's words and colors, and notifies
-//!   `security_case_ai_hold::on_case_changed` when a held case changes.
+//!   (`SecurityCaseResponseEvents.closeWasReopened`), writes the lines about the priority and the
+//!   assignee in Node's words and colors, and notifies `security_case_ai_hold::on_case_changed`
+//!   when a held case changes.
 
 use super::common::{
-    date_of, date_text, enqueue, id_of, now, object, select, table, text_of, truthy_text_of,
+    date_of, date_text, id_of, now, object, select, table, text_of, truthy_text_of,
     SecurityDataHookDeps,
 };
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
@@ -31,7 +33,7 @@ use crate::security_case_ai_hold::{self, AiHoldOutcome, ORANGE_500, PURPLE_500};
 use crate::security_case_ingest::{
     launch_playbooks, PlaybookLaunch, OPENED_BY_DETECTION_KEY, TRIGGER_CASE_OPENED,
 };
-use crate::security_case_notifications::{case_assigned_job, case_reached_priority_job};
+use crate::security_case_notifications::kept_with::CaseNotices;
 use crate::security_case_targets::{
     due_times_for_new_case, target_bookkeeping, target_changes_after_update, PriorityTargets,
     TargetMoments, TargetWrite,
@@ -958,34 +960,6 @@ impl SecurityCaseHooks {
         }
     }
 
-    async fn queue_reached_priority(&self, project_id: &str, case_id: &str, actor: Option<&str>) {
-        let job = case_reached_priority_job(project_id, case_id, actor);
-        let what = format!(
-            "SecurityCaseNotifications: could not queue a PriorityReached notification for case {case_id}:"
-        );
-        enqueue(self.deps.postgres.as_ref(), &job, &what).await;
-    }
-
-    async fn queue_assigned(
-        &self,
-        project_id: &str,
-        case_id: &str,
-        user_id: Option<&str>,
-        team_id: Option<&str>,
-        actor: Option<&str>,
-        playbook_name: Option<&str>,
-    ) {
-        let Some(job) =
-            case_assigned_job(project_id, case_id, user_id, team_id, actor, playbook_name)
-        else {
-            return;
-        };
-        let what = format!(
-            "SecurityCaseNotifications: could not queue an Assigned notification for case {case_id}:"
-        );
-        enqueue(self.deps.postgres.as_ref(), &job, &what).await;
-    }
-
     /// The statuses and priorities of the projects that `rows` are of. Without them nothing is
     /// saved: a case would be closed without a closing date, and its alerts would stay open.
     async fn values_of(&self, rows: &[PgRow]) -> Result<HashMap<Uuid, CaseValues>, DbError> {
@@ -1036,18 +1010,6 @@ impl SecurityCaseHooks {
             id_of(row, "assignedToTeamId")
         };
 
-        let notify_user = effective_user.as_deref().filter(|_| user_changed);
-        let notify_team = effective_team.as_deref().filter(|_| team_changed);
-        self.queue_assigned(
-            project_id,
-            case_id,
-            notify_user,
-            notify_team,
-            actor,
-            playbook_name,
-        )
-        .await;
-
         let resolved_user = match effective_user.as_deref() {
             Some(uid) => Some(resolve_user_name(service, uid, project_id).await),
             None => None,
@@ -1078,8 +1040,8 @@ impl SecurityCaseHooks {
     }
 
     /// Records what follows one case's `change` once it is saved: that its line is there, AI's
-    /// close undone, the lines and notices about its priority and its assignee, and the reaction
-    /// of an AI hold (`SecurityCaseService.recordChanges`).
+    /// close undone, the lines about its priority and its assignee, and the reaction of an AI hold
+    /// (`SecurityCaseService.recordChanges`).
     async fn record_case_changes(
         &self,
         ctx: &CaseChangeContext<'_>,
@@ -1113,10 +1075,6 @@ impl SecurityCaseHooks {
         }
 
         if let Some(new_priority_id) = update.new_priority_of(row) {
-            if change.priority_rose {
-                self.queue_reached_priority(project_id, case_id, actor_str)
-                    .await;
-            }
             let priority = |id: Option<&str>| values.and_then(|v| v.priority(parse_uuid(id)));
             let old_priority_id = id_of(row, "securityCasePriorityId");
             let md = priority_changed(
@@ -1421,6 +1379,11 @@ impl ModelHooks for SecurityCaseHooks {
             .data
             .entry("detectionCount".to_string())
             .or_insert_with(|| json!(0));
+        let notices = CaseNotices {
+            actor: on_create.create_by.props.user_id.clone(),
+            ..CaseNotices::default()
+        };
+        on_create.create_by.writes.push(Arc::new(notices));
         Ok(())
     }
 
@@ -1461,19 +1424,6 @@ impl ModelHooks for SecurityCaseHooks {
                 )
                 .await;
             }
-
-            let actor = on_create.create_by.props.user_id.clone();
-            self.queue_reached_priority(&project_id, &case_id, actor.as_deref())
-                .await;
-            self.queue_assigned(
-                &project_id,
-                &case_id,
-                id_of(&created, "assignedToUserId").as_deref(),
-                id_of(&created, "assignedToTeamId").as_deref(),
-                actor.as_deref(),
-                None,
-            )
-            .await;
         }
 
         if opened_by_detection {
@@ -1660,6 +1610,13 @@ impl ModelHooks for SecurityCaseHooks {
             }
             by_case.insert(case, change);
         }
+        let risen = by_case.iter().filter(|(_, change)| change.priority_rose);
+        let notices = CaseNotices {
+            actor: update.actor_user_id.clone(),
+            playbook_name: update.playbook_name.clone(),
+            risen: risen.map(|(case, _)| *case).collect(),
+        };
+        update_by.writes.push(Arc::new(notices));
         let changes = Arc::new(CaseChanges {
             by_case,
             actor: parse_uuid(update.actor()),

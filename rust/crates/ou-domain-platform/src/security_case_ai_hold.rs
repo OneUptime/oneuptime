@@ -17,7 +17,7 @@ use crate::data_security::ai::instruction_like::find_instruction_like_phrase;
 use crate::security_case_ai_look;
 use crate::security_case_notifications::{ai_hold_ended_job, is_setup_test_grouping_key};
 use crate::security_case_values::{CaseValues, CLOSED_STATUS, CONTAINED_STATUS};
-use crate::security_data_hooks::common::{enqueue, worker_job};
+use crate::security_data_hooks::common::{enqueue, enqueue_with, worker_job};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
@@ -27,6 +27,7 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_db_pg::PgService;
+use ou_jobs::JobError;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{GRAY_500, GREEN_500, INDIGO_500};
 use serde_json::{json, Value};
@@ -1180,8 +1181,9 @@ async fn start_hold(
     Ok(())
 }
 
-/// Ends one held case's hold atomically via compare-and-set from `'Holding'` (`SecurityCaseAiHold.endHold`).
-/// Writes the timeline entry, queues `ai_hold_ended_job`, and carries on waiting playbook runs.
+/// Ends one held case's hold atomically via compare-and-set from `'Holding'` (`SecurityCaseAiHold.endHold`),
+/// and queues `ai_hold_ended_job` in the same transaction: with it people hear of the case for the
+/// first time. Then writes the timeline entry and carries on waiting playbook runs.
 #[allow(clippy::too_many_arguments)]
 pub async fn end_hold(
     pool: &PgPool,
@@ -1197,27 +1199,38 @@ pub async fn end_hold(
         return false;
     }
 
-    let updated = match sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "aiHoldOutcome" = $1,
-               "aiHoldUntil" = NULL,
-               "aiHoldEndedAt" = $2,
-               "aiHoldEndedByUserId" = $3
-           WHERE "_id" = $4
-             AND "projectId" = $5
-             AND "aiHoldOutcome" = 'Holding'
-             AND "deletedAt" IS NULL
-           RETURNING "createdAt""#,
-    )
-    .bind(outcome.as_str())
-    .bind(now)
-    .bind(by_user_id)
-    .bind(case_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(Some(row)) => row,
+    let actor = by_user_id.map(|u| u.to_string());
+    let ended = async {
+        let mut transaction = pool.begin().await?;
+        let updated: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
+            r#"UPDATE "SecurityCase"
+               SET "aiHoldOutcome" = $1,
+                   "aiHoldUntil" = NULL,
+                   "aiHoldEndedAt" = $2,
+                   "aiHoldEndedByUserId" = $3
+               WHERE "_id" = $4
+                 AND "projectId" = $5
+                 AND "aiHoldOutcome" = 'Holding'
+                 AND "deletedAt" IS NULL
+               RETURNING "createdAt""#,
+        )
+        .bind(outcome.as_str())
+        .bind(now)
+        .bind(by_user_id)
+        .bind(case_id)
+        .bind(project_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if updated.is_some() {
+            let (project, case) = (project_id.to_string(), case_id.to_string());
+            let notice = ai_hold_ended_job(&project, &case, actor.as_deref());
+            enqueue_with(&mut transaction, &notice).await?;
+        }
+        transaction.commit().await?;
+        Ok::<_, JobError>(updated)
+    };
+    let created_at = match ended.await {
+        Ok(Some((created_at,))) => created_at,
         Ok(None) => return false,
         Err(error) => {
             tracing::error!("SecurityCaseAiHold: could not end hold for case {case_id}: {error}");
@@ -1225,7 +1238,6 @@ pub async fn end_hold(
         }
     };
 
-    let created_at: Option<DateTime<Utc>> = updated.try_get("createdAt").ok().flatten();
     let held_minutes = created_at.map(|created| {
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let rounded = ((now - created).num_milliseconds() as f64 / 60_000.0).round() as i64;
@@ -1233,7 +1245,6 @@ pub async fn end_hold(
     });
 
     let markdown = hold_ended_markdown(outcome, is_closed, held_minutes);
-    let actor = by_user_id.map(|u| u.to_string());
     create_security_case_feed_item(
         service,
         &SecurityCaseFeedItem {
@@ -1248,16 +1259,6 @@ pub async fn end_hold(
         },
     )
     .await;
-
-    let job = ai_hold_ended_job(
-        &project_id.to_string(),
-        &case_id.to_string(),
-        actor.as_deref(),
-    );
-    let what = format!(
-        "SecurityCaseNotifications: could not queue an AI hold ended notification for case {case_id}:"
-    );
-    enqueue(Some(pool), &job, &what).await;
 
     let _resumed = carry_on_waiting_runs(pool, project_id, case_id).await;
     true

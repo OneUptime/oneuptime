@@ -4,7 +4,7 @@
 
 use super::common::{date_text, now, object, table};
 use chrono::{DateTime, Utc};
-use ou_db_pg::{InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Value};
 
 /// An entry about a response action: a block made, lifted or enforced
@@ -38,8 +38,25 @@ pub struct SecurityCaseFeedItem<'a> {
 /// Writes `item` on its case's timeline as OneUptime, through `service`; never failing
 /// (`createSecurityCaseFeedItem`).
 pub async fn create_security_case_feed_item(service: &PgService, item: &SecurityCaseFeedItem<'_>) {
+    if let Err(error) = write_security_case_feed_item(service, item).await {
+        let case = item.security_case_id;
+        let message =
+            format!("SecurityCaseFeedService: could not write a feed item for case {case}:");
+        tracing::error!(error = %error, "{message}");
+    }
+}
+
+/// [`create_security_case_feed_item`] for whoever writes it again later.
+///
+/// # Errors
+///
+/// When it cannot be written.
+pub(crate) async fn write_security_case_feed_item(
+    service: &PgService,
+    item: &SecurityCaseFeedItem<'_>,
+) -> Result<(), DbError> {
     if item.feed_info_in_markdown.is_empty() {
-        return;
+        return Ok(());
     }
     let posted_at = item.posted_at.unwrap_or_else(now);
     let mut record = object([
@@ -65,17 +82,9 @@ pub async fn create_security_case_feed_item(service: &PgService, item: &Security
             record.insert(column.to_string(), Value::String(value.to_string()));
         }
     }
-    let written = async {
-        let feed = table("SecurityCaseFeed")?;
-        service
-            .create(feed, record, &InteractionProps::root(), Vec::new())
-            .await
-    }
-    .await;
-    if let Err(error) = written {
-        let case = item.security_case_id;
-        let message =
-            format!("SecurityCaseFeedService: could not write a feed item for case {case}:");
-        tracing::error!(error = %error, "{message}");
-    }
+    let feed = table("SecurityCaseFeed")?;
+    service
+        .create(feed, record, &InteractionProps::root(), Vec::new())
+        .await
+        .map(|_| ())
 }
