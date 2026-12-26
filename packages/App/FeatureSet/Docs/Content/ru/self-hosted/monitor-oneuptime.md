@@ -437,7 +437,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `status.live.failed` | Счётчик | `1` | — | Ответы на `/status/live`, сообщившие, что процесс не жив |
 | `status.dependency.check.count` | Счётчик | `1` | `dependency`, `outcome` | Ответы на `/status/database`, `/status/analytics-database` и `/status/global-cache` по `dependency` и `outcome` |
 | `oneuptime.log.count` | Счётчик | `1` | `severity` | Строки, которые OneUptime записал в журнал, по `severity` |
-| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
+| `oneuptime.log.dropped.count` | Счётчик | `1` | — | Строки, которые OneUptime не вывел, потому что его вывод читали медленнее, чем он писал в журнал |
 | `oneuptime.fault.count` | Счётчик | `1` | `error.class`, `error.type` | Ошибки, с которыми столкнулся OneUptime, по `error.class` и `error.type`, включая те, которые не попадают в его список «Проблемы» |
 | `otel.sdk.processor.log.processed` | Счётчик | `1` | `error.type` | Строки журнала, отправленные по OTLP; для потерянных `error.type` равно `queue_full` или `export_failed` |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Строки журнала, ожидающие отправки |
