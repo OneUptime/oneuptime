@@ -38,6 +38,8 @@ type Received = (Uuid, Uuid, Vec<String>);
 #[derive(Debug, Default)]
 struct Connections {
     received: Mutex<Vec<Received>>,
+    /// Why it takes no alerts now, if it does not.
+    refuses: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -66,6 +68,9 @@ impl PushedConnectionAlerts for Connections {
         connection: &PushedConnection,
         events: Vec<NormalizedEvent>,
     ) -> Result<PushedAlertsStored, String> {
+        if let Some(why) = self.refuses.lock().clone() {
+            return Err(why);
+        }
         let rules = events.iter().map(|event| event.rule_name.clone()).collect();
         self.received
             .lock()
@@ -223,5 +228,34 @@ async fn alerts_naming_no_connection_are_the_projects_events() -> TestResult {
     let rows = app.buffer.rows_for_table("SecurityEventItemV1");
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["vendorName"], "CrowdSec");
+    Ok(())
+}
+
+/// CrowdSec and NeuVector send again what was answered so (#18795).
+#[tokio::test]
+async fn alerts_that_could_not_be_taken_are_asked_for_again() -> TestResult {
+    let app = app()?;
+    let uri = format!("/security-events/v1/ingest?connection={CONNECTION}");
+    let why = "The alerts could not be stored. Send them again.";
+    *app.connections.refuses.lock() = Some(why.to_string());
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(&uri)
+        .header("x-oneuptime-token", "sec-key")
+        .body(Body::from(alerts().to_string()))?;
+    let response = app.router.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()["retry-after"], "5");
+    let body = response.into_body().collect().await?.to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?,
+        json!({ "error": why })
+    );
+
+    *app.connections.refuses.lock() = None;
+    assert_eq!(
+        post(&app, &uri, None).await?,
+        (StatusCode::OK, json!({ "ingested": 2 }))
+    );
     Ok(())
 }
