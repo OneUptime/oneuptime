@@ -631,7 +631,7 @@ async fn a_backend_never_answers_ok_for_a_tool_it_cannot_run() -> TestResult {
         .cloned()
         .ok_or("object")?;
     let error = backend
-        .execute_tool(&catalog, &tool, &args, &ctx)
+        .execute_tool(&tool, &args, &ctx)
         .await
         .err()
         .ok_or("a tool nothing runs answered a success")?;
@@ -639,7 +639,7 @@ async fn a_backend_never_answers_ok_for_a_tool_it_cannot_run() -> TestResult {
     Ok(())
 }
 
-fn state() -> (Arc<McpState>, Arc<InMemoryMcpBackend>) {
+pub(crate) fn state() -> (Arc<McpState>, Arc<InMemoryMcpBackend>) {
     let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
@@ -671,7 +671,7 @@ fn state() -> (Arc<McpState>, Arc<InMemoryMcpBackend>) {
     (state, backend)
 }
 
-async fn rpc(
+pub(crate) async fn rpc(
     app: &axum::Router,
     body: Value,
     api_key: Option<&str>,
@@ -814,7 +814,7 @@ async fn retired_tool_names_and_unwired_setup_tools_are_refused_and_not_audited_
     Ok(())
 }
 
-fn call(id: u64, name: &str, arguments: Value) -> Value {
+pub(crate) fn call(id: u64, name: &str, arguments: Value) -> Value {
     json!({
         "jsonrpc": "2.0", "id": id, "method": "tools/call",
         "params": { "name": name, "arguments": arguments }
@@ -999,93 +999,6 @@ async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestRes
         !error.contains("modifies data"),
         "who_is_told is read-only and must never be refused as mutating: {body}"
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_not_offered(
-) -> TestResult {
-    let (state, _) = state();
-    let app = build_router(Arc::clone(&state));
-    for name in [
-        "Incident Severity",
-        "IncidentSeverity",
-        "list_incident_severities",
-    ] {
-        let (_, body) = rpc(
-            &app,
-            call(
-                1,
-                "oneuptime_describe_resource",
-                json!({ "resource": name }),
-            ),
-            None,
-        )
-        .await?;
-        assert_eq!(
-            body["result"]["structuredContent"]["tableName"], "IncidentSeverity",
-            "{name}: {body}"
-        );
-    }
-    // The name it took before still works.
-    let (_, body) = rpc(
-        &app,
-        call(
-            2,
-            "oneuptime_describe_resource",
-            json!({ "tableName": "Incident" }),
-        ),
-        None,
-    )
-    .await?;
-    assert_eq!(body["result"]["structuredContent"]["tableName"], "Incident");
-    let (_, body) = rpc(
-        &app,
-        call(
-            3,
-            "oneuptime_describe_resource",
-            json!({ "resource": "Nope" }),
-        ),
-        None,
-    )
-    .await?;
-    assert_eq!(
-        body["result"]["structuredContent"]["error"],
-        "Unknown resource \"Nope\". Use oneuptime_list_resources to see the resources."
-    );
-    // Telemetry is described, with the tools that read it.
-    let (_, body) = rpc(
-        &app,
-        call(
-            4,
-            "oneuptime_describe_resource",
-            json!({ "resource": "list_logs" }),
-        ),
-        None,
-    )
-    .await?;
-    assert_eq!(
-        body["result"]["structuredContent"]["tableName"],
-        "LogItemV3"
-    );
-    assert_eq!(
-        body["result"]["structuredContent"]["tools"],
-        json!({ "list": "list_logs", "count": "count_logs" })
-    );
-    assert!(body["result"]["structuredContent"]
-        .get("toolsNotOfferedYet")
-        .is_none());
-
-    let (_, body) = rpc(&app, call(5, "oneuptime_list_resources", json!({})), None).await?;
-    let answer = &body["result"]["structuredContent"];
-    assert!(answer["postgresTables"]
-        .as_array()
-        .is_some_and(|tables| tables.iter().any(|t| t == "Incident")));
-    assert!(answer.get("telemetryNotOfferedYet").is_none());
-    assert!(answer["telemetryTables"]
-        .as_array()
-        .is_some_and(|tables| tables.iter().any(|t| t["name"] == "LogItemV3"
-            && t["tools"] == json!({ "list": "list_logs", "count": "count_logs" }))));
     Ok(())
 }
 

@@ -191,6 +191,7 @@ pub use read_replica::{
 };
 pub use record_actor::{RecordActor, RecordActorType, LAST_MODIFIED_COLUMNS};
 pub use rehash_on_use::RehashOnUse;
+pub use related_columns::{is_read_through_a_relation, is_sorted_by_through_a_relation};
 pub use service::{
     bind_sqlx_params, can_emit_workflow_for_record, compile_list_lock, compile_list_write,
     compute_move_in_list, parse_list_changes, AggregateBy, AuditEmitter, AuditEvent, AuditUpdate,

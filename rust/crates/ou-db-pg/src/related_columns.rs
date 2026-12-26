@@ -18,15 +18,16 @@
 //! OneUptime itself and a server admin read and filter by everything.
 
 use crate::metadata::{
-    current_user_column, find_column, find_relation, find_table, is_owner_only_column,
-    is_parent_read_optional, operational_wildcard_for, parent_access_rule, parent_list_rule,
-    target_table_of,
+    current_user_column, find_column, find_relation, find_table, is_excluded_for_read,
+    is_owner_only_column, is_parent_read_optional, operational_wildcard_for, parent_access_rule,
+    parent_list_rule, target_table_of,
 };
+use crate::pending_invitee_profiles::is_account_date_column;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{extract_uuid, is_selected, ScopePredicate};
 use crate::rbac::{
     column_wildcard_for, effective_column_permissions, is_excluded_for_read_with_props,
-    list_conditions, HeldPermissions, RbacEngine,
+    is_protected, list_conditions, HeldPermissions, RbacEngine,
 };
 use crate::relation_id;
 use crate::service::{PgRow, PgService};
@@ -149,6 +150,31 @@ fn check_owner_only_relation_filter(
         }
     }
     Ok(())
+}
+
+/// Whether a read through a relation to a record of `table` may name `column` of it: a label the
+/// record is shown by, its ID and its times (Node's `ModelSchema.isReadableThroughARelation`).
+pub fn is_read_through_a_relation(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
+    let has_readers =
+        || !effective_column_permissions(table, column, DatabaseRequestType::Read).is_empty();
+    !column.hide_column_in_documentation
+        && (column.can_read_on_relation_query
+            || (is_excluded_for_read(column.name) && has_readers()))
+}
+
+/// Whether a sort through a relation to a record of `table` may name `column` of it: one a read
+/// through the relation names, except where that says more than its caller may know (a person's
+/// own contact details and account dates, a column held to its own read).
+pub fn is_sorted_by_through_a_relation(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+) -> bool {
+    is_read_through_a_relation(table, column)
+        && column.is_sortable()
+        && !is_protected(column)
+        && !is_held_to_its_own_read(column)
+        && !is_owner_only_column(table.table_name, column.name)
+        && !is_account_date_column(table.table_name, column.name)
 }
 
 /// Whether every reader of a relation to the column's record reads it (Node's

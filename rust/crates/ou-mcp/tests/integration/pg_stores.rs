@@ -175,14 +175,7 @@ async fn pg_record_tools_work_as_their_caller_in_its_own_project() -> TestResult
     };
     let labels = || sqlx::query_scalar::<_, String>(r#"SELECT name FROM "Label" ORDER BY name"#);
 
-    // The client may read, and what it is told of itself says so; a change is refused before
-    // any tool runs.
-    let who = as_reader("oneuptime_whoami", json!({})).await?;
-    let who = &who["structuredContent"];
-    assert_eq!(who["authentication"], "oauth");
-    assert_eq!(who["client"], "Claude Desktop");
-    assert_eq!(who["access"], "read-only");
-    assert_eq!(who["projects"][0]["projectId"], json!(scene.project));
+    // The client may read; a change is refused before any tool runs.
     let payments = json!({ "name": "Payments", "color": "#ff0000" });
     let refused = post_tool_call(
         &app,
@@ -260,6 +253,66 @@ async fn pg_record_tools_work_as_their_caller_in_its_own_project() -> TestResult
     let kept = r#"SELECT name FROM "Label" WHERE "deletedAt" IS NULL"#;
     let kept: Vec<String> = sqlx::query_scalar(kept).fetch_all(&pool).await?;
     assert_eq!(kept, ["Payments-US"]);
+    Ok(())
+}
+
+/// A caller is told which project its credential is for, as whom it signed in and whether it may
+/// make changes; one that may not read the project is told its ID all the same.
+#[tokio::test]
+async fn pg_a_caller_is_told_which_project_its_credential_is_for() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let scene = SsoProject::seed(pool.clone()).await?;
+    let client = scene.client().await?;
+    let cookie = scene.sso_cookie()?;
+    let (_, app) = scene.server();
+    let project = |name: Option<&str>| json!([{ "projectId": scene.project, "projectName": name }]);
+    let acts_as = "You are signed in with OAuth and act as this OneUptime user in the project above, with that user's permissions. projectId is inferred automatically on create operations.";
+    for (scope, access, note) in [
+        (McpOAuthScope::Write, "read-and-write", ""),
+        (McpOAuthScope::Read, "read-only", " This connection is read-only: tools that create, update, delete, acknowledge or resolve will be refused until the user authorizes read and write access."),
+    ] {
+        let connected = scene.connect_to(&client, &cookie, scope).await?;
+        let bearer = format!("Bearer {}", connected.map_err(|body| body.to_string())?);
+        let bearer = ("authorization", bearer.as_str());
+        let told = call_tool_as(&app, bearer, "oneuptime_whoami", json!({})).await?;
+        assert_eq!(
+            told["structuredContent"],
+            json!({
+                "success": true,
+                "operation": "oneuptime_whoami",
+                "projects": project(Some("Signs On")),
+                "authentication": "oauth",
+                "signedInAs": { "email": "dev@sso.test", "name": "Alice Eng" },
+                "client": "Claude Desktop",
+                "access": access,
+                "message": format!("{acts_as}{note}"),
+            })
+        );
+    }
+    // Every key reads what its project is called, unless reading the project is blocked for it.
+    let owner = ("ProjectOwner", None, false);
+    let limited = ("ReadProjectIncident", None, false);
+    let blocked = ("ReadProject", None, true);
+    for (grants, name) in [
+        (vec![owner], Some("Signs On")),
+        (vec![limited], Some("Signs On")),
+        (vec![owner, blocked], None),
+    ] {
+        let key = seed_api_key(&pool, scene.project, &grants).await?;
+        let told = call_tool(&app, &key, "oneuptime_whoami", json!({})).await?;
+        assert_eq!(
+            told["structuredContent"],
+            json!({
+                "success": true,
+                "operation": "oneuptime_whoami",
+                "projects": project(name),
+                "message": "These are the project(s) your API key can access. projectId is inferred automatically on create operations.",
+            }),
+            "{grants:?}"
+        );
+    }
     Ok(())
 }
 
@@ -993,9 +1046,7 @@ async fn pg_mcp_workflow_tools_write_what_the_dashboard_writes() -> TestResult {
         async move {
             let tool = catalog.find_tool(name).ok_or(name)?;
             let arguments = arguments.as_object().cloned().ok_or("object")?;
-            Ok::<_, Box<dyn std::error::Error>>(
-                backend.execute_tool(catalog, tool, &arguments, &ctx).await,
-            )
+            Ok::<_, Box<dyn std::error::Error>>(backend.execute_tool(tool, &arguments, &ctx).await)
         }
     };
     let timeline_states =
@@ -1176,10 +1227,7 @@ async fn pg_mcp_workflow_tools_write_what_the_dashboard_writes() -> TestResult {
         .as_object()
         .cloned()
         .ok_or("object")?;
-    assert!(backend
-        .execute_tool(&catalog, tool, &args, &read_only)
-        .await
-        .is_err());
+    assert!(backend.execute_tool(tool, &args, &read_only).await.is_err());
     let notes: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1"#)
             .bind(alert)
@@ -1306,9 +1354,7 @@ async fn pg_mcp_public_status_page_tools_read_the_pages_own_routes() -> TestResu
         async move {
             let tool = catalog.find_tool(name).ok_or(name)?;
             let arguments = arguments.as_object().cloned().ok_or("object")?;
-            Ok::<_, Box<dyn std::error::Error>>(
-                backend.execute_tool(catalog, tool, &arguments, &ctx).await,
-            )
+            Ok::<_, Box<dyn std::error::Error>>(backend.execute_tool(tool, &arguments, &ctx).await)
         }
     };
 
@@ -2492,7 +2538,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
         ..ToolExecutionContext::default()
     };
     let err = backend
-        .execute_tool(&catalog, note_tool, note, &ro_master_ctx)
+        .execute_tool(note_tool, note, &ro_master_ctx)
         .await
         .err()
         .ok_or("expected read-only master-admin write to be refused")?;
@@ -2528,7 +2574,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
             Arc::new(FailingAuthResolver { mode }),
         );
         let err = failing
-            .execute_tool(&catalog, note_tool, note, &oauth_ctx)
+            .execute_tool(note_tool, note, &oauth_ctx)
             .await
             .err()
             .ok_or_else(|| format!("expected OAuth resolver failure for {expected_substr}"))?;
@@ -2556,7 +2602,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
             Arc::new(FailingAuthResolver { mode }),
         );
         let err = failing
-            .execute_tool(&catalog, note_tool, note, &api_key_ctx)
+            .execute_tool(note_tool, note, &api_key_ctx)
             .await
             .err()
             .ok_or_else(|| format!("expected API key resolver failure for {expected_substr}"))?;
@@ -2566,7 +2612,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
 }
 
 #[tokio::test]
-async fn pg_mcp_backend_builtins_validation_and_oauth_store_error_paths() -> TestResult {
+async fn pg_mcp_backend_and_oauth_store_error_paths() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (project_id, user_id, _team_id) = seed_project_and_user(
         &pool,
@@ -2581,73 +2627,8 @@ async fn pg_mcp_backend_builtins_validation_and_oauth_store_error_paths() -> Tes
     assert!(format!("{backend:?}").contains("PgMcpBackend"));
     let live_checker = PgLiveAccessChecker::new(pool.clone(), resolver);
     assert!(format!("{live_checker:?}").contains("PgLiveAccessChecker"));
-    let catalog = McpCatalog::build_from_schema_ir();
 
-    // 1. Built-in tools: oneuptime_help, oneuptime_list_resources, oneuptime_describe_resource, oneuptime_whoami (OAuth read-only + fallback)
-    let oauth_ro_ctx = ToolExecutionContext {
-        project_id: Some(project_id.to_string()),
-        user_id: Some(user_id.to_string()),
-        is_oauth: true,
-        can_write: false,
-        mcp_client_name: Some("Claude".to_owned()),
-        user_email: Some("dev@example.com".to_owned()),
-        user_name: Some("Dev".to_owned()),
-        permissions: vec![UserPermission::allow("ProjectOwner")],
-        ..ToolExecutionContext::default()
-    };
-    let help_tool = catalog
-        .find_tool("oneuptime_help")
-        .ok_or("missing oneuptime_help")?;
-    let help_out = backend
-        .execute_tool(&catalog, help_tool, &Map::new(), &oauth_ro_ctx)
-        .await?;
-    assert_eq!(help_out["server"], "OneUptime MCP Server");
-
-    let list_res_tool = catalog
-        .find_tool("oneuptime_list_resources")
-        .ok_or("missing oneuptime_list_resources")?;
-    let list_res_out = backend
-        .execute_tool(&catalog, list_res_tool, &Map::new(), &oauth_ro_ctx)
-        .await?;
-    assert!(list_res_out.is_object());
-
-    let desc_tool = catalog
-        .find_tool("oneuptime_describe_resource")
-        .ok_or("missing oneuptime_describe_resource")?;
-    let desc_out = backend
-        .execute_tool(
-            &catalog,
-            desc_tool,
-            &Map::from_iter([("resource".to_owned(), json!("monitor"))]),
-            &oauth_ro_ctx,
-        )
-        .await?;
-    assert!(desc_out.is_object());
-
-    let whoami_tool = catalog
-        .find_tool("oneuptime_whoami")
-        .ok_or("missing oneuptime_whoami")?;
-    let whoami_out = backend
-        .execute_tool(&catalog, whoami_tool, &Map::new(), &oauth_ro_ctx)
-        .await?;
-    assert_eq!(whoami_out["authentication"], "oauth");
-    assert_eq!(whoami_out["access"], "read-only");
-
-    // Empty projects fallback when project_id doesn't exist in DB
-    let fallback_ctx = ToolExecutionContext {
-        project_id: Some(Uuid::new_v4().to_string()),
-        user_id: Some(user_id.to_string()),
-        is_oauth: true,
-        can_write: true,
-        ..ToolExecutionContext::default()
-    };
-    let whoami_fb = backend
-        .execute_tool(&catalog, whoami_tool, &Map::new(), &fallback_ctx)
-        .await?;
-    assert_eq!(whoami_fb["access"], "read-and-write");
-    assert_eq!(whoami_fb["projects"].as_array().map(Vec::len), Some(1));
-
-    // 2. PgMcpOAuthStore::pool() + invalid UUID branches + delete_expired_token + PgProjectDirectory empty
+    // 1. PgMcpOAuthStore::pool() + invalid UUID branches + delete_expired_token + PgProjectDirectory empty
     let oauth_store = PgMcpOAuthStore::new(pool.clone());
     assert!(!oauth_store.pool().is_closed());
     let bad_client = RegisteredOAuthClient {
