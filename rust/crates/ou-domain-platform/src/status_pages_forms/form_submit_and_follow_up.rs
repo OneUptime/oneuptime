@@ -4,10 +4,12 @@ use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
     build_public_form, check_stored_title_fits, create_form_target_and_submission_with_service,
     delete_stored_form_files, get_form_questions_for_template, insert_form_branding,
-    neutralize_form_answers, pg_load_form_build_inputs, read_form_fields, read_maintenance_window,
+    neutralize_form_answers, pg_load_form_build_inputs, read_maintenance_window,
     resolve_hidden_template_answers, sort_form_answers, store_submission_files,
     validate_form_submission, CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType,
-    SortedFormAnswers, FORM_SUBMISSION_BODY_MESSAGE,
+    SortedFormAnswers, FORM_CAPTCHA_TOKEN_MAX_LENGTH, FORM_CAPTCHA_TOKEN_MESSAGE,
+    FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE, FORM_NO_ALERT_SEVERITY_MESSAGE, FORM_NO_SEVERITY_MESSAGE,
+    FORM_SUBMISSION_BODY_MESSAGE, FORM_SUBMIT_FAILED_MESSAGE,
 };
 use crate::state::{
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
@@ -300,11 +302,23 @@ pub(super) async fn reserve_per_form_hourly_submission(
     }
 }
 
-fn default_legacy_record_type(target_type: &str) -> &'static str {
-    match target_type.trim().to_ascii_lowercase().as_str() {
-        "alert" => "alert",
-        "scheduledmaintenance" | "scheduled-maintenance" => "scheduled-maintenance",
-        _ => "incident",
+/// What a visitor is told whose submission passed every check and created nothing. A form without a
+/// severity says so itself, for the team that shared it. Any other reason is for the server's log:
+/// it tells the visitor nothing, and nobody else hears that the form loses what is sent to it.
+fn answer_to_a_lost_submission(form: &FormRecord, error: PlatformError) -> PlatformError {
+    tracing::error!(
+        form_id = %form.id,
+        project_id = %form.project_id,
+        %error,
+        "A form could not create what a submission is for. The submission is lost."
+    );
+    match error {
+        PlatformError::BadData(message)
+            if message == FORM_NO_SEVERITY_MESSAGE || message == FORM_NO_ALERT_SEVERITY_MESSAGE =>
+        {
+            PlatformError::BadData(message)
+        }
+        _ => PlatformError::failed(FORM_SUBMIT_FAILED_MESSAGE),
     }
 }
 
@@ -394,7 +408,7 @@ async fn submit_structured_form(
         Ok(created) => created,
         Err(error) => {
             delete_stored_form_files(state, form, &files).await;
-            return Err(error);
+            return Err(answer_to_a_lost_submission(form, error));
         }
     };
 
@@ -448,7 +462,6 @@ pub(super) async fn submit_form_core(
     payload: &Value,
     page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let status_page_id = page.status_page_id();
     let settings = state.store.get_form_security_settings(&form.id).await?;
     let visitor = signed_in_form_visitor(state, form, headers, settings, page).await?;
     if form.require_sign_in && visitor.is_none() {
@@ -457,156 +470,35 @@ pub(super) async fn submit_form_core(
         ));
     }
 
-    if !payload.is_object() {
-        return Err(PlatformError::BadData(
-            FORM_SUBMISSION_BODY_MESSAGE.to_string(),
-        ));
-    }
     let captcha_token: Option<&str> = match payload.get("captchaToken") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => {
-            if s.len() > FORM_CAPTCHA_TOKEN_MAX_LENGTH {
-                return Err(PlatformError::BadData(
-                    "The verification token is too long.".to_string(),
-                ));
-            }
-            Some(s.as_str())
+        Some(Value::String(token)) if token.len() > FORM_CAPTCHA_TOKEN_MAX_LENGTH => {
+            return Err(PlatformError::BadData(
+                FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE.to_string(),
+            ));
         }
+        Some(Value::String(token)) => Some(token.as_str()),
         Some(_) => {
             return Err(PlatformError::BadData(
-                "The verification token must be text.".to_string(),
+                FORM_CAPTCHA_TOKEN_MESSAGE.to_string(),
             ));
         }
     };
 
     let verified_email = parse_follow_up_email(visitor.as_deref());
-
-    let structured_fields = read_form_fields(&form.fields);
-    let has_data_envelope = payload.get("data").is_some();
-
-    if has_data_envelope || !structured_fields.is_empty() {
-        return submit_structured_form(
-            state,
-            form,
-            StructuredFormSubmissionInput {
-                headers,
-                payload,
-                captcha_token,
-                settings,
-                verified_email: verified_email.as_deref(),
-                status_page_id,
-            },
-        )
-        .await;
-    }
-
-    let answers = payload
-        .get("data")
-        .or_else(|| payload.get("answers"))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    if !answers.is_object() {
-        return Err(PlatformError::BadData(
-            "The submission must be a JSON object with the form's answers.".to_string(),
-        ));
-    }
-
-    // Enforce CAPTCHA and per-form hourly ceiling unconditionally on empty-fields
-    // submissions too, before persisting any row.
-    verify_form_captcha(state, headers, captcha_token).await?;
-
-    // On a form requiring sign-in, the submitter's email comes ONLY from the
-    // verified form session — never from client-supplied fields or headers.
-    let body_email = parse_follow_up_email(
-        payload
-            .get("submitterEmail")
-            .and_then(Value::as_str)
-            .or_else(|| answers.get("submitterEmail").and_then(Value::as_str)),
-    );
-    let follow_up_email = if form.require_sign_in {
-        verified_email.clone()
-    } else {
-        verified_email.clone().or_else(|| body_email.clone())
-    };
-    let stored_email = follow_up_email.clone().unwrap_or_default();
-
-    let record_type = match payload.get("recordType") {
-        None | Some(Value::Null) => default_legacy_record_type(&form.target_type).to_string(),
-        Some(Value::String(raw)) => match raw.trim().to_ascii_lowercase().as_str() {
-            "incident" => "incident".to_string(),
-            "alert" => "alert".to_string(),
-            "scheduled-maintenance" => "scheduled-maintenance".to_string(),
-            _ => {
-                return Err(PlatformError::BadData(
-                    FORM_SUBMISSION_BODY_MESSAGE.to_string(),
-                ));
-            }
+    submit_structured_form(
+        state,
+        form,
+        StructuredFormSubmissionInput {
+            headers,
+            payload,
+            captcha_token,
+            settings,
+            verified_email: verified_email.as_deref(),
+            status_page_id: page.status_page_id(),
         },
-        Some(_) => {
-            return Err(PlatformError::BadData(
-                FORM_SUBMISSION_BODY_MESSAGE.to_string(),
-            ));
-        }
-    };
-
-    reserve_per_form_hourly_submission(state, form).await?;
-
-    let record_id = Uuid::new_v4().to_string();
-
-    let mut followers = BTreeMap::new();
-    let mut minted_follower: Option<(String, String, String)> = None;
-    if settings.enable_follow_ups {
-        if let Some(email) = follow_up_email {
-            let follower_id = Uuid::new_v4().to_string();
-            let access_token = ou_crypto::generate_password_salt();
-            followers.insert(follower_id.clone(), email.clone());
-            minted_follower = Some((follower_id, access_token, email));
-        }
-    }
-
-    let follow_up = FormFollowUpRecord {
-        record_id: record_id.clone(),
-        record_type: record_type.clone(),
-        form_id: form.id.clone(),
-        project_id: form.project_id.clone(),
-        submitter_email: stored_email,
-        answers,
-        replies: Vec::new(),
-        followers,
-    };
-    state.store.create_follow_up(follow_up).await?;
-
-    let follow_up_json = if let Some((follower_id, access_token, email)) = minted_follower {
-        state
-            .store
-            .set_follow_up_follower_token(&follower_id, &access_token)
-            .await?;
-        if form.require_sign_in || verified_email.is_some() {
-            Some(json!({
-                "submissionId": record_id,
-                "emailedTo": email,
-            }))
-        } else {
-            Some(json!({
-                "credential": format_follow_up_credential(&follower_id, &access_token),
-                "emailedTo": email,
-            }))
-        }
-    } else {
-        None
-    };
-
-    let mut response = json!({
-        "submitted": true,
-        "formId": form.id,
-        "submissionId": record_id,
-        "recordType": record_type,
-        "recordId": record_id,
-    });
-    if let (Some(map), Some(fu)) = (response.as_object_mut(), follow_up_json) {
-        map.insert("followUp".to_string(), fu);
-    }
-    Ok(Json(response))
+    )
+    .await
 }
 
 /// Node's one answer for a follow-up request a visitor may not open
@@ -1818,35 +1710,41 @@ mod tests {
         )
         .await?;
 
-        // 4. Unstructured (legacy) form submission + anonymous link credential follow-up
-        let mut legacy_form = FormRecord {
+        // 4. A form for everybody: whoever sends it follows the request by the link they are given.
+        let mut open_form = FormRecord {
             id: Uuid::new_v4().to_string(),
             project_id: form.project_id.clone(),
-            share_key: "legacy-sk".into(),
+            share_key: "open-sk".into(),
             title: "Quick Form".into(),
             is_enabled: true,
             require_sign_in: false,
             enable_follow_ups: true,
-            fields: Vec::new(),
+            fields: vec![json!({
+                "id": "f_email",
+                "source": "Submitter",
+                "label": "Email",
+                "submitterField": "Email",
+                "isRequired": false
+            })],
             ..FormRecord::default()
         };
-        mem_store.seed_form(legacy_form.clone());
-        mem_store.seed_form_security_settings(&legacy_form.id, sec_settings);
-        let Json(legacy_resp) = submit_form_core(
+        mem_store.seed_form(open_form.clone());
+        mem_store.seed_form_security_settings(&open_form.id, sec_settings);
+        let Json(open_resp) = submit_form_core(
             &state,
-            &legacy_form,
+            &open_form,
             &headers,
-            &json!({ "answers": { "note": "hi" }, "submitterEmail": "anon@acme.test" }),
+            &json!({ "data": { "answers": { "f_email": "anon@acme.test" } } }),
             FormPage::Own,
         )
         .await?;
-        let anon_cred = legacy_resp["followUp"]["credential"]
+        let anon_cred = open_resp["followUp"]["credential"]
             .as_str()
             .ok_or("anon cred")?
             .to_string();
         let Json(anon_view) = handle_public_follow_up_get(
             &state,
-            &legacy_form,
+            &open_form,
             &raw_headers,
             &json!({ "access": { "credential": anon_cred } }),
             FormPage::Own,
@@ -1856,7 +1754,7 @@ mod tests {
         // Wrong token rejected
         assert!(handle_public_follow_up_get(
             &state,
-            &legacy_form,
+            &open_form,
             &raw_headers,
             &json!({ "access": { "credential": "bad-token" } }),
             FormPage::Own
@@ -1864,9 +1762,9 @@ mod tests {
         .await
         .is_err());
         // Disabled follow-ups returns NotFound
-        legacy_form.enable_follow_ups = false;
+        open_form.enable_follow_ups = false;
         mem_store.seed_form_security_settings(
-            &legacy_form.id,
+            &open_form.id,
             FormSecuritySettings {
                 enable_follow_ups: false,
                 ..FormSecuritySettings::default()
@@ -1874,7 +1772,7 @@ mod tests {
         );
         assert!(handle_public_follow_up_get(
             &state,
-            &legacy_form,
+            &open_form,
             &raw_headers,
             &json!({ "access": { "credential": anon_cred } }),
             FormPage::Own
