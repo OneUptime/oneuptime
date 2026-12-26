@@ -16,7 +16,9 @@ use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 use super::decision::{entry, what_blocks_fixes, Reason};
+use super::matched::MatchedRules;
 use super::{subject_column, Subject};
+use crate::ai_rules::RuleSubject;
 use crate::auto_remediation::breakers::{
     find_round_holding_cluster, find_round_holding_resource, get_cluster_breaker_state,
     get_resource_breaker_state,
@@ -232,6 +234,11 @@ struct Words {
     always_asks: &'static str,
 }
 
+/// Why a round asks first where the AI rule `rule` has OneUptime AI ask before it fixes.
+pub(super) fn asks_before_fixing(rule: &str) -> String {
+    format!("AI rule \"{rule}\" asks before fixing")
+}
+
 impl Subject<'_> {
     /// Makes and queues the `round`th round on `target`. `asks_first` says why it asks even where
     /// it would run on its own.
@@ -320,12 +327,45 @@ impl Subject<'_> {
         Ok(asks.map_or(Round::Started, |_| Round::StartedAsking))
     }
 
+    /// Makes and queues the `round`th round on `target`, after one that did not help: whether it
+    /// started. It keeps to the project's AI rules as they stand now, as the first round did. None
+    /// starts once no rule lets OneUptime AI fix the record, and it asks first where a rule does,
+    /// and for `asks_first`. It goes to the LLM provider of the round before it.
+    pub(super) async fn start_next_round(
+        &mut self,
+        target: Target<'_>,
+        round: u32,
+        asks_first: Option<&str>,
+    ) -> Result<bool, String> {
+        let read = RuleSubject::load(self.pool, self.project_id, self.entity, self.id).await;
+        let Some(matched_on) =
+            read.map_err(|error| format!("could not read the {}: {error}", self.entity.name()))?
+        else {
+            return Ok(false);
+        };
+        let a_rule_asks = match MatchedRules::of(self.pool, &matched_on).await {
+            Ok(rules) if rules.checked > 0 && rules.ai_fix_rules().next().is_none() => {
+                return Ok(false);
+            }
+            Ok(rules) => rules
+                .asking_rule()
+                .map(|rule| asks_before_fixing(&rule.name)),
+            Err(error) => {
+                tracing::error!(project_id = %self.project_id, subject_id = %self.id, "AI: another round on a {} asks first: {error}", target.noun());
+                Some("the project's AI rules could not be read".to_string())
+            }
+        };
+        let asks_first = asks_first.map(str::to_string).or(a_rule_asks);
+        let llm_provider_id = self.last_rounds_llm_provider(target).await?;
+        let round = self
+            .start_round(target, round, asks_first.as_deref(), llm_provider_id)
+            .await?;
+        Ok(round.is_started())
+    }
+
     /// The LLM provider the last round on `target` was made with, for the round that follows it;
     /// none for the project's own (`getLatestRoundLlmProviderId`).
-    pub(super) async fn last_rounds_llm_provider(
-        &self,
-        target: Target<'_>,
-    ) -> Result<Option<Uuid>, String> {
+    async fn last_rounds_llm_provider(&self, target: Target<'_>) -> Result<Option<Uuid>, String> {
         let of_target = target.kind.map_or(
             r#"s."kubernetesClusterId" = $3 AND $4::text IS NULL"#,
             |_| r#"s."resourceId" = $3 AND s."resourceType" = $4"#,
