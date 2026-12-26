@@ -3,6 +3,7 @@
 
 mod blocks_case_facts_and_runner_pg_ch;
 mod product_readback_and_aws_pg;
+mod unread_case_pg_ch;
 
 use crate::common::stored_jobs::StoredJobs;
 use crate::common::TestResult;
@@ -348,7 +349,8 @@ async fn seed_confirmed_block(
     .await?;
     sqlx::query(
         r#"INSERT INTO "SecurityBlockDestinationConfirmation" ("projectId", "destinationKey", "confirmedAt", "version")
-           VALUES ($1, 'Cloudflare:zone-1', $2, 1)"#,
+           VALUES ($1, 'Cloudflare:zone-1', $2, 1)
+           ON CONFLICT DO NOTHING"#,
     )
     .bind(project_id)
     .bind(now - Duration::minutes(2))

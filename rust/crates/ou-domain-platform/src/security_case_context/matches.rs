@@ -34,7 +34,7 @@ use ou_security::sigma::yaml::{load_all, YamlValue};
 use ou_security::sigma::{
     DetectionRuleDefinition, SigmaConditionNode, SigmaFieldRequirement, SigmaRule, SigmaValue,
 };
-use ou_security_rules::reader::RuleReader;
+use ou_security_rules::reader::{is_unread, RuleReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -262,6 +262,14 @@ pub struct SecurityCaseMatchesJson {
     /// Addresses that arrived through an unvouched proxy (`#11498`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unvouched_addresses: Option<Vec<SecurityCaseUnvouchedAddressJson>>,
+}
+
+impl SecurityCaseMatchesJson {
+    /// Whether the detections, their rules and their events were all read. OneUptime decides
+    /// nothing on its own from what is left when one of them was not: it may lack what matters.
+    pub fn is_whole(&self) -> bool {
+        self.unreadable_sources.is_empty() && self.failed_sources.is_empty()
+    }
 }
 
 /// Guidance extracted from Sigma YAML (`SigmaRuleGuidance`).
@@ -742,24 +750,20 @@ async fn read_events_from_clickhouse(
     Ok((events, total, outcomes))
 }
 
-async fn read_kept_events_as_root(pool: &PgPool, ids: &[Uuid]) -> HashMap<String, MatchedEvents> {
+async fn read_kept_events_as_root(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<HashMap<String, MatchedEvents>, sqlx::Error> {
     let mut kept = HashMap::new();
     if ids.is_empty() {
-        return kept;
+        return Ok(kept);
     }
-    let rows = match sqlx::query(
+    let rows = sqlx::query(
         r#"SELECT "_id", "matchedEvents" FROM "SecurityDetection" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
     )
     .bind(ids)
     .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, "Security case matches: what the detections kept could not be read");
-            return kept;
-        }
-    };
+    .await?;
     for row in rows {
         let Ok(id) = row.try_get::<Uuid, _>("_id") else {
             continue;
@@ -769,7 +773,7 @@ async fn read_kept_events_as_root(pool: &PgPool, ids: &[Uuid]) -> HashMap<String
             kept.insert(id.to_string(), parsed);
         }
     }
-    kept
+    Ok(kept)
 }
 
 /// Builds `SecurityCaseMatchesJson` for a case as the caller (`SecurityCaseMatches.build`).
@@ -829,7 +833,7 @@ pub async fn build_case_matches(
         .filter_map(|d| id_of(d, "_id").and_then(|s| Uuid::parse_str(&s).ok()))
         .collect();
 
-    let (rules_res, filter_res, kept_by_id) = tokio::join!(
+    let (rules_res, filter_res, kept_res) = tokio::join!(
         read_rules(service, project_id, &rule_ids, props),
         service_filter_of(Some(pool), props, "SecurityEventItemV1", None),
         read_kept_events_as_root(pool, &det_uuids),
@@ -841,6 +845,11 @@ pub async fn build_case_matches(
         tracker.record_db(SecurityCaseMatchesSource::Rules, rules_res)
     };
     let service_filter = tracker.record_analytics(SecurityCaseMatchesSource::Events, filter_res);
+    let kept_by_id = kept_res.unwrap_or_else(|error| {
+        tracing::error!(%error, "Security case matches: what the detections kept could not be read");
+        tracker.mark_failed(SecurityCaseMatchesSource::Events);
+        HashMap::new()
+    });
 
     let mut rules_by_id: HashMap<String, PgRow> = HashMap::new();
     for r in rules.unwrap_or_default() {
@@ -866,10 +875,19 @@ pub async fn build_case_matches(
             let rule_uuid = id_of(rule_row, "_id").and_then(|s| Uuid::parse_str(&s).ok());
             let yaml = col_str(rule_row, "sigmaRuleYaml");
             let mut reader = RuleReader::new(pool, project_id);
-            definition = match reader.parse(rule_uuid, &yaml).await {
-                Ok(parsed) => reader.bind(parsed).await.ok(),
-                Err(_) => None,
+            let bound = match reader.parse(rule_uuid, &yaml).await {
+                Ok(parsed) => reader.bind(parsed).await,
+                Err(error) => Err(error),
             };
+            // A rule that is written wrong is shown as it is.
+            definition = bound
+                .inspect_err(|error| {
+                    if is_unread(error) {
+                        tracing::error!(%error, "Security case matches: a rule could not be read whole");
+                        tracker.mark_failed(SecurityCaseMatchesSource::Rules);
+                    }
+                })
+                .ok();
             match_rule = Some(to_match_rule(rule_row, definition.as_ref()));
         }
         let lookup = lookup_for_detection_row(rule_row, definition.as_ref(), detection, now);

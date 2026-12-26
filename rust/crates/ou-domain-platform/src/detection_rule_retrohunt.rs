@@ -48,7 +48,7 @@ use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{InteractionProps, PgRow, PgService};
 use ou_security::log_parsers::scrubbed::USER_HIDDEN_BY_SCRUB_RULE;
 use ou_security::sigma::{DetectionRuleDefinition, SigmaCorrelationType};
-use ou_security_rules::reader::RuleReader;
+use ou_security_rules::reader::{is_unread, RuleReader};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -870,14 +870,14 @@ pub async fn load_retrohunt_definition(
         .parse(rule.id, &rule.sigma_rule_yaml)
         .await
         .map_err(|error| {
-            if error.starts_with("The project's other detection rules could not be read:") {
+            if is_unread(&error) {
                 PlatformError::Internal(error)
             } else {
                 bad_data(error)
             }
         })?;
     let definition = reader.bind(definition).await.map_err(|error| {
-        if error.starts_with("The watchlists could not be read:") {
+        if is_unread(&error) {
             PlatformError::Internal(error)
         } else {
             bad_data(error)
