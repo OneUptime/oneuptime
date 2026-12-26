@@ -16,6 +16,7 @@ use ou_app::datastore_wait::DatastoreWait;
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
+use ou_notifications::email_logos;
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::listen::{address, listen};
 use ou_runtime::printing::{self, print_last};
@@ -1482,12 +1483,17 @@ pub async fn run(enterprise: Enterprise) -> ExitCode {
     if first.as_deref() == Some(OsStr::new(ou_oracle_reader::READ_ORACLE_FLAG)) {
         return ou_oracle_reader::read_oracle();
     }
+    // One logo, drawn for the emails of another process of this server: neither does it.
+    if first.as_deref() == Some(OsStr::new(email_logos::DRAW_LOGO_FLAG)) {
+        return email_logos::draw_logo();
+    }
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }
     // This is a server process: it keeps its record for Health > Processes,
     // as a test's composition does not (#14998).
     ou_app::record_this_process();
+    email_logos::draw_logos_with_this_program();
     let mut env = EnvSource::from_process_env();
     match &mut env {
         Ok(env) => match run_cli(std::env::args_os(), env, enterprise).await {

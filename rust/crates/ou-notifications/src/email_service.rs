@@ -14,7 +14,7 @@
 //! a blocked project; on the project's own mail server when the caller handed one.
 //!
 //! Operator-uploaded product branding and status-page logos are carried inline as CID
-//! attachments (`EmailCarriedLogos` + `EmailSize::attach_within_limit`), and Amazon SES
+//! attachments (`EmailLogos`, `EmailCarriedLogos` + `EmailSize::attach_within_limit`), and Amazon SES
 //! project IAM roles are assumed with same-account refusal and `#10405` ExternalId checks.
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,15 +24,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_cache::CacheBackend;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{
     reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider,
 };
 use ou_markdown::{
-    parse_inline_image_data_uri, to_carried_logo, CarriedLogo, EmailCarriedLogos, EmailInlineImage,
-    EmailInlineImages, EmailPlainText, EmailSize, InlineImageMimeType, MAX_CARRIED_LOGOS_PER_EMAIL,
-    MAX_CARRIED_LOGO_BYTES, MAX_EMAIL_BYTES,
+    parse_inline_image_data_uri, CarriedLogo, EmailCarriedLogos, EmailInlineImage,
+    EmailInlineImages, EmailPlainText, EmailSize, MAX_CARRIED_LOGOS_PER_EMAIL, MAX_EMAIL_BYTES,
 };
 use ou_runtime::job_places::WaitsOutside;
 use ou_wire::ExceptionCode;
@@ -59,6 +60,7 @@ use crate::email_log::{
     failure_status_message, is_kept_in_server_email_log, sent_status_message, server_email_log_row,
     EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
 };
+use crate::email_logos::{EmailLogos, Logo};
 use crate::email_providers::{
     AmazonSesTransport, GraphOAuth, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport,
     ResendTransport, SendGridTransport, MICROSOFT_GRAPH_ORIGIN, POSTMARK_ORIGIN, RESEND_ORIGIN,
@@ -729,6 +731,7 @@ pub struct MailService {
     admin_dashboard_url: String,
     blocked_projects: Arc<BlockedProjectCache>,
     branding_cache: Arc<Mutex<Option<CachedBranding>>>,
+    logos: Arc<EmailLogos>,
 }
 
 impl MailService {
@@ -751,6 +754,16 @@ impl MailService {
             admin_dashboard_url,
             blocked_projects: Arc::default(),
             branding_cache: Arc::new(Mutex::new(None)),
+            logos: Arc::new(EmailLogos::of_this_server()),
+        }
+    }
+
+    /// The same with its logos drawn by `painter`, as the server's own binary draws them there.
+    #[cfg(feature = "testkit")]
+    pub fn with_logo_painter(self, painter: crate::email_logos::LogoPainter) -> Self {
+        Self {
+            logos: Arc::new(EmailLogos::drawn_by(Some(painter))),
+            ..self
         }
     }
 
@@ -1276,13 +1289,21 @@ impl MailService {
         // 2. The installation's own logo is in the header as the image itself, escaped as every
         //    variable is (a `=` at its end is `&#x3D;`). Written as it is and among the carried
         //    logos, `EmailSize::attach_within_limit` attaches it, and never leaves it out.
-        let brand_logo = render_settings
+        let saved_logo = render_settings
             .branding
             .as_ref()
             .and_then(|branding| branding.email_logo_url.as_deref())
-            .and_then(inline_brand_carried_logo);
-        if let Some(brand_logo) = brand_logo {
-            let as_escaped = escape_html(&brand_logo.data_uri);
+            .and_then(parse_inline_image_data_uri);
+        let brand_logo = match &saved_logo {
+            Some(saved) => {
+                let logo = Logo::Installation(saved.data_uri.clone());
+                let file = async { Ok(STANDARD.decode(&saved.base64).ok()) };
+                self.logos.get(&logo, file).await
+            }
+            None => None,
+        };
+        if let (Some(saved), Some(brand_logo)) = (saved_logo, brand_logo) {
+            let as_escaped = escape_html(&saved.data_uri);
             html = EmailInlineImages::replace_image_sources(&html, |source| {
                 (source == as_escaped).then(|| brand_logo.data_uri.clone())
             });
@@ -1302,13 +1323,11 @@ impl MailService {
         address: &str,
         expected_origin: Option<&str>,
     ) -> Option<CarriedLogo> {
-        if let Some(status_page_id) = status_page_id_from_logo_address(address, expected_origin) {
-            if let Ok(Some(bytes)) = self.store.status_page_logo_bytes(&status_page_id).await {
-                return to_carried_logo(&bytes, "status-page-logo");
-            }
-        }
-
-        None
+        let status_page_id = status_page_id_from_logo_address(address, expected_origin)?;
+        let file = self.store.status_page_logo_bytes(&status_page_id);
+        self.logos
+            .get(&Logo::StatusPage(status_page_id.clone()), file)
+            .await
     }
 
     /// The mail server the email goes out with: the project's, else the server's own
@@ -1494,22 +1513,6 @@ fn origin_of_url(raw: &str) -> Option<String> {
         origin.push_str(&port.to_string());
     }
     Some(origin)
-}
-
-/// Parses an inline `data:` product branding logo into a protected [`CarriedLogo`].
-fn inline_brand_carried_logo(raw: &str) -> Option<CarriedLogo> {
-    let parsed = parse_inline_image_data_uri(raw)?;
-    if !matches!(
-        parsed.mime_type,
-        InlineImageMimeType::Png | InlineImageMimeType::Jpeg | InlineImageMimeType::Gif
-    ) || parsed.byte_length > MAX_CARRIED_LOGO_BYTES
-    {
-        return None;
-    }
-    Some(CarriedLogo {
-        data_uri: parsed.data_uri,
-        file_name: format!("logo.{}", parsed.file_extension),
-    })
 }
 
 /// Extracts a status page UUID from a server-origin status-page logo address
@@ -1758,8 +1761,6 @@ mod email_service_unit_tests {
     use crate::email_store::EmailStore;
     use crate::notification_records::NotificationRecords;
     use crate::server_test_sends::send_server_test_email;
-    use base64::engine::general_purpose::STANDARD;
-    use base64::Engine as _;
     use ou_db_pg::{DbError, PgRow};
 
     #[derive(Debug)]
