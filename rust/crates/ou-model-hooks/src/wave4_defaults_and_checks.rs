@@ -40,7 +40,6 @@ mod validations_and_guards;
 use auto_remediation_rule::AutoRemediationRuleHooks;
 use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
 pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
-pub use custom_field_mapping::is_custom_field_value_empty;
 use custom_field_mapping::{
     backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
     validate_custom_field_mapping_on_update, CustomFieldMappingTargetHooks,
