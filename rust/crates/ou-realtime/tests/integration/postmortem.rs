@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
+use futures::future::BoxFuture;
 use ou_realtime::collaborative_document::node_type;
 use ou_realtime::postmortem::{ADD_EDIT, INSERT_DOCUMENT, NODE_STATEMENTS};
 use ou_realtime::*;
@@ -14,8 +15,10 @@ use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Barrier;
 use uuid::Uuid;
 use yrs::block::{
     BLOCK_ITEM_STRING_REF_NUMBER, BLOCK_ITEM_TYPE_REF_NUMBER, HAS_ORIGIN, HAS_RIGHT_ORIGIN,
@@ -115,7 +118,11 @@ struct World {
 
 #[derive(Debug, Default)]
 struct RecordingMentionNotifier {
-    dispatches: Mutex<Vec<PostmortemMentionDispatch>>,
+    dispatches: Arc<Mutex<Vec<PostmortemMentionDispatch>>>,
+    /// Whether what the messages say cannot be read now.
+    cannot_read: AtomicBool,
+    /// Where servers that tell of the same mention wait for each other, their messages written.
+    meeting: Option<Arc<Barrier>>,
 }
 
 impl RecordingMentionNotifier {
@@ -126,9 +133,18 @@ impl RecordingMentionNotifier {
 
 #[async_trait]
 impl PostmortemMentionNotifier for RecordingMentionNotifier {
-    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String> {
-        self.dispatches.lock().push(dispatch.clone());
-        Ok(())
+    async fn prepare(
+        &self,
+        dispatch: &PostmortemMentionDispatch,
+    ) -> Result<BoxFuture<'static, ()>, String> {
+        if let Some(meeting) = &self.meeting {
+            meeting.wait().await;
+        }
+        if self.cannot_read.load(Ordering::SeqCst) {
+            return Err("the incident cannot be read now".to_string());
+        }
+        let (dispatches, dispatch) = (Arc::clone(&self.dispatches), dispatch.clone());
+        Ok(Box::pin(async move { dispatches.lock().push(dispatch) }))
     }
 }
 
@@ -1755,5 +1771,136 @@ async fn a_postmortem_first_published_from_the_editor_queues_its_subscriber_noti
         ("Pending".to_string(), NOT_SHOWN.to_string()),
         "on its way already: left to go"
     );
+    Ok(())
+}
+
+/// An editing session that nobody goes on with, in which Alice changed the postmortem and
+/// mentioned Carol: the incident, Alice and Carol.
+async fn an_idle_session_that_mentions_carol(
+    documents: &Documents,
+) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+    let (alice, carol) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let incident = documents.incident("The disk was full.").await?;
+    let page = documents.page(&incident).await?;
+    let edit = page.append_mention_paragraph("Please review ", &carol, "Carol");
+    assert_eq!(
+        documents.edit(&incident, &edit, Some(&alice)).await,
+        Ok(true)
+    );
+    documents
+        .rewind_last_edited_at(&incident, Utc::now() - ChronoDuration::minutes(5))
+        .await?;
+    Ok((incident, alice, carol))
+}
+
+/// One run of the job that settles what is left to settle: how many documents it settled.
+async fn settle_due(
+    store: &dyn PostmortemDocumentStore,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let now = Utc::now();
+    let (write_back_before, idle_before) = (
+        now - ChronoDuration::seconds(20),
+        now - ChronoDuration::minutes(2),
+    );
+    let settled = store
+        .settle_due_documents(write_back_before, idle_before, 200)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    Ok(settled.len())
+}
+
+/// An editing session is closed together with its version, its line in the feed and whom it
+/// mentioned. While one of them cannot be written it stays open, and a later run closes it with
+/// each of them once (#17819).
+#[tokio::test]
+async fn a_session_is_closed_with_all_that_is_kept_of_it_or_stays_open() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new(Backend::Postgres).await?);
+    let pool = world.pool.clone().ok_or("a database")?;
+    let rename = |from: &str, to: &str| {
+        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        let pool = pool.clone();
+        async move { sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await }
+    };
+    for table in [
+        "IncidentPostmortemVersion",
+        "IncidentFeed",
+        "ou_postmortem_mentions",
+    ] {
+        let documents = world.documents(PostmortemDocumentLimits::default());
+        let (incident, ..) = an_idle_session_that_mentions_carol(&documents).await?;
+        rename(table, "NotThere").await?;
+        let settled = settle_due(documents.store.as_ref()).await;
+        rename("NotThere", table).await?;
+        assert_eq!(settled?, 0, "{table}");
+        let row = documents.row(&incident).await?.ok_or("its document")?;
+        assert_ne!(row["editingStartedAt"], Value::Null, "{table}: still open");
+        assert!(documents.versions(&incident).await?.is_empty(), "{table}");
+        assert!(documents.feed_items(&incident).await?.is_empty(), "{table}");
+        assert!(documents.notifier.dispatches().is_empty(), "{table}");
+
+        for settled in [1, 0] {
+            assert_eq!(settle_due(documents.store.as_ref()).await?, settled);
+            let row = documents.row(&incident).await?.ok_or("its document")?;
+            assert_eq!(row["editingStartedAt"], Value::Null, "{table}: closed");
+            assert_eq!(documents.versions(&incident).await?.len(), 1, "{table}");
+            assert_eq!(documents.feed_items(&incident).await?.len(), 1, "{table}");
+            assert_eq!(documents.notifier.dispatches().len(), 1, "{table}");
+        }
+    }
+    Ok(())
+}
+
+/// A server that stops right after it closed an editing session leaves whom the session
+/// mentioned to the next run, on whichever server, and nobody is told twice (#17819).
+#[tokio::test]
+async fn whom_a_closed_session_mentioned_is_told_once_whichever_server_stops() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new(Backend::Postgres).await?);
+    let pool = world.pool.clone().ok_or("a database")?;
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let (incident, alice, carol) = an_idle_session_that_mentions_carol(&documents).await?;
+    let stopped = PgPostmortemDocumentStore::new(pool.clone());
+    stopped
+        .write_back(&incident)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let closed = stopped
+        .close_editing_session(Uuid::parse_str(&incident)?, Utc::now())
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    assert!(closed.is_some());
+
+    // What the messages say cannot be read now: nobody is told yet.
+    documents.notifier.cannot_read.store(true, Ordering::SeqCst);
+    assert_eq!(settle_due(documents.store.as_ref()).await?, 0);
+
+    // Two servers have written the messages before either sends them.
+    let meeting = Arc::new(Barrier::new(2));
+    let server = || {
+        let notifier = Arc::new(RecordingMentionNotifier {
+            meeting: Some(Arc::clone(&meeting)),
+            ..RecordingMentionNotifier::default()
+        });
+        let store =
+            PgPostmortemDocumentStore::new(pool.clone()).with_mention_notifier(notifier.clone());
+        (store, notifier)
+    };
+    let ((one, told_by_one), (other, told_by_other)) = (server(), server());
+    let runs = tokio::join!(settle_due(&one), settle_due(&other));
+    assert_eq!((runs.0?, runs.1?), (0, 0));
+    let mut told = told_by_one.dispatches();
+    told.extend(told_by_other.dispatches());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].project_id, world.project.to_string());
+    assert_eq!(told[0].incident_id, incident);
+    assert_eq!(told[0].mentioned_by_user_id, Some(alice));
+    assert_eq!(told[0].user_ids, [carol]);
+    assert!(told[0].context_text.contains("@Carol"), "{told:?}");
+
+    documents
+        .notifier
+        .cannot_read
+        .store(false, Ordering::SeqCst);
+    assert_eq!(settle_due(documents.store.as_ref()).await?, 0);
+    assert!(documents.notifier.dispatches().is_empty(), "told already");
     Ok(())
 }
