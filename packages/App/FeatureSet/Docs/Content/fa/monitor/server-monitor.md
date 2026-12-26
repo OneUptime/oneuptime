@@ -273,7 +273,7 @@ Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binarie
 
 :::details عامل گزارش نمی‌دهد
 - بررسی کنید سرویس در حال اجرا باشد: `sudo oneuptime-infrastructure-agent status`.
-- لاگ آن را بخوانید: `sudo oneuptime-infrastructure-agent logs -n 50`. خطی با `Metrics successfully pushed to OneUptime server` یعنی OneUptime گزارشی دریافت کرده است، نه اینکه آن را پذیرفته است: OneUptime پیش از بررسی کلید محرمانه پاسخ می‌دهد. رسم‌شدن نمودارهای سرور در زبانه **متریک‌ها** مانیتور نشان می‌دهد که گزارش‌ها پذیرفته شده‌اند.
+- لاگ آن را بخوانید: `sudo oneuptime-infrastructure-agent logs -n 50`. خطی با `Metrics successfully pushed to OneUptime server` یعنی OneUptime کلید محرمانه را بررسی کرده و گزارشی را پذیرفته است. همین که OneUptime گزارش را پردازش کند، زبانه **متریک‌ها** مانیتور نمودارهای سرور را رسم می‌کند.
 - عامل هنگام اجرا کلید محرمانه را بررسی می‌کند و اگر OneUptime آن را رد کند، با ثبت `Secret key is invalid` در لاگ خارج می‌شود. کلید را با کلیدی مقایسه کنید که در صفحه **تنظیمات** مانیتور، زیر **بازنشانی کلید محرمانه مانیتور سرور** آمده است. تا وقتی OneUptime در دسترس نیست، عامل `The secret key could not be verified with OneUptime yet` را در لاگ ثبت می‌کند و دوباره تلاش می‌کند.
 - مطمئن شوید سرور می‌تواند از راه HTTPS به نشانی OneUptime شما برسد و هیچ دیواره آتشی اتصال‌های خروجی را مسدود نمی‌کند.
 :::

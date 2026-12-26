@@ -273,7 +273,7 @@ Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binarie
 
 :::details 代理不报告
 - 检查服务是否在运行：`sudo oneuptime-infrastructure-agent status`。
-- 查看它的日志：`sudo oneuptime-infrastructure-agent logs -n 50`。出现 `Metrics successfully pushed to OneUptime server` 这一行，只说明 OneUptime 收到了报告，并不说明它接受了报告：OneUptime 会在检查密钥之前就作出响应。监视器的 **指标** 选项卡开始绘制服务器的图表，才说明报告已被接受。
+- 查看它的日志：`sudo oneuptime-infrastructure-agent logs -n 50`。出现 `Metrics successfully pushed to OneUptime server` 这一行，说明 OneUptime 已检查密钥并接受了报告。OneUptime 处理完该报告后，监视器的 **指标** 选项卡就会绘制服务器的图表。
 - 代理在启动时验证密钥，如果 OneUptime 拒绝，会记录 `Secret key is invalid` 并退出。请把密钥与监视器 **设置** 页面中 **重置服务器监视器密钥** 下的密钥进行比较。无法连接 OneUptime 时，代理会记录 `The secret key could not be verified with OneUptime yet` 并重试。
 - 确保服务器能通过 HTTPS 访问你的 OneUptime URL，并且没有防火墙阻止出站连接。
 :::
