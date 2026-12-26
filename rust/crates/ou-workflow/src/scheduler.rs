@@ -40,6 +40,9 @@ pub const WORKFLOW_TIMEOUT_JOB_NAME: &str = "Workflow:TimeoutJobs";
 /// How many workflows are read at a time (`WorkflowScheduleReconciler.PAGE_SIZE`).
 const PAGE_SIZE: usize = 500;
 
+/// How often a schedule is written that a tick changes at the same time: one tick a minute does.
+const TAKE_OVER_TRIES: usize = 4;
+
 /// Summary returned by one 1-minute tick of [`WorkflowScheduler`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleTickReport {
@@ -111,6 +114,53 @@ impl WorkflowScheduler {
         keep(store, &workflow, &kept).await
     }
 
+    /// Has the workflow `workflow_id` go on by the schedule `pattern`, by which a Node.js release was
+    /// to start it next at `due_at` (#19093): the next tick starts it where that has passed. One
+    /// that names another schedule now, or was saved since, does not run for that time.
+    pub(crate) async fn take_over(
+        store: &dyn WorkflowStore,
+        workflow_id: &str,
+        pattern: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let Ok(cron) = read_cron(pattern, pattern) else {
+            return Ok(());
+        };
+        // Again where a tick kept something else in between, until it is as it should be.
+        for _ in 0..TAKE_OVER_TRIES {
+            let Some(workflow) = store.scheduled_workflow(workflow_id).await? else {
+                return Ok(());
+            };
+            let had = &workflow.kept;
+            let has_another = had
+                .schedule
+                .as_deref()
+                .is_some_and(|had| had != cron.as_str());
+            let is_kept = had.next_run_at.is_some_and(|next| next <= due_at);
+            if has_another || is_kept || workflow.saved_at > due_at {
+                return Ok(());
+            }
+            let is_named = match read_schedule(store, &workflow).await? {
+                Some(Ok(named)) => named.as_str() == cron.as_str(),
+                // It goes on by the one it had.
+                Some(Err(_)) => true,
+                None => false,
+            };
+            if !is_named {
+                return Ok(());
+            }
+            let kept = KeptSchedule {
+                schedule: Some(cron.as_str().to_string()),
+                next_run_at: Some(due_at),
+                unread: had.unread.clone(),
+            };
+            keep(store, &workflow, &kept).await?;
+        }
+        Err(WorkflowError::Internal(format!(
+            "The schedule of the workflow {workflow_id} is changed again and again."
+        )))
+    }
+
     /// Whether the run queued ahead for the second `due_at` of a schedule is left out, as it is to
     /// start `now`: it comes a minute late or more, and a later time of the schedule has come too,
     /// whose run stands for all that passed.
@@ -180,7 +230,7 @@ impl Tick {
         report: &mut ScheduleTickReport,
     ) -> Result<(), WorkflowError> {
         // A schedule no server has kept yet counts from when it was saved, and from no time before
-        // this tick was due: what passed before an update is not run for.
+        // this tick was due: what passed before that, the queue of a Node.js release says.
         let due_from = truncate_to_minute(self.due_at) - Duration::seconds(1);
         let mut kept = schedule_from(store, workflow, workflow.saved_at.max(due_from)).await?;
         if let Some(why) = kept

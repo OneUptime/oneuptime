@@ -10,6 +10,7 @@
 //! job is taken for one that stopped because another service was away (#17334).
 
 use crate::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobRunRecorder};
+use chrono::{DateTime, Utc};
 use ou_log_redaction::{describe_run_error as shared_describe_run_error, redact_error_summary};
 use sqlx::PgPool;
 
@@ -21,6 +22,22 @@ pub(crate) const RECORD_TTL_SECS: u64 = 35 * 24 * 60 * 60;
 
 /// How long [`RECORDS_SINCE_KEY`] is kept after the last run: 90 days.
 pub(crate) const RECORDS_SINCE_TTL_SECS: u64 = 90 * 24 * 60 * 60;
+
+/// Whether a run of the scheduled job `job_name` has begun since `since`, and ended.
+pub(crate) async fn has_run_since(
+    pool: &PgPool,
+    job_name: &str,
+    since: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "ou_scheduled_job_runs"
+               WHERE "job_name" = $1 AND "attempted_at" >= $2)"#,
+    )
+    .bind(job_name)
+    .bind(since)
+    .fetch_one(pool)
+    .await
+}
 
 /// [`ScheduledJobRunRecorder`] writing to PostgreSQL (`ou_scheduled_job_runs`).
 #[derive(Debug, Clone)]

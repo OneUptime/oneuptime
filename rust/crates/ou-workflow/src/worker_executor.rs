@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::js_json::{JsObject, JsValue};
+use ou_workers::bullmq_cutover::WorkflowSchedules;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{CronOptions, HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -302,6 +303,23 @@ fn job_data(payload: &Value) -> &Value {
         .get("data")
         .filter(|data| is_envelope && data.is_object())
         .unwrap_or(payload)
+}
+
+#[async_trait]
+impl WorkflowSchedules for WorkflowJobExecutor {
+    async fn take_over(
+        &self,
+        workflow_id: &str,
+        schedule: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<(), HandlerError> {
+        let store = self.engine.store.as_ref();
+        WorkflowScheduler::take_over(store, workflow_id, schedule, due_at)
+            .await
+            .map_err(|err| {
+                HandlerError::Failed(format!("The schedule of the workflow {workflow_id}: {err}"))
+            })
+    }
 }
 
 #[async_trait]

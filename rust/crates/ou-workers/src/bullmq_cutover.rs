@@ -6,6 +6,8 @@
 //!
 //! - It takes over the jobs that wait in [`TAKEN_OVER`], where it is connected to that Valkey, and
 //!   says what the other queues hold.
+//! - It takes over the schedules there, with the runs that nobody made for a time that has passed
+//!   ([`schedules`]).
 //! - It queues what incidents, alerts, episodes and maintenance events of the last day lack, which
 //!   PostgreSQL tells by itself. Workflow runs that nobody is left to run are ended with their
 //!   reason by `Workflow:TimeoutJobs`.
@@ -19,6 +21,7 @@ mod handover_tests;
 mod jobs;
 pub(crate) mod kept_creates;
 mod node_workers;
+mod schedules;
 mod taking;
 mod unfinished;
 
@@ -35,6 +38,7 @@ pub use node_workers::NodeWorkers;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::node_takeover::{queues_unread_since, taken_over_at, NODE_QUEUES_READ};
 use ou_jobs::EnqueueJob;
+pub use schedules::{Schedules, WorkflowSchedules};
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
@@ -69,15 +73,21 @@ const LEFT_BEHIND: [&str; 10] = [
 const LOOKED_AT_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 const LOOKED_AT_TIMES: usize = 30;
 
-/// Does what a Node.js release that used this database left undone, until `stopped`.
+/// Does what a Node.js release that used this database left undone, until `stopped`. Its schedules
+/// go to `schedules`; none does where that is `None`.
 pub async fn finish_node_work(
     deps: ExecutorDeps,
     queue: Arc<dyn WorkerQueueBackend>,
+    schedules: Option<Schedules>,
     stopped: impl Future<Output = ()>,
 ) {
     let look = async {
         match taken_over_at(&deps.pool).await {
-            Ok(Some(_)) => Cutover::new(deps, queue).look_for_a_while().await,
+            Ok(Some(_)) => {
+                Cutover::new(deps, queue, schedules)
+                    .look_for_a_while()
+                    .await;
+            }
             // This server made the database.
             Ok(None) => {}
             Err(error) => error!(
@@ -96,6 +106,7 @@ pub async fn finish_node_work(
 struct Cutover {
     deps: ExecutorDeps,
     queue: Arc<dyn WorkerQueueBackend>,
+    schedules: Option<Schedules>,
     /// What the release's keys in Valkey begin with.
     prefix: String,
     /// The records whose creates it has seen to.
@@ -105,10 +116,15 @@ struct Cutover {
 }
 
 impl Cutover {
-    fn new(deps: ExecutorDeps, queue: Arc<dyn WorkerQueueBackend>) -> Self {
+    fn new(
+        deps: ExecutorDeps,
+        queue: Arc<dyn WorkerQueueBackend>,
+        schedules: Option<Schedules>,
+    ) -> Self {
         Self {
             deps,
             queue,
+            schedules,
             prefix: BULLMQ_PREFIX.to_string(),
             seen: HashSet::new(),
             has_told: false,
@@ -138,6 +154,13 @@ impl Cutover {
     }
 
     async fn look(&mut self) -> Result<(), HandlerError> {
+        // Neither keeps the other back.
+        let jobs = self.look_for_jobs().await;
+        let schedules = self.take_over_schedules().await;
+        jobs.and(schedules)
+    }
+
+    async fn look_for_jobs(&mut self) -> Result<(), HandlerError> {
         let client = self.valkey().map(|valkey| valkey.client().clone());
         let mut node_queues = Vec::new();
         for name in TAKEN_OVER {

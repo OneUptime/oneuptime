@@ -3,11 +3,15 @@
 use super::*;
 use crate::queue_backends::PgQueueBackend;
 use crate::test_helpers::{seed_row, test_deps};
+use async_trait::async_trait;
 use chrono::Duration;
+use fred::interfaces::ClientLike;
+use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceEventType, WorkspaceRecord,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -130,13 +134,108 @@ impl NodeValkey {
 
     /// A server that looks for these jobs.
     fn server(&self, pool: &PgPool) -> Cutover {
+        self.server_with(pool, &[], &Arc::default())
+    }
+
+    /// One that runs the scheduled `jobs` as well, and hands the workflows' schedules to
+    /// `workflows`.
+    fn server_with(
+        &self,
+        pool: &PgPool,
+        jobs: &[(&str, &str)],
+        workflows: &Arc<HandedOver>,
+    ) -> Cutover {
         let deps = test_deps(pool.clone()).with_valkey(Arc::clone(&self.valkey));
         let queue = Arc::new(PgQueueBackend::new(pool.clone()));
+        let jobs = jobs.iter().map(|(name, schedule)| {
+            let runs_by = (QueueName::Worker, (*schedule).to_string());
+            ((*name).to_string(), runs_by)
+        });
+        let schedules = Schedules {
+            jobs: jobs.collect(),
+            workflows: Arc::clone(workflows) as _,
+        };
         Cutover {
             prefix: self.prefix.clone(),
-            ..Cutover::new(deps, queue)
+            ..Cutover::new(deps, queue, Some(schedules))
         }
     }
+
+    /// Writes a schedule of `queue` as BullMQ does, with the job of its next run.
+    async fn schedule(
+        &self,
+        queue: &str,
+        (name, pattern): (&str, &str),
+        due_at: DateTime<Utc>,
+    ) -> TestResult {
+        let script = "local schedules, ms = KEYS[1] .. ':repeat', ARGV[4] \
+                      local next_run = 'repeat:' .. ARGV[1] .. ':' .. ms \
+                      redis.call('ZADD', schedules, ms, ARGV[1]) \
+                      redis.call('HSET', schedules .. ':' .. ARGV[1], 'name', ARGV[2], 'pattern', ARGV[3]) \
+                      redis.call('ZADD', KEYS[1] .. ':delayed', ms * 4096, next_run) \
+                      redis.call('HSET', KEYS[1] .. ':' .. next_run, 'name', ARGV[2], 'data', '{}') \
+                      for _, key in ipairs({ schedules, schedules .. ':' .. ARGV[1], KEYS[1] .. ':delayed', KEYS[1] .. ':' .. next_run }) do \
+                        redis.call('PEXPIRE', key, 600000) \
+                      end \
+                      return 1";
+        let key = name.replace(':', "-");
+        let due_at = due_at.timestamp_millis().to_string();
+        let arguments = [&key, name, pattern, &due_at].map(str::to_string).to_vec();
+        let client = self.valkey.client();
+        let _: i64 = client
+            .eval(script, vec![self.key(queue)], arguments)
+            .await?;
+        Ok(())
+    }
+
+    /// The schedules left in the queues that had any, and what else is left of them.
+    async fn schedules_left(&self) -> Result<Vec<String>, TestError> {
+        let mut left = self.jobs_left().await?;
+        left.retain(|key| key.contains(":repeat:"));
+        for queue in [
+            "Worker",
+            "WorkerCritical",
+            "WorkerNotifications",
+            "Workflow",
+        ] {
+            left.extend(self.ids_in(&format!("{queue}:repeat")).await?);
+            let waiting = self.ids_in(&format!("{queue}:delayed")).await?;
+            left.extend(waiting.into_iter().filter(|id| id.starts_with("repeat:")));
+        }
+        Ok(left)
+    }
+}
+
+/// The workflows' schedules that a server was handed: the workflow, its cron expression and when it
+/// was to run next.
+#[derive(Debug, Default)]
+struct HandedOver {
+    schedules: Mutex<Vec<(String, String, DateTime<Utc>)>>,
+    /// Whether they cannot be kept, as while the database is away.
+    is_down: Mutex<bool>,
+}
+
+#[async_trait]
+impl WorkflowSchedules for HandedOver {
+    async fn take_over(
+        &self,
+        workflow_id: &str,
+        schedule: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<(), HandlerError> {
+        if *self.is_down.lock() {
+            return Err(failed("the database is away"));
+        }
+        let taken = (workflow_id.to_string(), schedule.to_string(), due_at);
+        self.schedules.lock().push(taken);
+        Ok(())
+    }
+}
+
+/// A time to the millisecond, as BullMQ keeps it, `minutes` from now.
+fn minutes_from_now(minutes: i64) -> DateTime<Utc> {
+    let at = Utc::now() + Duration::minutes(minutes);
+    DateTime::from_timestamp_millis(at.timestamp_millis()).unwrap_or(at)
 }
 
 /// Writes alerts of `project` that say nothing of their creates: each id, and how many minutes ago
@@ -267,8 +366,8 @@ async fn jobs_that_a_node_release_left_go_on_once() -> TestResult {
     expected["dueAt"] = Value::Null;
     assert_eq!(handed_over, expected);
 
-    // Left are the job a worker is still at, the run that one had begun, and what PostgreSQL has
-    // by itself: the schedule and the sleeping run.
+    // Left are the job a worker is still at, the run that one had begun, and the sleeping run, which
+    // PostgreSQL has by itself.
     assert_eq!(
         node.jobs_left().await?,
         [
@@ -279,8 +378,6 @@ async fn jobs_that_a_node_release_left_go_on_once() -> TestResult {
             "Workflow:0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c2-resume-1",
             "Workflow:active",
             "Workflow:delayed",
-            "Workflow:repeat:d724799d249befa3da50e6321ab78725",
-            "Workflow:repeat:d724799d249befa3da50e6321ab78725:1798110600000",
         ]
     );
     assert_eq!(node.ids_in("Telemetry:active").await?, ["logs-running"]);
@@ -289,6 +386,136 @@ async fn jobs_that_a_node_release_left_go_on_once() -> TestResult {
     server.look().await?;
     node.server(&pool).look().await?;
     assert_eq!(queued(&pool).await?, jobs);
+    Ok(())
+}
+
+/// The runs queued late, by their keys: what each job holds.
+async fn late_runs(pool: &PgPool) -> Result<Vec<(String, Value)>, sqlx::Error> {
+    let queued = queued(pool).await?.into_iter();
+    let late = queued.filter(|(key, _)| key.starts_with("repeat:"));
+    Ok(late.map(|(key, (_, payload))| (key, payload)).collect())
+}
+
+/// A time that came while no server ran is one that the queue of a Node.js release still names. A
+/// workflow goes on from there. A job of the server itself runs once for it, unless it has run
+/// since or runs every minute.
+#[tokio::test]
+async fn what_was_due_while_no_server_ran_is_run_for_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let url = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+    let node = NodeValkey::with_recorded_jobs(&url).await?;
+    database_of(&node, &pool, "Scheduled").await?;
+    let (passed, before) = (minutes_from_now(-10), minutes_from_now(-20));
+    let to_come = minutes_from_now(10);
+    let weekly = ("Test:Weekly", "21 31 8 * * 1");
+    let has_run = ("Test:HasRun", "0 8 * * *");
+    let not_yet = ("Test:NotYet", "0 9 * * *");
+    let every_minute = ("Test:EveryMinute", "40 * * * * *");
+    let elsewhere = ("Test:Elsewhere", "0 8 * * *");
+    for (queue, schedule, due_at) in [
+        ("Worker", weekly, passed),
+        // Another one of the same job, as from before its schedule was changed.
+        ("WorkerCritical", weekly, before),
+        ("WorkerNotifications", has_run, passed),
+        ("WorkerCritical", not_yet, to_come),
+        ("Worker", every_minute, passed),
+        ("Worker", elsewhere, passed),
+    ] {
+        node.schedule(queue, schedule, due_at).await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "ou_scheduled_job_runs"
+               ("job_name", "attempted_at", "outcome", "updated_at")
+           VALUES ('Test:HasRun', $1, 'success', NOW()), ('Test:Weekly', $2, 'success', NOW())"#,
+    )
+    .bind(minutes_from_now(-9))
+    .bind(minutes_from_now(-60 * 24 * 7))
+    .execute(&pool)
+    .await?;
+
+    let jobs = [weekly, has_run, not_yet, every_minute];
+    let handed_over = Arc::<HandedOver>::default();
+    node.server_with(&pool, &jobs, &handed_over).look().await?;
+
+    let late = late_runs(&pool).await?;
+    let expected = json!({
+        "jobName": "Test:Weekly", "isScheduledRun": true, "isLate": true, "data": {},
+        "dueAt": passed.to_rfc3339(),
+    });
+    let key = format!("repeat:Test:Weekly:{}", passed.timestamp_millis());
+    assert_eq!(late, [(key, expected)]);
+    let recorded = DateTime::from_timestamp_millis(1_798_110_600_000).ok_or("a time")?;
+    let workflow = (node.id("a1"), "*/5 * * * *".to_string(), recorded);
+    assert_eq!(
+        *handed_over.schedules.lock(),
+        std::slice::from_ref(&workflow)
+    );
+    // Another process may run the job that this one does not know.
+    let next_run = format!("repeat:Test-Elsewhere:{}", passed.timestamp_millis());
+    let left = [
+        "Worker:repeat:Test-Elsewhere".to_string(),
+        format!("Worker:{next_run}"),
+        "Test-Elsewhere".to_string(),
+        next_run,
+    ];
+    assert_eq!(node.schedules_left().await?, left);
+
+    // Another server finds nothing to run for, also once the job is over and gone.
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    node.server_with(&pool, &jobs, &handed_over).look().await?;
+    assert_eq!(late_runs(&pool).await?, []);
+    assert_eq!(*handed_over.schedules.lock(), [workflow]);
+    Ok(())
+}
+
+/// While a server of a Node.js release still runs, its schedules are its own. One that cannot be
+/// kept here yet stays in its queue for the next look, and keeps no other back.
+#[tokio::test]
+async fn a_schedule_is_left_where_it_is_until_it_can_be_taken_over() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let url = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+    // A database of its own: a worker there is one of any test's.
+    let node = NodeValkey::with_recorded_jobs(&format!("{url}/13")).await?;
+    database_of(&node, &pool, "Scheduled").await?;
+    let daily = ("Test:Daily", "0 8 * * *");
+    node.schedule("Worker", daily, minutes_from_now(-10))
+        .await?;
+    let is_named = async |name: &str| -> TestResult {
+        let client = CustomCommand::new_static("CLIENT", ClusterHash::Random, false);
+        let named = vec!["SETNAME".to_string(), name.to_string()];
+        let _: () = node.valkey.client().custom(client, named).await?;
+        Ok(())
+    };
+
+    let handed_over = Arc::new(HandedOver {
+        is_down: Mutex::new(true),
+        ..HandedOver::default()
+    });
+    let mut server = node.server_with(&pool, &[daily], &handed_over);
+    is_named("bull:V29ya2Zsb3c=:w:18.7.6").await?;
+    let before = node.schedules_left().await?;
+    server.look().await?;
+    assert_eq!(node.schedules_left().await?, before);
+    assert_eq!(late_runs(&pool).await?, []);
+
+    is_named("").await?;
+    let error = server.look().await.err().ok_or("the workflow's was kept")?;
+    assert_eq!(error.message(), "the database is away");
+    assert_eq!(late_runs(&pool).await?.len(), 1);
+    let left = node.schedules_left().await?;
+    assert!(
+        left.iter().all(|key| !key.contains("Test-Daily")),
+        "{left:?}"
+    );
+    assert_eq!(left.len(), 4, "{left:?}");
+
+    *handed_over.is_down.lock() = false;
+    server.look().await?;
+    assert_eq!(handed_over.schedules.lock().len(), 1);
+    assert_eq!(node.schedules_left().await?, Vec::<String>::new());
+    assert_eq!(late_runs(&pool).await?.len(), 1);
     Ok(())
 }
 
@@ -371,7 +598,7 @@ async fn a_record_whose_create_came_to_no_end_is_found_once() -> TestResult {
     });
     seed_row(&pool, &project, "AlertFeed", entry).await?;
 
-    let mut server = Cutover::new(test_deps(pool.clone()), Arc::clone(&queue) as _);
+    let mut server = Cutover::new(test_deps(pool.clone()), Arc::clone(&queue) as _, None);
     server.look().await?;
     let record = WorkspaceRecord::new(project, WorkspaceEventType::Alert, unfinished.clone());
     let key = record_created_follow_up_key(&record).ok_or("an alert has a follow-up job")?;
@@ -411,7 +638,7 @@ async fn node_used_until(pool: &PgPool, at: DateTime<Utc>) -> TestResult {
 async fn a_first_start_that_does_not_find_the_queues_says_so_and_what_to_do() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let queue = Arc::new(PgQueueBackend::new(pool.clone()));
-    let server = Cutover::new(test_deps(pool.clone()), queue);
+    let server = Cutover::new(test_deps(pool.clone()), queue, None);
     // This server made the database.
     assert_eq!(server.what_is_left(None, false).await?, None);
 
