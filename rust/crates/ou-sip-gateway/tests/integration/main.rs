@@ -4,6 +4,7 @@
 mod common;
 
 mod asterisk;
+mod endings;
 mod gateway;
 mod in_call;
 mod inbound;

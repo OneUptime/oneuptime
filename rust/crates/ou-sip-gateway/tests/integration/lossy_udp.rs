@@ -50,7 +50,10 @@ async fn page(system: &TelephoneSystem) -> Result<SipCallResult, TestError> {
 }
 
 /// Calls somebody for a caller, who stays on the line until `hangs_up`.
-async fn put_through(system: &TelephoneSystem, hangs_up: &CancellationToken) -> SipBridgeLegResult {
+pub(super) async fn put_through(
+    system: &TelephoneSystem,
+    hangs_up: &CancellationToken,
+) -> SipBridgeLegResult {
     let caller = RtpSession::new();
     client(system)
         .dial_bridge_leg(SipBridgeLegInput {

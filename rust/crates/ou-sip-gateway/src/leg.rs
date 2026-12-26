@@ -57,6 +57,8 @@ pub(crate) enum Rung {
     NothingHeard,
     /// Somebody picked up, but the two ends have no sound in common. They were hung up on.
     NoSound { status: u16, why: String },
+    /// The connection to the telephone system broke.
+    ConnectionLost,
 }
 
 /// What the requests of one call share, and the way they take.
@@ -177,6 +179,8 @@ impl Leg {
         let line = Line {
             messages: call.transport.subscribe(),
             given: AnswersGiven::new(&call.timers),
+            is_connected: true,
+            keeps_open_at: Instant::now() + call.timers.keeps_open_every,
             call: Arc::new(call),
             in_call: InCall::placed(sound),
             ring_time,
@@ -253,6 +257,8 @@ enum Event {
     HungUp,
     /// Nobody wants the call any more.
     NotWanted,
+    /// The connection to the telephone system broke.
+    Lost,
     TimeIsUp,
 }
 
@@ -270,6 +276,9 @@ struct Line {
     answers: Vec<Confirmed>,
     /// Whether nobody is on the line any more.
     is_over: bool,
+    is_connected: bool,
+    /// When the connection is to be used again, if nothing else does.
+    keeps_open_at: Instant,
     is_wanted: bool,
     /// Cancelled when the call is dropped.
     over: CancellationToken,
@@ -394,6 +403,7 @@ impl Line {
                 }
                 Event::Answered(answer) => return Ok(Ok(answer)),
                 Event::HungUp => {}
+                Event::Lost => return Ok(Err(Rung::ConnectionLost)),
                 Event::NotWanted => return Ok(Err(Rung::NobodyPickedUp)),
                 Event::TimeIsUp if !is_ringing => return Ok(Err(Rung::NothingHeard)),
                 Event::TimeIsUp => break,
@@ -411,7 +421,9 @@ impl Line {
                     return Ok(Err(Rung::NobodyPickedUp));
                 }
                 Event::Answered(answer) => return Ok(Ok(answer)),
-                Event::NotWanted | Event::TimeIsUp => return Ok(Err(Rung::NobodyPickedUp)),
+                Event::NotWanted | Event::Lost | Event::TimeIsUp => {
+                    return Ok(Err(Rung::NobodyPickedUp));
+                }
                 Event::IsHeard | Event::HungUp => {}
             }
         }
@@ -462,11 +474,15 @@ impl Line {
         }
     }
 
-    /// Keeps a call that was picked up until either side hangs up.
+    /// Keeps a call that was picked up until either side hangs up, or its connection breaks.
     async fn talk(&mut self) {
         loop {
             match self.go_on(None).await {
                 Event::HungUp => return,
+                Event::Lost => {
+                    self.hung_up.cancel();
+                    return;
+                }
                 Event::NotWanted => {
                     // The first who was confirmed is the one who picked up.
                     if let Some(tag) = self.answers.first().map(|answer| answer.tag.clone()) {
@@ -483,7 +499,7 @@ impl Line {
     /// Answers the telephone system until something has come; whether that was before `until`.
     async fn answers_until(&mut self, until: Instant) -> bool {
         match self.go_on(Some(until)).await {
-            Event::TimeIsUp => false,
+            Event::TimeIsUp | Event::Lost => false,
             Event::Answered(answer) => {
                 self.confirm(&answer).await;
                 true
@@ -506,6 +522,12 @@ impl Line {
                     self.is_wanted = false;
                     return Event::NotWanted;
                 }
+                () = self.call.transport.closed(), if self.is_connected => {
+                    self.is_connected = false;
+                    // Nobody answers it any more.
+                    self.open = None;
+                    return Event::Lost;
+                }
                 () = async {
                     match until {
                         Some(until) => sleep_until(until).await,
@@ -516,6 +538,10 @@ impl Line {
                     if let Some(open) = &self.open {
                         self.call.send(&open.unanswered).await;
                     }
+                }
+                () = sleep_until(self.keeps_open_at), if !self.call.transport.is_udp() => {
+                    self.call.send(b"\r\n\r\n").await;
+                    self.keeps_open_at = Instant::now() + self.call.timers.keeps_open_every;
                 }
             }
         }

@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::calls::CallsInProgress;
 use crate::js;
 use crate::leg::{Call, Leg, RingTime, Rung};
-use crate::rtp::{bridge_rtp_sessions, RtpSession};
+use crate::rtp::{bridge_rtp_sessions, nobody_speaks, RtpSession};
 use crate::sip_message::{contains_sip_ctl, serialize_sip_request};
 use crate::sound::Sound;
 use crate::talk::{Keypad, Keys, Talk};
@@ -39,6 +39,8 @@ const WAITS_FOR_A_PORT: Duration = Duration::from_secs(60);
 
 /// The same for a call that brings a caller, who is on the line already, to somebody.
 const WAITS_WITH_A_CALLER: Duration = Duration::from_secs(5);
+
+const CONNECTION_LOST: &str = "The connection to the telephone system broke while the phone rang.";
 
 /// For how long a call that pages somebody stays on hold.
 const STAYS_ON_HOLD_FOR: Duration = Duration::from_secs(120);
@@ -226,12 +228,23 @@ pub struct PingResult {
     pub reason: String,
 }
 
-/// What a final status other than 2xx means for a call.
+/// What a final status other than 2xx means for a call. Somebody who declines it (603) does not
+/// answer, and a number that nobody has (404, 484, 604) is one to correct.
 fn outcome_of(status: u16) -> CallOutcome {
     match status {
         486 | 600 => CallOutcome::Busy,
-        480 | 408 | 404 => CallOutcome::NoAnswer,
+        480 | 408 | 603 => CallOutcome::NoAnswer,
         _ => CallOutcome::Failed,
+    }
+}
+
+/// Why the telephone system did not put a call through.
+fn refusal(status: u16, reason: &str) -> String {
+    let said = js::trim_string(&format!("SIP {status} {reason}"));
+    match status {
+        404 | 484 | 604 => format!("{said}: the telephone system does not know this number."),
+        603 => format!("{said}: the call was declined."),
+        _ => said,
     }
 }
 
@@ -507,7 +520,7 @@ impl SipClient {
         match rung {
             Rung::PickedUp => {}
             Rung::Refused { status, reason } => {
-                let why = js::trim_string(&format!("SIP {status} {reason}"));
+                let why = refusal(status, &reason);
                 return Ok(not_spoken(outcome_of(status), status, why, 0));
             }
             Rung::NotSignedIn(status) => {
@@ -516,6 +529,10 @@ impl SipClient {
             }
             Rung::NoSound { status, why } => {
                 return Ok(not_spoken(CallOutcome::Failed, status, why, 0));
+            }
+            Rung::ConnectionLost => {
+                let why = CONNECTION_LOST.to_string();
+                return Ok(not_spoken(CallOutcome::Failed, 0, why, waited));
             }
             Rung::NobodyPickedUp => {
                 let why = "SIP INVITE ring timeout.".to_string();
@@ -628,6 +645,10 @@ impl SipClient {
                 tracing::warn!("The call to {} is ended: {why}", input.to);
                 return ended(BridgeStatus::Failed, status);
             }
+            Ok(Rung::ConnectionLost) => {
+                tracing::warn!("The call to {} is ended: {CONNECTION_LOST}", input.to);
+                return ended(BridgeStatus::Failed, 500);
+            }
             Ok(Rung::NobodyPickedUp) => return ended(BridgeStatus::NoAnswer, 408),
             Ok(Rung::NothingHeard) => {
                 tracing::warn!("{}", self.silence(ring_time.silent_for));
@@ -638,9 +659,14 @@ impl SipClient {
 
         let answered_at = Instant::now();
         let _bridge = bridge_rtp_sessions(input.caller_rtp, &rtp);
+        let silent_for = self.endpoint.timers.silent_for;
         let caller_hung_up = tokio::select! {
             () = abort.cancelled() => true,
             () = leg.hung_up() => false,
+            () = nobody_speaks(input.caller_rtp, &rtp, silent_for) => {
+                tracing::warn!("The call to {} is ended: nobody was heard for {} seconds", input.to, silent_for.as_secs());
+                false
+            }
         };
         SipBridgeLegResult {
             duration_seconds: js::rounded_seconds(answered_at.elapsed()).max(1),
@@ -667,8 +693,9 @@ mod tests {
         assert_eq!(outcome_of(486), CallOutcome::Busy);
         assert_eq!(outcome_of(600), CallOutcome::Busy);
         assert_eq!(outcome_of(480), CallOutcome::NoAnswer);
-        assert_eq!(outcome_of(404), CallOutcome::NoAnswer);
         assert_eq!(outcome_of(408), CallOutcome::NoAnswer);
+        assert_eq!(outcome_of(603), CallOutcome::NoAnswer);
+        assert_eq!(outcome_of(404), CallOutcome::Failed);
         assert_eq!(outcome_of(503), CallOutcome::Failed);
         assert_eq!(status_of(486), BridgeStatus::Busy);
         assert_eq!(status_of(408), BridgeStatus::NoAnswer);

@@ -19,6 +19,11 @@ pub struct SipTimers {
     pub longest_pause: Duration,
     /// For how long an answer is waited for (64 times T1).
     pub waits_for: Duration,
+    /// How often something is sent over the connection of a call, which others may take for unused
+    /// and close (RFC 5626, 3.5.1).
+    pub keeps_open_every: Duration,
+    /// For how long nobody may be heard in a conversation.
+    pub silent_for: Duration,
 }
 
 impl Default for SipTimers {
@@ -27,6 +32,8 @@ impl Default for SipTimers {
             sends_again_after: Duration::from_millis(500),
             longest_pause: Duration::from_secs(4),
             waits_for: Duration::from_secs(32),
+            keeps_open_every: Duration::from_secs(30),
+            silent_for: Duration::from_secs(5 * 60),
         }
     }
 }
