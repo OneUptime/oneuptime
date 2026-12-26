@@ -590,20 +590,13 @@ impl PgRunbookStore {
                 .map(ToOwned::to_owned);
         }
 
-        // Hydrate inputs, trigger, secret_variable_names from parent execution if present.
+        // Hydrate inputs and trigger from parent execution if present.
         let mut inputs = Value::Object(Map::new());
         let mut trigger = None;
-        let mut secret_variable_names = Vec::new();
         if let Some(exec_id) = runbook_execution_id {
             if let Some(exec) = self.get_execution(exec_id).await? {
                 inputs = Value::Object(exec.inputs);
                 trigger = exec.trigger_type.map(String::from);
-                secret_variable_names = exec
-                    .step_executions
-                    .into_iter()
-                    .find(|state| stored_step_id(&state.step.id) == step_id)
-                    .map(|state| state.step.secret_variable_names)
-                    .unwrap_or_default();
             }
         }
 
@@ -622,7 +615,6 @@ impl PgRunbookStore {
             status,
             script: row.try_get("script")?,
             payload,
-            secret_variable_names,
             inputs,
             trigger,
             timeout_in_ms: u64::try_from(timeout_i32.max(1)).unwrap_or(30_000),

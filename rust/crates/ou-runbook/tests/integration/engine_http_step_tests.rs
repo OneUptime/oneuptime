@@ -40,7 +40,6 @@ fn http_step(payload: Value) -> RunbookStep {
         script: String::new(),
         payload,
         runner_id: None,
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 5_000,
         continue_on_error: false,

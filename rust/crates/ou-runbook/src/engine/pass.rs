@@ -370,7 +370,6 @@ impl Pass<'_> {
             status: RunnerJobStatus::Pending,
             script: step.script.clone(),
             payload: step.payload.clone(),
-            secret_variable_names: step.secret_variable_names.clone(),
             inputs: Value::Object(self.run.inputs.clone()),
             trigger: self.run.trigger_type.clone().map(String::from),
             timeout_in_ms,

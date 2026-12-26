@@ -21,9 +21,9 @@ use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
-    RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerJobOrigin, RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
-    DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
+    RunbookStep, RunbookStepType, RunbookVariableRecord, RunnerCapabilitySet, RunnerConfig,
+    RunnerConnectionStatus, RunnerJobOrigin, RunnerJobStatus, RunnerRuntime, ServerSecurityConfig,
+    StepRunnerResolution, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -196,7 +196,7 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
     let store = pg_server.store();
     let router = pg_server.router();
 
-    // Seed Runner, RunbookSecret, ExternalMcpServer, TelemetryIngestionKey, and Runbook in PG.
+    // Seed Runner, RunbookVariable, ExternalMcpServer, TelemetryIngestionKey, and Runbook in PG.
     let runner_id = Uuid::new_v4();
     let runner_key = "pg-runner-secret-key-999";
     store
@@ -222,17 +222,20 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
         .await?;
 
     let secret_value = "SUPER_SECRET_DB_TOKEN_ABC123";
-    sqlx::query(
-        r#"
-        INSERT INTO "RunbookSecret" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretValue", "isAvailableToGlobalRunners")
-        VALUES ($1, NOW(), NOW(), 1, $2, 'DB_TOKEN', $3, false)
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(secret_value)
-    .execute(&pool)
-    .await?;
+    store
+        .upsert_runbook_variable(&RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: None,
+            name: "DB_TOKEN".to_string(),
+            is_secret: true,
+            value: None,
+            secret_value: Some(secret_value.to_string()),
+            is_available_to_global_runners: false,
+            allow_all_project_runners: false,
+            runner_ids: vec![runner_id],
+        })
+        .await?;
 
     let ingest_token = "otel-ingest-token-xyz789";
     sqlx::query(
@@ -262,10 +265,9 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
                 id: "step-bash".to_string(),
                 name: "Run restart script".to_string(),
                 step_type: RunbookStepType::Bash.into(),
-                script: "echo token={{variables.DB_TOKEN}}".to_string(),
+                script: "echo token={{global.variables.DB_TOKEN}}".to_string(),
                 payload: json!({}),
                 runner_id: Some(runner_id),
-                secret_variable_names: vec!["DB_TOKEN".to_string()],
                 claim_timeout_ms: Some(60_000),
                 timeout_in_ms: 30_000,
                 continue_on_error: false,
@@ -370,7 +372,7 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
     let sent = store.latest_step_job(exec_id, "step-bash").await?;
     assert_eq!(sent.map(|job| job.status), Some(RunnerJobStatus::Pending));
 
-    // 4. Runner heartbeat, atomic PG FOR UPDATE SKIP LOCKED claim (resolving RunbookSecret), job heartbeat, and result submission.
+    // 4. Runner heartbeat, atomic PG FOR UPDATE SKIP LOCKED claim (resolving RunbookVariable), job heartbeat, and result submission.
     let (status, _) = send_json(
         &router,
         Method::POST,
@@ -2246,7 +2248,6 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
                 script: String::new(),
                 payload: json!({}),
                 runner_id: None,
-                secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: 30_000,
                 continue_on_error: false,

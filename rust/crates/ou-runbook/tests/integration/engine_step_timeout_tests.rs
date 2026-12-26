@@ -27,7 +27,6 @@ fn step(step_type: RunbookStepType, timeout_in_ms: u64) -> RunbookStep {
         script: "echo hi".to_string(),
         payload: json!({}),
         runner_id: Some(Uuid::new_v4()),
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms,
         continue_on_error: false,
@@ -240,10 +239,9 @@ async fn step_stuck_after_is_preserved_and_overall_and_lease_timeouts_are_enforc
 
     // Runner claims the job at t0 + 2m with 60s execution timeout, and keeps heartbeating!
     let t_claim = t0 + ChronoDuration::minutes(2);
-    let (claimed, _) = engine
+    let claimed = engine
         .claim_next_runner_job(
             runner_id,
-            false,
             false,
             &[ou_runbook::RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],
@@ -307,10 +305,9 @@ async fn step_stuck_after_is_preserved_and_overall_and_lease_timeouts_are_enforc
         .start_execution(start_request(rb2_id, project_id), t0)
         .await?;
     let _ = engine.run_execution(exec2.id, t0).await?;
-    let (claimed2, _) = engine
+    let claimed2 = engine
         .claim_next_runner_job(
             runner_id,
-            false,
             false,
             &[ou_runbook::RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],

@@ -6,7 +6,7 @@ use chrono::Utc;
 use ou_config::EnvSource;
 use ou_runbook::{
     ClaimedRunnerJob, CodeFixBackendClient, ExternalMcpServerConfig, PreparedJobVariables,
-    RegisteredKubernetesAiAgent, RegisteredResourceAiAgent, RegisteredRunner, ResolvedJobSecrets,
+    RegisteredKubernetesAiAgent, RegisteredResourceAiAgent, RegisteredRunner,
     ResolvedRunbookVariable, Runbook, RunbookExecutionEngine, RunbookServerState, RunbookStepType,
     RunbookVariableRecord, RunbookVariableReference, RunbookVariableResolution,
     RunbookVariableScope, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
@@ -89,7 +89,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
     let ingest_key = format!("srv-ingest-key-{}", Uuid::new_v4());
     let webhook_secret = format!("srv-webhook-secret-{}", Uuid::new_v4());
     let resolved_secret = format!("srv-resolved-secret-{}", Uuid::new_v4());
-    let project_secret = format!("srv-project-secret-{}", Uuid::new_v4());
 
     let runner = RegisteredRunner {
         id: runner_id,
@@ -181,7 +180,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         status: RunnerJobStatus::Claimed,
         script: "echo {{global.variables.DB_TOKEN}}".to_string(),
         payload: json!({}),
-        secret_variable_names: vec!["DB_TOKEN".to_string()],
         inputs: json!({}),
         trigger: Some("Manual".to_string()),
         timeout_in_ms: 30_000,
@@ -190,12 +188,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         lease_expires_at: None,
         resolved_secret_values: vec![resolved_secret.clone()],
         result: None,
-    };
-
-    let resolved = ResolvedJobSecrets {
-        script: format!("echo {resolved_secret}"),
-        payload: json!({ "password": resolved_secret }),
-        secret_values: vec![resolved_secret.clone()],
     };
 
     let variable_secret = format!("var-secret-{}", Uuid::new_v4());
@@ -234,7 +226,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
     let (engine, _queue) = RunbookExecutionEngine::in_memory();
     let engine = Arc::new(engine);
     engine.upsert_runbook(runbook.clone());
-    engine.set_project_secret(project_id, "DB_PASSWORD", project_secret.clone());
     engine.upsert_runbook_variable(variable_record.clone());
     engine.upsert_job(runner_job.clone(), Some(runner_id));
 
@@ -253,7 +244,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         ingest_key.as_str(),
         webhook_secret.as_str(),
         resolved_secret.as_str(),
-        project_secret.as_str(),
         variable_secret.as_str(),
     ];
 
@@ -288,11 +278,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
             "RunnerJob",
             format!("{runner_job:?}"),
             format!("{runner_job:#?}"),
-        ),
-        (
-            "ResolvedJobSecrets",
-            format!("{resolved:?}"),
-            format!("{resolved:#?}"),
         ),
         (
             "RunbookExecutionEngine",
@@ -357,7 +342,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         outputs[6].1.contains(&job_id.to_string())
             && outputs[6].1.contains("resolved_secret_count: 1")
     );
-    assert!(outputs[7].1.contains("secret_count: 1"));
-    assert!(outputs[8].1.contains("project_secret_count: 1"));
+    assert!(outputs[7].1.contains("runbook_variable_count: 1"));
     Ok(())
 }
