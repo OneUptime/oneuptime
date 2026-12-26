@@ -3,7 +3,9 @@
 use crate::otlp_bridge::DEFAULT_TELEMETRY_RETENTION_DAYS;
 use ou_config::js;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use ou_telemetry::inventory::SHORT_TEXT_MAX_LENGTH;
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::retention_edition::RetentionOverrides;
@@ -49,6 +51,7 @@ pub async fn find_or_create_cluster(
         .take(40)
         .collect();
     let slug = format!("{readable}-{}", &id.simple().to_string()[..8]);
+    let mut transaction = pool.begin().await?;
     let made = sqlx::query(
         r#"INSERT INTO "KubernetesCluster"
              ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
@@ -59,15 +62,20 @@ pub async fn find_or_create_cluster(
     .bind(project_id)
     .bind(name)
     .bind(&slug)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
+    let id = id.to_string();
+    if made.rows_affected() > 0 {
+        queue_rules_of_discovered_resource(&mut transaction, "KubernetesCluster", project_id, &id)
+            .await?;
+    }
+    transaction.commit().await?;
     if made.rows_affected() == 0 {
         // Another request made it first: its row is the cluster.
         return find_cluster(pool, project_id, name)
             .await?
             .ok_or(sqlx::Error::RowNotFound);
     }
-    let id = id.to_string();
     // Its feed says how it came, as `KubernetesClusterService` wrote it, and its project's label
     // and owner rules are applied (`onCreateSuccess`).
     write_discovered_line_in(pool, "KubernetesCluster", &id).await;

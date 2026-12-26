@@ -1,4 +1,6 @@
+use super::queued::{end_job, RulesJobHooks};
 use super::*;
+use ou_db_pg::hooks::and_failed;
 
 // ============================================================================
 // What a run writes
@@ -1100,7 +1102,7 @@ pub fn kinds_ruled_on_create() -> impl Iterator<Item = &'static RuledResource> {
 /// # Errors
 ///
 /// The first thing that goes wrong, which is logged too: what was added before it stays, and the
-/// other rules are applied all the same.
+/// other rules are applied all the same. The job queued with the resource tries again.
 pub async fn apply_rules_to_new_resource(
     pool: &PgPool,
     service: &PgService,
@@ -1143,9 +1145,10 @@ pub async fn apply_rules_to_new_resource(
                 "Error applying {} {rules} rules: {error}",
                 kind.noun,
             );
-            all_applied = all_applied.and(Err(error));
+            all_applied = and_failed(all_applied, error);
         }
     }
+    end_job(pool, kind, (project_id, id), &all_applied).await;
     all_applied
 }
 
@@ -1318,7 +1321,8 @@ pub(super) fn installed_rules() -> Option<NewResourceRules> {
 }
 
 /// Applies its project's rules to the row `id` of `table` that ingest or discovery has just
-/// created in `project_id` with SQL of its own: through the server's service where it was
+/// created in `project_id` with SQL of its own, and with it the job that applies them otherwise
+/// ([`super::queue_rules_of_discovered_resource`]): through the server's service where it was
 /// installed ([`install_new_resource_rules`]), else through rules over `pool`
 /// ([`NewResourceRules::over`]). A table whose rules this engine does not apply is passed over.
 /// Never fails the ingest: what goes wrong is logged.
@@ -1344,7 +1348,8 @@ pub async fn apply_rules_to_discovered_resource(
 
 /// Registers [`NewResourceRuleHooks`] for the kinds of [`kinds_ruled_on_create`], after the hooks
 /// each table has of its own and after the additional hooks registered before them: their rules
-/// run once their feed says how they came ([`crate::resource_feeds`]).
+/// run once their feed says how they came ([`crate::resource_feeds`]). Every kind but a monitor
+/// has a job queued with it that applies them otherwise ([`super::APPLY_RULES_JOB`]).
 pub fn register_new_resource_rule_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
@@ -1358,6 +1363,9 @@ pub fn register_new_resource_rule_hooks(
                 postgres: deps.postgres.clone(),
             }),
         )?;
+    }
+    for kind in RULED_RESOURCES {
+        registry.register_additional(kind.table, Arc::new(RulesJobHooks { kind }))?;
     }
     Ok(())
 }

@@ -351,6 +351,15 @@ impl StepFailure for sqlx::Error {}
 
 impl StepFailure for String {}
 
+/// What two steps came to, the second of which failed with `error`: the failure of the first, but
+/// not where that was refused and this one may pass.
+pub fn and_failed(first: Result<(), DbError>, error: DbError) -> Result<(), DbError> {
+    match first {
+        Err(first) if !first.is_refusal() || error.is_refusal() => Err(first),
+        _ => Err(error),
+    }
+}
+
 /// Whether a step of a create failed and is left to do, once everything else is done.
 #[derive(Debug, Default)]
 pub struct StepsLeft(AtomicBool);
@@ -1771,5 +1780,22 @@ mod registry_tests {
             .register_additional("UserIncomingCallNumber", Arc::new(NoopHook))
             .is_ok());
         assert!(reg.get("UserIncomingCallNumber").is_some());
+    }
+
+    /// Of two failures the one that may pass at another try is said, else the first.
+    #[test]
+    fn a_step_that_was_refused_does_not_hide_a_failure_that_may_pass() {
+        let refused = |why: &str| DbError::BadData(why.to_string());
+        let failed = |why: &str| DbError::Database(why.to_string());
+        let said = |both: Result<(), DbError>| both.err().map(|error| error.to_string());
+        for (first, second) in [
+            (Ok(()), failed("said")),
+            (Err(refused("not said")), failed("said")),
+            (Err(failed("said")), refused("not said")),
+            (Err(failed("said")), failed("not said")),
+            (Err(refused("said")), refused("not said")),
+        ] {
+            assert_eq!(said(and_failed(first, second)).as_deref(), Some("said"));
+        }
     }
 }

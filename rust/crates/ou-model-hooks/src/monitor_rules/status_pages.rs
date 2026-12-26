@@ -15,6 +15,7 @@ use crate::rule_matching::RuleQuestions;
 use crate::rule_patterns::{Matched, RulePatternHooks};
 use crate::service_references::table_named;
 use async_trait::async_trait;
+use ou_db_pg::hooks::and_failed;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, PgService, UpdateBy,
@@ -241,7 +242,7 @@ impl PageRules {
                             id_of(rule, "_id").unwrap_or_default(),
                             self.record_table,
                         );
-                        all_synced = all_synced.and(Err(error));
+                        all_synced = and_failed(all_synced, error);
                     }
                 }
             }

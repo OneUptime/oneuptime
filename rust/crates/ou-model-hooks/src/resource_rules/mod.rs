@@ -6,7 +6,8 @@
 //!   enabled rule of its project, the label rules first, then the owner rules, which read what
 //!   the label rules added. [`NewResourceRuleHooks`] apply them to what is created through a
 //!   table; ingest and discovery, which create resources with SQL of their own, call it for each
-//!   resource they create;
+//!   resource they create. A job that is queued with the resource does it where they did not get
+//!   to it ([`APPLY_RULES_JOB`]);
 //! - by Run now ([`run_resource_pass`], `applyRulesToExistingResource`, run by `RuleRunner`): one
 //!   rule, applied to the resources of its kind that are there already. A rule fires when a
 //!   resource is created, so one written later never reaches the resources before it.
@@ -59,10 +60,12 @@ pub(super) use std::sync::{Arc, RwLock};
 pub(super) use uuid::Uuid;
 
 mod execution;
+mod queued;
 #[cfg(test)]
 mod tests;
 
 pub use execution::*;
+pub use queued::{apply_queued_rules, queue_rules_of_discovered_resource, APPLY_RULES_JOB};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

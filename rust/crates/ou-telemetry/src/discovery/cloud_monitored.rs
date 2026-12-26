@@ -14,10 +14,12 @@ use crate::service_resolution::TelemetryServiceResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
@@ -904,7 +906,8 @@ async fn create_row(
     listed: Option<&ListedColumns>,
 ) -> Result<Uuid, sqlx::Error> {
     let some = |value: &str| Some(short_text(value)).filter(|value| !value.is_empty());
-    sqlx::query_scalar(
+    let mut transaction = pool.begin().await?;
+    let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "CloudResource"
              ("projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
               "otelCollectorStatus", "lastSeenAt", "cloudProvider", "cloudResourceType",
@@ -933,8 +936,17 @@ async fn create_row(
     .bind(listed.map(|columns| columns.endpoints.clone()))
     .bind(listed.map(|columns| columns.fingerprint.clone()))
     .bind(listed.is_some())
-    .fetch_one(pool)
-    .await
+    .fetch_one(&mut *transaction)
+    .await?;
+    queue_rules_of_discovered_resource(
+        &mut transaction,
+        "CloudResource",
+        &project.to_string(),
+        &id.to_string(),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(id)
 }
 
 /// `recordInventoryListing`: a resource an inventory listed is alive - listed is alive, so one
@@ -944,7 +956,7 @@ async fn create_row(
 /// arrive in another shape wrote theirs. A listing is a reading, not an edit: no feed line, no
 /// hooks.
 pub async fn record_listing(
-    pool: &PgPool,
+    executor: impl PgExecutor<'_>,
     id: Uuid,
     resource: &MonitoredResource,
     listed: &ListedColumns,
@@ -976,7 +988,7 @@ pub async fn record_listing(
     .bind(&listed.endpoints)
     .bind(&listed.fingerprint)
     .bind(listed_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

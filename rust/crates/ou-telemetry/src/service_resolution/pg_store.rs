@@ -1,6 +1,8 @@
 use super::*;
 use ou_db_pg::announce_insert;
 use ou_model_hooks::owner_feeds::record_automatic_assignments_in;
+use sqlx::postgres::PgArguments;
+use sqlx::query::QueryAs;
 
 /// The `Service` (and non-service resource) store in OneUptime's Postgres database.
 #[derive(Clone)]
@@ -467,10 +469,26 @@ impl PgTelemetryServiceStore {
         query.push(
             r#", 1, 'System') RETURNING "_id"::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#,
         );
-        query
-            .build_query_as::<ServiceRow>()
-            .fetch_one(&self.pool)
-            .await
+        self.insert(project_id, table, query.build_query_as())
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)
+    }
+
+    /// Writes a new resource of `table`, and with it the job that applies its project's rules
+    /// where [`Self::after_creating`] does not get to it: the row, unless there is one already.
+    async fn insert(
+        &self,
+        project_id: &str,
+        table: &str,
+        insert: QueryAs<'_, Postgres, ServiceRow, PgArguments>,
+    ) -> Result<Option<ServiceRow>, sqlx::Error> {
+        let mut transaction = self.pool.begin().await?;
+        let row = insert.fetch_optional(&mut *transaction).await?;
+        if let Some((id, ..)) = &row {
+            queue_rules_of_discovered_resource(&mut transaction, table, project_id, id).await?;
+        }
+        transaction.commit().await?;
+        Ok(row)
     }
 
     /// Lets discovery create at most `budget` databases a project
@@ -816,13 +834,14 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         }
         let color = SERVICE_COLORS[rand::thread_rng().gen_range(0..SERVICE_COLORS.len())];
         for name in names_of_a_new_service(&service_name) {
-            let created: Option<ServiceRow> = sqlx::query_as(CREATE_SQL)
+            let insert = sqlx::query_as::<Postgres, ServiceRow>(CREATE_SQL)
                 .bind(project_id)
                 .bind(&name)
                 .bind(Slug::get_slug(&name, Some(SERVICE_SLUG_MAX_LENGTH)))
                 .bind(&service_name)
-                .bind(color)
-                .fetch_optional(&self.pool)
+                .bind(color);
+            let created = self
+                .insert(project_id, "Service", insert)
                 .await
                 .map_err(|err| service_error(&service_name, err))?;
             if let Some(row) = created {

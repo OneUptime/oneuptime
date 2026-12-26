@@ -19,6 +19,7 @@ use crate::rule_criteria::{self, operator};
 use crate::rule_matching::RuleQuestions;
 use crate::service_references::table_named;
 use crate::{js, DashboardUrl};
+use ou_db_pg::hooks::and_failed;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Value};
@@ -384,7 +385,7 @@ impl SloMonitors {
                             tracing::error!(
                                 "the monitors of SLO {slo} could not be synced: {error}"
                             );
-                            all_synced = all_synced.and(Err(error));
+                            all_synced = and_failed(all_synced, error);
                         }
                     }
                 }
@@ -394,7 +395,7 @@ impl SloMonitors {
                 tracing::error!(
                     "the older label lists of SLOs could not become rules; monitor {monitor_id} is not let go of them this time: {error}"
                 );
-                all_synced = all_synced.and(Err(error));
+                all_synced = and_failed(all_synced, error);
             }
         }
         if asked.is_empty() {
@@ -427,7 +428,7 @@ impl SloMonitors {
                     tracing::error!(
                         "SLO {slo_id} could not be synced for monitor {monitor_id}: {error}"
                     );
-                    all_synced = all_synced.and(Err(error));
+                    all_synced = and_failed(all_synced, error);
                 }
             }
         }

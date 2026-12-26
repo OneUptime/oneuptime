@@ -37,7 +37,10 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     // Dedicated per-job overrides remain intact while domain crates own replaced on-call jobs (#14397 Finding 7).
     let (_stub, mut with_default) = WorkerRuntime::default_in_memory_executors();
     register_executors(&mut with_default, &deps);
-    let real = with_default.job_overrides();
+    // The jobs that are queued as they are needed are none of the catalog's.
+    let extra = with_default.extra_jobs();
+    let mut real = with_default.job_overrides();
+    real.retain(|name| extra.iter().all(|spec| spec.name != *name));
     assert_eq!(
         real,
         [

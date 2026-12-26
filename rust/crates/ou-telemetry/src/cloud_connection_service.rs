@@ -5,7 +5,9 @@
 
 use ou_db_pg::{announce_insert, Slug};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use rand::Rng;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -98,6 +100,7 @@ pub async fn ensure_cloud_connection_service(
     let service_name = unique_service_name(pool, &project_id, &base_name).await?;
     let slug = Slug::get_slug(&service_name, Some(100));
     let color = SERVICE_COLORS[rand::thread_rng().gen_range(0..SERVICE_COLORS.len())];
+    let mut transaction = pool.begin().await?;
     let service_id: String = sqlx::query_scalar(CREATE_SERVICE_SQL)
         .bind(&project_id)
         .bind(&service_name)
@@ -107,8 +110,11 @@ pub async fn ensure_cloud_connection_service(
             connection_name.as_deref(),
             &service_name,
         ))
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await?;
+    queue_rules_of_discovered_resource(&mut transaction, "Service", &project_id, &service_id)
+        .await?;
+    transaction.commit().await?;
     // Its feed says how it came, and its project's label and owner rules are applied
     // (`ServiceService.onCreateSuccess`).
     write_discovered_line_in(pool, "Service", &service_id).await;
