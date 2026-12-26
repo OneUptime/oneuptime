@@ -1236,6 +1236,11 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
     .await?;
     assert_eq!(default_fav.status, StatusCode::OK);
     assert_eq!(default_fav.header("content-type"), Some("image/png"));
+    // A picture of 500 by 500 with round corners, not a single dot.
+    assert_eq!(
+        default_fav.body.get(16..24),
+        Some(&[0, 0, 1, 0xF4, 0, 0, 1, 0xF4][..])
+    );
     assert_eq!(
         send(
             &router,

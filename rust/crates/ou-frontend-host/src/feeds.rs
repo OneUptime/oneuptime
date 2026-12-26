@@ -365,7 +365,9 @@ impl StatusPageRssFeedData {
             consider(ann.show_announcement_at.or(ann.created_at));
         }
         for ev in &self.scheduled_maintenances {
-            consider(ev.starts_at.or(ev.created_at));
+            // When it was announced. Its start is days ahead, and a feed that says it was built
+            // then looks unchanged to a reader until that day.
+            consider(ev.created_at.or(ev.starts_at));
         }
         latest.unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
     }

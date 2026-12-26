@@ -229,7 +229,7 @@ pub(crate) async fn shown_incidents(
                     Filter::Is("projectId", project_id),
                     Filter::Flag("isPublished", true),
                 ],
-                POSTED_AT_ASC,
+                POSTED_AT_DESC,
             ))
             .await?
     };

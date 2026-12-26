@@ -674,6 +674,16 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
             .seed_row(
                 "IncidentPublicNote",
                 json!({
+                    "_id": new_id(), "projectId": project, "incidentId": shown_inc,
+                    "note": "Something is wrong.", "postedAt": iso(now - Duration::minutes(45)),
+                    "isPublished": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "IncidentPublicNote",
+                json!({
                     "_id": pub_note, "projectId": project, "incidentId": shown_inc,
                     "note": "We are investigating.", "postedAt": iso(now - Duration::minutes(30)),
                     "isPublished": true,
@@ -959,8 +969,17 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         let active_incs = ov["activeIncidents"].as_array().ok_or("activeIncidents")?;
         assert_eq!(active_incs.len(), 2);
         assert!(active_incs.iter().all(|i| i["_id"] != private_inc && i["_id"] != other_scoped_inc));
-        // Only published incident public note returned.
-        assert_eq!(ov["incidentPublicNotes"].as_array().map(Vec::len), Some(1));
+        // Only published notes of an incident are given, the newest first.
+        let notes = |answer: &Value| -> Vec<String> {
+            answer["incidentPublicNotes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|note| note["note"].as_str().map(str::to_string))
+                .collect()
+        };
+        let newest_first = ["We are investigating.", "Something is wrong."];
+        assert_eq!(notes(&ov), newest_first);
         assert_eq!(ov["activeEpisodes"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["episodePublicNotes"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["scheduledMaintenanceEvents"].as_array().map(Vec::len), Some(1));
@@ -1029,6 +1048,7 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         .await?;
         assert_eq!(inc_list.status, StatusCode::OK);
         let inc_json = inc_list.json()?;
+        assert_eq!(notes(&inc_json), newest_first);
         assert_eq!(inc_json["historyInDays"], 14);
         assert_eq!(inc_json["incidentListMode"], "GroupedByEpisode");
         let incs = inc_json["incidents"].as_array().ok_or("incidents")?;
@@ -1051,6 +1071,7 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         .await?;
         assert_eq!(inc_detail.status, StatusCode::OK);
         let detail_json = inc_detail.json()?;
+        assert_eq!(notes(&detail_json), newest_first);
         assert_eq!(
             detail_json["partOfEpisodes"],
             json!([{ "_id": ep_id, "title": "Regional Outage Episode" }])
