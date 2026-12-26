@@ -21,7 +21,6 @@ use ou_security_connectors::google_secops::{
 };
 use ou_security_connectors::redaction::{redact_text, scrub};
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use url::form_urlencoded;
@@ -29,7 +28,6 @@ use uuid::Uuid;
 
 const GOOGLE_SECOPS_MAX_EVENTS_PER_REQUEST: usize = 100;
 const GOOGLE_SECOPS_MAX_BYTES_PER_REQUEST: usize = 900 * 1024;
-const GOOGLE_SECOPS_SEND_ATTEMPTS: usize = 3;
 const GOOGLE_SECOPS_TOKEN_SLACK: Duration = Duration::from_secs(60);
 const GOOGLE_SECOPS_DEFAULT_TOKEN_LIFETIME_SECS: f64 = 3600.0;
 const SPLUNK_DEFAULT_SOURCE_TYPE: &str = "oneuptime:security";
@@ -483,8 +481,37 @@ fn with_detail(said: String, answer: &DestinationAnswer) -> String {
     }
 }
 
+/// The errors Elasticsearch gives a document for its data stream, its index or the key, not for
+/// what the document holds.
+const ELASTIC_STREAM_ERRORS: [&str; 6] = [
+    "cluster_block_exception",
+    "index_closed_exception",
+    "index_not_found_exception",
+    "invalid_index_name_exception",
+    "security_exception",
+    "validation_exception",
+];
+
+/// What a person must put right when the data stream takes no document at all.
+fn describe_stream_refusal(status: u64, kind: &str, error: &str) -> String {
+    let said = if kind == "cluster_block_exception" {
+        format!("Elasticsearch lets nothing be written to the data stream (HTTP {status}). Remove the block on its index.")
+    } else if matches!(status, 401 | 403) {
+        format!("The API key cannot write to the data stream (HTTP {status}). Give it the create_doc privilege on the data stream.")
+    } else {
+        format!("The data stream takes no documents (HTTP {status}). Check its name, its index and its index template in Elasticsearch.")
+    };
+    if error.is_empty() {
+        said
+    } else {
+        format!("{said} {error}")
+    }
+}
+
 /// What Elasticsearch says of each document of a bulk request it took (`readBulkAnswer`): one it
-/// already has is stored, one it was too busy for is asked for again, and the rest it refused.
+/// already has is stored, one it was too busy for is asked for again, and the rest it refused -
+/// for what the document holds, or for the key or the data stream, which the documents after it
+/// would be refused for as well.
 fn read_bulk_answer(answer: DestinationAnswer, count: usize) -> BatchOutcome {
     let json = answer.json().unwrap_or_default();
     let mut outcome = BatchOutcome {
@@ -496,37 +523,41 @@ fn read_bulk_answer(answer: DestinationAnswer, count: usize) -> BatchOutcome {
     }
     let items = json.get("items").and_then(Value::as_array);
     for (position, item) in items.into_iter().flatten().take(count).enumerate() {
-        let Some(result) = item.get("create").or_else(|| item.get("index")) else {
-            outcome.rejected.insert(position);
-            continue;
-        };
-        let status = result.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let result = item.get("create").or_else(|| item.get("index"));
+        let status = result
+            .and_then(|result| result.get("status")?.as_u64())
+            .unwrap_or(0);
         match status {
-            200..=299 | 409 => {}
+            200..=299 | 409 => continue,
             429 | 500.. => {
                 outcome.retry.insert(position);
+                continue;
             }
-            _ => {
-                outcome.rejected.insert(position);
-                if outcome.rejection_reason.is_empty() {
-                    let error = result.get("error");
-                    let reason = ["type", "reason"]
-                        .iter()
-                        .filter_map(|key| error?.get(*key)?.as_str())
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(": ");
-                    outcome.rejection_reason = if reason.is_empty() {
-                        format!("Elasticsearch refused a document (HTTP {status}).")
-                    } else {
-                        format!(
-                            "Elasticsearch refused a document (HTTP {status}): {}",
-                            describe_text(&reason)
-                        )
-                    };
-                }
-            }
+            _ => {}
         }
+        let said = |key: &str| {
+            result
+                .and_then(|result| result.get("error")?.get(key)?.as_str())
+                .unwrap_or("")
+        };
+        let kind = said("type");
+        let error = [kind, said("reason")]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(": ");
+        let error = describe_text(&error);
+        if matches!(status, 401 | 403 | 404) || ELASTIC_STREAM_ERRORS.contains(&kind) {
+            let reason = describe_stream_refusal(status, kind, &error);
+            outcome.shut_at = Some((position, reason));
+            break;
+        }
+        let reason = if error.is_empty() {
+            format!("Elasticsearch refused a document (HTTP {status}).")
+        } else {
+            format!("Elasticsearch refused a document (HTTP {status}): {error}")
+        };
+        outcome.refused.insert(position, reason);
     }
     outcome
 }
@@ -680,6 +711,13 @@ impl Sentinel<'_> {
     }
 }
 
+/// Whether Azure refused the stream the rows were sent to, whatever they hold.
+fn is_unknown_stream(answer: &DestinationAnswer) -> bool {
+    answer
+        .json()
+        .is_some_and(|json| json["error"]["code"] == "InvalidStream")
+}
+
 #[async_trait]
 impl BatchPoster for Sentinel<'_> {
     fn limits(&self) -> (usize, usize) {
@@ -702,12 +740,14 @@ impl BatchPoster for Sentinel<'_> {
     }
 
     fn is_splittable(&self, outcome: &BatchOutcome) -> bool {
-        matches!(outcome.answer.status, 400 | 413)
+        let answer = &outcome.answer;
+        answer.status == 413 || (answer.status == 400 && !is_unknown_stream(answer))
     }
 
     /// `describeSentinelSendFailure`.
     fn describe_failure(&self, answer: &DestinationAnswer) -> String {
         let said = match answer.status {
+            400 if is_unknown_stream(answer) => "The data collection rule has no such stream (HTTP 400). Check the stream name.".to_string(),
             401 => "Azure refused the app registration's token (HTTP 401). Check the tenant, the client ID and the client secret.".to_string(),
             403 => "The app registration cannot send to this data collection rule (HTTP 403). Give it the Monitoring Metrics Publisher role on the rule.".to_string(),
             404 => "Azure did not find the data collection rule or its stream (HTTP 404). Check the immutable ID, the stream name and the logs ingestion endpoint.".to_string(),
@@ -725,13 +765,6 @@ impl BatchPoster for Sentinel<'_> {
 // ---------------------------------------------------------------------------
 // Google SecOps
 // ---------------------------------------------------------------------------
-
-struct GoogleSecOpsImportAnswer {
-    ok: bool,
-    status: u16,
-    error_text: String,
-    error_reason: String,
-}
 
 /// What a person must fix when Google SecOps refuses what this destination sends
 /// (`describeGoogleSecOpsSendFailure`).
@@ -779,19 +812,8 @@ fn google_token_lifetime_secs(expires_in: Option<&Value>) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
-fn google_delay(delays: &[Duration], attempt: usize) -> Duration {
-    delays
-        .get(attempt)
-        .or(delays.last())
-        .copied()
-        .unwrap_or_default()
-}
-
-fn google_is_retryable(status: u16) -> bool {
-    status == 429 || status == 408 || status >= 500
-}
-
 struct GoogleSecOps<'a> {
+    records: &'a [SecurityEventRecord],
     account: ServiceAccount,
     import_url: String,
     transport: &'a dyn DestinationTransport,
@@ -802,6 +824,7 @@ impl<'a> GoogleSecOps<'a> {
     fn new(
         settings: &DestinationSettings,
         transport: &'a dyn DestinationTransport,
+        records: &'a [SecurityEventRecord],
     ) -> Result<Self, String> {
         let account = ServiceAccount::read(settings.secret("serviceAccountJson"))
             .map_err(|error| error.message().to_string())?;
@@ -810,6 +833,7 @@ impl<'a> GoogleSecOps<'a> {
             settings.config("instanceResourceName"),
         );
         Ok(Self {
+            records,
             account,
             import_url: format!("{base_url}/events:import"),
             transport,
@@ -918,16 +942,30 @@ impl<'a> GoogleSecOps<'a> {
             .map_err(|error| scrub(&redact_text(&error), &[token]))
     }
 
-    async fn import_udm_events(
-        &self,
-        events: &[Value],
-    ) -> Result<GoogleSecOpsImportAnswer, String> {
-        let body = json!({
-            "inlineSource": {
-                "events": events.iter().map(|udm| json!({ "udm": udm })).collect::<Vec<_>>(),
-            }
-        })
-        .to_string();
+    /// An event as a `GENERIC_EVENT`, which needs no field.
+    fn generic(record: &SecurityEventRecord) -> OutgoingEvent {
+        OutgoingEvent {
+            id: record.id.clone(),
+            body: to_udm_event(record, Some(UdmEventType::GenericEvent)),
+        }
+    }
+}
+
+#[async_trait]
+impl BatchPoster for GoogleSecOps<'_> {
+    fn limits(&self) -> (usize, usize) {
+        (
+            GOOGLE_SECOPS_MAX_EVENTS_PER_REQUEST,
+            GOOGLE_SECOPS_MAX_BYTES_PER_REQUEST,
+        )
+    }
+
+    async fn post(&self, batch: &[OutgoingEvent]) -> Result<BatchOutcome, String> {
+        let events: Vec<Value> = batch
+            .iter()
+            .map(|event| json!({ "udm": event.body }))
+            .collect();
+        let body = json!({ "inlineSource": { "events": events } }).to_string();
         let mut token = self.access_token().await?;
         let mut answer = self.post_import(&token, &body).await?;
         if answer.status == 401 {
@@ -935,135 +973,31 @@ impl<'a> GoogleSecOps<'a> {
             token = self.access_token().await?;
             answer = self.post_import(&token, &body).await?;
         }
-        let ok = answer.is_ok();
-        Ok(GoogleSecOpsImportAnswer {
-            ok,
-            status: answer.status,
-            error_text: if ok {
-                String::new()
-            } else {
-                scrub(&redact_error_body(&answer.body), &[token.as_str()])
-            },
-            error_reason: if ok {
-                String::new()
-            } else {
-                extract_error_reason(&answer.body)
-            },
+        answer.body = scrub(&answer.body, &[token.as_str()]);
+        Ok(BatchOutcome {
+            answer,
+            ..BatchOutcome::default()
         })
     }
 
-    async fn import_with_retries(
-        &self,
-        events: &[Value],
-        delays: &[Duration],
-    ) -> Result<GoogleSecOpsImportAnswer, String> {
-        let mut last_answer: Option<GoogleSecOpsImportAnswer> = None;
-        let mut last_error: Option<String> = None;
-        for attempt in 1..=GOOGLE_SECOPS_SEND_ATTEMPTS {
-            match self.import_udm_events(events).await {
-                Ok(answer) if answer.ok || !google_is_retryable(answer.status) => {
-                    return Ok(answer);
-                }
-                Ok(answer) => {
-                    last_answer = Some(answer);
-                    last_error = None;
-                }
-                Err(error) => {
-                    last_error = Some(error);
-                    last_answer = None;
-                }
-            }
-            if attempt < GOOGLE_SECOPS_SEND_ATTEMPTS {
-                tokio::time::sleep(google_delay(delays, attempt - 1)).await;
-            }
-        }
-        if let Some(answer) = last_answer {
-            return Err(describe_google_secops_send_failure(
-                answer.status,
-                &answer.error_reason,
-                &answer.error_text,
-            ));
-        }
-        Err(format!(
-            "Could not reach Google SecOps: {}",
-            last_error.unwrap_or_default()
-        ))
+    fn is_splittable(&self, outcome: &BatchOutcome) -> bool {
+        matches!(outcome.answer.status, 400 | 413)
     }
 
-    /// Groups records into batches of at most 100 events and 900 KiB of UDM JSON
-    /// (`GoogleSecOpsSender.toBatches`), then sends each batch, splitting 400/413 refusals down
-    /// to one event and retrying a single refused event once as a `GENERIC_EVENT`.
-    async fn send_records(
-        &self,
-        records: &[SecurityEventRecord],
-        delays: &[Duration],
-    ) -> SendResult {
-        let mut result = SendResult::default();
-        let mut queue: VecDeque<(&[SecurityEventRecord], bool)> = VecDeque::new();
-        let mut start = 0;
-        let mut bytes = 0;
-        for (index, record) in records.iter().enumerate() {
-            let size = to_udm_event(record, None).to_string().len();
-            if index > start
-                && (index - start >= GOOGLE_SECOPS_MAX_EVENTS_PER_REQUEST
-                    || bytes + size > GOOGLE_SECOPS_MAX_BYTES_PER_REQUEST)
-            {
-                queue.push_back((&records[start..index], false));
-                start = index;
-                bytes = 0;
-            }
-            bytes += size;
-        }
-        if start < records.len() {
-            queue.push_back((&records[start..], false));
-        }
-        while let Some((batch, as_generic)) = queue.pop_front() {
-            let udm_events: Vec<Value> = batch
-                .iter()
-                .map(|record| {
-                    to_udm_event(record, as_generic.then_some(UdmEventType::GenericEvent))
-                })
-                .collect();
-            let answer = match self.import_with_retries(&udm_events, delays).await {
-                Ok(answer) => answer,
-                Err(failure) => {
-                    result.failure = failure;
-                    return result;
-                }
-            };
-            if answer.ok {
-                result.sent += batch.len() as u64;
-                result.processed += batch.len();
-                continue;
-            }
-            let is_splittable = matches!(answer.status, 400 | 413);
-            if !is_splittable {
-                result.failure = describe_google_secops_send_failure(
-                    answer.status,
-                    &answer.error_reason,
-                    &answer.error_text,
-                );
-                return result;
-            }
-            if batch.len() > 1 {
-                let (first, second) = batch.split_at(batch.len().div_ceil(2));
-                queue.push_front((second, as_generic));
-                queue.push_front((first, as_generic));
-            } else if !as_generic {
-                queue.push_front((batch, true));
-            } else {
-                result.rejected += 1;
-                result.processed += 1;
-                if result.rejection_reason.is_empty() {
-                    result.rejection_reason = describe_google_secops_send_failure(
-                        answer.status,
-                        &answer.error_reason,
-                        &answer.error_text,
-                    );
-                }
-            }
-        }
-        result
+    fn plainer(&self, index: usize) -> Option<OutgoingEvent> {
+        self.records.get(index).map(Self::generic)
+    }
+
+    fn describe_failure(&self, answer: &DestinationAnswer) -> String {
+        describe_google_secops_send_failure(
+            answer.status,
+            &extract_error_reason(&answer.body),
+            &redact_error_body(&answer.body),
+        )
+    }
+
+    fn describe_unreachable(&self, error: &str) -> String {
+        format!("Could not reach Google SecOps: {error}")
     }
 }
 
@@ -1082,39 +1016,41 @@ pub async fn send(
     records: &[SecurityEventRecord],
     delays: &[Duration],
 ) -> Result<SendResult, String> {
+    send_until_refused(transport, settings, records, delays, usize::MAX).await
+}
+
+/// As [`send`], until the SIEM has refused `in_a_row` events one after the other.
+pub(super) async fn send_until_refused(
+    transport: &dyn DestinationTransport,
+    settings: &DestinationSettings,
+    records: &[SecurityEventRecord],
+    delays: &[Duration],
+    in_a_row: usize,
+) -> Result<SendResult, String> {
     validate_settings(settings)?;
     if records.is_empty() {
         return Ok(SendResult::default());
     }
     Ok(match settings.siem {
         Siem::GoogleSecOps => {
-            let google = GoogleSecOps::new(settings, transport)?;
-            google.send_records(records, delays).await
+            let google = GoogleSecOps::new(settings, transport, records)?;
+            let events = events_of(records, |record| to_udm_event(record, None));
+            send_in_batches(&google, &events, delays, in_a_row).await
         }
         Siem::Splunk => {
             let splunk = Splunk {
                 settings,
                 transport,
             };
-            send_in_batches(&splunk, &splunk.events(records), delays).await
+            send_in_batches(&splunk, &splunk.events(records), delays, in_a_row).await
         }
         Siem::ElasticSecurity => {
-            let events: Vec<OutgoingEvent> = records
-                .iter()
-                .map(|record| OutgoingEvent {
-                    id: record.id.clone(),
-                    body: to_ecs_document(record),
-                })
-                .collect();
-            send_in_batches(
-                &Elastic {
-                    settings,
-                    transport,
-                },
-                &events,
-                delays,
-            )
-            .await
+            let elastic = Elastic {
+                settings,
+                transport,
+            };
+            let events = events_of(records, to_ecs_document);
+            send_in_batches(&elastic, &events, delays, in_a_row).await
         }
         Siem::MicrosoftSentinel => {
             let sentinel = Sentinel {
@@ -1132,16 +1068,24 @@ pub async fn send(
                     })
                 }
             }
-            let events: Vec<OutgoingEvent> = records
-                .iter()
-                .map(|record| OutgoingEvent {
-                    id: record.id.clone(),
-                    body: to_sentinel_record(record),
-                })
-                .collect();
-            send_in_batches(&sentinel, &events, delays).await
+            let events = events_of(records, to_sentinel_record);
+            send_in_batches(&sentinel, &events, delays, in_a_row).await
         }
     })
+}
+
+/// The records as `body` writes them.
+fn events_of(
+    records: &[SecurityEventRecord],
+    body: impl Fn(&SecurityEventRecord) -> Value,
+) -> Vec<OutgoingEvent> {
+    records
+        .iter()
+        .map(|record| OutgoingEvent {
+            id: record.id.clone(),
+            body: body(record),
+        })
+        .collect()
 }
 
 /// The event a destination is tested with (`buildDestinationTestRecord`).
@@ -1177,34 +1121,27 @@ pub async fn send_test_event(
     let record = test_record(settings.siem, product_name);
     if settings.siem == Siem::GoogleSecOps {
         validate_settings(settings)?;
-        let google = GoogleSecOps::new(settings, transport)?;
-        let test_event = to_udm_event(&record, Some(UdmEventType::GenericEvent));
-        let answer = google.import_udm_events(&[test_event]).await?;
-        if !answer.ok {
-            return Err(describe_google_secops_send_failure(
-                answer.status,
-                &answer.error_reason,
-                &answer.error_text,
-            ));
-        }
-        return Ok(());
+        let google = GoogleSecOps::new(settings, transport, &[])?;
+        let answer = google.post(&[GoogleSecOps::generic(&record)]).await?.answer;
+        return if answer.is_ok() {
+            Ok(())
+        } else {
+            Err(google.describe_failure(&answer))
+        };
     }
     let result = send(transport, settings, std::slice::from_ref(&record), &[]).await?;
     if !result.failure.is_empty() {
         return Err(result.failure);
     }
-    if result.rejected > 0 {
-        return Err(or_default(
-            &result.rejection_reason,
-            "The SIEM did not store the test event. Try again in a moment.",
-        )
-        .to_string());
+    match result.refused.into_iter().next() {
+        Some(refusal) => Err(refusal.reason),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::send::Refusal;
     use super::*;
     use aws_lc_rs::encoding::{AsDer as _, Pkcs8V1Der};
     use aws_lc_rs::rsa::KeySize;
@@ -1294,6 +1231,13 @@ mod tests {
             .collect()
     }
 
+    fn refusal(index: usize, reason: &str) -> Refusal {
+        Refusal {
+            index,
+            reason: reason.to_string(),
+        }
+    }
+
     fn header<'a>(request: &'a DestinationRequest, name: &str) -> &'a str {
         request
             .headers
@@ -1336,12 +1280,16 @@ mod tests {
         ]);
         let result = send(&siem, &splunk(), &records(3), &[]).await;
         assert_eq!(
-            result.map(|r| (r.sent, r.rejected, r.rejection_reason)),
-            Ok((
-                2,
-                1,
-                "Splunk did not accept the events (HTTP 400, Invalid data format).".to_string()
-            ))
+            result,
+            Ok(SendResult {
+                processed: 3,
+                sent: 2,
+                refused: vec![refusal(
+                    1,
+                    "Splunk did not accept the events (HTTP 400, Invalid data format)."
+                )],
+                failure: String::new(),
+            })
         );
         assert_eq!(siem.asked.lock().len(), 2);
     }
@@ -1358,12 +1306,16 @@ mod tests {
         )]);
         let result = send(&siem, &elastic(), &records(3), &[]).await;
         assert_eq!(
-            result.map(|r| (r.sent, r.rejected, r.rejection_reason)),
-            Ok((
-                2,
-                1,
-                "Elasticsearch refused a document (HTTP 400): mapper_parsing_exception: failed to parse".to_string()
-            ))
+            result,
+            Ok(SendResult {
+                processed: 3,
+                sent: 2,
+                refused: vec![refusal(
+                    2,
+                    "Elasticsearch refused a document (HTTP 400): mapper_parsing_exception: failed to parse"
+                )],
+                failure: String::new(),
+            })
         );
         let asked = siem.asked.lock();
         assert_eq!(asked[0].url, "https://es.example.com/_bulk");
@@ -1380,7 +1332,7 @@ mod tests {
         );
         assert_eq!(asked[0].body.lines().count(), 6);
         assert!(read_bulk_answer(DestinationAnswer::default(), 1)
-            .rejected
+            .refused
             .is_empty());
     }
 
@@ -1427,6 +1379,170 @@ mod tests {
             send_test_event(&siem, &splunk(), "OneUptime").await,
             Err("Splunk refused the HEC token (HTTP 403, Invalid token). Check that the token is right and enabled.".to_string())
         );
+    }
+
+    /// Elasticsearch's answer to a bulk request, each of whose documents came to `status`.
+    fn bulk_answer(request: &DestinationRequest, status: u16, kind: &str) -> DestinationAnswer {
+        let error = json!({ "type": kind, "reason": "said why" });
+        let document = json!({ "create": { "status": status, "error": error } });
+        let documents = request.body.lines().count() / 2;
+        DestinationAnswer {
+            status: 200,
+            body: json!({ "errors": true, "items": vec![document; documents] }).to_string(),
+        }
+    }
+
+    /// Gives a token to whoever signs in, and answers everything else with `answer`.
+    fn gives_a_token(
+        request: &DestinationRequest,
+        answer: DestinationAnswer,
+    ) -> Result<DestinationAnswer, String> {
+        Ok(if request.url.contains("token") {
+            DestinationAnswer {
+                status: 200,
+                body: json!({ "access_token": "token", "expires_in": 3600 }).to_string(),
+            }
+        } else {
+            answer
+        })
+    }
+
+    #[tokio::test]
+    async fn a_siem_that_refuses_every_event_for_itself_is_sent_a_few_and_each_is_named() {
+        let google = google_secops(&google_service_account_json());
+        for (settings, said) in [
+            (splunk(), "Splunk did not accept the events (HTTP 400"),
+            (
+                elastic(),
+                "Elasticsearch refused a document (HTTP 400): mapper_parsing_exception",
+            ),
+            (
+                sentinel(),
+                "Microsoft Sentinel did not accept the records (HTTP 400)",
+            ),
+            (google, "Google SecOps did not accept the events (HTTP 400)"),
+        ] {
+            let siem = secops_transport(|request, _| {
+                if request.url.ends_with("/_bulk") {
+                    return Ok(bulk_answer(request, 400, "mapper_parsing_exception"));
+                }
+                let answer = DestinationAnswer {
+                    status: 400,
+                    body: json!({ "code": 6 }).to_string(),
+                };
+                gives_a_token(request, answer)
+            });
+            let sent = send_until_refused(&siem, &settings, &records(8), &[], 3).await;
+            let sent = sent.unwrap_or_default();
+            assert_eq!((sent.sent, sent.taken_through()), (0, 0), "{sent:?}");
+            // Elasticsearch answers for each event of a request.
+            let answered = match settings.siem {
+                Siem::ElasticSecurity => 8,
+                _ => 3,
+            };
+            assert_eq!((sent.processed, sent.refused.len()), (answered, answered));
+            assert!(sent.failure.is_empty(), "{sent:?}");
+            for refusal in &sent.refused {
+                assert!(refusal.reason.starts_with(said), "{}", refusal.reason);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_refused_among_others_is_named_and_the_others_are_taken() {
+        let google = google_secops(&google_service_account_json());
+        for (settings, said) in [
+            (splunk(), "Splunk did not accept the events (HTTP 400"),
+            (
+                sentinel(),
+                "Microsoft Sentinel did not accept the records (HTTP 400)",
+            ),
+            (google, "Google SecOps did not accept the events (HTTP 400)"),
+        ] {
+            let siem = secops_transport(|request, _| {
+                let is_refused = request.body.contains("event 2");
+                let answer = DestinationAnswer {
+                    status: if is_refused { 400 } else { 200 },
+                    body: json!({ "code": 6 }).to_string(),
+                };
+                gives_a_token(request, answer)
+            });
+            let sent = send(&siem, &settings, &records(5), &[]).await;
+            let sent = sent.unwrap_or_default();
+            assert_eq!((sent.processed, sent.sent), (5, 4), "{sent:?}");
+            assert!(sent.failure.is_empty(), "{sent:?}");
+            let refused: Vec<usize> = sent.refused.iter().map(|refusal| refusal.index).collect();
+            assert_eq!(refused, [2]);
+            assert!(sent.refused[0].reason.starts_with(said), "{sent:?}");
+        }
+    }
+
+    /// Nothing about an event would change these answers, so none counts as refused.
+    #[tokio::test]
+    async fn a_refusal_for_the_key_or_the_place_stops_the_send_with_every_event_kept() {
+        let google = google_secops(&google_service_account_json());
+        let without_the_right = "The API key cannot write to the data stream (HTTP 403). Give it the create_doc privilege on the data stream. security_exception: said why";
+        for (settings, status, said, words) in [
+            (
+                splunk(),
+                400,
+                json!({ "text": "Incorrect index", "code": 7, "invalid-event-number": 1 }),
+                "Splunk refused the index \"security\" for this HEC token (HTTP 400, Incorrect index).",
+            ),
+            (elastic(), 403, json!("security_exception"), without_the_right),
+            (
+                elastic(),
+                403,
+                json!("cluster_block_exception"),
+                "Elasticsearch lets nothing be written to the data stream (HTTP 403).",
+            ),
+            (
+                elastic(),
+                404,
+                json!("index_not_found_exception"),
+                "The data stream takes no documents (HTTP 404).",
+            ),
+            (
+                elastic(),
+                400,
+                json!("validation_exception"),
+                "The data stream takes no documents (HTTP 400).",
+            ),
+            (
+                sentinel(),
+                403,
+                json!({}),
+                "The app registration cannot send to this data collection rule (HTTP 403).",
+            ),
+            (
+                sentinel(),
+                400,
+                json!({ "error": { "code": "InvalidStream" } }),
+                "The data collection rule has no such stream (HTTP 400).",
+            ),
+            (
+                google,
+                403,
+                json!({}),
+                "The service account cannot import events into this Google SecOps instance (HTTP 403).",
+            ),
+        ] {
+            let siem = secops_transport(|request, _| {
+                if let Some(kind) = said.as_str() {
+                    return Ok(bulk_answer(request, status, kind));
+                }
+                let answer = DestinationAnswer {
+                    status,
+                    body: said.to_string(),
+                };
+                gives_a_token(request, answer)
+            });
+            let sent = send(&siem, &settings, &records(8), &[]).await;
+            let sent = sent.unwrap_or_default();
+            assert_eq!((sent.processed, sent.sent), (0, 0), "{sent:?}");
+            assert!(sent.refused.is_empty(), "{sent:?}");
+            assert!(sent.failure.starts_with(words), "{}", sent.failure);
+        }
     }
 
     #[tokio::test]
@@ -1634,8 +1750,7 @@ mod tests {
             Ok(SendResult {
                 processed: 250,
                 sent: 250,
-                rejected: 0,
-                rejection_reason: String::new(),
+                refused: Vec::new(),
                 failure: String::new(),
             })
         );
@@ -1710,9 +1825,11 @@ mod tests {
         };
         let result = send(&transport, &google_secops(&key), &[login, bad, good], &[]).await;
         let result = result.unwrap_or_default();
-        assert_eq!((result.processed, result.sent, result.rejected), (3, 2, 1));
+        assert_eq!((result.processed, result.sent), (3, 2));
         assert!(result.failure.is_empty());
-        assert!(result.rejection_reason.contains("HTTP 400"));
+        assert_eq!(result.refused.len(), 1);
+        assert_eq!(result.refused[0].index, 1);
+        assert!(result.refused[0].reason.contains("HTTP 400"));
         assert_eq!(*token_calls.lock(), 2);
     }
 

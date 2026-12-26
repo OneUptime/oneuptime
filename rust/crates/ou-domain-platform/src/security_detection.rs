@@ -444,7 +444,7 @@ impl SecurityDetectionAndOpsExecutor {
                 Ok(JobExecutionResult {
                     records_processed: s.sent,
                     summary: format!(
-                        "Sent {} security events to {} destinations ({} stopped early): {} refused for good",
+                        "Sent {} security events to {} destinations ({} failing): {} refused",
                         s.sent, s.destinations, s.failed, s.rejected
                     ),
                 })

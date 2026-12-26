@@ -960,6 +960,11 @@ pub fn fleet_findings(facts: &Facts) -> Vec<Finding> {
                 Fix::SecurityEventConnections,
                 WORDS_SECURITY_EVENT_CONNECTION_FAILED,
             )),
+            RecordKind::SecurityEventDestination => Some((
+                Check::SecurityEventDestinationFailed,
+                Fix::SecurityEventConnections,
+                WORDS_SECURITY_EVENT_DESTINATION_FAILED,
+            )),
             RecordKind::DataBiConnection => Some((
                 Check::DataConnectionFailed,
                 Fix::DataBiConnections,
