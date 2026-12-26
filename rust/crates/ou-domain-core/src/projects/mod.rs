@@ -43,6 +43,7 @@ pub(super) use ou_auth::crypto_tokens::TokenSigningKey;
 pub(super) use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
 };
+use ou_base_api::projects_awaiting_sso_sign_in;
 pub(super) use ou_billing::BillingSettings;
 pub(super) use ou_db_pg::server_products::{
     parse_server_products_starting_value, product_off_message, server_products_off, OffProduct,
@@ -1124,6 +1125,9 @@ pub(super) async fn clear_person_saved_sign_in_settings(
     Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
+/// Everything the person's projects are drawn from, every project of theirs in one answer whatever
+/// `limit` says (`ProjectAPI`'s `list-user-projects`). Of a project whose single sign-on this
+/// session has not gone through, it says only what its project picker draws.
 pub(super) async fn list_user_projects(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1141,16 +1145,37 @@ pub(super) async fn list_user_projects(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_authenticated_user(&props)?;
     let include_customer_support = state.config.billing_enabled && props.is_master_admin;
-    let all_projects = state
+    let mut projects = state
         .store
         .list_user_projects_wire(&uid, include_customer_support)
         .await?;
-    let count = all_projects.len();
-    let page: Vec<Value> = all_projects.into_iter().skip(skip).take(limit).collect();
+    let ids: Vec<String> = projects.iter().map(id_of_listed_project).collect();
+    let awaiting = projects_awaiting_sso_sign_in(state.auth.as_ref(), &uid, &ids, &headers).await?;
+    for (project, id) in projects.iter_mut().zip(&ids) {
+        if awaiting.contains(id) {
+            keep_what_is_told_before_sso(project);
+        }
+    }
+    let count = projects.len();
+    let listed: Vec<Value> = projects.into_iter().skip(skip).collect();
     Ok(Json(json!({
-        "data": page,
+        "data": listed,
         "count": count,
         "skip": skip,
         "limit": limit,
     })))
+}
+
+/// The ID of a project of that list, in small letters.
+fn id_of_listed_project(project: &Value) -> String {
+    let id = project.get("_id").and_then(Value::as_str);
+    id.unwrap_or_default().to_ascii_lowercase()
+}
+
+/// `getProjectBeforeSsoSignIn`: what sends the person to sign in with the project's single
+/// sign-on, and nothing else of the project.
+fn keep_what_is_told_before_sso(project: &mut Value) {
+    if let Some(columns) = project.as_object_mut() {
+        columns.retain(|name, _| matches!(name.as_str(), "_id" | "name" | "isBlocked"));
+    }
 }

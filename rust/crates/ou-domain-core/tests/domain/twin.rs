@@ -1097,7 +1097,8 @@ async fn seed_providers(
     oidc: bool,
 ) -> Result<(), DomainError> {
     let project = Uuid::parse_str(project).map_err(|e| DomainError::BadData(e.to_string()))?;
-    for provider in providers {
+    // A project's record holds the newest first.
+    for (age, provider) in (0_i32..).zip(providers) {
         let id = provider
             .get("_id")
             .or_else(|| provider.get("id"))
@@ -1124,7 +1125,7 @@ async fn seed_providers(
                "nameClaimName", "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, 'https://idp.test/.well-known/openid-configuration',
                'https://idp.test', 'client', 'secret', 'openid email profile', 'email', 'name', 1,
-               now(), now())
+               now() - make_interval(mins => $6), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "description" = EXCLUDED."description", "isEnabled" = EXCLUDED."isEnabled""#
         } else {
@@ -1132,7 +1133,7 @@ async fn seed_providers(
                "signatureMethod", "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
                "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, 'RSA-SHA256', 'SHA256', 'https://idp.test/sso',
-               'https://idp.test', 'certificate', 1, now(), now())
+               'https://idp.test', 'certificate', 1, now() - make_interval(mins => $6), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "description" = EXCLUDED."description", "isEnabled" = EXCLUDED."isEnabled""#
         };
@@ -1142,6 +1143,7 @@ async fn seed_providers(
             .bind(name)
             .bind(description)
             .bind(enabled)
+            .bind(age)
             .execute(pool)
             .await
             .map_err(sql)?;

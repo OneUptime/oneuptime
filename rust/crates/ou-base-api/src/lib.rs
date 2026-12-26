@@ -23,10 +23,10 @@ mod with_text;
 pub use auth::InMemoryAuthResolver;
 pub use auth::{
     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
-    resolve_caller, resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver,
-    McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy, ResolvedApiKey, SsoCheckStatus,
-    SsoEvidence, SsoShown, UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION,
-    HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
+    projects_awaiting_sso_sign_in, resolve_caller, resolve_user_middleware, AuthRefusal,
+    AuthRequestInput, AuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy,
+    ResolvedApiKey, SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims, COOKIE_USER_TOKEN,
+    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
 };
 pub use markdown_files::{
     read_record_files, record_not_found, MarkdownFile, MarkdownFileLeftOut,
