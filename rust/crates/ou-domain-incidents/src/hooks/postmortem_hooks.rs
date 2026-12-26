@@ -12,19 +12,23 @@
 //!   (`Open`, `Done`, `WontDo`), stamps/clears `closedAt` and `closedByUserId` on close/reopen,
 //!   and records every create/change on `IncidentFeed`.
 
-use super::feeds::{read_user_display_name, write_feed_entry, FeedEntryWrite, FeedRecordKind};
+use super::feeds::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use super::{
     columns, find_rows, id_of, is_uuid, now_text, object, project_of, refuse, table,
     IncidentsHookDeps, PostmortemMarkdownReader,
 };
-use crate::postmortem_note_action_items::action_item_deleted_markdown;
+use crate::postmortem_note_action_items::{
+    action_item_added_markdown, action_item_deleted_markdown, action_item_monitor_markdown,
+    action_item_owner_markdown, action_item_status_markdown,
+};
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, read_into_id_column};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, GRAY_500, GREEN_500};
+use ou_markdown::MarkdownText;
+use ou_model_hooks::feed::{user_text, GRAY_500, GREEN_500};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -760,10 +764,8 @@ async fn stamp_action_item_closed(
     Ok(())
 }
 
-async fn read_monitor_name(ctx: HookContext<'_>, monitor_id: &str) -> String {
-    if monitor_id.is_empty() {
-        return "a monitor".to_string();
-    }
+/// A monitor as the feed names it (`getMonitorName`).
+async fn read_monitor_name(ctx: HookContext<'_>, monitor_id: &str) -> Result<String, DbError> {
     let rows = find_rows(
         ctx,
         "Monitor",
@@ -772,15 +774,62 @@ async fn read_monitor_name(ctx: HookContext<'_>, monitor_id: &str) -> String {
         None,
         1,
     )
-    .await
-    .unwrap_or_default();
-    rows.first()
-        .and_then(|r| r.get("name"))
+    .await?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.get("name"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|name| !name.is_empty())
         .unwrap_or("a monitor")
-        .to_string()
+        .to_string())
+}
+
+/// An action item's owner as the feed names a person in a sentence (`getUserName`).
+async fn read_owner_name(
+    ctx: HookContext<'_>,
+    user_id: &str,
+    project_id: &str,
+) -> Result<String, DbError> {
+    let name = user_text(ctx.service, user_id, Some(project_id)).await?;
+    Ok(if name.is_empty() {
+        "a user".to_string()
+    } else {
+        name
+    })
+}
+
+/// The name an entry is to say. One that cannot be read leaves the entry out: the action item
+/// is saved, and what is said about it must not undo that.
+fn name_to_say(name: Result<String, DbError>, action_item_id: &str) -> Option<String> {
+    name.inspect_err(|error| {
+        error!(%action_item_id, %error, "An incident's feed does not say what happened to an action item");
+    })
+    .ok()
+}
+
+/// An entry about an action item in the feed of its incident (`postFeedItem`).
+async fn tell_incident(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    incident_id: &str,
+    markdown: MarkdownText,
+    color: &str,
+    props: &InteractionProps,
+) {
+    write_feed_entry(
+        ctx.service,
+        FeedEntryWrite {
+            kind: FeedRecordKind::Incident,
+            project_id,
+            record_id: incident_id,
+            event_type: "PostmortemNote",
+            markdown: markdown.into_string(),
+            more_info: None,
+            display_color: Some(color.to_string()),
+        },
+        props,
+    )
+    .await;
 }
 
 #[derive(Debug)]
@@ -858,28 +907,20 @@ impl ModelHooks for PostmortemActionItemHooks {
         let title = created
             .get("title")
             .and_then(Value::as_str)
-            .unwrap_or("Action item");
+            .unwrap_or_default();
         let owner_id = id_of(&created, "ownerUserId");
-        let markdown = if !owner_id.is_empty() {
-            let owner_name = read_user_display_name(ctx, &owner_id).await;
-            format!("Postmortem action item **{title}** was added (assigned to **{owner_name}**).")
+        let owner = if owner_id.is_empty() {
+            None
         } else {
-            format!("Postmortem action item **{title}** was added.")
+            let owner = read_owner_name(ctx, &owner_id, &project_id).await;
+            let Some(owner) = name_to_say(owner, &item_id) else {
+                return Ok(created);
+            };
+            Some(owner)
         };
-        write_feed_entry(
-            ctx.service,
-            FeedEntryWrite {
-                kind: FeedRecordKind::Incident,
-                project_id: &project_id,
-                record_id: &incident_id,
-                event_type: "PostmortemNote",
-                markdown,
-                more_info: None,
-                display_color: Some(BLUE_500.to_string()),
-            },
-            &on_create.create_by.props,
-        )
-        .await;
+        let markdown = action_item_added_markdown(title, owner.as_deref());
+        let props = &on_create.create_by.props;
+        tell_incident(ctx, &project_id, &incident_id, markdown, GRAY_500, props).await;
 
         Ok(created)
     }
@@ -979,7 +1020,8 @@ impl ModelHooks for PostmortemActionItemHooks {
             return Ok(());
         };
         let data = &on_update.update_by.data;
-        let actor_user_id = on_update.update_by.props.user_id.as_deref();
+        let props = &on_update.update_by.props;
+        let actor_user_id = props.user_id.as_deref();
 
         for updated_uuid in updated_ids {
             let key = updated_uuid.to_string().to_ascii_lowercase();
@@ -993,6 +1035,7 @@ impl ModelHooks for PostmortemActionItemHooks {
                 .get("title")
                 .and_then(Value::as_str)
                 .unwrap_or(old.title.as_str());
+            let (project_id, incident_id) = (&old.project_id, &old.incident_id);
 
             if data.contains_key("monitorId") {
                 let new_mon = data
@@ -1001,23 +1044,12 @@ impl ModelHooks for PostmortemActionItemHooks {
                     .filter(|s| !s.is_empty());
                 if let Some(ref mon_id) = new_mon {
                     if !is_same_id(Some(mon_id.as_str()), old.monitor_id.as_deref()) {
-                        let mon_name = read_monitor_name(ctx, mon_id).await;
-                        write_feed_entry(
-                            ctx.service,
-                            FeedEntryWrite {
-                                kind: FeedRecordKind::Incident,
-                                project_id: &old.project_id,
-                                record_id: &old.incident_id,
-                                event_type: "PostmortemNote",
-                                markdown: format!(
-                                    "Monitor **{mon_name}** was linked to postmortem action item **{title}**."
-                                ),
-                                more_info: None,
-                                display_color: Some(BLUE_500.to_string()),
-                            },
-                            &on_update.update_by.props,
-                        )
-                        .await;
+                        let monitor = read_monitor_name(ctx, mon_id).await;
+                        if let Some(monitor) = name_to_say(monitor, &key) {
+                            let markdown = action_item_monitor_markdown(title, &monitor);
+                            tell_incident(ctx, project_id, incident_id, markdown, GRAY_500, props)
+                                .await;
+                        }
                     }
                 }
             }
@@ -1034,34 +1066,12 @@ impl ModelHooks for PostmortemActionItemHooks {
                             "Failed updating closedAt/closedByUserId on postmortem action item"
                         );
                     }
-                    let (markdown, color) = match new_status {
-                        "Done" => (
-                            format!("Postmortem action item **{title}** was marked done."),
-                            GREEN_500,
-                        ),
-                        "WontDo" => (
-                            format!("Postmortem action item **{title}** was marked as won't do."),
-                            BLUE_500,
-                        ),
-                        _ => (
-                            format!("Postmortem action item **{title}** was reopened."),
-                            BLUE_500,
-                        ),
+                    let color = match new_status {
+                        "Done" => GREEN_500,
+                        _ => GRAY_500,
                     };
-                    write_feed_entry(
-                        ctx.service,
-                        FeedEntryWrite {
-                            kind: FeedRecordKind::Incident,
-                            project_id: &old.project_id,
-                            record_id: &old.incident_id,
-                            event_type: "PostmortemNote",
-                            markdown,
-                            more_info: None,
-                            display_color: Some(color.to_string()),
-                        },
-                        &on_update.update_by.props,
-                    )
-                    .await;
+                    let markdown = action_item_status_markdown(title, new_status);
+                    tell_incident(ctx, project_id, incident_id, markdown, color, props).await;
                 }
             }
 
@@ -1071,29 +1081,18 @@ impl ModelHooks for PostmortemActionItemHooks {
                     .and_then(read_id)
                     .filter(|s| !s.is_empty());
                 if !is_same_id(new_owner.as_deref(), old.owner_user_id.as_deref()) {
-                    let markdown = match new_owner.as_deref() {
-                        Some(uid) => {
-                            let name = read_user_display_name(ctx, uid).await;
-                            format!(
-                                "Postmortem action item **{title}** was assigned to **{name}**."
-                            )
+                    let owner = match new_owner.as_deref() {
+                        Some(user_id) => {
+                            let owner = read_owner_name(ctx, user_id, project_id).await;
+                            let Some(owner) = name_to_say(owner, &key) else {
+                                continue;
+                            };
+                            Some(owner)
                         }
-                        None => format!("Postmortem action item **{title}** was unassigned."),
+                        None => None,
                     };
-                    write_feed_entry(
-                        ctx.service,
-                        FeedEntryWrite {
-                            kind: FeedRecordKind::Incident,
-                            project_id: &old.project_id,
-                            record_id: &old.incident_id,
-                            event_type: "PostmortemNote",
-                            markdown,
-                            more_info: None,
-                            display_color: Some(BLUE_500.to_string()),
-                        },
-                        &on_update.update_by.props,
-                    )
-                    .await;
+                    let markdown = action_item_owner_markdown(title, owner.as_deref());
+                    tell_incident(ctx, project_id, incident_id, markdown, GRAY_500, props).await;
                 }
             }
         }
@@ -1148,17 +1147,12 @@ impl ModelHooks for PostmortemActionItemHooks {
             if !deleted_ids.contains(&row.id) {
                 continue;
             }
-            write_feed_entry(
-                ctx.service,
-                FeedEntryWrite {
-                    kind: FeedRecordKind::Incident,
-                    project_id: &row.project_id,
-                    record_id: &row.incident_id,
-                    event_type: "PostmortemNote",
-                    markdown: action_item_deleted_markdown(&row.title).into_string(),
-                    more_info: None,
-                    display_color: Some(GRAY_500.to_string()),
-                },
+            tell_incident(
+                ctx,
+                &row.project_id,
+                &row.incident_id,
+                action_item_deleted_markdown(&row.title),
+                GRAY_500,
                 &on_delete.delete_by.props,
             )
             .await;

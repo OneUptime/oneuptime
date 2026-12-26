@@ -76,7 +76,7 @@ pub use public_notes::{
     ONE_NOTE_AT_A_TIME_MESSAGE, PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE,
     PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE,
 };
-pub(crate) use records::{follow_on_props, DECLARED_BY_ALERT_INCIDENT_RULE_KEY};
+pub(crate) use records::DECLARED_BY_ALERT_INCIDENT_RULE_KEY;
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 pub use state_on_update::{

@@ -486,28 +486,6 @@ fn a_write_with_an_api_key_by_no_person_is_made_for_the_key() {
 }
 
 #[test]
-fn a_state_change_follows_on_for_whoever_made_it() {
-    let mut by = InteractionProps::for_user("u", Some("p"));
-    by.api_key_id = Some("k".to_string());
-    by.api_key_name = Some("CI".to_string());
-    by.mcp_oauth_grant_id = Some("g".to_string());
-    by.mcp_client_name = Some("Agent".to_string());
-    by.workflow_id = Some("w".to_string());
-    by.workflow_name = Some("Flow".to_string());
-    let props = follow_on_props(&by);
-    assert!(props.is_root);
-    assert_eq!(props.tenant_id, None);
-    assert_eq!(props.user_id.as_deref(), Some("u"));
-    assert_eq!(props.user_type, by.user_type);
-    assert_eq!(props.api_key_id.as_deref(), Some("k"));
-    assert_eq!(props.api_key_name.as_deref(), Some("CI"));
-    assert_eq!(props.mcp_oauth_grant_id.as_deref(), Some("g"));
-    assert_eq!(props.mcp_client_name.as_deref(), Some("Agent"));
-    assert_eq!(props.workflow_id.as_deref(), Some("w"));
-    assert_eq!(props.workflow_name.as_deref(), Some("Flow"));
-}
-
-#[test]
 fn a_postmortem_note_that_reads_the_same_is_no_change() {
     let stored = row(json!({"postmortemNote": "## Summary\n\nThe disk filled up."}));
     let changes = |written: Value| is_postmortem_note_changed(&stored, &row(written));

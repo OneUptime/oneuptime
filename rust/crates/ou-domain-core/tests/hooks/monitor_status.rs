@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     find_table, HookRegistryError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    RecordingAuditEmitter, SqlxPgExecutor, WorkflowRunAsAudit,
 };
 use ou_domain_core::monitor_status_hooks::{
     register_monitor_status_hooks, MONITOR_STATUS_SAME_AS_NEXT_ERROR_MESSAGE,
@@ -533,5 +533,65 @@ async fn a_status_written_on_the_monitor_is_a_status_event() -> Res<()> {
     );
     assert_eq!(seeded.current_status().await?, seeded.operational);
     assert_eq!(followed_up(&seeded.api.pool).await?.len(), 3);
+    Ok(())
+}
+
+/// The audit entry of a monitor whose status a workflow changed says what the workflow ran as,
+/// and who gave it that.
+#[tokio::test]
+async fn a_monitor_a_workflow_moves_is_audited_with_what_it_ran_as() -> Res<()> {
+    let Some(seeded) = Seeded::start().await? else {
+        return Ok(());
+    };
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let mut hooks = PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(&mut hooks, &ou_model_hooks::ModelHookDeps::new())?;
+    register(&mut hooks)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(seeded.api.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let ran_as = WorkflowRunAsAudit {
+        run_as: "ProjectOwner".to_string(),
+        given_by_name: Some("Deploys".to_string()),
+        given_by_api_key_id: Some(Uuid::new_v4().to_string()),
+        ..WorkflowRunAsAudit::default()
+    };
+    let workflow = InteractionProps {
+        workflow_id: Some(Uuid::new_v4().to_string()),
+        workflow_name: Some("Watch the door".to_string()),
+        workflow_run_as_audit: Some(ran_as.clone()),
+        ..InteractionProps::root()
+    };
+    let event = json!({
+        "projectId": seeded.api.project,
+        "monitorId": seeded.monitor,
+        "monitorStatusId": seeded.offline,
+    });
+    let timeline = find_table("MonitorStatusTimeline").ok_or("the status events' table")?;
+    let event = event.as_object().cloned().unwrap_or_default();
+    service
+        .create(timeline, event, &workflow, Vec::new())
+        .await?;
+    assert_eq!(seeded.current_status().await?, seeded.offline);
+    let entries: Vec<_> = audit
+        .updates()
+        .into_iter()
+        .filter(|update| update.event.table_name == "Monitor")
+        .map(|update| {
+            (
+                update.event.workflow_name,
+                update.event.workflow_run_as_audit,
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [(Some("Watch the door".to_string()), Some(ran_as))]
+    );
     Ok(())
 }

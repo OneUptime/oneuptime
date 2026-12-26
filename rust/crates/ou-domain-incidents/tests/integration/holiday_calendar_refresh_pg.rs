@@ -1,7 +1,8 @@
 //! `OnCallDutySchedule:RefreshHolidayCalendars` as the server runs it: a holiday calendar
 //! with a link, saved the way the product saves one, is read, its holidays are kept, and the
 //! schedules whose layers are off on it are told, as Node's `HolidayCalendarRefresher` does.
-//! A holiday typed in by hand tells them too (`HolidayService.tellCalendarsChanged`).
+//! A holiday typed in by hand tells them too (`HolidayService.tellCalendarsChanged`), and the
+//! limit of holidays typed in does not count those of the link.
 
 use axum::routing::get;
 use axum::Router;
@@ -368,5 +369,54 @@ async fn a_calendar_is_read_through_a_proxy_named_by_its_host_name() -> Result<(
     )
     .await?;
     assert_eq!(asked, ["GET http://localhost:8095/holidays.ics"]);
+    Ok(())
+}
+
+/// A calendar has room for 1,000 holidays typed in, however many its link has.
+#[tokio::test]
+async fn a_calendars_link_leaves_room_for_holidays_of_ones_own() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ensure_ou_jobs_table(&pool).await?;
+    let (project, calendar) = (Uuid::new_v4(), Uuid::new_v4());
+    exec(&pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Acme', 'acme', 1)"#, &[project]).await?;
+    exec(&pool, r#"INSERT INTO "HolidayCalendar" ("_id", "projectId", "name", "version") VALUES ($1, $2, 'Company holidays', 1)"#, &[calendar, project]).await?;
+    let add = async |count: i32, is_from_link: bool| {
+        sqlx::query(
+            r#"INSERT INTO "Holiday" ("_id", "projectId", "holidayCalendarId", "name", "startsOn", "endsOn", "isFromCalendarLink", "version")
+               SELECT gen_random_uuid(), $1, $2, 'Day ' || n, DATE '2026-01-01' + n, DATE '2026-01-01' + n, $3, 1
+               FROM generate_series(1, $4) n"#,
+        )
+        .bind(project)
+        .bind(calendar)
+        .bind(is_from_link)
+        .bind(count)
+        .execute(&pool)
+        .await
+    };
+    add(1_000, true).await?;
+    add(999, false).await?;
+    let records = service(&pool)?;
+    let holidays = find_table("Holiday").ok_or("the Holiday table")?;
+    let type_in = async || {
+        let holiday = object(json!({
+            "projectId": project,
+            "holidayCalendarId": calendar,
+            "name": "Office move",
+            "startsOn": "2026-12-24",
+            "endsOn": "2026-12-24",
+        }));
+        records
+            .create(holidays, holiday, &InteractionProps::root(), Vec::new())
+            .await
+    };
+    type_in().await?;
+    let refused = type_in().await.err().ok_or("the calendar is full")?;
+    let refused = refused.to_string();
+    assert!(
+        refused.contains(
+            "A holiday calendar can hold up to 1000 holidays. Delete past ones to add more."
+        ),
+        "{refused}"
+    );
     Ok(())
 }

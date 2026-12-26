@@ -234,22 +234,6 @@ async fn is_monitor_switched_off(service: &PgService, monitor_id: &str) -> Resul
         .is_some_and(|monitor| monitor.get("disableActiveMonitoring") == Some(&json!(true))))
 }
 
-/// OneUptime's own write, made for whoever changed the status and named as they are
-/// (`StateChangeFollowOn.getEventWriteProps`).
-fn follow_on_props(by: &InteractionProps) -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.user_id.clone_from(&by.user_id);
-    props.user_type = by.user_type;
-    props.is_master_admin = by.is_master_admin;
-    props.api_key_id.clone_from(&by.api_key_id);
-    props.api_key_name.clone_from(&by.api_key_name);
-    props.mcp_oauth_grant_id.clone_from(&by.mcp_oauth_grant_id);
-    props.mcp_client_name.clone_from(&by.mcp_client_name);
-    props.workflow_id.clone_from(&by.workflow_id);
-    props.workflow_name.clone_from(&by.workflow_name);
-    props
-}
-
 impl MonitorStatusChangeHooks {
     /// The monitor's status lock, or a refusal (`lockMonitor`): a status event written
     /// without it could leave the one before it open for good, and read as endless downtime.
@@ -572,7 +556,7 @@ async fn write_around(
                 table("Monitor")?,
                 object([("_id", json!(monitor.to_string()))]),
                 object([("currentMonitorStatusId", json!(status.to_string()))]),
-                &follow_on_props(&create_by.props),
+                &create_by.props.on_behalf_of(),
             )
             .await?;
     }
