@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 
-pub(crate) use connect::connect_prompt;
 pub use connect::connected;
+pub(crate) use connect::{connect_button, connect_prompt};
 pub(crate) use pressed_button::pressed_button;
 pub(crate) use record::{Already, PressedRecord};
 

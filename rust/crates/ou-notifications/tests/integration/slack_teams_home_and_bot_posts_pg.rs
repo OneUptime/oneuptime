@@ -56,7 +56,7 @@ use ou_notifications::router::{NotificationRouterState, CHAT_AI_NOT_AVAILABLE};
 use ou_notifications::slack::{SlackClient, SlackError};
 use ou_notifications::slack_home::{
     get_chosen_project, refresh_after_connect, remember_chosen_project, resolve_home_member,
-    summarize_for_member, SlackHomeRefreshContext,
+    SlackHomeRefreshContext,
 };
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton,
@@ -743,11 +743,6 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     assert!(home.is_in_several_projects);
     assert_eq!(home.choices.len(), 2);
 
-    let summary = summarize_for_member(&service, &home.member).await;
-    assert!(summary.contains("Open incidents: *1*"), "{summary}");
-    assert!(summary.contains("Open alerts: *1*"), "{summary}");
-    assert!(summary.contains("Primary SRE"), "{summary}");
-
     // Explicit switch to Beta and refresh_after_connect.
     let home_b = resolve_home_member(
         &pool,
@@ -759,21 +754,37 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     .await
     .map_err(|e| format!("resolve_home_member beta failed: {e:?}"))?;
     assert_eq!(home_b.member.project_id, project_b);
-    let summary_b = summarize_for_member(&service, &home_b.member).await;
-    assert!(summary_b.contains("Open incidents: *0*"), "{summary_b}");
 
     let refresh_ctx = SlackHomeRefreshContext {
         pool: pool.clone(),
         service: Arc::clone(&service),
         auth_resolver: None,
         slack: slack_client,
+        product_name: "OneUptime".to_owned(),
+        dashboard_url: Some("https://oneuptime.example.com/dashboard".to_owned()),
     };
     assert!(format!("{refresh_ctx:?}").contains("SlackHomeRefreshContext"));
-    refresh_after_connect(&refresh_ctx, project_a, SLACK_RESPONDER).await;
-    assert!(slack_calls
-        .lock()
-        .iter()
-        .any(|c| c.path == "/views.publish"));
+    let homes = || -> Vec<String> {
+        let calls = slack_calls.lock();
+        let drawn = calls.iter().filter(|call| call.path == "/views.publish");
+        drawn.map(|call| call.body_text.clone()).collect()
+    };
+    for (project, shown) in [
+        (
+            project_b,
+            ["happening in *Beta Billing*", "No open incidents."],
+        ),
+        (
+            project_a,
+            ["happening in *Alpha Payments*", "Checkout outage"],
+        ),
+        (project_a, ["Switch project", "High CPU on web-1"]),
+    ] {
+        refresh_after_connect(&refresh_ctx, project, SLACK_RESPONDER).await;
+        let homes = homes();
+        let home = homes.last().ok_or("no Home was drawn")?;
+        assert!(shown.iter().all(|shown| home.contains(shown)), "{home}");
+    }
 
     // 2) Build full NotificationRouterState with mock AI, playbook, and remediation handlers.
     let mock_ai = MockChatAi::new();
@@ -808,7 +819,11 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     assert_eq!(r.json()?["challenge"], "chal-123");
 
     // app_home_opened (connected & unconnected)
-    for uid in [SLACK_RESPONDER, SLACK_STRANGER] {
+    for (uid, shown) in [
+        (SLACK_RESPONDER, "Checkout outage"),
+        (SLACK_STRANGER, "Connect your Slack account"),
+    ] {
+        let before = homes().len();
         let r = slack_post(
             &app_no_ai,
             "/api/slack/events",
@@ -822,6 +837,10 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         )
         .await?;
         assert_eq!(r.status, StatusCode::OK);
+        until(|| homes().len() > before).await;
+        let homes = homes();
+        let home = homes.get(before).ok_or("no Home was drawn")?;
+        assert!(home.contains(uid) && home.contains(shown), "{home}");
     }
 
     // app_mention when chat_ai is None -> posts CHAT_AI_NOT_AVAILABLE
@@ -1053,6 +1072,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     };
 
     // SwitchHomeProject to Beta & back to Alpha, plus ShowOnCall and alert/maintenance moves
+    let before = homes().len();
     let r = post_action(json!({
         "type": "block_actions",
         "team": { "id": SLACK_TEAM },
@@ -1061,7 +1081,11 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         "actions": [{ "action_id": "SwitchHomeProject", "value": project_b.to_string() }]
     }))
     .await?;
-    assert_eq!(r.json()?["message"], "Switched active OneUptime project.");
+    assert_eq!(r.status, StatusCode::OK);
+    until(|| homes().len() > before).await;
+    let switched = homes();
+    let home = switched.get(before).ok_or("no Home was drawn")?;
+    assert!(home.contains("happening in *Beta Billing*"), "{home}");
     assert_eq!(
         get_chosen_project(&pool, "Slack", SLACK_RESPONDER, &candidate_projects).await,
         Some(project_b)
@@ -1072,13 +1096,12 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         "type": "block_actions",
         "team": { "id": SLACK_TEAM },
         "user": { "id": SLACK_RESPONDER },
+        "response_url": format!("{slack_url}/response-hook"),
         "actions": [{ "action_id": "ShowOnCall", "value": "" }]
     }))
     .await?;
-    assert!(r.json()?["message"]
-        .as_str()
-        .unwrap_or("")
-        .contains("Primary SRE"));
+    assert_eq!(r.status, StatusCode::OK);
+    answered(&slack_calls, "/response-hook", "No on-call schedules yet.").await;
 
     // Overflow unpacks selected_option.value -> AcknowledgeAlert / MarkAsOngoing
     let r = post_action(json!({
@@ -1290,15 +1313,17 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         stop_note_in_markdown: None,
     }));
     for (uid, text, with_resp_url, expect_substr) in [
-        (SLACK_RESPONDER, "help", false, "commands"),
-        (SLACK_RESPONDER, "incident", false, "Checkout outage"),
-        (SLACK_RESPONDER, "maintenance", false, "DB Upgrade"),
-        (SLACK_RESPONDER, "oncall", false, "Primary SRE"),
+        (
+            SLACK_RESPONDER,
+            "help",
+            false,
+            "Here's what /oneuptime can do",
+        ),
         (
             SLACK_RESPONDER,
             "incdent Checkout is down",
             false,
-            "is not a command. Did you mean `/oneuptime incident Checkout is down`?",
+            "/oneuptime incdent is not a command. Did you mean /oneuptime incident Checkout is down?",
         ),
         (
             SLACK_RESPONDER,
@@ -1318,12 +1343,6 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
             "is checkout down?",
             false,
             "Checkout is degraded",
-        ),
-        (
-            SLACK_STRANGER,
-            "incident",
-            false,
-            "connect your Slack account",
         ),
     ] {
         let mut form = format!(
@@ -1355,13 +1374,59 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         );
     }
 
+    // The other commands are answered behind the request, which Slack waits three seconds for.
+    let answers_url = format!("{slack_url}/response-hook");
+    for (uid, text, asked, told) in [
+        (
+            SLACK_RESPONDER,
+            "incident INC-42",
+            "/response-hook",
+            "Investigating",
+        ),
+        (
+            SLACK_RESPONDER,
+            "maintenance",
+            "/views.open",
+            "New Maintenance Event",
+        ),
+        (
+            SLACK_STRANGER,
+            "incident",
+            "/response-hook",
+            "Connect your Slack account in Alpha Payments to declare an incident",
+        ),
+    ] {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("team_id", SLACK_TEAM),
+                ("user_id", uid),
+                ("command", "/oneuptime"),
+                ("channel_id", "C0INCIDENT"),
+                ("text", text),
+                ("trigger_id", "trig-command"),
+                ("response_url", answers_url.as_str()),
+            ])
+            .finish();
+        let form_type = "application/x-www-form-urlencoded";
+        let r = slack_post(&app, "/api/slack/command", &form, form_type).await?;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(r.text(), "", "{text}");
+        answered(&slack_calls, asked, told).await;
+    }
+
     // --- Slack External Options Load (/api/slack/options-load) ---
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'checkout', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_a)
+    .bind(format!("service-{project_a}"))
+    .execute(&pool)
+    .await?;
     for (action_id, query, expected_opt) in [
-        ("severity_select", "", "Critical"),
-        ("state_select", "Inv", "Investigating"),
-        ("monitor_select", "Checkout", "Checkout API"),
-        ("policy_select", "Primary", "Primary SRE"),
-        ("team_select", "Core", "Core SRE"),
+        ("affectedResources", "check", "checkout (Service)"),
+        ("another_field", "", r#"{"options":[]}"#),
     ] {
         let payload = json!({
             "type": "block_suggestion",
@@ -1393,7 +1458,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
             "type": "block_suggestion",
             "team": { "id": SLACK_TEAM },
             "user": { "id": SLACK_STRANGER },
-            "action_id": "severity_select",
+            "action_id": "affectedResources",
             "value": ""
         })),
         "application/x-www-form-urlencoded",
@@ -1404,13 +1469,14 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     Ok(())
 }
 
-/// Waits for an answer of the bot: a question is answered behind the request that brought it.
-async fn answered(calls: &Mutex<Vec<RecordedCall>>, method: &str, text: &str) {
+/// Waits for an answer: it is sent behind the request that asked for it. `asked` is the method or
+/// the path of the request that carries it.
+async fn answered(calls: &Mutex<Vec<RecordedCall>>, asked: &str, text: &str) {
     let is_answered = || {
         let calls = calls.lock();
-        calls
-            .iter()
-            .any(|call| call.method == method && call.body_text.contains(text))
+        calls.iter().any(|call| {
+            (call.method == asked || call.path == asked) && call.body_text.contains(text)
+        })
     };
     until(is_answered).await;
     assert!(is_answered(), "not answered: {text}");
@@ -2524,7 +2590,7 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         .views_open("xoxb-1", "trig-1", &json!({ "type": "modal" }))
         .await?;
     slack
-        .views_publish("xoxb-1", "U1", &json!({ "type": "home" }))
+        .views_publish("xoxb-1", "U1", &json!({ "type": "home" }), None)
         .await?;
     slack
         .usergroups_users_update("xoxb-1", "S1", &["U1".to_owned()])

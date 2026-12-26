@@ -39,7 +39,7 @@ use ou_notifications::workspace_ask_to_connect::{
 use ou_notifications::workspace_user_groups::manager::WorkspaceUserGroupManager;
 use ou_notifications::workspace_user_groups::{GroupWorkspace, WorkspaceUserGroupSync};
 use parking_lot::Mutex;
-use router_support::{router, send, FakeProvider, TestResult};
+use router_support::{router, send, until, FakeProvider, TestResult};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use sqlx::PgPool;
@@ -910,15 +910,23 @@ async fn slack_enterprise_grid_events_ask_to_connect_user_groups_and_commands() 
         .body(Body::from(cmd_body))?;
     let cmd_reply = send(&app, req).await?;
     assert_eq!(cmd_reply.status, StatusCode::OK);
-    let cmd_text = cmd_reply.json()?["text"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
     // Found the connected org project -> asks the unlinked user to connect their account
     // (NOT "This Slack workspace is not connected to a OneUptime project yet.")!
+    assert_eq!(cmd_reply.text(), "");
+    let told = || {
+        let calls = fake.calls.lock();
+        let told = calls
+            .iter()
+            .rev()
+            .find(|(method, body)| method == "chat.postMessage" && body["channel"] == "U_UNLINKED");
+        told.and_then(|(_, body)| body["text"].as_str().map(str::to_owned))
+    };
+    until(|| told().is_some()).await;
+    let told = told().unwrap_or_default();
     assert!(
-        cmd_text.contains("Please connect your Slack account"),
-        "expected Enterprise Grid org to resolve connected project; got: {cmd_text}"
+        told.starts_with("Connect your Slack account in Grid ")
+            && told.ends_with(" to declare an incident"),
+        "expected Enterprise Grid org to resolve connected project; got: {told}"
     );
     Ok(())
 }

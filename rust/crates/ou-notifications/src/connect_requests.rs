@@ -13,7 +13,9 @@ use ou_crypto::sha256_hex;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::workspace_ask_to_connect::CONNECT_ACCOUNT_QUERY;
 use crate::workspace_broken_state::integration_page;
 
 /// Cache key prefix matching Node's `GlobalCache("workspace-connect-request", sha256(token))`.
@@ -320,6 +322,25 @@ impl ConnectLink {
     }
 }
 
+/// The page of the Dashboard where a member connects their account.
+fn settings_page(dashboard_url: &str, project_id: &str, workspace: WorkspaceType) -> String {
+    format!(
+        "{}/{project_id}/user-settings/{}",
+        dashboard_url.trim_end_matches('/'),
+        integration_page(workspace)
+    )
+}
+
+/// Where somebody who pressed nothing connects their account: the page does it at once.
+pub(crate) fn connect_account_url(
+    dashboard_url: &str,
+    project_id: Uuid,
+    workspace: WorkspaceType,
+) -> String {
+    let page = settings_page(dashboard_url, &project_id.to_string(), workspace);
+    format!("{page}?{CONNECT_ACCOUNT_QUERY}")
+}
+
 /// Keeps what somebody pressed and says where their Connect button leads
 /// (`WorkspaceConnectRequest.getConnectLink`). `dashboard_url` is the Dashboard's address.
 pub(crate) async fn connect_link(
@@ -331,12 +352,7 @@ pub(crate) async fn connect_link(
     let Some(dashboard_url) = dashboard_url else {
         return ConnectLink::None;
     };
-    let page = format!(
-        "{}/{}/user-settings/{}",
-        dashboard_url.trim_end_matches('/'),
-        request.project_id,
-        integration_page(workspace)
-    );
+    let page = settings_page(dashboard_url, &request.project_id, workspace);
     // Whoever connects an account later could not be told to be the one who pressed.
     let is_from_nobody = request.workspace_user_id.trim().is_empty();
     let Some(cache) = cache.filter(|_| !is_from_nobody) else {
