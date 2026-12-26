@@ -171,9 +171,10 @@ pub(crate) fn escape_slack_text(text: &str) -> String {
 }
 
 /// An incoming webhook's text as `mrkdwn` section blocks of at most 3,000
-/// characters each; an empty text is one empty section, as Node's
-/// `SlackUtil.splitSectionText` answers it.
-pub(super) fn incoming_webhook_sections(text: &str) -> Vec<Value> {
+/// characters each, ten at most, the last ending with a note when it was cut;
+/// an empty text is one empty section, as Node's `SlackUtil.splitSectionText`
+/// answers it.
+pub fn incoming_webhook_sections(text: &str) -> Vec<Value> {
     let mut sections = chunk_slack_section_text(text, SLACK_SECTION_TEXT_MAX_LENGTH);
     if sections.is_empty() {
         sections.push(String::new());

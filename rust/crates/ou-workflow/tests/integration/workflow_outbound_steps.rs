@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod long_messages;
 mod message_settings;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -399,20 +400,24 @@ async fn run_chat_step_within(
     component_id: &str,
     webhook_url: &str,
 ) -> Result<WorkflowLogRecord, WorkflowError> {
+    let args = json!({ "webhook-url": webhook_url, "text": "Deploy finished" });
+    run_step_on(on_this_machine(), timeout_ms, component_id, args).await
+}
+
+/// The live backend, for chat tools of a test's own at `wf-api.test`.
+fn on_this_machine() -> LiveIntegrationBackend {
     let policy = SsrfPolicy {
         allowlist: vec![AllowlistEntry::ExactHost("wf-api.test".to_string())],
         ..SsrfPolicy::default()
     };
-    let backend = LiveIntegrationBackend::new()
+    LiveIntegrationBackend::new()
         .with_ssrf_policy(policy)
         .with_dns_lookup(Arc::new(Loopback))
         .with_enforce_provider_hosts(false)
         .with_chat_webhook_tries(Tries {
             first_wait: Duration::from_millis(1),
             ..WayOut::ChatPost.tries()
-        });
-    let args = json!({ "webhook-url": webhook_url, "text": "Deploy finished" });
-    run_step_on(backend, timeout_ms, component_id, args).await
+        })
 }
 
 /// The same, of a step with the settings `args`, on `backend`.
@@ -601,7 +606,9 @@ async fn a_message_that_slack_cannot_take_for_the_moment_is_sent_again() -> Test
     assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
     {
         let slack = slack.lock();
-        assert_eq!(slack.taken, [json!({ "text": "Deploy finished" })]);
+        let text = json!({ "type": "mrkdwn", "text": "Deploy finished" });
+        let message = json!({ "blocks": [{ "type": "section", "text": text }] });
+        assert_eq!(slack.taken, [message]);
         let [_, second, third] = slack.asked_at[..] else {
             return Err(format!("Slack was asked {} times", slack.asked_at.len()).into());
         };

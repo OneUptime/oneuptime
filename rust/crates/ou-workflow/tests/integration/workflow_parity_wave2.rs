@@ -57,10 +57,7 @@ use ou_workflow::engine::{
     InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob,
     WorkflowEngine, WorkflowQueue, WorkflowStore,
 };
-use ou_workflow::live_integration::{
-    build_teams_workflow_adaptive_card, fit_text_to_length, LiveIntegrationBackend,
-    DISCORD_MAX_MESSAGE_CHARS, MATTERMOST_MAX_MESSAGE_CHARS,
-};
+use ou_workflow::live_integration::{build_teams_workflow_adaptive_card, LiveIntegrationBackend};
 use ou_workflow::principal::{RunAsKind, RunPrincipal};
 use ou_workflow::production_verify::{
     ObservedRequests, ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot,
@@ -1032,17 +1029,6 @@ fn run_as_authority_grants_and_chat_formatting_match_node() {
         card["attachments"][0]["content"]["type"],
         json!("AdaptiveCard")
     );
-
-    // Discord 2,000-char & Mattermost 16,383-char truncation.
-    let long_discord = "x".repeat(3_000);
-    let fitted_discord = fit_text_to_length(&long_discord, DISCORD_MAX_MESSAGE_CHARS);
-    assert_eq!(fitted_discord.chars().count(), DISCORD_MAX_MESSAGE_CHARS);
-    assert!(fitted_discord.ends_with("… (truncated)"));
-
-    let long_mm = "y".repeat(20_000);
-    let fitted_mm = fit_text_to_length(&long_mm, MATTERMOST_MAX_MESSAGE_CHARS);
-    assert_eq!(fitted_mm.chars().count(), MATTERMOST_MAX_MESSAGE_CHARS);
-    assert!(fitted_mm.ends_with("… (truncated)"));
 }
 
 #[tokio::test]
