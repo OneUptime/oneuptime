@@ -31,6 +31,7 @@ use ou_ingest::replay_valkey::{
     DAILY_PROJECT_BYTE_KEY_PREFIX, MONTHLY_APP_BYTE_KEY_PREFIX, TARGET_KEY_PREFIX,
 };
 use ou_ingest::secondary_stores::{FIREHOSE_DEDUP_KEY_PREFIX, PUBSUB_DEDUP_KEY_PREFIX};
+use ou_ingest::session_replay::SESSION_START_KEY_PREFIX;
 use ou_mcp::AGENT_WEBHOOK_STORE_NAMESPACE;
 use ou_model_hooks::resource_defaults::PROBE_KEY_RESET_CACHE_NAMESPACE;
 use ou_monitor::evaluator::REPLY_MEMORY_NAMESPACE;
@@ -118,10 +119,12 @@ pub fn copied_keys_start() -> impl Iterator<Item = &'static str> {
             CLOUD_CHANGE_CLAIM_NAMESPACE,
             EVENT_KEYS_START,
         ])
-        // What is looked at again later: whose next session is recorded, which pushes are not
-        // confirmed yet, which sign-ins to a cloud were OneUptime's own, and who is behind an id.
+        // What is looked at again later: whose next session is recorded, when a session under way
+        // began and until when it is kept, which pushes are not confirmed yet, which sign-ins to a
+        // cloud were OneUptime's own, and who is behind an id.
         .chain([
             TARGET_KEY_PREFIX,
+            SESSION_START_KEY_PREFIX,
             EXPO_PUSH_PENDING_KEY,
             ONEUPTIME_AWS_SESSION_NAMESPACE,
             USER_NAMES_CACHE_NAMESPACE,

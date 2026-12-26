@@ -1,8 +1,10 @@
 //! Blob offload and ClickHouse persistence for session replay chunks.
 
 use super::session_memory::{
-    form_fields_key, session_carry_key, Recalled, SessionHeaderCarry, SessionMemory,
+    form_fields_key, session_carry_key, session_start_key, Recalled, SessionHeaderCarry,
+    SessionMemory,
 };
+use super::session_span::SessionSpan;
 use super::*;
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_config::EnvSource;
@@ -33,6 +35,24 @@ pub struct StoredChunkRecord {
     pub blob_key: Option<String>,
     /// Legacy inline ClickHouse base64 payload (empty when offloaded to `ou-blob`).
     pub legacy_payload_base64: Option<String>,
+}
+
+/// What became of a piece of a recording that was accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrameOutcome {
+    /// It is stored.
+    Stored(StoredChunkRecord),
+    /// Nothing of it is kept, and why, as the recording health of its application says it.
+    Dropped(&'static str),
+}
+
+impl FrameOutcome {
+    fn stored(self) -> Result<StoredChunkRecord, String> {
+        match self {
+            Self::Stored(record) => Ok(record),
+            Self::Dropped(reason) => Err(format!("chunk dropped: {reason}")),
+        }
+    }
 }
 
 /// Encodes a single `ou-blob` key segment so user-controlled IDs (`sessionId`,
@@ -257,7 +277,7 @@ impl SessionReplayChunkStorage {
             frame,
         )
         .await?
-        .ok_or_else(|| "chunk dropped".to_string())
+        .stored()
     }
 
     /// Stores a parsed frame using the resolved `RumApplication` policy:
@@ -284,15 +304,16 @@ impl SessionReplayChunkStorage {
             frame,
         )
         .await?
-        .ok_or_else(|| "chunk dropped".to_string())
+        .stored()
     }
 
     /// [`Self::store_frame_with_policy`], with the project's log scrub rules for the
     /// application, `rules` ([`replay_scrub_rules`]), run over the recording before anything of
     /// it is kept (`SessionReplayScrubService`): every text a person may have written, a value
     /// under a key that looks secret, and the session's tags. A chunk the rules could not read
-    /// whole - past the walk's depth or node ceiling, or no event array at all - is dropped,
-    /// `None`, rather than stored with part of it never read.
+    /// whole - past the walk's depth or node ceiling, or no event array at all - is dropped
+    /// rather than stored with part of it never read. So is one of a session whose retention is
+    /// over already, as it can be when a recording is sent days after it was made.
     pub async fn store_frame_scrubbed(
         &self,
         project_id: &str,
@@ -301,7 +322,7 @@ impl SessionReplayChunkStorage {
         country_code: &str,
         rules: &Arc<Vec<CompiledScrubRule>>,
         frame: &ParsedSessionReplayFrame,
-    ) -> Result<Option<StoredChunkRecord>, String> {
+    ) -> Result<FrameOutcome, String> {
         let country_code = if policy.capture_geo { country_code } else { "" };
         self.store_frame_inner(
             &StoreFrameOptions {
@@ -324,7 +345,7 @@ impl SessionReplayChunkStorage {
         &self,
         opts: &StoreFrameOptions<'_>,
         frame: &ParsedSessionReplayFrame,
-    ) -> Result<Option<StoredChunkRecord>, String> {
+    ) -> Result<FrameOutcome, String> {
         let StoreFrameOptions {
             project_id,
             rum_application_id,
@@ -345,6 +366,24 @@ impl SessionReplayChunkStorage {
             secret: encryption_secret,
         };
 
+        // What the chunks before this one said, whichever server took them.
+        let ((page, mut form_fields), session, span) = tokio::join!(
+            self.memory.recall::<ReplayFormFields>(form_fields_key(
+                project_id,
+                rum_application_id,
+                env
+            )),
+            self.memory
+                .read(session_carry_key(project_id, rum_application_id, env)),
+            self.memory.span(
+                session_start_key(project_id, rum_application_id, env),
+                SessionSpan::said_by(env, retention_days, now),
+            ),
+        );
+        if span.kept_until <= now {
+            return Ok(FrameOutcome::Dropped("past-retention"));
+        }
+
         // 1. Reuse bytes already decompressed by `SessionReplayEnvelopeParser::parse`
         //    (avoiding double decompression), falling back to bounded gunzip only when
         //    a caller constructs `ParsedSessionReplayFrame` directly without parsing.
@@ -359,16 +398,6 @@ impl SessionReplayChunkStorage {
             Cow::Borrowed(frame.payload.as_slice())
         };
 
-        // What the chunks before this one said, whichever server took them.
-        let ((page, mut form_fields), (session, known)): (
-            (Recalled, ReplayFormFields),
-            (Recalled, SessionHeaderCarry),
-        ) = tokio::join!(
-            self.memory
-                .recall(form_fields_key(project_id, rum_application_id, env)),
-            self.memory
-                .recall(session_carry_key(project_id, rum_application_id, env)),
-        );
         let scrubbed_payload_text: String = match js_json::from_slice::<Value>(&raw_bytes) {
             Ok(Value::Array(mut events)) => {
                 let masking = Masking::new(masking_mode, env.has_hidden_texts);
@@ -387,7 +416,7 @@ impl SessionReplayChunkStorage {
                         chunk_index = env.chunk_index,
                         "Dropped a session replay chunk: the project's scrub rules could not read all of it."
                     );
-                    return Ok(None);
+                    return Ok(FrameOutcome::Dropped("scrub-incomplete"));
                 }
                 serde_json::to_string(&events)
                     .map_err(|e| format!("chunk payload serialization failed: {e}"))?
@@ -401,7 +430,7 @@ impl SessionReplayChunkStorage {
                     chunk_index = env.chunk_index,
                     "Dropped a session replay chunk that is no event array the project's scrub rules can read."
                 );
-                return Ok(None);
+                return Ok(FrameOutcome::Dropped("scrub-incomplete"));
             }
             Ok(other) => other.to_string(),
             Err(_) => String::from_utf8(raw_bytes.as_ref().to_vec())
@@ -427,22 +456,10 @@ impl SessionReplayChunkStorage {
             (None, Some(BASE64_STD.encode(&kept_payload)))
         };
 
-        // 3. Compute server-clamped timestamps and valid retentionDate (never 1970).
+        // 3. When the chunk was recorded, from the session's start that all its chunks share.
         let now_ms = now.timestamp_millis();
         let client_start_ms = i64::try_from(env.session_start_unix_ms).unwrap_or(0);
-        let effective_start_ms = if client_start_ms <= 0
-            || client_start_ms > now_ms + MAX_SESSION_START_FUTURE_MS
-            || client_start_ms < now_ms - MAX_SESSION_START_AGE_MS
-        {
-            now_ms
-        } else {
-            client_start_ms
-        };
-        // A session begins once: its first chunk said when, for all of them. A visitor's clock
-        // that is wrong would begin it again with each.
-        let session_start_dt = known.session_start.unwrap_or_else(|| {
-            DateTime::<Utc>::from_timestamp_millis(effective_start_ms).unwrap_or(now)
-        });
+        let session_start_dt = span.began;
         let client_reported_dt = if client_start_ms > 0 {
             DateTime::<Utc>::from_timestamp_millis(client_start_ms).unwrap_or(session_start_dt)
         } else {
@@ -465,8 +482,6 @@ impl SessionReplayChunkStorage {
             session_start_dt,
             ChronoDuration::try_milliseconds(chunk_end_ms),
         );
-        let retention_days_clamped = retention_days.clamp(1, 365);
-        let retention_dt = now + ChronoDuration::days(retention_days_clamped);
         let version = u64::try_from(now_ms.max(1)).unwrap_or(1);
 
         let chunk_url = scrub_replay_url(&env.url);
@@ -482,7 +497,7 @@ impl SessionReplayChunkStorage {
         }
 
         let created_at_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
-        let retention_str = retention_dt.format("%Y-%m-%d %H:%M:%S").to_string();
+        let retention_str = span.kept_until.format("%Y-%m-%d %H:%M:%S").to_string();
         let session_start_str = session_start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
         let chunk_start_str = chunk_start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
         let chunk_end_str = chunk_end_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
@@ -600,7 +615,7 @@ impl SessionReplayChunkStorage {
             .await
             .map_err(|e| format!("session header write failed: {e}"))?;
 
-        Ok(Some(StoredChunkRecord {
+        Ok(FrameOutcome::Stored(StoredChunkRecord {
             project_id: project_id.to_string(),
             session_id: env.session_id.clone(),
             tab_id: env.tab_id.clone(),
@@ -639,9 +654,11 @@ impl SessionReplayChunkStorage {
             ..
         } = *input;
 
-        let start_dt = carry.session_start.unwrap_or(session_start_dt);
         let recorded_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
-        let end_dt = later(start_dt, ChronoDuration::try_milliseconds(recorded_ms));
+        let end_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(recorded_ms),
+        );
         // Up to the footage, which is the least the finished header will say: a chunk that only
         // closes the recording can come long after the visitor left.
         let duration_ms = i64::try_from(carry.footage_end_offset_ms).unwrap_or(0);
@@ -663,7 +680,7 @@ impl SessionReplayChunkStorage {
         hm.insert("primaryEntityType".into(), json!("RealUserMonitor"));
         hm.insert(
             "startTime".into(),
-            json!(start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()),
+            json!(session_start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()),
         );
         hm.insert("sessionId".into(), json!(env.session_id));
         hm.insert("version".into(), json!(version));
