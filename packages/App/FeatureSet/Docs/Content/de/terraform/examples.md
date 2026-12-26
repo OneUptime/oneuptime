@@ -1,6 +1,6 @@
 # Beispiele
 
-Fertige Konfigurationen für die Ressourcen, mit denen die meisten Projekte beginnen. Jeder Block lässt sich so, wie er ist, auf die Provider-Einrichtung unten anwenden, außer bei _Eine eigene Domain_: Dort wird die Domain zwischen zwei Anwendungen verifiziert. Die meisten stammen aus den End-to-End-Tests des Providers, die sie bei jeder Änderung auf eine echte OneUptime-Instanz anwenden.
+Fertige Konfigurationen für die Ressourcen, mit denen die meisten Projekte beginnen. Jeder Block lässt sich so, wie er ist, auf die Provider-Einrichtung unten anwenden, außer bei _Eine eigene Domain_: Dort kommt zwischen zwei Anwendungen ein TXT-Eintrag hinzu. Die meisten stammen aus den End-to-End-Tests des Providers, die sie bei jeder Änderung auf eine echte OneUptime-Instanz anwenden.
 
 :::cards
 - [Monitore](#monitore): Website-, API-, Ping-, Port-, SSL-Zertifikat-, Heartbeat- und manuelle Monitore.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Tragen Sie einen TXT-Eintrag mit diesem Text in das DNS der Domain ein. Öffnen Sie dann im Dashboard **Projekteinstellungen** > **Erweitert** > **Domänen** und klicken Sie in der Zeile der Domain auf **Domain verifizieren**. Sobald die Domain verifiziert ist, fügen Sie die Domain der Statusseite hinzu und wenden die Konfiguration noch einmal an:
+Fügen Sie der Domain bei Ihrem DNS-Anbieter einen TXT-Eintrag mit diesem Text hinzu. Setzen Sie dann `is_verified = true`, fügen Sie die Domain der Statusseite hinzu und führen Sie `terraform apply` erneut aus:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime sucht den TXT-Eintrag während dieses Durchlaufs. Ist er noch nicht da, bricht der Durchlauf ab und nennt den fehlenden Eintrag: Führen Sie ihn erneut aus, sobald Ihr DNS-Anbieter den Eintrag veröffentlicht hat. Eine verifizierte Domain bleibt verifiziert, was auch immer die Konfiguration sagt.
 
 Die Statusseite antwortet unter der Adresse, sobald auch ihr CNAME-Eintrag vorhanden ist: siehe [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains).
 

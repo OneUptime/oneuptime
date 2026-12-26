@@ -1,6 +1,6 @@
 # Exempel
 
-Färdiga konfigurationer för de resurser som de flesta projekt börjar med. Varje block kan tillämpas som det är ovanpå provider-konfigurationen nedan, utom i _En egen domän_, där domänen verifieras mellan två körningar. De flesta kommer från providerns end-to-end-tester, som tillämpar dem på ett riktigt OneUptime vid varje ändring.
+Färdiga konfigurationer för de resurser som de flesta projekt börjar med. Varje block kan tillämpas som det är ovanpå provider-konfigurationen nedan, utom i _En egen domän_, där en TXT-post läggs till mellan två körningar. De flesta kommer från providerns end-to-end-tester, som tillämpar dem på ett riktigt OneUptime vid varje ändring.
 
 :::cards
 - [Monitorer](#monitorer): Webbplats-, API-, ping-, port-, SSL-certifikat-, heartbeat- och manuella monitorer.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Lägg till en TXT-post med den texten i domänens DNS. Öppna sedan **Projektinställningar** > **Avancerad** > **Domäner** i instrumentpanelen och klicka på **Verifiera domän** på domänens rad. När domänen är verifierad lägger du till statussidans domän och tillämpar igen:
+Lägg till en TXT-post med den här texten på domänen hos din DNS-leverantör. Sätt sedan `is_verified = true`, lägg till statussidans domän och kör `terraform apply` igen:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime slår upp TXT-posten under den här körningen. Finns den inte ännu stannar körningen och säger vilken post som saknas: kör igen när din DNS-leverantör har publicerat den. När domänen är verifierad förblir den verifierad, vad konfigurationen än säger.
 
 Statussidan svarar på adressen när även dess CNAME-post finns: se [Statussidans varumärke och domäner](/docs/status-pages/branding-and-domains).
 

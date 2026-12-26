@@ -35,7 +35,10 @@ export type SharedUpdateOnlyMap = Record<string, Array<string>>;
  *     the create;
  *   - "shared": a field people set and OneUptime changes too, which late
  *     initialization never copies either, and whose manifest value is sent
- *     when it changes (config/lastapplied.go).
+ *     when it changes (config/lastapplied.go);
+ *   - "once-true": a yes that is asked for - a domain is verified. Never
+ *     copied either; the Terraform provider sends a manifest's true to a
+ *     record that does not say so yet, and never takes it back (#18787).
  */
 export function collectServerOwned(
   resources: Array<TerraformResource>,
@@ -115,7 +118,8 @@ export function renderServerOwnedGo(
     "// generatedServerOwned names, for each resource, the fields OneUptime keeps",
     '// once its record exists: "always" when only OneUptime writes them,',
     '// "after-create" when a manifest may give the value the record starts with,',
-    '// and "shared" when people set them and OneUptime changes them too.',
+    '// "shared" when people set them and OneUptime changes them too, and',
+    '// "once-true" when a manifest may ask for a yes that nobody takes back.',
     "var generatedServerOwned = map[string]map[string]string{",
   ];
 

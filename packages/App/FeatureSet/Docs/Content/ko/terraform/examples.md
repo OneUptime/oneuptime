@@ -1,6 +1,6 @@
 # 예제
 
-대부분의 프로젝트가 처음 만드는 리소스를 위한, 바로 쓸 수 있는 구성입니다. 각 블록은 아래 프로바이더 설정 위에 그대로 적용됩니다. 다만 _사용자 지정 도메인_ 에서는 두 번의 적용 사이에 도메인을 인증합니다. 대부분은 프로바이더의 엔드투엔드 테스트에서 가져온 것으로, 변경이 있을 때마다 실제 OneUptime에 적용됩니다.
+대부분의 프로젝트가 처음 만드는 리소스를 위한, 바로 쓸 수 있는 구성입니다. 각 블록은 아래 프로바이더 설정 위에 그대로 적용됩니다. 다만 _사용자 지정 도메인_ 에서는 두 번의 적용 사이에 TXT 레코드를 추가합니다. 대부분은 프로바이더의 엔드투엔드 테스트에서 가져온 것으로, 변경이 있을 때마다 실제 OneUptime에 적용됩니다.
 
 :::cards
 - [모니터](#모니터): 웹사이트, API, ping, 포트, SSL 인증서, heartbeat, 수동 모니터.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-그 텍스트를 값으로 하는 TXT 레코드를 도메인의 DNS에 추가합니다. 그런 다음 대시보드에서 **프로젝트 설정** > **고급** > **도메인**을 열고 도메인 행의 **도메인 인증**을 클릭합니다. 도메인이 인증되면 상태 페이지 도메인을 추가하고 다시 적용합니다.
+DNS 공급자에서 이 텍스트를 담은 TXT 레코드를 도메인에 추가합니다. 그런 다음 `is_verified = true`로 설정하고, 상태 페이지 도메인을 추가한 뒤 `terraform apply`를 다시 실행합니다.
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime은 이 실행 중에 TXT 레코드를 찾습니다. 아직 없으면 실행이 멈추고 어떤 레코드가 없는지 알려 줍니다. DNS 공급자가 레코드를 게시한 뒤 다시 실행하세요. 한번 인증된 도메인은 구성에 무엇이 적혀 있든 인증된 상태로 남습니다.
 
 상태 페이지는 CNAME 레코드까지 추가되어야 그 주소에서 응답합니다. [상태 페이지 브랜딩 및 도메인](/docs/status-pages/branding-and-domains)을 참고하세요.
 

@@ -1,6 +1,6 @@
 # Exemples
 
-Des configurations prêtes à l'emploi pour les ressources par lesquelles commencent la plupart des projets. Chaque bloc s'applique tel quel par-dessus la configuration du fournisseur ci-dessous, sauf dans _Un domaine personnalisé_, où le domaine est vérifié entre deux applications. La plupart viennent des tests de bout en bout du fournisseur, qui les appliquent à une vraie instance OneUptime à chaque changement.
+Des configurations prêtes à l'emploi pour les ressources par lesquelles commencent la plupart des projets. Chaque bloc s'applique tel quel par-dessus la configuration du fournisseur ci-dessous, sauf dans _Un domaine personnalisé_, où un enregistrement TXT est ajouté entre deux applications. La plupart viennent des tests de bout en bout du fournisseur, qui les appliquent à une vraie instance OneUptime à chaque changement.
 
 :::cards
 - [Moniteurs](#moniteurs): Des moniteurs de site web, d'API, ping, port, certificat SSL, heartbeat et manuels.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Ajoutez un enregistrement TXT avec ce texte au DNS du domaine. Ouvrez ensuite **Paramètres du projet** > **Avancé** > **Domaines** dans le tableau de bord et cliquez sur **Vérifier le domaine** sur la ligne du domaine. Une fois le domaine vérifié, ajoutez le domaine de la page de statut et appliquez de nouveau :
+Chez votre fournisseur DNS, ajoutez au domaine un enregistrement TXT avec ce texte. Mettez ensuite `is_verified = true`, ajoutez le domaine de la page de statut et relancez `terraform apply` :
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime cherche l'enregistrement TXT pendant cette exécution. S'il n'est pas encore là, l'exécution s'arrête et dit quel enregistrement manque : relancez-la quand votre fournisseur DNS l'a publié. Une fois vérifié, le domaine le reste, quoi que dise la configuration.
 
 La page de statut répond à cette adresse dès que son enregistrement CNAME existe aussi : voir [Personnalisation et domaines de la page de statut](/docs/status-pages/branding-and-domains).
 

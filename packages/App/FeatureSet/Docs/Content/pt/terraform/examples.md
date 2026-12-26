@@ -1,6 +1,6 @@
 # Exemplos
 
-Configurações prontas para uso para os recursos com que a maioria dos projetos começa. Cada bloco se aplica como está sobre a configuração do provider abaixo, exceto em _Um domínio próprio_, em que o domínio é verificado entre duas aplicações. A maioria vem dos testes de ponta a ponta do provider, que os aplicam a um OneUptime real a cada mudança.
+Configurações prontas para uso para os recursos com que a maioria dos projetos começa. Cada bloco se aplica como está sobre a configuração do provider abaixo, exceto em _Um domínio próprio_, em que um registro TXT é adicionado entre duas aplicações. A maioria vem dos testes de ponta a ponta do provider, que os aplicam a um OneUptime real a cada mudança.
 
 :::cards
 - [Monitores](#monitores): Monitores de site, API, ping, porta, certificado SSL, heartbeat e manuais.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Adicione um registro TXT com esse texto ao DNS do domínio. Depois abra **Configurações do projeto** > **Avançado** > **Domínios** no painel e clique em **Verificar domínio** na linha do domínio. Com o domínio verificado, adicione o domínio da página de status e aplique de novo:
+No seu provedor de DNS, adicione ao domínio um registro TXT com este texto. Depois, defina `is_verified = true`, adicione o domínio da página de status e execute `terraform apply` de novo:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+O OneUptime procura o registro TXT durante esta execução. Se ele ainda não estiver lá, a execução para e diz qual registro falta: execute de novo quando o seu provedor de DNS o tiver publicado. Depois de verificado, o domínio continua verificado, diga o que disser a configuração.
 
 A página de status responde no endereço assim que o registro CNAME dela também existir: veja [Marca e domínios da página de status](/docs/status-pages/branding-and-domains).
 

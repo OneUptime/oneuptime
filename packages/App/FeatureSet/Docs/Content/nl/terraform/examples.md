@@ -1,6 +1,6 @@
 # Voorbeelden
 
-Kant-en-klare configuraties voor de resources waarmee de meeste projecten beginnen. Elk blok werkt zoals het is bovenop de provider-instelling hieronder, behalve bij _Een eigen domein_, waar je het domein tussen twee keer toepassen verifieert. De meeste komen uit de end-to-endtests van de provider, die ze bij elke wijziging op een echte OneUptime toepassen.
+Kant-en-klare configuraties voor de resources waarmee de meeste projecten beginnen. Elk blok werkt zoals het is bovenop de provider-instelling hieronder, behalve bij _Een eigen domein_, waar je tussen twee keer toepassen een TXT-record toevoegt. De meeste komen uit de end-to-endtests van de provider, die ze bij elke wijziging op een echte OneUptime toepassen.
 
 :::cards
 - [Monitoren](#monitoren): Website-, API-, ping-, poort-, SSL-certificaat-, heartbeat- en handmatige monitoren.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Voeg een TXT-record met die tekst toe aan de DNS van het domein. Open daarna **Projectinstellingen** > **Geavanceerd** > **Domeinen** in het dashboard en klik in de rij van het domein op **Domein verifiëren**. Is het domein geverifieerd, voeg dan het domein van de statuspagina toe en pas opnieuw toe:
+Voeg bij je DNS-provider een TXT-record met deze tekst aan het domein toe. Zet daarna `is_verified = true`, voeg het domein van de statuspagina toe en voer `terraform apply` opnieuw uit:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime zoekt het TXT-record tijdens deze uitvoering op. Is het er nog niet, dan stopt de uitvoering en zegt ze welk record ontbreekt: voer haar opnieuw uit zodra je DNS-provider het heeft gepubliceerd. Een geverifieerd domein blijft geverifieerd, wat de configuratie ook zegt.
 
 De statuspagina antwoordt op het adres zodra ook het CNAME-record er is: zie [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains).
 

@@ -141,6 +141,7 @@ spec:
 - 텔레메트리 모니터가 마지막으로 실행된 시각(`telemetryMonitorLastMonitorAt`)이나 Kubernetes 클러스터의 노드 수(`nodeCount`)처럼 OneUptime만 쓰는 필드는 `status.atProvider`에만 표시됩니다.
 - 모니터의 `currentMonitorStatusId`나 인시던트의 `currentIncidentStateId`처럼 레코드의 초기값을 지정할 수 있는 필드는 `spec.initProvider`나 `spec.forProvider`에 써서 레코드를 만들 수 있습니다. 그 뒤로는 모니터의 확인이 모니터 상태를 바꾸듯 OneUptime이 그 값을 바꾸며, 현재 값은 `status.atProvider`에 표시됩니다.
 - 레이블 규칙이 레이블을 추가하는 레코드의 `labels`, 예외의 `isResolved`, 검색이 옮기는 네트워크 디바이스의 `siteId`처럼 사용자와 OneUptime이 모두 바꾸는 필드는 사용자가 직접 `spec.forProvider`에 씁니다. 프로바이더는 레코드를 만들 때, 그리고 매니페스트의 값이 바뀔 때마다 그 값을 보내며, 그 사이에 OneUptime이 바꾼 내용은 건드리지 않습니다. `labels` 같은 목록은 OneUptime이 추가한 항목을 유지하고, 매니페스트에 있는데 누군가 뺀 항목을 되찾으며, 매니페스트에서 뺀 항목은 목록에서 빠집니다.
+- 도메인의 `isVerified`처럼 켜기만 할 수 있는 필드는, 먼저 `status.atProvider.domainVerificationText`의 텍스트를 담은 TXT 레코드를 도메인에 추가한 다음 `spec.forProvider`에 `true`를 쓰면 OneUptime이 도메인을 확인합니다. 레코드를 찾을 때까지는 리소스의 `Synced` 조건이 어떤 레코드가 없는지 알려 줍니다. 확인된 도메인은 매니페스트에 무엇이 적혀 있든 확인된 상태로 남습니다. 상태 페이지 구독자의 `isSubscriptionConfirmed`와 `isUnsubscribed`도 같은 방식으로 동작합니다.
 
 `kubectl explain`은 초기값을 지정할 수 있는 각 필드와 OneUptime도 바꾸는 각 필드의 설명에서 이를 알려 줍니다. 이전 버전의 프로바이더가 `spec.forProvider`를 이 필드들로 채운 리소스도, 아무것도 수정하지 않아도 저절로 OneUptime과 충돌하지 않게 됩니다.
 

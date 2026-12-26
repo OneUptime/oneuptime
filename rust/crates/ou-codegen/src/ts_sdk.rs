@@ -397,7 +397,7 @@ pub struct DatabaseColumnSpec {
     pub shown_once: bool,
     /// The declared length, as ou-schema-ir holds it (a decimal number).
     pub length: Option<String>,
-    /// The `ServerOwned` mode (`always`, `after-create`, `shared`).
+    /// The `ServerOwned` mode (`always`, `after-create`, `shared`, `once-true`).
     pub server_owned: Option<String>,
     /// The column a many-to-one relation is stored in, when it differs from this one.
     pub relation_column: Option<String>,
