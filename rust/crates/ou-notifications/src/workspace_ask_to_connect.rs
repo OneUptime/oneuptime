@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use crate::no_answer::not_reached;
 use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
-use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton};
+use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton, TeamsError};
 use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
 use crate::workspace_user_groups::organization;
 use ou_http_kit::trusting_process_roots;
@@ -416,17 +416,14 @@ impl WorkspaceAskToConnect {
         cache: Arc<dyn CacheBackend>,
         atomic: Arc<dyn AtomicCacheBackend>,
     ) -> Self {
-        let teams_cloud = std::env::var("MICROSOFT_TEAMS_CLOUD")
-            .ok()
-            .and_then(|cloud| crate::teams::MicrosoftTeamsCloud::parse(Some(&cloud)).ok())
-            .unwrap_or(crate::teams::MicrosoftTeamsCloud::Commercial);
+        let teams_cloud = std::env::var("MICROSOFT_TEAMS_CLOUD").ok();
         Self {
             pool,
             service,
             cache,
             atomic,
             slack: SlackClient::default(),
-            teams: MicrosoftTeamsClient::new(teams_cloud, true),
+            teams: MicrosoftTeamsClient::of_setting(teams_cloud.as_deref()),
             http: trusting_process_roots(Client::builder())
                 .redirect(redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
@@ -507,6 +504,10 @@ impl WorkspaceAskToConnect {
                 workspace.display_name()
             )));
         };
+        if workspace == AskWorkspace::MicrosoftTeams {
+            let refused = |no_cloud: TeamsError| AskError::Refused(no_cloud.to_string());
+            self.teams.check_cloud().map_err(refused)?;
+        }
         let key = run_key(project_id, workspace);
         let holder = Uuid::new_v4().simple().to_string();
         let is_first = self
@@ -1092,11 +1093,9 @@ impl WorkspaceAskToConnect {
     /// A stored Bot Framework address when it is Microsoft's, else the cloud's
     /// default; any address in a test (the client does not enforce hosts).
     fn trusted_service_url(&self, stored: Option<&str>) -> Result<String, String> {
-        match stored.map(str::trim).filter(|url| !url.is_empty()) {
-            Some(url) if !self.teams.enforce_microsoft_hosts => Ok(url.to_string()),
-            stored => MicrosoftTeamsServiceUrl::resolve(stored, self.teams.cloud)
-                .map_err(|err| err.to_string()),
-        }
+        self.teams
+            .service_url_of(stored)
+            .map_err(|err| err.to_string())
     }
 
     /// Sends the direct message (`sendMessage`): Slack's `chat.postMessage`

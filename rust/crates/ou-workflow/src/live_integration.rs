@@ -33,7 +33,7 @@ use ou_notifications::messaging_push::{
 use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_notifications::tries::{Tries, WayOut};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
@@ -400,9 +400,7 @@ impl LiveIntegrationBackend {
     /// Creates a new `LiveIntegrationBackend` with default strict SSRF and provider-host policies.
     pub fn new() -> Self {
         let env = EnvSource::from_process_env().unwrap_or_default();
-        let teams_cloud =
-            MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-                .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let teams_client = MicrosoftTeamsClient::of_setting(env.get("MICROSOFT_TEAMS_CLOUD"));
         let irc_tls_connector: Option<Arc<dyn IrcTlsConnector>> = match KitIrcTlsConnector::new() {
             Ok(connector) => Some(Arc::new(connector)),
             Err(err) => {
@@ -417,7 +415,7 @@ impl LiveIntegrationBackend {
             twilio_client: None,
             gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com/api", true))),
-            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(teams_cloud, true))),
+            teams_client: Some(Arc::new(teams_client)),
             teams_app_client_id: env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"),
             teams_app_client_secret: env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
             teams_app_tenant_id: env.get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID"),

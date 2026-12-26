@@ -333,17 +333,13 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
             Some(token),
         ))
     });
-    let teams_cloud = MicrosoftTeamsCloud::parse(
-        env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref(),
-    )
-    .unwrap_or_else(|err| {
-        tracing::warn!(error = %err, "invalid MICROSOFT_TEAMS_CLOUD; falling back to Commercial");
-        MicrosoftTeamsCloud::Commercial
-    });
-    let teams_client = Some(Arc::new(MicrosoftTeamsClient::new(teams_cloud, true)));
-    let bot_verifier = env
-        .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
-        .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
+    let teams_cloud = env.get("MICROSOFT_TEAMS_CLOUD");
+    let teams_client = Some(Arc::new(MicrosoftTeamsClient::of_setting(teams_cloud)));
+    // While the setting names no cloud, nobody can say who signs what Teams sends the bot.
+    let bot_verifier = MicrosoftTeamsCloud::parse(teams_cloud)
+        .ok()
+        .zip(env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"))
+        .map(|(cloud, app_id)| Arc::new(BotFrameworkTokenVerifier::new(cloud, app_id, None)));
     // What the bot signs in with to answer a press of a card's button where it was pressed.
     let teams_app = TeamsAppCredentials::from_settings(|setting| env.get_non_empty(setting));
 
