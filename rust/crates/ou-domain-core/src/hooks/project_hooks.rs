@@ -1,6 +1,7 @@
 //! ProjectHooks, SSO validation, and billing snapshots.
 
 use super::*;
+use ou_db_pg::check_text_length;
 
 /// `Project`'s hooks (Node's `ProjectService`).
 #[derive(Clone, Default)]
@@ -244,6 +245,13 @@ pub(super) struct DeletedProjectBillingSnapshot {
     pub(super) subscription_status: Option<String>,
     pub(super) created_by_name: Option<String>,
     pub(super) created_by_email: Option<String>,
+}
+
+/// The subscription that a new project was made with, for those who hear of it once the project is
+/// there.
+#[derive(Debug)]
+struct StartedSubscription {
+    trial_ends_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug)]
@@ -551,6 +559,59 @@ impl ModelHooks for ProjectHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    /// A project is made whole or not at all. Its default lookup rows (`MonitorStatus`,
+    /// `IncidentState`, `IncidentSeverity`, `AlertState`, `AlertSeverity`,
+    /// `ScheduledMaintenanceState`, `IncidentPostmortemStatus`, `IncidentRole`,
+    /// `SecurityCasePriority`, `SecurityCaseStatus`), and its `Team` / `TeamPermission` / creator
+    /// `TeamMember` rows, are written with it. When billing is enabled its Stripe customer &
+    /// flat-fee/metered subscriptions are made before it, and named by it from the start. Node's
+    /// `ProjectService.onCreateSuccess` made all of them once the project was there.
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let CreateBy {
+            data,
+            props,
+            writes,
+            ..
+        } = &mut on_create.create_by;
+        let id_in = |column: &str| data.get(column).and_then(relation_id::read);
+        let Some(project_id) = id_in("_id") else {
+            return Ok(());
+        };
+        let reseller_id = id_in("resellerId");
+        // Who the create is about to be stamped with.
+        let creator_id = props.user_id.clone().or_else(|| id_in("createdByUserId"));
+        let is_enterprise_edition = self
+            .enterprise_features
+            .as_ref()
+            .is_some_and(|features| features.is_enterprise_edition());
+        let with_project = crate::project_defaults::default_records_of_new_project(
+            ctx.service,
+            &project_id,
+            creator_id.as_deref(),
+            reseller_id.as_deref(),
+            is_enterprise_edition,
+        )
+        .await?;
+        on_create.rows.extend(with_project.rows);
+        writes.extend(with_project.writes);
+        // Last, so that as little as can be keeps the project from being made after it.
+        if self.billing_enabled {
+            // The create refuses a longer name as well, but only after this.
+            if let (Some(name), false) = (read_text_field(data, "name"), props.is_root) {
+                check_text_length("Project", "name", &name)?;
+            }
+            let started = self.provision_billing_on_create(ctx, &project_id, creator_id, data);
+            if let Some(started) = started.await? {
+                on_create.carry_forward = CarryForward::new(started);
+            }
+        }
+        Ok(())
+    }
+
     /// A caller who belongs to no project reads none, unless OneUptime
     /// itself or a master admin: the read goes on as OneUptime's, for the
     /// project no ID names (`ProjectService.onBeforeFind`).
@@ -768,13 +829,9 @@ impl ModelHooks for ProjectHooks {
         Ok(())
     }
 
-    /// Creates the Stripe customer & flat-fee/metered subscriptions when billing is
-    /// enabled (`ProjectService.onCreateSuccess`), then seeds default project lookup
-    /// rows (`MonitorStatus`, `IncidentState`, `IncidentSeverity`, `AlertState`,
-    /// `AlertSeverity`, `ScheduledMaintenanceState`, `IncidentPostmortemStatus`,
-    /// `IncidentRole`, `SecurityCasePriority`, `SecurityCaseStatus`), default
-    /// `Team` / `TeamPermission` / creator `TeamMember` rows, and sets the creator up to
-    /// be paged (`#14336`).
+    /// Has its creator see the project, tells of the subscription and the records it was made with
+    /// ([`Self::on_create_permitted`]), seeds the server's retention, and sets the creator up to be
+    /// paged (`#14336`).
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -786,32 +843,22 @@ impl ModelHooks for ProjectHooks {
             .get("createdByUserId")
             .and_then(ou_db_pg::relation_id::read);
 
-        if self.billing_enabled {
-            self.provision_billing_on_create(
-                ctx,
-                &on_create.create_by.props,
-                project_id.as_deref(),
-                creator_id.as_deref(),
-                &mut created,
-            )
-            .await?;
+        let started = on_create.carry_forward.take::<StartedSubscription>();
+        if let (Some(started), Some(project_id)) = (started, project_id.as_deref()) {
+            self.tell_of_subscription(ctx, project_id, &created, &started);
         }
 
         if let Some(ref project_id) = project_id {
-            let reseller_id = created
-                .get("resellerId")
-                .and_then(ou_db_pg::relation_id::read);
-            crate::project_defaults::seed_project_defaults_with_reseller(
-                ctx.service,
-                project_id,
-                creator_id.as_deref(),
-                reseller_id.as_deref(),
-                self.enterprise_features
-                    .as_ref()
-                    .is_some_and(|features| features.is_enterprise_edition()),
-                &self.permissions,
-            )
-            .await?;
+            if let Some(ref creator_id) = creator_id {
+                crate::project_defaults::refresh_creator_permissions(
+                    &self.permissions,
+                    project_id,
+                    creator_id,
+                )
+                .await;
+            }
+            let records = std::mem::take(&mut on_create.rows);
+            crate::project_defaults::announce_default_records(ctx.service, records).await;
 
             // Copy server-configured default incident, alert, and telemetry retention
             // from GlobalConfig onto the new project (`ProjectService.applyServerRetentionDefaults`).
@@ -1182,71 +1229,48 @@ impl ProjectHooks {
         Ok((owner_email, owner_name))
     }
 
+    /// Has a new project made a customer of the payment provider's and subscribed to its plan, and
+    /// writes both into `project`, which is not stored yet. `None` for one that is billed in
+    /// another way. The provider ends the subscriptions of a project that does not come about.
     async fn provision_billing_on_create(
         &self,
         ctx: HookContext<'_>,
-        props: &InteractionProps,
-        project_id: Option<&str>,
-        creator_id: Option<&str>,
-        created: &mut PgRow,
-    ) -> Result<(), DbError> {
-        let billing_marketplace = read_text_field(created, "billingMarketplace");
-        let plan_id = read_text_field(created, "paymentProviderPlanId");
+        project_id: &str,
+        creator_id: Option<String>,
+        project: &mut PgRow,
+    ) -> Result<Option<StartedSubscription>, DbError> {
+        let billing_marketplace = read_text_field(project, "billingMarketplace");
+        let plan_id = read_text_field(project, "paymentProviderPlanId");
         let plan = plan_id
             .as_deref()
             .and_then(|id| self.subscription_plans.by_id(id));
 
-        let (None, Some(project_id_str), Some(provider), Some(plan_id_str), Some(plan)) = (
+        let (None, Some(provider), Some(plan_id_str), Some(plan)) = (
             billing_marketplace.as_deref(),
-            project_id,
             self.billing_provider.as_ref(),
             plan_id.as_deref(),
             plan,
         ) else {
-            return Ok(());
+            return Ok(None);
         };
 
         let (owner_email, owner_name) = Self::lookup_owner_contact(
             ctx,
-            creator_id.or(props.user_id.as_deref()),
-            read_text_field(created, "createdOwnerEmail"),
-            read_text_field(created, "createdOwnerName"),
+            creator_id.as_deref(),
+            read_text_field(project, "createdOwnerEmail"),
+            read_text_field(project, "createdOwnerName"),
         )
         .await?;
 
-        let project_name = read_text_field(created, "name").unwrap_or_default();
+        let project_name = read_text_field(project, "name").unwrap_or_default();
         let customer_id = provider
             .create_customer(NewCustomer {
                 name: &project_name,
-                id: project_id_str,
+                id: project_id,
                 email: owner_email.as_deref().unwrap_or_default(),
             })
             .await
             .map_err(billing_error_to_db_error)?;
-
-        let mut customer_update = Map::new();
-        customer_update.insert(
-            "paymentProviderCustomerId".to_string(),
-            Value::String(customer_id.clone()),
-        );
-        customer_update.insert(
-            "planName".to_string(),
-            Value::String(plan.name().to_string()),
-        );
-        if let Some(ref email) = owner_email {
-            customer_update.insert(
-                "createdOwnerEmail".to_string(),
-                Value::String(email.clone()),
-            );
-        }
-        if let Some(ref name) = owner_name {
-            customer_update.insert("createdOwnerName".to_string(), Value::String(name.clone()));
-        }
-        let mut q1 = Map::new();
-        q1.insert("_id".to_string(), Value::String(project_id_str.to_string()));
-        let mut u1 = UpdateBy::new(q1, customer_update, InteractionProps::root_no_hooks());
-        u1.limit = 1;
-        ctx.service.update_by(ctx.table, u1).await?;
 
         let billing_service =
             BillingService::new(self.billing_settings.clone(), Some(Arc::clone(provider)));
@@ -1259,11 +1283,11 @@ impl ProjectHooks {
             })
             .collect();
 
-        let promo_code = read_text_field(created, "paymentProviderPromoCode");
+        let promo_code = read_text_field(project, "paymentProviderPromoCode");
         let is_yearly = plan.yearly_plan_id() == Some(plan_id_str);
         let subscription = provider
             .subscribe_to_plan(SubscribeToPlan {
-                project_id: project_id_str,
+                project_id,
                 customer_id: &customer_id,
                 server_metered_plans: &metered_plans,
                 plan,
@@ -1276,82 +1300,64 @@ impl ProjectHooks {
             .await
             .map_err(billing_error_to_db_error)?;
 
-        let trial_ends_at_value = subscription
-            .trial_ends_at
-            .map(|dt| Value::String(dt.to_rfc3339()))
-            .unwrap_or(Value::Null);
-
-        let mut sub_update = Map::new();
-        sub_update.insert(
-            "paymentProviderCustomerId".to_string(),
-            Value::String(customer_id.clone()),
-        );
-        sub_update.insert(
-            "paymentProviderSubscriptionId".to_string(),
-            Value::String(subscription.subscription_id.clone()),
-        );
-        sub_update.insert(
-            "paymentProviderMeteredSubscriptionId".to_string(),
-            Value::String(subscription.metered_subscription_id.clone()),
-        );
-        sub_update.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
-        sub_update.insert("trialEndsAt".to_string(), trial_ends_at_value.clone());
-        sub_update.insert(
-            "planName".to_string(),
-            Value::String(plan.name().to_string()),
-        );
-        let mut q2 = Map::new();
-        q2.insert("_id".to_string(), Value::String(project_id_str.to_string()));
-        let mut u2 = UpdateBy::new(q2, sub_update, InteractionProps::root_no_hooks());
-        u2.limit = 1;
-        ctx.service.update_by(ctx.table, u2).await?;
-
-        created.insert(
-            "paymentProviderCustomerId".to_string(),
-            Value::String(customer_id),
-        );
-        created.insert(
-            "paymentProviderSubscriptionId".to_string(),
-            Value::String(subscription.subscription_id),
-        );
-        created.insert(
-            "paymentProviderMeteredSubscriptionId".to_string(),
-            Value::String(subscription.metered_subscription_id),
-        );
-        created.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
-        created.insert("trialEndsAt".to_string(), trial_ends_at_value);
-        created.insert(
-            "planName".to_string(),
-            Value::String(plan.name().to_string()),
-        );
-        if let Some(email) = owner_email.clone() {
-            created.insert("createdOwnerEmail".to_string(), Value::String(email));
+        let trial_ends_at = subscription.trial_ends_at;
+        let named = json!({
+            "paymentProviderCustomerId": customer_id,
+            "paymentProviderSubscriptionId": subscription.subscription_id,
+            "paymentProviderMeteredSubscriptionId": subscription.metered_subscription_id,
+            "paymentProviderSubscriptionSeats": 1,
+            "trialEndsAt": trial_ends_at.map(|ends_at| ends_at.to_rfc3339()),
+            "planName": plan.name(),
+        });
+        if let Value::Object(columns) = named {
+            project.extend(columns);
         }
-        if let Some(name) = owner_name {
-            created.insert("createdOwnerName".to_string(), Value::String(name));
+        for (column, contact) in [
+            ("createdOwnerEmail", owner_email),
+            ("createdOwnerName", owner_name),
+        ] {
+            if let Some(contact) = contact {
+                project.insert(column.to_string(), Value::String(contact));
+            }
         }
+        Ok(Some(StartedSubscription { trial_ends_at }))
+    }
 
-        if let Some(email) = owner_email.as_deref() {
-            let created_at = read_text_field(created, "createdAt")
-                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(Utc::now);
-            let attribution = AttributionRow::from_pg_row(created);
-            self.saas_analytics.on_subscription_started(
-                self.pool.as_ref().or(ctx.service.primary_pool()),
-                SubscriptionStartedInput {
-                    project_id: project_id_str,
-                    owner_email: email,
-                    plan,
-                    plan_id: plan_id_str,
-                    seats: 1,
-                    trial_ends_at: subscription.trial_ends_at,
-                    created_at,
-                    attribution: &attribution,
-                },
-            );
-        }
-        Ok(())
+    /// Tells the analytics of the subscription a new project was made with.
+    fn tell_of_subscription(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: &str,
+        created: &PgRow,
+        started: &StartedSubscription,
+    ) {
+        let (Some(email), Some(plan_id)) = (
+            read_text_field(created, "createdOwnerEmail"),
+            read_text_field(created, "paymentProviderPlanId"),
+        ) else {
+            return;
+        };
+        let Some(plan) = self.subscription_plans.by_id(&plan_id) else {
+            return;
+        };
+        let created_at = read_text_field(created, "createdAt")
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+        let attribution = AttributionRow::from_pg_row(created);
+        self.saas_analytics.on_subscription_started(
+            self.pool.as_ref().or(ctx.service.primary_pool()),
+            SubscriptionStartedInput {
+                project_id,
+                owner_email: &email,
+                plan,
+                plan_id: &plan_id,
+                seats: 1,
+                trial_ends_at: started.trial_ends_at,
+                created_at,
+                attribution: &attribution,
+            },
+        );
     }
 
     async fn notify_operator_slack_on_create(
