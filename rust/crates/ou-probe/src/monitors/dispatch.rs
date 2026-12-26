@@ -476,7 +476,11 @@ impl MonitorExecutor {
                         .as_deref(),
                 )
                 .await;
-                if !res.is_online && !self.online_check.can_probe_website_monitors().await {
+                // Where no DNS server answered, nothing is known of the domain.
+                let is_answered = res.resolver_checks.iter().any(|it| it.error.is_none());
+                if !(res.is_online && is_answered)
+                    && !self.online_check.can_probe_website_monitors().await
+                {
                     return None;
                 }
                 res
