@@ -138,13 +138,13 @@ worker 會將每個稽核日誌項目儲存在 ClickHouse 中。當 ClickHouse �
 **OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會在下列情況說明：
 
 - 容器或 Pod 在未正常關閉就結束、當機或啟動失敗的執行之後，在一小時內重新啟動了 3 次以上。達到 10 次時，就是需要修正的問題。滾動升級、擴充和 `docker compose restart` 不計入：它們會正常停止每個處理程序，或啟動新的 Pod；
-- 仍執行 Node.js 的舊版本處理程序在其最近三次回報中，每次都使用了超過 90% 的堆積；
+- 某個處理程序在其最近三次回報中，每次都使用了超過其容器記憶體上限的 90%，或仍執行 Node.js 的舊版本處理程序使用了超過 90% 的堆積；
 - 處理程序的事件迴圈在其最近三次回報中，每次都被阻塞了一秒以上；
 - 某個角色已有一段時間沒有任何處理程序回報，而最後幾個處理程序沒有正常停止。
 
 未正常關閉就結束的執行是被終止的：最常見的原因是記憶體不足，有時是健康檢查失敗或節點遺失。當它最後使用了 90% 以上的記憶體時，OneUptime 會說它可能是記憶體不足。若要為處理程序提供更多記憶體：
 
-- **Docker Compose:** OneUptime 的容器沒有記憶體上限，因此請為伺服器分配更多記憶體。在小型伺服器上，請改為開啟低記憶體設定檔：在 `config.env` 中設定 `ONEUPTIME_COMPOSE_OVERLAY=low-ram` 和 `SERVER_PRODUCTS=monitoring-and-status-pages`，然後執行 `npm start`。用 `docker compose logs app` 讀取容器停止前記錄的內容。
+- **Docker Compose:** OneUptime 的容器沒有記憶體上限，因此請為伺服器分配更多記憶體。在小型伺服器上，請改為開啟低記憶體設定檔：在 `config.env` 中設定 `ONEUPTIME_COMPOSE_OVERLAY=low-ram` 和 `SERVER_PRODUCTS=monitoring-and-status-pages`，然後執行 `npm start`。使用該設定檔時，每個容器都有記憶體上限：要調高應用程式的上限，請在 `docker-compose.override.yml` 的 `app` 下設定 `mem_limit`，然後執行 `npm start`。用 `docker compose logs app` 讀取容器停止前記錄的內容。
 - **Kubernetes:** 在你的 values 中調高 `app.resources.limits.memory`（這些 Pod 則為 `worker`、`telemetryWriter` 或 `ingest` 下的相同設定），然後執行 `helm upgrade`。以 `kubectl logs --previous <pod>` 閱讀 Pod 在上次重新啟動前記錄的內容。
 
 Valkey 停止時，此頁面無法列出處理程序，OneUptime 健康狀態會將它們列在無法執行的檢查中。

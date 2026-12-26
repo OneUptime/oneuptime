@@ -267,8 +267,8 @@ describe("the server's processes on the standalone quickstart (#13059)", () => {
 
       expect(restarted.sort()).toEqual(
         [
-          "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
-          "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
+          "Give it more memory: if you set mem_limit of app in compose.quickstart.yml, raise it there. If you did not, give the server more memory. Then run docker compose -f compose.quickstart.yml up -d.",
+          "Give it more memory: if you set mem_limit of app in compose.quickstart.yml, raise it there. If you did not, give the server more memory. Then run docker compose -f compose.quickstart.yml up -d.",
           "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs app.",
         ].sort(),
       );
@@ -385,7 +385,7 @@ describe("the other installs read what they read before", () => {
 
     expect(restarted.sort()).toEqual(
       [
-        "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+        "Give it more memory: if its container has a memory limit, as with the low-RAM profile, raise mem_limit of worker in docker-compose.override.yml and run npm start. If it has none, give the server more memory.",
         "Read what it logged before it stopped: docker compose logs worker.",
       ].sort(),
     );

@@ -63,9 +63,9 @@ use sqlx::PgPool;
 
 use crate::health_history::iso;
 use crate::process_health::{
-    first_line, fleet, read_boot_record, read_view, ProcessBootEvent, ProcessBootRecord,
-    ProcessConfig, ProcessFleet, ProcessPreviousBoot, ProcessSample, ProcessView,
-    PROCESS_COMPARED_SETTINGS, PROCESS_REPORT_EVERY_MS, PROCESS_SAMPLES_KEPT,
+    first_line, fleet, memory_percent, read_boot_record, read_view, ProcessBootEvent,
+    ProcessBootRecord, ProcessConfig, ProcessFleet, ProcessPreviousBoot, ProcessSample,
+    ProcessView, PROCESS_COMPARED_SETTINGS, PROCESS_REPORT_EVERY_MS, PROCESS_SAMPLES_KEPT,
     PROCESS_VIEW_KEPT_FOR_MS,
 };
 use crate::runtime_config::RuntimeConfigFacts;
@@ -494,11 +494,13 @@ impl ProcessRegistry {
         }
     }
 
-    /// What this report adds: the longest stall since the last one.
+    /// What this report adds: the memory the process holds now, against its
+    /// container's limit, and the longest stall since the last report.
     fn take_sample(&self) {
         let mut samples = self.samples.lock();
         samples.push(ProcessSample {
             heap_percent: None,
+            memory_percent: memory_percent(None, None, resident_bytes(), self.memory_limit_bytes),
             longest_stall_ms: self.stalls.take(),
         });
         let surplus = samples.len().saturating_sub(PROCESS_SAMPLES_KEPT);
@@ -776,6 +778,8 @@ pub async fn read_fleet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process_health::process_findings;
+    use ou_config::setup::InstallKind;
 
     #[test]
     fn the_fingerprints_are_the_node_releases_and_keyed_by_each_secret() {
@@ -904,6 +908,39 @@ mod tests {
         watch.note(Duration::from_millis(40));
         assert_eq!(watch.take(), 1200);
         assert_eq!(watch.take(), 0);
+    }
+
+    #[test]
+    fn a_process_near_its_containers_memory_limit_is_named_from_what_it_reports() {
+        // Only Linux says what a process holds.
+        let Some(held) = resident_bytes() else {
+            return;
+        };
+        let env = EnvSource::from_pairs([("POD_NAME", "oneuptime-app-1")]);
+        let now = Utc::now();
+        let named_with = |limit: Option<u64>| {
+            let mut registry = ProcessRegistry::new(
+                ProcessIdentity::new("all", "18.8.0", &env, now),
+                ProcessConfig::default(),
+                LocalCacheBackend::new(10),
+                ProcessRegistryKeys::default(),
+            );
+            registry.memory_limit_bytes = limit;
+            for _ in 0..PROCESS_SAMPLES_KEPT {
+                registry.take_sample();
+            }
+            let fleet = fleet(&[registry.own_view(now)], &[], now, "kubernetes");
+            process_findings(&fleet, InstallKind::Kubernetes)
+                .into_iter()
+                .map(|found| found.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            named_with(Some(held)),
+            ["process-heap-pressure-all-oneuptime-app-1"]
+        );
+        assert!(named_with(Some(held * 100)).is_empty());
+        assert!(named_with(None).is_empty());
     }
 
     #[test]

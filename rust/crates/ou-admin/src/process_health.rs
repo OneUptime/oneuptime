@@ -154,6 +154,9 @@ pub struct ProcessSample {
     /// The heap used, as a percent of its limit: `None` from a process with
     /// no heap limit of its own, as this release's are.
     pub heap_percent: Option<f64>,
+    /// The memory it held, as a percent of its container's limit: `None`
+    /// where the container has none, and from a process of an older release.
+    pub memory_percent: Option<f64>,
     /// The longest the process was held up since the report before, in ms.
     pub longest_stall_ms: u64,
 }
@@ -460,6 +463,7 @@ pub fn read_view(value: &Value) -> Option<ProcessView> {
                 .filter(|sample| sample.is_object())
                 .map(|sample| ProcessSample {
                     heap_percent: read_percent(sample.get("heapPercent")),
+                    memory_percent: read_percent(sample.get("memoryPercent")),
                     longest_stall_ms: read_whole(sample.get("longestStallMs")).unwrap_or(0),
                 })
                 .collect();
@@ -1088,6 +1092,50 @@ fn each_of_the_last_reports(view: &ProcessView, is_so: impl Fn(&ProcessSample) -
             .all(is_so)
 }
 
+/// A process near the end of its memory in each of its last reports: above
+/// [`PROCESS_MEMORY_PRESSURE_PERCENT`] of its container's limit, where the
+/// system ends it, or of its heap's, which only a process of an older
+/// release, run by Node.js, has.
+fn memory_finding(view: &ProcessView, install_kind: InstallKind) -> Option<HealthFinding> {
+    let catalogue = catalogue();
+    let is_near = |share: fn(&ProcessSample) -> Option<f64>| {
+        each_of_the_last_reports(view, |sample| {
+            share(sample).is_some_and(|percent| percent > PROCESS_MEMORY_PRESSURE_PERCENT)
+        })
+    };
+    let is_its_heap = is_near(|sample| sample.heap_percent);
+    if !is_its_heap && !is_near(|sample| sample.memory_percent) {
+        return None;
+    }
+    let (used, limit) = if is_its_heap {
+        (view.heap_used_bytes, view.heap_limit_bytes)
+    } else {
+        (view.rss_bytes, view.memory_limit_bytes)
+    };
+    let mut built = finding(
+        &format!("process-heap-pressure-{}-{}", view.role, view.hostname),
+        InstallationHealthLevel::Warn,
+        install_kind,
+    )
+    .fix(&fix_for("processMemoryFix", install_kind));
+    if is_its_heap {
+        // The catalogue's words are about the container's limit.
+        built = built.words(catalogue.sentence("processHeapPressure"));
+    }
+    for (key, value) in fix_values(&view.role, &view.hostname, install_kind) {
+        built = built.value(key, value);
+    }
+    Some(
+        built
+            .value("role", role_name(&view.role))
+            .value("used", format_bytes(used.unwrap_or(0)))
+            .value("limit", format_bytes(limit.unwrap_or(0)))
+            .admin_path(catalogue.admin_path("processes"))
+            .guide_path(catalogue.guide("processes"))
+            .build(),
+    )
+}
+
 /// What the fleet says is wrong, worst kind first (`getFindingSpecs`), as
 /// OneUptime Health words it (`processFindings`):
 ///
@@ -1095,8 +1143,9 @@ fn each_of_the_last_reports(view: &ProcessView, is_so: impl Fn(&ProcessSample) -
 ///   every process must share with different values for as long: to fix;
 /// - a host that restarted after an unclean end [`PROCESS_RESTARTS_WARN_COUNT`]
 ///   times in the last hour, to fix from [`PROCESS_RESTARTS_FIX_COUNT`];
-/// - a heap above [`PROCESS_MEMORY_PRESSURE_PERCENT`], or a process held up
-///   [`PROCESS_EVENT_LOOP_BLOCKED_MS`], in each of its last reports;
+/// - a process above [`PROCESS_MEMORY_PRESSURE_PERCENT`] of its container's
+///   memory limit, or held up [`PROCESS_EVENT_LOOP_BLOCKED_MS`], in each of
+///   its last reports;
 /// - a role no process reports any more, whose last ones did not stop.
 ///
 /// A run that ended out of memory is said with how to give the process
@@ -1272,37 +1321,12 @@ pub fn process_findings(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<
         );
     }
 
-    // A heap near its limit: only a process with a heap limit of its own -
-    // the Node release's - can say so.
-    for process in &fleet.running {
-        let view = &process.view;
-        let is_under_pressure = each_of_the_last_reports(view, |sample| {
-            sample
-                .heap_percent
-                .is_some_and(|percent| percent > PROCESS_MEMORY_PRESSURE_PERCENT)
-        });
-        if !is_under_pressure {
-            continue;
-        }
-        let mut built = finding(
-            &format!("process-heap-pressure-{}-{}", view.role, view.hostname),
-            InstallationHealthLevel::Warn,
-            install_kind,
-        )
-        .fix(&fix_for("processMemoryFix", install_kind));
-        for (key, value) in fix_values(&view.role, &view.hostname, install_kind) {
-            built = built.value(key, value);
-        }
-        findings.push(
-            built
-                .value("role", role_name(&view.role))
-                .value("used", format_bytes(view.heap_used_bytes.unwrap_or(0)))
-                .value("limit", format_bytes(view.heap_limit_bytes.unwrap_or(0)))
-                .admin_path(catalogue.admin_path("processes"))
-                .guide_path(catalogue.guide("processes"))
-                .build(),
-        );
-    }
+    findings.extend(
+        fleet
+            .running
+            .iter()
+            .filter_map(|process| memory_finding(&process.view, install_kind)),
+    );
 
     // Held up a second or more in each of its last reports.
     for process in &fleet.running {
@@ -1382,8 +1406,20 @@ mod tests {
     fn sample(longest_stall_ms: u64) -> ProcessSample {
         ProcessSample {
             heap_percent: None,
+            memory_percent: None,
             longest_stall_ms,
         }
+    }
+
+    /// The samples of a process that used so much of its container's limit.
+    fn of_the_limit(percents: &[f64]) -> Vec<ProcessSample> {
+        percents
+            .iter()
+            .map(|percent| ProcessSample {
+                memory_percent: Some(*percent),
+                ..sample(30)
+            })
+            .collect()
     }
 
     fn view(boot_id: &str) -> ProcessView {
@@ -1890,7 +1926,7 @@ mod tests {
                 { "heapPercent": 21, "longestStallMs": 25 },
                 "not a sample",
                 { "heapPercent": 5000, "longestStallMs": -4 },
-                { "heapPercent": null, "longestStallMs": 1200 },
+                { "heapPercent": null, "memoryPercent": 91, "longestStallMs": 1200 },
             ],
             "build": "abc123",
             "config": {
@@ -1915,14 +1951,17 @@ mod tests {
             vec![
                 ProcessSample {
                     heap_percent: Some(21.0),
+                    memory_percent: None,
                     longest_stall_ms: 25
                 },
                 ProcessSample {
                     heap_percent: Some(1000.0),
+                    memory_percent: None,
                     longest_stall_ms: 0
                 },
                 ProcessSample {
                     heap_percent: None,
+                    memory_percent: Some(91.0),
                     longest_stall_ms: 1200
                 },
             ]
@@ -2031,7 +2070,7 @@ mod tests {
         assert_eq!(process["rssBytes"], json!(600 * MB));
         assert_eq!(
             process["samples"][0],
-            json!({ "heapPercent": null, "longestStallMs": 30 })
+            json!({ "heapPercent": null, "memoryPercent": null, "longestStallMs": 30 })
         );
         assert_eq!(process["config"]["fingerprints"], json!({}));
         assert_eq!(process["config"].get("settings"), None);
@@ -2124,11 +2163,12 @@ mod tests {
             found[0].fix_sentence.as_deref(),
             Some("Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.")
         );
+        // On Docker Compose, only a container with a limit of its own can come near one.
         let compose = findings_of(&fleet_of(&views, &records), InstallKind::DockerCompose);
-        assert!(compose[0]
-            .fix_sentence
-            .as_deref()
-            .is_some_and(|fix| fix.starts_with("Give the server more memory.")));
+        assert_eq!(
+            compose[0].fix_sentence.as_deref(),
+            Some("Give it more memory: if its container has a memory limit, as with the low-RAM profile, raise mem_limit of app in docker-compose.override.yml and run npm start. If it has none, give the server more memory.")
+        );
     }
 
     #[test]
@@ -2234,36 +2274,67 @@ mod tests {
     }
 
     #[test]
+    fn a_process_above_ninety_percent_of_its_containers_memory_is_named_before_it_is_ended() {
+        let mut full = view("boot-now");
+        full.rss_bytes = Some(1_900 * MB);
+        full.memory_limit_bytes = Some(2_000 * MB);
+        full.samples = of_the_limit(&[92.0, 94.0, 95.0]);
+        let found = findings_of(&fleet_of(&[full.clone()], &[]), InstallKind::Kubernetes);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "process-heap-pressure-all-oneuptime-app-1");
+        assert_eq!(found[0].title, "Process memory");
+        assert_eq!(found[0].level, InstallationHealthLevel::Warn);
+        assert_eq!(
+            found[0].sentence,
+            "The app process on oneuptime-app-1 used more than 90% of its container's memory limit (1.9\u{a0}GB of 2\u{a0}GB) in each of its last three reports. At the limit, the system ends the process, and it starts again."
+        );
+        assert_eq!(
+            found[0].fix_sentence.as_deref(),
+            Some("Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.")
+        );
+
+        // In two of three reports, at 90%, or before three reports, it is not named.
+        for samples in [
+            of_the_limit(&[92.0, 60.0, 95.0]),
+            of_the_limit(&[90.0, 90.0, 90.0]),
+            of_the_limit(&[95.0, 96.0]),
+        ] {
+            full.samples = samples;
+            assert!(
+                findings_of(&fleet_of(&[full.clone()], &[]), InstallKind::Kubernetes).is_empty()
+            );
+        }
+        // Nor is one whose container has no limit.
+        full.memory_limit_bytes = None;
+        full.samples = vec![sample(30), sample(25), sample(40)];
+        assert!(findings_of(&fleet_of(&[full], &[]), InstallKind::DockerCompose).is_empty());
+    }
+
+    #[test]
     fn a_heap_above_ninety_percent_is_named_only_where_a_process_has_one() {
         let mut node = view("boot-now");
         node.heap_used_bytes = Some(1_900 * MB);
         node.heap_limit_bytes = Some(2_000 * MB);
-        node.samples = vec![
-            ProcessSample {
-                heap_percent: Some(95.0),
-                longest_stall_ms: 20,
-            },
-            ProcessSample {
-                heap_percent: Some(93.0),
-                longest_stall_ms: 20,
-            },
-            ProcessSample {
-                heap_percent: Some(95.0),
-                longest_stall_ms: 20,
-            },
-        ];
+        node.samples = [95.0, 93.0, 95.0]
+            .map(|percent| ProcessSample {
+                heap_percent: Some(percent),
+                ..sample(20)
+            })
+            .to_vec();
         let found = findings_of(&fleet_of(&[node], &[]), InstallKind::DockerCompose);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "process-heap-pressure-all-oneuptime-app-1");
         assert!(
-            found[0].sentence.contains("(1.9\u{a0}GB of 2\u{a0}GB)"),
+            found[0]
+                .sentence
+                .contains("of its heap (1.9\u{a0}GB of 2\u{a0}GB)"),
             "{}",
             found[0].sentence
         );
         assert!(found[0]
             .fix_sentence
             .as_deref()
-            .is_some_and(|fix| fix.starts_with("Give the server more memory.")));
+            .is_some_and(|fix| fix.starts_with("Give it more memory:")));
         // This release's processes say no heap.
         assert!(findings_of(
             &fleet_of(&[view("boot-now")], &[]),

@@ -138,13 +138,13 @@ Chaque processus serveur de OneUptime (l'application, et le worker, l'ingestion 
 Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` signalent quand :
 
 - un conteneur ou un pod a redémarré 3 fois ou plus en une heure après des exécutions qui se sont terminées sans arrêt propre, ont planté ou n'ont pas démarré. À partir de 10 fois, c'est un point à corriger. Une mise à niveau progressive, un scale-out et `docker compose restart` ne sont pas comptés : ils arrêtent proprement chaque processus, ou démarrent de nouveaux pods ;
-- un processus d'une version plus ancienne, qui exécute Node.js, a utilisé plus de 90 % de son tas dans chacun de ses trois derniers rapports ;
+- un processus a utilisé plus de 90 % de la limite de mémoire de son conteneur dans chacun de ses trois derniers rapports ou, pour une version plus ancienne, qui exécute Node.js, plus de 90 % de son tas ;
 - la boucle d'événements d'un processus a été bloquée une seconde ou plus dans chacun de ses trois derniers rapports ;
 - aucun processus d'un rôle n'a rendu compte depuis un moment, et les derniers ne se sont pas arrêtés proprement.
 
 Une exécution qui s'est terminée sans arrêt propre a été tuée : le plus souvent pour manque de mémoire, parfois pour un contrôle de santé échoué ou un nœud perdu. Quand elle a utilisé en dernier 90 % ou plus de sa mémoire, OneUptime indique qu'elle en a probablement manqué. Pour donner plus de mémoire à un processus :
 
-- **Docker Compose :** Les conteneurs de OneUptime n'ont pas de limite de mémoire : donnez donc plus de mémoire au serveur. Sur un petit serveur, activez plutôt le profil faible RAM : définissez `ONEUPTIME_COMPOSE_OVERLAY=low-ram` et `SERVER_PRODUCTS=monitoring-and-status-pages` dans `config.env`, puis exécutez `npm start`. Lisez ce qu'un conteneur a journalisé avant de s'arrêter avec `docker compose logs app`.
+- **Docker Compose :** Les conteneurs de OneUptime n'ont pas de limite de mémoire : donnez donc plus de mémoire au serveur. Sur un petit serveur, activez plutôt le profil faible RAM : définissez `ONEUPTIME_COMPOSE_OVERLAY=low-ram` et `SERVER_PRODUCTS=monitoring-and-status-pages` dans `config.env`, puis exécutez `npm start`. Avec ce profil, chaque conteneur a une limite de mémoire : pour augmenter celle de l'application, définissez `mem_limit` sous `app` dans `docker-compose.override.yml`, puis exécutez `npm start`. Lisez ce qu'un conteneur a journalisé avant de s'arrêter avec `docker compose logs app`.
 - **Kubernetes :** augmentez `app.resources.limits.memory` dans vos valeurs (de même sous `worker`, `telemetryWriter` ou `ingest` pour ces pods), puis exécutez `helm upgrade`. Lisez ce qu'un pod a journalisé avant son dernier redémarrage avec `kubectl logs --previous <pod>`.
 
 Quand Valkey est arrêté, la page ne peut pas lister les processus, et Santé OneUptime les liste parmi les vérifications qu'il n'a pas pu exécuter.

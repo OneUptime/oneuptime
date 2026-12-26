@@ -138,13 +138,13 @@ OneUptime のすべてのサーバープロセス (アプリと、分けて実�
 **OneUptime のヘルス** の上部、`npm run doctor`、`HelmChart/Public/diagnose.sh` は次の場合に伝えます:
 
 - コンテナまたは Pod が、正常にシャットダウンせずに終了した、クラッシュした、または起動に失敗した実行の後、一時間に 3 回以上再起動した。10 回からは直すべきものです。ローリングアップグレード、スケールアウト、`docker compose restart` は数えません。これらは各プロセスを正常に停止するか、新しい Pod を起動するためです。
-- Node.js で動く以前のリリースのプロセスが、直近三回の報告のそれぞれでヒープの 90% より多くを使っていた。
+- プロセスが、直近三回の報告のそれぞれでコンテナのメモリ上限の 90% より多くを使っていた。Node.js で動く以前のリリースのプロセスでは、ヒープの 90% より多くを使っていた。
 - プロセスのイベントループが、直近三回の報告のそれぞれで一秒以上ブロックされていた。
 - ある役割のプロセスがしばらく報告しておらず、最後のプロセスが正常に停止しなかった。
 
 正常にシャットダウンせずに終了した実行は、強制終了されたものです。最も多いのはメモリー不足で、ヘルスチェックの失敗やノードの喪失のこともあります。最後にメモリーの 90% 以上を使っていた場合、OneUptime はおそらくメモリーが足りなくなったと伝えます。プロセスにより多くのメモリーを与えるには:
 
-- **Docker Compose:** OneUptime のコンテナにはメモリ上限がないため、サーバーのメモリを増やします。小さなサーバーでは、代わりに低 RAM プロファイルをオンにします: `config.env` で `ONEUPTIME_COMPOSE_OVERLAY=low-ram` と `SERVER_PRODUCTS=monitoring-and-status-pages` を設定してから、`npm start` を実行します。コンテナが停止する前に記録したものは `docker compose logs app` で読めます。
+- **Docker Compose:** OneUptime のコンテナにはメモリ上限がないため、サーバーのメモリを増やします。小さなサーバーでは、代わりに低 RAM プロファイルをオンにします: `config.env` で `ONEUPTIME_COMPOSE_OVERLAY=low-ram` と `SERVER_PRODUCTS=monitoring-and-status-pages` を設定してから、`npm start` を実行します。このプロファイルでは各コンテナにメモリ上限があります: アプリの上限を引き上げるには、`docker-compose.override.yml` の `app` の下に `mem_limit` を設定してから、`npm start` を実行します。コンテナが停止する前に記録したものは `docker compose logs app` で読めます。
 - **Kubernetes:** values の `app.resources.limits.memory` (それらの Pod では `worker`、`telemetryWriter`、`ingest` の下の同じ値) を上げてから、`helm upgrade` を実行します。Pod が最後の再起動の前に記録したものは `kubectl logs --previous <pod>` で読めます。
 
 Valkey が停止していると、ページはプロセスを一覧表示できず、OneUptime のヘルスはそれを実行できなかったチェックとして一覧表示します。

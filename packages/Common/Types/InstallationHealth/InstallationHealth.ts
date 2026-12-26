@@ -152,8 +152,8 @@ import MigrationStepsHealthUtil, {
 import ProcessHealthUtil, {
   PROCESS_EVENT_LOOP_BLOCKED_FIX,
   PROCESS_EVENT_LOOP_BLOCKED_WORDS,
-  PROCESS_HEAP_PRESSURE_WORDS,
   PROCESS_MEMORY_FIX,
+  PROCESS_MEMORY_PRESSURE_WORDS,
   PROCESS_MIXED_VERSIONS_FIXES,
   PROCESS_MIXED_VERSIONS_WORDS,
   PROCESS_RESTARTING_FIX,
@@ -2188,7 +2188,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   [InstallationHealthFindingId.ProcessHeapPressure]: {
     title: translationKey("Process memory"),
     guide: INSTALLATION_HEALTH_GUIDES.processes,
-    words: PROCESS_HEAP_PRESSURE_WORDS,
+    words: PROCESS_MEMORY_PRESSURE_WORDS,
     fix: PROCESS_MEMORY_FIX,
   },
   [InstallationHealthFindingId.ProcessEventLoopBlocked]: {

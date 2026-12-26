@@ -138,13 +138,13 @@ Every OneUptime server process (the app, and the worker, ingest and telemetry wr
 The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
 
 - a container or pod restarted 3 times or more in an hour after runs that ended without a clean shutdown, crashed or failed to start. From 10 times, it is something to fix. A rolling upgrade, a scale-out and `docker compose restart` are not counted: they stop each process cleanly, or start new pods;
-- a process of an older release, which runs Node.js, used more than 90% of its heap in each of its last three reports;
+- a process used more than 90% of its container's memory limit in each of its last three reports, or one of an older release, which runs Node.js, more than 90% of its heap;
 - a process's event loop was blocked for a second or more in each of its last three reports;
 - no process of a role has reported for a while, and the last ones did not stop cleanly.
 
 A run that ended without a clean shutdown was killed: most often for running out of memory, sometimes for a failed health check or a lost node. When it last used 90% or more of its memory, OneUptime says it probably ran out. To give a process more memory:
 
-- **Docker Compose:** OneUptime's containers have no memory limit, so give the server more memory. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Docker Compose:** OneUptime's containers have no memory limit, so give the server more memory. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. With that profile on, each container has a memory limit: to raise the app's, set `mem_limit` under `app` in `docker-compose.override.yml`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
 - **Kubernetes:** raise `app.resources.limits.memory` in your values (the same under `worker`, `telemetryWriter` or `ingest` for those pods), then run `helm upgrade`. Read what a pod logged before its last restart with `kubectl logs --previous <pod>`.
 
 With Valkey down, the page cannot list the processes, and OneUptime Health lists them among the checks it could not run.

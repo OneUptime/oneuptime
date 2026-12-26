@@ -138,13 +138,13 @@ Cada processo de servidor do OneUptime (o app, e o worker, a ingestão e o telem
 O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` dizem quando:
 
 - um contêiner ou pod reiniciou 3 vezes ou mais em uma hora depois de execuções que terminaram sem um desligamento limpo, travaram ou falharam ao iniciar. A partir de 10 vezes, é algo a corrigir. Uma atualização gradual, um aumento de escala e `docker compose restart` não contam: eles param cada processo de forma limpa, ou iniciam pods novos;
-- um processo de uma versão mais antiga, que roda Node.js, usou mais de 90% do heap em cada um dos três últimos relatórios;
+- um processo usou mais de 90% do limite de memória do contêiner dele em cada um dos três últimos relatórios ou, se é de uma versão mais antiga, que roda Node.js, mais de 90% do heap;
 - o event loop de um processo ficou bloqueado por um segundo ou mais em cada um dos três últimos relatórios;
 - nenhum processo de um papel informou nada há algum tempo, e os últimos não pararam de forma limpa.
 
 Uma execução que terminou sem um desligamento limpo foi encerrada à força: na maioria das vezes por falta de memória, às vezes por uma verificação de integridade que falhou ou por um nó perdido. Quando ela usou por último 90% ou mais da memória, o OneUptime diz que ela provavelmente ficou sem memória. Para dar mais memória a um processo:
 
-- **Docker Compose:** Os contêineres do OneUptime não têm limite de memória, então dê mais memória ao servidor. Em um servidor pequeno, ative em vez disso o perfil de pouca RAM: defina `ONEUPTIME_COMPOSE_OVERLAY=low-ram` e `SERVER_PRODUCTS=monitoring-and-status-pages` no `config.env` e depois execute `npm start`. Leia o que um contêiner registrou antes de parar com `docker compose logs app`.
+- **Docker Compose:** Os contêineres do OneUptime não têm limite de memória, então dê mais memória ao servidor. Em um servidor pequeno, ative em vez disso o perfil de pouca RAM: defina `ONEUPTIME_COMPOSE_OVERLAY=low-ram` e `SERVER_PRODUCTS=monitoring-and-status-pages` no `config.env` e depois execute `npm start`. Com esse perfil, cada contêiner tem um limite de memória: para aumentar o do aplicativo, defina `mem_limit` em `app` no `docker-compose.override.yml` e depois execute `npm start`. Leia o que um contêiner registrou antes de parar com `docker compose logs app`.
 - **Kubernetes:** aumente `app.resources.limits.memory` nos seus values (o mesmo em `worker`, `telemetryWriter` ou `ingest` para esses pods) e depois execute `helm upgrade`. Leia o que um pod registrou antes do último reinício com `kubectl logs --previous <pod>`.
 
 Com o Valkey fora do ar, a página não consegue listar os processos, e a Integridade do OneUptime os lista entre as verificações que não pôde executar.
