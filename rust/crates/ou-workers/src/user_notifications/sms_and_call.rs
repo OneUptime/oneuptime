@@ -12,8 +12,8 @@ use ou_notifications::installation_brand;
 use super::*;
 use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, deduct_project_messaging_balance, project_name,
-    ChannelGateOutcome, PaidMessagingChannel,
+    check_project_channel_gate_with_notice, deduct_project_messaging_balance, detects_voicemail,
+    project_name, ChannelGateOutcome, PaidMessagingChannel,
 };
 use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
 use ou_notifications::sending_health::{
@@ -25,6 +25,7 @@ use ou_notifications::twilio_numbers::PassedOver;
 use ou_notifications::voice_sms::{
     AlternativeProviderConfig, CallWords, MessageAbout, OutgoingMessage, ProviderDispatchResult,
     ProviderOwner, Sender, SpokenCall, TakenMessage, TelephonyProviderKind, TwimlStep,
+    VoicemailMessage,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
@@ -56,6 +57,8 @@ struct CallDispatchInput<'a> {
     callback_token: &'a str,
     to_number: &'a str,
     call: &'a SpokenCall,
+    /// Whether the provider is asked to find out if voicemail answers the call.
+    detects_voicemail: bool,
     about: &'a NotificationAbout,
 }
 
@@ -104,6 +107,11 @@ fn call_data_of(call: &SpokenCall) -> Value {
         "language": call.language,
         "stepCount": call.steps.len(),
     })
+}
+
+/// The same, with what is said to voicemail when Twilio reports that it answered.
+fn call_data_for_voicemail(call: &SpokenCall) -> Value {
+    VoicemailMessage::of(&call.steps, call.language, call.voice).kept_with(call_data_of(call))
 }
 
 /// The log reports about a message name it by, with the token that lets them in.
@@ -236,6 +244,20 @@ impl ChannelDispatcher {
     /// for the outside. Without one a message's log has no token, for nobody will show it.
     fn hears_back(&self) -> bool {
         !self.public_base_url.is_empty()
+    }
+
+    /// Whether the call of a page finds out if voicemail answers it: unless its project switched
+    /// that off, and where the provider can say so.
+    async fn detects_voicemail(&self, about: &NotificationAbout) -> bool {
+        let page = about.user_on_call_log_timeline_id;
+        let Some((project_id, _)) = about.project_id.zip(page).filter(|_| self.hears_back()) else {
+            return false;
+        };
+        let is_on = detects_voicemail(&self.pool, project_id).await;
+        is_on.unwrap_or_else(|error| {
+            tracing::warn!(%project_id, %error, "Could not read whether a project's calls find out if voicemail answers them, so this one does");
+            true
+        })
     }
 
     /// What a message to `to` goes out through on the project's own account: the configuration a
@@ -795,7 +817,12 @@ impl ChannelDispatcher {
             }
         };
         let call = words.through(&sender);
-        let call_data = call_data_of(&call);
+        let detects_voicemail = self.detects_voicemail(about).await;
+        let call_data = if detects_voicemail && matches!(sender, Sender::Twilio(_)) {
+            call_data_for_voicemail(&call)
+        } else {
+            call_data_of(&call)
+        };
         let owner = sender.owner().clone();
         let callback_token = Uuid::new_v4().simple().to_string();
         let from_number = sender.from_number(to_number, true);
@@ -832,6 +859,7 @@ impl ChannelDispatcher {
                     callback_token: &callback_token,
                     to_number,
                     call: &call,
+                    detects_voicemail,
                     about,
                 },
                 delivery,
@@ -877,6 +905,7 @@ impl ChannelDispatcher {
             callback_token,
             to_number,
             call,
+            detects_voicemail,
             about,
         } = *input;
         let is_projects = sender.is_projects();
@@ -892,6 +921,7 @@ impl ChannelDispatcher {
                     },
                     steps: &call.steps,
                     language: call.language,
+                    detects_voicemail,
                     ..OutgoingMessage::default()
                 };
                 return self
@@ -904,28 +934,36 @@ impl ChannelDispatcher {
         let callback = self
             .twilio_call_status_callback_url(call_log_id, callback_token)
             .map(|url| with_provider_config(&url, is_projects));
-        let voicemail = self.twilio_call_amd_callback_url(call_log_id, callback_token, about);
+        let voicemail = detects_voicemail
+            .then(|| self.twilio_call_amd_callback_url(call_log_id, callback_token, about))
+            .flatten()
+            .map(|url| with_provider_config(&url, is_projects));
         delivery.set_provider(DeliveryProvider::Twilio);
         let (sid, said) = twilio
             .client(self.twilio_base_url.clone())
             .place(to_number, call, callback.as_deref(), voicemail.as_deref())
             .await
             .map_err(|error| failed_with(delivery, &error))?;
-        if said.plain != call.plain && !about.is_sensitive {
-            self.log_other_words(call_log_id, said).await;
+        if said != call && !about.is_sensitive {
+            let call_data = if detects_voicemail {
+                call_data_for_voicemail(said)
+            } else {
+                call_data_of(said)
+            };
+            self.log_other_words(call_log_id, &call_data).await;
         }
         let taken = ProviderDispatchResult::by_twilio(sid);
         Ok(TakenMessage::call(taken, callback.is_some()))
     }
 
-    /// Twilio did not take the call in the words that are logged, and says it in these.
-    async fn log_other_words(&self, call_log_id: Option<Uuid>, said: &SpokenCall) {
+    /// Twilio did not take the call as it is logged, by the voice or in the words of `call_data`.
+    async fn log_other_words(&self, call_log_id: Option<Uuid>, call_data: &Value) {
         let Some(id) = call_log_id.filter(|id| !id.is_nil()) else {
             return;
         };
         let logged = sqlx::query(r#"UPDATE "CallLog" SET "callData" = $2 WHERE "_id" = $1"#)
             .bind(id)
-            .bind(call_data_of(said))
+            .bind(call_data)
             .execute(&self.pool)
             .await;
         if let Err(error) = logged {

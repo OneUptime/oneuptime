@@ -109,6 +109,11 @@ fn call(
         ),
         ("event_url", callback.map(|url| json!([url]))),
         ("event_method", callback.map(|_| "POST".into())),
+        // The call goes on: a person hears it at once, and voicemail records it.
+        (
+            "machine_detection",
+            message.voicemail_callback_url().map(|_| "continue".into()),
+        ),
     ]);
     let headers = json_headers(message.name(), Some(&sign_in(&application, &private_key)?))?;
     Request::to(CALLS_URL, headers, Some(body.to_string()))

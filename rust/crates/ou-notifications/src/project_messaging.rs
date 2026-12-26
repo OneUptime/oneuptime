@@ -429,6 +429,19 @@ pub async fn project_name(pool: &PgPool, project_id: Uuid) -> Result<Option<Stri
     Ok(name.flatten())
 }
 
+/// Whether the calls that page somebody in a project find out if voicemail answered them. It is
+/// on until the project switches it off, as the provider charges for each call it checks.
+pub async fn detects_voicemail(pool: &PgPool, project_id: Uuid) -> Result<bool, sqlx::Error> {
+    let is_on: Option<Option<bool>> = sqlx::query_scalar(
+        r#"SELECT "detectVoicemailOnCalls" FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(is_on.flatten().unwrap_or(true))
+}
+
 /// Atomically deducts `cost_cents` from `"Project"."smsOrCallCurrentBalanceInUSDCents"`
 /// after a provider accepted a billed message. Never fails the send on DB error.
 pub async fn deduct_project_messaging_balance(

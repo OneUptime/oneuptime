@@ -176,6 +176,7 @@ impl Case {
             },
             steps: &steps,
             language: self.language.as_deref().unwrap_or_default(),
+            detects_voicemail: false,
         }))
     }
 }

@@ -253,6 +253,19 @@ async fn a_call_is_in_the_language_of_the_person_that_its_voice_speaks() -> Test
             &format!("Sie haben keine Taste gedrückt, daher ist {this} nicht bestätigt. Auf Wiederhören."),
         );
         assert_eq!(twilio.heard_by(BOB)?, in_german);
+
+        // Voicemail that answers hears the same but for the question, by the same voice.
+        let kept: (String, String) = sqlx::query_as(
+            r#"SELECT "callData"->>'voicemailMessage', "callData"->>'voicemailVoice'
+               FROM "CallLog" WHERE "toNumber" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(PHONES[0].1)
+        .fetch_one(&world.pool)
+        .await?;
+        let for_voicemail = format!(
+            "Dies ist ein Anruf von Acme. {created} {record} Checkout down. Öffnen Sie OneUptime, um zu reagieren. Auf Wiederhören."
+        );
+        assert_eq!(kept, (for_voicemail, VICKI.to_string()));
     }
     Ok(())
 }
@@ -304,8 +317,9 @@ async fn a_call_is_in_english_where_no_voice_speaks_the_language_of_the_person()
             };
             assert_eq!(heard.sentences[0], who, "{heard:?}");
         }
-        let logged: (Option<String>, Option<String>) = sqlx::query_as(
-            r#"SELECT "callData"->>'message', "callData"->>'language'
+        let logged: [Option<String>; 4] = sqlx::query_scalar(
+            r#"SELECT ARRAY["callData"->>'message', "callData"->>'language',
+                            "callData"->>'voicemailMessage', "callData"->>'voicemailVoice']
                FROM "CallLog" ORDER BY "createdAt" DESC LIMIT 1"#,
         )
         .fetch_one(&world.pool)
@@ -317,7 +331,19 @@ async fn a_call_is_in_english_where_no_voice_speaks_the_language_of_the_person()
         .fetch_one(&world.pool)
         .await?;
         let said = format!("This is a call from Acme. A new Critical incident has been created: {number}. Checkout down.");
-        assert_eq!(logged, (Some(said), Some("en".to_string())));
+        // The same is kept for voicemail, by the voice that Twilio took in the end.
+        let for_voicemail = format!(
+            "{} Open OneUptime to respond. Good bye.",
+            said.replace('#', "number ")
+        );
+        let voice = asked_for.last().copied().flatten();
+        let expected = [
+            Some(said.as_str()),
+            Some("en"),
+            Some(for_voicemail.as_str()),
+            voice,
+        ];
+        assert_eq!(logged.each_ref().map(Option::as_deref), expected);
     }
     Ok(())
 }

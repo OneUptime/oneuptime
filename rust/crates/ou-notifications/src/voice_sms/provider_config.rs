@@ -150,6 +150,8 @@ pub struct OutgoingMessage<'a> {
     /// What a call says, step by step, and in which language.
     pub steps: &'a [TwimlStep],
     pub language: &'a str,
+    /// Whether the provider of a call is to say if voicemail answered it, which it may charge for.
+    pub detects_voicemail: bool,
 }
 
 /// Configuration for dispatching through any alternative telephony provider.
@@ -185,6 +187,8 @@ pub struct AlternativeProviderConfig {
     pub call_id: Option<String>,
     /// Optional structured DTMF keypad gather settings (`A4-T3-16`).
     pub dtmf_gather: Option<AlternativeCallGather>,
+    /// Whether Telnyx, Vonage and Plivo report if voicemail answered the call.
+    pub detects_voicemail: bool,
     /// Optional per-project SIP PBX override (`{ pbxHost, pbxPort, transport, domain, username, password, fromNumber }`).
     pub sip_override: Option<Value>,
     /// How long, in milliseconds, a server the settings name is waited for.
@@ -220,6 +224,7 @@ impl Default for AlternativeProviderConfig {
             use_tls: false,
             call_id: None,
             dtmf_gather: None,
+            detects_voicemail: false,
             sip_override: None,
             timeout_ms: None,
             custom_ca_pem: None,
@@ -249,6 +254,7 @@ impl std::fmt::Debug for AlternativeProviderConfig {
             .field("use_tls", &self.use_tls)
             .field("call_id", &self.call_id)
             .field("has_status_callback", &self.status_callback_url.is_some())
+            .field("detects_voicemail", &self.detects_voicemail)
             .field("has_sip_override", &self.sip_override.is_some())
             .field("timeout_ms", &self.timeout_ms)
             .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
@@ -420,6 +426,7 @@ impl AlternativeProviderConfig {
                 ))
             });
         }
+        self.detects_voicemail = message.detects_voicemail && is_call;
         self.about = message.about;
         // The providers speak English when they are told no language.
         let language = message.language.trim();

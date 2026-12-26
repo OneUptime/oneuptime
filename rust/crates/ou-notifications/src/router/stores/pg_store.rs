@@ -17,6 +17,7 @@ use crate::messaging_push::MessagingError;
 use crate::notification_records::{
     record_provider_report, record_send_result_via_service, PROVIDER_REPORT_MOVES_ON_FROM,
 };
+use crate::project_messaging::detects_voicemail;
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -62,6 +63,7 @@ fn call_log_of(row: &sqlx::postgres::PgRow) -> CallLogCallbackRecord {
         project_id: id("projectId"),
         provider_type: row.get("providerType"),
         status: row.get("status"),
+        status_message: row.get("statusMessage"),
         status_callback_token: row.get("statusCallbackToken"),
         user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
         from_number: row.get("fromNumber"),
@@ -505,8 +507,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         };
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "providerType", "fromNumber", "toNumber", "createdAt"
+            SELECT "_id", "projectId", "status", "statusMessage", "statusCallbackToken",
+                   "userOnCallLogTimelineId", "providerType", "fromNumber", "toNumber", "createdAt"
             FROM "CallLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -908,8 +910,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "providerType", "fromNumber", "toNumber", "createdAt"
+            SELECT "_id", "projectId", "status", "statusMessage", "statusCallbackToken",
+                   "userOnCallLogTimelineId", "providerType", "fromNumber", "toNumber", "createdAt"
             FROM "CallLog"
             WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -994,21 +996,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Ok(uuid) = parse_uuid(project_id) else {
             return Ok(true);
         };
-        let row = sqlx::query(
-            r#"
-            SELECT "detectVoicemailOnCalls"
-            FROM "Project"
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            LIMIT 1
-            "#,
-        )
-        .bind(uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row
-            .and_then(|r| r.get::<Option<bool>, _>("detectVoicemailOnCalls"))
-            .unwrap_or(true))
+        let is_on = detects_voicemail(&self.pool, uuid).await;
+        is_on.map_err(|error| DbError::Database(error.to_string()))
     }
 
     async fn set_sms_log_cost(

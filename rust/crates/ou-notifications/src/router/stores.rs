@@ -168,6 +168,8 @@ pub struct CallLogCallbackRecord {
     /// The provider that placed the call.
     pub provider_type: Option<String>,
     pub status: Option<String>,
+    /// The same in words.
+    pub status_message: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
     /// The number it was made from, and the number it was made to.
