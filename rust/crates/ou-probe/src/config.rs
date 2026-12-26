@@ -5,6 +5,7 @@ use crate::interface_addresses::read_host_addresses_setting;
 use crate::monitors::dns_domain::resolv_conf_nameservers;
 use crate::outbound_proxy::ProbeProxy;
 use crate::packet_capture::{read_packet_capture_settings, PacketCaptureSettings};
+use crate::private_network::{self, PrivateNetworkPolicy};
 use crate::receivers::flow_address_namer::{
     parse_dns_servers, FlowNameSettings, DEFAULT_LOOKUPS_PER_MINUTE, MAX_LOOKUPS_PER_MINUTE,
 };
@@ -210,6 +211,8 @@ pub struct ProbeConfig {
     /// Whether HTTP/CustomCode/Synthetic monitors may reach RFC 1918/private IPs
     /// (`PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`, default `false`; forced `false` on multi-tenant global probes).
     pub allow_private_network_monitors: bool,
+    /// Why it is so, for the probe's log.
+    pub(crate) private_network: PrivateNetworkPolicy,
     /// Whether the probe runs on OneUptime's cloud (`BILLING_ENABLED`): there a failed check
     /// first asks well-known sites whether the probe itself is online.
     pub billing_enabled: bool,
@@ -1008,12 +1011,6 @@ impl ProbeConfig {
         ))
         .unwrap_or(3);
 
-        let requested_private = env.parse_bool(
-            "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS",
-            false,
-            false,
-            &mut warnings,
-        );
         let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
         let hold_results_when_offline = env.parse_bool(
             "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
@@ -1022,16 +1019,11 @@ impl ProbeConfig {
             &mut warnings,
         );
         let is_hosted_global_probe = register_probe_key.is_some() && billing_enabled;
-        let allow_private_network_monitors = if requested_private && is_hosted_global_probe {
-            warnings.push(ConfigWarning {
-                key: "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS".to_string(),
-                message: "ignoring private-network monitoring on a multi-tenant global probe"
-                    .to_string(),
-            });
-            false
-        } else {
-            requested_private
-        };
+        let private_network = PrivateNetworkPolicy::new(
+            env.get(private_network::SETTING),
+            register_probe_key.is_some(),
+            billing_enabled,
+        );
 
         let max_concurrent_traceroutes = usize::try_from(env.parse_int(
             "PROBE_MAX_CONCURRENT_TRACEROUTES",
@@ -1129,7 +1121,8 @@ impl ProbeConfig {
             packet_capture,
             monitor_check_timeout_ms,
             monitor_retry_limit,
-            allow_private_network_monitors,
+            allow_private_network_monitors: private_network.is_allowed,
+            private_network,
             billing_enabled,
             hold_results_when_offline,
             max_concurrent_traceroutes,
@@ -1780,7 +1773,10 @@ mod tests {
         assert_eq!(cfg.port, 4000);
         assert_eq!(cfg.ingress_port, Some(3875));
         assert!(!cfg.allow_private_network_monitors);
-        assert!(!cfg.warnings.is_empty());
+        assert_eq!(
+            cfg.private_network,
+            PrivateNetworkPolicy::new(Some("true"), true, true)
+        );
         assert!(cfg.inverted_monitor_batching_warning().is_some());
         assert_eq!(cfg.netflow_listening_ports(), vec![2055]);
         assert_eq!(
@@ -1799,6 +1795,18 @@ mod tests {
         let cfg2 = ProbeConfig::from_env(&env_zero_ingress, None)?;
         assert_eq!(cfg2.ingress_port, None);
         assert!(cfg2.allow_private_network_monitors);
+
+        // Nothing but `true` opens the private network.
+        for value in ["TRUE", "1", "yes", " true ", ""] {
+            let env = EnvSource::from_pairs([
+                ("ONEUPTIME_URL", "http://127.0.0.1:3002"),
+                ("PROBE_KEY", "real-key-987654321"),
+                ("PROBE_ID", "id-1"),
+                ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", value),
+            ]);
+            let cfg = ProbeConfig::from_env(&env, None)?;
+            assert!(!cfg.allow_private_network_monitors, "{value:?}");
+        }
         Ok(())
     }
 
