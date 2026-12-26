@@ -374,7 +374,7 @@ async fn a_step_that_failed_says_what_its_provider_answered() -> TestResult {
     a_provider(&run.pool, "the project's", Some(run.project), true).await?;
     run.executor = executor(&run.pool, Arc::new(Refusing("slow down")), None);
     let result = run.step(json!({ "prompt": "What now?" })).await;
-    let said = Some("OpenAI API error: slow down");
+    let said = Some("OpenAI API error: slow down (HTTP 429 Too Many Requests)");
     assert!(!result.success);
     assert_eq!(result.error_message.as_deref(), said);
     let logged: Vec<Option<String>> =

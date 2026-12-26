@@ -37,6 +37,7 @@ use crate::notifications::{
     NoopAiNotificationSender,
 };
 use crate::prompt_text::omit_embedded_data_from_messages;
+use crate::run_attempts::{classify_failure, FailureKind};
 use crate::run_queue::{
     QueueingSkip, BUDGET_CHECK_FAILED, BUDGET_CHECK_FAILED_REASON, DAILY_BUDGET_EXHAUSTED,
     INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
@@ -462,8 +463,9 @@ impl CallFailure {
 /// address, an answer too large, a context window overflowed), and a provider's first line
 /// when it quotes nothing but the model it was asked for, `model_name`, and echoes no request
 /// field ("model not found"). Where a provider's words cannot be kept, as a web page's, what
-/// OneUptime makes of its refusal, else the status it answered with, in the words by which a run
-/// is tried again or not (`run_attempts`). `fallback` for everything else.
+/// OneUptime makes of its refusal, else the status it answered with. A run is tried again or not
+/// by these words (`run_attempts`), so the status stands behind words that do not tell why the
+/// call failed ("slow down (HTTP 429 Too Many Requests)"). `fallback` for everything else.
 pub fn format_provider_error_for_log(
     failure: &CallFailure,
     model_name: Option<&str>,
@@ -482,14 +484,18 @@ pub fn format_provider_error_for_log(
         }) => {
             let prefix = provider_error_prefix(message);
             let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
-            match (hint, safe_line(provider_message)) {
+            let status = status_words(*status);
+            let said = match (hint, safe_line(provider_message)) {
                 (Some(hint), Some(line)) => format!("{prefix}{hint} {line}"),
                 (None, Some(line)) => format!("{prefix}{line}"),
                 (Some(hint), None) => format!("{prefix}{hint}"),
                 (None, None) => {
-                    let status = status_words(*status);
                     format!("The LLM provider answered HTTP {status}. {REVIEW_THE_PROVIDER}")
                 }
+            };
+            match classify_failure(&said) {
+                FailureKind::Other => format!("{said} (HTTP {status})"),
+                _ => said,
             }
         }
         _ => {

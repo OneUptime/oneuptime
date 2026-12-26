@@ -161,13 +161,37 @@ static FAILURE_WORDS: LazyLock<Vec<(FailureKind, Regex)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// The kind of failure an error's words tell.
+/// The status a provider answered with, where an error names it: `HTTP 503`.
+static ANSWERED_STATUS: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bHTTP ([1-5]\d\d)\b").ok());
+
+/// The kind of failure an error's words tell, or, where they tell none, the status it says the
+/// provider answered with (`AIRunRetryPolicy.classifyFailure`): a 429 or a 5xx is a provider that
+/// is down or overloaded, any other 4xx a refusal of the request.
 pub fn classify_failure(message: &str) -> FailureKind {
     let start: String = message.chars().take(READ_ERROR_LENGTH).collect();
     FAILURE_WORDS
         .iter()
         .find(|(_, words)| words.is_match(&start))
-        .map_or(FailureKind::Other, |(kind, _)| *kind)
+        .map_or_else(|| kind_of_status(&start), |(kind, _)| *kind)
+}
+
+/// The kind of failure the status in `message` tells, [`FailureKind::Other`] without one.
+fn kind_of_status(message: &str) -> FailureKind {
+    let status = ANSWERED_STATUS.as_ref().and_then(|pattern| {
+        let mut found = pattern.create_captures();
+        pattern.captures(message, &mut found);
+        message
+            .get(found.get_group(1)?.range())?
+            .parse::<u16>()
+            .ok()
+    });
+    match status {
+        Some(408) => FailureKind::ProviderTimeout,
+        Some(429 | 500..) => FailureKind::ProviderUnavailable,
+        Some(400..) => FailureKind::ProviderRejected,
+        _ => FailureKind::Other,
+    }
 }
 
 /// The response timeout a provider missed, as its error says it ("did not respond within 60
@@ -454,10 +478,38 @@ mod tests {
                 FailureKind::LimitReached,
             ),
             ("Something else broke.", FailureKind::Other),
+            // The provider's own words tell nothing: the status it answered with does.
+            (
+                "Investigation failed: OpenAICompatible API error: The model is on fire (HTTP 500 Internal Server Error)",
+                FailureKind::ProviderUnavailable,
+            ),
+            (
+                "Anthropic API error: Come back later (HTTP 529)",
+                FailureKind::ProviderUnavailable,
+            ),
+            (
+                "OpenAI API error: slow down (HTTP 429 Too Many Requests)",
+                FailureKind::ProviderUnavailable,
+            ),
+            (
+                "OpenAICompatible API error: Too late (HTTP 408 Request Timeout)",
+                FailureKind::ProviderTimeout,
+            ),
+            (
+                "OpenAICompatible API error: Your team may not use this (HTTP 403 Forbidden)",
+                FailureKind::ProviderRejected,
+            ),
+            // The words come first, and a number that is no such status tells nothing.
+            (
+                "OpenAI API error: This model's maximum context length is 8192 tokens (HTTP 400 Bad Request)",
+                FailureKind::ContextWindow,
+            ),
+            ("HTTP 5000 and HTTP 302.", FailureKind::Other),
         ] {
             assert_eq!(classify_failure(message), kind, "{message}");
         }
         assert_eq!(FAILURE_WORDS.len(), 12, "every pattern is read");
+        assert!(ANSWERED_STATUS.is_some());
     }
 
     #[test]
@@ -476,12 +528,20 @@ mod tests {
         );
         let last = decide(slow, 3, true, 0.5);
         assert_eq!((last.retry_in, last.max_attempts), (None, 3));
+        // An outage the provider describes in words of its own, too.
+        let down =
+            "OpenAICompatible API error: The model is on fire (HTTP 500 Internal Server Error)";
+        assert_eq!(
+            decide(down, 2, true, 0.5).retry_in,
+            Some(Duration::seconds(300))
+        );
     }
 
     #[test]
     fn what_a_repeat_cannot_fix_is_not_repeated() {
         for (message, attempt, may_be_repeated) in [
             ("Incorrect API key provided.", 1, true),
+            ("OpenAI API error: No (HTTP 403 Forbidden)", 1, true),
             ("Something else broke.", 2, true),
             ("Something else broke.", 1, false),
         ] {
