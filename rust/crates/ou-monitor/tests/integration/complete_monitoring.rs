@@ -33,6 +33,7 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, SqlxPgExecutor,
 };
+use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };
@@ -74,21 +75,19 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
-/// Minimal `ModelHooks` stand-in setting initial created state on `Incident`/`Alert`
-/// and advancing current state when `IncidentStateTimeline`/`AlertStateTimeline` rows
-/// are written (matching Node's service hooks).
+/// Minimal `ModelHooks` stand-in setting initial created state on `Incident`/`Alert`, the
+/// first status on `Monitor`, and advancing current state when
+/// `IncidentStateTimeline`/`AlertStateTimeline` rows are written (matching Node's service hooks).
 #[derive(Debug)]
 struct RecordStateHooks {
     pool: PgPool,
 }
 
 impl RecordStateHooks {
-    fn kind_of(table: &str) -> Option<(RecordKind, bool)> {
+    fn kind_of_timeline(table: &str) -> Option<RecordKind> {
         match table {
-            "Incident" => Some((RecordKind::Incident, false)),
-            "Alert" => Some((RecordKind::Alert, false)),
-            "IncidentStateTimeline" => Some((RecordKind::Incident, true)),
-            "AlertStateTimeline" => Some((RecordKind::Alert, true)),
+            "IncidentStateTimeline" => Some(RecordKind::Incident),
+            "AlertStateTimeline" => Some(RecordKind::Alert),
             _ => None,
         }
     }
@@ -107,25 +106,25 @@ impl ModelHooks for RecordStateHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let Some((kind, is_timeline)) = Self::kind_of(ctx.table.table_name) else {
-            return Ok(OnCreate::new(create_by));
+        // The column that holds it, and where the project's first one is.
+        let (column, table, is_first) = match ctx.table.table_name {
+            "Incident" => ("currentIncidentStateId", "IncidentState", "isCreatedState"),
+            "Alert" => ("currentAlertStateId", "AlertState", "isCreatedState"),
+            "Monitor" => (
+                "currentMonitorStatusId",
+                "MonitorStatus",
+                "isOperationalState",
+            ),
+            _ => return Ok(OnCreate::new(create_by)),
         };
-        if !is_timeline {
-            let state_table = match kind {
-                RecordKind::Incident => "IncidentState",
-                RecordKind::Alert => "AlertState",
-            };
-            let created: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "_id" FROM "{state_table}" WHERE "projectId" = $1 AND "isCreatedState" = true LIMIT 1"#
-            )))
-            .bind(Self::id_in(&create_by.data, "projectId"))
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            create_by
-                .data
-                .insert(kind.current_state_column().to_string(), json!(created));
-        }
+        let first: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{table}" WHERE "projectId" = $1 AND "{is_first}" = true LIMIT 1"#
+        )))
+        .bind(Self::id_in(&create_by.data, "projectId"))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        create_by.data.insert(column.to_string(), json!(first));
         Ok(OnCreate::new(create_by))
     }
 
@@ -135,7 +134,7 @@ impl ModelHooks for RecordStateHooks {
         _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let Some((kind, true)) = Self::kind_of(ctx.table.table_name) {
+        if let Some(kind) = Self::kind_of_timeline(ctx.table.table_name) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{}" SET "{}" = $1 WHERE "_id" = $2"#,
                 kind.table(),
@@ -295,9 +294,11 @@ pub(super) fn build_evaluator_and_store(
         "Alert",
         "IncidentStateTimeline",
         "AlertStateTimeline",
+        "Monitor",
     ] {
         hooks.register(table, hook_impl.clone())?;
     }
+    register_network_hooks(&mut hooks)?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
