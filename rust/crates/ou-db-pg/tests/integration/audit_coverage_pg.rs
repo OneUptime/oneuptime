@@ -29,11 +29,10 @@ use ou_db_pg::release::{
 };
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, Baseline, CancelOnTimeoutPool, DbError,
-    InteractionProps, MigrationOptions, PgPoolWaiters, PgService, PgServiceConfig, RealtimeEvent,
+    InteractionProps, MigrationOptions, PgService, PgServiceConfig, RealtimeEvent,
     RecordingRealtimeEmitter, SendFuture, SqlxPgExecutor, UpdateBy, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_runtime::app_metrics::database::DbPoolRole;
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -231,10 +230,21 @@ async fn milestones_persist_coalesce_announce_usage_and_record_second_member() -
         "\nnot-json\n{{\"projectId\":\"\"}}\n{{\"projectId\":\"{pid_str}\",\"isLlmSpan\":true}}\n{{\"projectId\":\"{pid_str}\",\"isLlmSpan\":1}}\n"
     );
     milestones.note_clickhouse_insert("oneuptime.SpanItemV3Local", ndjson.as_bytes());
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(milestones.is_known_reached(&pid_str, ActivationMilestone::FirstTracesReceived));
-    assert!(milestones.is_known_reached(&pid_str, ActivationMilestone::FirstLlmCallsReceived));
-    assert!(milestones.is_known_reached(&pid_str, ActivationMilestone::FirstCheckResultReceived));
+    // They are written down behind the calls.
+    for milestone in [
+        ActivationMilestone::FirstTracesReceived,
+        ActivationMilestone::FirstLlmCallsReceived,
+        ActivationMilestone::FirstCheckResultReceived,
+    ] {
+        let is_reached = async {
+            while !milestones.is_known_reached(&pid_str, milestone) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), is_reached)
+            .await
+            .map_err(|_| format!("{milestone:?} is not reached"))?;
+    }
 
     Ok(())
 }
@@ -538,9 +548,7 @@ async fn query_timeout_pool_and_timed_transaction_edge_paths() -> TestResult {
         )
         .await?;
 
-    let disabled = CancelOnTimeoutPool::from_process_default(pool.clone())
-        .with_waiters(PgPoolWaiters::new(), DbPoolRole::Primary)
-        .with_query_timeout(None);
+    let disabled = CancelOnTimeoutPool::from_process_default(pool.clone()).with_query_timeout(None);
     assert!(format!("{disabled:?}").contains("CancelOnTimeoutPool"));
     assert_eq!(disabled.pool().size(), pool.size());
     let one: i32 = disabled

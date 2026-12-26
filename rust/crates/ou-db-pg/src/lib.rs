@@ -167,7 +167,7 @@ pub use metadata::{
     SCHEMA_COLUMN_BILLING_GATES, SCHEMA_TABLE_BILLING_GATES, SCOPE_EXEMPT_PERMISSIONS,
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
-pub use metrics::PgPoolWaiters;
+pub use metrics::{count_statements, pool_snapshot};
 pub use props::{
     holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     ProjectPlan, RequestOrigin, TakenBy, UserGlobalAccessPermission, UserPermission,

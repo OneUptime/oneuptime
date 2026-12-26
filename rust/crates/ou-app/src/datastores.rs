@@ -35,7 +35,7 @@ use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::seal::Seal;
 use ou_db_pg::tls::{tls_error, with_tls};
-use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
+use ou_db_pg::{count_statements, pool_snapshot, ReadReplicaStats, ReplicaReads};
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -365,8 +365,6 @@ impl PostgresTlsInfo {
 pub struct Datastores {
     /// Node's PostgreSQL database: the pool connects as it is first used.
     pub postgres: PgPool,
-    /// Shared waiter counter for [`Self::postgres`] (`db.client.connection.count{state="pending"}`).
-    pub postgres_waiters: PgPoolWaiters,
     /// PostgreSQL TLS settings for explaining certificate verification errors.
     pub postgres_tls: PostgresTlsInfo,
     /// The PostgreSQL read replica the API's reads may go to, when
@@ -420,19 +418,19 @@ impl Datastores {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         let postgres_tls = PostgresTlsInfo::from_settings(&settings.postgres);
-        let pool_of = |settings: &PostgresSettings| {
-            server_pool_options(pool_size, settings, &session)
+        let pool_of = |settings: &PostgresSettings, role: DbPoolRole| {
+            count_statements(server_pool_options(pool_size, settings, &session), role)
                 .connect_lazy_with(server_postgres_options(settings, &session))
         };
-        let postgres = pool_of(&settings.postgres);
-        let postgres_waiters = PgPoolWaiters::new();
+        let postgres = pool_of(&settings.postgres, DbPoolRole::Primary);
         let read_replica = replica.map(|replica| {
             tracing::info!(
                 host = %replica.host,
                 port = replica.port,
                 "The API's counts, and the pages of timelines, feeds and logs, are read from PostgreSQL's read replica (DATABASE_READ_REPLICA_HOST) while it keeps up with the primary."
             );
-            ReplicaReads::new(pool_of(&replica), Arc::new(ReadReplicaStats::default()))
+            let pool = pool_of(&replica, DbPoolRole::Replica);
+            ReplicaReads::new(pool, Arc::new(ReadReplicaStats::default()))
         });
         let mut pools = vec![postgres.clone()];
         // A replica with a password of its own is not read with the primary's.
@@ -445,10 +443,9 @@ impl Datastores {
         follow_password_file(env, pools, PasswordFileNews::log);
         {
             let primary_pool = postgres.clone();
-            let primary_waiters = postgres_waiters.clone();
             let replica_reader = read_replica.clone();
             observe_postgres_pools(move || {
-                let mut pools = vec![primary_waiters.snapshot(&primary_pool, DbPoolRole::Primary)];
+                let mut pools = vec![pool_snapshot(&primary_pool, DbPoolRole::Primary)];
                 if let Some(replica) = &replica_reader {
                     pools.push(replica.pool_snapshot());
                 }
@@ -491,7 +488,6 @@ impl Datastores {
         let blob = blob_store(env)?;
         Ok(Self {
             postgres,
-            postgres_waiters,
             postgres_tls,
             read_replica,
             clickhouse,
@@ -703,7 +699,8 @@ pub(crate) fn session_pool(env: &EnvSource) -> Option<PgPool> {
     }
     // What is wrong with these is said where the server's own pool is made.
     let session = PostgresSessionSettings::from_env(env, &mut Vec::new());
-    let pool = server_pool_options(1, &settings, &session)
+    let options = server_pool_options(1, &settings, &session);
+    let pool = count_statements(options, DbPoolRole::Primary)
         .connect_lazy_with(server_postgres_options(&settings, &session));
     // The log says a change of the password where the server's own pool is made.
     follow_password_file(env, vec![pool.clone()], |_| ());

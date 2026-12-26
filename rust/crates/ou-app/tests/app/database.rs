@@ -24,6 +24,7 @@ use ou_db_pg::{
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
 use ou_domain_core::network_alert_policy_engine::UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE;
 use ou_model_hooks::ModelHookDeps;
+use ou_runtime::app_metrics::database::OPERATION_COUNT;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
 use ou_workflow::components::BaseModelStore;
 use ou_workflow::{PgBaseModelStore, RunPrincipal};
@@ -180,6 +181,35 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         Ok(()) => assert!(app.is_empty()),
         Err(error) => assert!(matches!(error, HookRegistryError::AlreadyRegistered(_))),
     }
+    Ok(())
+}
+
+/// Jobs write queries of their own, on the app's pool: the metrics count them as they count a
+/// service's.
+#[tokio::test]
+async fn a_query_that_a_job_writes_itself_is_counted() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let datastores = Datastores::connect(&services.env(&[]), LIMIT).await?;
+    // What nothing else here asks.
+    let counted = |outcome: &str| {
+        OPERATION_COUNT.sum_of(&[
+            ("db.system.name", "postgresql"),
+            ("db.operation.name", "SHOW"),
+            ("db.pool.role", "primary"),
+            ("outcome", outcome),
+        ])
+    };
+    sqlx::query("SHOW server_version")
+        .execute(&datastores.postgres)
+        .await?;
+    assert_eq!((counted("success"), counted("error")), (1.0, 0.0));
+    let refused = sqlx::query("SHOW no_such_setting")
+        .execute(&datastores.postgres)
+        .await;
+    assert!(refused.is_err());
+    assert_eq!((counted("success"), counted("error")), (1.0, 1.0));
     Ok(())
 }
 

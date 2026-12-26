@@ -39,7 +39,7 @@
 //! primary's. Without a read replica none of this runs: no mark is written or
 //! read, and no read moves.
 
-use crate::metrics::{record_pg_query_result, PgPoolWaiters};
+use crate::metrics::pool_snapshot;
 use crate::props::InteractionProps;
 use crate::query_timeout::{is_query_read_timeout, CancelOnTimeoutPool, PgConnFuture};
 use crate::service::{PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision};
@@ -634,21 +634,16 @@ pub struct ReplicaReads {
     pool: PgPool,
     timed: CancelOnTimeoutPool,
     stats: Arc<ReadReplicaStats>,
-    waiters: PgPoolWaiters,
     left_alone_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl ReplicaReads {
     /// Reads from the replica `pool` connects to, counted in `stats`.
     pub fn new(pool: PgPool, stats: Arc<ReadReplicaStats>) -> Self {
-        let waiters = PgPoolWaiters::new();
-        let timed = CancelOnTimeoutPool::from_process_default(pool.clone())
-            .with_waiters(waiters.clone(), DbPoolRole::Replica);
         Self {
+            timed: CancelOnTimeoutPool::from_process_default(pool.clone()),
             pool,
-            timed,
             stats,
-            waiters,
             left_alone_until: Arc::new(Mutex::new(None)),
         }
     }
@@ -666,7 +661,7 @@ impl ReplicaReads {
 
     /// Live connection counts (`used`, `idle`, `pending`) for the replica pool.
     pub fn pool_snapshot(&self) -> PostgresPoolSnapshot {
-        self.waiters.snapshot(&self.pool, DbPoolRole::Replica)
+        pool_snapshot(&self.pool, DbPoolRole::Replica)
     }
 
     /// Runs a read on the replica when it answers and is caught up (asked on the
@@ -712,9 +707,7 @@ impl ReplicaReads {
             }
             return Ok(None);
         }
-        let started = Instant::now();
         let read = op(checked.connection_mut()).await;
-        record_pg_query_result("SELECT", DbPoolRole::Replica, started.elapsed(), &read);
         self.timed.give_back(checked, &read);
         self.settle(read)
     }
@@ -746,7 +739,7 @@ impl ReplicaReads {
             self.stats.fell_back(None);
             return None;
         }
-        let mut connection = match self.waiters.acquire(&self.pool, DbPoolRole::Replica).await {
+        let mut connection = match self.pool.acquire().await {
             Ok(connection) => connection,
             Err(error) => {
                 self.fell_back(&error);

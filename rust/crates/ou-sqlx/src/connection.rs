@@ -1,7 +1,9 @@
 //! A connection to PostgreSQL, and how one is opened.
 
 use crate::answer::{answered, last_answer_wait, Answers, Limit, Wait, Watch};
+use crate::pool::PgPool;
 use crate::transaction::{Lent, Transaction};
+use crate::watcher::{StatementWatcher, Watched};
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream};
 use log::LevelFilter;
@@ -15,6 +17,7 @@ use sqlx_driver::{Either, Error, Execute, Executor, Postgres, SqlStr};
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Handle;
 use url::Url;
@@ -30,6 +33,8 @@ pub struct PgConnection {
     back_within: Option<Duration>,
     closes: bool,
     watch: Watch,
+    /// Who is told of what it is asked.
+    watcher: Option<Arc<dyn StatementWatcher>>,
 }
 
 enum Held {
@@ -55,25 +60,32 @@ impl From<sqlx_driver::PgConnection> for PgConnection {
             back_within: None,
             closes: false,
             watch: Watch::default(),
+            watcher: None,
         }
     }
 }
 
 impl PgConnection {
-    /// One of `server`'s connections, whose answers come `within` its limit.
+    /// One of `pool`'s connections, whose answers come within its limit.
     pub(crate) fn lent(
         connection: sqlx_driver::pool::PoolConnection<Postgres>,
-        server: sqlx_driver::PgPool,
-        within: Option<Duration>,
+        pool: &PgPool,
     ) -> Self {
         Self {
             held: Some(Held::Pooled(connection)),
-            server: Some(server),
-            within,
-            back_within: within,
+            server: Some(pool.driver().clone()),
+            within: pool.limit(),
+            back_within: pool.limit(),
             closes: false,
             watch: Watch::default(),
+            watcher: pool.watcher().cloned(),
         }
+    }
+
+    /// The same connection, for a statement the pool's watcher was already told of.
+    pub(crate) fn unwatched(&mut self) -> &mut Self {
+        self.watcher = None;
+        self
     }
 
     /// How long PostgreSQL has for its next answer over this connection from now on, in place
@@ -111,6 +123,7 @@ impl PgConnection {
             connection,
             limit,
             watch: &mut self.watch,
+            watcher: self.watcher.as_ref(),
         })
     }
 
@@ -172,6 +185,7 @@ pub(crate) struct Ready<'c> {
     connection: &'c mut sqlx_driver::PgConnection,
     limit: Option<Limit>,
     watch: &'c mut Watch,
+    watcher: Option<&'c Arc<dyn StatementWatcher>>,
 }
 
 impl<'c> Ready<'c> {
@@ -199,10 +213,23 @@ impl<'c> Ready<'c> {
             None => answer.await,
         }
     }
+
+    /// The same, of which the pool's watcher is told.
+    pub(crate) async fn ask_watched<T, A>(
+        self,
+        statement: SqlStr,
+        ask: impl FnOnce(&'c mut sqlx_driver::PgConnection) -> A,
+    ) -> Result<T, Error>
+    where
+        A: Future<Output = Result<T, Error>>,
+    {
+        let watched = Watched::by(self.watcher, statement.as_str());
+        watched.answered(self.ask(statement, ask)).await
+    }
 }
 
-/// A query whose text is known too: what PostgreSQL is asked to stop.
-struct Named {
+/// A query whose text is known too: what PostgreSQL is asked to stop, and a watcher is told of.
+pub(crate) struct Named {
     sql: SqlStr,
     statement: Option<PgStatement>,
     arguments: Option<Result<Option<PgArguments>, BoxDynError>>,
@@ -210,13 +237,17 @@ struct Named {
 }
 
 impl Named {
-    fn new<'q>(mut query: impl Execute<'q, Postgres>) -> Self {
+    pub(crate) fn new<'q>(mut query: impl Execute<'q, Postgres>) -> Self {
         Self {
             statement: query.statement().cloned(),
             arguments: Some(query.take_arguments()),
             persistent: query.persistent(),
             sql: query.sql(),
         }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        self.sql.as_str()
     }
 }
 
@@ -250,16 +281,21 @@ impl<'c> Executor<'c> for &'c mut PgConnection {
         'q: 'e,
         E: 'q + Execute<'q, Postgres>,
     {
-        let ready = match self.ready() {
-            Ok(ready) => ready,
-            Err(error) => return Box::pin(stream::iter([Err(error)])),
-        };
-        let Some(limit) = ready.limit else {
-            return ready.connection.fetch_many(query);
-        };
         let query = Named::new(query);
-        let wait = Wait::new(ready.watch, limit, query.sql.clone());
-        Box::pin(Answers::new(ready.connection.fetch_many(query), wait))
+        let watched = Watched::by(self.watcher.as_ref(), query.text());
+        watched.answers(match self.ready() {
+            Err(error) => Box::pin(stream::iter([Err(error)])),
+            Ok(Ready {
+                connection,
+                limit: Some(limit),
+                watch,
+                ..
+            }) => {
+                let wait = Wait::new(watch, limit, query.sql.clone());
+                Box::pin(Answers::new(connection.fetch_many(query), wait))
+            }
+            Ok(ready) => ready.connection.fetch_many(query),
+        })
     }
 
     fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
@@ -268,17 +304,14 @@ impl<'c> Executor<'c> for &'c mut PgConnection {
         'q: 'e,
         E: 'q + Execute<'q, Postgres>,
     {
-        Box::pin(async move {
-            let ready = self.ready()?;
-            if ready.limit.is_none() {
-                return ready.connection.fetch_optional(query).await;
-            }
-            let query = Named::new(query);
+        let query = Named::new(query);
+        let watched = Watched::by(self.watcher.as_ref(), query.text());
+        Box::pin(watched.answered(async move {
             let statement = query.sql.clone();
-            ready
+            self.ready()?
                 .ask(statement, |connection| connection.fetch_optional(query))
                 .await
-        })
+        }))
     }
 
     fn prepare_with<'e>(

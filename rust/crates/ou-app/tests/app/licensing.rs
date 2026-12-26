@@ -769,7 +769,6 @@ async fn installation() -> TestResult<Option<Installation>> {
     let env = services.env(&[("ENCRYPTION_SECRET", concat!("license-", "test-secret"))]);
     let datastores = Datastores {
         postgres: pool.clone(),
-        postgres_waiters: ou_db_pg::PgPoolWaiters::new(),
         postgres_tls: PostgresTlsInfo::default(),
         read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
@@ -1086,7 +1085,6 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
             &EnvSource::new(),
             &Datastores {
                 postgres: unreachable_pool()?,
-                postgres_waiters: ou_db_pg::PgPoolWaiters::new(),
                 postgres_tls: PostgresTlsInfo::default(),
                 read_replica: None,
                 clickhouse: clickhouse_client(&ClickHouseSettings {
