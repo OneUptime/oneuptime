@@ -5,6 +5,7 @@
 //! - OneUptime's metrics about itself ([`app_metrics`]), in Prometheus's text format and sent over
 //!   OTLP, with the requests telemetry arrives by ([`ingest_metrics`])
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
+//! - What the process prints, and the thread that does it for a server ([`printing`])
 //! - What the process does when its own code panics ([`faults`])
 //! - How many files and connections it may have open at once ([`open_files`])
 //! - Opening the port a program answers on, over IPv4 and IPv6 ([`listen`])
@@ -25,6 +26,7 @@ pub mod log_level;
 mod log_lines;
 pub mod open_files;
 pub mod own_telemetry;
+pub mod printing;
 pub mod requests;
 mod start;
 #[cfg(any(test, feature = "testing"))]
@@ -42,6 +44,7 @@ use axum::{
     Json, Router,
 };
 use parking_lot::{Mutex, RwLock};
+use printing::Printer;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use start::{choose_tls_cryptography, start_program};
@@ -892,10 +895,7 @@ pub fn init_tracing_with_collector(
     directives: &str,
     collector: Option<&own_telemetry::OwnTelemetryCollector>,
 ) {
-    let writer = match output.stream {
-        LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
-        LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
-    };
+    let writer = BoxMakeWriter::new(move || Printer(output.stream));
     app_metrics::process::starts_now();
     let (switch, filter) = log_level::LogLevelSwitch::new(directives);
     let lines = log_lines::LogLines::new(

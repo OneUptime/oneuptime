@@ -18,13 +18,14 @@
 //! starts.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_runtime::printing::print;
+use ou_runtime::LogStream;
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
@@ -185,12 +186,15 @@ pub struct ConsoleLog;
 
 impl Log for ConsoleLog {
     fn say(&self, level: LogLevel, message: &str) {
-        let line = format!("[ingress] {message}\n");
-        // As process.stdout.write: a line that cannot be written is lost.
-        let _ = match level {
-            LogLevel::Debug | LogLevel::Info => std::io::stdout().write_all(line.as_bytes()),
-            LogLevel::Warn | LogLevel::Error => std::io::stderr().write_all(line.as_bytes()),
-        };
+        print(stream_of(level), &format!("[ingress] {message}"));
+    }
+}
+
+/// Where a line at `level` is printed.
+fn stream_of(level: LogLevel) -> LogStream {
+    match level {
+        LogLevel::Debug | LogLevel::Info => LogStream::Stdout,
+        LogLevel::Warn | LogLevel::Error => LogStream::Stderr,
     }
 }
 
@@ -257,12 +261,7 @@ impl Log for ServiceLog {
         let Some(line) = self.line(level, message, Utc::now()) else {
             return;
         };
-        let line = format!("{line}\n");
-        // As console.info: a line that cannot be written is lost.
-        let _ = match level {
-            LogLevel::Debug | LogLevel::Info => std::io::stdout().write_all(line.as_bytes()),
-            LogLevel::Warn | LogLevel::Error => std::io::stderr().write_all(line.as_bytes()),
-        };
+        print(stream_of(level), &line);
     }
 }
 

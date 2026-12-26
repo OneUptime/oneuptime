@@ -9,6 +9,7 @@ use ou_runbook::{
 };
 use ou_runtime::log_level::level_name;
 use ou_runtime::own_telemetry::OwnTelemetryCollector;
+use ou_runtime::printing::{self, print_last};
 use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
 use serde_json::json;
 use std::ffi::OsString;
@@ -165,6 +166,10 @@ async fn run_runner_cli(
     } else {
         None
     };
+    if !(cli.check_config || cli.verify_sandbox) {
+        // What runs on does not wait for whoever reads its log.
+        printing::start_thread();
+    }
     init_logging(&cfg, telemetry_collector.as_ref());
     // What Node's Runner warns of in its settings as it starts.
     for warning in &cfg.warnings {
@@ -288,7 +293,7 @@ fn shutdown_on_signals() -> Result<watch::Receiver<bool>, String> {
         let _ = tx.send(true);
         let second = next(&mut interrupt, &mut terminate).await;
         tracing::warn!("received {second} while already shutting down; forcing exit");
-        std::process::exit(1);
+        printing::exit(1);
     });
     Ok(rx)
 }
@@ -301,7 +306,7 @@ fn shutdown_on_signals() -> Result<watch::Receiver<bool>, String> {
         let _ = tokio::signal::ctrl_c().await;
         let _ = tx.send(true);
         let _ = tokio::signal::ctrl_c().await;
-        std::process::exit(1);
+        printing::exit(1);
     });
     Ok(rx)
 }
@@ -354,18 +359,18 @@ async fn run_runner() -> ExitCode {
     let (env, rx) = match start() {
         Ok(started) => started,
         Err(err) => {
-            eprintln!("{err}");
+            print_last(LogStream::Stderr, &err);
             return ExitCode::FAILURE;
         }
     };
 
     match run_runner_cli_async(std::env::args_os(), &env, rx).await {
         Ok(out) => {
-            println!("{out}");
+            print_last(LogStream::Stdout, &out);
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("{err}");
+            print_last(LogStream::Stderr, &err);
             ExitCode::FAILURE
         }
     }
