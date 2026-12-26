@@ -534,26 +534,35 @@ async fn a_token_oneuptime_minted_is_kept_and_one_anybody_else_chose_replaced() 
     );
 
     // A master admin passes every permission, but is not OneUptime: the token they chose is
-    // replaced. A member's never reaches the feed.
-    for (table, data, props) in [
-        (
-            SCHEDULE_FEEDS,
-            json!({"onCallDutyPolicyScheduleId": SECOND_SCHEDULE, "token": minted}),
-            master_admin(),
-        ),
-        (PROJECT_FEEDS, json!({"token": minted}), member(USER_A)),
-    ] {
-        let created = service
-            .create(shared(table)?, row(data), &props, vec![])
-            .await?;
-        let (id, token) = id_and_token(&created.record)?;
-        assert_ne!(token, minted);
-        assert_eq!(token.len(), 43);
-        assert_eq!(
-            stored_shared(&pool, table, id).await?.token_hash,
-            Some(sha256(&token))
-        );
-    }
+    // replaced. A member's is refused.
+    let data = json!({"onCallDutyPolicyScheduleId": SECOND_SCHEDULE, "token": minted});
+    let created = service
+        .create(shared(SCHEDULE_FEEDS)?, row(data), &master_admin(), vec![])
+        .await?;
+    let (id, token) = id_and_token(&created.record)?;
+    assert_ne!(token, minted);
+    assert_eq!(token.len(), 43);
+    assert_eq!(
+        stored_shared(&pool, SCHEDULE_FEEDS, id).await?.token_hash,
+        Some(sha256(&token))
+    );
+    let by_member = service
+        .create(
+            shared(PROJECT_FEEDS)?,
+            row(json!({ "token": minted })),
+            &member(USER_A),
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        by_member.err(),
+        Some(DbError::BadData(
+            "User is not allowed to create on token column of Project On-Call Calendar Feed. \
+             No permission allows it: the column is set by the server, not by a request."
+                .to_string()
+        ))
+    );
+    assert_eq!(feeds_in(&pool, PROJECT_FEEDS).await?, 0);
     Ok(())
 }
 

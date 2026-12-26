@@ -30,6 +30,23 @@ fn obj(value: Value) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
         .ok_or_else(|| "expected JSON object".into())
 }
 
+/// What a private user's row keeps of its reset link, which no create answers (#17081): the
+/// token's hash, and whether it still opens anything.
+async fn reset_link(
+    pool: &sqlx::PgPool,
+    table: &str,
+    user: &Map<String, Value>,
+) -> Result<(Option<String>, Option<bool>), sqlx::Error> {
+    let sql = format!(
+        r#"SELECT "resetPasswordToken", "resetPasswordExpires" > now()
+           FROM "{table}" WHERE "_id"::text = $1"#
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user["_id"].as_str())
+        .fetch_one(pool)
+        .await
+}
+
 #[tokio::test]
 async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -2076,10 +2093,8 @@ async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestR
         .await?
         .record;
     assert_eq!(pu["email"], json!("vip@acme.test"));
-    assert!(pu["resetPasswordToken"]
-        .as_str()
-        .is_some_and(|s| s.len() == 64));
-    assert!(pu["resetPasswordExpires"].is_string());
+    let link = reset_link(&pool, "StatusPagePrivateUser", &pu).await?;
+    assert!(matches!(&link, (Some(hash), Some(true)) if hash.len() == 64));
     // Duplicate email (different case) on same page is refused.
     assert!(svc
         .create(
@@ -2515,8 +2530,11 @@ async fn a_private_user_the_team_adds_is_sent_an_invitation_with_the_link_it_is_
         assert_eq!(sent.resource_id, parent, "{table}");
         assert_eq!(sent.email, "ana@acme.test", "{table}");
         assert_eq!(
-            user["resetPasswordToken"].as_str(),
-            Some(ou_crypto::legacy_hash_bare(&sent.token, &secret).as_str()),
+            reset_link(&pool, table, &user).await?,
+            (
+                Some(ou_crypto::legacy_hash_bare(&sent.token, &secret)),
+                Some(true)
+            ),
             "{table}: the invitation's link is the user's reset link"
         );
         assert!(recorded
@@ -2603,8 +2621,7 @@ async fn a_private_user_the_team_adds_is_sent_an_invitation_with_the_link_it_is_
     .await?;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(recorded.sent.lock().len(), sent_before);
-    assert!(again
-        .get("resetPasswordToken")
-        .is_none_or(|token| token.is_null() || token.as_str() == Some("")));
+    let link = reset_link(&pool, "StatusPagePrivateUser", &again).await?;
+    assert_eq!(link, (None, None));
     Ok(())
 }
