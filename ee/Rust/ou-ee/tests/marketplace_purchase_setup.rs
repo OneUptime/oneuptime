@@ -1630,11 +1630,12 @@ async fn a_purchase_that_went_while_its_completion_waited_is_refused() -> TestRe
     Ok(())
 }
 
-/// A completion that cannot take the purchase's lock - Valkey is not reached - does nothing:
-/// the marketplace is not asked and nothing is linked, and the buyer can try again.
+/// A completion that cannot take the lock of the project, or the purchase's - Valkey is not
+/// reached - does nothing: the marketplace is not asked and nothing is linked, and the buyer can
+/// try again.
 #[tokio::test]
 async fn a_completion_that_cannot_be_locked_does_nothing() -> TestResult {
-    use fred::interfaces::ClientLike;
+    use fred::interfaces::{ClientLike, KeysInterface};
     let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
         return Ok(());
     };
@@ -1644,9 +1645,9 @@ async fn a_completion_that_cannot_be_locked_does_nothing() -> TestResult {
         })
         .build()?;
     client.init().await?;
-    client.quit().await?;
-    let unreachable = Arc::new(Semaphore::new(client));
-    let Some((_db, world)) = spawn_with(move |state| state.semaphore = unreachable).await? else {
+    let semaphore = Arc::new(Semaphore::new(client.clone()));
+    let shared = Arc::clone(&semaphore);
+    let Some((_db, world)) = spawn_with(move |state| state.semaphore = shared).await? else {
         return Ok(());
     };
     let claim = world
@@ -1656,8 +1657,26 @@ async fn a_completion_that_cannot_be_locked_does_nothing() -> TestResult {
         )
         .await?;
     let choice = json!({ "projectId": world.project_id.to_string() });
-    let (status, body) = world.complete(claim, choice).await?;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let purchase = world.purchase("Azure", "az-unlocked").await?;
+    // Another change of how the project is billed is under way. The completion has the lock of
+    // its purchase and waits for that change, and Valkey goes.
+    let change = LockRequest::new("project-billing-change", world.project_id.to_string());
+    let _held = semaphore.lock(change).await?;
+    let its_lock = format!("mutex:marketplace-purchase-complete-{}", purchase.id);
+    let is_locked = async {
+        while client.exists::<i64, _>(its_lock.as_str()).await? == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        TestResult::Ok(())
+    };
+    let (waited, gone) = tokio::join!(world.complete(claim, choice.clone()), async {
+        tokio::time::timeout(Duration::from_secs(20), is_locked).await??;
+        TestResult::Ok(client.quit().await?)
+    });
+    gone?;
+    for (status, body) in [waited?, world.complete(claim, choice).await?] {
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    }
     assert!(world.fakes.azure.seen().is_empty());
     let purchase = world.purchase("Azure", "az-unlocked").await?;
     assert_eq!(
@@ -1826,6 +1845,62 @@ async fn whatever_cannot_be_read_while_a_purchase_is_set_up_is_answered_alike() 
     }
     drop(guard);
     assert!(world.fakes.aws.seen().is_empty());
+    let (status, answer) = world.complete(claim, choice).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// Whether the purchase that paid for a project before has ended is read last. Where that cannot be
+/// read, the buyer is answered alike, and the marketplace is asked nothing.
+#[tokio::test]
+async fn an_earlier_purchase_that_cannot_be_read_is_answered_alike() -> TestResult {
+    let Some((_db, world)) = spawn().await? else {
+        return Ok(());
+    };
+    let headers = [world.bought_on_aws("agmt-last").await?];
+    let choice = json!({ "projectId": world.project_id.to_string() });
+    let (logged, guard) = Logged::start();
+    let waits = r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock')"#;
+    let renamed = |from: &str, to: &str| {
+        let table = r#"ALTER TABLE "MarketplaceSubscription""#;
+        AssertSqlSafe(format!(r#"{table} RENAME COLUMN "{from}" TO "{to}""#))
+    };
+    for (reference, uri, body) in [
+        ("0000002a", "/marketplace/purchase/details", None),
+        ("0000002b", "/marketplace/purchase/complete", Some(&choice)),
+    ] {
+        // The request has read its own purchase once it waits for the project.
+        let mut elsewhere = world.pool.begin().await?;
+        sqlx::query(r#"LOCK TABLE "Project""#)
+            .execute(&mut *elsewhere)
+            .await?;
+        let why = r#"column "status" does not exist"#;
+        let asked = ("POST", uri, body.cloned());
+        let (answered, went) = tokio::join!(
+            world.fails((&logged, why), reference, &headers, asked),
+            async {
+                for _ in 0..1000 {
+                    if sqlx::query_scalar(waits).fetch_one(&world.pool).await? {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                sqlx::query(renamed("status", "unreadable"))
+                    .execute(&mut *elsewhere)
+                    .await?;
+                elsewhere.commit().await
+            }
+        );
+        went?;
+        answered?;
+        sqlx::query(renamed("unreadable", "status"))
+            .execute(&world.pool)
+            .await?;
+    }
+    drop(guard);
+    assert!(world.fakes.aws.seen().is_empty());
+    let [claim] = headers;
     let (status, answer) = world.complete(claim, choice).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     Ok(())

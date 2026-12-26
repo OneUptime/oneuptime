@@ -450,9 +450,18 @@ async fn clickhouse_alone_is_restored_and_postgresql_is_left_as_it_is() -> TestR
         .bind(id)
         .execute(&pool)
         .await?;
+    // A view that ClickHouse refuses does not hold the restore up, which says which one, and why.
+    let refused = "Code: 47. DB::Exception: Missing columns: 'spanKind'. (UNKNOWN_IDENTIFIER)";
+    acme.clickhouse.fail("CREATE MATERIALIZED VIEW", 1, refused);
     acme.run_next().await?;
     let run = acme.run(id).await?;
     assert_eq!(run.status, "succeeded", "{run:?}");
+    let said = run.says("upgrade-restored-data");
+    let (_, undone) = said
+        .split_once("ClickHouse's tables and views are up to date, except for this: ")
+        .ok_or_else(|| said.clone())?;
+    assert!(undone.starts_with("creating the view "), "{said}");
+    assert!(undone.contains(&format!(" failed: {refused}.")), "{said}");
     assert_eq!(
         acme.clickhouse.databases(),
         vec![TELEMETRY.to_string(), aside]
@@ -715,27 +724,38 @@ async fn a_restore_that_stops_after_the_switch_lists_the_backup_taken_before_it(
         ("before-restore", "succeeded")
     );
 
-    // The server stopped before it could list it, and starts again.
-    sqlx::query(r#"DELETE FROM "BackupRun" WHERE _id = $1"#)
-        .bind(taken_first)
+    // The server stopped before it could list it, and starts again. When the storage does not
+    // answer then, the backup stays out of the list, and the log says how to find it.
+    let is_after = "OneUptime stopped after the restored PostgreSQL was switched in; ";
+    for is_answered in [false, true] {
+        sqlx::query(r#"DELETE FROM "BackupRun" WHERE _id = $1"#)
+            .bind(taken_first)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "BackupRun" SET status = 'running', "heartbeatAt" = NOW() - INTERVAL '1 hour'
+               WHERE _id = $1"#,
+        )
+        .bind(id)
         .execute(&pool)
         .await?;
-    sqlx::query(
-        r#"UPDATE "BackupRun" SET status = 'running', "heartbeatAt" = NOW() - INTERVAL '1 hour'
-           WHERE _id = $1"#,
-    )
-    .bind(id)
-    .execute(&pool)
-    .await?;
-    acme.tick().await?;
-    let run = acme.run(id).await?;
-    assert!(
-        run.error()
-            .starts_with("OneUptime stopped after the restored PostgreSQL was switched in; "),
-        "{}",
-        run.error()
-    );
-    assert_eq!(acme.run(taken_first).await?.status, "succeeded");
+        if !is_answered {
+            acme.storage.refuse("GET ?", 1, 403, "AccessDenied");
+        }
+        let (logged, guard) = Logged::start();
+        acme.tick().await?;
+        drop(guard);
+        let unlisted = logged.with("could not be refreshed after a restore that stopped: ");
+        assert_eq!(unlisted.len(), usize::from(!is_answered), "{unlisted:?}");
+        assert!(unlisted
+            .iter()
+            .all(|line| line.ends_with(" Use Find backups.")));
+        let run = acme.run(id).await?;
+        assert!(run.error().starts_with(is_after), "{}", run.error());
+        let listed = acme.run(taken_first).await;
+        let is_listed = listed.is_ok_and(|backup| backup.status == "succeeded");
+        assert_eq!(is_listed, is_answered);
+    }
     drop_kept(&pool).await
 }
 
@@ -808,7 +828,8 @@ async fn a_restored_backup_is_kept_when_the_list_of_backups_cannot_be_read() -> 
     drop_kept(&pool).await
 }
 
-/// Restored data that takes no row of its backup holds no restore up: it is said in the log.
+/// Restored data that takes no row of its backup, nor the end of a restore that it says is
+/// running, holds no restore up: it is said in the log.
 #[tokio::test]
 async fn a_restore_goes_on_when_the_restored_data_takes_no_row_of_its_backup() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -820,18 +841,25 @@ async fn a_restore_goes_on_when_the_restored_data_takes_no_row_of_its_backup() -
         backup_pool,
         &["Old shop"],
         None,
-        r#"CREATE FUNCTION refuse_backups() RETURNS trigger LANGUAGE plpgsql
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "heartbeatAt")
+               VALUES (gen_random_uuid(), 1, 'restore', 'manual', 'running', NOW());
+           CREATE FUNCTION refuse_backups() RETURNS trigger LANGUAGE plpgsql
                AS $$ BEGIN RAISE EXCEPTION 'these backups are read-only'; END $$;
            CREATE TRIGGER refuse_backups BEFORE INSERT OR UPDATE ON "BackupRun"
-               FOR EACH ROW WHEN (NEW.kind = 'backup') EXECUTE FUNCTION refuse_backups();"#,
+               FOR EACH ROW WHEN (NEW.kind = 'backup' OR NEW.status = 'cancelled')
+               EXECUTE FUNCTION refuse_backups();"#,
     )
     .await?;
     let (logged, _guard) = Logged::start();
     let run = restore_postgres(&acme, backup.id, &held).await?;
     assert_eq!(run.status, "succeeded", "{run:?}");
     assert_eq!(projects(&pool).await?, vec!["Old shop"]);
-    let untold = logged.with("the restored data could not be told that its backup is finished");
-    assert_eq!(untold.len(), 1, "{untold:?}");
+    for untold in [
+        "the restored data could not be told that its backup is finished",
+        "the restored data could not be told that the restore it says is running has ended",
+    ] {
+        assert_eq!(logged.with(untold).len(), 1, "{untold}");
+    }
     drop_kept(&pool).await
 }
 
