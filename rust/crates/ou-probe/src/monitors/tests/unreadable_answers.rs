@@ -58,6 +58,7 @@ async fn a_check_that_cannot_read_an_answer_is_tried_again_and_has_failed() -> T
     let check = PingCheck {
         program: &program,
         resolver: Some(resolver),
+        echoes: Echoes::OF_A_CHECK,
         timeout: TIMEOUT,
         retries: 1,
         monitor_id: Some("mon-1"),

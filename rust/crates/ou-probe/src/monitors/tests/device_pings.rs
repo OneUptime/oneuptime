@@ -1,4 +1,5 @@
-//! Which of the network devices whose polls start together share an `fping` (#18719).
+//! Which of the network devices whose polls start together share an `fping` (#18719), and how
+//! often a device is tried before it is offline (#19268).
 
 use super::*;
 use futures::future::join_all;
@@ -81,7 +82,7 @@ async fn a_device_that_cannot_share_an_fping_or_is_silent_is_pinged_with_ping() 
     let read = poll(&exec, &hosts).await?;
     let answered = (Some(0.5), String::new());
     assert_eq!([&read[0], &read[4]], [&answered, &answered]);
-    let silent = "No ICMP echo reply from 10.0.0.9 (5 sent)".to_string();
+    let silent = "No ICMP echo reply from 10.0.0.9 (2 sent)".to_string();
     assert_eq!(read[1], (None, silent));
     assert!(read
         .iter()
@@ -90,14 +91,91 @@ async fn a_device_that_cannot_share_an_fping_or_is_silent_is_pinged_with_ping() 
         fpings(&dir),
         ["-4 -C 2 -p 1000 -t 5000 -i 1 10.0.0.1 10.0.0.2 10.0.0.9"]
     );
-    assert_eq!(pinged_alone(&dir, "ping"), ["10.0.0.9", "127.0.0.1"]);
-    assert_eq!(pinged_alone(&dir, "ping6"), ["::1"]);
+    // `fping` was the first try of the one that shared it.
+    let alone = pinged_alone(&dir, "ping");
+    assert_eq!(alone, ["10.0.0.9", "127.0.0.1", "127.0.0.1"]);
+    assert_eq!(pinged_alone(&dir, "ping6"), ["::1", "::1"]);
 
     // One that is polled alone.
     let read = poll(&exec, &["10.0.0.1"]).await?;
     assert_eq!(read[0].0, None);
     assert_eq!(fpings(&dir).len(), 1);
-    assert_eq!(pinged_alone(&dir, "ping").len(), 3);
+    assert_eq!(pinged_alone(&dir, "ping").len(), alone.len() + 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_device_that_answers_the_second_try_alone_is_online() -> TestResult {
+    // Nobody answers the first `ping` that is started for them.
+    let ping = format!(
+        r#"printf '%s LANG=%s\n' "$*" "$LANG" >> "$0.args"
+for device in "$@"; do :; done
+if [ -e "$0.$device" ]; then
+  cat <<'OUTPUT'
+{PING_ANSWERED}
+OUTPUT
+  exit 0
+fi
+touch "$0.$device"
+cat <<'OUTPUT'
+{PING_UNANSWERED}
+OUTPUT
+exit 1"#
+    );
+    let dir = tempfile::tempdir()?;
+    for program in ["ping", "ping6"] {
+        write_script(dir.path(), program, &ping)?;
+    }
+    let exec = executor()?
+        .with_host_resolver(FakeResolver::answering(&[[127, 0, 0, 1].into()]))
+        .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(5)));
+    let read = poll(&exec, &["10.0.0.1", "switch.example.com", "::1"]).await?;
+    assert_eq!(read, vec![(Some(0.05), String::new()); 3]);
+    let runs_with = |program: &str, echoes: &str| -> std::io::Result<usize> {
+        let noted = std::fs::read_to_string(dir.path().join(format!("{program}.args")))?;
+        Ok(noted.lines().filter(|args| args.contains(echoes)).count())
+    };
+    let two_echoes = " -c 2 -s 56 -i 1 ";
+    assert_eq!(runs_with("ping", two_echoes)?, 4);
+    assert_eq!(runs_with("ping6", two_echoes)?, 2);
+
+    // Whoever presses the Ping button waits for the answer: five echoes, once.
+    let job = json!({ "id": "a-ping", "diagnosticType": "Ping", "hostname": "10.0.0.2" });
+    let report = run_network_device_diagnostic(&exec, &job).await;
+    let report = report.ok_or("a report")?;
+    assert_eq!(report["pingResult"]["isOnline"], false, "{report}");
+    assert_eq!(runs_with("ping", " -c 5 -s 56 -i 0.2 ")?, 1);
+    assert_eq!(pinged_alone(&dir, "ping").len(), 4 + 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_name_of_a_device_is_looked_up_again_whatever_its_snmp_settings_say() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    fake_ping(dir.path(), "ping", PING_ANSWERED, 0)?;
+    for snmp in [Value::Null, json!({ "timeout": 500, "retries": 0 })] {
+        for (failures, is_online) in [(1, true), (2, false)] {
+            let lookups = Arc::new(AtomicUsize::new(0));
+            let names = AnsweringLate {
+                failures,
+                answer: [127, 0, 0, 1].into(),
+                lookups: Arc::clone(&lookups),
+            };
+            let exec = executor()?
+                .with_host_resolver(names)
+                .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(5)));
+            let device: DevicePollConfig = serde_json::from_value(json!({
+                "networkDeviceId": "a-switch",
+                "hostname": "switch.example.com",
+                "pollMode": "ping",
+                "snmpMonitor": snmp,
+            }))?;
+            let report = poll_network_device(&exec, &device).await;
+            let report = report.ok_or("a report")?;
+            assert_eq!(report.is_online, is_online, "{report:?}");
+            assert_eq!(lookups.load(Ordering::SeqCst), 2, "{snmp}");
+        }
+    }
     Ok(())
 }
 
@@ -114,7 +192,8 @@ async fn a_probe_without_fping_or_without_pings_starts_none() -> TestResult {
     let without_fping = exec.clone().with_ping_program(program);
     for polls in 1..=2 {
         assert_eq!(poll(&without_fping, &hosts).await?[1].0, None);
-        assert_eq!(pinged_alone(&dir, "ping").len(), 2 * polls);
+        // Each device twice, as neither answers.
+        assert_eq!(pinged_alone(&dir, "ping").len(), 4 * polls);
     }
 
     // It connects to a port of each device, which refuses that here and so is there.

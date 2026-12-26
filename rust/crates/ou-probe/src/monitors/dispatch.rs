@@ -265,6 +265,7 @@ impl MonitorExecutor {
             let check = PingCheck {
                 program: &self.ping_program,
                 resolver: Some(resolver.as_ref()),
+                echoes: Echoes::OF_A_CHECK,
                 timeout: ping_timeout,
                 retries: ctx.retries,
                 monitor_id: Some(ctx.monitor_id),
