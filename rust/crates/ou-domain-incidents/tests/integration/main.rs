@@ -79,6 +79,7 @@ mod shift_reminders_pg;
 mod sla_breach_notice_pg;
 mod started_by_hand_pg;
 mod subscriber_messages_pg;
+mod synthetic_records_pg;
 mod two_at_once_pg;
 mod unreadable_rows_pg;
 mod user_overrides_pg;

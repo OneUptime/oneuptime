@@ -1,6 +1,7 @@
 use super::series_pass::About;
 use super::series_rollup::SeriesRollup;
 use super::*;
+use crate::evidence_redaction::without_screenshots;
 
 /// The words of a record a monitor opens.
 pub(super) struct RecordWords {
@@ -224,21 +225,10 @@ pub(super) fn merge_owner_ids(mut existing: Vec<Value>, extra: &[Uuid]) -> Vec<V
     existing
 }
 
-/// Removes synthetic screenshots from `createdStateLog` / `stateChangeLog`
-/// (`StateChangeLogScreenshots`), keeping the stored row small and matching Node.
-pub(super) fn strip_screenshots_from_state_log(mut value: Value) -> Value {
-    if let Some(synth) = value
-        .as_object_mut()
-        .and_then(|obj| obj.get_mut("syntheticMonitorResponse"))
-        .and_then(Value::as_array_mut)
-    {
-        for item in synth {
-            if let Some(item_obj) = item.as_object_mut() {
-                item_obj.remove("screenshots");
-            }
-        }
-    }
-    value
+/// The check in the log of a new record: without the screenshots of a Synthetic Monitor's runs,
+/// each of which says that it had some.
+pub(super) fn strip_screenshots_from_state_log(check: Value) -> Value {
+    without_screenshots(&check).unwrap_or(check)
 }
 
 #[cfg(test)]
@@ -299,10 +289,11 @@ mod formatting_unit_tests {
         assert_eq!(merged.len(), 2);
 
         let stripped = strip_screenshots_from_state_log(json!({
-            "syntheticMonitorResponse": [{ "screenshots": ["img"], "ok": true }]
+            "syntheticMonitorResponse": [{ "screenshots": { "home": "img" }, "ok": true }]
         }));
-        assert!(stripped["syntheticMonitorResponse"][0]
-            .get("screenshots")
-            .is_none());
+        assert_eq!(
+            stripped,
+            json!({ "syntheticMonitorResponse": [{ "areScreenshotsOmitted": true, "ok": true }] })
+        );
     }
 }
