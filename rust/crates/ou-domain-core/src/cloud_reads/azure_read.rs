@@ -143,8 +143,7 @@ pub async fn load_known(
            FROM "CloudResource"
            WHERE "projectId" = $1 AND "cloudConnectionId" = $2 AND "cloudProvider" = 'azure'
              AND "cloudResourceKind" = 'resource' AND "isArchived" = FALSE
-             AND "deletedAt" IS NULL
-           LIMIT 10000"#,
+             AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(connection_id)

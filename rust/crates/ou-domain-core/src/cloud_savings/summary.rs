@@ -8,7 +8,7 @@ use super::actions::read_failed;
 use super::hours::{is_within_working_hours, next_change};
 use super::owners::{self, Owners};
 use super::runner::{ORIGIN_SCHEDULE, STATUS_UNDONE};
-use super::scheduler::{self, scheduled_hours_this_month};
+use super::scheduler::{self, scheduled_hours_this_month, start_of_utc_month};
 use crate::DomainError;
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use ou_db_pg::InteractionProps;
@@ -28,12 +28,6 @@ const DAYS_IN_AVERAGE_MONTH: f64 = 365.25 / 12.0;
 
 fn start_of_utc_day(at: DateTime<Utc>) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(at.year(), at.month(), at.day(), 0, 0, 0)
-        .single()
-        .unwrap_or(at)
-}
-
-fn start_of_utc_month(at: DateTime<Utc>) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(at.year(), at.month(), 1, 0, 0, 0)
         .single()
         .unwrap_or(at)
 }
