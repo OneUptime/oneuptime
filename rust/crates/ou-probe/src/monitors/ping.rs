@@ -792,7 +792,7 @@ fn is_permanent_infra_error(message: &str, is_ipv6: bool) -> bool {
         || SendFailure::in_output(message).is_some_and(|failure| is_ipv6 || failure.is_certain())
 }
 
-/// What kept ping from sending, as its output says (`ProbeNetworkFailureKind`).
+/// What kept ping or traceroute from sending, as its output says (`ProbeNetworkFailureKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SendFailureKind {
     /// No local address of the destination's family to send from.
@@ -805,7 +805,7 @@ enum SendFailureKind {
     NoRouteToHost,
 }
 
-/// The words in ping's output that show each kind, most specific first (`OUTPUT_MARKERS`).
+/// The words in the output that show each kind, most specific first (`OUTPUT_MARKERS`).
 const SEND_FAILURE_MARKERS: [(&str, SendFailureKind); 7] = [
     (
         "cannot assign requested address",
@@ -832,17 +832,17 @@ const SEND_FAILURE_MARKERS: [(&str, SendFailureKind); 7] = [
 /// The longest line of output quoted.
 const MAX_DETAIL_CHARS: usize = 200;
 
-/// A failure to send that ping's output shows (`ProbeNetworkFailureUtil.classifyOutput` for
-/// ping).
+/// A failure to send that the output of ping or traceroute shows
+/// (`ProbeNetworkFailureUtil.classifyOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SendFailure {
+pub(super) struct SendFailure {
     kind: SendFailureKind,
     /// The line of output that shows it.
     detail: String,
 }
 
 impl SendFailure {
-    fn in_output(output: &str) -> Option<Self> {
+    pub(super) fn in_output(output: &str) -> Option<Self> {
         let lower = output.to_lowercase();
         SEND_FAILURE_MARKERS
             .iter()
@@ -880,6 +880,26 @@ impl SendFailure {
             }
             SendFailureKind::NoSourceAddress | SendFailureKind::AddressFamilyNotSupported => {
                 format!("This probe could not send traffic to {host} ({detail}), so {host} was never contacted. The failure is on the probe, not on {host}.")
+            }
+        }
+    }
+
+    /// The cause as a part of the sentence about a traceroute (`describeClause`).
+    pub(super) fn clause(&self, host: &str, is_ipv6: bool) -> String {
+        let detail = &self.detail;
+        match self.kind {
+            _ if is_ipv6 && self.is_certain() => {
+                format!("this probe cannot send IPv6 traffic ({detail})")
+            }
+            _ if is_ipv6 => format!("this probe most likely has no IPv6 route ({detail})"),
+            SendFailureKind::NoRouteToHost => format!(
+                "this probe may have no route to {host} ({detail}); {host} itself may also be down"
+            ),
+            SendFailureKind::NetworkUnreachable => {
+                format!("this probe has no route to {host} ({detail})")
+            }
+            SendFailureKind::NoSourceAddress | SendFailureKind::AddressFamilyNotSupported => {
+                format!("this probe could not send traffic to {host} ({detail})")
             }
         }
     }
@@ -941,6 +961,45 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
         };
         assert_eq!(wait(3).await, 2);
         assert_eq!(wait(1).await, 1);
+    }
+
+    #[test]
+    fn a_failure_to_send_is_told_in_the_words_the_dashboard_knows() {
+        for (output, is_ipv6, expected) in [
+            (
+                "connect: Address family not supported by protocol.",
+                true,
+                "this probe cannot send IPv6 traffic (connect: Address family not supported by protocol)",
+            ),
+            (
+                "connect: No route to host",
+                true,
+                "this probe most likely has no IPv6 route (connect: No route to host)",
+            ),
+            (
+                "connect: No route to host",
+                false,
+                "this probe may have no route to db.example.com (connect: No route to host); db.example.com itself may also be down",
+            ),
+            (
+                "connect: Network is unreachable",
+                false,
+                "this probe has no route to db.example.com (connect: Network is unreachable)",
+            ),
+            (
+                "bind: Cannot assign requested address",
+                false,
+                "this probe could not send traffic to db.example.com (bind: Cannot assign requested address)",
+            ),
+        ] {
+            let failure = SendFailure::in_output(output);
+            let clause = failure.map(|failure| failure.clause("db.example.com", is_ipv6));
+            assert_eq!(clause.as_deref(), Some(expected));
+        }
+        assert_eq!(
+            SendFailure::in_output("send: Operation not permitted"),
+            None
+        );
     }
 
     fn check(program: &PingProgram, retries: u32) -> PingCheck<'_> {

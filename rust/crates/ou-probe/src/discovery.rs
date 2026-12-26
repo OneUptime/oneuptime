@@ -50,13 +50,13 @@ use tokio::net::UdpSocket;
 use tokio::process::Command;
 use tokio::sync::Notify;
 
-pub(crate) use resolvers::hosts_file_names;
 pub use resolvers::{
     attach_netbios_names, attach_reverse_dns_hostnames, get_icmp_batch_interval_ms,
     get_netbios_total_budget_ms, get_reverse_dns_total_budget_ms, get_segment_size,
     get_sweep_concurrency, probe_host_ping, probe_hosts_fping, to_reverse_lookup_name,
     NetbiosConfig, NetbiosOutcome, ReverseDnsConfig, ReverseDnsOutcome,
 };
+pub(crate) use resolvers::{hosts_file_names, names_of, reverse_name};
 pub use scanner::{
     execute_and_report_discovery_scan, host_list_digest, sweep_subnet, DiscoveryRunOverrides,
     ScanProgressReporter, SubnetScanParams, SubnetScanProgress, SubnetScanResult,
