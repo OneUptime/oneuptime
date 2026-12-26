@@ -436,7 +436,8 @@ async fn security_case_context_matches_impact_and_story_work_end_to_end() -> Tes
         { "type": "Host", "value": "app-1.acme.internal" },
         { "type": "IP Address", "value": "35.205.11.131" },
         { "type": "User", "value": "arn:aws:sts::123456789012:assumed-role/billing-app/sess-9" },
-        { "type": "Data Store", "value": "data-store:s3:customer-pii" }
+        { "type": "Data Store", "value": "data-store:s3:customer-pii" },
+        { "type": "Data Store", "value": "売上データベース" }
     ]))
     .bind(first_detected_at)
     .bind(last_detected_at)

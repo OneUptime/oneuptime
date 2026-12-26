@@ -46,12 +46,11 @@ use crate::caller_guard::{holds_any_of, Model};
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::input::{effective_sensitivity_of, DataTypeNamer, StoreRecord};
 use crate::data_security::cloud_region_country::cloud_region_location;
-use crate::data_security::kinds::{kind, name_in_cloud};
+use crate::data_security::kinds::{data_store_key_of_entity, kind, name_in_cloud};
 use crate::data_security::posture::Posture;
 use crate::security_signals::entities::{read_security_entities, ENTITY_DATA_STORE};
 use chrono::{DateTime, Duration, Utc};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
-use ou_database_agent::js::js_trim;
 use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
     Statement,
@@ -210,19 +209,6 @@ pub struct CaseScope {
     pub stored: Option<StoredAssessment>,
 }
 
-/// `getDataStoreKeyOfEntityValue`: the store's key in a data store's entity value - "data-store:"
-/// whatever its case, and a key after it - or "" for any other value.
-fn data_store_key_of_entity_value(value: &str) -> String {
-    const PREFIX: &str = "data-store:";
-    let trimmed = js_trim(value);
-    match trimmed.get(..PREFIX.len()) {
-        Some(start) if trimmed.len() > PREFIX.len() && start.eq_ignore_ascii_case(PREFIX) => {
-            js_trim(&trimmed[PREFIX.len()..]).to_string()
-        }
-        _ => String::new(),
-    }
-}
-
 fn case_store(row: &PgRow) -> CaseStore {
     let sensitivity = row.get("sensitivity").and_then(Value::as_str);
     let sensitivity_override = row.get("sensitivityOverride").and_then(Value::as_str);
@@ -283,9 +269,11 @@ pub async fn read_scope(
         if entity.entity_type != ENTITY_DATA_STORE {
             continue;
         }
-        let key = data_store_key_of_entity_value(&entity.value);
-        if !key.is_empty() && !store_keys.contains(&key) {
-            store_keys.push(key);
+        let Some(key) = data_store_key_of_entity(&entity.value) else {
+            continue;
+        };
+        if !store_keys.iter().any(|known| known == key) {
+            store_keys.push(key.to_string());
         }
     }
     store_keys.truncate(MAX_CASE_STORES);
@@ -1287,17 +1275,6 @@ pub async fn read_checklist(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_store_s_key_is_read_from_its_entity_value() {
-        assert_eq!(
-            data_store_key_of_entity_value(" data-store: aws:s3:example-store "),
-            "aws:s3:example-store"
-        );
-        assert_eq!(data_store_key_of_entity_value("DATA-STORE:k1"), "k1");
-        assert_eq!(data_store_key_of_entity_value("data-store:"), "");
-        assert_eq!(data_store_key_of_entity_value("host:example"), "");
-    }
 
     #[test]
     fn a_person_s_sensitivity_stands_over_the_scans() {

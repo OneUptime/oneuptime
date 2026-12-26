@@ -2,6 +2,7 @@
 //! user, a host, an address, a domain..., typed by the field it came from or by its own shape,
 //! merged without repeats and kept only when OneUptime could act on it.
 
+use crate::data_security::kinds::data_store_key_of_entity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,9 +43,6 @@ pub const ENTITY_TYPES: [&str; 10] = [
 
 /// The most entities a case or a detection keeps (`SECURITY_ENTITY_LIMIT`).
 pub const SECURITY_ENTITY_LIMIT: usize = 50;
-
-/// A data store's entity value starts so (`DATA_STORE_ENTITY_PREFIX`).
-const DATA_STORE_ENTITY_PREFIX: &str = "data-store:";
 
 /// What a scrub rule leaves where it redacted a value.
 pub const SCRUB_REDACTED_PLACEHOLDER: &str = "[REDACTED]";
@@ -235,7 +233,7 @@ pub fn infer_security_entity_type(value: &str) -> &'static str {
     if trimmed.is_empty() {
         return ENTITY_OTHER;
     }
-    if is_data_store_entity_value(trimmed) {
+    if data_store_key_of_entity(trimmed).is_some() {
         return ENTITY_DATA_STORE;
     }
     if is_ip_address(trimmed) {
@@ -254,14 +252,6 @@ pub fn infer_security_entity_type(value: &str) -> &'static str {
         return ENTITY_DOMAIN;
     }
     ENTITY_OTHER
-}
-
-fn is_data_store_entity_value(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.len() > DATA_STORE_ENTITY_PREFIX.len()
-        && trimmed
-            .get(..DATA_STORE_ENTITY_PREFIX.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(DATA_STORE_ENTITY_PREFIX))
 }
 
 /// What a scrub rule left in `value`, if anything (`getScrubPlaceholderKind`).
