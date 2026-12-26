@@ -249,28 +249,55 @@ const ANSWERED_ONCE_BY_A_CREATE: &[(&str, &str)] = &[
 /// OneUptime makes and answers once, to the create, stays.
 pub fn answer_of_create(
     table: &PgTableDescriptor,
+    record: Map<String, Value>,
+) -> Map<String, Value> {
+    created_record_with(table, record, |_| false, false)
+}
+
+/// The same for an administrator of the installation, who may read what no permission reads: also
+/// with its switches, such as whether a probe is a global one, and with what a record holds that
+/// only administrators create (a global SSO provider, a reseller's plan). Never with a secret,
+/// nor with what OneUptime makes for itself (a salt).
+pub fn answer_of_create_to_administrator(
+    table: &PgTableDescriptor,
+    record: Map<String, Value>,
+) -> Map<String, Value> {
+    let is_theirs = RbacEngine::table_permissions(table, DatabaseRequestType::Create).is_empty();
+    let is_answered = |column: &PgColumnDescriptor| {
+        (is_theirs || column.column_type == Some("Boolean"))
+            && !column.is_kept_secret()
+            && (!column.computed || is_excluded_for_read(column.name))
+    };
+    created_record_with(table, record, is_answered, is_theirs)
+}
+
+/// `record` with the columns and relations a permission reads, the columns `is_answered` lets in
+/// besides, and every relation where `with_relations`.
+fn created_record_with(
+    table: &PgTableDescriptor,
     mut record: Map<String, Value>,
+    is_answered: impl Fn(&PgColumnDescriptor) -> bool,
+    with_relations: bool,
 ) -> Map<String, Value> {
     let read = DatabaseRequestType::Read;
-    record.retain(|name, _| {
-        let readers = match (find_column(table, name), find_relation(table, name)) {
+    let is_read = |column: &PgColumnDescriptor| {
+        !effective_column_permissions(table, column, read).is_empty() || is_answered(column)
+    };
+    record.retain(
+        |name, _| match (find_column(table, name), find_relation(table, name)) {
             (Some(column), _) => {
                 let answered_once = column.shown_once
                     || ANSWERED_ONCE_BY_A_CREATE.contains(&(table.table_name, column.name));
-                if name == "_id" || answered_once {
-                    return true;
-                }
-                effective_column_permissions(table, column, read)
+                name == "_id" || answered_once || is_read(column)
             }
-            (None, Some(relation)) => effective_relation_permissions(table, relation, read),
-            (None, None) => return true,
-        };
-        !readers.is_empty()
-    });
+            (None, Some(relation)) => {
+                with_relations || !effective_relation_permissions(table, relation, read).is_empty()
+            }
+            (None, None) => true,
+        },
+    );
     for column in table.columns() {
-        if !record.contains_key(column.name)
-            && !effective_column_permissions(table, column, read).is_empty()
-        {
+        if !record.contains_key(column.name) && is_read(column) {
             record.insert(column.name.to_string(), Value::Null);
         }
     }

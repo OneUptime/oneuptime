@@ -1,6 +1,7 @@
 //! What a create answers (#17081): nothing of the record that nobody may read, which no read
 //! gives either - what the links in a subscriber's emails prove it with, an invited reader's
-//! reset token, the credentials of a mail server or of a repository's webhook.
+//! reset token, the credentials of a mail server or of a repository's webhook. To an
+//! administrator of the installation, also what only they may read.
 
 use crate::server::{allow, Server, TestResult};
 use http::{Method, StatusCode};
@@ -136,6 +137,53 @@ async fn the_answer_of_a_create_holds_no_secret_nobody_may_read() -> TestResult 
             );
         }
     }
+    Ok(())
+}
+
+/// Whether a probe is a global one, and a global OIDC provider but for its secret: no permission
+/// reads them, an administrator of the installation does (#20030).
+#[tokio::test]
+async fn an_administrator_is_answered_what_only_they_may_read() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let admin = server.person(true).await?;
+    server.confirms(&admin).await?;
+    let probe = json!({ "data": { "name": "Frankfurt", "isGlobalProbe": true } });
+    let (status, answer) = server.ask(&admin, Method::POST, "/probe", probe).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["isGlobalProbe"], json!(true), "{answer}");
+
+    let provider = json!({ "data": {
+        "name": "Okta",
+        "description": "How everybody signs in",
+        "discoveryURL": "https://idp.example.com/.well-known/openid-configuration",
+        "issuerURL": "https://idp.example.com",
+        "clientId": "oneuptime",
+        "clientSecret": "not-read-again",
+        "scopes": "openid email profile",
+        "emailClaimName": "email",
+        "nameClaimName": "name",
+    }});
+    let (status, answer) = server
+        .ask(&admin, Method::POST, "/global-oidc", provider)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["name"], json!("Okta"), "{answer}");
+    assert_eq!(answer["clientId"], json!("oneuptime"), "{answer}");
+    assert_eq!(answer["isEnabled"], json!(false), "{answer}");
+    assert_eq!(answer.get("clientSecret"), None, "{answer}");
+    let id = answer["_id"].as_str().ok_or("no id")?;
+    assert!(is_kept(&server, "GlobalOIDC", id, "clientSecret").await?);
+
+    // Whoever makes a probe of their project is answered it as they may read it.
+    let owners = server.team(&[allow("ProjectOwner", &[])]).await?;
+    let owner = server.member_of(&owners).await?;
+    let probe = json!({ "data": { "name": "Our own" } });
+    let (status, answer) = server.ask(&owner, Method::POST, "/probe", probe).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["name"], json!("Our own"), "{answer}");
+    assert_eq!(answer.get("isGlobalProbe"), None, "{answer}");
     Ok(())
 }
 
