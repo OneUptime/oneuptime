@@ -509,7 +509,11 @@ fn every_route() -> Vec<Route> {
             true,
         ),
         post_route("/api/inventory-item/overview", json!({}), false),
-        post_route("/api/inventory-item/placement-options", json!({}), false),
+        post_route(
+            "/api/inventory-item/placement-options",
+            json!({ "level": "cluster" }),
+            false,
+        ),
         post_route("/api/host/needs-attention", json!({}), false),
         post_route(
             format!("/api/host/{HOST_WEB}/cloud-machine"),
@@ -1267,22 +1271,23 @@ async fn the_maintenance_windows_are_those_of_one_site() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_machine_can_be_placed_at_any_site_of_the_project() -> TestResult {
+async fn a_filter_for_places_says_which_places_it_is_of() -> TestResult {
     let fx = Fixture::new()?;
-    seed_network(&fx);
-    let placement = fx
-        .post("/api/inventory-item/placement-options")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(
-        by("id", &placement.json["sites"]),
-        [
-            json!({ "id": SITE_HQ, "name": "Headquarters" }),
-            json!({ "id": SITE_BRANCH, "name": "Branch Office" }),
-            json!({ "id": SITE_CLOSET, "name": "Empty Closet" }),
-        ]
-    );
+    for body in [
+        json!({}),
+        json!({ "level": "rack" }),
+        json!({ "level": ["host"] }),
+    ] {
+        fx.post("/api/inventory-item/placement-options")
+            .by_member()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Choose what to list: cluster, host or datacenter.",
+            );
+    }
     Ok(())
 }
 

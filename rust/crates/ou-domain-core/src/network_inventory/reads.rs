@@ -141,6 +141,28 @@ impl ProjectReads {
             group_by,
             select,
             order_by,
+            limit: None,
+            props: self.props.clone(),
+        };
+        Ok(self.service.aggregate_by(table_called(table)?, by).await?)
+    }
+
+    /// The first `most` groups of the records `query` asks for, in the order of what they are
+    /// grouped by.
+    pub(super) async fn first_groups(
+        &self,
+        table: &str,
+        query: Value,
+        group_by: NamedSql<'_>,
+        select: NamedSql<'_>,
+        most: u32,
+    ) -> Result<Vec<PgRow>, DomainError> {
+        let by = AggregateBy {
+            query: self.of_project(query),
+            group_by: &[group_by],
+            select: &[select],
+            order_by: &[group_by.1],
+            limit: Some(most),
             props: self.props.clone(),
         };
         Ok(self.service.aggregate_by(table_called(table)?, by).await?)
