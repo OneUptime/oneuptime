@@ -640,6 +640,17 @@ pub(super) async fn attach_members_in_tx(
         }
     }
 
+    // Whoever else adds a record to the episode, or takes one off it, holds its row from before
+    // they count until that is written (`count_episode_records`), so one counts after the other.
+    // The rows of the records come before the episode's, there too: no two wait for each other.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT 1 FROM "{}" WHERE "_id" = $1 FOR NO KEY UPDATE"#,
+        meta.ep_table
+    )))
+    .bind(episode_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(pg_err("grouping"))?;
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::bigint
            FROM "{members}" m
