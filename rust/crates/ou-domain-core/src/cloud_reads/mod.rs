@@ -51,6 +51,7 @@ pub mod azure_metric_memory;
 pub mod azure_metric_reads;
 pub mod azure_metrics;
 pub mod azure_read;
+pub mod azure_subscriptions;
 pub mod change_window;
 pub mod changes;
 pub mod collection;

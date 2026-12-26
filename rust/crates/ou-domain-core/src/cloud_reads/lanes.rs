@@ -21,6 +21,7 @@ use super::aws_changes::{self, CloudAuditRecord};
 use super::aws_inventory;
 use super::azure_changes;
 use super::azure_inventory;
+use super::azure_subscriptions;
 use super::change_window::{forget_stale_places, restore_window, snapshot_window};
 use super::changes::{record, ChangeSink};
 use super::gcp_changes;
@@ -149,6 +150,16 @@ async fn read_inventory(
     }
 }
 
+/// What the last listing could not read, said by the reads that do not list too.
+fn kept_warnings(ask: &LaneAsk<'_>, state: &Map<String, Value>) -> Vec<String> {
+    match ask.provider {
+        "azure" => azure_subscriptions::kept_warning(ask.settings, state)
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Lists the connection's accounts when the inventory is due, and keeps what it found
 /// (`runInventory`). `inventoryListedAt` moves on whether or not the listing finished: an
 /// account too large to list within one budget is listed again in full next time rather than
@@ -161,10 +172,16 @@ pub async fn run_inventory(
 ) -> Result<InventoryLaneOutcome, CloudError> {
     let Some(duration) = lane_duration(CLOUD_INVENTORY_MAX_DURATION, ask.deadline, Instant::now())
     else {
-        return Ok(InventoryLaneOutcome::default());
+        return Ok(InventoryLaneOutcome {
+            warnings: kept_warnings(ask, state),
+            ..InventoryLaneOutcome::default()
+        });
     };
     if !is_inventory_due(state, ask.now) {
-        return Ok(InventoryLaneOutcome::default());
+        return Ok(InventoryLaneOutcome {
+            warnings: kept_warnings(ask, state),
+            ..InventoryLaneOutcome::default()
+        });
     }
     let budget = ReadBudget::new(CLOUD_INVENTORY_MAX_REQUESTS, duration);
     let inventory = match read_inventory(ask, state, &budget).await {
@@ -173,12 +190,14 @@ pub async fn run_inventory(
         Some(Err(error)) if is_refused_credential(&error) => return Err(error),
         Some(Err(error)) => {
             state.insert(INVENTORY_LISTED_AT.to_string(), Value::from(iso(ask.now)));
+            let mut warnings = vec![format!(
+                "Could not list the account's resources: {}",
+                error.message
+            )];
+            warnings.extend(kept_warnings(ask, state));
             return Ok(InventoryLaneOutcome {
                 ran: true,
-                warnings: vec![format!(
-                    "Could not list the account's resources: {}",
-                    error.message
-                )],
+                warnings,
                 ..InventoryLaneOutcome::default()
             });
         }
