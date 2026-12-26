@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::client::ApiResponse;
+use serde::de::DeserializeOwned;
 
 /// Runs a resource's command, with what commander read for it.
 pub(super) async fn cmd_dynamic_resource(
@@ -174,8 +175,8 @@ pub(super) async fn cmd_resource_list(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
-    let query = json_option(parsed, "--query")?;
-    let sort = json_option(parsed, "--sort")?;
+    let query: Value = json_option(parsed, "--query")?;
+    let sort: JsValue = json_option(parsed, "--sort")?;
     let fetch_all = parsed.has("--all");
     let (skip, limit) = if fetch_all {
         (json!(0), json!(0))
@@ -524,7 +525,7 @@ pub(super) async fn cmd_resource_count(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let query = json_option(parsed, "--query")?;
+    let query: Value = json_option(parsed, "--query")?;
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
     let count = resp.answer.get("count").unwrap_or(&JsValue::Null);
@@ -552,7 +553,7 @@ pub(super) async fn cmd_resource_count_by_group(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let query = json_option(parsed, "--query")?;
+    let query: Value = json_option(parsed, "--query")?;
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client
         .count_by_group(&resource.api_path, query, group_by)
@@ -1110,11 +1111,18 @@ pub(super) fn select_for(
 }
 
 /// `--query` or `--sort`, as Node reads and sends one: JSON, when given and not empty, and
-/// `{}` in place of none, or of what JavaScript holds false (`0`, `null`, `false`, `""`).
-pub(super) fn json_option(parsed: &Parsed, flag: &str) -> Result<Value, CliError> {
-    let given = match parsed.text(flag).filter(|raw| !raw.is_empty()) {
-        Some(raw) => serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?,
-        None => Value::Null,
-    };
-    Ok(if js_truthy(&given) { given } else { json!({}) })
+/// `{}` in place of none, or of what JavaScript holds false (`0`, `null`, `false`, `""`). Read as
+/// a [`JsValue`], it keeps its fields in the order they were typed.
+pub(super) fn json_option<T: DeserializeOwned>(parsed: &Parsed, flag: &str) -> Result<T, CliError> {
+    const NONE: &str = "{}";
+    let mut given = parsed
+        .text(flag)
+        .filter(|raw| !raw.is_empty())
+        .unwrap_or(NONE);
+    let refused = |raw: &str| invalid_json_argument(raw);
+    let value: Value = serde_json::from_str(given).map_err(|_| refused(given))?;
+    if !js_truthy(&value) {
+        given = NONE;
+    }
+    serde_json::from_str(given).map_err(|_| refused(given))
 }

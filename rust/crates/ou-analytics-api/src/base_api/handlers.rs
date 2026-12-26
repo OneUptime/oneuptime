@@ -11,8 +11,9 @@ pub(super) async fn handle_get_list(
     table: &'static ChTableDescriptor,
     headers: RequestCaller,
     params: ListQueryParams,
-    raw_body: Option<Value>,
+    WithText(raw_body, text): WithText<Option<Json<Value>>>,
 ) -> Result<Response, RouteError> {
+    let raw_body = raw_body.map(|Json(body)| body);
     let caller = headers
         .caller_for(raw_body.as_ref(), table, OperationKind::Read)
         .await?;
@@ -43,7 +44,8 @@ pub(super) async fn handle_get_list(
     }
     let mut select = parse_bool_key_list(body_obj.and_then(|o| o.get("select")));
     let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
-    let sort = parse_sort_terms(body_obj.and_then(|o| o.get("sort")))?;
+    let mut sort = parse_sort_terms(body_obj.and_then(|o| o.get("sort")))?;
+    order_as_written(&mut sort, &text, &["sort"]);
 
     let query_cols = extract_query_columns(&query);
     let mut select_cols: Vec<String> = select.clone();
@@ -209,8 +211,9 @@ pub(super) async fn handle_aggregate(
     state: Arc<AnalyticsApiState>,
     table: &'static ChTableDescriptor,
     headers: RequestCaller,
-    raw_body: Option<Value>,
+    WithText(raw_body, text): WithText<Option<Json<Value>>>,
 ) -> Result<Response, RouteError> {
+    let raw_body = raw_body.map(|Json(body)| body);
     let caller = headers
         .caller_for(raw_body.as_ref(), table, OperationKind::Read)
         .await?;
@@ -229,6 +232,7 @@ pub(super) async fn handle_aggregate(
         agg_obj,
         safe_body.as_object().and_then(|o| o.get("groupBy")),
     )?;
+    order_as_written(&mut req.sort, &text, &["aggregateBy", "sort"]);
 
     // Server-side limit clamp (<= LIMIT_PER_PROJECT) before cache key computation
     if req.limit > LIMIT_PER_PROJECT {

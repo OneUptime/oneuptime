@@ -233,6 +233,7 @@ impl IntoResponse for Reply {
 struct Seen {
     method: Method,
     path: String,
+    text: String,
     body: Value,
     token: Option<String>,
     at: std::time::Instant,
@@ -255,6 +256,17 @@ impl Fake {
             .iter()
             .filter(|s| s.method == method && s.path == path)
             .map(|s| s.body.clone())
+            .collect()
+    }
+
+    /// The bodies of those requests as they were written.
+    async fn texts(&self, method: Method, path: &str) -> Vec<String> {
+        self.seen
+            .lock()
+            .await
+            .iter()
+            .filter(|s| s.method == method && s.path == path)
+            .map(|s| s.text.clone())
             .collect()
     }
 
@@ -296,6 +308,7 @@ async fn fake_handler(
     seen.push(Seen {
         method: method.clone(),
         path: path.clone(),
+        text: String::from_utf8_lossy(&body).into_owned(),
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
         token: headers
             .get("x-oneuptime-token")
@@ -790,6 +803,34 @@ async fn login_with_a_key_that_may_not_read_its_project_says_no_more(
             "sort": {},
         })]
     );
+    Ok(())
+}
+
+/// The server sorts by the field a request names first, so the fields go as they were typed.
+#[tokio::test]
+async fn a_sort_is_sent_in_the_order_it_was_typed() -> Result<(), Box<dyn std::error::Error>> {
+    const LIST: &str = "/api/incident/get-list";
+    let (base_url, fake) = spawn_fake(vec![(
+        Method::POST,
+        LIST,
+        vec![Reply::ok(json!({ "data": [], "count": 0 }))],
+    )])
+    .await?;
+    let dir = tempdir()?;
+    let rt = env_runtime(dir.path(), &base_url)?;
+
+    let sort = r#"{"title":"ASC","createdAt":"DESC"}"#;
+    for more in [&[][..], &["--all"][..]] {
+        let mut typed = vec!["oneuptime", "incident", "list", "--sort", sort];
+        typed.extend(more);
+        let out = run_cli(&args(&typed), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+    }
+    let sent = fake.texts(Method::POST, LIST).await;
+    assert_eq!(sent.len(), 2);
+    for text in sent {
+        assert!(text.contains(&format!(r#""sort":{sort}"#)), "{text}");
+    }
     Ok(())
 }
 

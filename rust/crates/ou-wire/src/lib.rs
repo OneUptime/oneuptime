@@ -12,6 +12,7 @@
 //!   ([`record_filters`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
+//! - The order a JSON text names an object's keys in ([`written_order`])
 
 pub mod codec;
 pub mod error;
@@ -24,6 +25,7 @@ pub mod record_filters;
 pub mod restriction_type;
 pub mod sanitize;
 pub mod stored_json;
+pub mod written_order;
 
 pub use codec::{deserialize_value, parse_wire_json, serialize_value, WireError, WireValue};
 pub use error::{
@@ -58,6 +60,7 @@ pub use stored_json::{
     read_stored_json, read_stored_row, storable_json, storable_text, with_signed_year,
     STORED_JSON_LEVELS,
 };
+pub use written_order::{keys_as_written, order_as_written};
 
 #[cfg(test)]
 mod tests {

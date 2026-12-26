@@ -1,6 +1,7 @@
 //! `IncidentAPI` HTTP route handlers.
 
 use super::*;
+use ou_base_api::WithText;
 
 // ============================================================================
 // IncidentAPI Handlers
@@ -801,7 +802,7 @@ pub(super) async fn list_active_incidents(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    body: Option<Json<Value>>,
+    WithText(body, text): WithText<Option<Json<Value>>>,
 ) -> Result<Response, DomainError> {
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
@@ -856,6 +857,7 @@ pub(super) async fn list_active_incidents(
         let mut find_by = FindBy::new(narrowed.clone(), effective_props.clone());
         find_by.select = select;
         find_by.sort = sort;
+        find_by.sort_keys = Some(ou_wire::keys_as_written(&text, &["sort"]));
         find_by.skip = skip as u64;
         find_by.limit = limit as u32;
 

@@ -216,12 +216,13 @@ pub(in super::super) async fn dashboard_metrics_aggregate(
         .ok_or_else(|| PlatformError::BadData("aggregateBy is required.".to_string()))?;
 
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
-    let agg_req = build_public_metrics_aggregate_request(
+    let mut agg_req = build_public_metrics_aggregate_request(
         &drawn_view_config,
         &dash.project_id,
         aggregate_by,
         state.config.now(),
     )?;
+    ou_wire::order_as_written(&mut agg_req.sort, &body, &["aggregateBy", "sort"]);
 
     if let Some(ch) = state.store.clickhouse_client() {
         let cache = SnappedWindowCache::new(Arc::clone(&state.workspace_cache));
