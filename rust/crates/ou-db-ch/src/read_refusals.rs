@@ -22,7 +22,7 @@ pub const CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS: u32 = 10;
 
 const NARROW_THE_READ: &str = "Try a shorter time range or more specific filters.";
 
-/// Which of its limits ClickHouse refused a read at.
+/// The limit a read was refused at: by ClickHouse, or by OneUptime for what it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadLimit {
     /// The rows it reads (`max_rows_to_read`).
@@ -41,6 +41,14 @@ impl ReadLimit {
             ("307", _) | (_, "TOO_MANY_BYTES") => Some(Self::Bytes),
             ("396", _) | (_, "TOO_MANY_ROWS_OR_BYTES") => Some(Self::Answer),
             _ => None,
+        }
+    }
+
+    /// What a read is told that OneUptime stopped at this limit.
+    pub(crate) fn refused(self) -> ClickHouseError {
+        ClickHouseError::TooLarge {
+            limit: self,
+            message: self.message(ReadBounds::default()),
         }
     }
 
