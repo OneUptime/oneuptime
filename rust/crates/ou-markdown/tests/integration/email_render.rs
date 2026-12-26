@@ -4,20 +4,25 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::guards::OVER_LONG_LINE_KEPT_LENGTH;
 use ou_markdown::{
-    render_email_markdown, EMAIL_TRUNCATED_TEXT_NOTE_HTML, MAX_EMAIL_FIELD_HTML_BYTES,
-    MAX_MARKED_EMAIL_MARKDOWN_LENGTH,
+    render_email_markdown, EmailInlineImages, EMAIL_TRUNCATED_TEXT_NOTE_HTML,
+    MAX_EMAIL_FIELD_HTML_BYTES, MAX_INLINE_IMAGE_BYTES, MAX_MARKED_EMAIL_MARKDOWN_LENGTH,
 };
 use serde_json::Value;
 
 /// Texts with tables and lists, and the HTML Node's email renderer made of each.
 const NODE_TABLES_AND_LISTS: &str = include_str!("../fixtures/node_email_tables_and_lists.json");
 
+/// The data: URL of a PNG image of `size` bytes and its first eight.
+fn picture_data_url(size: usize) -> String {
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.resize(png.len() + size, 0);
+    format!("data:image/png;base64,{}", STANDARD.encode(png))
+}
+
 /// An inline PNG image's data: URL whose base64 is long enough to be held back from the
 /// Markdown parser.
 fn screenshot_data_url() -> String {
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    png.extend([0u8; 1500]);
-    format!("data:image/png;base64,{}", STANDARD.encode(png))
+    picture_data_url(1500)
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +200,49 @@ fn a_table_too_long_for_an_email_is_cut_and_ended() {
 }
 
 #[test]
+fn a_text_too_long_for_an_email_keeps_the_pictures_of_the_part_it_shows() {
+    let (before, after) = (picture_data_url(1500), picture_data_url(3000));
+    let huge = picture_data_url(MAX_INLINE_IMAGE_BYTES);
+    let log = "10:42 web-01 is down\n\n".repeat(20_000);
+    let html = render_email_markdown(&format!(
+        "![Before]({before})\n\n![After]({after})\n\n![All]({huge})\n\n{log}![Last]({before})"
+    ));
+    for (alt, picture) in [("Before", &before), ("After", &after)] {
+        let shown = format!(r#"<img src="{picture}" alt="{alt}""#);
+        assert_eq!(html.matches(&shown).count(), 1, "{alt}");
+    }
+    // One that is too large in itself still says so.
+    assert_eq!(html.matches("too large to include").count(), 1);
+    assert!(html.contains("[All: image too large to include in this email]"));
+    assert!(!html.contains("Last"));
+    assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+    assert_closed(&html);
+
+    // It goes out with both pictures, and its text has all the room there is.
+    let sent = EmailInlineImages::attach(&html, None);
+    assert_eq!(sent.inline_images.len(), 2);
+    let size = sent.html.len();
+    assert!(size <= MAX_EMAIL_FIELD_HTML_BYTES, "{size}");
+    assert!(size > MAX_EMAIL_FIELD_HTML_BYTES * 9 / 10, "{size}");
+}
+
+#[test]
+fn a_cut_leaves_no_part_of_a_picture() {
+    let picture = screenshot_data_url();
+    let html = render_email_markdown(&format!(
+        "{}[s]: {picture}\n",
+        "![Shot][s]\n\n".repeat(4000)
+    ));
+    let whole = format!(r#"<img src="{picture}" alt="Shot""#);
+    let shown = html.matches("<img").count();
+    assert!((1000..4000).contains(&shown), "{shown}");
+    assert_eq!(html.matches(&whole).count(), shown);
+    assert!(!html.contains("cid:"));
+    assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+    assert_closed(&html);
+}
+
+#[test]
 fn an_image_shown_for_thousands_of_references_does_not_fill_the_memory() {
     // 200 MB of HTML from some 140 KB of Markdown.
     let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -254,11 +302,13 @@ fn text_of_many_token_opens_before_one_close_renders_in_linear_time() {
     let html = render_email_markdown(&markdown);
     let took = started.elapsed();
     assert!(took.as_secs() < 4, "{took:?}");
-    // Over the field's 256 KiB, so the screenshot is a note, and the text is cut.
-    assert!(html.starts_with(concat!(
-        r#"<p><span style="color:#64748b;font-style:italic;">[s: image too large to include in this email]</span></p>"#,
-        "\n<p>\u{E010}HELD \u{E010}HELD "
-    )));
+    // Over the field's 256 KiB, so the text is cut. The screenshot before it stays.
+    let start = format!(
+        "<p><img src=\"{}\" alt=\"s\" style=\"max-width:100%;height:auto;\" /></p>\n<p>{}",
+        screenshot_data_url(),
+        "\u{E010}HELD \u{E010}HELD "
+    );
+    assert!(html.starts_with(&start));
     assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
 }
 
