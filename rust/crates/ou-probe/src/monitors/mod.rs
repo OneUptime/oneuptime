@@ -3173,7 +3173,7 @@ mod tests {
     #[tokio::test]
     async fn a_check_without_memory_for_its_answer_says_nothing_and_a_test_says_why() -> TestResult
     {
-        let answer = || async { "x".repeat(3 * 1024 * 1024) };
+        let answer = || async { "x".repeat(400 * 1024) };
         let address = serve(Router::new().route("/", get(answer))).await?;
         let monitor = json!({
             "_id": "mon-large",
@@ -3192,11 +3192,11 @@ mod tests {
             (CheckLimit::starting_now(time), None),
             (CheckLimit::of_a_test(time), Some(NO_MEMORY_LEFT)),
         ] {
-            // The answers to other checks hold all that is shared.
-            let all: &SharedMemory = Box::leak(Box::new(SharedMemory::of_megabytes(1, 4)));
+            // The answers to other checks hold all that is shared, and a check has nothing else.
+            let all: &SharedMemory = Box::leak(Box::new(SharedMemory::of_megabytes(0, 4)));
             let mut others = [all.share(), all.share()];
             for other in &mut others {
-                other.hold_at_least(5 * 1024 * 1024)?;
+                other.hold_at_least(4 * 1024 * 1024)?;
             }
             let steps = exec.execute_monitor_within(Some(limit), &monitor, "probe-1");
             let steps = check_budget::run(Some(time), Box::pin(steps));

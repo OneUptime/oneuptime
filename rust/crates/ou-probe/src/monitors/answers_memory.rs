@@ -144,7 +144,8 @@ mod tests {
         };
         let address = serve(Router::new().route("/", get(answer))).await?;
         let url = format!("http://{address}/");
-        let config = HttpMonitorRequestConfig::website(url, false, loopback_ssrf_policy());
+        let mut config = HttpMonitorRequestConfig::website(url, false, loopback_ssrf_policy());
+        config.max_response_bytes = 5 * MIB;
         Ok((config, asked))
     }
 
