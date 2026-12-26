@@ -33,6 +33,10 @@ const AUTHENTICATION_REQUIRED: &str =
 /// `CommonAPI.assertAuthenticatedProjectMember` of someone not of the project.
 const NOT_AUTHORIZED_FOR_PROJECT: &str = "You are not authorized to access this project's data.";
 
+/// What a Data Security route that only a person may ask refuses the project's API key with.
+const TAKES_A_PERSON: &str =
+    "This takes a signed-in person of the project, not an API key. Do it in the dashboard.";
+
 /// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`.
 const READ_ONLY_CREDENTIAL: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
@@ -650,13 +654,18 @@ fn data_observability(uri: &str, by_key: bool) -> Route {
     )
 }
 
-/// A Data Security route: a signed-in member holding one of its roles.
-fn data_security(uri: &str) -> Route {
+/// A Data Security route: a signed-in member holding one of its roles, and
+/// the project's API key where the guide lists the route for one (`by_key`).
+fn data_security(uri: &str, by_key: bool) -> Route {
     Route::post(uri).answers(
         unavailable(STORE_UNAVAILABLE),
         sign_in_required(),
         not_authorized("You do not have permission to do this in Data Security."),
-        not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+        if by_key {
+            unavailable(STORE_UNAVAILABLE)
+        } else {
+            not_authorized(TAKES_A_PERSON)
+        },
     )
 }
 
@@ -821,9 +830,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             unavailable(STORE_UNAVAILABLE),
             sign_in_required(),
             not_authorized("Describing a data type takes a role that can create data types."),
-            not_authorized(
-                "This takes a signed-in person of the project, not an API key. Do it in the dashboard.",
-            ),
+            not_authorized(TAKES_A_PERSON),
         ),
         Route::get(format!("/api/data-observability/data-products/{id}/badge?token=t")).answers(
             Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, STORE_UNAVAILABLE.to_string()),
@@ -973,17 +980,20 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     ] {
         routes.push(data_observability(&uri, by_key));
     }
-    for action in [
-        "overview",
-        "compliance",
-        "resource-scope",
-        "resource-compliance",
-        "record-of-processing",
-        "ai-input",
-        "audit-evidence",
-        "issue-groups",
+    for (action, by_key) in [
+        ("overview", true),
+        ("compliance", true),
+        ("resource-scope", true),
+        ("resource-compliance", true),
+        ("record-of-processing", true),
+        ("ai-input", false),
+        ("audit-evidence", false),
+        ("issue-groups", false),
     ] {
-        routes.push(data_security(&format!("/api/data-security/{action}")));
+        routes.push(data_security(
+            &format!("/api/data-security/{action}"),
+            by_key,
+        ));
     }
     for uri in [
         "/api/data-security/audit-evidence/draft".to_string(),
@@ -991,53 +1001,60 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         format!("/api/data-store/{id}/impact-assessment/draft"),
         format!("/api/data-store/{id}/impact-assessment/edit"),
     ] {
-        routes.push(data_security(&uri));
+        routes.push(data_security(&uri, false));
     }
-    for action in [
-        "record-field",
-        "draft-record",
-        "scan-now",
-        "check-now",
-        "respond",
-        "declared",
-        "response-actions",
-        "impact-assessment",
+    for (action, by_key) in [
+        ("record-field", false),
+        ("draft-record", false),
+        ("scan-now", true),
+        ("check-now", true),
+        ("respond", false),
+        ("declared", true),
+        ("response-actions", true),
+        ("impact-assessment", false),
     ] {
-        routes.push(data_security(&format!("/api/data-store/{id}/{action}")));
+        routes.push(data_security(
+            &format!("/api/data-store/{id}/{action}"),
+            by_key,
+        ));
     }
-    for action in [
-        "scrub",
-        "scrub-impact",
-        "drop-metric-impact",
-        "drop-metric",
-        "occurrences",
-        "similar",
-        "apply-to-similar",
+    for (action, by_key) in [
+        ("scrub", false),
+        ("scrub-impact", false),
+        ("drop-metric-impact", true),
+        ("drop-metric", false),
+        ("occurrences", false),
+        ("similar", false),
+        ("apply-to-similar", false),
     ] {
-        routes.push(data_security(&format!(
-            "/api/data-store-finding/{id}/{action}"
-        )));
+        routes.push(data_security(
+            &format!("/api/data-store-finding/{id}/{action}"),
+            by_key,
+        ));
     }
-    for action in [
-        "explain",
-        "analysis",
-        "containment",
-        "code-fix",
-        "fix-with-ai",
-        "fix-plan",
+    for (action, by_key) in [
+        ("explain", false),
+        ("analysis", true),
+        ("containment", false),
+        ("code-fix", false),
+        ("fix-with-ai", false),
+        ("fix-plan", false),
     ] {
-        routes.push(data_security(&format!(
-            "/api/data-security-issue/{id}/{action}"
-        )));
+        routes.push(data_security(
+            &format!("/api/data-security-issue/{id}/{action}"),
+            by_key,
+        ));
     }
     for action in ["fix-plan", "fix"] {
-        routes.push(data_security(&format!(
-            "/api/data-security-issue-group/{id}/{action}"
-        )));
+        routes.push(data_security(
+            &format!("/api/data-security-issue-group/{id}/{action}"),
+            false,
+        ));
     }
-    routes.push(data_security(&format!(
-        "/api/security-case/{case}/exposure-assessment/read-logs"
-    )));
+    routes.push(data_security(
+        &format!("/api/security-case/{case}/exposure-assessment/read-logs"),
+        false,
+    ));
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());
