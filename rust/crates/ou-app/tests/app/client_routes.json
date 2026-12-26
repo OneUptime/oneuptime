@@ -8621,6 +8621,7 @@
     "packages/App/FeatureSet/Dashboard/src/Components/EventNotes/PublicNoteApproval/PublicNoteApprovalUtil.ts (1)",
     "packages/App/FeatureSet/Dashboard/src/Components/EventNotes/usePublicNoteReach.ts (1)",
     "packages/App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard.tsx (1)",
+    "packages/App/FeatureSet/Dashboard/src/Components/NotificationMethods/NotificationMethod.tsx (1)",
     "packages/App/FeatureSet/Dashboard/src/Components/NotificationMethods/VerificationCodeModal.tsx (1)",
     "packages/App/FeatureSet/Dashboard/src/Components/UsedBy/UsedByApi.ts (1)",
     "packages/App/FeatureSet/Dashboard/src/Pages/Onboarding/SSO.tsx (1)",

@@ -179,7 +179,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 ## حذف یک روش
 
-روی ردیف روش **حذف** را بزنید. حذف یک روش هر قاعدهٔ آنکالی را که از آن استفاده می‌کند هم حذف می‌کند، پس پنجره نخست آن قواعد را می‌شمارد و هر شدتی را که این حذف بی هیچ قاعده‌ای می‌گذارد نام می‌برد.
+روی ردیف روش **حذف** را بزنید. حذف یک روش هر قاعدهٔ آنکالی را که از آن استفاده می‌کند هم حذف می‌کند، پس پنجره نخست آن قواعد را می‌شمارد و هر شدتی را که این حذف بی هیچ قاعده‌ای می‌گذارد نام می‌برد. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## عیب‌یابی
 
