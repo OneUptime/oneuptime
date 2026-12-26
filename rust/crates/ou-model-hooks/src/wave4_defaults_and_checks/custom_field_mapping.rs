@@ -12,6 +12,7 @@ use super::custom_field_value_validator::{
     CustomFieldDefinition,
 };
 use super::extract_str;
+use crate::custom_fields::Renamed;
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
@@ -20,7 +21,7 @@ use ou_db_pg::{
 };
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -86,6 +87,30 @@ pub(super) const MAPPING_TARGETS: &[MappingTargetSpec] = &[
         },
     },
 ];
+
+/// The fields that copy a monitor's field name it by its name: they go on copying it once it is
+/// renamed.
+pub(crate) async fn rename_copied_monitor_field(
+    connection: &mut PgConnection,
+    renamed: Renamed<'_>,
+) -> Result<(), sqlx::Error> {
+    for target in MAPPING_TARGETS {
+        let update = format!(
+            r#"UPDATE "{}" SET "mapFromCustomFieldName" = $3
+               WHERE "projectId" = $1 AND "mapFromCustomFieldName" = $2
+                 AND "mapFromResourceType" = $4"#,
+            target.definition_table
+        );
+        sqlx::query(sqlx::AssertSqlSafe(update))
+            .bind(renamed.project_id)
+            .bind(renamed.from)
+            .bind(renamed.to)
+            .bind(MONITOR_SOURCE_RESOURCE)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
 
 fn mapping_target_for(definition_table: &str) -> Option<MappingTargetSpec> {
     MAPPING_TARGETS

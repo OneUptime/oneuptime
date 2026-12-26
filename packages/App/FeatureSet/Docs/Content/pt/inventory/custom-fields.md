@@ -91,7 +91,7 @@ As colunas de campos personalizados começam ocultas: ative-as no seletor de col
 
 ## Observações e limites
 
-- Os valores são guardados em cada item com o nome do campo. Renomear um campo não move os valores já guardados com o nome antigo. Os campos personalizados de incidentes são a exceção: renomear um move os valores dele (veja [Renomear um campo](/docs/incidents/settings#renomear-um-campo)).
+- Os valores são guardados em cada item com o nome do campo. Renomear um campo move os valores dele para o novo nome em cada item (veja [Renomear um campo](/docs/incidents/settings#renomear-um-campo)).
 - As opções de uma lista suspensa podem ser adicionadas, renomeadas, arrastadas para uma nova ordem e removidas depois que os itens têm valores. Renomear uma opção a altera em cada item que a tem; uma opção removida continua nos itens que a têm, mostrada como não sendo mais uma opção, a menos que você escolha outra para eles (veja [Alterar as opções de uma lista suspensa](/docs/incidents/settings#alterar-as-opções-de-uma-lista-suspensa)).
 - Nada torna um valor único. Dois itens podem ter o mesmo número de série, e nada impede isso.
 - As datas são guardadas como timestamps ISO-8601 em UTC e mostradas no seu próprio fuso horário.
