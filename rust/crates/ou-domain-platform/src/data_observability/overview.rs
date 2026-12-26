@@ -17,9 +17,10 @@ use crate::data_observability::read_scope::{
 use crate::data_observability::stores::{compare_names, store_summaries, StoreSummary};
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::is_js_uuid;
+use ou_db_pg::last_collected::last_collected_sql;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -741,11 +742,14 @@ pub async fn quality(
     .fetch_all(pool)
     .await
     .map_err(db)?;
-    let tables: (i64, i64) = sqlx::query_as(
-        r#"SELECT COUNT(*) FILTER (WHERE "lastCollectedAt" >= $2), COUNT(*)
-           FROM "DataAsset"
-           WHERE "projectId" = $1 AND "isDropped" = false AND "deletedAt" IS NULL"#,
-    )
+    let last_collected = last_collected_sql("asset", r#"store."tableHealthCollectedAt""#);
+    let tables: (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FILTER (WHERE {last_collected} >= $2), COUNT(*)
+           FROM "DataAsset" asset
+           LEFT JOIN "DataStore" store ON store."_id" = asset."dataStoreId"
+           WHERE asset."projectId" = $1 AND asset."isDropped" = false
+             AND asset."deletedAt" IS NULL"#
+    )))
     .bind(project_id)
     .bind(now - Duration::days(1))
     .fetch_one(pool)

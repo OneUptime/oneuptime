@@ -2,28 +2,73 @@
 
 use super::*;
 
+/// The tables of `existing`, but those already dropped, that a collection neither names
+/// (`seen_keys`) nor says are not watched any more (`forgotten_keys`).
+pub(super) fn known_tables_not_found<'a>(
+    existing: &'a [ExistingAsset],
+    seen_keys: &HashSet<String>,
+    forgotten_keys: &HashSet<String>,
+) -> Vec<&'a ExistingAsset> {
+    let is_not_found = |asset: &&ExistingAsset| {
+        !asset.key.is_empty()
+            && !asset.previous.is_dropped
+            && !seen_keys.contains(&asset.key)
+            && !forgotten_keys.contains(&asset.key)
+    };
+    existing.iter().filter(is_not_found).collect()
+}
+
+/// Notes that a collection which does not name every table left `not_found` out: each was last
+/// collected the time before. One that is left out already is not written again.
+pub(super) async fn leave_out_assets(
+    pool: &PgPool,
+    store: &IngestStore,
+    not_found: &[&ExistingAsset],
+) {
+    let left_out: Vec<Uuid> = not_found
+        .iter()
+        .filter(|asset| asset.previous.is_judged && !asset.previous.is_left_out)
+        .map(|asset| asset.previous.id)
+        .collect();
+    if left_out.is_empty() {
+        return;
+    }
+    let last_collected = last_collected_of_row_sql(ASSET);
+    let noted = sqlx::query(AssertSqlSafe(format!(
+        r#"UPDATE "DataAsset"
+           SET "lastCollectedAt" = {last_collected},
+               "collectionState" = COALESCE("collectionState", '{{}}') || $2,
+               "updatedAt" = NOW()
+           WHERE "_id" = ANY($1)"#
+    )))
+    .bind(&left_out)
+    .bind(json!({ LEFT_OUT: true }))
+    .execute(pool)
+    .await;
+    if let Err(error) = noted {
+        tracing::error!(
+            "Data Observability: could not note that {} tables of store {} were left out: {error}",
+            left_out.len(),
+            store.id
+        );
+    }
+}
+
 pub(super) async fn mark_dropped_assets(
     ctx: &IngestContext<'_>,
     store: &IngestStore,
-    existing: &[ExistingAsset],
-    seen_keys: &HashSet<String>,
-    forgotten_keys: &HashSet<String>,
+    not_found: &[&ExistingAsset],
     collected_at: DateTime<Utc>,
 ) -> usize {
     let mut dropped = 0usize;
-    for asset in existing {
-        if asset.key.is_empty()
-            || asset.previous.is_dropped
-            || seen_keys.contains(&asset.key)
-            || forgotten_keys.contains(&asset.key)
-        {
-            continue;
-        }
-        let marked = sqlx::query(
+    let last_collected = last_collected_of_row_sql(ASSET);
+    for asset in not_found {
+        let marked = sqlx::query(AssertSqlSafe(format!(
             r#"UPDATE "DataAsset"
-               SET "isDropped" = true, "droppedAt" = $2, "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
+               SET "isDropped" = true, "droppedAt" = $2, "lastCollectedAt" = {last_collected},
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#
+        )))
         .bind(asset.previous.id)
         .bind(collected_at)
         .execute(ctx.pool)
