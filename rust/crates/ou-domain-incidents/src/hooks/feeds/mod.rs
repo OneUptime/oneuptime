@@ -28,8 +28,8 @@ use crate::monitor_pause::{give_monitors_back, LetGo};
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::alert_owners_changed;
 use crate::rules::{
-    apply_label_rules, apply_owner_rules, apply_runbook_rules, refresh_reminder_schedule,
-    ReminderRecordKind, RuleRecordKind,
+    apply_label_rules, apply_owner_rules, apply_owner_rules_again, apply_runbook_rules,
+    refresh_reminder_schedule, ReminderRecordKind, RuleRecordKind,
 };
 use crate::state::EpisodeKind;
 use async_trait::async_trait;

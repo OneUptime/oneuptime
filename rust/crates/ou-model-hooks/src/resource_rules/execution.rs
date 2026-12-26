@@ -292,28 +292,35 @@ pub(super) async fn owners_not_yet_assigned(
 
 /// An owner a rule named that was not added, and why (`OwnerNotAdded`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OwnerNotAdded {
-    pub(crate) column: &'static str,
-    pub(crate) id: String,
+pub struct OwnerNotAdded {
+    /// The column of the owner's row: `userId` or `teamId`.
+    pub column: &'static str,
+    /// The person's or the team's id.
+    pub id: String,
     /// Refused by the owner's table, rather than skipped as not the project's: an SLO's owner
     /// rule counts it as one it could not add, and its log says so.
-    pub(crate) refusal: Option<String>,
+    pub refusal: Option<String>,
 }
 
 /// What a run added to one resource, and what it skipped (`OwnersAdded`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct OwnersAdded {
-    pub(crate) user_ids: Vec<String>,
-    pub(crate) team_ids: Vec<String>,
-    pub(crate) not_added: Vec<OwnerNotAdded>,
+pub struct OwnersAdded {
+    /// The people added.
+    pub user_ids: Vec<String>,
+    /// The teams added.
+    pub team_ids: Vec<String>,
+    /// The people and teams skipped.
+    pub not_added: Vec<OwnerNotAdded>,
 }
 
 impl OwnersAdded {
-    pub(crate) fn added(&self) -> usize {
+    /// How many owners were added.
+    pub fn added(&self) -> usize {
         self.user_ids.len() + self.team_ids.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether nobody was added and nobody skipped.
+    pub fn is_empty(&self) -> bool {
         self.added() == 0 && self.not_added.is_empty()
     }
 
@@ -628,7 +635,7 @@ pub(super) fn resource_feed_lines(
 }
 
 /// The names of `labels` that have one, in their order (`LabelService.findBy`).
-pub(crate) async fn label_names(pool: &PgPool, labels: &[Uuid]) -> Result<Vec<String>, DbError> {
+pub async fn label_names(pool: &PgPool, labels: &[Uuid]) -> Result<Vec<String>, DbError> {
     let rows: Vec<(Uuid, Option<String>)> =
         sqlx::query_as(r#"SELECT "_id", "name" FROM "Label" WHERE "_id" = ANY($1)"#)
             .bind(labels)
@@ -741,13 +748,14 @@ pub(super) async fn read_team_names(
 }
 
 /// `OwnerRuleFeed.readOutcome`: "Assigned the following owners to the monitor:" with the owners
-/// added, and "Did not assign the following owners to the monitor:" with each owner skipped and
-/// why - a part with no owner in it left out.
-pub(crate) async fn owner_outcome(
+/// added and `notes_on_added` right after them, and "Did not assign the following owners to the
+/// monitor:" with each owner skipped and why - a part with no owner in it left out.
+pub async fn owner_outcome(
     service: &PgService,
     project_id: &str,
     record_noun: &str,
     outcome: &OwnersAdded,
+    notes_on_added: &MarkdownText,
 ) -> Result<MarkdownText, DbError> {
     let skipped_users: Vec<String> = outcome
         .not_added
@@ -786,8 +794,11 @@ pub(crate) async fn owner_outcome(
         let plural = if named == 1 { "" } else { "s" };
         let opening = format!("Assigned the following owner{plural} to the {record_noun}:\n");
         parts.push(FeedMarkdown::template(
-            &[opening.as_str(), ""],
-            &[MarkdownArg::Markdown(&list)],
+            &[opening.as_str(), "", ""],
+            &[
+                MarkdownArg::Markdown(&list),
+                MarkdownArg::Markdown(notes_on_added),
+            ],
         ));
     }
     if !outcome.not_added.is_empty() {
@@ -891,7 +902,9 @@ pub(super) async fn monitor_feed_item(
         }
         RuleDid::Owned(outcome) => {
             let line = executed_line("🛡️", "Monitor Owner Rule", names);
-            let what = owner_outcome(service, &scope.project(), "monitor", outcome).await?;
+            let no_notes = MarkdownText::default();
+            let project = scope.project();
+            let what = owner_outcome(service, &project, "monitor", outcome, &no_notes).await?;
             (
                 "OwnerRuleExecuted".to_string(),
                 FeedMarkdown::template(

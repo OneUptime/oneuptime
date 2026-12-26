@@ -187,11 +187,12 @@ impl World {
         .await?)
     }
 
-    /// What the alert's feed says its on-call rules did.
+    /// What the alert's feed says its on-call rules did as its owners changed.
     async fn told(&self, alert: &str) -> TestResult<Vec<String>> {
         Ok(sqlx::query_scalar(
             r#"SELECT "feedInfoInMarkdown" FROM "AlertFeed"
                WHERE "alertId" = $1::uuid AND "alertFeedEventType" = 'OnCallRuleExecuted'
+                 AND "feedInfoInMarkdown" LIKE '%: its owners changed.%'
                ORDER BY "createdAt""#,
         )
         .bind(alert)
