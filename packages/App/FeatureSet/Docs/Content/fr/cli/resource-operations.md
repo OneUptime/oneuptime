@@ -114,7 +114,7 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 
 Un tableau affiche une ligne pour chaque champ de l'enregistrement, chaque valeur coupée à 60 caractères ; `-o json` affiche les valeurs entières. Un ID qui ne nomme aucun enregistrement que votre clé peut lire répond `Not found`, et la commande se termine avec le code `3`.
 
-Secret fields are left out, as in a list. To read one, name it: `oneuptime llm-provider get <id> --fields name,apiKey`.
+Les champs secrets sont omis, comme dans une liste. Pour en lire un, nommez-le : `oneuptime llm-provider get <id> --fields name,apiKey`.
 
 ## Créer un enregistrement
 
