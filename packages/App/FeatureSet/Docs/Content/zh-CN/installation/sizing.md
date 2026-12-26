@@ -179,6 +179,8 @@ ClickHouse 的卷来自[存储公式](#存储公式)，而不是实际测量的�
 
 配置档只决定新卷的大小。对于已有卷的安装，请设置更大的大小并运行 `helm upgrade`：在存储类允许的情况下，chart 会原地扩大每个卷。
 
+每个接收遥测数据的 Pod 还会把数据写入其节点自身磁盘上的日志，直到 ClickHouse 将其存储。如果节点的磁盘较小或较慢，请为该日志提供一个卷：将 chart 的 `telemetryWal.volume` 设置为 `claim` 并使用更快的 `telemetryWal.storageClass`，或设置为 `memory`。chart 的[配置页面](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log)对它们进行了比较。
+
 这些档位用于确定 OneUptime 后端的规模。在每个受监控集群上安装的代理请参阅 [Kubernetes 代理](/docs/telemetry/kubernetes-agent)页面，那里还介绍了如何减少它发送的数据量。
 
 ## 高可用

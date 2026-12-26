@@ -549,11 +549,12 @@ deployment:
   # Spread each service's replicas across nodes, so a node going away (drained
   # by a node-pool upgrade or a scale-down, or failing) cannot take every
   # replica of a service with it. A soft rule: pods still schedule when only
-  # one node has room, so it never blocks a rollout. Covers app, home, nginx,
-  # worker, global-runner, telemetry-writer, every probe, test-server and
-  # pgbouncer, unless topologySpreadConstraints are set for them (see the
-  # chart-wide topologySpreadConstraints below). It only helps services that
-  # run more than one replica; pair it with podDisruptionBudget.enabled.
+  # one node has room, so it never blocks a rollout. Covers app, ingest, home,
+  # nginx, worker, critical-worker, global-runner, telemetry-writer, every
+  # probe, test-server and pgbouncer, unless topologySpreadConstraints are set
+  # for them (see the chart-wide topologySpreadConstraints below). It only
+  # helps services that run more than one replica; pair it with
+  # podDisruptionBudget.enabled.
   spreadReplicasAcrossNodes: true
 
 # MetalLB gives the gateway's LoadBalancer Service an address on a cluster
@@ -3809,6 +3810,27 @@ logFormat: text
 # false = fire-and-forget: acks once the batch is in the buffer;
 # a write that fails then, or a ClickHouse crash before it, loses the rows.
 telemetryWaitForAsyncInsert: true
+
+# Where the pods that take telemetry (app, ingest, worker, critical worker and
+# telemetry writer) keep it until ClickHouse has stored it: their write-ahead
+# log. It is written all the time. On a busy install, keep it off the disk its
+# node runs from: see "Telemetry's write-ahead log" in docs/configuration.md.
+telemetryWal:
+  # ""        in the container, on its node's disk. A container that restarts
+  #           begins an empty log.
+  # disk      a volume on the node's disk. It lives as long as the pod, so a
+  #           container that restarts goes on with its log.
+  # memory    a volume in the node's memory: the log writes to no disk. What it
+  #           holds counts towards the pod's memory limit.
+  # claim     a volume of storageClass for each pod, made with the pod and
+  #           deleted with it (Kubernetes 1.23 or later).
+  volume: ""
+  # The size of the volume. The log takes up to four times the service's
+  # telemetryFanInMaxPendingBytes (512 MiB), and 96 MiB beside it.
+  size: 1Gi
+  # The StorageClass of a claim. Empty: global.storageClass, or the cluster's
+  # default. "-": none.
+  storageClass: ""
 
 # Enable cleanup cron jobs
 # Please do not enable this in production. This is only for development purposes.

@@ -1,13 +1,13 @@
 {{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $criticalWorkerEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $criticalWorkerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "criticalWorker" "Configured" $.Values.criticalWorker.resources) | fromYaml }}
-{{- $criticalWorkerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.criticalWorker.extraVolumes "Root" $) }}
-{{- $criticalWorkerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.criticalWorker.extraVolumeMounts "Root" $) }}
+{{- $criticalWorkerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.criticalWorker.extraVolumes "Root" $ "TelemetryWal" "criticalWorker") }}
+{{- $criticalWorkerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.criticalWorker.extraVolumeMounts "Root" $ "TelemetryWal" "criticalWorker") }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
 {{- $enterpriseLicenseVolumeMount := include "oneuptime.enterpriseLicense.offlineToken.volumeMount" $ }}
-{{- $criticalWorkerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.criticalWorker.extraEnv "Root" $) }}
+{{- $criticalWorkerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.criticalWorker.extraEnv "Root" $ "TelemetryWal" "criticalWorker") }}
 {{- $criticalWorkerHpaActive := and (not $.Values.criticalWorker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.criticalWorker.autoscaling)) "true") }}
 {{- $criticalWorkerKedaActive := and (not $.Values.criticalWorker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "criticalWorker")) }}
 # OneUptime critical worker Deployment (#12914)
@@ -70,7 +70,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.criticalWorker.podSecurityContext "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.criticalWorker.podSecurityContext "User" "node" "Indent" 6 "TelemetryWal" "criticalWorker") }}
       {{- if $.Values.criticalWorker.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.criticalWorker.hostAliases | nindent 8 }}

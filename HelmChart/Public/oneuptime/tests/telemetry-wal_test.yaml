@@ -1,0 +1,355 @@
+# The volume of telemetry's write-ahead log (telemetryWal, #18363): where the pods
+# that take telemetry keep it until ClickHouse has stored it. The other pods have
+# no such log, and get no volume for one.
+suite: telemetry's write-ahead log
+release:
+  name: oneuptime
+  namespace: monitoring
+templates:
+  - templates/app.yaml
+  - templates/ingest.yaml
+  - templates/worker.yaml
+  - templates/critical-worker.yaml
+  - templates/telemetry-writer.yaml
+set:
+  ingest.enabled: true
+  worker.enabled: true
+  criticalWorker.enabled: true
+  telemetryWriter.enabled: true
+tests:
+  - it: stays in the container by default
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: telemetry-wal
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_DIR
+          any: true
+      - notExists:
+          path: spec.template.spec.securityContext
+
+  - it: lies on the node's disk for as long as the pod lives
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: disk
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            emptyDir:
+              sizeLimit: 1Gi
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: telemetry-wal
+            mountPath: /var/lib/oneuptime/telemetry-wal
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_DIR
+            value: /var/lib/oneuptime/telemetry-wal
+          count: 1
+      - notExists:
+          path: spec.template.spec.securityContext
+
+  - it: lies in the node's memory
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: memory
+      telemetryWal.size: 2Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            emptyDir:
+              medium: Memory
+              sizeLimit: 2Gi
+          count: 1
+
+  - it: lies on a volume of the class for each pod, which the user of OneUptime's image can write to
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+      telemetryWal.size: 20Gi
+      telemetryWal.storageClass: fast
+      global.storageClass: standard
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            ephemeral:
+              volumeClaimTemplate:
+                spec:
+                  accessModes:
+                    - ReadWriteOnce
+                  storageClassName: fast
+                  resources:
+                    requests:
+                      storage: 20Gi
+          count: 1
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            fsGroup: 1000
+
+  - it: takes the chart's class for a claim that names none
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+      global.storageClass: standard
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == 'telemetry-wal')].ephemeral.volumeClaimTemplate.spec.storageClassName
+          value: standard
+
+  - it: leaves the class of a claim to the cluster
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == 'telemetry-wal')].ephemeral.volumeClaimTemplate.spec
+          value:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 1Gi
+
+  - it: asks for no class with a dash
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+      telemetryWal.storageClass: "-"
+      global.storageClass: standard
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == 'telemetry-wal')].ephemeral.volumeClaimTemplate.spec.storageClassName
+          value: ""
+
+  - it: keeps the group a pod's own security context gives a claim
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+      podSecurityContext:
+        runAsUser: 2000
+        fsGroup: 2000
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsUser: 2000
+            fsGroup: 2000
+
+  - it: leaves the group of a claim to OpenShift
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+      platform.preset: openshift
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == 'telemetry-wal')].ephemeral.volumeClaimTemplate.spec.resources.requests.storage
+          value: 1Gi
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+
+  - it: lies beside the volumes of the values
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWal.volume: disk
+      extraVolumes:
+        - name: scratch
+          emptyDir: {}
+      app.extraVolumeMounts:
+        - name: scratch
+          mountPath: /scratch
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            emptyDir:
+              sizeLimit: 1Gi
+          count: 1
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: scratch
+            emptyDir: {}
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: telemetry-wal
+            mountPath: /var/lib/oneuptime/telemetry-wal
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: scratch
+            mountPath: /scratch
+          count: 1
+
+  - it: leaves its place to a volume of the values with its name
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWal.volume: disk
+      app.extraVolumes:
+        - name: telemetry-wal
+          hostPath:
+            path: /mnt/nvme
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            hostPath:
+              path: /mnt/nvme
+          count: 1
+
+  - it: gives no volume to pods that keep no such log
+    templates:
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+      - templates/nginx.yaml
+      - templates/migrate-job.yaml
+    set:
+      telemetryWal.volume: disk
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+          matchMany: true
+          skipEmptyTemplates: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+          any: true
+        documentSelector:
+          path: kind
+          value: Job
+          matchMany: true
+          skipEmptyTemplates: true
+
+  - it: refuses a volume the log does not fit in
+    templates:
+      - templates/worker.yaml
+    set:
+      telemetryWal.volume: claim
+      telemetryWal.size: 600Mi
+    asserts:
+      - failedTemplate:
+          errorMessage: "telemetryWal.size is 600Mi, and the write-ahead log of worker takes up to 608 MiB: four times the 128 MiB of telemetry its pods let wait for ClickHouse (telemetryFanInMaxPendingBytes), and 96 MiB beside it. Raise telemetryWal.size, or lower telemetryFanInMaxPendingBytes."
+
+  - it: takes a smaller volume for a smaller log
+    templates:
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: claim
+      telemetryWal.size: 600Mi
+      ingest.enabled: false
+      telemetryWriter.enabled: false
+      app.telemetryFanInMaxPendingBytes: 67108864
+      worker.telemetryFanInMaxPendingBytes: 67108864
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == 'telemetry-wal')].ephemeral.volumeClaimTemplate.spec.resources.requests.storage
+          value: 600Mi
+
+  - it: refuses a volume in memory that leaves OneUptime too little of the pod's
+    templates:
+      - templates/app.yaml
+    set:
+      telemetryWal.volume: memory
+      app.resources:
+        limits:
+          memory: 1536Mi
+    asserts:
+      - failedTemplate:
+          errorMessage: "telemetryWal.volume is memory: what the write-ahead log holds, up to telemetryWal.size (1Gi), counts towards the memory limit of app's pods, which is 1536Mi and has to be at least 1Gi above it. Raise app.resources.limits.memory, or set telemetryWal.volume to disk or claim."
+
+  - it: refuses a directory of extraEnv beside the volume
+    templates:
+      - templates/ingest.yaml
+    set:
+      telemetryWal.volume: disk
+      ingest.extraEnv:
+        - name: TELEMETRY_WAL_DIR
+          value: /data
+    asserts:
+      - failedTemplate:
+          errorMessage: "telemetryWal.volume (disk) gives the write-ahead log a volume of its own, and TELEMETRY_WAL_DIR in extraEnv keeps it elsewhere. Remove one of the two."
+
+  - it: refuses a volume of another kind
+    templates:
+      - templates/app.yaml
+    set:
+      telemetryWal.volume: ssd
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/telemetryWal/volume': value must be one of '', 'disk', 'memory', 'claim'
