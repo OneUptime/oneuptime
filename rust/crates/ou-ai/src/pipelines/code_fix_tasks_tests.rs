@@ -213,6 +213,7 @@ async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_route
         fingerprint: Some("fp-exc-1".to_string()),
         service_id: Some(Uuid::new_v4().to_string()),
         service_name: Some("checkout".to_string()),
+        service_description: Some("Takes payments".to_string()),
         service_language: Some("TypeScript".to_string()),
         ..CodeFixExceptionDetails::default()
     });

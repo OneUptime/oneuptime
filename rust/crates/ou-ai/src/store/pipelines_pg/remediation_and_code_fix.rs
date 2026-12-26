@@ -827,6 +827,7 @@ impl PgAiPipelinesStore {
                       e."exceptionType", e."fingerprint", e."aiClassification",
                       e."primaryEntityId", e."firstSeenInRelease", e."lastSeenInRelease",
                       s."_id" AS "serviceId", s."name" AS "serviceName",
+                      s."description" AS "serviceDescription",
                       s."serviceLanguage", s."repositoryUrl"
                FROM "TelemetryException" e
                LEFT JOIN "Service" s
@@ -872,6 +873,9 @@ impl PgAiPipelinesStore {
             ),
             service_name: row
                 .try_get("serviceName")
+                .map_err(failed("TelemetryException"))?,
+            service_description: row
+                .try_get("serviceDescription")
                 .map_err(failed("TelemetryException"))?,
             service_language: row
                 .try_get("serviceLanguage")

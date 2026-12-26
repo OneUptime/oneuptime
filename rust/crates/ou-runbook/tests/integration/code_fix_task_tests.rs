@@ -513,6 +513,100 @@ async fn every_repository_gets_a_tested_pull_request_from_nodes_branch_and_the_l
     Ok(())
 }
 
+/// The agent starts in the folder the service is in, and the pull request says under its heading
+/// why it was opened and where the exception is in OneUptime.
+#[tokio::test]
+async fn an_exceptions_fix_starts_in_its_folder_and_links_the_exception_it_is_about() -> TestResult
+{
+    let root = TempDir::new()?;
+    let dashboard = "https://oneuptime.example.com/dashboard/p1";
+    let link = format!("[Open the exception in OneUptime]({dashboard}/exceptions/e1)");
+    let found = format!(
+        "### Why this pull request\n\nOneUptime found this in your production telemetry and started this task on its own: **New exception in \\*billing\\*** ([see what it found]({dashboard}/exceptions/ai/insights/i1)).\n\n"
+    );
+    let finding = json!({
+        "finding": "New exception in *billing*",
+        "findingUrl": format!("{dashboard}/exceptions/ai/insights/i1"),
+        "isStartedByOneUptime": true,
+    });
+    for (name, started_by, why) in [
+        ("a", Value::Null, link.clone()),
+        ("b", finding, format!("{found}{link}")),
+    ] {
+        let bare = bare_repo(root.path(), name, None)?;
+        let temp = TempDir::new()?;
+        let mock = Mock::default();
+        mock.repo_urls
+            .lock()
+            .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+        pending(&mock, "FixException");
+        let mut in_folder = repository(REPO_A, None);
+        in_folder["servicePathInRepository"] = json!("services/billing");
+        mock.answer(
+            "/api/ai-agent-data/get-exception-details",
+            200,
+            json!({
+                "exception": {
+                    "message": "division by zero",
+                    "stackTrace": "at src/lib.rs:2",
+                    "url": format!("{dashboard}/exceptions/e1"),
+                },
+                "startedBy": started_by,
+            }),
+        )
+        .answer(
+            "/api/ai-agent-data/get-code-repositories",
+            200,
+            json!({ "repositories": [in_folder] }),
+        );
+        {
+            let mut llm = mock.llm.lock();
+            llm.push_back(edit_divide());
+            llm.push_back(json!({ "content": "Fixed divide-by-zero.", "toolCalls": [] }));
+        }
+        let outcome = run_once(&mock, temp.path()).await?;
+        assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+        let prompt = mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+        assert!(
+            prompt.contains("The service code is located in the `services/billing` directory."),
+            "{prompt}"
+        );
+        let asked = mock.calls_to("/api/ai-agent-data/open-pull-request");
+        let body = asked[0]["body"].as_str().unwrap_or_default();
+        assert!(
+            body.starts_with(&format!(
+                "## Exception Fix\n\n{why}\n\nThis pull request was"
+            )),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+/// No repository is guessed at: the task ends with why none was found, as the server says it.
+#[tokio::test]
+async fn an_exception_no_repository_resolves_for_ends_with_the_servers_reason() -> TestResult {
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "FixException");
+    let reason =
+        "Could not resolve a repository for this exception: connect the right one in Code.";
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({ "exception": { "message": "division by zero" } }),
+    )
+    .answer(
+        "/api/ai-agent-data/get-code-repositories",
+        200,
+        json!({ "repositories": [], "resolutionError": reason }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error");
+    assert_eq!(final_status(&mock)["statusMessage"], json!(reason));
+    Ok(())
+}
+
 /// The details of an exception task in `REPO_A` whose fix the agent makes, with the token
 /// OneUptime hands for a repository that is not on GitHub.
 fn exception_task_on_a_code_host(mock: &Mock, bare: &Path, code_host: Value) {
