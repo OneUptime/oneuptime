@@ -404,63 +404,31 @@ pub(super) async fn host_log_session_lines(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let sid = parse_uuid(&id, "Invalid host log session ID.")?;
-    let (project_id, props, _) =
-        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    const NOT_FOUND: &str =
+        "This log session was not found in this project. It may have been deleted with its device.";
+    let sid = parse_uuid(
+        &id,
+        "That is not a log session's ID. Open the session from a device's Logs page and download its lines there.",
+    )?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_reads_project_records(&props, &project_id)?;
     assert_can_see(
         &state,
         "HostLogSession",
         &sid,
         &project_id,
         &props,
-        "Host log session not found.",
+        NOT_FOUND,
     )
     .await?;
     let session = state
         .store
         .get_host_log_session(&project_id, &sid)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Host log session not found.".to_string()))?;
-    if let Some(ch) = state.clickhouse.as_ref() {
-        let Some(started_ms) = session.started_at_ms else {
-            return Err(DomainError::BadData(
-                "This host log session has not started yet.".to_string(),
-            ));
-        };
-        let host_ident = session
-            .host_identifier
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                DomainError::BadData(
-                    "This host log session is missing its host identifier.".to_string(),
-                )
-            })?;
-        let asked_ms = session.created_at_ms.unwrap_or(started_ms);
-        let over_ms = session.ended_at_ms.unwrap_or_else(|| state.now_ms());
-        let res = query_host_log_session_lines_from_clickhouse(
-            ch,
-            &project_id,
-            &session.id,
-            host_ident,
-            asked_ms,
-            over_ms,
-        )
-        .await?;
-        return Ok(Json(res));
-    }
-    let host_ident = session
-        .host_identifier
-        .as_deref()
-        .unwrap_or(&session.host_id);
-    let content = session.lines.join("\n");
-    Ok(Json(json!({
-        "fileName": host_log_file_name(host_ident, &session.id),
-        "content": content,
-        "lineCount": session.lines.len(),
-        "isTruncated": false,
-    })))
+        .ok_or_else(|| DomainError::NotFound(NOT_FOUND.to_string()))?;
+    let file = log_session_file(&state, &project_id, &props, &session).await?;
+    Ok(Json(file))
 }
 
 // ============================================================================

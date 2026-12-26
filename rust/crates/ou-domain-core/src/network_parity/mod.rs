@@ -1,6 +1,6 @@
 //! Exact Node parity helpers for Network Sites (`#14160`), Network Inventory derived
-//! fields & ClickHouse log sessions (`#14156`), Meraki `NetworkControllerApplianceLink`
-//! (`#14157`), and Network Naming preview redaction (`#13942`).
+//! fields (`#14156`), Meraki `NetworkControllerApplianceLink` (`#14157`), and Network Naming
+//! preview redaction (`#13942`).
 
 pub(super) use crate::network_alert_policy_engine::{MonitorPlanCheck, PolicyEngine};
 pub(super) use crate::network_import::names::DeviceNameSource;
@@ -15,8 +15,8 @@ pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Duration, SecondsFormat, Utc};
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
-    ClickHouseConfig, QuerySettings, Statement,
+    format_clickhouse_datetime, ChParamType, ClickHouseClient, ClickHouseConfig, QuerySettings,
+    Statement,
 };
 pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
@@ -90,12 +90,6 @@ pub const MAX_LIKELY_APPLIANCES: usize = 3;
 
 /// Minimum likeness score to flag an appliance as `isLikely: true`.
 pub const MIN_LIKELY_SCORE: i32 = 50;
-
-/// Maximum lines returned by `GET /host-log-session/:id/lines`.
-pub const MAX_HOST_LOG_SESSION_LINES: usize = 100_000;
-
-/// Maximum bytes returned by `GET /host-log-session/:id/lines` (32 MiB).
-pub const MAX_HOST_LOG_SESSION_BYTES: usize = 32 * 1024 * 1024;
 
 /// Node's 30 generic network words excluded from appliance word-likeness scoring.
 const GENERIC_APPLIANCE_WORDS: &[&str] = &[
@@ -626,151 +620,6 @@ pub async fn refile_appliance_traffic_in_clickhouse(
             tracing::warn!(error = %err, "ClickHouse appliance traffic refile failed (non-fatal)");
             false
         }
-    }
-}
-
-/// Queries `HostLogSession` lines from ClickHouse `LogItemV3` formatted as `logcat -v threadtime` (`#14156`).
-pub async fn query_host_log_session_lines_from_clickhouse(
-    ch: &ClickHouseClient,
-    project_id: &str,
-    session_id: &str,
-    host_identifier: &str,
-    asked_at_ms: i64,
-    over_at_ms: i64,
-) -> Result<Value, DomainError> {
-    let from_dt = DateTime::<Utc>::from_timestamp_millis(asked_at_ms).unwrap_or_else(Utc::now)
-        - Duration::hours(24);
-    let to_dt = DateTime::<Utc>::from_timestamp_millis(over_at_ms).unwrap_or_else(Utc::now)
-        + Duration::hours(24);
-
-    let mut stmt = Statement::new();
-    stmt.push_sql(
-        "SELECT time, severityText, body, attributes \
-         FROM LogItemV3 \
-         WHERE projectId = ",
-    );
-    stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(from_dt),
-    );
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(to_dt));
-    stmt.push_sql(" AND attributes['resource.host.name'] = ");
-    stmt.push_param(ChParamType::String, host_identifier);
-    stmt.push_sql(" AND attributes['oneuptime.agent.log_session.id'] = ");
-    stmt.push_param(ChParamType::String, session_id);
-    stmt.push_sql(&format!(
-        " ORDER BY time ASC, timeUnixNano ASC LIMIT {}",
-        MAX_HOST_LOG_SESSION_LINES + 1
-    ));
-
-    let rows = ch
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await
-        .map_err(|e| {
-            DomainError::Internal(format!("ClickHouse host log session query failed: {e}"))
-        })?;
-
-    let mut content = String::new();
-    let mut line_count = 0usize;
-    let mut is_truncated = false;
-
-    for row in rows {
-        if line_count >= MAX_HOST_LOG_SESSION_LINES {
-            is_truncated = true;
-            break;
-        }
-        let line = format_logcat_threadtime_line(&row);
-        if content.len().saturating_add(line.len()).saturating_add(1) > MAX_HOST_LOG_SESSION_BYTES {
-            is_truncated = true;
-            break;
-        }
-        if !content.is_empty() {
-            content.push('\n');
-        }
-        content.push_str(&line);
-        line_count += 1;
-    }
-
-    Ok(json!({
-        "fileName": host_log_file_name(host_identifier, session_id),
-        "content": content,
-        "lineCount": line_count,
-        "isTruncated": is_truncated,
-    }))
-}
-
-/// Formats a ClickHouse `LogItemV3` row as `logcat -v threadtime`.
-pub fn format_logcat_threadtime_line(row: &Value) -> String {
-    let time_raw = row.get("time").and_then(Value::as_str).unwrap_or("");
-    let ts = DateTime::parse_from_rfc3339(time_raw)
-        .map(|d| {
-            d.with_timezone(&Utc)
-                .format("%m-%d %H:%M:%S%.3f")
-                .to_string()
-        })
-        .unwrap_or_else(|_| {
-            // Handle ClickHouse `YYYY-MM-DD HH:MM:SS.mmm` format.
-            if time_raw.len() >= 19 {
-                let tail = &time_raw[5..];
-                tail.chars().take(18).collect()
-            } else {
-                time_raw.to_string()
-            }
-        });
-    let attrs = row.get("attributes").and_then(Value::as_object);
-    let pid = attrs
-        .and_then(|a| a.get("process.pid").or_else(|| a.get("log.android.pid")))
-        .and_then(Value::as_str)
-        .unwrap_or("0");
-    let tid = attrs
-        .and_then(|a| a.get("thread.id").or_else(|| a.get("log.android.tid")))
-        .and_then(Value::as_str)
-        .unwrap_or("0");
-    let sev = row
-        .get("severityText")
-        .and_then(Value::as_str)
-        .unwrap_or("I");
-    let level = match sev.trim().to_ascii_uppercase().as_str() {
-        "FATAL" | "ASSERT" | "F" => 'F',
-        "ERROR" | "E" => 'E',
-        "WARN" | "WARNING" | "W" => 'W',
-        "DEBUG" | "D" => 'D',
-        "TRACE" | "VERBOSE" | "V" => 'V',
-        _ => 'I',
-    };
-    let tag = attrs
-        .and_then(|a| {
-            a.get("log.android.tag")
-                .or_else(|| a.get("service.name"))
-                .or_else(|| a.get("logger.name"))
-        })
-        .and_then(Value::as_str)
-        .unwrap_or("agent");
-    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
-    format!("{ts} {pid:>5} {tid:>5} {level} {tag}: {body}")
-}
-
-/// Generates a safe download file name for a host log session.
-pub fn host_log_file_name(host_identifier: &str, session_id: &str) -> String {
-    let slug: String = host_identifier
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let slug = slug.trim_matches('-');
-    let prefix: String = session_id.chars().take(8).collect();
-    if slug.is_empty() {
-        format!("host-logs-{prefix}.log")
-    } else {
-        format!("{slug}-logs-{prefix}.log")
     }
 }
 

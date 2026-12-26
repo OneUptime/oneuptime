@@ -1,0 +1,298 @@
+{
+ "now": "2026-12-23T18:30:00.000Z",
+ "sessions": [
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "The device did not fetch it before it expired. It may be switched off or offline.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "The device did not fetch it before it expired. It may be switched off or offline.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "Nobody at the device allowed it in time.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "Nobody at the device allowed it in time.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "The device stopped reporting before the session ended.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "The device stopped reporting before the session ended.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T17:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable",
+    "expiresAt": "2026-12-23T18:20:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T18:21:00.000Z",
+    "endsAt": "2026-12-23T18:21:00.000Z"
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T18:21:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "The device did not fetch it before it expired. It may be switched off or offline.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T18:06:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "The device did not fetch it before it expired. It may be switched off or offline.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T18:05:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "The device did not fetch it before it expired. It may be switched off or offline.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested",
+    "expiresAt": "2026-12-23T18:05:00.000Z"
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "The device did not fetch it before it expired. It may be switched off or offline.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T18:21:00.000Z",
+    "endsAt": "2026-12-23T18:21:00.000Z"
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T17:20:00.000Z",
+    "endsAt": "2026-12-23T18:21:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T18:06:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T18:05:00.000Z",
+    "durationMinutes": 15
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "The device stopped reporting before the session ended.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "expiresAt": "2026-12-23T18:05:00.000Z"
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "The device stopped reporting before the session ended.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  }
+ ]
+}

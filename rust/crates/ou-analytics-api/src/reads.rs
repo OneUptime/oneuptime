@@ -3,15 +3,17 @@
 //! what their role does not read, and held to the services their labels and what they own let
 //! them read. A profile's kinds, its functions and one of them are read the same way, as the
 //! Profiler's routes answer them ([`profile_types`], [`function_list`], [`function_focus`]), and
-//! rows are counted the same way, as the count route counts them ([`count_rows_as`]).
+//! rows are counted the same way, as the count route counts them ([`count_rows_as`]). An answer
+//! too large to hold is read row by row ([`stream_rows_as`]).
 
 use std::sync::Arc;
 
 use ou_db_ch::{
-    count_in_answer, ClickHouseClient, CountRequest, FindRequest, SortOrder, StatementGenerator,
+    count_in_answer, ClickHouseClient, CompiledQuery, CountRequest, FindRequest, JsonRowStream,
+    SortOrder, StatementGenerator,
 };
 use ou_db_pg::InteractionProps;
-use ou_schema_ir::find_ch_table;
+use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 
@@ -22,8 +24,8 @@ use crate::profiles_api::{function_focus_of, function_list_of, profile_types_of}
 use crate::query_rewrites::{bind_security_watchlists_naming_missing, WatchlistBindError};
 use crate::read_scope::{PgResourceScopeStore, ReadScopes};
 use crate::scope::{
-    authorize_and_scope_query_with_columns, extract_query_columns, CheckedColumns, OperationKind,
-    TelemetryReadScope,
+    authorize_and_scope_query_with_columns, extract_query_columns, CallerContext, CheckedColumns,
+    OperationKind, TelemetryReadScope,
 };
 use crate::telemetry_api::authorize_guarded_reader;
 use crate::{AnalyticsApiError, AnalyticsApiState};
@@ -47,7 +49,7 @@ pub struct RowsAsk<'a> {
 pub async fn read_rows(
     state: &AnalyticsApiState,
     props: &InteractionProps,
-    ask: RowsAsk<'_>,
+    mut ask: RowsAsk<'_>,
 ) -> Result<Vec<Value>, AnalyticsApiError> {
     let table = find_ch_table(ask.table).ok_or_else(|| {
         AnalyticsApiError::Internal(format!("There is no analytics table {}.", ask.table))
@@ -57,32 +59,9 @@ pub async fn read_rows(
         .scope_to_table(caller_of(props), table, OperationKind::Read)
         .await?;
     caller.is_billing_enabled = state.is_billing_enabled();
-    let mut query = ask.query;
-    let columns = extract_query_columns(&query);
-    let select: Vec<String> = ask.select.iter().map(ToString::to_string).collect();
-    let sort = vec![(ask.sort.0.to_string(), ask.sort.1)];
-    authorize_and_scope_query_with_columns(
-        &caller,
-        table,
-        OperationKind::Read,
-        &mut query,
-        CheckedColumns {
-            query: &columns,
-            select: &select,
-            sort: &[ask.sort.0.to_string()],
-        },
-    )?;
-    bind_post_auth_read_query(state, &caller, table, &mut query).await?;
-    let compiled = StatementGenerator::new(table, state.client.database()).to_find_statement(
-        &FindRequest {
-            query,
-            select,
-            sort,
-            group_by: Vec::new(),
-            limit: ask.limit,
-            skip: 0,
-        },
-    )?;
+    hold_to(&caller, table, &mut ask)?;
+    bind_post_auth_read_query(state, &caller, table, &mut ask.query).await?;
+    let compiled = find_statement(table, state.client.database(), ask)?;
     let mut rows = state
         .client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
@@ -91,6 +70,67 @@ pub async fn read_rows(
         serialize_analytics_row_for_wire(table, row);
     }
     Ok(rows)
+}
+
+/// Refuses what `caller` may not read of `ask`, and holds its query to what they may.
+fn hold_to(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    ask: &mut RowsAsk<'_>,
+) -> Result<(), AnalyticsApiError> {
+    let columns = extract_query_columns(&ask.query);
+    let select: Vec<String> = ask.select.iter().map(ToString::to_string).collect();
+    authorize_and_scope_query_with_columns(
+        caller,
+        table,
+        OperationKind::Read,
+        &mut ask.query,
+        CheckedColumns {
+            query: &columns,
+            select: &select,
+            sort: &[ask.sort.0.to_string()],
+        },
+    )?;
+    Ok(())
+}
+
+fn find_statement(
+    table: &ChTableDescriptor,
+    database: &str,
+    ask: RowsAsk<'_>,
+) -> Result<CompiledQuery, AnalyticsApiError> {
+    Ok(
+        StatementGenerator::new(table, database).to_find_statement(&FindRequest {
+            query: ask.query,
+            select: ask.select.iter().map(ToString::to_string).collect(),
+            sort: vec![(ask.sort.0.to_string(), ask.sort.1)],
+            group_by: Vec::new(),
+            limit: ask.limit,
+            skip: 0,
+        })?,
+    )
+}
+
+/// The rows `ask` names that `props` may read in its project, one by one as ClickHouse sends
+/// them, for an answer too large to hold: refused, and held to what they may read, as
+/// [`count_rows_as`] is.
+pub async fn stream_rows_as(
+    client: &ClickHouseClient,
+    pool: &PgPool,
+    props: &InteractionProps,
+    mut ask: RowsAsk<'_>,
+) -> Result<JsonRowStream, AnalyticsApiError> {
+    let table = find_ch_table(ask.table).ok_or_else(|| {
+        AnalyticsApiError::Internal(format!("There is no analytics table {}.", ask.table))
+    })?;
+    let caller = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())))
+        .scope_to_table(caller_of(props), table, OperationKind::Read)
+        .await?;
+    hold_to(&caller, table, &mut ask)?;
+    let compiled = find_statement(table, client.database(), ask)?;
+    Ok(client
+        .stream_statement_json_rows(&compiled.statement, &compiled.settings)
+        .await?)
 }
 
 /// What [`count_rows_as`] could not count.

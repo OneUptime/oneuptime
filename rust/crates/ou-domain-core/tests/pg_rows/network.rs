@@ -51,6 +51,7 @@ const DB: &str = "40500000-0000-4000-8000-000000000002";
 const OTHER_HOST: &str = "40500000-0000-4000-8000-000000000003";
 const SESSION: &str = "10900000-0000-4000-8000-000000000001";
 const OTHER_SESSION: &str = "10900000-0000-4000-8000-000000000002";
+const UNNAMED_SESSION: &str = "10900000-0000-4000-8000-000000000003";
 const OPENSTACK: &str = "05000000-0000-4000-8000-000000000001";
 const OTHER_OPENSTACK: &str = "05000000-0000-4000-8000-000000000002";
 const NOTICE: &str = "0e500000-0000-4000-8000-000000000001";
@@ -1180,17 +1181,32 @@ async fn hosts_log_sessions_and_notices_are_nodes_rows(pool: &PgPool) -> TestRes
         .execute(pool)
         .await?;
     }
-    for (session, project, host) in [
-        (SESSION, PROJECT, WEB),
-        (OTHER_SESSION, OTHER_PROJECT, OTHER_HOST),
+    let (named, unnamed) = (Uuid::new_v4(), Uuid::new_v4());
+    for (person, name) in [(named, Some(" Dana Reyes ")), (unnamed, Some("  "))] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version")
+               VALUES ($1, $2, $1::text || '@acme.test', $1::text, 1)"#,
+        )
+        .bind(person)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    }
+    for (session, project, host, person) in [
+        (SESSION, PROJECT, WEB, Some(named)),
+        (UNNAMED_SESSION, PROJECT, WEB, Some(unnamed)),
+        (OTHER_SESSION, OTHER_PROJECT, OTHER_HOST, None),
     ] {
         sqlx::query(
-            r#"INSERT INTO "HostLogSession" ("_id", "projectId", "hostId", "version")
-               VALUES ($1, $2, $3, 1)"#,
+            r#"INSERT INTO "HostLogSession" ("_id", "projectId", "hostId", "version",
+               "createdByUserId", "note", "minimumLevel", "startedAt", "endsAt")
+               VALUES ($1, $2, $3, 1, $4, 'Why does it stop?', 'debug',
+               '2026-12-23T18:30:00Z', '2026-12-23T19:00:00Z')"#,
         )
         .bind(id(session)?)
         .bind(id(project)?)
         .bind(id(host)?)
+        .bind(person)
         .execute(pool)
         .await?;
     }
@@ -1252,7 +1268,35 @@ async fn hosts_log_sessions_and_notices_are_nodes_rows(pool: &PgPool) -> TestRes
         ),
         (SESSION, PROJECT, WEB)
     );
-    assert!(session.lines.is_empty());
+    let started_at = 1_798_050_600_000;
+    assert_eq!(
+        (
+            session.host_identifier.as_deref(),
+            session.host_name.as_deref(),
+            session.requested_by.as_deref(),
+            session.note.as_deref(),
+            session.minimum_level.as_deref(),
+            session.started_at_ms,
+            session.ended_at_ms
+        ),
+        (
+            Some("web-1.acme.test"),
+            Some("web-1.acme.test"),
+            Some("Dana Reyes"),
+            Some("Why does it stop?"),
+            Some("debug"),
+            Some(started_at),
+            Some(started_at + 30 * 60_000)
+        )
+    );
+    let unnamed_session = store
+        .get_host_log_session(PROJECT, UNNAMED_SESSION)
+        .await?
+        .ok_or("no session")?;
+    assert_eq!(
+        unnamed_session.requested_by,
+        Some(format!("{unnamed}@acme.test"))
+    );
     assert!(store
         .get_host_log_session(PROJECT, OTHER_SESSION)
         .await?

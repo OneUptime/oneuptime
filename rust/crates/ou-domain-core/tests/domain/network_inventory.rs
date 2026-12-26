@@ -218,7 +218,6 @@ fn seed_hosts(fx: &Fixture) {
             project_id: project.to_string(),
             host_id: host_id.to_string(),
             host_identifier: Some(host_name.to_string()),
-            lines: vec!["collector started".to_string(), "disk at 95%".to_string()],
             ..Default::default()
         });
     }
@@ -735,6 +734,7 @@ fn reads_postgres_inventory(uri: &str) -> bool {
             && (uri.ends_with("/try-collector-config-again")
                 || uri.ends_with("/retry-probe-collection")))
         || uri.starts_with("/api/cloud-connection/app-service-site/")
+        || uri.starts_with("/api/host-log-session/")
         || (uri.starts_with("/api/cloud-connection/resource-metrics/") && uri.ends_with("/readers"))
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
@@ -1037,7 +1037,7 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
         ),
         (
             "/api/host-log-session/x/lines",
-            "Invalid host log session ID.",
+            "That is not a log session's ID. Open the session from a device's Logs page and download its lines there.",
         ),
         (
             "/api/cloud-connection/app-service-site/x/activity",
@@ -2367,30 +2367,39 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     Ok(())
 }
 
+/// A session's lines are read in its own project, and only of a session somebody allowed: the
+/// lines themselves are read from ClickHouse (`network_inventory_pg_ch`).
 #[tokio::test]
-async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
+async fn a_log_session_says_why_it_has_no_lines() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
-    let reply = fx
-        .get(&format!("/api/host-log-session/{HOST_LOG}/lines"))
-        .by_member()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "fileName": format!("web-1-logs-{}.log", &HOST_LOG[..8]),
-            "content": "collector started\ndisk at 95%",
-            "lineCount": 2,
-            "isTruncated": false,
-        })
+    let uri = format!("/api/host-log-session/{HOST_LOG}/lines");
+    let refused = fx.get(&uri).by_member().send().await?;
+    refused.assert_error(
+        StatusCode::BAD_REQUEST,
+        "This log session has no lines: nobody allowed it on the device. Request another one, and someone at the device can allow it.",
     );
     fx.get(&format!("/api/host-log-session/{HOST_LOG_ELSEWHERE}/lines"))
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Host log session not found.");
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "This log session was not found in this project. It may have been deleted with its device.",
+        );
+    fx.store.insert_host_log_session(HostLogSessionRecord {
+        id: HOST_LOG.to_string(),
+        project_id: PROJECT.to_string(),
+        host_id: HOST_WEB.to_string(),
+        host_identifier: Some("web-1".to_string()),
+        started_at_ms: Some(1_766_500_000_000),
+        ..Default::default()
+    });
+    let unread = fx.get(&uri).by_member().send().await?;
+    unread.assert_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "A log session's lines are read from ClickHouse, which this OneUptime server has none of.",
+    );
     Ok(())
 }
 

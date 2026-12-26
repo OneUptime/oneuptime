@@ -213,7 +213,6 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         id: HLOG_1.to_string(),
         project_id: PROJ_ID.to_string(),
         host_id: HOST_1.to_string(),
-        lines: vec!["systemd started".to_string(), "nginx ready".to_string()],
         ..Default::default()
     });
     store.insert_openstack_notice(OpenStackNoticeRecord {
@@ -676,11 +675,6 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
             Method::POST,
             format!("/api/host/{HOST_1}/cloud-machine").as_str(),
             Some(json!({})),
-        ),
-        (
-            Method::GET,
-            format!("/api/host-log-session/{HLOG_1}/lines").as_str(),
-            None,
         ),
         (
             Method::POST,

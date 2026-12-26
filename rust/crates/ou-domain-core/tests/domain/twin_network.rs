@@ -546,18 +546,6 @@ impl TwinStore {
         host
     }
 
-    fn overlay_host_log_session(&self, mut session: HostLogSessionRecord) -> HostLogSessionRecord {
-        if let Some(seeded) = self
-            .written()
-            .and_then(|w| w.network.host_log_sessions.get(&key(&session.id)).cloned())
-        {
-            if session.lines.is_empty() {
-                session.lines = seeded.lines;
-            }
-        }
-        session
-    }
-
     fn overlay_cloud_connection(&self, mut conn: CloudConnectionRecord) -> CloudConnectionRecord {
         if let Some(seeded) = self
             .written()
@@ -851,10 +839,7 @@ impl NetworkInventoryStore for TwinStore {
                 .get_host_log_session(project_id, session_id)
                 .await;
         };
-        Ok(pg
-            .get_host_log_session(project_id, session_id)
-            .await?
-            .map(|s| self.overlay_host_log_session(s)))
+        pg.get_host_log_session(project_id, session_id).await
     }
 
     async fn get_openstack_notice(

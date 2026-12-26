@@ -50,6 +50,7 @@ pub mod feed;
 pub mod feed_posts;
 pub mod form;
 pub mod global_config;
+pub mod host_log_sessions;
 pub mod incident_episode_feed;
 pub mod incident_feed;
 pub mod incoming_calls;
