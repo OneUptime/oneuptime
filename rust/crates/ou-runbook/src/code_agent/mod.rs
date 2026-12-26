@@ -9,6 +9,8 @@ mod repository_profile;
 mod reproduction;
 mod runtime;
 mod sandbox;
+mod sandbox_check;
+mod sandbox_settings;
 mod verification;
 
 pub use backend_client::*;
@@ -19,6 +21,7 @@ pub use reproduction::{
 };
 pub use runtime::*;
 pub use sandbox::*;
+pub use sandbox_check::*;
 pub use verification::*;
 
 use std::collections::BTreeMap;
@@ -82,7 +85,7 @@ pub const DEFAULT_KATA_RUNTIME: &str = "kata-runtime";
 
 /// Refusal message when `host` mode is attempted on a Global Runner.
 pub const UNSANDBOXED_GLOBAL_RUNNER_REFUSAL: &str =
-    "Refused: un-sandboxed host command execution is not permitted on a Global Runner. Configure a container or microVM sandbox driver (docker, podman, gvisor, or kata).";
+    "Refused: un-sandboxed host command execution is not permitted on a Global Runner. Configure and verify a container or microVM sandbox driver (docker, podman, gvisor, or kata) to enable command execution.";
 
 /// A future made and boxed in this crate. A public `async fn` awaited from several crates
 /// is compiled into each of them; one returning this is compiled here, once.

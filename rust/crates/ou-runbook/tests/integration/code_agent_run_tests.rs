@@ -5,12 +5,15 @@ use async_trait::async_trait;
 use ou_runbook::{
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
     LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
-    TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer, WorkingCopy,
+    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SandboxNetworkPolicy,
+    SandboxRuntimeMode, SecretRedactor, TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer,
+    WorkingCopy,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -151,6 +154,77 @@ async fn build_verification_runs_with_the_runners_environment() -> TestResult {
         "{:?}",
         verification.output_tail
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_setup_command_of_a_repository_gets_the_operators_network() -> TestResult {
+    let dir = TempDir::new()?;
+    let workspace = dir.path().join("workspace");
+    fs::create_dir(&workspace)?;
+    // A container engine that keeps what it is told to run.
+    let (engine, told) = (dir.path().join("engine"), dir.path().join("told.txt"));
+    fs::write(
+        &engine,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", told.display()),
+    )?;
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755))?;
+    let sandbox = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        mode: SandboxRuntimeMode::Docker,
+        engine_binary: Some(engine.display().to_string()),
+        network_policy: SandboxNetworkPolicy::AllowlistedEgress,
+        egress_network: Some("ou-egress".to_string()),
+        allowed_egress_hosts: vec!["registry.npmjs.org".to_string()],
+        egress_proxy_url: Some("http://proxy.example.com:3128".to_string()),
+        ..RunnerSandboxConfig::default()
+    });
+    let server = ScriptedServer::replying([LlmCompletionResponse {
+        limits: None,
+        context_window_tokens: None,
+        content: String::new(),
+        tool_calls: vec![LlmToolCall {
+            id: "call-1".to_string(),
+            name: "run_command".to_string(),
+            arguments: json!({ "command": "npm run lint" }),
+        }],
+    }]);
+    let agent = InHouseCodeAgent::new(server, sandbox, Arc::new(SecretRedactor::new()));
+    let ctx = CodeFixTaskContext {
+        setup_command: Some("npm ci".to_string()),
+        build_command: Some("npm run build".to_string()),
+        test_command: Some("npm test".to_string()),
+        ..context(CodeFixTaskType::FixException)
+    };
+    let copy = WorkingCopy::open(&workspace).await?;
+    agent.run(&ctx, &copy, "main", false).await?;
+    agent.verify_with_repairs(&ctx, &copy, "Fix it").await;
+
+    let told = fs::read_to_string(&told)?;
+    for (command, gets_it) in [
+        ("npm ci", true),
+        ("npm run build", false),
+        ("npm test", false),
+        ("npm run lint", false),
+    ] {
+        let end = format!(" bash -c {command}");
+        let runs: Vec<&str> = told.lines().filter(|run| run.ends_with(&end)).collect();
+        assert!(!runs.is_empty(), "{command} did not run: {told}");
+        for run in runs {
+            assert_eq!(run.contains(" --network=ou-egress "), gets_it, "{run}");
+            assert_eq!(run.contains(" --network=none "), !gets_it, "{run}");
+            for says in [
+                " ONEUPTIME_SANDBOX_ALLOWED_EGRESS_HOSTS=registry.npmjs.org ",
+                " HTTP_PROXY=http://proxy.example.com:3128 ",
+                " HTTPS_PROXY=http://proxy.example.com:3128 ",
+                " http_proxy=http://proxy.example.com:3128 ",
+                " https_proxy=http://proxy.example.com:3128 ",
+                " NO_PROXY=localhost,127.0.0.1,::1,169.254.169.254 ",
+                " no_proxy=localhost,127.0.0.1,::1,169.254.169.254 ",
+            ] {
+                assert_eq!(run.contains(says), gets_it, "{says}: {run}");
+            }
+        }
+    }
     Ok(())
 }
 

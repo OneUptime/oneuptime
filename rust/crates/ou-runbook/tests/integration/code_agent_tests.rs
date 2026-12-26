@@ -363,12 +363,11 @@ async fn runner_sandbox_driver_flags_global_host_refusal_and_env_filtering(
         require_isolated_sandbox: true,
         ..RunnerSandboxConfig::default()
     });
-    let verify_err = global_host.verify().await;
+    let found = global_host.verify().await;
+    assert!(!found.verified);
     assert_eq!(
-        verify_err,
-        Err(CodeAgentError::SandboxRefused(
-            UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string()
-        ))
+        found.reason.as_deref(),
+        Some(UNSANDBOXED_GLOBAL_RUNNER_REFUSAL)
     );
     let tmp = TempDir::new()?;
     let redactor = SecretRedactor::new();
@@ -456,9 +455,13 @@ async fn runner_sandbox_driver_flags_global_host_refusal_and_env_filtering(
     }
     // Root users rejected
     for bad_user in ["", "0", "root", "0:65532", "65532:0", "root:root"] {
-        assert!(RunnerSandboxDriver::validate_non_root_user(bad_user).is_err());
+        let config = RunnerSandboxConfig {
+            user: bad_user.to_string(),
+            ..RunnerSandboxConfig::default()
+        };
+        assert_eq!(config.problems().len(), 1, "{bad_user}");
     }
-    // Allowlisted egress network accepts dedicated net, rejects host/bridge/default
+    // The operator's own network is for setup commands alone; host/bridge/default never are
     let ok_egress = RunnerSandboxDriver::new(RunnerSandboxConfig {
         mode: SandboxRuntimeMode::Docker,
         network_policy: SandboxNetworkPolicy::AllowlistedEgress,
@@ -467,7 +470,7 @@ async fn runner_sandbox_driver_flags_global_host_refusal_and_env_filtering(
     });
     let (_, egress_argv) =
         ok_egress.build_container_argv(tmp.path(), "true", &BTreeMap::new(), "c-2")?;
-    assert!(egress_argv.contains(&"--network=ou-sandbox-egress".to_string()));
+    assert!(egress_argv.contains(&"--network=none".to_string()));
 
     for bad_net in ["host", "bridge", "default"] {
         let bad_egress = RunnerSandboxDriver::new(RunnerSandboxConfig {
@@ -1040,7 +1043,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     // 1. Container verify() & execute() with a fake docker binary script (success, non-zero, timeout, missing)
     let tmp = TempDir::new()?;
     let fake_docker = tmp.path().join("fake-docker");
-    fs::write(&fake_docker, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"Docker 27.0\"; exit 0; fi\necho \"CONTAINER_ARGS:$*\"\necho \"stderr-line\" >&2\n")?;
+    fs::write(&fake_docker, "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo \"Server Version: 27.0\"; exit 0; fi\necho \"CONTAINER_ARGS:$*\"\necho \"stderr-line\" >&2\n")?;
     fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755))?;
 
     let driver = RunnerSandboxDriver::new(RunnerSandboxConfig {
@@ -1050,7 +1053,9 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         cpus: 1.5,
         ..RunnerSandboxConfig::default()
     });
-    assert_eq!(driver.verify().await?, "Docker 27.0");
+    let found = driver.verify().await;
+    assert_eq!(found.engine_version.as_deref(), Some("27.0"));
+    let driver = driver.with_verification(Some(found));
     let redactor = Arc::new(SecretRedactor::new());
     let exec_res = driver
         .execute(
@@ -1074,14 +1079,14 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         engine_binary: Some(fail_docker.to_string_lossy().into_owned()),
         ..RunnerSandboxConfig::default()
     });
-    assert!(bad_driver.verify().await.is_err());
+    assert!(!bad_driver.verify().await.verified);
 
     let missing_driver = RunnerSandboxDriver::new(RunnerSandboxConfig {
         mode: SandboxRuntimeMode::Docker,
         engine_binary: Some("/nonexistent/docker-bin".to_string()),
         ..RunnerSandboxConfig::default()
     });
-    assert!(missing_driver.verify().await.is_err());
+    assert!(!missing_driver.verify().await.verified);
 
     // Timeout path inside execute()
     let host_driver = RunnerSandboxDriver::new(RunnerSandboxConfig::default());
@@ -1097,15 +1102,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     assert!(timed.timed_out);
     assert_eq!(timed.exit_code, None);
 
-    // Allowlisted egress without network name refused; Host mode build_container_argv refused
-    assert!(RunnerSandboxDriver::new(RunnerSandboxConfig {
-        mode: SandboxRuntimeMode::Docker,
-        network_policy: SandboxNetworkPolicy::AllowlistedEgress,
-        egress_network: None,
-        ..RunnerSandboxConfig::default()
-    })
-    .build_container_argv(tmp.path(), "true", &BTreeMap::new(), "c")
-    .is_err());
+    // Host mode has no container to build arguments for
     assert!(host_driver
         .build_container_argv(tmp.path(), "true", &BTreeMap::new(), "c")
         .is_err());

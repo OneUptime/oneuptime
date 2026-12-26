@@ -237,7 +237,7 @@ pub fn run_build_verification<'a>(
         driver,
         workspace_dir,
         [
-            ("setup", setup_cmd),
+            (SETUP_STAGE, setup_cmd),
             ("build", build_cmd),
             ("test", test_cmd),
         ],
@@ -261,7 +261,7 @@ pub(super) async fn verify_build(
             continue;
         };
         let res = driver
-            .execute(workspace_dir, cmd, caller_env, timeout, redactor)
+            .execute_stage(stage, workspace_dir, cmd, caller_env, timeout, redactor)
             .await?;
         combined.push_str(&format!("[{stage}] {}\n", res.output));
         if res.timed_out || res.exit_code != Some(0) {
@@ -414,7 +414,7 @@ impl VerificationOutcome {
 /// (blank ones left out).
 pub fn verification_commands(ctx: &CodeFixTaskContext) -> Vec<(&'static str, String)> {
     [
-        ("setup", ctx.setup_command.as_deref()),
+        (SETUP_STAGE, ctx.setup_command.as_deref()),
         ("build", ctx.build_command.as_deref()),
         ("test", ctx.test_command.as_deref()),
     ]
