@@ -23,6 +23,10 @@ use crate::props::DbError;
 use crate::relation_id;
 use crate::service::{ListChanges, PgRow};
 
+mod readable_files;
+
+pub(crate) use readable_files::keep_readable_files;
+
 /// A column of a table that points at files (`FileReferenceColumn`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileColumn {
@@ -151,11 +155,12 @@ impl FileOwner {
     }
 }
 
-/// Who a file belongs to, as its upload recorded it.
+/// Who a file belongs to, as its upload recorded it, and whether it is there for everybody.
 #[derive(Debug, Default)]
 struct FileOwners {
     project: Option<String>,
     uploaded_by: Option<String>,
+    is_public: bool,
 }
 
 /// Files a write points one column at, for a record of this owner.
@@ -250,41 +255,53 @@ pub(crate) async fn check_update(
     assert_owned(reader, checks).await
 }
 
+/// Whose each of the files `ids` is, by its id: read at once, without the bytes. A file that is
+/// not there is left out.
+async fn owners_of(
+    reader: &(impl RootReader + Sync),
+    ids: BTreeSet<Uuid>,
+) -> Result<BTreeMap<String, FileOwners>, DbError> {
+    let mut owners = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(owners);
+    }
+    let table =
+        find_table("File").ok_or_else(|| DbError::Database("Unknown table: File".to_string()))?;
+    let select = ["_id", "projectId", "createdByUserId", "isPublic"]
+        .into_iter()
+        .map(|column| (column.to_string(), Value::Bool(true)))
+        .collect();
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    for file in reader.rows_by_id(table, &ids, select).await? {
+        let id = |column: &str| {
+            file.get(column)
+                .and_then(relation_id::read)
+                .map(|id| normalized(&id))
+        };
+        if let Some(file_id) = id("_id") {
+            let owner = FileOwners {
+                project: id("projectId"),
+                uploaded_by: id("createdByUserId"),
+                is_public: file.get("isPublic") == Some(&Value::Bool(true)),
+            };
+            owners.insert(file_id, owner);
+        }
+    }
+    Ok(owners)
+}
+
 /// Refuses the write unless every file it points at is its record's owner's
 /// (`FileOwnership.assertOwned`). The owners of every file are read at once.
 async fn assert_owned(
     reader: &(impl RootReader + Sync),
     checks: Vec<FileCheck<'_>>,
 ) -> Result<(), DbError> {
-    let ids: BTreeSet<Uuid> = checks
+    let ids = checks
         .iter()
         .flat_map(|check| &check.files)
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
-    let mut owners: BTreeMap<String, FileOwners> = BTreeMap::new();
-    if !ids.is_empty() {
-        let table = find_table("File")
-            .ok_or_else(|| DbError::Database("Unknown table: File".to_string()))?;
-        let select = ["_id", "projectId", "createdByUserId"]
-            .into_iter()
-            .map(|column| (column.to_string(), Value::Bool(true)))
-            .collect();
-        let ids: Vec<Uuid> = ids.into_iter().collect();
-        for file in reader.rows_by_id(table, &ids, select).await? {
-            let id = |column: &str| {
-                file.get(column)
-                    .and_then(relation_id::read)
-                    .map(|id| normalized(&id))
-            };
-            if let Some(file_id) = id("_id") {
-                let owner = FileOwners {
-                    project: id("projectId"),
-                    uploaded_by: id("createdByUserId"),
-                };
-                owners.insert(file_id, owner);
-            }
-        }
-    }
+    let owners = owners_of(reader, ids).await?;
     for check in &checks {
         let is_owned = |file: &String| owners.get(file).is_some_and(|file| check.owner.owns(file));
         if !check.files.iter().all(is_owned) {
