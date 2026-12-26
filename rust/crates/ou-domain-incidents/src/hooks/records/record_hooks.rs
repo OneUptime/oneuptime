@@ -958,7 +958,15 @@ impl RecordHooks {
             Record::Alert => ReminderRecordKind::Alert,
         };
         left.or_left(
-            apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+            apply_owner_rules(
+                pool,
+                ctx.service,
+                rule_kind,
+                proj_uuid,
+                rec_uuid,
+                Some(&on_create.create_by.misc_data_props),
+            )
+            .await,
             0,
             &format!("Owner rules failed in {}.onCreateSuccess", names.service),
         );

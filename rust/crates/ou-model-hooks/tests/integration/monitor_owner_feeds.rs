@@ -6,6 +6,8 @@
 //! invited to them.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::testing::{owed_notices, Outage};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
@@ -13,11 +15,13 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceRecordChannel,
 };
 use ou_db_pg::{
-    find_table, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
-use ou_model_hooks::monitor_owner_feeds::MONITOR_NOT_FOUND;
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::owed_lines::RECORD_LINE_OWED_JOB;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -420,7 +424,8 @@ async fn a_team_without_a_name_is_invited_but_not_written_about() -> TestResult 
 }
 
 #[tokio::test]
-async fn an_owner_rule_s_entry_names_nobody_and_a_monitor_that_is_gone_is_refused() -> TestResult {
+async fn an_owner_rule_s_entry_names_nobody_and_a_monitor_that_is_gone_loses_its_owners(
+) -> TestResult {
     let Some((_database, pool)) = database().await? else {
         return Ok(());
     };
@@ -443,8 +448,7 @@ async fn an_owner_rule_s_entry_names_nobody_and_a_monitor_that_is_gone_is_refuse
         "{asked:?}"
     );
 
-    // Node read the monitor's name for every entry, and failed a write about one that is gone:
-    // the owner is removed, and the delete answers so.
+    // Node answered that the monitor is not found, though the owner was removed.
     let team = add_owner(
         &service,
         "MonitorOwnerTeam",
@@ -458,17 +462,55 @@ async fn an_owner_rule_s_entry_names_nobody_and_a_monitor_that_is_gone_is_refuse
         &format!("UPDATE \"Monitor\" SET \"deletedAt\" = now() WHERE _id = '{MONITOR}'"),
     )
     .await?;
-    let mut query = Map::new();
-    query.insert("_id".to_string(), json!(team.to_string()));
-    let refused = service
-        .delete_by(
-            table("MonitorOwnerTeam")?,
-            DeleteBy::new(query, InteractionProps::root()),
-        )
-        .await;
-    assert_eq!(
-        refused.err(),
-        Some(DbError::BadData(MONITOR_NOT_FOUND.to_string()))
-    );
+    assert_eq!(remove_owner(&service, "MonitorOwnerTeam", team).await?, 1);
+    let entries = feed(&pool).await?;
+    let events: Vec<&str> = entries.iter().map(|(event, ..)| event.as_str()).collect();
+    let expected = ["OwnerUserAdded", "OwnerTeamAdded", "OwnerTeamRemoved"];
+    assert_eq!(events, expected);
+    Ok(())
+}
+
+/// #19147: a new owner of a monitor is told of once in its feed, dated at the change, and in its
+/// channels, also where the feed could not be written right after it.
+#[tokio::test]
+async fn an_owner_whose_line_could_not_be_written_is_told_of_later() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let outage = Outage::of_writes(&pool, &["MonitorFeed"]).await?;
+    add_owner(&service, "MonitorOwnerUser", "userId", ADA, &bo()).await?;
+    let changed_by = Utc::now();
+    outage.end(&pool).await?;
+    assert_eq!(feed(&pool).await?, Vec::new());
+    let is_invitation = |asked: &Asked| matches!(asked, Asked::InviteUsers { .. });
+    let asked = wait_for(&recorder, 1).await;
+    assert!(asked.iter().all(is_invitation), "{asked:?}");
+    let owed = owed_notices(&pool, RECORD_LINE_OWED_JOB).await?;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+
+    let messaging = Arc::clone(&recorder) as Arc<dyn WorkspaceMessaging>;
+    let feeds = RecordFeeds::new(DashboardUrl::default(), messaging);
+    feeds.write_owed_line(&service, &owed[0]).await?;
+    let asked = wait_for(&recorder, 2).await;
+    let posted: Vec<&Asked> = asked.iter().filter(|asked| !is_invitation(asked)).collect();
+    let [Asked::Post { record, author, .. }] = posted.as_slice() else {
+        return Err(format!("{asked:?}").into());
+    };
+    assert_eq!((record, author), (&monitor(), &Some(BO.to_string())));
+
+    // A server that stopped before it was done with the job leaves it to another.
+    feeds.write_owed_line(&service, &owed[0]).await?;
+    let entries = feed(&pool).await?;
+    let [(kind, .., by)] = entries.as_slice() else {
+        return Err(format!("{entries:?}").into());
+    };
+    assert_eq!((kind.as_str(), by.as_deref()), ("OwnerUserAdded", Some(BO)));
+    let at: DateTime<Utc> = sqlx::query_scalar(r#"SELECT "postedAt" FROM "MonitorFeed""#)
+        .fetch_one(&pool)
+        .await?;
+    assert!(at < changed_by, "{at}, before {changed_by}");
     Ok(())
 }

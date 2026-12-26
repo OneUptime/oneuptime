@@ -5,7 +5,8 @@
 //! answers with) or a team.
 //!
 //! A feed item is a side effect of what happened: writing one never fails the write it
-//! describes, so [`create_feed_item`] logs what goes wrong and carries on, as Node's do.
+//! describes, so [`create_feed_item`] logs what goes wrong and carries on, as Node's do. What the
+//! database did not take, it tries again behind its caller.
 //!
 //! A person is named the way every Node feed entry and channel line names them (#10616,
 //! #10668, #10669): no line says anyone's email address. Someone only invited to the project
@@ -14,15 +15,18 @@
 //! as a link to their page in the project; and somebody whose standing cannot be read is
 //! "Somebody".
 
+use crate::state_changes::in_background;
 use crate::{js, DashboardUrl};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_runtime::again::until_it_works;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use std::fmt;
+use uuid::Uuid;
 
 /// `Blue500`: a feed item's colour when its writer names none.
 pub const BLUE_500: &str = "#3b82f6";
@@ -107,42 +111,73 @@ pub struct FeedItem {
 /// Writes `item` into `feed` as OneUptime (`isRoot`), as Node's `create<Record>FeedItem` does:
 /// an item naming no record, saying nothing, of no event type or of no project is not
 /// written, and a write that fails is logged. Neither fails the caller: the row written, when
-/// it was, is all it answers.
+/// it was, is all it answers. An item that the database did not take is tried again in the
+/// background for about a minute, and has the time of the first try.
 pub async fn create_feed_item(
     service: &PgService,
     feed: FeedTable,
     item: FeedItem,
 ) -> Option<PgRow> {
-    let about = format!(
-        "{}: a feed item was not written (project {}, record {})",
-        feed.table, item.project_id, item.record_id
-    );
-    match try_create_feed_item(service, feed, item).await {
-        Ok(row) => Some(row),
-        Err(error) => {
-            let message = format!("{about}: {error}");
-            tracing::error!("{message}");
-            None
-        }
+    write_now_or_later(service, feed, Some(Uuid::now_v7()), item).await
+}
+
+/// Writes `item` as the row `id` of `feed` or, with no id, where the record's feed does not say
+/// the same yet. One that the database did not take is tried again in the background.
+async fn write_now_or_later(
+    service: &PgService,
+    feed: FeedTable,
+    id: Option<Uuid>,
+    mut item: FeedItem,
+) -> Option<PgRow> {
+    let now = || Utc::now().to_rfc3339();
+    item.posted_at.get_or_insert_with(now);
+    let error = match try_write(service, feed, id, item.clone()).await {
+        Ok(row) => return row,
+        Err(error) => error,
+    };
+    log_not_written(feed, &item, &error);
+    // The database of a unit test is asked once.
+    if service.primary_pool().is_some() && !error.is_refusal() {
+        let service = service.clone();
+        in_background(async move {
+            let write = || try_write(&service, feed, id, item.clone());
+            if let Err(error) = until_it_works("writing a feed item", write).await {
+                log_not_written(feed, &item, &error);
+            }
+        })
+        .await;
     }
+    None
+}
+
+async fn try_write(
+    service: &PgService,
+    feed: FeedTable,
+    id: Option<Uuid>,
+    item: FeedItem,
+) -> Result<Option<PgRow>, DbError> {
+    let Some(id) = id else {
+        try_create_feed_item_once(service, feed, item).await?;
+        return Ok(None);
+    };
+    let row = try_create_feed_item_as(service, feed, id, item).await?;
+    Ok(Some(row))
+}
+
+fn log_not_written(feed: FeedTable, item: &FeedItem, error: &DbError) {
+    tracing::error!(
+        "{}: a feed item was not written (project {}, record {}): {error}",
+        feed.table,
+        item.project_id,
+        item.record_id
+    );
 }
 
 /// [`create_feed_item`] for a step that may run twice, such as one of a create that goes on
 /// after its server stopped: nothing is written when the record's feed has an item of this type
 /// that says the same.
-pub async fn create_feed_item_once(
-    service: &PgService,
-    feed: FeedTable,
-    item: FeedItem,
-) -> Option<PgRow> {
-    let (record_id, event_type) = (&item.record_id, &item.event_type);
-    let is_written = has_feed_item(service, feed, record_id, event_type, None, |said| {
-        said == item.feed_info_in_markdown
-    });
-    if matches!(is_written.await, Ok(true)) {
-        return None;
-    }
-    create_feed_item(service, feed, item).await
+pub async fn create_feed_item_once(service: &PgService, feed: FeedTable, item: FeedItem) {
+    write_now_or_later(service, feed, None, item).await;
 }
 
 /// [`create_feed_item_once`] for a caller that writes the item again when it was not written.
@@ -254,6 +289,25 @@ pub async fn try_create_feed_item(
         .create(table, row, &InteractionProps::root(), Vec::new())
         .await?;
     Ok(created.record)
+}
+
+/// [`try_create_feed_item`] as the row `id` of the feed: one that an earlier try has written
+/// counts as written.
+pub(crate) async fn try_create_feed_item_as(
+    service: &PgService,
+    feed: FeedTable,
+    id: Uuid,
+    mut item: FeedItem,
+) -> Result<PgRow, DbError> {
+    item.extra.insert("_id".to_string(), json!(id));
+    let error = match try_create_feed_item(service, feed, item).await {
+        Ok(row) => return Ok(row),
+        Err(error) => error,
+    };
+    match find_by_id(service, feed.table, &id.to_string(), &["_id"]).await {
+        Ok(Some(row)) => Ok(row),
+        _ => Err(error),
+    }
 }
 
 /// A kind of record's pages in the dashboard, and what a feed item's link to one calls the

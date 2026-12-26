@@ -1,6 +1,7 @@
 //! The lines a change of a record owes its feed, each with the message that the record's Slack,
 //! Microsoft Teams, Mattermost and Matrix channels get of it: what an edit changed, that an incident
-//! has another postmortem note, that somebody owns the record now.
+//! has another postmortem note, that somebody owns the record now. The feed of a resource, such as
+//! a host, a service or a database, gets its lines the same way, and no channel hears of them.
 //!
 //! A line is written once its change is saved. So that it also comes where the database does not
 //! answer at that moment, or the server stops, it has a job, queued with the change in the
@@ -12,13 +13,16 @@
 use crate::card_facts;
 use crate::edit_entries::{edited_as, keep_written, select_to_tell};
 use crate::entry_words::owner_changed;
-use crate::feed::{team_name, text_markdown, user_markdown, GRAY_500, RED_500};
-use crate::owner_feeds::{id_of, OwnerKind};
-use crate::record_entries::{RecordEntry, RecordFeeds};
+use crate::feed::{
+    team_name, text_markdown, try_create_feed_item_as, user_markdown, FeedItem, GRAY_500, RED_500,
+};
+use crate::owner_feeds::{id_of, OwnedResource, OwnerKind};
+use crate::record_entries::{is_shown_on_card, RecordEntry, RecordFeeds};
 use crate::record_follow_up::keep_job;
+use crate::resource_feeds::ResourceFeedHooks;
 use crate::state_changes::in_background;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE};
 use ou_db_pg::writes_with_record::WritesWithRecord;
@@ -54,7 +58,7 @@ pub enum Says {
     Edited {
         /// The columns the edit writes: their names, without what it writes in them.
         written: PgRow,
-        /// The record before it, as [`select_to_tell`] reads one.
+        /// The record before it, as [`select_to_tell`] reads one, or the resource.
         before: PgRow,
     },
     /// That the record was edited, in words of the edit's own. No channel hears of it.
@@ -86,7 +90,7 @@ pub enum Says {
 struct Line {
     /// The id of its row in the feed.
     id: Uuid,
-    /// The kind of its record ([`WorkspaceEventType::as_str`]).
+    /// The kind of its record ([`WorkspaceEventType::as_str`]), or the table of its resource.
     record_type: String,
     record_id: String,
     project_id: String,
@@ -149,14 +153,26 @@ impl OwedLine {
         made_by: Option<&str>,
         props: &InteractionProps,
     ) -> Self {
-        let made_by = made_by
-            .filter(|user_id| !user_id.is_empty())
-            .or(props.user_id.as_deref());
+        Self::about(of_record(record), says, made_by, props)
+    }
+
+    /// [`Self::new`], of a record or a resource: its type ([`WorkspaceEventType::as_str`], or the
+    /// table of a resource), its project and its id.
+    pub(crate) fn about(
+        (record_type, project_id, record_id): (&str, &str, &str),
+        says: Says,
+        made_by: Option<&str>,
+        props: &InteractionProps,
+    ) -> Self {
+        let made_by = [made_by, props.user_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|user_id| !user_id.is_empty());
         let line = Line {
             id: Uuid::now_v7(),
-            record_type: record.event_type.as_str().to_string(),
-            record_id: record.id.clone(),
-            project_id: record.project_id.clone(),
+            record_type: record_type.to_string(),
+            record_id: record_id.to_string(),
+            project_id: project_id.to_string(),
             changed_at: Utc::now(),
             user_id: made_by.map(str::to_string),
             api_key_id: props.api_key_id.clone(),
@@ -215,6 +231,15 @@ impl OwedLine {
     }
 }
 
+/// What a line of `record` is about ([`OwedLine::about`]).
+fn of_record(record: &WorkspaceRecord) -> (&str, &str, &str) {
+    (
+        record.event_type.as_str(),
+        record.project_id.as_str(),
+        record.id.as_str(),
+    )
+}
+
 /// Takes the `job` of a written line off its queue. One that stayed there would post the line's
 /// message a second time, so it is tried again behind the caller.
 async fn take_back(pool: &PgPool, job: &JobWithRecord) {
@@ -271,8 +296,33 @@ impl OwedLines {
 
     /// Adds a line of `record`, one of those the update writes.
     pub fn add(&mut self, record: &WorkspaceRecord, says: Says, props: &InteractionProps) {
-        if let Ok(id) = Uuid::parse_str(&record.id) {
-            let line = OwedLine::new(record, says, None, props);
+        self.push(of_record(record), says, props);
+    }
+
+    /// Adds a line of what the update changes of a resource, the row `before` of `table`, in the
+    /// columns `written`. One of no project has no feed.
+    pub(crate) fn add_edit_of_resource(
+        &mut self,
+        table: &str,
+        written: &[&str],
+        before: &PgRow,
+        props: &InteractionProps,
+    ) {
+        let (project_id, record_id) = (id_of(before, "projectId"), id_of(before, "_id"));
+        if project_id.is_empty() {
+            return;
+        }
+        let names = written.iter().map(|column| (*column).to_string());
+        let says = Says::Edited {
+            written: names.map(|column| (column, Value::Null)).collect(),
+            before: before.clone(),
+        };
+        self.push((table, &project_id, &record_id), says, props);
+    }
+
+    fn push(&mut self, about: (&str, &str, &str), says: Says, props: &InteractionProps) {
+        if let Ok(id) = Uuid::parse_str(about.2) {
+            let line = OwedLine::about(about, says, None, props);
             self.0.entry(id).or_default().push(line);
         }
     }
@@ -351,8 +401,7 @@ impl RecordFeeds {
         is_late: bool,
     ) -> Result<(), DbError> {
         let Some(record) = line.record() else {
-            let kind = &line.record_type;
-            return Err(DbError::BadData(format!("Records of {kind} have no feed.")));
+            return self.tell_of_resource(service, line, is_late).await;
         };
         let props = line.made_by();
         let entry = match &line.says {
@@ -386,6 +435,55 @@ impl RecordFeeds {
             .map(drop)
     }
 
+    /// Writes `line` in the feed of a resource, which has no channels.
+    async fn tell_of_resource(
+        &self,
+        service: &PgService,
+        line: &Line,
+        is_late: bool,
+    ) -> Result<(), DbError> {
+        let Some(resource) = OwnedResource::of(&line.record_type) else {
+            let kind = &line.record_type;
+            return Err(DbError::BadData(format!("Records of {kind} have no feed.")));
+        };
+        let item = match &line.says {
+            Says::Edited { written, before } => {
+                match ResourceFeedHooks::of(resource.table, &self.dashboard_url) {
+                    Some(hooks) => {
+                        hooks
+                            .edited_line(service, &line.record_id, (written, before))
+                            .await?
+                    }
+                    None => None,
+                }
+            }
+            Says::Owner {
+                kind,
+                id,
+                is_removed,
+            } => {
+                let about = (line.project_id.as_str(), line.record_id.as_str());
+                let owner = (*kind, id.as_str());
+                resource
+                    .owner_line(service, &self.dashboard_url, about, owner, *is_removed)
+                    .await?
+            }
+            Says::EditedAs { .. } | Says::PostmortemNote { .. } => None,
+        };
+        let Some(item) = item else {
+            return Ok(());
+        };
+        let changed_at = line.changed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let item = FeedItem {
+            user_id: line.user_id.clone(),
+            posted_at: is_late.then_some(changed_at),
+            ..item
+        };
+        try_create_feed_item_as(service, resource.feed, line.id, item)
+            .await
+            .map(drop)
+    }
+
     /// What a record's feed says, and its channels hear, of an owner added to it or removed from
     /// it; none for an owner nobody can name.
     async fn owner_entry(
@@ -415,9 +513,13 @@ impl RecordFeeds {
         let entry = if is_removed {
             RecordEntry::new(kind.removed_event_type(), said).color(RED_500)
         } else {
-            RecordEntry::new(kind.added_event_type(), said)
-                .color(GRAY_500)
-                .shown_on_card_as(vec![fact])
+            let event_type = kind.added_event_type();
+            let entry = RecordEntry::new(event_type, said).color(GRAY_500);
+            if is_shown_on_card(record.event_type, event_type) {
+                entry.shown_on_card_as(vec![fact])
+            } else {
+                entry
+            }
         };
         Ok(Some(entry.made_by(None, props).posted_with_author()))
     }

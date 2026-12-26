@@ -11,7 +11,7 @@ use crate::alert_episode_feed::ALERT_EPISODE_FEED;
 use crate::alert_feed::ALERT_FEED;
 use crate::feed::{
     find_by_id, has_feed_item, labelled_markdown_link, record_markdown_link, text_of,
-    try_create_feed_item, FeedItem, FeedTable, ON_CALL_DUTY_POLICY_FEED,
+    try_create_feed_item, try_create_feed_item_as, FeedItem, FeedTable, ON_CALL_DUTY_POLICY_FEED,
     SCHEDULED_MAINTENANCE_FEED,
 };
 use crate::feed_posts::{entry_message, EntryAuthor};
@@ -315,7 +315,7 @@ impl RecordEntry {
 
 /// Whether an entry changes what its record's Created card shows: who owns it, who holds its
 /// roles, which alerts are linked to it.
-fn is_shown_on_card(record: WorkspaceEventType, entry_type: &str) -> bool {
+pub(crate) fn is_shown_on_card(record: WorkspaceEventType, entry_type: &str) -> bool {
     use WorkspaceEventType as Record;
     match entry_type {
         "OwnerUserAdded" | "OwnerUserRemoved" | "OwnerTeamAdded" | "OwnerTeamRemoved" => matches!(
@@ -373,6 +373,11 @@ impl RecordFeeds {
             dashboard_url,
             workspace_messaging,
         }
+    }
+
+    /// Feeds whose links are on `dashboard_url`, which no channel hears of.
+    pub(crate) fn without_channels(dashboard_url: &DashboardUrl) -> Self {
+        Self::new(dashboard_url.clone(), Arc::new(NotPortedWorkspaceMessaging))
     }
 
     /// A record's page in the Dashboard.
@@ -520,9 +525,6 @@ impl RecordFeeds {
         let user_id = user_id.filter(|id| !id.is_empty());
         let is_saved = saved_from_chat_message.is_some();
         let mut extra = Map::new();
-        if let Some(id) = id {
-            extra.insert("_id".to_string(), json!(id));
-        }
         if let Some(message) = saved_from_chat_message {
             extra.insert("savedFromChatMessage".to_string(), message);
         }
@@ -545,41 +547,31 @@ impl RecordFeeds {
             extra.insert("apiKeyId".to_string(), json!(key));
             extra.insert("apiKeyName".to_string(), json!(name));
         }
-        let created = match try_create_feed_item(
-            service,
-            kind.feed,
-            FeedItem {
-                record_id: record.id.clone(),
-                project_id: record.project_id.clone(),
-                event_type: event_type.to_string(),
-                feed_info_in_markdown: markdown.clone(),
-                more_information_in_markdown: more_information,
-                display_color,
-                user_id: user_id.clone(),
-                posted_at: posted_at.map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                extra,
-            },
-        )
-        .await
-        {
+        let item = FeedItem {
+            record_id: record.id.clone(),
+            project_id: record.project_id.clone(),
+            event_type: event_type.to_string(),
+            feed_info_in_markdown: markdown.clone(),
+            more_information_in_markdown: more_information,
+            display_color,
+            user_id: user_id.clone(),
+            posted_at: posted_at.map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            extra,
+        };
+        let created = match id {
+            Some(id) => try_create_feed_item_as(service, kind.feed, id, item).await,
+            None => try_create_feed_item(service, kind.feed, item).await,
+        };
+        let created = match created {
             Ok(row) => row,
             Err(error) => {
-                let written = match id {
-                    Some(id) => {
-                        find_by_id(service, kind.feed.table, &id.to_string(), &["_id"]).await
-                    }
-                    None => Ok(None),
-                };
-                let Ok(Some(row)) = written else {
-                    tracing::error!(
-                        "{}: a feed item was not written (project {}, record {}): {error}",
-                        kind.feed.table,
-                        record.project_id,
-                        record.id
-                    );
-                    return Err(error);
-                };
-                row
+                tracing::error!(
+                    "{}: a feed item was not written (project {}, record {}): {error}",
+                    kind.feed.table,
+                    record.project_id,
+                    record.id
+                );
+                return Err(error);
             }
         };
         let feed_id = created

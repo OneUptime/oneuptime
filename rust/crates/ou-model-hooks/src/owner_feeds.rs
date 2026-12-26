@@ -16,21 +16,25 @@
 //! A person is named as every feed entry names them (`FeedPersonName`, [`user_markdown`]); a team
 //! by its name, and a team without one is not written about, as in Node. The removed entry is
 //! made of the rows read before the delete, the delete held to them
-//! (`findRowsAndHoldDeleteToThem`): they are gone by the time it is written.
+//! (`findRowsAndHoldDeleteToThem`): they are gone by the time it is written. Each entry is written
+//! once its owner is saved, or removed, and by a job where that fails
+//! ([`owner_lines`](crate::owner_lines)).
 //!
 //! [`register_owner_feed_hooks`] registers them all, as each table's own hooks.
 
 use crate::feed::{
-    columns, create_feed_item, find_by_id, is_uuid, record_markdown_link, team_name, text_of,
-    user_markdown, FeedItem, FeedTable, RecordPage, GRAY_500, RED_500,
+    find_by_id, is_uuid, record_markdown_link, team_name, text_markdown, text_of, user_markdown,
+    FeedItem, FeedTable, RecordPage, GRAY_500, RED_500,
 };
+use crate::owner_lines::{OwnersTable, RemovedOwners};
+use crate::record_entries::RecordFeeds;
 use crate::{DashboardUrl, ModelHookDeps};
 use async_trait::async_trait;
 use ou_config::each_once;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{
-    find_column, find_table, CarryForward, DbError, DeleteBy, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PgService,
+    find_column, find_table, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PgService,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde::{Deserialize, Serialize};
@@ -125,6 +129,63 @@ pub struct OwnedResource {
 }
 
 impl OwnedResource {
+    /// The one whose table is `table`.
+    pub(crate) fn of(table: &str) -> Option<&'static Self> {
+        OWNED_RESOURCES
+            .iter()
+            .find(|resource| resource.table == table)
+    }
+
+    /// The line of its feed that says that the owner `owner_id` of the kind `kind` was added to the
+    /// resource `record_id`, or removed from it (`is_removed`). None for an owner nobody can name:
+    /// a person who is gone, or a team with no name.
+    pub(crate) async fn owner_line(
+        &self,
+        service: &PgService,
+        dashboard_url: &DashboardUrl,
+        (project_id, record_id): (&str, &str),
+        (kind, owner_id): (OwnerKind, &str),
+        is_removed: bool,
+    ) -> Result<Option<FeedItem>, DbError> {
+        let owner = match kind {
+            OwnerKind::User => {
+                user_markdown(service, dashboard_url, owner_id, Some(project_id)).await?
+            }
+            OwnerKind::Team => {
+                let name = team_name(service, owner_id).await?;
+                text_markdown(&name.unwrap_or_default())
+            }
+        };
+        if owner.is_empty() {
+            return Ok(None);
+        }
+        let link = self
+            .link
+            .markdown_link(self.table, service, dashboard_url, project_id, record_id)
+            .await?;
+        let (verb, event_type, color) = if is_removed {
+            ("Removed", kind.removed_event_type(), RED_500)
+        } else {
+            ("Added", kind.added_event_type(), GRAY_500)
+        };
+        let opening = match kind {
+            OwnerKind::User => format!("{OWNER_USER_EMOJI} {verb} **"),
+            OwnerKind::Team => format!("{OWNER_TEAM_EMOJI} {verb} team **"),
+        };
+        let line = FeedMarkdown::template(
+            &[&opening, "** as an owner of ", "."],
+            &[MarkdownArg::Markdown(&owner), MarkdownArg::Markdown(&link)],
+        );
+        Ok(Some(FeedItem {
+            record_id: record_id.to_string(),
+            project_id: project_id.to_string(),
+            event_type: event_type.to_string(),
+            feed_info_in_markdown: line.into_string(),
+            display_color: Some(color.to_string()),
+            ..FeedItem::default()
+        }))
+    }
+
     /// The table of its owners of `kind`.
     pub const fn owner_table(&self, kind: OwnerKind) -> &'static str {
         match kind {
@@ -516,8 +577,12 @@ pub fn register_owner_feed_hooks(
                 resource.owner_table(kind),
                 Arc::new(OwnerFeedHooks {
                     resource: *resource,
-                    kind,
-                    dashboard_url: deps.dashboard_url.clone(),
+                    owners: OwnersTable {
+                        record_type: resource.table,
+                        record_column: resource.record_column,
+                        kind,
+                    },
+                    feeds: deps.record_feeds(),
                 }),
             )?;
         }
@@ -546,174 +611,55 @@ pub(crate) fn actor_of(props: &InteractionProps) -> Option<String> {
     props.user_id.clone().filter(|user_id| !user_id.is_empty())
 }
 
-/// The owner rows a delete removes, read before it (`findRowsAndHoldDeleteToThem`).
-#[derive(Debug)]
-pub(crate) struct OwnersToRemove {
-    /// The rows: their id, resource, project and owner.
-    pub(crate) rows: Vec<PgRow>,
-}
-
-/// `onBeforeDelete` of an owner table: the rows the delete removes - their resource (under
-/// `record_column`), project and owner of `kind` - read before it, and the delete held to them
-/// (`findRowsAndHoldDeleteToThem`), carried to `onDeleteSuccess`, by when they are gone.
-pub(crate) async fn owners_to_remove(
-    ctx: HookContext<'_>,
-    mut delete_by: DeleteBy,
-    record_column: &str,
-    kind: OwnerKind,
-) -> Result<OnDelete, DbError> {
-    let select = columns(&["_id", record_column, "projectId", kind.column()]);
-    let rows = ctx
-        .service
-        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-        .await?;
-    Ok(OnDelete::with_carry_forward(
-        delete_by,
-        CarryForward::new(OwnersToRemove { rows }),
-    ))
-}
-
 /// The hooks of one owner table of an [`OwnedResource`].
 #[derive(Debug)]
 struct OwnerFeedHooks {
     resource: OwnedResource,
-    kind: OwnerKind,
-    dashboard_url: DashboardUrl,
-}
-
-impl OwnerFeedHooks {
-    /// The entry saying the owner `owner_id` was added to (`removed` false) or removed from
-    /// (`removed` true) the resource `record_id`; none when there is nobody to name - a person
-    /// removed whom the feed cannot name, a team with no name. A read that fails fails the
-    /// caller, as Node's does.
-    async fn entry(
-        &self,
-        service: &PgService,
-        project_id: &str,
-        record_id: &str,
-        owner_id: &str,
-        removed: bool,
-    ) -> Result<Option<MarkdownText>, DbError> {
-        let verb = if removed { "Removed" } else { "Added" };
-        match self.kind {
-            OwnerKind::User => {
-                let owner =
-                    user_markdown(service, &self.dashboard_url, owner_id, Some(project_id)).await?;
-                // Someone removed whom the entry cannot name is not written about; the
-                // added entry names whoever it can.
-                if removed && owner.is_empty() {
-                    return Ok(None);
-                }
-                let link = self.link(service, project_id, record_id).await?;
-                let opening = format!("{OWNER_USER_EMOJI} {verb} **");
-                Ok(Some(FeedMarkdown::template(
-                    &[opening.as_str(), "** as an owner of ", "."],
-                    &[MarkdownArg::Markdown(&owner), MarkdownArg::Markdown(&link)],
-                )))
-            }
-            OwnerKind::Team => {
-                let Some(name) = team_name(service, owner_id).await? else {
-                    return Ok(None);
-                };
-                let link = self.link(service, project_id, record_id).await?;
-                let opening = format!("{OWNER_TEAM_EMOJI} {verb} team **");
-                Ok(Some(FeedMarkdown::template(
-                    &[opening.as_str(), "** as an owner of ", "."],
-                    &[MarkdownArg::Text(&name), MarkdownArg::Markdown(&link)],
-                )))
-            }
-        }
-    }
-
-    /// The resource, as the entry names it.
-    async fn link(
-        &self,
-        service: &PgService,
-        project_id: &str,
-        record_id: &str,
-    ) -> Result<MarkdownText, DbError> {
-        self.resource
-            .link
-            .markdown_link(
-                self.resource.table,
-                service,
-                &self.dashboard_url,
-                project_id,
-                record_id,
-            )
-            .await
-    }
-
-    /// Writes `entry` into the resource's feed.
-    async fn write(
-        &self,
-        service: &PgService,
-        project_id: &str,
-        record_id: &str,
-        removed: bool,
-        entry: MarkdownText,
-        user_id: Option<String>,
-    ) {
-        let (event_type, color) = if removed {
-            (self.kind.removed_event_type(), RED_500)
-        } else {
-            (self.kind.added_event_type(), GRAY_500)
-        };
-        let item = FeedItem {
-            record_id: record_id.to_string(),
-            project_id: project_id.to_string(),
-            event_type: event_type.to_string(),
-            feed_info_in_markdown: entry.into_string(),
-            display_color: Some(color.to_string()),
-            user_id,
-            ..FeedItem::default()
-        };
-        create_feed_item(service, self.resource.feed, item).await;
-    }
+    owners: OwnersTable,
+    feeds: RecordFeeds,
 }
 
 #[async_trait]
 impl ModelHooks for OwnerFeedHooks {
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        self.owners.keep_line(on_create);
+        Ok(())
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
+        let kind = self.owners.kind;
         let record_id = id_of(&created, self.resource.record_column);
-        let project_id = id_of(&created, "projectId");
-        let owner_id = id_of(&created, self.kind.column());
-        let props = &on_create.create_by.props;
-        let added_by = Some(id_of(&created, "createdByUserId"))
-            .filter(|user_id| !user_id.is_empty())
-            .or_else(|| actor_of(props));
+        let owner_id = id_of(&created, kind.column());
 
         // Added by a person, not an owner rule: whoever added this owner first, it counts as
         // somebody investing in the resource now.
         if self.resource.on_owner_added == OnOwnerAdded::ForgetAutomaticAssignment
             && !record_id.is_empty()
             && !owner_id.is_empty()
-            && !props.is_root
+            && !on_create.create_by.props.is_root
         {
             forget_automatic_assignments(
                 ctx.service,
                 self.resource.table,
                 &record_id,
-                self.kind.automatic_assignment_kind(),
+                kind.automatic_assignment_kind(),
                 &[owner_id.as_str()],
             )
             .await;
         }
 
-        if !record_id.is_empty() && !owner_id.is_empty() && !project_id.is_empty() {
-            if let Some(entry) = self
-                .entry(ctx.service, &project_id, &record_id, &owner_id, false)
-                .await?
-            {
-                self.write(ctx.service, &project_id, &record_id, false, entry, added_by)
-                    .await;
-            }
-        }
+        self.owners
+            .tell_added(ctx.service, &self.feeds, on_create, &created)
+            .await;
 
         if self.resource.on_owner_added == OnOwnerAdded::ExpireProposedStoreOwners
             && !record_id.is_empty()
@@ -728,40 +674,17 @@ impl ModelHooks for OwnerFeedHooks {
         ctx: HookContext<'_>,
         delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        owners_to_remove(ctx, delete_by, self.resource.record_column, self.kind).await
+        self.owners.keep_lines_of_removed(ctx, delete_by).await
     }
 
     async fn on_delete_success(
         &self,
         ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(removed) = on_delete.carry_forward.take::<OwnersToRemove>() else {
-            return Ok(());
-        };
-        let removed_by = actor_of(&on_delete.delete_by.props);
-        for row in removed.rows {
-            let record_id = id_of(&row, self.resource.record_column);
-            let project_id = id_of(&row, "projectId");
-            let owner_id = id_of(&row, self.kind.column());
-            if record_id.is_empty() || project_id.is_empty() || owner_id.is_empty() {
-                continue;
-            }
-            if let Some(entry) = self
-                .entry(ctx.service, &project_id, &record_id, &owner_id, true)
-                .await?
-            {
-                self.write(
-                    ctx.service,
-                    &project_id,
-                    &record_id,
-                    true,
-                    entry,
-                    removed_by.clone(),
-                )
-                .await;
-            }
+        if let Some(removed) = on_delete.carry_forward.take::<RemovedOwners>() {
+            removed.tell(ctx.service, &self.feeds, deleted_ids).await;
         }
         Ok(())
     }

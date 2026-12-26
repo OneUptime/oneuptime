@@ -3,17 +3,20 @@
 //! `OU_TEST_REQUIRE_SERVICES=1`): what is written, and how a person and a team are named, as
 //! Node's `create<Record>FeedItem` and `FeedPersonName` do.
 
+use chrono::{DateTime, Utc};
+use ou_db_pg::testing::Outage;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::feed::{
-    create_feed_item, team_name, try_create_feed_item, user_markdown, user_text, FeedItem,
-    FeedTable, RecordLink, RecordPage, BLUE_500, FEED_INVITEE_UNNAMED, FEED_NOBODY_NAMED,
-    NO_PROJECT_TO_LINK, RED_500,
+    create_feed_item, create_feed_item_once, team_name, try_create_feed_item, user_markdown,
+    user_text, FeedItem, FeedTable, RecordLink, RecordPage, BLUE_500, FEED_INVITEE_UNNAMED,
+    FEED_NOBODY_NAMED, NO_PROJECT_TO_LINK, RED_500,
 };
 use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -253,6 +256,58 @@ async fn a_feed_item_node_would_refuse_or_fail_to_write_is_not_written() -> Test
     let written = try_create_feed_item(&service, DOCKER_HOST_FEED, item("Added.")).await?;
     assert_eq!(written.get("feedInfoInMarkdown"), Some(&json!("Added.")));
     assert_eq!(feed_items(&pool).await?, 1);
+    Ok(())
+}
+
+/// #19147: an item that the database did not take is written once it does, once and with the time
+/// of the first try. One that was refused is not tried again.
+#[tokio::test]
+async fn an_item_the_database_did_not_take_is_written_later() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let service = service(&pool)?;
+    let mut refused = item("Refused.");
+    refused.record_id = NOBODY.to_string();
+    let written = create_feed_item(&service, DOCKER_HOST_FEED, refused).await;
+    assert_eq!(written, None);
+    // Another try would find its host.
+    sqlx::query(
+        r#"INSERT INTO "DockerHost" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
+           VALUES ($1::uuid, 1, $2::uuid, 'web-2', 'web-2', 'web-2')"#,
+    )
+    .bind(NOBODY)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let outage = Outage::of_writes(&pool, &["DockerHostFeed"]).await?;
+    let written = create_feed_item(&service, DOCKER_HOST_FEED, item("Added.")).await;
+    assert_eq!(written, None);
+    let said_once = || create_feed_item_once(&service, DOCKER_HOST_FEED, item("Said once."));
+    said_once().await;
+    let tried_by = Utc::now();
+    outage.end(&pool).await?;
+    for _ in 0..200 {
+        if feed_items(&pool).await? > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    said_once().await;
+    let found: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "postedAt" FROM "DockerHostFeed"
+           ORDER BY "feedInfoInMarkdown""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let texts: Vec<&str> = found.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(texts, ["Added.", "Said once."]);
+    let mut times = found.iter().map(|(_, at)| at);
+    assert!(
+        times.all(|at| *at < tried_by),
+        "{found:?}, before {tried_by}"
+    );
     Ok(())
 }
 

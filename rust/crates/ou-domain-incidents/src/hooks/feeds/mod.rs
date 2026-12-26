@@ -44,9 +44,7 @@ use ou_cache::CacheBackend;
 use ou_db_pg::creator_owner::names_creator_of_new_record;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::relation_id::read as read_id;
-use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
-};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
 use ou_db_pg::{
     announce_update, find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
@@ -62,12 +60,13 @@ use ou_model_hooks::feed::{
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
 use ou_model_hooks::note_entries::{NoteKind, NoteTable, NOTE_TABLES};
-use ou_model_hooks::owed_lines::{OwedLine, OwedLines, Says};
+use ou_model_hooks::owed_lines::OwedLines;
 use ou_model_hooks::owner_feeds::OwnerKind;
+use ou_model_hooks::owner_lines::{OwnersTable, RemovedOwners};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up::{self, StepsDone};
-use ou_model_hooks::state_changes::{in_background, StateChange};
+use ou_model_hooks::state_changes::StateChange;
 use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
@@ -622,59 +621,20 @@ struct OwnerFeedHooks {
 
 #[derive(Debug)]
 struct DeletedOwnerRows {
-    /// The line that each owes its record's feed, by its id.
-    lines: Vec<(String, OwedLine)>,
+    /// The lines that these owe their records' feeds.
+    lines: RemovedOwners,
     /// The changes these are to alerts, each with the job that was queued with the delete.
     alerts: Vec<(RecordChange, JobWithRecord)>,
 }
 
 impl OwnerFeedHooks {
-    /// What a write of the owner `row` owes the feed and the channels of its record: that the owner
-    /// was added to it, by whoever the row says created it, or removed from it; else by whoever
-    /// `props` are.
-    fn line(&self, row: &PgRow, is_removed: bool, props: &InteractionProps) -> Option<OwedLine> {
-        let OwnerTable {
-            record_type,
-            record_column,
-            owner,
-            ..
-        } = self.of;
-        let project_id = project_of(row, props.tenant_id.as_deref())?;
-        let record = WorkspaceRecord::new(project_id, record_type, id_of(row, record_column));
-        let id = id_of(row, owner.column());
-        if record.project_id.is_empty() || record.id.is_empty() || id.is_empty() {
-            return None;
+    /// What tells of the owners that the table keeps.
+    fn owners(&self) -> OwnersTable {
+        OwnersTable {
+            record_type: self.of.record_type.as_str(),
+            record_column: self.of.record_column,
+            kind: self.of.owner,
         }
-        let says = Says::Owner {
-            kind: owner,
-            id,
-            is_removed,
-        };
-        let creator = row.get("createdByUserId").and_then(Value::as_str);
-        let made_by = creator.filter(|_| !is_removed);
-        Some(OwedLine::new(&record, says, made_by, props))
-    }
-
-    /// Adds a new owner to the record's channels whose rules add its owners, in the background.
-    async fn invite(&self, row: &PgRow) {
-        let messaging = Arc::clone(&self.feeds.workspace_messaging);
-        let record = WorkspaceRecord::new(
-            id_of(row, "projectId"),
-            self.of.record_type,
-            id_of(row, self.of.record_column),
-        );
-        let owners = vec![id_of(row, self.of.owner.column())];
-        let owner = self.of.owner;
-        in_background(async move {
-            match owner {
-                OwnerKind::User => {
-                    let reason = WorkspaceInviteReason::Owners;
-                    messaging.invite_users(&record, &owners, reason).await;
-                }
-                OwnerKind::Team => messaging.invite_teams(&record, &owners).await,
-            }
-        })
-        .await;
     }
 
     /// The changes that a write of `owners` is to alerts, one for each: their on-call rules that
@@ -725,11 +685,7 @@ impl ModelHooks for OwnerFeedHooks {
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        let CreateBy { data, props, .. } = &on_create.create_by;
-        if let Some(line) = self.line(data, false, props) {
-            on_create.create_by.writes.push(Arc::new(line.job()));
-            on_create.carry_forward = CarryForward::new(line);
-        }
+        self.owners().keep_line(on_create);
         let create_by = &on_create.create_by;
         if names_creator_of_new_record(create_by) {
             return Ok(());
@@ -752,12 +708,11 @@ impl ModelHooks for OwnerFeedHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let line = (on_create.carry_forward.take::<OwedLine>())
-            .or_else(|| self.line(&created, false, &on_create.create_by.props));
-        if let Some(line) = line {
-            line.tell(ctx.service, &self.feeds).await;
-        }
-        self.invite(&created).await;
+        let owners = self.owners();
+        owners
+            .tell_added(ctx.service, &self.feeds, on_create, &created)
+            .await;
+        owners.invite(&self.feeds, &created).await;
         // A new record's creator counts as its owner from the start.
         if !names_creator_of_new_record(&on_create.create_by) {
             let owner_id = Uuid::parse_str(&id_of(&created, "_id")).unwrap_or_default();
@@ -783,20 +738,14 @@ impl ModelHooks for OwnerFeedHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
+        let lines = self.owners().lines_of_removed(&rows, &mut delete_by);
         let changes = self.changes_of_alerts(&rows, None).into_iter();
         let alerts: Vec<_> = changes
             .map(|change| (change, change.job(Uuid::new_v4())))
             .collect();
-        let lines: Vec<_> = rows
-            .iter()
-            .filter_map(|row| Some((id_of(row, "_id"), self.line(row, true, &delete_by.props)?)))
-            .collect();
         delete_by
             .jobs
             .extend(alerts.iter().map(|(_, job)| job.clone()));
-        delete_by
-            .jobs
-            .extend(lines.iter().map(|(_, line)| line.job()));
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(DeletedOwnerRows { lines, alerts }),
@@ -812,17 +761,10 @@ impl ModelHooks for OwnerFeedHooks {
         let Some(carried) = on_delete.carry_forward.take::<DeletedOwnerRows>() else {
             return Ok(());
         };
-        for (id, line) in &carried.lines {
-            let is_deleted = deleted_ids
-                .iter()
-                .any(|deleted| deleted.to_string().eq_ignore_ascii_case(id));
-            if is_deleted {
-                line.tell(ctx.service, &self.feeds).await;
-            } else {
-                // Another write removed the owner meanwhile, and tells of it.
-                line.withdraw(ctx.service).await;
-            }
-        }
+        carried
+            .lines
+            .tell(ctx.service, &self.feeds, deleted_ids)
+            .await;
         if deleted_ids.is_empty() {
             return Ok(());
         }

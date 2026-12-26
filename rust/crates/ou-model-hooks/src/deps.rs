@@ -19,6 +19,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::js;
+use crate::record_entries::RecordFeeds;
 use crate::subscriber_messages::StatusPageSubscriberMessagesRelay;
 use crate::webhook_addresses::WebhookAddresses;
 use ou_db_pg::private_user_invitations::PrivateUserInvitationsRelay;
@@ -300,6 +301,12 @@ impl ModelHookDeps {
     pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
         self.app_version = Some(app_version.into());
         self
+    }
+
+    /// What writes the feeds of records and tells their channels.
+    pub(crate) fn record_feeds(&self) -> RecordFeeds {
+        let messaging = Arc::new(self.workspace_messaging.clone());
+        RecordFeeds::new(self.dashboard_url.clone(), messaging)
     }
 
     /// The same, posting to the workspaces through `workspace_messaging`.

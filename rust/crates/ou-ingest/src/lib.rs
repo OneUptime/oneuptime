@@ -9,6 +9,10 @@
 //! - **Phase 3.5 (#13719)**: `ProbeAuthorization` & All 19 `ProbeIngest/*` Route Groups
 //!   (`probe_ingest`), `ServerMonitorIngest` & `IncomingRequestIngest` (`monitor_ingest`).
 
+// The future of a delivery holds everything that follows a new resource, deeper than rustc looks
+// unasked.
+#![recursion_limit = "256"]
+
 pub mod android_log_sessions;
 pub mod auth;
 pub mod aws_firehose_metrics;
