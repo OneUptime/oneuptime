@@ -417,10 +417,17 @@ fn register_core_and_security_executors(
         Arc::clone(&shared.platform),
     );
     ou_ai::owner_notices::register_executors(executors, deps);
+    let watched_tables =
+        crate::data_observability_desk::watched_table_billing(env, &composition.database);
+    ou_domain_platform::tool_import::worker::register_run_job(
+        executors,
+        deps,
+        watched_tables.pays_as_it_goes.clone(),
+    );
     ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
         executors,
         deps,
-        crate::data_observability_desk::watched_table_billing(env, &composition.database),
+        watched_tables,
     );
     ou_domain_security::register_executors_with_code_tasks(
         executors,

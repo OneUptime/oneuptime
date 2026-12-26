@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::Utc;
+use ou_base_api::SubscriptionPlan;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{
     register_model_hooks as register_incident_hooks, IncidentsHookDeps,
 };
+use ou_domain_platform::data_observability::watched_tables::PaysAsItGoes;
 use ou_domain_platform::tool_import::http::{CatalogTransport, RealPacer};
 use ou_domain_platform::tool_import::runs::{self, ExecuteDeps, ExecuteOutcome, RunSettings};
 use ou_domain_platform::tool_import::types::{
@@ -158,7 +160,7 @@ impl ImportWorld {
             .ok_or("the importer is a member")?;
         Ok(runs::get_run(
             &self.pool,
-            &RbacEngine::new(),
+            &RbacEngine::new().with_billing_enabled(self.deps.settings.billing_enabled),
             &self.deps.settings,
             &props,
             &project_id,
@@ -219,6 +221,27 @@ impl ImportWorld {
         let (_, plan) = self.read(snapshot).await?;
         let offered = plan.items.into_iter().filter(|item| item.is_selectable);
         Ok(offered.map(|item| item.key).collect())
+    }
+
+    /// Has the server bill its projects from now on: this one is on the Free plan, and `pays`
+    /// says whether it has a way to pay.
+    pub(crate) async fn bills(&mut self, pays: Arc<dyn PaysAsItGoes>) -> TestResult {
+        let settings = &mut self.deps.settings;
+        settings.billing_enabled = true;
+        settings.free_plan_active_monitor_limit = 10;
+        settings.subscription_plans = vec![SubscriptionPlan {
+            name: "Free".to_string(),
+            monthly_plan_id: "free-monthly".to_string(),
+            yearly_plan_id: "free-yearly".to_string(),
+        }];
+        settings.pays_as_it_goes = Some(pays);
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderPlanId" = 'free-monthly' WHERE "_id" = $1"#,
+        )
+        .bind(self.project_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Gives the project the statuses and severities that its monitors need.
