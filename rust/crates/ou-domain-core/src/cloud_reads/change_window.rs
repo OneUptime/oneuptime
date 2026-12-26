@@ -29,6 +29,35 @@ pub const CLOUD_CHANGE_MAX_LOOK_BACK_HOURS: i64 = 24;
 /// Changes remembered per place at most; the oldest go first (`CLOUD_CHANGE_RECENT_IDS_MAX`).
 pub const CLOUD_CHANGE_RECENT_IDS_MAX: usize = 500;
 
+/// What an investigation reads of a connection's accounts before it starts: the time it looks at,
+/// of the accounts its resources are in. It moves no cursor ([`super::look_back`]).
+#[derive(Debug, Clone)]
+pub(super) struct LookBack {
+    /// Read from here, and not from the cursors.
+    pub(super) since: DateTime<Utc>,
+    /// Read to here.
+    pub(super) until: DateTime<Utc>,
+    /// The accounts to read.
+    pub(super) places: Vec<LookBackPlace>,
+}
+
+/// An account that a look back reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LookBackPlace {
+    /// The AWS account, the Azure subscription or the Google Cloud project.
+    pub(super) account_id: String,
+    /// The Regions its resources are in; without one, every Region the account is read in.
+    pub(super) regions: Vec<String>,
+}
+
+impl LookBack {
+    /// The place of an account; none when it is not to be read.
+    pub(super) fn place(&self, account_id: &str) -> Option<&LookBackPlace> {
+        let mut places = self.places.iter();
+        places.find(|place| place.account_id.eq_ignore_ascii_case(account_id))
+    }
+}
+
 /// The order a log lists its changes in (`CloudChangeLogOrder`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogOrder {
