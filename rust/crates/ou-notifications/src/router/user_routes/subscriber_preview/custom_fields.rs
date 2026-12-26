@@ -65,8 +65,7 @@ struct CustomField {
 pub(super) struct CustomFields(Vec<CustomField>);
 
 impl CustomFields {
-    /// The fields of the project, each with what the incident holds for it, and by its name alone
-    /// what it holds (`stored`, its `customFields`) for a field the project no longer has.
+    /// What the incident holds (`stored`, its `customFields`), in the fields of its project.
     pub(super) async fn read(
         pool: &PgPool,
         project_id: Uuid,
@@ -77,12 +76,19 @@ impl CustomFields {
             .fetch_all(pool)
             .await
             .map_err(database)?;
+        Ok(Self::of(definitions, stored))
+    }
+
+    /// The fields of the project, each with what the incident holds for it, and by its name alone
+    /// what it holds for a field the project no longer has. One that a template places by a second
+    /// key is there under each of the two.
+    fn of(definitions: Vec<Definition>, stored: &Map<String, Value>) -> Self {
         let by_name = stored.iter().map(|(name, value)| CustomField {
             name: name.clone(),
             value: Some(value.clone()),
             ..CustomField::default()
         });
-        let defined = definitions
+        let defined: Vec<CustomField> = definitions
             .into_iter()
             .map(|(name, key, field_type, is_included)| {
                 let name = name.unwrap_or_default();
@@ -96,8 +102,10 @@ impl CustomFields {
                     is_included,
                     name,
                 }
-            });
-        Ok(Self(by_name.chain(defined).collect()))
+            })
+            .collect();
+        let by_second_key = under_second_keys(&defined);
+        Self(by_name.chain(by_second_key).chain(defined).collect())
     }
 
     /// The rows of OneUptime's own email (`Partials/IncidentCustomFieldRows.hbs`): the included
@@ -135,6 +143,27 @@ impl CustomFields {
             }
         }
     }
+}
+
+/// Those of `fields` that a template places by a second key as well (`second_custom_field_keys`),
+/// under that key: no message of OneUptime's own carries them so.
+fn under_second_keys(fields: &[CustomField]) -> Vec<CustomField> {
+    let second_keys = ou_db_pg::key_from_name::second_custom_field_keys(
+        fields
+            .iter()
+            .filter_map(|field| Some((field.name.as_str(), field.variable_key.as_deref()?))),
+    );
+    fields
+        .iter()
+        .filter_map(|field| {
+            let second_key = second_keys.get(field.variable_key.as_ref()?)?;
+            Some(CustomField {
+                variable_key: Some(second_key.clone()),
+                is_included: false,
+                ..field.clone()
+            })
+        })
+        .collect()
 }
 
 /// A field's value in words.
@@ -313,6 +342,29 @@ fn calendar_date(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The field was saved with a gap for every letter with an accent (#18683).
+    #[test]
+    fn a_template_places_a_field_by_its_key_and_by_the_one_its_name_gives() {
+        let definition = |name: &str, key: &str| -> Definition {
+            let kind = Some("Number".to_owned());
+            (Some(name.to_owned()), Some(key.to_owned()), kind, true)
+        };
+        let definitions = vec![definition("Größe", "gr_e"), definition("Seats", "seats")];
+        let stored = Map::from_iter([("Größe".to_owned(), json!(4))]);
+        let fields = CustomFields::of(definitions, &stored);
+        let zones = ["UTC".to_owned()];
+        let mut values = TemplateValues::default();
+        let english = ServerTranslator::for_reader(Some("en"));
+        fields.set_in(&mut values, &zones, &english);
+        let template = "{{incident.customFields.gr_e}} {{customFields.grosse}}";
+        assert_eq!(values.in_text(template, ""), "4 4");
+        // OneUptime's own email holds it once.
+        assert_eq!(
+            fields.rows(&zones),
+            [json!({ "title": "Größe", "plainText": "4" })]
+        );
+    }
 
     #[test]
     fn a_value_is_put_in_words() {

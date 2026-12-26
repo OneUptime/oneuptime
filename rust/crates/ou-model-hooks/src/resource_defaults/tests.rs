@@ -18,27 +18,6 @@ fn test_domain_detection_matches_rfc_reserved_names() {
 }
 
 #[test]
-fn custom_field_variable_key_generation_and_deduplication() {
-    assert_eq!(
-        make_custom_field_variable_key("Terraform E2E Incident Field"),
-        "terraform_e2e_incident_field"
-    );
-    assert_eq!(
-        make_custom_field_variable_key("  ---Expected / Resolution!  "),
-        "expected_resolution"
-    );
-    assert_eq!(make_custom_field_variable_key("!!!"), "field");
-
-    let mut existing = HashSet::new();
-    existing.insert("severity_note".to_string());
-    existing.insert("severity_note_2".to_string());
-    assert_eq!(
-        make_unique_variable_key("severity_note", &existing),
-        "severity_note_3"
-    );
-}
-
-#[test]
 fn format_number_with_prefix_handles_custom_and_default_prefixes() {
     assert_eq!(format_number_with_prefix(None, 7), "#7");
     assert_eq!(format_number_with_prefix(Some("  "), 7), "#7");
@@ -1042,11 +1021,6 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
     assert!(order_is_unset(&only("order", json!(-5))));
     assert!(!order_is_unset(&only("order", json!(3))));
     assert!(order_is_unset(&only("order", json!(""))));
-    let long_key = make_custom_field_variable_key(&"a".repeat(90));
-    assert!(long_key.len() <= 64);
-    let mut existing = HashSet::new();
-    existing.insert(long_key.clone());
-    assert!(make_unique_variable_key(&long_key, &existing).ends_with("_2"));
 
     assert_eq!(
         CustomDomainTableKind::StatusPage.example_subdomain(),

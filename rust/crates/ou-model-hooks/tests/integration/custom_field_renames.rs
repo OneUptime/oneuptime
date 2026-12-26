@@ -513,3 +513,40 @@ async fn a_renamed_monitor_field_is_still_copied_by_the_fields_that_copy_it() ->
     assert_eq!(copied, [json!({"Monitor tier": "Silver"})]);
     Ok(())
 }
+
+/// A template places an incident's field by its key (#18683).
+#[tokio::test]
+async fn a_new_fields_key_spells_out_its_name_and_is_no_other_fields() -> TestResult {
+    let records = ou_testkit::or_skip!(Records::new().await?);
+    let world = &records.world;
+    let fields = "IncidentCustomField";
+    for (name, key) in [
+        ("Größe", "grosse"),
+        ("Numéro client", "numero_client"),
+        ("Ｆｕｌｌ Ｗｉｄｔｈ", "full_width"),
+        ("影响", "field"),
+        ("Влияние", "field_2"),
+    ] {
+        let field = records.add_field(fields, name).await?;
+        assert_eq!(
+            world.row(fields, field).await?["variableKey"],
+            key,
+            "{name}"
+        );
+        // It is the field's for good.
+        records.rename(fields, field, &format!("{name} 2")).await?;
+        assert_eq!(
+            world.row(fields, field).await?["variableKey"],
+            key,
+            "{name}"
+        );
+    }
+
+    // One saved with a gap for its accent keeps its key, and answers to `priorite` as well.
+    let gapped = json!({"name": "Priorité", "customFieldType": "Text", "variableKey": "priorit"});
+    let gapped = world.insert(fields, gapped).await?;
+    let new = records.add_field(fields, "Priorite").await?;
+    let keys = world.stored(fields, "variableKey", &[gapped, new]).await?;
+    assert_eq!(keys, [json!("priorit"), json!("priorite_2")]);
+    Ok(())
+}
