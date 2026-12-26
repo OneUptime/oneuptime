@@ -10,6 +10,8 @@ mod rum_recordings;
 mod scrub_rule_keys;
 
 use ou_db_ch::ClickHouseClient;
+use ou_domain_core::device_management;
+use ou_domain_platform::security_data_hooks::slo_left_open;
 use ou_domain_platform::security_event_rows::project_retention_days;
 use ou_model_hooks::rum_application::{put_page_paths_right, SETTINGS_WITH_PAGE_PATHS};
 use ou_model_hooks::{link_older_monitors, DashboardUrl};
@@ -78,8 +80,27 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         "Repair:MetricsOfPrivateRecordsSayNoneOfTheirFields" => {
             Some(private_metrics::leave_what_they_tell(deps).await)
         }
+        "Repair:NothingUnwatchedStaysOpen" => Some(close_what_is_unwatched(deps).await),
         _ => None,
     }
+}
+
+/// What SLOs that are not evaluated any more, and device management connections that are off or
+/// deleted, still have open is closed by the workers: servers before did it once, right after the
+/// change, and left it open when the database did not answer then (#18859).
+async fn close_what_is_unwatched(deps: &ExecutorDeps) -> Result<(), String> {
+    let projects = slo_left_open::queue_what_was_left_open(&deps.pool)
+        .await
+        .map_err(|error| format!("what SLOs have open: {error}"))?;
+    let connections = device_management::queue_what_was_left_open(&deps.pool)
+        .await
+        .map_err(|error| format!("the device management connections: {error}"))?;
+    tracing::info!(
+        projects,
+        connections,
+        "What SLOs and device management connections had left open when nothing watched it any more is closed by the workers."
+    );
+    Ok(())
 }
 
 /// The ClickHouse the rows are in.

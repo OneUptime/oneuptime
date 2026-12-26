@@ -9,12 +9,15 @@
 //!   (`security_case_ai_hold::on_case_opened`), queues the notices of a new case
 //!   (`security_case_notifications`), writes the initial `SecurityCaseFeed` timeline entry, and
 //!   launches matching enabled `SecurityPlaybook`s (`trigger = 'Case Opened'`).
-//! - `on_before_update` / `on_update_success`: tracks status, priority, assignee and team
-//!   changes, applies close/reopen/ack/contain/target stamps via hookless update
+//! - `on_before_update`: works out what a new status, priority, assignee or team changes on each
+//!   case (`CaseChange`). Its close/reopen/ack/contain/target stamps
 //!   (`getDueTimesAfterPriorityChange`, `getContainTargetAfterReopen`, `getTargetBookkeeping`),
-//!   marks AI closes undone on reopen (`SecurityCaseResponseEvents.closeWasReopened`), queues
-//!   source alert closing and notices, writes Node's exact `SecurityCaseFeed` timeline lines and
-//!   colors, and notifies `security_case_ai_hold::on_case_changed` when a held case changes.
+//!   the timeline's line about its status and the closing of its source alerts are written in the
+//!   transaction that changes the case (`CaseChanges`): all of it, or none and no change.
+//! - `on_update_success`: marks AI closes undone on reopen
+//!   (`SecurityCaseResponseEvents.closeWasReopened`), queues notices, writes the lines about the
+//!   priority and the assignee in Node's words and colors, and notifies
+//!   `security_case_ai_hold::on_case_changed` when a held case changes.
 
 use super::common::{
     date_of, date_text, enqueue, id_of, now, object, select, table, text_of, truthy_text_of,
@@ -33,11 +36,12 @@ use crate::security_case_targets::{
     due_times_for_new_case, target_bookkeeping, target_changes_after_update, PriorityTargets,
     TargetMoments, TargetWrite,
 };
-use crate::security_case_values::{CaseValues, StatusChange};
+use crate::security_case_values::{CaseValues, StateRow, StatusChange};
 use crate::security_connections::source_alerts::case_closed_job;
 use crate::security_signals::entities::{merge_security_entities, SecurityEntity};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
@@ -46,8 +50,9 @@ use ou_model_hooks::feed::{team_name, user_text, BLUE_500, GRAY_500, GREEN_500};
 use ou_security::log_parsers::js::{js_number_to_string, js_trim};
 use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Postgres, QueryBuilder};
-use std::collections::HashMap;
+use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// `SecurityCaseFeedEventType.CaseOpened`.
@@ -90,6 +95,8 @@ pub const CASE_TITLE_REQUIRED: &str = "A case needs a title.";
 /// What a case given another verdict is told.
 pub const CASE_VERDICT_REFUSED: &str =
     "Verdict must be True Positive, Benign Positive, False Positive or Undetermined.";
+/// What a change is told that cannot be saved whole.
+pub const CASES_NOT_CHANGED: &str = "Nothing was changed: the statuses and priorities of the project's cases could not be read. Please try again.";
 /// What a case given entities that are not a list is told.
 pub const CASE_ENTITIES_REFUSED: &str = "Entities must be a list of { type, value }.";
 
@@ -429,7 +436,7 @@ fn pick_default_priority(priorities: &[PriorityInfo]) -> Option<&PriorityInfo> {
         .or_else(|| priorities.first())
 }
 
-/// Stamps written hooklessly to one `SecurityCase` row after an update (`SecurityCaseService.recordChanges`).
+/// What a change stamps on its `SecurityCase` row, past the hooks (`SecurityCaseService.recordChanges`).
 #[derive(Debug, Default)]
 struct CaseStamps {
     verdict: Option<Option<String>>,
@@ -459,9 +466,13 @@ impl CaseStamps {
     }
 }
 
-async fn apply_case_stamps_without_hooks(pool: &PgPool, case_id: Uuid, stamps: &CaseStamps) {
+async fn write_case_stamps(
+    connection: &mut PgConnection,
+    case_id: Uuid,
+    stamps: &CaseStamps,
+) -> Result<(), sqlx::Error> {
     if stamps.is_empty() {
-        return;
+        return Ok(());
     }
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(r#"UPDATE "SecurityCase" SET "#);
     let mut sep = qb.separated(", ");
@@ -520,12 +531,8 @@ async fn apply_case_stamps_without_hooks(pool: &PgPool, case_id: Uuid, stamps: &
     }
 
     qb.push(r#" WHERE "_id" = "#).push_bind(case_id);
-    if let Err(error) = qb.build().execute(pool).await {
-        tracing::error!(
-            %error,
-            "SecurityCaseService: could not write stamps for case {case_id}"
-        );
-    }
+    qb.build().execute(connection).await?;
+    Ok(())
 }
 
 /// Marks OneUptime AI's latest `CloseCase` action on `case_id` as undone when a person reopens
@@ -627,10 +634,9 @@ async fn resolve_team_name(service: &PgService, team_id: &str) -> String {
         .unwrap_or_else(|| "a team".to_string())
 }
 
-/// Carried across `on_before_update` -> `on_update_success`.
+/// What an update asks of the cases it writes, and who asks.
 #[derive(Debug)]
-struct CaseUpdateCarry {
-    prior_rows: Vec<PgRow>,
+struct CaseUpdate {
     new_status_id: Option<String>,
     new_priority_id: Option<String>,
     new_assignee_id: Option<Option<String>>,
@@ -639,6 +645,269 @@ struct CaseUpdateCarry {
     closing_note: Option<String>,
     /// `props.user_id` of the update, matching Node's `onUpdate.updateBy.props.userId`.
     actor_user_id: Option<String>,
+    playbook_name: Option<String>,
+    by_oneuptime_ai: bool,
+    by_step_checks: bool,
+}
+
+/// Whether an update that names the record `new` changes the column `column` of `row`.
+fn is_another(new: Option<&str>, row: &PgRow, column: &str) -> bool {
+    !same_id(new, id_of(row, column).as_deref())
+}
+
+/// The name of a status or a priority a case had or has, as its timeline says it.
+fn name_on_timeline(row: Option<&StateRow>) -> &str {
+    row.map(|row| row.name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("an earlier one")
+}
+
+impl CaseUpdate {
+    fn actor(&self) -> Option<&str> {
+        self.actor_user_id.as_deref().filter(|id| !id.is_empty())
+    }
+
+    fn ai_name(&self) -> Option<&'static str> {
+        self.by_oneuptime_ai.then_some("OneUptime AI")
+    }
+
+    /// The status it gives the case `row`, when that is another one than the case has.
+    fn new_status_of(&self, row: &PgRow) -> Option<&str> {
+        let new_id = self.new_status_id.as_deref();
+        new_id.filter(|_| is_another(new_id, row, "securityCaseStatusId"))
+    }
+
+    /// The priority it gives the case `row`, when that is another one than the case has.
+    fn new_priority_of(&self, row: &PgRow) -> Option<&str> {
+        let new_id = self.new_priority_id.as_deref();
+        new_id.filter(|_| is_another(new_id, row, "securityCasePriorityId"))
+    }
+
+    /// Whether it changes the person the case `row` is assigned to.
+    fn changes_assignee_of(&self, row: &PgRow) -> bool {
+        let new = self.new_assignee_id.as_ref();
+        new.is_some_and(|new| is_another(new.as_deref(), row, "assignedToUserId"))
+    }
+
+    /// What it changes of the case `row` at `at`, with the case's project's `values`.
+    fn change_of(&self, row: &PgRow, values: Option<&CaseValues>, at: DateTime<Utc>) -> CaseChange {
+        let mut change = CaseChange::default();
+        if let Some(new_status_id) = self.new_status_of(row) {
+            self.change_status(row, new_status_id, values, at, &mut change);
+        }
+        let old_priority_id = id_of(row, "securityCasePriorityId");
+        let new_priority_id = self.new_priority_of(row);
+        if let (Some(new_id), Some(values)) = (new_priority_id, values) {
+            change.priority_rose = values.is_more_urgent(
+                parse_uuid(Some(new_id)),
+                parse_uuid(old_priority_id.as_deref()),
+            );
+        }
+        let is_given_to_a_person = self.changes_assignee_of(row)
+            && self.new_assignee_id.as_ref().is_some_and(Option::is_some);
+        if is_given_to_a_person && row.get("acknowledgedAt").and_then(date_of).is_none() {
+            change.stamps.acknowledged_at = Some(Some(at));
+        }
+
+        // The response targets (`getTargetChanges`).
+        if let Some(values) = values {
+            let priority_id = self
+                .new_priority_id
+                .as_deref()
+                .or(old_priority_id.as_deref());
+            let priority_targets = values.priority(parse_uuid(priority_id)).map_or_else(
+                PriorityTargets::default,
+                |p| PriorityTargets {
+                    acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
+                    contain_within_in_minutes: p.contain_within_in_minutes,
+                },
+            );
+            change.stamps.targets = target_changes_after_update(
+                &moments_of(row),
+                row.get("nextDueAt").and_then(date_of),
+                row.get("nextTargetCheckAt").and_then(date_of),
+                change.stamps.acknowledged_at,
+                change.stamps.contained_at,
+                change.stamps.closed_at,
+                new_priority_id.is_some().then_some(change.priority_rose),
+                &priority_targets,
+                is_setup_test_case(row),
+                at,
+            );
+        }
+        change
+    }
+
+    /// What the status `new_status_id` changes of the case `row`: its stamps, and the line that
+    /// tells of it.
+    fn change_status(
+        &self,
+        row: &PgRow,
+        new_status_id: &str,
+        values: Option<&CaseValues>,
+        at: DateTime<Utc>,
+        change: &mut CaseChange,
+    ) {
+        let old_status = parse_uuid(id_of(row, "securityCaseStatusId").as_deref());
+        let new_status = parse_uuid(Some(new_status_id));
+        let old_verdict = text_of(row, "verdict").map(str::to_string);
+        let requested_verdict = self
+            .requested_verdict
+            .clone()
+            .filter(|verdict| is_valid_verdict(verdict));
+        let moves = values
+            .map(|values| values.status_change(old_status, new_status))
+            .unwrap_or_default();
+        let is_closed_now = values.is_some_and(|values| values.is_closed(new_status));
+        let stamps = &mut change.stamps;
+        let mut verdict_for_line: Option<String> = None;
+
+        if moves.closes {
+            let verdict = requested_verdict
+                .or(old_verdict)
+                .unwrap_or_else(|| "Undetermined".to_string());
+            stamps.verdict = Some(Some(verdict.clone()));
+            stamps.closed_at = Some(Some(at));
+            stamps.closed_by_user_id = Some(parse_uuid(self.actor()));
+            stamps.next_step_check_at = Some(None);
+            if truthy_text_of(row, "aiResponseState").is_some() {
+                stamps.ai_response_state = Some(Some("Finished".to_string()));
+            }
+            stamps.ai_next_look_at = Some(None);
+            if self.by_oneuptime_ai {
+                stamps.ai_closed_at = Some(Some(at));
+            }
+            verdict_for_line = Some(verdict);
+        } else if moves.reopens {
+            stamps.verdict = Some(None);
+            stamps.closed_at = Some(None);
+            stamps.closed_by_user_id = Some(None);
+            if row.get("aiClosedAt").and_then(date_of).is_some() {
+                stamps.ai_closed_at = Some(None);
+                change.reopens_what_ai_closed = true;
+            }
+            if !is_setup_test_case(row) {
+                stamps.next_step_check_at = Some(Some(at));
+            }
+        } else if is_closed_now {
+            verdict_for_line = requested_verdict.or(old_verdict);
+        }
+
+        if moves.acknowledges && row.get("acknowledgedAt").and_then(date_of).is_none() {
+            stamps.acknowledged_at = Some(Some(at));
+        }
+        if moves.contains && row.get("containedAt").and_then(date_of).is_none() {
+            stamps.contained_at = Some(Some(at));
+        }
+
+        change.closes = moves.closes;
+        change.status_line = Some(StatusLine {
+            id: Uuid::new_v4(),
+            markdown: status_changed(
+                name_on_timeline(values.and_then(|values| values.status(old_status))),
+                name_on_timeline(values.and_then(|values| values.status(new_status))),
+                verdict_for_line.as_deref(),
+                Some(moves.reopens),
+                self.playbook_name.as_deref(),
+                self.ai_name(),
+                self.by_step_checks && moves.contains,
+            ),
+            closing_note: self
+                .closing_note
+                .clone()
+                .filter(|note| moves.closes && !note.is_empty()),
+            color: if is_closed_now { GREEN_500 } else { PURPLE_500 },
+        });
+    }
+}
+
+/// The line on a case's timeline about its new status.
+#[derive(Debug)]
+struct StatusLine {
+    id: Uuid,
+    markdown: String,
+    /// What whoever closed the case wrote about it.
+    closing_note: Option<String>,
+    color: &'static str,
+}
+
+/// What an update changes of one case, worked out before it is saved.
+#[derive(Debug, Default)]
+struct CaseChange {
+    stamps: CaseStamps,
+    status_line: Option<StatusLine>,
+    closes: bool,
+    reopens_what_ai_closed: bool,
+    priority_rose: bool,
+}
+
+/// What an update writes of its cases' changes in the transaction that changes them: once a case
+/// is closed it has its closing date, and its timeline the note, whatever happens next.
+#[derive(Debug)]
+struct CaseChanges {
+    by_case: HashMap<Uuid, CaseChange>,
+    actor: Option<Uuid>,
+    at: DateTime<Utc>,
+}
+
+#[async_trait]
+impl WritesWithRecord for CaseChanges {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id", "projectId"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        _before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let id = |column| parse_uuid(id_of(after, column).as_deref());
+        let (Some(case_id), Some(project_id)) = (id("_id"), id("projectId")) else {
+            return Ok(());
+        };
+        let Some(change) = self.by_case.get(&case_id) else {
+            return Ok(());
+        };
+        let failed = |error: sqlx::Error| {
+            DbError::Database(format!("What changes with a security case: {error}"))
+        };
+        write_case_stamps(connection, case_id, &change.stamps)
+            .await
+            .map_err(failed)?;
+        let Some(line) = &change.status_line else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"INSERT INTO "SecurityCaseFeed" (
+                   "_id", "version", "projectId", "securityCaseId", "feedInfoInMarkdown",
+                   "moreInformationInMarkdown", "securityCaseFeedEventType", "displayColor",
+                   "userId", "postedAt", "createdByActorType"
+               ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
+        )
+        .bind(line.id)
+        .bind(project_id)
+        .bind(case_id)
+        .bind(&line.markdown)
+        .bind(&line.closing_note)
+        .bind(EVENT_STATUS_CHANGED)
+        .bind(line.color)
+        .bind(self.actor)
+        .bind(self.at)
+        .execute(connection)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+}
+
+/// Carried across `on_before_update` -> `on_update_success`.
+#[derive(Debug)]
+struct CaseUpdateCarry {
+    prior_rows: Vec<PgRow>,
+    update: CaseUpdate,
+    values: HashMap<Uuid, CaseValues>,
+    changes: Arc<CaseChanges>,
 }
 
 struct CaseChangeContext<'a> {
@@ -646,19 +915,7 @@ struct CaseChangeContext<'a> {
     row: &'a PgRow,
     project_id: &'a str,
     case_id: &'a str,
-    carry: &'a CaseUpdateCarry,
-    playbook_name: Option<&'a str>,
-    by_oneuptime_ai: bool,
-    by_step_checks: bool,
-}
-
-struct AssigneeChangeInput<'a> {
-    old_user_id: Option<&'a str>,
-    old_team_id: Option<&'a str>,
-    old_acked_at: Option<DateTime<Utc>>,
-    user_changed: bool,
-    team_changed: bool,
-    actor_str: Option<&'a str>,
+    update: &'a CaseUpdate,
 }
 
 /// Model hooks for `SecurityCase` (`SecurityCaseService.ts`).
@@ -729,210 +986,55 @@ impl SecurityCaseHooks {
         enqueue(self.deps.postgres.as_ref(), &job, &what).await;
     }
 
-    async fn read_values<'a>(
-        &self,
-        project_id: &str,
-        values_by_project: &'a mut HashMap<String, CaseValues>,
-    ) -> Option<&'a CaseValues> {
-        let (Some(pool), Some(project_uuid)) =
-            (self.deps.postgres.as_ref(), parse_uuid(Some(project_id)))
-        else {
-            return None;
+    /// The statuses and priorities of the projects that `rows` are of. Without them nothing is
+    /// saved: a case would be closed without a closing date, and its alerts would stay open.
+    async fn values_of(&self, rows: &[PgRow]) -> Result<HashMap<Uuid, CaseValues>, DbError> {
+        let mut values = HashMap::new();
+        let Some(pool) = self.deps.postgres.as_ref() else {
+            return Ok(values);
         };
-        if !values_by_project.contains_key(project_id) {
-            match CaseValues::read(pool, project_uuid).await {
-                Ok(values) => {
-                    values_by_project.insert(project_id.to_string(), values);
-                }
-                Err(error) => {
-                    tracing::error!(
-                        %error,
-                        "SecurityCaseService: could not read case values of project {project_id}"
-                    );
-                    return None;
-                }
-            }
+        let projects: BTreeSet<Uuid> = rows
+            .iter()
+            .filter_map(|row| parse_uuid(id_of(row, "projectId").as_deref()))
+            .collect();
+        for project_id in projects {
+            let read = CaseValues::read(pool, project_id).await.map_err(|error| {
+                tracing::error!(
+                    %error,
+                    "SecurityCaseService: could not read case values of project {project_id}"
+                );
+                DbError::ServiceUnavailable(CASES_NOT_CHANGED.to_string())
+            })?;
+            values.insert(project_id, read);
         }
-        values_by_project.get(project_id)
+        Ok(values)
     }
 
-    async fn record_status_change(
+    async fn record_assignee_change(
         &self,
         ctx: &CaseChangeContext<'_>,
-        new_status_str: &str,
-        values: Option<&CaseValues>,
-        stamps: &mut CaseStamps,
-        current_now: DateTime<Utc>,
+        user_changed: bool,
+        team_changed: bool,
     ) {
         let CaseChangeContext {
             service,
             row,
             project_id,
             case_id,
-            carry,
-            playbook_name,
-            by_oneuptime_ai,
-            by_step_checks,
+            update,
         } = *ctx;
-        let ai_name = by_oneuptime_ai.then_some("OneUptime AI");
-        let actor_str = carry.actor_user_id.as_deref().filter(|s| !s.is_empty());
-        let actor_uuid = parse_uuid(actor_str);
-        let project_uuid = parse_uuid(Some(project_id));
-        let case_uuid = parse_uuid(Some(case_id));
-        let old_status_id = id_of(row, "securityCaseStatusId");
-        let old_verdict = text_of(row, "verdict").map(str::to_string);
-        let old_acked_at = row.get("acknowledgedAt").and_then(date_of);
-        let old_contained_at = row.get("containedAt").and_then(date_of);
-        let old_ai_response_state = truthy_text_of(row, "aiResponseState").map(str::to_string);
-        let old_ai_closed_at = row.get("aiClosedAt").and_then(date_of);
-        let is_setup_test = is_setup_test_case(row);
-
-        let old_uuid = parse_uuid(old_status_id.as_deref());
-        let new_uuid = parse_uuid(Some(new_status_str));
-        let change = values
-            .map(|v| v.status_change(old_uuid, new_uuid))
-            .unwrap_or_default();
-        let is_closed_now = values.is_some_and(|v| v.is_closed(new_uuid));
-        let mut verdict_for_line: Option<String> = None;
-
-        if change.closes {
-            let verdict = carry
-                .requested_verdict
-                .as_deref()
-                .filter(|v| is_valid_verdict(v))
-                .map(str::to_string)
-                .or_else(|| old_verdict.clone())
-                .unwrap_or_else(|| "Undetermined".to_string());
-            stamps.verdict = Some(Some(verdict.clone()));
-            stamps.closed_at = Some(Some(current_now));
-            stamps.closed_by_user_id = Some(actor_uuid);
-            stamps.next_step_check_at = Some(None);
-            if old_ai_response_state.is_some() {
-                stamps.ai_response_state = Some(Some("Finished".to_string()));
-            }
-            stamps.ai_next_look_at = Some(None);
-            if by_oneuptime_ai {
-                stamps.ai_closed_at = Some(Some(current_now));
-            }
-            verdict_for_line = Some(verdict);
-        } else if change.reopens {
-            stamps.verdict = Some(None);
-            stamps.closed_at = Some(None);
-            stamps.closed_by_user_id = Some(None);
-            if old_ai_closed_at.is_some() {
-                stamps.ai_closed_at = Some(None);
-                if let (Some(pool), Some(p), Some(c)) =
-                    (self.deps.postgres.as_ref(), project_uuid, case_uuid)
-                {
-                    record_ai_close_reopened(pool, p, c, actor_uuid, current_now).await;
-                }
-            }
-            if !is_setup_test {
-                stamps.next_step_check_at = Some(Some(current_now));
-            }
-        } else if is_closed_now {
-            verdict_for_line = carry
-                .requested_verdict
-                .as_deref()
-                .filter(|v| is_valid_verdict(v))
-                .map(str::to_string)
-                .or(old_verdict);
-        }
-
-        if change.acknowledges && old_acked_at.is_none() {
-            stamps.acknowledged_at = Some(Some(current_now));
-        }
-        if change.contains && old_contained_at.is_none() {
-            stamps.contained_at = Some(Some(current_now));
-        }
-
-        let from_name = values
-            .and_then(|v| v.status(old_uuid))
-            .map(|s| s.name.as_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("an earlier one");
-        let to_name = values
-            .and_then(|v| v.status(new_uuid))
-            .map(|s| s.name.as_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("an earlier one");
-
-        let md = status_changed(
-            from_name,
-            to_name,
-            verdict_for_line.as_deref(),
-            Some(change.reopens),
-            playbook_name,
-            ai_name,
-            by_step_checks && change.contains,
-        );
-        let more_info = if change.closes {
-            carry.closing_note.as_deref()
-        } else {
-            None
-        };
-        create_security_case_feed_item(
-            service,
-            &SecurityCaseFeedItem {
-                project_id,
-                security_case_id: case_id,
-                feed_info_in_markdown: &md,
-                event_type: EVENT_STATUS_CHANGED,
-                more_information_in_markdown: more_info,
-                display_color: Some(if is_closed_now { GREEN_500 } else { PURPLE_500 }),
-                user_id: actor_str,
-                posted_at: None,
-            },
-        )
-        .await;
-
-        if change.closes {
-            if let Some(pool) = self.deps.postgres.as_ref() {
-                let what = format!(
-                    "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
-                );
-                enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
-            }
-        }
-    }
-
-    async fn record_assignee_change(
-        &self,
-        ctx: &CaseChangeContext<'_>,
-        change: &AssigneeChangeInput<'_>,
-        stamps: &mut CaseStamps,
-        current_now: DateTime<Utc>,
-    ) {
-        let CaseChangeContext {
-            service,
-            project_id,
-            case_id,
-            carry,
-            playbook_name,
-            ..
-        } = *ctx;
-        let AssigneeChangeInput {
-            old_user_id,
-            old_team_id,
-            old_acked_at,
-            user_changed,
-            team_changed,
-            actor_str,
-        } = *change;
+        let actor = update.actor();
+        let playbook_name = update.playbook_name.as_deref();
         let effective_user = if user_changed {
-            carry.new_assignee_id.clone().flatten()
+            update.new_assignee_id.clone().flatten()
         } else {
-            old_user_id.map(str::to_string)
+            id_of(row, "assignedToUserId")
         };
         let effective_team = if team_changed {
-            carry.new_team_id.clone().flatten()
+            update.new_team_id.clone().flatten()
         } else {
-            old_team_id.map(str::to_string)
+            id_of(row, "assignedToTeamId")
         };
-
-        if user_changed && effective_user.is_some() && old_acked_at.is_none() {
-            stamps.acknowledged_at = Some(Some(current_now));
-        }
 
         let notify_user = effective_user.as_deref().filter(|_| user_changed);
         let notify_team = effective_team.as_deref().filter(|_| team_changed);
@@ -941,7 +1043,7 @@ impl SecurityCaseHooks {
             case_id,
             notify_user,
             notify_team,
-            actor_str,
+            actor,
             playbook_name,
         )
         .await;
@@ -968,193 +1070,102 @@ impl SecurityCaseHooks {
                 event_type: EVENT_ASSIGNEE_CHANGED,
                 more_information_in_markdown: None,
                 display_color: Some(GRAY_500),
-                user_id: actor_str,
+                user_id: actor,
                 posted_at: None,
             },
         )
         .await;
     }
 
-    /// Records one updated case's stamps, target updates, timeline lines, notices, source alert
-    /// closing, and AI-hold reaction (`SecurityCaseService.recordChanges`).
+    /// Records what follows one case's `change` once it is saved: that its line is there, AI's
+    /// close undone, the lines and notices about its priority and its assignee, and the reaction
+    /// of an AI hold (`SecurityCaseService.recordChanges`).
     async fn record_case_changes(
         &self,
         ctx: &CaseChangeContext<'_>,
-        values_by_project: &mut HashMap<String, CaseValues>,
+        change: &CaseChange,
+        values: Option<&CaseValues>,
     ) {
         let CaseChangeContext {
             service,
             row,
             project_id,
             case_id,
-            carry,
-            playbook_name,
-            by_oneuptime_ai,
-            by_step_checks,
+            update,
         } = *ctx;
         let current_now = now();
-        let ai_name = by_oneuptime_ai.then_some("OneUptime AI");
-        let actor_str = carry.actor_user_id.as_deref().filter(|s| !s.is_empty());
+        let actor_str = update.actor();
         let actor_uuid = parse_uuid(actor_str);
-        let project_uuid = parse_uuid(Some(project_id));
-        let case_uuid = parse_uuid(Some(case_id));
-        let values = self
-            .read_values(project_id, values_by_project)
-            .await
-            .cloned();
+        let playbook_name = update.playbook_name.as_deref();
+        let records = (
+            self.deps.postgres.as_ref(),
+            parse_uuid(Some(project_id)),
+            parse_uuid(Some(case_id)),
+        );
 
-        let mut stamps = CaseStamps::default();
-        let old_status_id = id_of(row, "securityCaseStatusId");
-        let old_priority_id = id_of(row, "securityCasePriorityId");
-        let old_user_id = id_of(row, "assignedToUserId");
-        let old_team_id = id_of(row, "assignedToTeamId");
-        let old_acked_at = row.get("acknowledgedAt").and_then(date_of);
-        let old_ai_hold_outcome = truthy_text_of(row, "aiHoldOutcome").map(str::to_string);
-        let is_setup_test = is_setup_test_case(row);
-
-        let status_changed_now = carry
-            .new_status_id
-            .as_deref()
-            .is_some_and(|new_id| !same_id(Some(new_id), old_status_id.as_deref()));
-
-        if status_changed_now {
-            if let Some(new_status_str) = carry.new_status_id.as_deref() {
-                self.record_status_change(
-                    ctx,
-                    new_status_str,
-                    values.as_ref(),
-                    &mut stamps,
-                    current_now,
-                )
+        if let Some(line) = &change.status_line {
+            service
+                .announce_insert("SecurityCaseFeed", &[line.id])
                 .await;
-            }
+        }
+        if let ((Some(pool), Some(p), Some(c)), true) = (records, change.reopens_what_ai_closed) {
+            record_ai_close_reopened(pool, p, c, actor_uuid, current_now).await;
         }
 
-        let priority_changed_now = carry
-            .new_priority_id
-            .as_deref()
-            .is_some_and(|new_id| !same_id(Some(new_id), old_priority_id.as_deref()));
-        let mut priority_rose = false;
-
-        if priority_changed_now {
-            if let Some(new_priority_str) = carry.new_priority_id.as_deref() {
-                let old_uuid = parse_uuid(old_priority_id.as_deref());
-                let new_uuid = parse_uuid(Some(new_priority_str));
-                priority_rose = values
-                    .as_ref()
-                    .is_some_and(|v| v.is_more_urgent(new_uuid, old_uuid));
-                if priority_rose {
-                    self.queue_reached_priority(project_id, case_id, actor_str)
-                        .await;
-                }
-                let from_name = values
-                    .as_ref()
-                    .and_then(|v| v.priority(old_uuid))
-                    .map(|p| p.name.as_str())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or("an earlier one");
-                let to_name = values
-                    .as_ref()
-                    .and_then(|v| v.priority(new_uuid))
-                    .map(|p| p.name.as_str())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or("an earlier one");
-                let md = priority_changed(from_name, to_name, playbook_name, ai_name);
-                create_security_case_feed_item(
-                    service,
-                    &SecurityCaseFeedItem {
-                        project_id,
-                        security_case_id: case_id,
-                        feed_info_in_markdown: &md,
-                        event_type: EVENT_PRIORITY_CHANGED,
-                        more_information_in_markdown: None,
-                        display_color: Some(ORANGE_500),
-                        user_id: actor_str,
-                        posted_at: None,
-                    },
-                )
-                .await;
+        if let Some(new_priority_id) = update.new_priority_of(row) {
+            if change.priority_rose {
+                self.queue_reached_priority(project_id, case_id, actor_str)
+                    .await;
             }
-        }
-
-        let user_changed = carry
-            .new_assignee_id
-            .as_ref()
-            .is_some_and(|new| !same_id(new.as_deref(), old_user_id.as_deref()));
-        let team_changed = carry
-            .new_team_id
-            .as_ref()
-            .is_some_and(|new| !same_id(new.as_deref(), old_team_id.as_deref()));
-        let assigned_to_person_now =
-            user_changed && carry.new_assignee_id.as_ref().is_some_and(Option::is_some);
-
-        if user_changed || team_changed {
-            self.record_assignee_change(
-                ctx,
-                &AssigneeChangeInput {
-                    old_user_id: old_user_id.as_deref(),
-                    old_team_id: old_team_id.as_deref(),
-                    old_acked_at,
-                    user_changed,
-                    team_changed,
-                    actor_str,
+            let priority = |id: Option<&str>| values.and_then(|v| v.priority(parse_uuid(id)));
+            let old_priority_id = id_of(row, "securityCasePriorityId");
+            let md = priority_changed(
+                name_on_timeline(priority(old_priority_id.as_deref())),
+                name_on_timeline(priority(Some(new_priority_id))),
+                playbook_name,
+                update.ai_name(),
+            );
+            create_security_case_feed_item(
+                service,
+                &SecurityCaseFeedItem {
+                    project_id,
+                    security_case_id: case_id,
+                    feed_info_in_markdown: &md,
+                    event_type: EVENT_PRIORITY_CHANGED,
+                    more_information_in_markdown: None,
+                    display_color: Some(ORANGE_500),
+                    user_id: actor_str,
+                    posted_at: None,
                 },
-                &mut stamps,
-                current_now,
             )
             .await;
         }
 
-        // Compute response target updates (`getTargetChanges`).
-        if let Some(ref v) = values {
-            let effective_priority_id = parse_uuid(
-                carry
-                    .new_priority_id
-                    .as_deref()
-                    .or(old_priority_id.as_deref()),
-            );
-            let priority_targets =
-                v.priority(effective_priority_id)
-                    .map_or_else(PriorityTargets::default, |p| PriorityTargets {
-                        acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
-                        contain_within_in_minutes: p.contain_within_in_minutes,
-                    });
-            let held = moments_of(row);
-            stamps.targets = target_changes_after_update(
-                &held,
-                row.get("nextDueAt").and_then(date_of),
-                row.get("nextTargetCheckAt").and_then(date_of),
-                stamps.acknowledged_at,
-                stamps.contained_at,
-                stamps.closed_at,
-                priority_changed_now.then_some(priority_rose),
-                &priority_targets,
-                is_setup_test,
-                current_now,
-            );
+        let user_changed = update.changes_assignee_of(row);
+        let team_changed = update
+            .new_team_id
+            .as_ref()
+            .is_some_and(|new| is_another(new.as_deref(), row, "assignedToTeamId"));
+        if user_changed || team_changed {
+            self.record_assignee_change(ctx, user_changed, team_changed)
+                .await;
         }
 
-        if let (Some(pool), Some(c)) = (self.deps.postgres.as_ref(), case_uuid) {
-            apply_case_stamps_without_hooks(pool, c, &stamps).await;
-        }
-
-        if old_ai_hold_outcome.as_deref() == Some(AiHoldOutcome::Holding.as_str()) {
-            if let (Some(pool), Some(p), Some(c)) =
-                (self.deps.postgres.as_ref(), project_uuid, case_uuid)
-            {
+        if truthy_text_of(row, "aiHoldOutcome") == Some(AiHoldOutcome::Holding.as_str()) {
+            if let (Some(pool), Some(p), Some(c)) = records {
                 let is_persons_change = actor_uuid.is_some()
                     && playbook_name.is_none()
-                    && !by_oneuptime_ai
-                    && !by_step_checks;
+                    && !update.by_oneuptime_ai
+                    && !update.by_step_checks;
                 security_case_ai_hold::on_case_changed(
                     pool,
                     service,
                     p,
                     c,
                     is_persons_change.then_some(actor_uuid).flatten(),
-                    assigned_to_person_now,
-                    status_changed_now,
-                    priority_rose,
+                    user_changed && update.new_assignee_id.as_ref().is_some_and(Option::is_some),
+                    change.status_line.is_some(),
+                    change.priority_rose,
                     current_now,
                 )
                 .await;
@@ -1603,6 +1614,7 @@ impl ModelHooks for SecurityCaseHooks {
         if prior_rows.is_empty() {
             return Ok(OnUpdate::new(update_by));
         }
+        let values = self.values_of(&prior_rows).await?;
 
         let requested_verdict = update_by
             .data
@@ -1614,19 +1626,54 @@ impl ModelHooks for SecurityCaseHooks {
             .get("closingNote")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let actor_user_id = update_by.props.user_id.clone();
+        let props = &update_by.misc_data_props;
+        let is_set = |key: &str| props.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let update = CaseUpdate {
+            new_status_id,
+            new_priority_id,
+            new_assignee_id,
+            new_team_id,
+            requested_verdict,
+            closing_note,
+            actor_user_id: update_by.props.user_id.clone(),
+            playbook_name: truthy_text_of(props, PLAYBOOK_NAME_KEY).map(str::to_string),
+            by_oneuptime_ai: is_set(AI_ACTOR_KEY),
+            by_step_checks: is_set(CONTAINED_BY_CHECKS_KEY),
+        };
+
+        let at = now();
+        let mut by_case = HashMap::new();
+        for row in &prior_rows {
+            let (Some(project_id), Some(case_id)) = (id_of(row, "projectId"), id_of(row, "_id"))
+            else {
+                continue;
+            };
+            let (Some(project), Some(case)) =
+                (parse_uuid(Some(&project_id)), parse_uuid(Some(&case_id)))
+            else {
+                continue;
+            };
+            let change = update.change_of(row, values.get(&project), at);
+            if change.closes {
+                let job = case_closed_job(&project_id, &case_id);
+                update_by.jobs.insert(case, job);
+            }
+            by_case.insert(case, change);
+        }
+        let changes = Arc::new(CaseChanges {
+            by_case,
+            actor: parse_uuid(update.actor()),
+            at,
+        });
+        update_by.writes.push(Arc::<CaseChanges>::clone(&changes));
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(CaseUpdateCarry {
                 prior_rows,
-                new_status_id,
-                new_priority_id,
-                new_assignee_id,
-                new_team_id,
-                requested_verdict,
-                closing_note,
-                actor_user_id,
+                update,
+                values,
+                changes,
             }),
         ))
     }
@@ -1635,50 +1682,33 @@ impl ModelHooks for SecurityCaseHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(carry) = on_update.carry_forward.take::<CaseUpdateCarry>() else {
             return Ok(());
         };
-        let playbook_name = on_update
-            .update_by
-            .misc_data_props
-            .get(PLAYBOOK_NAME_KEY)
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string);
-        let by_oneuptime_ai = on_update
-            .update_by
-            .misc_data_props
-            .get(AI_ACTOR_KEY)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let by_step_checks = on_update
-            .update_by
-            .misc_data_props
-            .get(CONTAINED_BY_CHECKS_KEY)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let mut values_by_project: HashMap<String, CaseValues> = HashMap::new();
-
         for row in &carry.prior_rows {
             let (Some(project_id), Some(case_id)) = (id_of(row, "projectId"), id_of(row, "_id"))
             else {
                 continue;
             };
+            let change = parse_uuid(Some(&case_id))
+                .filter(|case| updated_ids.contains(case))
+                .and_then(|case| carry.changes.by_case.get(&case));
+            let Some(change) = change else {
+                continue;
+            };
+            let values = parse_uuid(Some(&project_id)).and_then(|id| carry.values.get(&id));
             self.record_case_changes(
                 &CaseChangeContext {
                     service: ctx.service,
                     row,
                     project_id: &project_id,
                     case_id: &case_id,
-                    carry: &carry,
-                    playbook_name: playbook_name.as_deref(),
-                    by_oneuptime_ai,
-                    by_step_checks,
+                    update: &carry.update,
                 },
-                &mut values_by_project,
+                change,
+                values,
             )
             .await;
         }

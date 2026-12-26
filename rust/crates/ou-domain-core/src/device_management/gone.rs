@@ -13,8 +13,13 @@
 //! Deleted, its devices go with it, their hosts are let go, and a monitor that read it alone
 //! has nothing left to read: what it had open is resolved, and it is turned off.
 //!
-//! What a person set to stay open until they close it stays open. Nothing here fails the
-//! change that turned the connection off or deleted it.
+//! What a person set to stay open until they close it stays open. The server that turned the
+//! connection off or deleted it does all of this right after, and what it could not do is left to
+//! the job [`CLOSE_WHAT_IS_LEFT_JOB`], which goes with the change ([`ou_workers::after_a_change`]).
+//! It closes what the servers before left open too, once after an upgrade
+//! ([`queue_what_was_left_open`]).
+//! Only the hosts are let go before a delete, which is refused when that fails: once the devices
+//! are gone, nothing says which hosts were theirs.
 
 use super::check_ins::{
     is_connection_metric, is_device_metric, record_connection_reads, ReadConnection, ReadWent,
@@ -25,22 +30,46 @@ use super::hosts::release_connection;
 use super::settings::read_interval;
 use super::sync::Owner;
 use crate::monitors_parity::{
-    extract_auto_resolve_templates, resolve_monitor_records_with_causes, steps_of,
-    unwrap_step_container,
+    extract_auto_resolve_templates, steps_of, unwrap_step_container, OpenRecords,
 };
 use crate::network_controller::runner::is_telemetry_allowed;
 use crate::network_parity::clickhouse_client_from_env;
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, StepsLeft};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem, GRAY_500};
 use ou_model_hooks::monitor_owner_feeds::MONITOR_FEED;
 use ou_model_hooks::DashboardUrl;
+use ou_workers::after_a_change::{job_of_change, settle};
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
+};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::queues::QueueName;
+use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// The job that closes what a connection left open that was turned off or deleted.
+pub const CLOSE_WHAT_IS_LEFT_JOB: &str = "DeviceManagementConnection:CloseWhatIsLeft";
+
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
+    name: CLOSE_WHAT_IS_LEFT_JOB,
+    domain: JobDomain::DeviceManagement,
+    kind: JobKind::OneOff,
+    queue: QueueName::Worker,
+    timeout_ms: 300_000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
 
 /// What is read of a connection before it goes, for [`connection_of`].
 pub(crate) fn columns() -> Map<String, Value> {
@@ -81,113 +110,303 @@ pub(crate) fn connection_of(row: &PgRow) -> Option<ReadConnection> {
 }
 
 /// Before `connections` are deleted, and their devices with them: lets go of the devices'
-/// hosts. Once the devices are gone, nothing says which hosts were theirs.
-pub(crate) async fn before_deleted(service: &PgService, connections: &[ReadConnection]) {
+/// hosts. Once the devices are gone, nothing says which hosts were theirs, so a connection stays
+/// while one of them could not be let go.
+pub(crate) async fn before_deleted(
+    service: &PgService,
+    connections: &[ReadConnection],
+) -> Result<(), DbError> {
     let Some(pool) = service.primary_pool() else {
-        return;
+        return Ok(());
     };
     for ReadConnection { owner, .. } in connections {
-        if let Err(error) = release_connection(pool, *owner).await {
+        release_connection(pool, *owner).await.map_err(|error| {
             tracing::error!(
-                "Device management connection {} is being deleted, but its devices' hosts in Inventory could not be let go: {error}",
+                "Device management connection {} is not deleted: its devices' hosts in Inventory could not be let go: {error}",
                 owner.connection_id
             );
-        }
+            DbError::Database(error)
+        })?;
     }
+    Ok(())
 }
 
-/// After `connections` were turned off by `person`, or by OneUptime.
-pub(crate) async fn after_turned_off(
-    service: &PgService,
-    connections: &[ReadConnection],
-    person: Option<&str>,
-) {
-    let Some(pool) = service.primary_pool() else {
-        return;
-    };
-    for connection in connections {
-        let Owner {
-            project_id,
-            connection_id,
-        } = connection.owner;
-        if let Err(error) = write_last_reading(pool, connection).await {
-            tracing::error!(
-                "Device management connection {connection_id} was turned off, but its last reading could not be recorded: {error}"
+/// How a connection went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Went {
+    /// It was turned off.
+    TurnedOff,
+    /// It was deleted.
+    Deleted,
+}
+
+/// A connection that is turned off or deleted, as the job is told that closes what is left of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GoneConnection {
+    connection: ReadConnection,
+    went: Went,
+    at: DateTime<Utc>,
+    /// The person who did it, if one did.
+    person: Option<String>,
+}
+
+impl GoneConnection {
+    /// `connection`, which `person`, or OneUptime, is about to turn off or to delete.
+    pub(crate) fn new(connection: ReadConnection, went: Went, person: Option<&str>) -> Self {
+        Self {
+            connection,
+            went,
+            at: Utc::now(),
+            person: person.map(str::to_string),
+        }
+    }
+
+    /// Which connection it is.
+    pub(crate) const fn id(&self) -> Uuid {
+        self.connection.owner.connection_id
+    }
+
+    /// The job that goes with the change.
+    pub(crate) fn job(&self) -> JobWithRecord {
+        job_of_change(CLOSE_WHAT_IS_LEFT_JOB, self)
+    }
+
+    /// Right after the change: closes what the connection leaves open. `job`, which went with the
+    /// change, does what could not be done.
+    pub(crate) async fn close_now(&self, service: &PgService, job: &JobWithRecord) {
+        let Some(pool) = service.primary_pool() else {
+            return;
+        };
+        let left = StepsLeft::default();
+        self.close(service, pool, None, &left).await;
+        settle(pool, job, &left).await;
+    }
+
+    /// Whether the connection is as it was left: one that is turned on again is read again.
+    async fn is_still_gone(&self, pool: &PgPool) -> Result<bool, sqlx::Error> {
+        let is_on: Option<bool> = sqlx::query_scalar(
+            r#"SELECT "isEnabled" FROM "DeviceManagementConnection"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.id())
+        .fetch_optional(pool)
+        .await?;
+        Ok(match self.went {
+            Went::TurnedOff => is_on == Some(false),
+            Went::Deleted => is_on.is_none(),
+        })
+    }
+
+    /// Closes what the connection leaves open, and says what could not be closed to be `left`.
+    /// What was resolved `since` then, and is open, was opened again by somebody and stays.
+    async fn close(
+        &self,
+        service: &PgService,
+        pool: &PgPool,
+        since: Option<DateTime<Utc>>,
+        left: &StepsLeft,
+    ) {
+        let id = self.id();
+        if self.went == Went::TurnedOff {
+            let written = write_last_reading(pool, &self.connection).await;
+            let message = format!(
+                "Device management connection {id} was turned off, but its last reading could not be recorded"
             );
+            left.or_left(written, (), &message);
         }
-        // Those that say the connection is not read, and nothing else.
-        let of_its_reads = |reads: Reads| reads.alone && reads.connection && !reads.devices;
-        let monitors = match monitors_of(pool, connection.owner, of_its_reads).await {
-            Ok(monitors) => monitors,
-            Err(error) => {
-                tracing::error!(
-                    "Device management connection {connection_id} was turned off, but what its monitors had open about it could not be resolved: {error}"
-                );
-                continue;
-            }
-        };
+        let monitors = monitors_of(pool, self.connection.owner, |reads| match self.went {
+            // Those that say the connection is not read, and nothing else.
+            Went::TurnedOff => reads.alone && reads.connection && !reads.devices,
+            Went::Deleted => reads.alone,
+        });
+        let message = format!(
+            "Device management connection {id} is off or deleted, but its monitors could not be read"
+        );
+        let monitors = left.or_left(monitors.await, Vec::new(), &message);
         if monitors.is_empty() {
-            continue;
+            return;
         }
-        let person = name_of(service, person, project_id).await;
-        let why = why_turned_off(connection.shown_name(), &person);
+        let project_id = self.connection.owner.project_id;
+        let person = name_of(service, self.person.as_deref(), project_id).await;
+        let why = match self.went {
+            Went::TurnedOff => why_turned_off(self.connection.shown_name(), &person),
+            Went::Deleted => why_deleted(&self.connection.name, &person),
+        };
         for monitor in monitors {
-            resolve_what_it_opened(service, pool, project_id, &monitor, &why).await;
+            let still_open = StepsLeft::default();
+            let templates = extract_auto_resolve_templates(monitor.steps.as_ref());
+            // What its monitor opened and would resolve itself once the connection was read again.
+            let open = OpenRecords {
+                project_id,
+                monitor_id: monitor.id,
+                of: &templates,
+                own: None,
+                not_resolved_since: since,
+            };
+            let causes = (why.as_str(), why.as_str());
+            open.resolve(pool, service, causes, &still_open).await;
+            if still_open.are_any() {
+                // The monitor stays on until then: turning it off resolves them too, and does not
+                // say why it is off.
+                left.leave();
+            } else if self.went == Went::Deleted && !monitor.is_off {
+                turn_off_monitor_of_deleted(service, self, monitor.id, &person, left).await;
+            }
         }
     }
 }
 
-/// After `connections` were deleted by `person`, or by OneUptime.
-pub(crate) async fn after_deleted(
+/// Turns off the `monitor` that read nothing but the deleted connection, and says so in its feed.
+async fn turn_off_monitor_of_deleted(
     service: &PgService,
-    connections: &[ReadConnection],
-    person: Option<&str>,
+    gone: &GoneConnection,
+    monitor: Uuid,
+    person: &MarkdownText,
+    left: &StepsLeft,
 ) {
-    let Some(pool) = service.primary_pool() else {
+    let project_id = gone.connection.owner.project_id;
+    if let Err(error) = turn_off(service, project_id, monitor).await {
+        tracing::error!(
+            "Device management connection {} was deleted, but monitor {monitor} that read it could not be turned off: {error}",
+            gone.id()
+        );
+        left.leave_unless_refused(&error);
         return;
+    }
+    let item = FeedItem {
+        record_id: monitor.to_string(),
+        project_id: project_id.to_string(),
+        event_type: "MonitorUpdated".to_string(),
+        feed_info_in_markdown: why_monitor_is_off(&gone.connection.name, person),
+        display_color: Some(GRAY_500.to_string()),
+        ..FeedItem::default()
     };
-    for connection in connections {
-        let Owner {
-            project_id,
-            connection_id,
-        } = connection.owner;
-        let monitors = match monitors_of(pool, connection.owner, |reads| reads.alone).await {
-            Ok(monitors) => monitors,
-            Err(error) => {
-                tracing::error!(
-                    "Device management connection {connection_id} was deleted, but its monitors could not be read: {error}"
-                );
-                continue;
-            }
-        };
-        if monitors.is_empty() {
+    create_feed_item(service, MONITOR_FEED, item).await;
+}
+
+/// Queues, once after an upgrade, the closing of what was left open about the connections that are
+/// off or gone by now: servers before closed it once, right after the change, and never again when
+/// the database did not answer then. What somebody resolved and opened again since is left to them.
+/// Answers how many connections that are.
+pub async fn queue_what_was_left_open(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let columns: Vec<String> = columns()
+        .keys()
+        .map(|column| format!(r#""{column}""#))
+        .collect();
+    let off: Vec<Value> = sqlx::query_scalar(AssertSqlSafe(format!(
+        r#"SELECT to_jsonb(c) FROM (
+               SELECT {} FROM "DeviceManagementConnection"
+               WHERE "isEnabled" = false AND "deletedAt" IS NULL) c"#,
+        columns.join(", ")
+    )))
+    .fetch_all(pool)
+    .await?;
+    // Of a connection that is gone only its monitors are left to name it.
+    let monitors: Vec<(Uuid, Value)> = sqlx::query_as(
+        r#"SELECT "projectId", "monitorSteps" FROM "Monitor"
+           WHERE "monitorType" = 'Metrics' AND "deletedAt" IS NULL
+             AND strpos("monitorSteps"::text, $1) > 0"#,
+    )
+    .bind(CONNECTION_ID)
+    .fetch_all(pool)
+    .await?;
+    let named: BTreeSet<(Uuid, Uuid)> = monitors
+        .iter()
+        .flat_map(|(project_id, steps)| {
+            let connections = connections_of(steps).into_iter();
+            connections.map(move |connection_id| (*project_id, connection_id))
+        })
+        .collect();
+    let ids: Vec<Uuid> = named.iter().map(|(_, id)| *id).collect();
+    let there: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DeviceManagementConnection"
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut left: Vec<(ReadConnection, Went)> = off
+        .iter()
+        .filter_map(|row| connection_of(row.as_object()?))
+        .map(|connection| (connection, Went::TurnedOff))
+        .collect();
+    for (project_id, connection_id) in named {
+        if there.contains(&connection_id) {
             continue;
         }
-        let person = name_of(service, person, project_id).await;
-        let why = why_deleted(connection.shown_name(), &person);
-        for monitor in monitors {
-            resolve_what_it_opened(service, pool, project_id, &monitor, &why).await;
-            if monitor.is_off {
-                continue;
-            }
-            if let Err(error) = turn_off(service, project_id, monitor.id).await {
-                tracing::error!(
-                    "Device management connection {connection_id} was deleted, but monitor {} that read it could not be turned off: {error}",
-                    monitor.id
-                );
-                continue;
-            }
-            let item = FeedItem {
-                record_id: monitor.id.to_string(),
-                project_id: project_id.to_string(),
-                event_type: "MonitorUpdated".to_string(),
-                feed_info_in_markdown: why_monitor_is_off(connection.shown_name(), &person),
-                display_color: Some(GRAY_500.to_string()),
-                ..FeedItem::default()
-            };
-            create_feed_item(service, MONITOR_FEED, item).await;
-        }
+        let connection = ReadConnection {
+            owner: Owner {
+                project_id,
+                connection_id,
+            },
+            name: String::new(),
+            provider: Provider::read(""),
+            interval_minutes: read_interval(None),
+            created_at: None,
+            last_successful_read_at: None,
+        };
+        left.push((connection, Went::Deleted));
     }
+    let count = left.len();
+    let mut transaction = pool.begin().await?;
+    for (connection, went) in left {
+        let gone = GoneConnection {
+            connection,
+            went,
+            at: DateTime::UNIX_EPOCH,
+            person: None,
+        };
+        gone.job().queue_on(&mut transaction).await?;
+    }
+    transaction.commit().await?;
+    Ok(count)
+}
+
+#[derive(Debug)]
+struct CloseWhatIsLeft {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for CloseWhatIsLeft {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let gone = GoneConnection::deserialize(&ctx.payload["data"])
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        let (id, pool) = (gone.id(), &self.deps.pool);
+        let is_still_gone = gone.is_still_gone(pool).await;
+        if !is_still_gone.map_err(|error| HandlerError::Failed(error.to_string()))? {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("Device management connection {id} is no longer as it was left."),
+            });
+        }
+        let left = StepsLeft::default();
+        gone.close(&self.deps.service, pool, Some(gone.at), &left)
+            .await;
+        if left.are_any() {
+            return Err(HandlerError::Failed(format!(
+                "Not all that device management connection {id} left open could be closed: the log says why."
+            )));
+        }
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("Closed what device management connection {id} had left open."),
+        })
+    }
+}
+
+/// Puts the job on the worker's executors.
+pub(crate) fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
+    let executor = CloseWhatIsLeft { deps: deps.clone() };
+    registry.register_job(CLOSE_WHAT_IS_LEFT_JOB, Arc::new(executor));
 }
 
 /// The connection's last reading: nothing is due of it while it is off. Its monitor reads it as
@@ -275,6 +494,17 @@ fn connections_in(filter: &Value) -> Vec<&str> {
     }
 }
 
+/// The connections that a monitor's metric queries name.
+fn connections_of(monitor_steps: &Value) -> Vec<Uuid> {
+    steps_of(Some(monitor_steps))
+        .iter()
+        .flat_map(metric_queries)
+        .filter_map(|query| query.pointer("/metricQueryData/filterData"))
+        .flat_map(connections_in)
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect()
+}
+
 /// A monitor of a connection.
 struct MonitorOfConnection {
     id: Uuid,
@@ -314,22 +544,6 @@ async fn monitors_of(
         }
     }
     Ok(monitors)
-}
-
-/// Resolves the open incidents and alerts the monitor opened and would resolve itself once the
-/// connection was read again.
-async fn resolve_what_it_opened(
-    service: &PgService,
-    pool: &PgPool,
-    project_id: Uuid,
-    monitor: &MonitorOfConnection,
-    why: &str,
-) {
-    let templates = extract_auto_resolve_templates(monitor.steps.as_ref());
-    resolve_monitor_records_with_causes(
-        pool, service, project_id, monitor.id, &templates, why, why,
-    )
-    .await;
 }
 
 /// Turns the monitor off, as OneUptime: the person deleted the connection, not this. The
@@ -387,7 +601,12 @@ fn why_turned_off(connection: &str, person: &MarkdownText) -> String {
 /// Why what a monitor opened is resolved once the connection it read is deleted
 /// (`getDeletedRootCause`).
 fn why_deleted(connection: &str, person: &MarkdownText) -> String {
-    let deleted = deletion(connection, "", person);
+    let which = if connection.is_empty() {
+        " its monitor read"
+    } else {
+        ""
+    };
+    let deleted = deletion(connection, which, person);
     format!("{deleted} Nothing is read for the monitor that opened this any more, so its monitoring was turned off, and this was resolved.")
 }
 
@@ -398,24 +617,30 @@ fn why_monitor_is_off(connection: &str, person: &MarkdownText) -> String {
     format!("🔌 **Monitoring was turned off: nothing is read for this monitor any more.**\n\n{deleted} Its open incidents and alerts that were set to resolve on their own were resolved. To watch the devices again, connect their device manager on Inventory, Managed Devices, and set up its alerts.")
 }
 
-/// That a connection was deleted, and by whom; `which` says which one it is, where that helps.
+/// That a connection was deleted, and by whom; `which` says which one it is, where that helps, and
+/// does alone for one whose name is not known any more.
 fn deletion(connection: &str, which: &str, person: &MarkdownText) -> MarkdownText {
+    let name = if connection.is_empty() {
+        MarkdownText::default()
+    } else {
+        FeedMarkdown::template(&[" **", "**"], &[MarkdownArg::Text(connection)])
+    };
     if person.is_empty() {
         FeedMarkdown::template(
             &[
-                "The device management connection **",
-                &format!("**{which} was deleted, and its devices with it."),
+                "The device management connection",
+                &format!("{which} was deleted, and its devices with it."),
             ],
-            &[MarkdownArg::Text(connection)],
+            &[MarkdownArg::Markdown(&name)],
         )
     } else {
         FeedMarkdown::template(
             &[
                 "",
-                " deleted the device management connection **",
-                &format!("**{which}, and its devices with it."),
+                " deleted the device management connection",
+                &format!("{which}, and its devices with it."),
             ],
-            &[MarkdownArg::Markdown(person), MarkdownArg::Text(connection)],
+            &[MarkdownArg::Markdown(person), MarkdownArg::Markdown(&name)],
         )
     }
 }

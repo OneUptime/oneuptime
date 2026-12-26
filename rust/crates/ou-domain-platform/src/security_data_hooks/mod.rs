@@ -107,6 +107,7 @@ pub mod security_watchlist;
 pub mod security_watchlist_item;
 mod slo_history_hooks;
 pub mod slo_hooks;
+pub mod slo_left_open;
 pub mod threat_intel_feed;
 
 pub use common::SecurityDataHookDeps;

@@ -11,7 +11,7 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionRes
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{CronRunReport, JobDeadline};
 use ou_workers::{BrandingSource, ExecutorDeps};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::future::Future;
 use std::sync::Arc;
@@ -70,6 +70,30 @@ pub async fn run_job_with_report(
     let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
     let ran = registry.resolve(spec).execute(spec, &ctx).await;
     Ok((ran, ctx.report))
+}
+
+/// Runs the jobs named `name` that changes of records queued, as many as wait, and answers what
+/// each was told.
+pub async fn run_waiting(deps: &ExecutorDeps, name: &str) -> Result<Vec<Value>, AnyError> {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_core::register_executors(&mut registry, deps);
+    let mut extra = registry.extra_jobs().iter().copied();
+    let spec = extra.find(|spec| spec.name == name).ok_or("no such job")?;
+    let waiting: Vec<Value> = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "status" = 'queued' AND "payload" ->> 'jobName' = $1
+           RETURNING "payload""#,
+    )
+    .bind(name)
+    .fetch_all(&deps.pool)
+    .await?;
+    let mut told = Vec::new();
+    for payload in waiting {
+        let data = payload["data"].clone();
+        let ctx = WorkerJobContext::new(name, spec.queue, payload, JobDeadline::none());
+        registry.resolve(spec).execute(spec, &ctx).await?;
+        told.push(data);
+    }
+    Ok(told)
 }
 
 /// What `work` returns, and what the jobs log while it runs, one line for each event.

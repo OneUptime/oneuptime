@@ -4,18 +4,22 @@
 //! `DeviceManagementConnectionAlerts`), and what a network controller said of the project's
 //! network devices (`NetworkDeviceService.forgetControllerReadings`).
 
-use crate::support::{keyless, signed_in, AnyError, TestResult};
+use crate::support::{keyless, run_waiting, signed_in, AnyError, TestResult};
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::testing::Outage;
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
+use ou_domain_core::device_management::{queue_what_was_left_open, CLOSE_WHAT_IS_LEFT_JOB};
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_model_hooks::ModelHookDeps;
 use ou_testkit::{or_skip, TestClickHouseDatabase, TestPgDatabase};
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
@@ -73,7 +77,7 @@ pub(super) struct Watching {
 /// Retail's project, with Olive, who owns it, two device managers and what they brought:
 /// "Stores", which last read its devices two hours ago, and "Kiosks".
 pub(super) struct Retail {
-    pool: PgPool,
+    pub(super) pool: PgPool,
     pub(super) service: PgService,
     pub(super) project: Uuid,
     pub(super) olive: Uuid,
@@ -247,6 +251,47 @@ impl Retail {
             .await
     }
 
+    /// `who` turns Stores on again.
+    async fn turn_on(&self, who: InteractionProps) -> Result<u64, DbError> {
+        let on = Map::from_iter([("isEnabled".to_string(), json!(true))]);
+        let connections = connections("DeviceManagementConnection")?;
+        self.service
+            .update_by(connections, UpdateBy::by_id(self.stores, on, who))
+            .await
+    }
+
+    /// Runs the jobs named `name` that the changes so far left, as the worker does, and answers
+    /// how many there were.
+    pub(super) async fn run_waiting(&self, name: &str) -> Result<usize, AnyError> {
+        let deps = ExecutorDeps::new(
+            self.pool.clone(),
+            Arc::new(service(&self.pool)?),
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+        Ok(run_waiting(&deps, name).await?.len())
+    }
+
+    /// Olive resolves what a monitor has open.
+    pub(super) async fn olive_handles(&self, of: Watching) -> TestResult {
+        for (table, record) in [("Alert", of.alert), ("Incident", of.incident)] {
+            let states = format!(r#"SELECT "_id" FROM "{table}State" WHERE "isResolvedState""#);
+            let state: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(states))
+                .fetch_one(&self.pool)
+                .await?;
+            let its_id = table.to_lowercase();
+            let line = Map::from_iter([
+                ("projectId".to_string(), json!(self.project)),
+                (format!("{its_id}Id"), json!(record)),
+                (format!("{its_id}StateId"), json!(state)),
+            ]);
+            let timeline = connections(&format!("{table}StateTimeline"))?;
+            self.service
+                .create(timeline, line, &self.olive(), Vec::new())
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Why each record a monitor has open is resolved, once for each time it was.
     pub(super) async fn resolved(
         &self,
@@ -267,33 +312,48 @@ impl Retail {
             .await?)
     }
 
-    /// What a monitor would resolve itself is resolved, once, for `why`; what waits for a
-    /// person still does.
+    /// What a monitor would resolve itself is resolved, once, for what Olive did, which is `why`;
+    /// what waits for a person still does.
     async fn assert_resolved(&self, of: Watching, why: &str) -> TestResult {
+        let olive = format!(
+            "[Olive](http://localhost/dashboard/{}/users/{}) ",
+            self.project, self.olive
+        );
+        self.assert_resolved_as(of, &format!("{olive}{why}")).await
+    }
+
+    /// The same, for a reason that begins with `why`.
+    async fn assert_resolved_as(&self, of: Watching, why: &str) -> TestResult {
         for (table, record) in [("Alert", of.alert), ("Incident", of.incident)] {
             let causes = self.resolved(table, record).await?;
             let [cause] = causes.as_slice() else {
                 return Err(format!("{table}: resolved {} times", causes.len()).into());
             };
-            let olive = format!(
-                "[Olive](http://localhost/dashboard/{}/users/{}) ",
-                self.project, self.olive
-            );
-            let begins = format!("{olive}{why}");
-            assert!(cause.starts_with(&begins), "{table}: {cause}");
+            assert!(cause.starts_with(why), "{table}: {cause}");
         }
         assert!(self.resolved("Alert", of.kept_alert).await?.is_empty());
         Ok(())
     }
 
     /// Everything the monitor has open is as it was.
-    async fn assert_open(&self, of: Watching) -> TestResult {
+    pub(super) async fn assert_open(&self, of: Watching) -> TestResult {
         for (table, record) in [
             ("Alert", of.alert),
             ("Incident", of.incident),
             ("Alert", of.kept_alert),
         ] {
             assert_eq!(self.resolved(table, record).await?, [""; 0], "{table}");
+        }
+        Ok(())
+    }
+
+    /// What Olive resolved was resolved by nobody else.
+    pub(super) async fn assert_left_to_olive(&self, of: Watching) -> TestResult {
+        for (table, record) in [("Alert", of.alert), ("Incident", of.incident)] {
+            let causes = self.resolved(table, record).await?;
+            assert_eq!(causes.len(), 1, "{causes:?}");
+            assert!(!causes[0].contains("this was resolved"), "{causes:?}");
+            assert!(!causes[0].contains("so it was resolved now"), "{causes:?}");
         }
         Ok(())
     }
@@ -410,6 +470,8 @@ pub(super) async fn monitor(
     let criteria = |id: &str, resolves_itself: bool| {
         json!({ "_type": "MonitorCriteriaInstance", "value": {
             "id": id,
+            "filterCondition": "All",
+            "filters": [],
             "alerts": [{ "id": format!("{id}-alert"), "autoResolveAlert": resolves_itself }],
             "incidents": [{ "id": format!("{id}-incident"), "autoResolveIncident": resolves_itself }],
         } })
@@ -514,6 +576,8 @@ async fn a_connection_turned_off_is_no_longer_overdue() -> TestResult {
             })
         );
     }
+    // All of it was done at once.
+    assert_eq!(retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?, 0);
     Ok(())
 }
 
@@ -563,6 +627,198 @@ async fn a_deleted_connection_leaves_nothing_waiting_for_its_readings() -> TestR
         retail.assert_open(watching).await?;
         assert_eq!(retail.is_off(watching).await?, (false, Vec::new()));
     }
+    Ok(())
+}
+
+/// What of the database does not answer right after a connection was turned off or deleted.
+#[derive(Debug, Clone, Copy)]
+enum Unanswered {
+    /// The monitors that read it.
+    Monitors,
+    /// What a resolved alert or incident is.
+    States,
+    /// Nothing can be resolved.
+    Writes,
+}
+
+impl Unanswered {
+    const ALL: [Self; 3] = [Self::Monitors, Self::States, Self::Writes];
+
+    async fn begin(self, pool: &PgPool) -> Result<Outage, sqlx::Error> {
+        let connections = "DeviceManagementConnection";
+        match self {
+            Self::Monitors => Outage::of_reads(pool, connections, &["Monitor"]).await,
+            Self::States => {
+                Outage::of_reads(pool, connections, &["AlertState", "IncidentState"]).await
+            }
+            Self::Writes => {
+                Outage::of_writes(pool, &["AlertStateTimeline", "IncidentStateTimeline"]).await
+            }
+        }
+    }
+}
+
+/// Whoever turned a connection off while the database failed sees that it worked, and what its
+/// monitor had opened is resolved once the database answers again, with the words it has when it
+/// is resolved at once.
+#[tokio::test]
+async fn what_a_connection_that_is_off_left_open_is_closed_later() -> TestResult {
+    for unanswered in Unanswered::ALL {
+        let (db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (store, _clickhouse) = or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+        keep_telemetry_in(&store)?;
+        let retail = Retail::on(&db, pool).await?;
+
+        let outage = unanswered.begin(&retail.pool).await?;
+        assert_eq!(retail.turn_off(retail.olive()).await?, 1);
+        outage.end(&retail.pool).await?;
+        retail.assert_open(retail.stopped).await?;
+
+        let left = retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?;
+        assert_eq!(left, 1, "{unanswered:?}");
+        let why = "turned off the device management connection **Stores**. Nothing reads a connection while it is off, ";
+        retail.assert_resolved(retail.stopped, why).await?;
+        for watching in [retail.batteries, retail.either, retail.others] {
+            retail.assert_open(watching).await?;
+        }
+        retail.assert_as_it_was().await?;
+        assert_eq!(retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?, 0);
+    }
+    Ok(())
+}
+
+/// A connection deleted while the database failed: once it answers again, what its monitors had
+/// open is resolved and they are turned off, which each feed says once, as when it is done at
+/// once.
+#[tokio::test]
+async fn what_a_deleted_connection_left_open_is_closed_later() -> TestResult {
+    for unanswered in Unanswered::ALL {
+        let (db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let retail = Retail::on(&db, pool).await?;
+
+        let outage = unanswered.begin(&retail.pool).await?;
+        assert_eq!(retail.delete(retail.olive()).await?, 1);
+        outage.end(&retail.pool).await?;
+        for watching in [retail.stopped, retail.batteries] {
+            retail.assert_open(watching).await?;
+            assert_eq!(retail.is_off(watching).await?, (false, Vec::new()));
+        }
+
+        let left = retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?;
+        assert_eq!(left, 1, "{unanswered:?}");
+        let why = "deleted the device management connection **Stores**, and its devices with it. Nothing is read for the monitor that opened this any more, ";
+        for watching in [retail.stopped, retail.batteries, retail.paused] {
+            retail.assert_resolved(watching, why).await?;
+        }
+        for watching in [retail.stopped, retail.batteries] {
+            let (is_off, said) = retail.is_off(watching).await?;
+            assert!(is_off);
+            assert_eq!(said.len(), 1, "{said:?}");
+        }
+        for watching in [retail.either, retail.others] {
+            retail.assert_open(watching).await?;
+            assert_eq!(retail.is_off(watching).await?, (false, Vec::new()));
+        }
+        assert_eq!(retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?, 0);
+    }
+    Ok(())
+}
+
+/// What the job finds changed since is left as it is: an alert and an incident that somebody
+/// resolved, and everything of a connection that is on again.
+#[tokio::test]
+async fn what_became_of_a_connection_s_alerts_meanwhile_stays() -> TestResult {
+    let (db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (store, _clickhouse) = or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    keep_telemetry_in(&store)?;
+    let retail = Retail::on(&db, pool).await?;
+
+    let outage = Unanswered::Writes.begin(&retail.pool).await?;
+    assert_eq!(retail.turn_off(retail.olive()).await?, 1);
+    assert_eq!(retail.turn_on(retail.olive()).await?, 1);
+    outage.end(&retail.pool).await?;
+    assert_eq!(retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?, 1);
+    retail.assert_open(retail.stopped).await?;
+
+    let outage = Unanswered::Writes.begin(&retail.pool).await?;
+    assert_eq!(retail.turn_off(retail.olive()).await?, 1);
+    outage.end(&retail.pool).await?;
+    retail.olive_handles(retail.stopped).await?;
+    assert_eq!(retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?, 1);
+
+    retail.assert_left_to_olive(retail.stopped).await
+}
+
+/// Servers before left open what the monitors of a connection had opened when the database failed
+/// right after the connection was turned off or deleted. Once after an upgrade that is closed, and
+/// a monitor of a deleted connection, whose name nobody knows any more, is turned off. What is
+/// about a connection that is read stays.
+#[tokio::test]
+async fn what_servers_before_left_open_of_connections_is_closed_after_an_upgrade() -> TestResult {
+    let (db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (store, _clickhouse) = or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    keep_telemetry_in(&store)?;
+    let retail = Retail::on(&db, pool).await?;
+    assert_eq!(queue_what_was_left_open(&retail.pool).await?, 0);
+
+    // Written round the hooks, as a change leaves it whose monitors could not be read.
+    let off = r#"UPDATE "DeviceManagementConnection" SET "isEnabled" = false WHERE "_id" = $1"#;
+    let deleted = r#"DELETE FROM "DeviceManagementConnection" WHERE "_id" = $1"#;
+    let why_off = "The device management connection **Stores** was turned off. Nothing reads a connection while it is off, ";
+    let why_deleted = "The device management connection its monitor read was deleted, and its devices with it. Nothing is read for the monitor that opened this any more, ";
+    let (stopped, batteries, paused) = (retail.stopped, retail.batteries, retail.paused);
+    for (change, resolved, why) in [
+        (off, vec![stopped, paused], why_off),
+        (deleted, vec![batteries], why_deleted),
+    ] {
+        sqlx::query(change)
+            .bind(retail.stores)
+            .execute(&retail.pool)
+            .await?;
+        // A second time, as after an upgrade that was interrupted, changes nothing more.
+        for _ in 0..2 {
+            assert_eq!(queue_what_was_left_open(&retail.pool).await?, 1);
+            assert_eq!(retail.run_waiting(CLOSE_WHAT_IS_LEFT_JOB).await?, 1);
+            for watching in &resolved {
+                retail.assert_resolved_as(*watching, why).await?;
+            }
+        }
+        for watching in [retail.either, retail.others] {
+            retail.assert_open(watching).await?;
+            assert_eq!(retail.is_off(watching).await?, (false, Vec::new()));
+        }
+    }
+    for watching in [stopped, batteries] {
+        let (is_off, said) = retail.is_off(watching).await?;
+        assert!(is_off);
+        assert!(
+            matches!(said.as_slice(), [one] if one.contains("The device management connection this monitor reads was deleted, and its devices with it.")),
+            "{said:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Once its devices are gone, nothing says which hosts in Inventory were theirs. So a connection
+/// whose hosts cannot be let go is not deleted, and is once they can.
+#[tokio::test]
+async fn a_connection_stays_until_its_hosts_can_be_let_go() -> TestResult {
+    let (db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let retail = Retail::on(&db, pool).await?;
+
+    let outage = Outage::of_writes(&retail.pool, &["InventoryItem"]).await?;
+    assert!(retail.delete(retail.olive()).await.is_err());
+    outage.end(&retail.pool).await?;
+    retail.assert_as_it_was().await?;
+    for watching in [retail.stopped, retail.batteries, retail.paused] {
+        retail.assert_open(watching).await?;
+    }
+
+    assert_eq!(retail.delete(retail.olive()).await?, 1);
+    let hosts: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "_id" FROM "InventoryItem""#)
+        .fetch_all(&retail.pool)
+        .await?;
+    assert_eq!(hosts, [retail.laptop_host]);
     Ok(())
 }
 

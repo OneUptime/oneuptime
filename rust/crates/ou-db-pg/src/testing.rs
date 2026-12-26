@@ -1,7 +1,8 @@
 //! Databases for tests, this crate's and those of the crates above it
 //! (enable the `testing` feature in `[dev-dependencies]`), a record of any kind
-//! to put in them ([`any_record`]), and a project's workspaces that only keep
-//! what they are asked to post ([`RecordedChannels`]).
+//! to put in them ([`any_record`]), one that stops answering in the middle of a
+//! change ([`Outage`]), and a project's workspaces that only keep what they are
+//! asked to post ([`RecordedChannels`]).
 //!
 //! `fresh_database` hands each test a database of its own holding the
 //! baseline, what this release's own migrations make
@@ -17,8 +18,10 @@
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
 mod any_record;
+mod outage;
 
 pub use any_record::{any_record, store_record};
+pub use outage::Outage;
 
 use std::collections::HashSet;
 use std::future::pending;
