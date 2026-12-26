@@ -916,23 +916,30 @@ async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -
         build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
     let evaluator = evaluator.with_secret_values_hidden(KeySecrets::new("hide-test-secret", None));
     let now = Utc::now();
-    let api_key = "sk-live-4242-hidden-value";
-    sqlx::query(
-        r#"INSERT INTO "MonitorSecret" ("_id", "version", "projectId", "name", "monitorAccess", "secretType", "secretValue")
-           VALUES ($1, 1, $2, 'ApiKey', 'All Monitors', 'Text', $3)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(seeded.project_id)
-    .bind(api_key)
-    .execute(&pool)
-    .await?;
+    let (api_key, pin) = ("sk-live-4242-hidden-value", "48213925");
+    for (name, value) in [("ApiKey", api_key), ("Pin", pin)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorSecret" ("_id", "version", "projectId", "name", "monitorAccess", "secretType", "secretValue")
+               VALUES ($1, 1, $2, $3, 'All Monitors', 'Text', $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(seeded.project_id)
+        .bind(name)
+        .bind(value)
+        .execute(&pool)
+        .await?;
+    }
     let step_id = "step-secret";
-    let destination = json!({ "_type": "URL", "value": "https://api.example.com/v1?key={{monitorSecrets.ApiKey}}" });
+    let destination = json!({ "_type": "URL", "value": "https://api.example.com/v1?key={{monitorSecrets.ApiKey}}&pin={{monitorSecrets.Pin}}" });
+    // The second reads the body, which is still JSON though a number in it was a secret.
     let steps = single_criteria_steps(
         step_id,
         "crit-down",
         &seeded,
-        json!([{ "checkOn": "Is Online", "filterType": "False" }]),
+        json!([
+            { "checkOn": "Is Online", "filterType": "False" },
+            { "checkOn": "JavaScript Expression", "value": "{{responseBody.queued}} > 5" },
+        ]),
         Some(("monitorDestination", destination.clone())),
     );
     let monitor = seed_monitor(&pool, &store, &seeded, "API", steps.clone(), None, true).await?;
@@ -944,9 +951,11 @@ async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -
         "probeId": probe,
         "monitorStepId": step_id,
         "isOnline": false,
-        "monitorDestination": format!("https://api.example.com/v1?key={api_key}"),
-        "responseBody": format!("{{\"echo\":\"{api_key}\"}}"),
-        "responseHeaders": { "x-echo": format!("Bearer {api_key}") },
+        "responseCode": 401,
+        "responseTimeInMs": 48_213_925,
+        "monitorDestination": format!("https://api.example.com/v1?key={api_key}&pin={pin}"),
+        "responseBody": format!(r#"{{"echo":"{api_key}","pin":{pin},"queued":12}}"#),
+        "responseHeaders": { "x-echo": format!("Bearer {}", api_key.replace('-', "%2D")) },
         "failureCause": format!("401: the key {api_key} is not valid"),
     });
     let evaluation = evaluator.evaluate_probe_response(&check, now).await?;
@@ -965,7 +974,7 @@ async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -
         .ok_or("missing statusChangeLog")?;
     kept.push(change.to_string());
     for row in &kept {
-        assert!(!row.contains(api_key), "{row}");
+        assert!(!row.contains(api_key) && !row.contains("%2D"), "{row}");
     }
     let last_log: Option<Value> = sqlx::query_scalar(
         r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1 AND "probeId" = $2"#,
@@ -977,9 +986,11 @@ async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -
     let last_log = last_log.ok_or("missing lastMonitoringLog")?;
     assert_eq!(
         last_log[step_id]["responseBody"],
-        json!("{\"echo\":\"[REDACTED]\"}")
+        json!(r#"{"echo":"[REDACTED]","pin":"[REDACTED]","queued":12}"#)
     );
     assert_eq!(last_log[step_id]["isOnline"], json!(false));
+    // What the probe measured is no secret, whatever its digits.
+    assert_eq!(last_log[step_id]["responseTimeInMs"], json!(48_213_925));
 
     // A monitor test: the monitor's own secrets, and for one not saved yet, the project's.
     let tested = evaluator
