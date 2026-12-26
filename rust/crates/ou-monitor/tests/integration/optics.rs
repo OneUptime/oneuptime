@@ -72,7 +72,8 @@ fn optics_are_kept_as_node_keeps_them() -> TestResult {
 
 /// A switch that numbers its ports anew when it starts: each optic stays with the port it is in,
 /// its light is compared with its own, and none counts as pulled out of the port that has its
-/// number now. A port that was only renamed keeps its optic too.
+/// number now. A port that was only renamed keeps its optic too, and so does one whose name a probe
+/// wrote in hex and reads as text now (#17787).
 #[test]
 fn an_optic_stays_with_its_port_when_the_ports_get_other_numbers() -> TestResult {
     let poll = |stored: Option<&Value>, day: u32, ports: Value, light: &[(i64, f64)]| {
@@ -126,6 +127,11 @@ fn an_optic_stays_with_its_port_when_the_ports_get_other_numbers() -> TestResult
             json!([7, "Te1/1", true, [-4.0, -4.5, -4.75]]),
         ]
     );
+    let ports = json!({ "42:c3:bc:72:6f": 1 });
+    let stored = poll(None, 1, ports, &[(1, -4.0)]).ok_or("optics")?;
+    let ports = json!({ "Te1/2": 1, "Büro": 7 });
+    let stored = poll(Some(&stored), 2, ports, &[(7, -4.5)]).ok_or("optics")?;
+    assert_eq!(told(&stored), [json!([7, "Büro", true, [-4.0, -4.5]])]);
     Ok(())
 }
 

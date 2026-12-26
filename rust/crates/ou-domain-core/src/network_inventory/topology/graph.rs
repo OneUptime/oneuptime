@@ -23,6 +23,7 @@ use crate::network_site_rollup::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::js;
+use ou_network_events::device_text::{name_in_former_writing, readable_name};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::cmp::Ordering;
@@ -484,9 +485,11 @@ fn fill(text: &mut Option<String>, with: Option<&str>) {
     }
 }
 
-/// A text as a key: trimmed, in lower case (`normalizeKey`).
+/// A text as a key: trimmed, in lower case (`normalizeKey`). One device may be read by a probe that
+/// wrote names in hex and its neighbour by one that does not (#17787), and the ID of a port is
+/// still written so.
 fn key_text(text: Option<&str>) -> Option<String> {
-    let key = js::trim(text?).to_lowercase();
+    let key = js::trim(&readable_name(text?)).to_lowercase();
     (!key.is_empty()).then_some(key)
 }
 
@@ -556,7 +559,7 @@ fn keys_of_identifier(identifier: &str) -> Vec<Key> {
     let Some(text) = key_text(Some(identifier)) else {
         return Vec::new();
     };
-    let mac = normalize_mac(&text).or_else(|| cisco_phone_mac(&text));
+    let mac = normalize_mac(identifier).or_else(|| cisco_phone_mac(&text));
     let label = short_host(&text);
     let mut keys = vec![(KeyKind::Name, text.clone()), (KeyKind::Serial, text)];
     keys.extend(mac.map(|mac| (KeyKind::Mac, mac)));
@@ -1141,10 +1144,8 @@ fn add_unmanaged_nodes(
         let reports: Vec<&Claim<'_>> = group.iter().filter_map(|at| claims.get(*at)).collect();
         // A name it gives itself stands before a bare number, whoever reported first.
         let named = reports.iter().find(|claim| claim.advertised_name.is_some());
-        let shown = named
-            .or(reports.iter().find(|claim| !is_blank(&claim.display_name)))
-            .and_then(|claim| claim.display_name.clone());
-        let label = named.and_then(|claim| claim.advertised_name);
+        let named = named.or(reports.iter().find(|claim| !is_blank(&claim.display_name)));
+        let shown = named.and_then(|claim| claim.display_name.clone());
         let platform = reports
             .iter()
             .find_map(|claim| owned(said(&claim.remote_platform)));
@@ -1153,10 +1154,7 @@ fn add_unmanaged_nodes(
             .filter_map(|claim| claim.remote_ip_address.clone())
             .find(|address| is_ipv4_address(address));
         let id = unused_id(
-            format!(
-                "unmanaged:{}",
-                name_of_group(&reports, label.or(shown.as_deref()))
-            ),
+            format!("unmanaged:{}", name_of_group(&reports, named.copied())),
             &mut used,
         );
         let name = shown.unwrap_or_else(|| "Unknown device".to_string());
@@ -1179,16 +1177,22 @@ fn add_unmanaged_nodes(
 }
 
 /// What a neighbour's node is known by: where people put it on the map and whether they hid it is
-/// kept under this, so it does not depend on who reported first (`canonicalPeerValue`).
-fn name_of_group(reports: &[&Claim<'_>], shown: Option<&str>) -> String {
+/// kept under this, so it does not depend on who reported first (`canonicalPeerValue`), nor on
+/// how a probe writes the name that `named` gives (#17787). A controller gives names as text.
+fn name_of_group(reports: &[&Claim<'_>], named: Option<&Claim<'_>>) -> String {
     let mut aliases: Vec<&Key> = reports.iter().flat_map(|claim| &claim.aliases).collect();
-    let shown = key_text(shown);
-    if let Some(shown) = shown {
+    let shown = named.and_then(|claim| claim.advertised_name.or(claim.display_name.as_deref()));
+    if let Some((shown, key)) = shown.zip(key_text(shown)) {
         if aliases
             .iter()
-            .any(|(kind, name)| *kind == KeyKind::Name && *name == shown)
+            .any(|(kind, name)| *kind == KeyKind::Name && *name == key)
         {
-            return shown;
+            let is_of_controller = named.is_some_and(|claim| claim.reported_by.is_some());
+            return if is_of_controller {
+                key
+            } else {
+                name_in_former_writing(js::trim(shown)).to_lowercase()
+            };
         }
     }
     aliases.sort_unstable();

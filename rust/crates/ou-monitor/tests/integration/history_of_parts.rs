@@ -140,6 +140,97 @@ async fn read_together_the_checks_of_a_port_say_what_they_say_alone() -> TestRes
     Ok(())
 }
 
+/// Issue #17787: probes used to write the name of a port in hex when it is not plain ASCII. The
+/// checks of a port from before and after its probe was updated are read as those of one port.
+#[tokio::test]
+async fn a_port_keeps_its_history_when_its_name_becomes_readable() -> TestResult {
+    const IN_HEX: &str = "42:c3:bc:72:6f";
+    const AS_TEXT: &str = "Büro";
+    let Some((_database, clickhouse)) = fresh_clickhouse_tables(&["MetricItemV3"]).await? else {
+        return Ok(());
+    };
+    let reader = ClickHouseMonitorSeriesReader::new(clickhouse);
+    let now = Utc::now().trunc_subsecs(3);
+    let mut points = Vec::new();
+    for (minutes_ago, port, value) in [
+        (4, IN_HEX, 60.0),
+        (3, IN_HEX, 70.0),
+        (2, AS_TEXT, 80.0),
+        (1, AS_TEXT, 10.0),
+        (2, "Buro", 99.0),
+    ] {
+        let time = now - ChronoDuration::minutes(minutes_ago);
+        points.push(used(MONITOR, Some(port), time, value));
+    }
+    for weeks_ago in [1, 2] {
+        let time = now - ChronoDuration::weeks(weeks_ago);
+        points.push(used(MONITOR, Some(IN_HEX), time, 15.0));
+    }
+    reader.write_monitor_metrics(&points).await?;
+
+    let step = json!({ "value": { "monitorStepsInstanceArray": [{ "value": { "id": STEP } }] } });
+    let scope = MonitorStepSeriesScope::for_step(STEP, &step);
+    let attributes = [(PORT.to_string(), AS_TEXT.to_string())];
+    let of_port = CheckQuery {
+        project_id: PROJECT,
+        monitor_id: MONITOR,
+        metric_name: names::SNMP_INTERFACE_UTILIZATION,
+        from: now - ChronoDuration::minutes(10),
+        to: now,
+        step_scope: Some(&scope),
+        attributes: &attributes,
+    };
+    let of_all = CheckQuery {
+        attributes: &[],
+        ..of_port
+    };
+    let mut checks = reader.read_checks(&of_port).await?;
+    checks.sort_by_key(|check| check.time);
+    let values: Vec<f64> = checks.iter().map(|check| check.value).collect();
+    assert_eq!(values, [60.0, 70.0, 80.0, 10.0]);
+
+    let windows = reader.read_window_of_each(&of_all, PORT, None).await?;
+    let windows = windows.ok_or("they are read together")?;
+    let ports: Vec<&String> = windows.keys().collect();
+    assert_eq!(ports, [IN_HEX, "Buro"]);
+    let window = &windows[IN_HEX].values;
+    assert_eq!((window.sample_count, window.max), (4, Some(80.0)));
+
+    let above = CheckCondition {
+        comparison: CheckComparison::GreaterThan,
+        threshold: 50.0,
+        units: 1.0,
+    };
+    let summaries = reader
+        .summarize_checks_of_each(&of_all, PORT, &above)
+        .await?;
+    let summaries = summaries.ok_or("they are read together")?;
+    assert_eq!(summaries[IN_HEX].match_count, 3);
+    let alone = reader.summarize_checks(&of_port, &above).await?;
+    assert_eq!(summaries[IN_HEX], alone);
+    let previous = reader.read_previous_check_of_each(&of_all, PORT).await?;
+    let previous = previous.ok_or("they are read together")?;
+    assert_eq!(previous[IN_HEX].value, 10.0);
+
+    let interfaces = BTreeSet::from([AS_TEXT]);
+    let query = InterfaceHistoryQuery {
+        project_id: PROJECT,
+        monitor_id: MONITOR,
+        step_scope: &scope,
+        interfaces: &interfaces,
+        measured_at: now,
+        window_days: 14,
+        min_samples: 1.0,
+    };
+    let known = reader.read_interface_baselines(&query).await?;
+    let normal: Vec<(&str, f64)> = known
+        .iter()
+        .map(|(port, normal)| (port.as_str(), normal.mean))
+        .collect();
+    assert_eq!(normal, [(AS_TEXT, 15.0)]);
+    Ok(())
+}
+
 /// More interfaces than one statement reads the history of.
 #[tokio::test]
 async fn what_is_normal_is_known_of_every_interface_of_a_large_device() -> TestResult {
