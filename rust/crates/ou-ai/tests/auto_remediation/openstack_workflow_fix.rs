@@ -6,6 +6,7 @@
 //!   with `keep_posts_as: RemediationFix:<id>`, deduplicates repeated proposals, and can be
 //!   approved and executed by the real OpenStack AI agent via `RunnerJob` (`#14886`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -15,6 +16,10 @@ use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::command_plan::CommandPlan;
 use ou_ai::auto_remediation::openstack_workflow_fix::PgOpenStackFixProposer;
 use ou_db_pg::workspace_messaging::WorkspaceMessageBlocks;
+use ou_resource_policy::openstack::{
+    build_openstack_change_reach, render_openstack_change_reach, OpenStackChangeReachInput,
+    OpenStackReachInstance, OpenStackReachKind,
+};
 use ou_workflow::{OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -36,7 +41,8 @@ impl Drop for FakeOpenStackAgent {
 }
 
 impl FakeOpenStackAgent {
-    fn spawn(pool: PgPool, project_id: Uuid, agent_id: Uuid) -> Self {
+    /// An agent that says `touches` of what a change would touch, and makes every change.
+    fn spawn(pool: PgPool, project_id: Uuid, agent_id: Uuid, touches: String) -> Self {
         let ran: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let ran_clone = Arc::clone(&ran);
         let task = tokio::spawn(async move {
@@ -71,11 +77,8 @@ impl FakeOpenStackAgent {
                         .unwrap_or_default();
                     ran_clone.lock().push((step_id, script.clone()));
 
-                    // OpenStack live-reach read or real write command.
-                    let output = if script.contains("openstack server show ") {
-                        r#"{"id":"srv-1","name":"web-1","project_id":"proj-1","status":"ACTIVE"}"#
-                    } else if script.contains("openstack compute service list") {
-                        r#"[{"Host":"compute-01","Binary":"nova-compute","Status":"enabled"}]"#
+                    let output = if script.starts_with("openstack dry-run ") {
+                        touches.as_str()
                     } else {
                         "ok"
                     };
@@ -154,7 +157,13 @@ async fn openstack_propose_fix_records_ai_run_and_can_be_approved_and_executed()
     let world = ou_testkit::or_skip!(World::new().await?);
     world.llm_provider().await?;
     let (cloud_id, agent_id) = seed_openstack_cloud(&world, "prod-os", "RequireApproval").await?;
-    let agent = FakeOpenStackAgent::spawn(world.pool.clone(), world.project_id, agent_id);
+    // What this change touches its agent does not say: that is on the card, and it can be proposed.
+    let agent = FakeOpenStackAgent::spawn(
+        world.pool.clone(),
+        world.project_id,
+        agent_id,
+        String::new(),
+    );
 
     let mut services = world.services.clone();
     services.dashboard_url = Some("https://oneuptime.test".to_owned());
@@ -355,6 +364,102 @@ async fn openstack_propose_fix_records_ai_run_and_can_be_approved_and_executed()
     assert!(
         ran.iter().any(|(_, script)| script.contains(command)),
         "expected OpenStack AI agent to execute approved command '{command}', ran: {ran:?}"
+    );
+    Ok(())
+}
+
+/// What a cloud's agent prints of what the evacuation of `web-1` and `web-2` touches.
+fn two_instances(is_complete: bool) -> String {
+    let instance = |name: &str, project: &str| OpenStackReachInstance {
+        id: Uuid::new_v4().to_string(),
+        name: Some(name.to_owned()),
+        project_id: Some(project.to_owned()),
+        host: Some("compute-01".to_owned()),
+        ..OpenStackReachInstance::default()
+    };
+    let problem = "Nova did not answer for one of them.".to_owned();
+    let problems = if is_complete { vec![] } else { vec![problem] };
+    let reach = build_openstack_change_reach(OpenStackChangeReachInput {
+        route: "server evacuate",
+        kind: OpenStackReachKind::Changes,
+        instances: &[instance("web-1", "payments"), instance("web-2", "research")],
+        project_names: &HashMap::new(),
+        hosts: &[],
+        agent: None,
+        left_behind: &[],
+        is_complete,
+        problems: &problems,
+        would_be_refused: None,
+    });
+    format!(
+        "Nothing was changed.\n{}",
+        render_openstack_change_reach(&reach)
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_proposes_an_evacuation_only_with_the_instances_it_touches() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let (_, agent_id) = seed_openstack_cloud(&world, "prod-os", "RequireApproval").await?;
+    let proposer = PgOpenStackFixProposer::new(world.services.clone());
+    let request = OpenStackFixProposalRequest {
+        project_id: world.project_id,
+        workflow_name: "Evacuate a dead host".to_owned(),
+        alert_id: Some(world.alert_id),
+        incident_id: None,
+        cloud_id: None,
+        command: format!(
+            "openstack server evacuate {} {}",
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        ),
+        reason: "compute-01 is dead".to_owned(),
+    };
+    let agent = |touches: String| {
+        FakeOpenStackAgent::spawn(world.pool.clone(), world.project_id, agent_id, touches)
+    };
+
+    // The agent could not read them all: whoever approved it would not know what they approve.
+    let half = agent(two_instances(false));
+    assert_eq!(
+        proposer.propose(request.clone()).await?,
+        OpenStackFixProposalOutcome::Refused("An evacuation always asks a person, who is told which instances it touches and whose they are, and the OpenStack AI agent could not read them all: Nova did not answer for one of them. Nothing was proposed.".to_owned())
+    );
+    drop(half);
+    let _all = agent(two_instances(true));
+    let OpenStackFixProposalOutcome::Proposed { suggestion_id, .. } =
+        proposer.propose(request).await?
+    else {
+        return Err("the evacuation was not proposed".into());
+    };
+
+    // The card of the fix, the message in the chat channels and the entry in the feed.
+    let fix = world.fix(Uuid::parse_str(&suggestion_id)?).await?;
+    let reach = &fix["commandPlan"]["commands"][0]["reach"];
+    assert_eq!(reach["instanceCount"], json!(2));
+    assert_eq!(reach["projectCount"], json!(2));
+    assert_eq!(reach["isComplete"], json!(true));
+    assert_eq!(reach["instances"][1]["name"], json!("web-2"));
+    assert_eq!(reach["projects"][1]["id"], json!("research"));
+    let posted = world.channels.posted();
+    let says_what_it_touches = |block: &WorkspaceMessageBlocks| {
+        matches!(block, WorkspaceMessageBlocks::Markdown { text, .. } if text.contains(
+            "This changes 2 instances in 2 projects. Projects: payments (1), research (1). Instances: web-1, web-2."
+        ))
+    };
+    assert!(
+        posted
+            .iter()
+            .any(|message| message.blocks.iter().any(says_what_it_touches)),
+        "{posted:?}"
+    );
+    let feed = world.alert_feed().await?;
+    assert!(
+        feed.iter().any(|entry| entry.markdown.contains(
+            "proposes a fix.** It changes 2 instances in 2 projects. Review the exact command"
+        )),
+        "{feed:?}"
     );
     Ok(())
 }
