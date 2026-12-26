@@ -216,6 +216,8 @@ Varje rapport innehåller serverns värdnamn och:
 
 Värden som operativsystemet inte tillhandahåller utelämnas, och ett kriterium för ett värde som rapporten saknar uppfylls inte: ett saknat värde är inte 0. Monitorns flik **Mätvärden** visar diagram över tillgänglighet, CPU, minne, diskanvändning och disk-I/O, belastningsmedelvärden, swap, nätverkstrafik och -fel, anslutningar, drifttid och antal processer.
 
+På macOS delar en disks volymer på det lediga utrymmet, så användningen för var och en, till exempel `/`, är hela diskens. `df` räknar där bara filerna på den ena volymen som använda.
+
 ## Övervakningskriterier
 
 Kriterier avgör när monitorn är online, försämrad eller offline, och när den öppnar ett larm eller en incident. Varje filter i ett kriterium har en **Filtertyp**, ett **Filtervillkor** och för de flesta typer ett värde.

@@ -1,0 +1,460 @@
+# What a FreeBSD 14.4 server with its root on UFS printed, asked by the agent's own commands (host/mac_bsd_tests.rs). It
+# was the release's image for virtual machines, set up for this test: its host name, users and programs are made up.
+# The second answer to a command came 10 seconds after the first. A letter cut in two is written as the agent reads it,
+# as the replacement character.
+
+$ sysctl hw.machine hw.ncpu hw.physmem kern.boottime kern.cp_times kern.hostname kern.hostuuid kern.osrelease vfs.bufspace vm.loadavg vm.stats.vm.v_cache_count vm.stats.vm.v_free_count vm.stats.vm.v_inactive_count vm.stats.vm.v_laundry_count vm.stats.vm.v_page_size
+hw.machine: amd64
+hw.ncpu: 3
+hw.physmem: 1037524992
+kern.boottime: { sec = 1798192181, usec = 380848 } Fri Dec 25 09:49:41 2026
+kern.cp_times: 864 0 614 202 11568 1417 0 947 39 10845 1588 0 888 211 10561
+kern.hostname: orders.example.com
+kern.hostuuid: ed21d70a-f204-4d75-be18-3716c04400fb
+kern.osrelease: 14.4-RELEASE
+vfs.bufspace: 108542464
+vm.loadavg: { 0.59 0.19 0.07 }
+vm.stats.vm.v_cache_count: 0
+vm.stats.vm.v_free_count: 6925
+vm.stats.vm.v_inactive_count: 11976
+vm.stats.vm.v_laundry_count: 46017
+vm.stats.vm.v_page_size: 4096
+= 0
+
+$ sysctl hw.machine hw.ncpu hw.physmem kern.boottime kern.cp_times kern.hostname kern.hostuuid kern.osrelease vfs.bufspace vm.loadavg vm.stats.vm.v_cache_count vm.stats.vm.v_free_count vm.stats.vm.v_inactive_count vm.stats.vm.v_laundry_count vm.stats.vm.v_page_size
+hw.machine: amd64
+hw.ncpu: 3
+hw.physmem: 1037524992
+kern.boottime: { sec = 1798192181, usec = 380848 } Fri Dec 25 09:49:41 2026
+kern.cp_times: 1179 0 614 206 12580 2420 0 958 39 11162 1603 0 901 213 11862
+kern.hostname: orders.example.com
+kern.hostuuid: ed21d70a-f204-4d75-be18-3716c04400fb
+kern.osrelease: 14.4-RELEASE
+vfs.bufspace: 108272128
+vm.loadavg: { 0.66 0.22 0.08 }
+vm.stats.vm.v_cache_count: 0
+vm.stats.vm.v_free_count: 6018
+vm.stats.vm.v_inactive_count: 12682
+vm.stats.vm.v_laundry_count: 46016
+vm.stats.vm.v_page_size: 4096
+= 0
+
+$ swapctl -lk
+Device:       1kB-blocks      Used:
+/dev/gpt/swapfs    1048576       6928
+/dev/md20         262144       6692
+= 0
+
+$ ps -axww -o pid= -o rss= -o time= -o state= -o nlwp= -o lstart= -o ruser=
+   0    576 0:00.11 DLs  36 Fri Dec 25 09:49:42 2026 root
+   1    408 0:00.28 ILs   1 Fri Dec 25 09:49:42 2026 root
+   2     48 0:00.18 WL    3 Fri Dec 25 09:49:42 2026 root
+   3     64 0:00.00 DL    4 Fri Dec 25 09:49:42 2026 root
+   4     48 0:01.11 DL    3 Fri Dec 25 09:49:42 2026 root
+   5     16 0:00.00 DL    1 Fri Dec 25 09:49:42 2026 root
+   6     16 0:00.02 DL    1 Fri Dec 25 09:49:42 2026 root
+   7     48 0:00.91 DL    3 Fri Dec 25 09:49:42 2026 root
+   8     16 0:00.02 DL    1 Fri Dec 25 09:49:42 2026 root
+   9     80 0:00.04 DL    5 Fri Dec 25 09:49:42 2026 root
+  10     16 0:00.00 DL    1 Fri Dec 25 09:49:42 2026 root
+  11     48 4:19.48 RNL   3 Fri Dec 25 09:49:42 2026 root
+  12    192 0:03.27 WL   12 Fri Dec 25 09:49:42 2026 root
+  13     48 0:00.18 DL    3 Fri Dec 25 09:49:42 2026 root
+  14     16 0:00.00 DL    1 Fri Dec 25 09:49:42 2026 root
+  15     16 0:00.01 DL    1 Fri Dec 25 09:49:42 2026 root
+  16     16 0:00.05 DL    1 Fri Dec 25 09:49:42 2026 root
+ 356   1548 0:00.22 Is    1 Fri Dec 25 09:49:52 2026 root
+ 359   1576 0:00.01 Is    1 Fri Dec 25 09:49:52 2026 root
+ 383   1420 0:00.00 ICs   1 Fri Dec 25 09:49:55 2026 _dhcp
+ 549   1700 0:00.02 Ss    1 Fri Dec 25 09:49:58 2026 root
+ 844   1680 0:00.02 Ss    1 Fri Dec 25 09:50:30 2026 root
+1221     16 0:00.02 DL    1 Fri Dec 25 09:50:54 2026 root
+1230     16 0:00.08 DL    1 Fri Dec 25 09:50:54 2026 root
+1249   1808 0:00.01 Is    1 Fri Dec 25 09:50:54 2026 root
+1270   1888 0:00.01 Ss    1 Fri Dec 25 09:50:54 2026 root
+1301   1596 0:00.01 Is    1 Fri Dec 25 09:50:54 2026 root
+1303   1808 0:00.01 S    24 Fri Dec 25 09:50:54 2026 root
+1314     16 0:00.27 DL    1 Fri Dec 25 09:50:57 2026 root
+1336      4 0:00.00 IWCs  1 -                        nobody
+  17      4 0:00.00 IWs+  1 -                        root
+1200      4 0:00.00 IW+   1 -                        root
+1203      4 0:00.00 IW+   1 -                        root
+1204   1364 0:00.00 IC+   1 Fri Dec 25 09:50:52 2026 root
+1208   1488 0:00.05 S+    1 Fri Dec 25 09:50:52 2026 root
+1325      4 0:00.00 IWC+  1 -                        root
+1326      4 0:00.00 IWC+  1 -                        root
+1327      4 0:00.00 IWC+  1 -                        root
+1328      4 0:00.00 IW+   1 -                        root
+1329      4 0:00.00 IW+   5 -                        root
+1330      4 0:00.00 IW+   1 -                        root
+1331      4 0:00.00 IW+   1 -                        root
+1332   1816 0:29.54 R+    1 Fri Dec 25 09:50:57 2026 root
+1333      0 0:00.00 Z+    1 Fri Dec 25 09:50:57 2026 root
+1334 719908 0:01.74 I+    1 Fri Dec 25 09:50:57 2026 root
+1337      4 0:00.00 TW+   1 -                        root
+1347   2204 0:00.01 R+    1 Fri Dec 25 09:51:26 2026 root
+= 0
+
+$ ps -axww -o pid= -o rss= -o time= -o state= -o nlwp= -o lstart= -o ruser=
+   0    576 0:00.11 DLs  36 Fri Dec 25 09:49:42 2026 root
+   1    408 0:00.28 ILs   1 Fri Dec 25 09:49:42 2026 root
+   2     48 0:00.19 WL    3 Fri Dec 25 09:49:42 2026 root
+   3     64 0:00.00 DL    4 Fri Dec 25 09:49:42 2026 root
+   4     48 0:01.13 DL    3 Fri Dec 25 09:49:42 2026 root
+   5     16 0:00.00 DL    1 Fri Dec 25 09:49:42 2026 root
+   6     16 0:00.02 DL    1 Fri Dec 25 09:49:42 2026 root
+   7     48 0:00.91 DL    3 Fri Dec 25 09:49:42 2026 root
+   8     16 0:00.02 DL    1 Fri Dec 25 09:49:42 2026 root
+   9     80 0:00.04 DL    5 Fri Dec 25 09:49:42 2026 root
+  10     16 0:00.00 DL    1 Fri Dec 25 09:49:42 2026 root
+  11     48 4:40.04 RNL   3 Fri Dec 25 09:49:42 2026 root
+  12    192 0:03.33 WL   12 Fri Dec 25 09:49:42 2026 root
+  13     48 0:00.18 DL    3 Fri Dec 25 09:49:42 2026 root
+  14     16 0:00.00 DL    1 Fri Dec 25 09:49:42 2026 root
+  15     16 0:00.01 DL    1 Fri Dec 25 09:49:42 2026 root
+  16     16 0:00.05 DL    1 Fri Dec 25 09:49:42 2026 root
+ 356   1548 0:00.22 Is    1 Fri Dec 25 09:49:52 2026 root
+ 359   1576 0:00.01 Is    1 Fri Dec 25 09:49:52 2026 root
+ 383   1420 0:00.00 ICs   1 Fri Dec 25 09:49:55 2026 _dhcp
+ 549   1700 0:00.02 Ss    1 Fri Dec 25 09:49:58 2026 root
+ 844   1696 0:00.02 Ss    1 Fri Dec 25 09:50:30 2026 root
+1221     16 0:00.02 DL    1 Fri Dec 25 09:50:54 2026 root
+1230     16 0:00.08 DL    1 Fri Dec 25 09:50:54 2026 root
+1249   1808 0:00.01 Ss    1 Fri Dec 25 09:50:54 2026 root
+1270   1888 0:00.01 Ss    1 Fri Dec 25 09:50:54 2026 root
+1301   1596 0:00.01 Is    1 Fri Dec 25 09:50:54 2026 root
+1303   1808 0:00.01 S    24 Fri Dec 25 09:50:54 2026 root
+1314     16 0:00.27 DL    1 Fri Dec 25 09:50:57 2026 root
+1336      4 0:00.00 IWCs  1 -                        nobody
+  17      4 0:00.00 IWs+  1 -                        root
+1200      4 0:00.00 IW+   1 -                        root
+1203      4 0:00.00 IW+   1 -                        root
+1204   1364 0:00.00 IC+   1 Fri Dec 25 09:50:52 2026 root
+1208   1488 0:00.08 S+    1 Fri Dec 25 09:50:52 2026 root
+1325      4 0:00.00 IWC+  1 -                        root
+1326      4 0:00.00 IWC+  1 -                        root
+1327      4 0:00.00 IWC+  1 -                        root
+1328      4 0:00.00 IW+   1 -                        root
+1329      4 0:00.00 IW+   5 -                        root
+1330      4 0:00.00 IW+   1 -                        root
+1331      4 0:00.00 IW+   1 -                        root
+1332   1816 0:39.97 R+    1 Fri Dec 25 09:50:57 2026 root
+1333      0 0:00.00 Z+    1 Fri Dec 25 09:50:57 2026 root
+1334 719908 0:01.74 I+    1 Fri Dec 25 09:50:57 2026 root
+1337      4 0:00.00 TW+   1 -                        root
+1423   2544 0:00.00 R+    1 Fri Dec 25 09:51:37 2026 root
+= 0
+
+$ ps -axww -o pid= -o ucomm=
+   0 kernel
+   1 init
+   2 clock
+   3 crypto
+   4 cam
+   5 busdma
+   6 rand_harvestq
+   7 pagedaemon
+   8 vmdaemon
+   9 bufdaemon
+  10 audit
+  11 idle
+  12 intr
+  13 geom
+  14 sequencer 00
+  15 vnlru
+  16 syncer
+ 356 dhclient
+ 359 dhclient
+ 383 dhclient
+ 549 devd
+ 844 syslogd
+1221 md10
+1230 md11
+1249 rpcbind
+1270 mountd
+1301 nfsd
+1303 nfsd
+1314 md20
+1336 sleep
+  17 sh
+1200 sh
+1203 sh
+1204 tee
+1208 sh
+1325 Acme Order Worker W
+1326 orders-history-expo
+1327 Zähler für Auftr�
+1328 nginx
+1329 threaded
+1330 parent
+1331 parent
+1332 busy-loop
+1333 parent
+1334 samples
+1337 sh
+1348 ps
+= 0
+
+$ procstat --libxo=json -a arguments
+{"__version": "1", "procstat": {"arguments": {"0": {"process_id":0,"command":"kernel"}, "1": {"process_id":1,"command":"init", "arguments": ["/sbin/init"]}, "2": {"process_id":2,"command":"clock"}, "3": {"process_id":3,"command":"crypto"}, "4": {"process_id":4,"command":"cam"}, "5": {"process_id":5,"command":"busdma"}, "6": {"process_id":6,"command":"rand_harvestq"}, "7": {"process_id":7,"command":"pagedaemon"}, "8": {"process_id":8,"command":"vmdaemon"}, "9": {"process_id":9,"command":"bufdaemon"}, "10": {"process_id":10,"command":"audit"}, "11": {"process_id":11,"command":"idle"}, "12": {"process_id":12,"command":"intr"}, "13": {"process_id":13,"command":"geom"}, "14": {"process_id":14,"command":"sequencer 00"}, "15": {"process_id":15,"command":"vnlru"}, "16": {"process_id":16,"command":"syncer"}, "17": {"process_id":17,"command":"sh", "arguments": ["/bin/sh","-o","verify","/etc/rc","autoboot"]}, "356": {"process_id":356,"command":"dhclient", "arguments": ["dhclient: system.syslog"]}, "359": {"process_id":359,"command":"dhclient", "arguments": ["dhclient: vtnet0 [priv]"]}, "383": {"process_id":383,"command":"dhclient", "arguments": ["dhclient: vtnet0"]}, "549": {"process_id":549,"command":"devd", "arguments": ["/sbin/devd"]}, "844": {"process_id":844,"command":"syslogd", "arguments": ["/usr/sbin/syslogd","-s"]}, "1200": {"process_id":1200,"command":"sh", "arguments": ["/bin/sh","-o","verify","/etc/rc","autoboot"]}, "1203": {"process_id":1203,"command":"sh", "arguments": ["/bin/sh","/var/cache/nuageinit/runcmds"]}, "1204": {"process_id":1204,"command":"tee", "arguments": ["tee","-a","/var/log/nuageinit.log"]}, "1208": {"process_id":1208,"command":"sh", "arguments": ["sh","/mnt/cdrom/capture.sh"]}, "1221": {"process_id":1221,"command":"md10"}, "1230": {"process_id":1230,"command":"md11"}, "1249": {"process_id":1249,"command":"rpcbind", "arguments": ["/usr/sbin/rpcbind"]}, "1270": {"process_id":1270,"command":"mountd", "arguments": ["/usr/sbin/mountd","-r","-S"]}, "1301": {"process_id":1301,"command":"nfsd", "arguments": ["nfsd: master"]}, "1303": {"process_id":1303,"command":"nfsd", "arguments": ["nfsd: server"]}, "1314": {"process_id":1314,"command":"md20"}, "1325": {"process_id":1325,"command":"Acme Order Worker W", "arguments": ["/opt/acme tools/bin/Acme Order Worker With A Long Name","86400"]}, "1326": {"process_id":1326,"command":"orders-history-expo", "arguments": ["/usr/local/bin/orders-history-exporter","86400"]}, "1327": {"process_id":1327,"command":"Zähler für Auftr�", "arguments": ["/opt/Größe/Zähler für Aufträge","86400"]}, "1328": {"process_id":1328,"command":"nginx", "arguments": ["nginx: master process /usr/local/bin/nginx"]}, "1329": {"process_id":1329,"command":"threaded", "arguments": ["/usr/local/bin/threaded","threads"]}, "1330": {"process_id":1330,"command":"parent", "arguments": ["/usr/local/bin/parent","child"]}, "1331": {"process_id":1331,"command":"parent", "arguments": ["/usr/local/bin/parent","idle","an argument with	a tab\nand a second line","","last"]}, "1332": {"process_id":1332,"command":"busy-loop", "arguments": ["/usr/local/bin/busy-loop","-c","while :; do :; done"]}, "1333": {"process_id":1333,"command":"parent", "arguments": ["/usr/local/bin/parent","child"]}, "1334": {"process_id":1334,"command":"samples", "arguments": ["/root/w/samples","memory","700"]}, "1336": {"process_id":1336,"command":"sleep", "arguments": ["/bin/sleep","86400"]}, "1337": {"process_id":1337,"command":"sh", "arguments": ["sh","/mnt/cdrom/capture.sh"]}, "1349": {"process_id":1349,"command":"procstat", "arguments": ["procstat","--libxo=json","-a","arguments"]}}}}
+= 0
+
+$ ps -axww -o pid= -o args=
+   0 [kernel]
+   1 /sbin/init
+   2 [clock]
+   3 [crypto]
+   4 [cam]
+   5 [busdma]
+   6 [rand_harvestq]
+   7 [pagedaemon]
+   8 [vmdaemon]
+   9 [bufdaemon]
+  10 [audit]
+  11 [idle]
+  12 [intr]
+  13 [geom]
+  14 [sequencer 00]
+  15 [vnlru]
+  16 [syncer]
+ 356 dhclient: system.syslog (dhclient)
+ 359 dhclient: vtnet0 [priv] (dhclient)
+ 383 dhclient: vtnet0 (dhclient)
+ 549 /sbin/devd
+ 844 /usr/sbin/syslogd -s
+1221 [md10]
+1230 [md11]
+1249 /usr/sbin/rpcbind
+1270 /usr/sbin/mountd -r -S
+1301 nfsd: master (nfsd)
+1303 nfsd: server (nfsd)
+1314 [md20]
+1336 /bin/sleep 86400
+  17 /bin/sh -o verify /etc/rc autoboot
+1200 /bin/sh -o verify /etc/rc autoboot
+1203 /bin/sh /var/cache/nuageinit/runcmds
+1204 tee -a /var/log/nuageinit.log
+1208 sh /mnt/cdrom/capture.sh
+1325 /opt/acme tools/bin/Acme Order Worker With A Long Name 86400 (Acme Order Worker W)
+1326 /usr/local/bin/orders-history-exporter 86400 (orders-history-expo)
+1327 /opt/Gr\M-C\M-6\M-C\M^_e/Z\M-C\M-$hler f\M-C\M-<r Auftr\M-C\M-$ge 86400 (ZM-CM-$hler fM-CM-<r AuftrM-C)
+1328 nginx: master process /usr/local/bin/nginx
+1329 /usr/local/bin/threaded threads
+1330 /usr/local/bin/parent child
+1331 /usr/local/bin/parent idle an argument with\011a tab\nand a second line last
+1332 /usr/local/bin/busy-loop -c while :; do :; done
+1333 <defunct>
+1334 /root/w/samples memory 700
+1337 sh /mnt/cdrom/capture.sh
+1350 ps -axww -o pid= -o args=
+= 0
+
+$ mount
+/dev/gpt/rootfs on / (ufs, NFS exported, local, soft-updates)
+devfs on /dev (devfs)
+/dev/gpt/efiesp on /boot/efi (msdosfs, local)
+/dev/iso9660/cidata on /mnt/cdrom (cd9660, local, read-only)
+/dev/md10 on /mnt/My Disk (1) (ufs, local, soft-updates)
+/dev/md11 on /mnt/full (ufs, local, soft-updates)
+127.0.0.1:/export on /mnt/nas (nfs)
+tmpfs on /mnt/tmpfs (tmpfs, local)
+/usr on /mnt/nullfs (nullfs, local)
+fdescfs on /dev/fd (fdescfs)
+procfs on /proc (procfs, local)
+= 0
+
+$ netstat -ibdnW
+Name     Mtu Network           Address                           Ipkts Ierrs Idrop     Ibytes    Opkts Oerrs     Obytes  Coll  Drop
+vtnet0  1500 <Link#1>          52:54:00:12:34:56                     9     0     0       1844       17     0       1970     0     0 
+vtnet0     - fe80::%vtnet0/64  fe80::5054:ff:fe12:3456%vtnet0        0     -     -          0        4     -        280     -     - 
+vtnet0     - fec0::/64         fec0::5054:ff:fe12:3456               0     -     -          0        0     -          0     -     - 
+vtnet0     - 10.0.2.0/24       10.0.2.15                             5     -     -        420        5     -        420     -     - 
+lo0    16384 <Link#2>          lo0                                  74     0     0       6520       74     0       6520     0     0 
+lo0        - ::1/128           ::1                                  12     -     -       1340       12     -       1340     -     - 
+lo0        - fe80::%lo0/64     fe80::1%lo0                           0     -     -          0        0     -          0     -     - 
+lo0        - 127.0.0.0/8       127.0.0.1                            62     -     -       5180       62     -       5180     -     - 
+= 0
+
+$ netstat -ibdnW
+Name     Mtu Network           Address                           Ipkts Ierrs Idrop     Ibytes    Opkts Oerrs     Obytes  Coll  Drop
+vtnet0  1500 <Link#1>          52:54:00:12:34:56                     9     0     0       1844       17     0       1970     0     0 
+vtnet0     - fe80::%vtnet0/64  fe80::5054:ff:fe12:3456%vtnet0        0     -     -          0        4     -        280     -     - 
+vtnet0     - fec0::/64         fec0::5054:ff:fe12:3456               0     -     -          0        0     -          0     -     - 
+vtnet0     - 10.0.2.0/24       10.0.2.15                             5     -     -        420        5     -        420     -     - 
+lo0    16384 <Link#2>          lo0                                  90     0     0       9368       90     0       9368     0     0 
+lo0        - ::1/128           ::1                                  12     -     -       1340       12     -       1340     -     - 
+lo0        - fe80::%lo0/64     fe80::1%lo0                           0     -     -          0        0     -          0     -     - 
+lo0        - 127.0.0.0/8       127.0.0.1                            78     -     -       8028       78     -       8028     -     - 
+= 0
+
+$ netstat -an
+Active Internet connections (including servers)
+Proto     Recv-Q Send-Q Local Address          Foreign Address        (state)    
+tcp4           0      0 127.0.0.1.2049         127.0.0.1.619          ESTABLISHED
+tcp4           0      0 127.0.0.1.619          127.0.0.1.2049         ESTABLISHED
+tcp6           0      0 *.2049                 *.*                    LISTEN     
+tcp4           0      0 *.2049                 *.*                    LISTEN     
+tcp4           0      0 *.825                  *.*                    LISTEN     
+tcp6           0      0 *.825                  *.*                    LISTEN     
+tcp4           0      0 *.111                  *.*                    LISTEN     
+tcp6           0      0 *.111                  *.*                    LISTEN     
+udp6           0      0 *.2049                 *.*                    
+udp4           0      0 *.2049                 *.*                    
+udp4           0      0 *.825                  *.*                    
+udp6           0      0 *.825                  *.*                    
+udp6           0      0 *.*                    *.*                    
+udp4           0      0 *.955                  *.*                    
+udp4           0      0 *.111                  *.*                    
+udp6           0      0 *.796                  *.*                    
+udp6           0      0 *.111                  *.*                    
+udp4           0      0 *.514                  *.*                    
+udp6           0      0 *.514                  *.*                    
+Active UNIX domain sockets
+Address          Type   Recv-Q Send-Q            Inode             Conn             Refs          Nextref Addr
+fffff800145633c0 stream      0      0 fffff80014e6ea80                0                0                0 /var/run/rpcbind.sock
+fffff8001449b8c0 stream      0      0 fffff80014bcd540                0                0                0 /var/run/devd.pipe
+fffff8001449bdc0 stream      0      0                0 fffff8001449bb40                0                0
+fffff8001449bb40 stream      0      0                0 fffff8001449bdc0                0                0
+fffff8001449b780 dgram       0      0                0 fffff800145bd280                0 fffff80014563280
+fffff80014563280 dgram       0      0                0 fffff800145bd280                0                0
+fffff8001449b640 dgram       0      0 fffff800145e6a80                0                0                0 /var/run/logpriv
+fffff800145bd280 dgram       0      0 fffff800145e6c40                0 fffff8001449b780                0 /var/run/log
+fffff800145bd500 seqpac      0      0 fffff80014bcd380                0                0                0 /var/run/devd.seqpacket.pipe
+= 0
+
+# statfs(2): block size, blocks, free blocks, blocks left for programs, path.
+
+$ statfs
+4096 1265407 616666 515434 /
+512 2 2 2 /dev
+512 65528 64231 64231 /boot/efi
+2048 23500 0 0 /mnt/cdrom
+4096 23687 18557 16663 /mnt/My Disk (1)
+4096 7815 29 -596 /mnt/full
+512 10123256 4933328 4123472 /mnt/nas
+4096 329819 329818 329818 /mnt/tmpfs
+4096 1265407 616666 515434 /mnt/nullfs
+512 2 2 2 /dev/fd
+4096 2 2 2 /proc
+= 0
+
+# The same moment in `df`, to compare with.
+
+$ df -kP
+Filesystem          1024-blocks    Used   Avail Capacity  Mounted on
+/dev/gpt/rootfs         5061628 2594968 2061732    56%    /
+devfs                         1       0       1     0%    /dev
+/dev/gpt/efiesp           32764     648   32115     2%    /boot/efi
+/dev/iso9660/cidata       47000   47000       0   100%    /mnt/cdrom
+/dev/md10                 94748   20520   66652    24%    /mnt/My Disk (1)
+/dev/md11                 31260   31144   -2384   108%    /mnt/full
+127.0.0.1:/export       5061628 2594968 2061732    56%    /mnt/nas
+tmpfs                   1319276       4 1319272     0%    /mnt/tmpfs
+/usr                    5061628 2594968 2061732    56%    /mnt/nullfs
+fdescfs                       1       0       1     0%    /dev/fd
+procfs                        8       0       8     0%    /proc
+= 0
+
+# The kernel's own list of processes (sysctl kern.proc.proc) and their arguments (kern.proc.args), to compare with: pid,
+# name, threads, user, start in milliseconds, processor time in milliseconds, arguments. The second is of the same time
+# as the second answers.
+
+$ kernel
+0	kernel	36	root	1798192182672	110	
+16	syncer	1	root	1798192182736	50	
+1200	sh	1	root	1798192252446	0	/bin/sh\0-o\0verify\0/etc/rc\0autoboot
+1328	nginx	1	root	1798192257177	12	nginx: master process /usr/local/bin/nginx
+1	init	1	root	1798192182672	281	/sbin/init
+17	sh	1	root	1798192183610	843	/bin/sh\0-o\0verify\0/etc/rc\0autoboot
+1249	rpcbind	1	root	1798192254833	7	/usr/sbin/rpcbind
+1329	threaded	5	root	1798192257177	1	/usr/local/bin/threaded\0threads
+2	clock	3	root	1798192182671	182	
+1314	md20	1	root	1798192257133	269	
+1330	parent	1	root	1798192257177	1	/usr/local/bin/parent\0child
+3	crypto	4	root	1798192182671	0	
+1203	sh	1	root	1798192252452	1	/bin/sh\0/var/cache/nuageinit/runcmds
+1331	parent	1	root	1798192257178	3	/usr/local/bin/parent\0idle\0an argument with\ta tab\nand a second line\0\0last
+4	cam	3	root	1798192182671	1112	
+1204	tee	1	root	1798192252452	0	tee\0-a\0/var/log/nuageinit.log
+1332	busy-loop	1	root	1798192257178	29666	/usr/local/bin/busy-loop\0-c\0while :; do :; done
+356	dhclient	1	root	1798192192358	223	dhclient: system.syslog
+5	busdma	1	root	1798192182671	0	
+1221	md10	1	root	1798192254584	24	
+1301	nfsd	1	root	1798192254968	5	nfsd: master
+1333	parent	1	root	1798192257188	0	/usr/local/bin/parent\0child
+549	devd	1	root	1798192198486	21	/sbin/devd
+6	rand_harvestq	1	root	1798192182671	22	
+1270	mountd	1	root	1798192254906	10	/usr/sbin/mountd\0-r\0-S
+1334	samples	1	root	1798192257215	1737	/root/w/samples\0memory\0700
+7	pagedaemon	3	root	1798192182672	911	
+1303	nfsd	24	root	1798192254969	9	nfsd: server
+359	dhclient	1	root	1798192192850	8	dhclient: vtnet0 [priv]
+8	vmdaemon	1	root	1798192182672	19	
+1208	sh	1	root	1798192252477	53	sh\0/mnt/cdrom/capture.sh
+1336	sleep	1	nobody	1798192257225	5	/bin/sleep\086400
+9	bufdaemon	5	root	1798192182672	35	
+1337	sh	1	root	1798192257228	0	sh\0/mnt/cdrom/capture.sh
+10	audit	1	root	1798192182672	0	
+11	idle	3	root	1798192182671	259683	
+12	intr	12	root	1798192182671	0	
+844	syslogd	1	root	1798192230999	16	/usr/sbin/syslogd\0-s
+13	geom	3	root	1798192182671	183	
+1325	Acme Order Worker W	1	root	1798192257177	1	/opt/acme tools/bin/Acme Order Worker With A Long Name\086400
+14	sequencer 00	1	root	1798192182671	0	
+1230	md11	1	root	1798192254662	82	
+1326	orders-history-expo	1	root	1798192257177	0	/usr/local/bin/orders-history-exporter\086400
+1358	truth	1	root	1798192286873	0	/root/w/truth\0processes
+15	vnlru	1	root	1798192182736	6	
+1327	Zähler für Auftr�	1	root	1798192257177	6	/opt/Größe/Zähler für Aufträge\086400
+383	dhclient	1	_dhcp	1798192195540	0	dhclient: vtnet0
+= 0
+
+$ kernel
+0	kernel	36	root	1798192182672	114	
+16	syncer	1	root	1798192182736	51	
+1200	sh	1	root	1798192252446	0	/bin/sh\0-o\0verify\0/etc/rc\0autoboot
+1328	nginx	1	root	1798192257177	12	nginx: master process /usr/local/bin/nginx
+1	init	1	root	1798192182672	281	/sbin/init
+17	sh	1	root	1798192183610	843	/bin/sh\0-o\0verify\0/etc/rc\0autoboot
+1249	rpcbind	1	root	1798192254833	8	/usr/sbin/rpcbind
+1329	threaded	5	root	1798192257177	1	/usr/local/bin/threaded\0threads
+2	clock	3	root	1798192182671	188	
+1314	md20	1	root	1798192257133	269	
+1330	parent	1	root	1798192257177	1	/usr/local/bin/parent\0child
+3	crypto	4	root	1798192182671	0	
+1203	sh	1	root	1798192252452	1	/bin/sh\0/var/cache/nuageinit/runcmds
+1331	parent	1	root	1798192257178	3	/usr/local/bin/parent\0idle\0an argument with\ta tab\nand a second line\0\0last
+4	cam	3	root	1798192182671	1131	
+1204	tee	1	root	1798192252452	0	tee\0-a\0/var/log/nuageinit.log
+1332	busy-loop	1	root	1798192257178	39985	/usr/local/bin/busy-loop\0-c\0while :; do :; done
+356	dhclient	1	root	1798192192358	223	dhclient: system.syslog
+5	busdma	1	root	1798192182671	0	
+1221	md10	1	root	1798192254584	24	
+1301	nfsd	1	root	1798192254968	5	nfsd: master
+1333	parent	1	root	1798192257188	0	/usr/local/bin/parent\0child
+549	devd	1	root	1798192198486	22	/sbin/devd
+6	rand_harvestq	1	root	1798192182671	23	
+1270	mountd	1	root	1798192254906	11	/usr/sbin/mountd\0-r\0-S
+1334	samples	1	root	1798192257215	1737	/root/w/samples\0memory\0700
+7	pagedaemon	3	root	1798192182672	913	
+1303	nfsd	24	root	1798192254969	10	nfsd: server
+359	dhclient	1	root	1798192192850	8	dhclient: vtnet0 [priv]
+8	vmdaemon	1	root	1798192182672	19	
+1208	sh	1	root	1798192252477	86	sh\0/mnt/cdrom/capture.sh
+1336	sleep	1	nobody	1798192257225	5	/bin/sleep\086400
+9	bufdaemon	5	root	1798192182672	35	
+1337	sh	1	root	1798192257228	0	sh\0/mnt/cdrom/capture.sh
+10	audit	1	root	1798192182672	0	
+1434	truth	1	root	1798192297200	0	/root/w/truth\0processes
+11	idle	3	root	1798192182671	280066	
+12	intr	12	root	1798192182671	0	
+844	syslogd	1	root	1798192230999	17	/usr/sbin/syslogd\0-s
+13	geom	3	root	1798192182671	183	
+1325	Acme Order Worker W	1	root	1798192257177	1	/opt/acme tools/bin/Acme Order Worker With A Long Name\086400
+14	sequencer 00	1	root	1798192182671	0	
+1230	md11	1	root	1798192254662	82	
+1326	orders-history-expo	1	root	1798192257177	0	/usr/local/bin/orders-history-exporter\086400
+15	vnlru	1	root	1798192182736	6	
+1327	Zähler für Auftr�	1	root	1798192257177	6	/opt/Größe/Zähler für Aufträge\086400
+383	dhclient	1	_dhcp	1798192195540	0	dhclient: vtnet0
+= 0

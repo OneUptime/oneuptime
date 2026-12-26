@@ -216,6 +216,8 @@ Cada relatório traz o nome do host do servidor e:
 
 Os valores que o sistema operacional não fornece são omitidos, e um critério sobre um valor que o relatório não tem não é atendido: um valor ausente não é 0. A aba **Métricas** do monitor mostra gráficos de disponibilidade, CPU, memória, uso e E/S de disco, médias de carga, swap, tráfego e erros de rede, conexões, tempo de atividade e número de processos.
 
+No macOS, os volumes de um disco compartilham o espaço livre dele, portanto o uso de cada um, como `/`, é o do disco inteiro. Ali, o `df` conta como usados apenas os arquivos daquele volume.
+
 ## Critérios de monitoramento
 
 Os critérios decidem quando o monitor está online, degradado ou offline, e quando ele abre um alerta ou um incidente. Cada filtro de um critério tem um **Tipo de filtro**, uma **Condição do filtro** e, na maioria dos tipos, um valor.

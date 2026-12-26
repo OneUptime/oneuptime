@@ -33,9 +33,25 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 mod collector;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    test
+))]
+mod mac_bsd;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    test
+))]
+mod mac_bsd_parsers;
 mod platform_parsers;
 
 pub use collector::*;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
+use mac_bsd::THIS_HOST;
 pub use platform_parsers::*;
 
 /// Header carrying the agent build version on verify & ingest requests.
@@ -552,7 +568,7 @@ pub fn normalize_watched_processes(raw: &WatchedProcesses) -> WatchedProcesses {
         let mut kept = Vec::new();
         let mut seen = HashSet::new();
         for val in values {
-            let v = val.trim().to_ascii_lowercase();
+            let v = val.trim().to_lowercase();
             if v.is_empty() || v.len() > MAX_WATCHED_VALUE_BYTES || !seen.insert(v.clone()) {
                 continue;
             }
@@ -1259,5 +1275,7 @@ pub fn detect_linux_virtualization(
     (String::new(), String::new())
 }
 
+#[cfg(test)]
+mod mac_bsd_tests;
 #[cfg(test)]
 mod tests;
