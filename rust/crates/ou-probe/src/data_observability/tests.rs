@@ -1833,6 +1833,22 @@ async fn a_mongodb_server_that_nests_its_answers_without_end_is_an_error_of_its_
     Ok(())
 }
 
+/// `#17558`: a database on the machine that runs the probe's container has the name that Docker
+/// gives this machine, and is looked up like one in the private network.
+#[tokio::test]
+async fn a_database_on_the_machine_that_runs_the_containers_is_looked_up() {
+    let host = "host.docker.internal";
+    let own = resolve_and_pin_host(host, 5432, &default_data_observability_ssrf_policy()).await;
+    // Whether this machine's DNS knows the name or not.
+    assert!(!own.is_err_and(|why| why.starts_with("Refused")));
+    assert_eq!(
+        resolve_and_pin_host(host, 5432, &SsrfPolicy::egress(true)).await,
+        Err(format!(
+            "Refused connection to private host {host} (SSRF policy)."
+        ))
+    );
+}
+
 #[tokio::test]
 async fn oracle_mongodb_and_all_engines_enforce_ssrf_ip_pinning_forbidden_stages_and_custom_ca(
 ) -> TestResult {

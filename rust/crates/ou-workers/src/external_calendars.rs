@@ -202,11 +202,7 @@ impl LinkAccess {
     pub fn from_env(env: &EnvSource, billing_enabled: bool) -> Self {
         let block_private = should_block_private_addresses(env, billing_enabled, &mut Vec::new());
         Self {
-            policy: SsrfPolicy {
-                allow_private_networks: !block_private,
-                opaque_errors: block_private,
-                ..SsrfPolicy::default()
-            },
+            policy: SsrfPolicy::egress(block_private),
             user_agent: outbound_user_agent(&env.app_version()),
         }
     }

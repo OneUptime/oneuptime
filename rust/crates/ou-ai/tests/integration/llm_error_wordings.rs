@@ -23,6 +23,7 @@ use ou_ai::{
     LLMProviderConfig, LlmError, LlmType, StaticDnsLookup, CONTEXT_WINDOW_OVERFLOW_ERROR,
     LLM_PROVIDER_MAX_ANSWER_BYTES, RECOMMENDED_OLLAMA_NUM_CTX,
 };
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfError};
 use serde_json::{json, Map};
 use tokio::net::TcpListener;
@@ -164,6 +165,54 @@ async fn a_provider_in_the_servers_network_fails_as_one_that_does_not_exist() {
         let explained = failure(false, missing, model).await;
         assert!(explained.is_some() && explained != hidden, "{explained:?}");
     }
+}
+
+/// `#17558`: a model on the machine that runs OneUptime's containers is asked at the address the
+/// docs give for it, `http://host.docker.internal:11434`, where a private address may be.
+#[tokio::test]
+async fn a_provider_on_the_machine_that_runs_the_containers_is_asked() -> Result<(), TestError> {
+    let failure = async |blocks_private: bool, address: [u8; 4]| {
+        let dns = StaticDnsLookup::new();
+        dns.insert("host.docker.internal", vec![IpAddr::from(address)]);
+        let client = LLMClient::new()
+            .with_block_private_addresses(blocks_private)
+            .with_dns(Arc::new(dns));
+        let request = base_request(
+            LLMProviderConfig {
+                llm_type: LlmType::Ollama,
+                api_key: None,
+                base_url: Some("http://host.docker.internal:11434".to_string()),
+                model_name: Some("llama3.1".to_string()),
+                is_global_provider: false,
+                azure_api_version: None,
+                request_timeout_in_seconds: Some(5),
+            },
+            vec![LLMMessage::user("hi")],
+        );
+        let answer = client.complete(&request).await;
+        answer.err().map(|error| error.to_string())
+    };
+    if is_behind_a_proxy() {
+        let refusal = Some(format_egress_refusal(
+            LlmType::Ollama,
+            &SsrfError::Blocked(String::new()),
+        ));
+        // Where Docker Desktop has it.
+        let docker_desktop = [192, 168, 65, 254];
+        // The test's proxy answers it, without a word of a model's.
+        assert_ne!(failure(false, docker_desktop).await, refusal);
+        assert_eq!(failure(true, docker_desktop).await, refusal);
+        for never in [[127, 0, 0, 1], [169, 254, 169, 254]] {
+            assert_eq!(failure(false, never).await, refusal, "{never:?}");
+        }
+        return Ok(());
+    }
+    let test = "llm_error_wordings::a_provider_on_the_machine_that_runs_the_containers_is_asked";
+    assert_eq!(
+        run_behind_a_proxy(test, "").await?,
+        ["POST http://host.docker.internal:11434/api/chat"]
+    );
+    Ok(())
 }
 
 #[test]

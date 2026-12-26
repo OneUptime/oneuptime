@@ -328,6 +328,23 @@ pub(crate) async fn resolve_and_validate_url(
     raw_url: &str,
     policy: &SsrfPolicy,
 ) -> Result<(Url, Vec<IpAddr>), String> {
+    validate_url_looked_up_by(raw_url, policy, |host, port| async move {
+        let found = tokio::net::lookup_host((host.as_str(), port)).await;
+        found.map(|found| found.map(|address| address.ip()).collect())
+    })
+    .await
+}
+
+/// [`resolve_and_validate_url`], where `look_up` finds the addresses of a host's name.
+async fn validate_url_looked_up_by<F, Fut>(
+    raw_url: &str,
+    policy: &SsrfPolicy,
+    look_up: F,
+) -> Result<(Url, Vec<IpAddr>), String>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<IpAddr>>>,
+{
     let parsed = Url::parse(raw_url).map_err(|err| format!("Invalid data source URL: {err}"))?;
     let host = parsed
         .host_str()
@@ -351,9 +368,8 @@ pub(crate) async fn resolve_and_validate_url(
 
     let looked_up = match bare_host.parse::<IpAddr>() {
         Ok(ip) => Ok(vec![ip]),
-        Err(_) => tokio::net::lookup_host((bare_host, port))
+        Err(_) => look_up(bare_host.to_string(), port)
             .await
-            .map(|found| found.map(|addr| addr.ip()).collect())
             .map_err(|err| err.to_string()),
     };
     allowed_addresses(raw_url, bare_host, policy, looked_up)
@@ -1426,6 +1442,37 @@ mod tests {
             said(&own, Ok([127, 0, 0, 1])).as_deref(),
             Some("Data source target blocked by egress guard: a private, loopback, or link-local address is blocked")
         );
+    }
+
+    /// `#17558`: a database or an API on the machine that runs the containers, by the name that
+    /// Docker gives this machine, is asked like one at any private address.
+    #[tokio::test]
+    async fn a_data_source_on_the_machine_that_runs_the_containers_is_asked_like_a_private_one() {
+        let url = "http://host.docker.internal:9090/api/v1/query";
+        let refusal = |blocks_private: bool, address: [u8; 4]| async move {
+            let policy = SsrfPolicy::egress(blocks_private);
+            let found = |_, _| async move { Ok(vec![IpAddr::from(address)]) };
+            let asked = validate_url_looked_up_by(url, &policy, found).await;
+            asked.err()
+        };
+        // Where Docker Desktop has it.
+        let docker_desktop = [192, 168, 65, 254];
+        assert_eq!(refusal(false, docker_desktop).await, None);
+        let blocked = "Data source target blocked by egress guard: ";
+        assert_eq!(
+            refusal(true, docker_desktop).await,
+            Some(format!(
+                "{blocked}private host 'host.docker.internal' is blocked"
+            ))
+        );
+        for never in [[127, 0, 0, 1], [169, 254, 169, 254]] {
+            assert_eq!(
+                refusal(false, never).await,
+                Some(format!(
+                    "{blocked}a private, loopback, or link-local address is blocked"
+                ))
+            );
+        }
     }
 
     #[tokio::test]
