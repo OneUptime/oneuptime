@@ -5,7 +5,8 @@
 //!   period (month, quarter, year) and its own cost basis, read from `CloudCostV1`;
 //! - a threshold raises an alert its people own and its on-call policies page, or, below
 //!   100% with people who may read the budget, a notice told to them;
-//! - an alert of a window that is over is resolved;
+//! - an alert of a window that is over is resolved, also when that fails at first, and the alerts
+//!   of a commitment as well (#20127);
 //! - a filter naming an App Platforms environment or app counts that environment's or app's
 //!   costs (#14582), and a cost group's budget what the group is charged, its share of a
 //!   shared group included (#14581);
@@ -16,23 +17,29 @@
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::testing::{fresh_pool, Outage};
 use ou_db_pg::{
-    find_table, testing::fresh_pool, CreateBy, InteractionProps, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    find_table, CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
 };
 use ou_domain_core::cloud_budgets::commitments::EVALUATE_COMMITMENTS_JOB;
 use ou_domain_core::cloud_budgets::evaluator::EVALUATE_BUDGETS_JOB;
 use ou_domain_core::cloud_budgets::notices::{NOTICE_EVENT_TYPE, NOTICE_KIND};
+use ou_domain_core::cloud_costs::commitment_inventory::{
+    write_commitments, CommitmentInventoryRead,
+};
+use ou_domain_core::cloud_costs::records::CostState;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_testkit::or_skip;
-use ou_workers::catalog::{find_job_spec, JobExecutionResult};
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::{ExecutorDeps, WorkerRuntime};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -79,6 +86,29 @@ async fn run_job(
     let result = registry.resolve(spec).execute(spec, &ctx).await;
     assert_eq!(stub.execution_count(job_name), 0, "{job_name} ran the stub");
     Ok(result)
+}
+
+/// Runs the job that still has an alert to resolve, as the worker does: `None` where none waits.
+async fn resolve_what_is_owed(
+    deps: &ExecutorDeps,
+) -> TestResult<Option<Result<JobExecutionResult, HandlerError>>> {
+    let name = "Cloud:ResolveAlert";
+    let payload: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "payload" FROM "ou_jobs"
+           WHERE "status" = 'queued' AND "payload" ->> 'jobName' = $1"#,
+    )
+    .bind(name)
+    .fetch_optional(&deps.pool)
+    .await?;
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_core::register_executors(&mut registry, deps);
+    let mut jobs = registry.extra_jobs().iter().copied();
+    let spec = jobs.find(|spec| spec.name == name).ok_or("no such job")?;
+    let ctx = WorkerJobContext::new(name, spec.queue, payload, JobDeadline::none());
+    Ok(Some(registry.resolve(spec).execute(spec, &ctx).await))
 }
 
 /// What a project holds before its budgets are checked.
@@ -342,6 +372,25 @@ async fn alerts_of(
         ));
     }
     Ok(alerts)
+}
+
+/// Why the alert was resolved, as its timeline says it: `None` while it is open.
+async fn why_resolved(pool: &PgPool, project: &Project, alert: Uuid) -> TestResult<Option<String>> {
+    let state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alert)
+            .fetch_one(pool)
+            .await?;
+    let why: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rootCause" FROM "AlertStateTimeline"
+           WHERE "alertId" = $1 AND "alertStateId" = $2"#,
+    )
+    .bind(alert)
+    .bind(project.resolved_state)
+    .fetch_optional(pool)
+    .await?;
+    assert_eq!(state == Some(project.resolved_state), why.is_some());
+    Ok(why)
 }
 
 fn close(actual: Option<f64>, expected: f64) -> bool {
@@ -1005,11 +1054,8 @@ async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
-async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
-    let (_pg, pool) = or_skip!(fresh_pool().await?);
-    let project = seed_project(&pool, "Last month").await?;
-    let deps = deps_for(&pool, None).await?;
+/// A budget of every account whose last check was last month's, and the alert it has open.
+async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestResult<(Uuid, Uuid)> {
     let mut data = Map::new();
     data.insert("projectId".to_string(), json!(project.id.to_string()));
     data.insert(
@@ -1022,7 +1068,7 @@ async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
             r#"SELECT "_id" FROM "AlertSeverity" WHERE "projectId" = $1"#
         )
         .bind(project.id)
-        .fetch_one(&pool)
+        .fetch_one(&deps.pool)
         .await?
         .to_string()),
     );
@@ -1034,16 +1080,12 @@ async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
             CreateBy::new(data, InteractionProps::root()),
         )
         .await?;
-    let alert_id = created
-        .record
-        .get("_id")
-        .and_then(Value::as_str)
-        .ok_or("the alert's id")?
-        .to_string();
+    let alert = created.record.get("_id").and_then(Value::as_str);
+    let alert: Uuid = alert.ok_or("the alert's id")?.parse()?;
     let today = Utc::now().date_naive();
     let last_month = first_of_month(first_of_month(today)? - Duration::days(1))?;
     let budget = seed_budget(
-        &pool,
+        &deps.pool,
         project.id,
         &NewBudget {
             alert_state: Some(json!({
@@ -1051,33 +1093,32 @@ async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
                 "thresholds": [100],
                 "projection": false,
                 "anomalies": [],
-                "alertIds": [alert_id.clone()],
+                "alertIds": [alert.to_string()],
             })),
             ..NewBudget::new("Summary", "allAccounts", 1000.0)
         },
     )
     .await?;
+    Ok((budget, alert))
+}
+
+const MONTH_IS_OVER: &str =
+    "Resolved by OneUptime: the month this cloud budget alert was raised in is over.";
+
+#[tokio::test]
+async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Last month").await?;
+    let deps = deps_for(&pool, None).await?;
+    let (budget, alert) = budget_of_last_month(&deps, &project).await?;
 
     let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
         .await?
         .map_err(|err| format!("{err:?}"))?;
     assert_eq!(result.records_processed, 1);
-    let state: Option<Uuid> =
-        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1::uuid"#)
-            .bind(&alert_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(state, Some(project.resolved_state));
-    let root_cause: Option<String> = sqlx::query_scalar(
-        r#"SELECT "rootCause" FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid AND "alertStateId" = $2"#,
-    )
-    .bind(&alert_id)
-    .bind(project.resolved_state)
-    .fetch_one(&pool)
-    .await?;
     assert_eq!(
-        root_cause.as_deref(),
-        Some("Resolved by OneUptime: the month this cloud budget alert was raised in is over.")
+        why_resolved(&pool, &project, alert).await?.as_deref(),
+        Some(MONTH_IS_OVER)
     );
     let budget_state = written(&pool, budget)
         .await?
@@ -1085,9 +1126,87 @@ async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
         .ok_or("the budget's state")?;
     assert_eq!(
         budget_state["month"],
-        json!(today.format("%Y-%m").to_string())
+        json!(Utc::now().date_naive().format("%Y-%m").to_string())
     );
     assert_eq!(budget_state["alertIds"], json!([]));
+    assert!(resolve_what_is_owed(&deps).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_of_a_window_that_is_over_is_resolved_also_when_that_fails_at_first() -> TestResult
+{
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Last month").await?;
+    let deps = deps_for(&pool, None).await?;
+    let (budget, alert) = budget_of_last_month(&deps, &project).await?;
+
+    let outage = Outage::of_writes(&pool, &["AlertStateTimeline"]).await?;
+    let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(result.records_processed, 1);
+    let state = written(&pool, budget).await?.alert_state;
+    assert_eq!(state.ok_or("the budget's state")?["alertIds"], json!([]));
+    assert_eq!(why_resolved(&pool, &project, alert).await?, None);
+    // What fails is no attempt of the job's, and comes again within a minute.
+    let again = resolve_what_is_owed(&deps).await?;
+    let comes_again = matches!(
+        &again,
+        Some(Err(HandlerError::NotItsTurn { wait, .. })) if wait.as_secs() <= 60
+    );
+    assert!(comes_again, "{again:?}");
+    outage.end(&pool).await?;
+
+    resolve_what_is_owed(&deps)
+        .await?
+        .ok_or("the alert is still to be resolved")??;
+    assert_eq!(
+        why_resolved(&pool, &project, alert).await?.as_deref(),
+        Some(MONTH_IS_OVER)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_budget_names_the_alert_it_raised_also_when_its_check_was_not_written() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "This month").await?;
+    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let summary = json!({
+        "state": "reading", "currency": "USD", "monthToDate": 150, "projectedMonth": 150,
+        "readAt": Utc::now().to_rfc3339(),
+    });
+    sqlx::query(r#"UPDATE "CloudAccount" SET "costSummary" = $2 WHERE "_id" = $1"#)
+        .bind(account)
+        .bind(summary)
+        .execute(&pool)
+        .await?;
+    let budget = NewBudget::new("Summary", "allAccounts", 100.0);
+    let budget = seed_budget(&pool, project.id, &budget).await?;
+    let deps = deps_for(&pool, None).await?;
+
+    let outage = Outage::of_writes(&pool, &["CloudBudget"]).await?;
+    assert!(run_job(&deps, EVALUATE_BUDGETS_JOB).await?.is_err());
+    assert_eq!(written(&pool, budget).await?.alert_state, None);
+    outage.end(&pool).await?;
+    let alerts = alerts_of(&pool, project.id, &format!("cloud-budget:{budget}:")).await?;
+    let [(alert, _)] = alerts.as_slice() else {
+        return Err(format!("one alert is raised, not {alerts:?}").into());
+    };
+
+    run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    let state = written(&pool, budget).await?.alert_state;
+    assert_eq!(
+        state.ok_or("the budget's state")?["alertIds"],
+        json!([alert.to_string()])
+    );
+    assert_eq!(
+        alerts_of(&pool, project.id, "cloud-budget:").await?.len(),
+        1
+    );
     Ok(())
 }
 
@@ -1329,6 +1448,120 @@ async fn a_commitment_alerts_as_its_end_nears_and_at_low_use_and_low_coverage() 
         Some(
             json!({"coverage": {coverage_key: {"percent": 40, "alertId": coverage_alert.to_string()}}})
         )
+    );
+    Ok(())
+}
+
+/// A commitment that is used at 40%, and the alert that its check raised of it.
+async fn little_used_commitment(
+    deps: &ExecutorDeps,
+    project: &Project,
+    account: Uuid,
+) -> TestResult<(Uuid, Uuid)> {
+    let commitment = seed_commitment(
+        &deps.pool,
+        project.id,
+        account,
+        "web-ri",
+        "reservations",
+        "active",
+        200,
+        false,
+        40.0,
+    )
+    .await?;
+    check_commitments(deps).await?;
+    let alerts = alerts_of(&deps.pool, project.id, "cloud-commitment:").await?;
+    let [(alert, _)] = alerts.as_slice() else {
+        return Err(format!("one alert is raised, not {alerts:?}").into());
+    };
+    Ok((commitment, *alert))
+}
+
+async fn check_commitments(deps: &ExecutorDeps) -> TestResult {
+    let ran = run_job(deps, EVALUATE_COMMITMENTS_JOB).await?;
+    ran.map_err(|err| format!("{err:?}"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_commitment_that_is_gone_has_its_alert_resolved_also_when_that_fails_at_first(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Commitments").await?;
+    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let deps = deps_for(&pool, None).await?;
+    let (_, alert) = little_used_commitment(&deps, &project, account).await?;
+
+    let lists_nothing = CommitmentInventoryRead {
+        records: Vec::new(),
+        complete: true,
+        state: CostState::Reading,
+        message: None,
+    };
+    let outage = Outage::of_writes(&pool, &["AlertStateTimeline"]).await?;
+    let kept = write_commitments(
+        &deps,
+        project.id,
+        "aws",
+        &lists_nothing,
+        &HashMap::from([("111111111111".to_string(), account)]),
+        &HashSet::from(["111111111111".to_string()]),
+        None,
+        Utc::now(),
+    )
+    .await?;
+    assert_eq!(kept.removed, 1);
+    assert_eq!(why_resolved(&pool, &project, alert).await?, None);
+    outage.end(&pool).await?;
+
+    resolve_what_is_owed(&deps)
+        .await?
+        .ok_or("the alert is still to be resolved")??;
+    assert_eq!(
+        why_resolved(&pool, &project, alert).await?.as_deref(),
+        Some("Resolved by OneUptime: the cloud no longer lists the commitment.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_that_was_still_to_be_resolved_stays_open_when_its_reason_is_back() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Commitments").await?;
+    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let deps = deps_for(&pool, None).await?;
+    let (commitment, alert) = little_used_commitment(&deps, &project, account).await?;
+    let is_used_at = |percent: f64| {
+        sqlx::query(
+            r#"UPDATE "CloudCommitment" SET "weekUtilizationPercent" = $2::float8::numeric
+               WHERE "_id" = $1"#,
+        )
+        .bind(commitment)
+        .bind(percent)
+        .execute(&pool)
+    };
+
+    let outage = Outage::of_writes(&pool, &["AlertStateTimeline"]).await?;
+    is_used_at(92.0).await?;
+    check_commitments(&deps).await?;
+    outage.end(&pool).await?;
+    is_used_at(40.0).await?;
+    check_commitments(&deps).await?;
+
+    assert!(resolve_what_is_owed(&deps).await?.is_none());
+    assert_eq!(why_resolved(&pool, &project, alert).await?, None);
+    let state: Value =
+        sqlx::query_scalar(r#"SELECT "alertState" FROM "CloudCommitment" WHERE "_id" = $1"#)
+            .bind(commitment)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(state["underUseAlertId"], json!(alert.to_string()));
+    assert_eq!(
+        alerts_of(&pool, project.id, "cloud-commitment:")
+            .await?
+            .len(),
+        1
     );
     Ok(())
 }

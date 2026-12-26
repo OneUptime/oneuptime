@@ -8,7 +8,7 @@
 //!
 //! The commitments' state is written as the clouds write it, in lower case (`active`).
 
-use super::alerts::{create_alert, open_alert, resolve_alert, severity_id, NewAlert};
+use super::alerts::{create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert};
 use super::evaluator::account_scope;
 use super::words::{format_alert_day, format_amount, to_day};
 use async_trait::async_trait;
@@ -221,6 +221,11 @@ impl Resolution {
             Self::Recovered => "Resolved by OneUptime: it is back at or above the threshold.",
             Self::TurnedOff => "Resolved by OneUptime: commitment alerts were turned off.",
         }
+    }
+
+    /// The alert that a commitment names as `alert_id`, over for this; none where that is no ID.
+    pub(crate) fn ends(self, project_id: Uuid, alert_id: &str) -> Option<OverAlert> {
+        OverAlert::named(project_id, alert_id, self.words())
     }
 }
 
@@ -1102,7 +1107,7 @@ impl<'a> CommitmentEvaluator<'a> {
         words: CommitmentWords,
         configuration: &Configuration,
     ) -> Result<Option<Uuid>, DbError> {
-        if let Some(open) = open_alert(self.pool(), project_id, &fingerprint).await? {
+        if let Some(open) = keep_open(self.pool(), project_id, &fingerprint).await? {
             return Ok(Some(open));
         }
         let Some(severity_id) =
@@ -1133,27 +1138,6 @@ impl<'a> CommitmentEvaluator<'a> {
         .await
     }
 
-    async fn resolve(&self, project_id: Uuid, alert_id: &str, reason: Resolution) {
-        if let Ok(alert_id) = Uuid::parse_str(alert_id) {
-            resolve_alert(
-                self.deps,
-                project_id,
-                alert_id,
-                reason.words(),
-                "cloud commitment",
-            )
-            .await;
-        }
-    }
-
-    /// `resolveGone`: resolves every open alert left behind by commitments removed during a
-    /// complete inventory read.
-    pub async fn resolve_gone(&self, project_id: Uuid, alert_ids: &[String]) {
-        for alert_id in alert_ids {
-            self.resolve(project_id, alert_id, Resolution::Gone).await;
-        }
-    }
-
     /// `evaluateCommitment`: returns whether its state was written.
     async fn evaluate_commitment(
         &self,
@@ -1176,9 +1160,11 @@ impl<'a> CommitmentEvaluator<'a> {
             is_listed: true,
         };
         let mut decision = decide_commitment(&facts, &previous, &configuration.settings, now);
-        for (alert_id, reason) in &decision.resolve {
-            self.resolve(project_id, alert_id, *reason).await;
-        }
+        let over: Vec<OverAlert> = decision
+            .resolve
+            .iter()
+            .filter_map(|(alert_id, reason)| reason.ends(project_id, alert_id))
+            .collect();
         let scope =
             account.map_or_else(|| "its cloud".to_string(), |account| account.scope.clone());
         if let Some((threshold, days_left)) = decision.raise_expiry {
@@ -1211,16 +1197,16 @@ impl<'a> CommitmentEvaluator<'a> {
         if decision.state.to_json() == previous.to_json() {
             return Ok(false);
         }
-        sqlx::query(
+        let write = sqlx::query(
             r#"UPDATE "CloudCommitment"
                SET "alertState" = $2, "updatedAt" = NOW(), "version" = "version" + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(commitment.id)
-        .bind(decision.state.to_json())
-        .execute(self.pool())
-        .await
-        .map_err(|err| DbError::Database(err.to_string()))?;
+        .bind(decision.state.to_json());
+        write_and_resolve(self.deps, write, &over)
+            .await
+            .map_err(|err| DbError::Database(err.to_string()))?;
         Ok(true)
     }
 
@@ -1252,9 +1238,11 @@ impl<'a> CommitmentEvaluator<'a> {
             configuration.coverage_threshold,
             configuration.settings.is_enabled,
         );
-        for (_, alert_id, reason) in &decision.resolve {
-            self.resolve(project_id, alert_id, *reason).await;
-        }
+        let over: Vec<OverAlert> = decision
+            .resolve
+            .iter()
+            .filter_map(|(_, alert_id, reason)| reason.ends(project_id, alert_id))
+            .collect();
         for (key, percent, previous_percent) in decision.raise.clone() {
             let (Some((account, figures, currency)), Some(threshold)) =
                 (facts.get(&key), configuration.coverage_threshold)
@@ -1284,17 +1272,16 @@ impl<'a> CommitmentEvaluator<'a> {
         if decision.state == previous {
             return Ok(());
         }
-        sqlx::query(
+        let write = sqlx::query(
             r#"UPDATE "CloudCostSetting"
                SET "commitmentAlertState" = $2, "updatedAt" = NOW(), "version" = "version" + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(configuration.setting_id)
-        .bind(coverage_state_json(&decision.state))
-        .execute(self.pool())
-        .await
-        .map_err(|err| DbError::Database(err.to_string()))?;
-        Ok(())
+        .bind(coverage_state_json(&decision.state));
+        write_and_resolve(self.deps, write, &over)
+            .await
+            .map_err(|err| DbError::Database(err.to_string()))
     }
 
     /// `evaluateProject`: each commitment of the project, then its accounts' coverage.
@@ -2060,13 +2047,6 @@ mod tests {
         // Second evaluation is a no-op (state unchanged)
         let written2 = evaluator.evaluate_project(project_id, now).await?;
         assert_eq!(written2, 0);
-        // resolve_gone with an invalid + valid UUID
-        evaluator
-            .resolve_gone(
-                project_id,
-                &["not-uuid".to_string(), Uuid::new_v4().to_string()],
-            )
-            .await;
 
         // evaluate_all_commitments (normal + expired deadline) + executor
         let ctx_ok = WorkerJobContext::new(

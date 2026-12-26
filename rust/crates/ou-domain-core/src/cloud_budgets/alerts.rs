@@ -2,13 +2,47 @@
 //! them: through the alerts' own service - so the alert's owners are added, its on-call
 //! policies are paged and its feed is written by the alert's hooks - and resolved by a state
 //! timeline entry of the project's resolved state.
+//!
+//! What names an alert forgets it once it is over, so the job that resolves it is queued with that
+//! write ([`write_and_resolve`]), and comes again until the alert is resolved.
 
+use async_trait::async_trait;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
+};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::queues::QueueName;
 use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres, Row};
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// The job that resolves an alert that is over ([`OverAlert`]).
+const RESOLVE_ALERT_JOB: &str = "Cloud:ResolveAlert";
+
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
+    name: RESOLVE_ALERT_JOB,
+    domain: JobDomain::Cloud,
+    kind: JobKind::OneOff,
+    queue: QueueName::Worker,
+    timeout_ms: 300_000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
+
+/// How long that job leaves an alert to the check that queued it.
+const LEFT_TO_ITS_CHECK_FOR: Duration = Duration::from_secs(30);
+
+/// When it comes again after a try that failed.
+const TRIED_AGAIN_IN: Duration = Duration::from_secs(60);
 
 /// What `AlertStateTimeline`'s create refuses when the alert is in that state already.
 const SAME_STATE: &str = "Alert state cannot be same as previous state.";
@@ -205,25 +239,155 @@ pub async fn create_alert(deps: &ExecutorDeps, alert: &NewAlert) -> Result<Optio
         .and_then(|id| Uuid::parse_str(id).ok()))
 }
 
-/// The alert resolved, with `root_cause`. An alert resolved already is left; a failure is
-/// logged, as Node logs it, and named by `noun` ("cloud budget").
-pub async fn resolve_alert(
-    deps: &ExecutorDeps,
+/// An alert that is over: what it was opened for no longer is so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverAlert {
     project_id: Uuid,
     alert_id: Uuid,
-    root_cause: &str,
-    noun: &str,
-) {
-    let resolved = try_resolve_alert(&deps.service, &deps.pool, project_id, alert_id, root_cause);
-    if let Err(err) = resolved.await {
-        tracing::error!(
-            alert_id = %alert_id,
-            "A {noun} alert {alert_id} could not be resolved: {err}"
-        );
+    /// Why it is over, as its timeline says it.
+    root_cause: String,
+}
+
+impl OverAlert {
+    /// The alert that a budget or a commitment names as `alert_id`, over for `root_cause`; none
+    /// where that is no ID.
+    pub(crate) fn named(project_id: Uuid, alert_id: &str, root_cause: &str) -> Option<Self> {
+        Some(Self {
+            project_id,
+            alert_id: Uuid::parse_str(alert_id).ok()?,
+            root_cause: root_cause.to_string(),
+        })
+    }
+
+    fn job(&self) -> JobWithRecord {
+        JobWithRecord {
+            queue: QueueName::Worker.as_str(),
+            idempotency_key: format!("cloud-alert-over:{}", self.alert_id),
+            payload: json!({ "jobName": RESOLVE_ALERT_JOB, "isScheduledRun": false, "data": self }),
+            held_for: LEFT_TO_ITS_CHECK_FOR,
+        }
+    }
+
+    /// Resolves it, unless somebody resolved or deleted it before.
+    async fn resolve(&self, deps: &ExecutorDeps) -> Result<(), DbError> {
+        let (pool, project_id, alert_id) = (&deps.pool, self.project_id, self.alert_id);
+        if !is_open(pool, project_id, alert_id).await? {
+            return Ok(());
+        }
+        try_resolve_alert(&deps.service, pool, project_id, alert_id, &self.root_cause).await
     }
 }
 
-/// [`resolve_alert`], for a caller that comes back to what failed.
+/// Runs `write`, after which nothing names the alerts `over` any more, and resolves them. What
+/// fails of that is logged, and left to a job that is queued in the transaction of `write`.
+pub(crate) async fn write_and_resolve(
+    deps: &ExecutorDeps,
+    write: Query<'_, Postgres, PgArguments>,
+    over: &[OverAlert],
+) -> Result<(), sqlx::Error> {
+    let mut transaction = deps.pool.begin().await?;
+    write.execute(&mut *transaction).await?;
+    for alert in over {
+        alert.job().queue_on(&mut transaction).await?;
+    }
+    transaction.commit().await?;
+    for alert in over {
+        let id = alert.alert_id;
+        match alert.resolve(deps).await {
+            Ok(()) => {
+                if let Err(err) = alert.job().take_back(&deps.pool).await {
+                    tracing::debug!("The job of alert {id}, which is resolved, stays: {err}");
+                }
+            }
+            Err(err) => tracing::error!(
+                alert_id = %id,
+                "Alert {id} could not be resolved, and is tried again within a minute: {err}"
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// The alert of `fingerprint` that is open, for a check that finds what it says to be so: it stays
+/// open from here on, also when it was still to be resolved.
+pub(crate) async fn keep_open(
+    pool: &PgPool,
+    project_id: Uuid,
+    fingerprint: &str,
+) -> Result<Option<Uuid>, DbError> {
+    let open = open_alert(pool, project_id, fingerprint).await?;
+    if let Some(alert_id) = open {
+        let over = OverAlert {
+            project_id,
+            alert_id,
+            root_cause: String::new(),
+        };
+        let taken_back = over.job().take_back(pool).await;
+        taken_back.map_err(|err| DbError::Database(err.to_string()))?;
+    }
+    Ok(open)
+}
+
+#[derive(Debug)]
+struct ResolveAlert {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for ResolveAlert {
+    /// What fails is no attempt of the job's: it comes again until the alert is resolved.
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let over = OverAlert::deserialize(&ctx.payload["data"])
+            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        if let Err(err) = over.resolve(&self.deps).await {
+            let reason = format!("Alert {} could not be resolved: {err}", over.alert_id);
+            tracing::error!("{RESOLVE_ALERT_JOB}: {reason}");
+            let wait = TRIED_AGAIN_IN;
+            return Err(HandlerError::NotItsTurn { wait, reason });
+        }
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("Alert {} is resolved.", over.alert_id),
+        })
+    }
+}
+
+/// Puts the job on the worker's executors.
+pub(super) fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
+    let executor = ResolveAlert { deps: deps.clone() };
+    registry.register_job(RESOLVE_ALERT_JOB, Arc::new(executor));
+}
+
+/// Whether the alert is there and not resolved.
+pub(crate) async fn is_open(
+    pool: &PgPool,
+    project_id: Uuid,
+    alert_id: Uuid,
+) -> Result<bool, DbError> {
+    let state: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(alert_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| DbError::Database(err.to_string()))?;
+    Ok(match state {
+        None => false,
+        Some(None) => true,
+        Some(Some(state)) => alert_states(pool, project_id)
+            .await?
+            .unresolved
+            .contains(&state),
+    })
+}
+
+/// The alert resolved, with `root_cause`, for a caller that comes back to what failed.
 pub(crate) async fn try_resolve_alert(
     service: &PgService,
     pool: &PgPool,
@@ -256,7 +420,6 @@ pub(crate) async fn try_resolve_alert(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
-    use std::sync::Arc;
 
     #[tokio::test]
     async fn cloud_budget_alerts_pg_create_open_severity_and_resolve_coverage_push(
@@ -288,8 +451,10 @@ mod coverage_push_tests {
         .execute(&pool)
         .await?;
 
-        // Missing resolved state logs error cleanly on resolve_alert
-        resolve_alert(&deps, pid, Uuid::new_v4(), "done", "cloud budget").await;
+        // One that is not there is no longer open, and what is no ID names none.
+        let missing = OverAlert::named(pid, &Uuid::new_v4().to_string(), "done").ok_or("an ID")?;
+        missing.resolve(&deps).await?;
+        assert_eq!(OverAlert::named(pid, "not-uuid", "done"), None);
 
         sqlx::query(
             r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt", "version")
@@ -317,7 +482,7 @@ mod coverage_push_tests {
         assert_eq!(severity_id(&pool, pid, None).await?, Some(sev));
         assert!(open_alert(&pool, pid, "fp-1").await?.is_none());
 
-        // Create an Alert directly with currentAlertStateId = st_open and test open_alert & resolve_alert
+        // Create an Alert directly with currentAlertStateId = st_open and test open_alert
         let aid = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Alert" (
@@ -352,7 +517,17 @@ mod coverage_push_tests {
         )
         .await;
 
-        resolve_alert(&deps, pid, aid, "Back under budget", "cloud budget").await;
+        let over = OverAlert::named(pid, &aid.to_string(), "Back under budget").ok_or("an ID")?;
+        write_and_resolve(&deps, sqlx::query("SELECT 1"), &[over]).await?;
+        let resolved: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "AlertStateTimeline"
+               WHERE "alertId" = $1 AND "alertStateId" = $2 AND "rootCause" = 'Back under budget'"#,
+        )
+        .bind(aid)
+        .bind(st_res)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(resolved, 1);
         Ok(())
     }
 }

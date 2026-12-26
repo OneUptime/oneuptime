@@ -13,7 +13,7 @@
 //! A budget whose costs cannot be read is not written: what it spent stays as the last check
 //! left it, and the run fails, naming it. The other budgets are still checked.
 
-use super::alerts::{create_alert, open_alert, resolve_alert, severity_id, NewAlert};
+use super::alerts::{create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert};
 use super::budget::{
     check_window, find_unusual_days, is_notice_only, project_window, read_fiscal_year_start_month,
     read_unusual_day_rule, BudgetPeriod, BudgetScope, CheckWindow, PlanSplit, UnusualDayRule,
@@ -873,7 +873,7 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// `raise`: the alert, unless one of its window and kind is open; `None` when it was not
+    /// `raise`: the alert, or the one of its window and kind that is open; `None` when it was not
     /// raised.
     #[allow(clippy::too_many_arguments)]
     async fn raise(
@@ -889,11 +889,8 @@ impl<'a> Evaluator<'a> {
     ) -> Result<Option<Uuid>, BudgetFailure> {
         let project_id = budget.project_id;
         let fingerprint = fingerprint(&budget.id.to_string(), window_key, alert);
-        if open_alert(self.pool(), project_id, &fingerprint)
-            .await?
-            .is_some()
-        {
-            return Ok(None);
+        if let Some(open) = keep_open(self.pool(), project_id, &fingerprint).await? {
+            return Ok(Some(open));
         }
         let Some(severity_id) =
             severity_id(self.pool(), project_id, budget.alert_severity_id).await?
@@ -945,22 +942,6 @@ impl<'a> Evaluator<'a> {
             today,
             window: check.described_window.as_ref(),
         })
-    }
-
-    /// `resolveAlert`: an alert of a window that is over, resolved; a failure is logged, as
-    /// Node logs it.
-    async fn resolve_alert(&self, project_id: Uuid, alert_id: &str, previous_window_key: &str) {
-        let Ok(alert_id) = Uuid::parse_str(alert_id) else {
-            return;
-        };
-        let root_cause = if previous_window_key.ends_with("/3") {
-            "Resolved by OneUptime: the quarter this cloud budget alert was raised in is over."
-        } else if previous_window_key.ends_with("/12") {
-            "Resolved by OneUptime: the year this cloud budget alert was raised in is over."
-        } else {
-            "Resolved by OneUptime: the month this cloud budget alert was raised in is over."
-        };
-        resolve_alert(self.deps, project_id, alert_id, root_cause, "cloud budget").await;
     }
 
     /// `toNoticeFacts`.
@@ -1156,10 +1137,12 @@ impl<'a> Evaluator<'a> {
             .as_ref()
             .map(|state| state.month.clone())
             .unwrap_or_default();
-        for alert_id in &decision.resolve_alert_ids {
-            self.resolve_alert(budget.project_id, alert_id, &previous_key)
-                .await;
-        }
+        let is_over = window_is_over(&previous_key);
+        let over: Vec<OverAlert> = decision
+            .resolve_alert_ids
+            .iter()
+            .filter_map(|alert_id| OverAlert::named(budget.project_id, alert_id, is_over))
+            .collect();
         let mut notices: Vec<(Delivery, NoticeFacts)> = Vec::new();
         if !decision.raise.is_empty() && budget.is_enabled {
             let people = self.people(budget, check.cost_group_team_id).await?;
@@ -1216,7 +1199,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        sqlx::query(
+        let write = sqlx::query(
             r#"UPDATE "CloudBudget"
                SET "spentThisMonth" = $2::float8::numeric,
                    "projectedThisMonth" = $3::float8::numeric,
@@ -1234,13 +1217,23 @@ impl<'a> Evaluator<'a> {
         .bind(check.period_spent)
         .bind(check.period_projected)
         .bind(now)
-        .bind(decision.state.to_json())
-        .execute(self.pool())
-        .await?;
+        .bind(decision.state.to_json());
+        write_and_resolve(self.deps, write, &over).await?;
         for (delivery, facts) in &notices {
             tell(self.deps, delivery, facts).await;
         }
         Ok(true)
+    }
+}
+
+/// What the alerts of the window called `key` are resolved with once it is over (`resolveAlert`).
+fn window_is_over(key: &str) -> &'static str {
+    if key.ends_with("/3") {
+        "Resolved by OneUptime: the quarter this cloud budget alert was raised in is over."
+    } else if key.ends_with("/12") {
+        "Resolved by OneUptime: the year this cloud budget alert was raised in is over."
+    } else {
+        "Resolved by OneUptime: the month this cloud budget alert was raised in is over."
     }
 }
 
@@ -1712,7 +1705,7 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        // 1. Summary budget (month, allAccounts) with alertState from a prior quarter to trigger resolve_alert
+        // 1. Summary budget (month, allAccounts) with alertState from a prior quarter, whose alert is over
         let old_alert_id = Uuid::new_v4();
         let prev_state = json!({
             "month": "2025-01/3",
@@ -1815,13 +1808,14 @@ mod tests {
             .is_ok_and(|r| r.is_some()));
         let _ = evaluator.resume_notices().await;
 
-        // resolve_alert branches: /12 and default month
-        evaluator
-            .resolve_alert(project_id, &old_alert_id.to_string(), "2025-01/12")
-            .await;
-        evaluator
-            .resolve_alert(project_id, &old_alert_id.to_string(), "2025-01")
-            .await;
+        for (key, noun) in [
+            ("2025-01/3", "quarter"),
+            ("2025-01/12", "year"),
+            ("2025-01", "month"),
+        ] {
+            let words = format!("the {noun} this cloud budget alert was raised in is over");
+            assert!(window_is_over(key).contains(&words), "{key}");
+        }
 
         // scope_words branches: AllAccounts, Filter, Account (missing row & present row), CostGroup (missing id & missing row)
         let b_acc_present = Budget {

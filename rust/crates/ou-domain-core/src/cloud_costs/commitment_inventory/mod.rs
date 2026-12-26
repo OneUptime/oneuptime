@@ -14,7 +14,7 @@
 //!   Asset Inventory (read with the Cloud Asset Viewer role the connection already holds).
 //! - **Writer**: keeps `CloudCommitment` rows in step (never touching `alertState`), removes
 //!   commitments no longer listed only when the list was complete among accounts read in full,
-//!   and returns orphaned alert IDs so the commitment evaluator resolves them as gone.
+//!   and resolves the alerts that those had open.
 
 pub(super) use super::aws::{partition, post_rest_to, send_json, JsonCall};
 pub(super) use super::commitments::{
@@ -24,6 +24,8 @@ pub(super) use super::commitments::{
 pub(super) use super::gcp::{sign_in, Key};
 pub(super) use super::records::{CostState, ReadBudget, ReadError, CLOUD_COST_DEFAULT_CURRENCY};
 pub(super) use super::savings::{array, object, read_payment_option, read_term_months, text};
+use crate::cloud_budgets::alerts::{write_and_resolve, OverAlert};
+use crate::cloud_budgets::commitments::Resolution;
 pub(super) use crate::cloud_budgets::commitments::{CommitmentAlertState, CommitmentState};
 pub(super) use crate::cloud_budgets::costs::add_days;
 pub(super) use crate::cloud_budgets::words::round_cost;
@@ -37,6 +39,7 @@ pub(super) use crate::cloud_savings::cloud::{
 pub(super) use crate::cloud_savings::clouds::Clouds;
 pub(super) use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 pub(super) use ou_model_hooks::js;
+use ou_workers::ExecutorDeps;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::collections::{HashMap, HashSet};
@@ -204,8 +207,6 @@ pub struct CommitmentWriteResult {
     pub removed: usize,
     /// Records skipped because neither their account nor a fallback row exists.
     pub without_account: usize,
-    /// Open alert IDs left behind by removed commitments, handed to `resolve_gone`.
-    pub orphaned_alert_ids: Vec<String>,
 }
 
 fn format_js_number(number: f64) -> String {
@@ -464,11 +465,11 @@ async fn insert_commitment_row(
 }
 
 /// `CloudCommitmentWriter.write`: keeps a project's `CloudCommitment` rows in step with one
-/// read's inventory, preserving `alertState` and removing gone commitments only when the list
-/// completed across covered accounts.
+/// read's inventory, preserving `alertState` and removing gone commitments, whose open alerts are
+/// resolved, only when the list completed across covered accounts.
 #[allow(clippy::too_many_arguments)]
 pub async fn write_commitments(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     project_id: Uuid,
     provider: &str,
     inventory: &CommitmentInventoryRead,
@@ -477,6 +478,7 @@ pub async fn write_commitments(
     fallback_account_id: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<CommitmentWriteResult, sqlx::Error> {
+    let pool = &deps.pool;
     let mut result = CommitmentWriteResult::default();
     let fallback_row = fallback_account_id
         .map(|id| js::trim(id).to_lowercase())
@@ -549,28 +551,23 @@ pub async fn write_commitments(
     // What the cloud no longer lists, among the accounts read in full.
     if inventory.complete && !covered_rows.is_empty() {
         let mut gone_ids: Vec<Uuid> = Vec::new();
+        let mut over: Vec<OverAlert> = Vec::new();
         for row in &existing {
             if !row.commitment_id.is_empty()
                 && !seen.contains(&row.commitment_id)
                 && covered_rows.contains(&row.cloud_account_id)
             {
                 let state = CommitmentAlertState::read(row.alert_state.as_ref());
-                for alert_id in [state.expiry_alert_id, state.under_use_alert_id]
-                    .into_iter()
-                    .flatten()
-                {
-                    if !alert_id.is_empty() {
-                        result.orphaned_alert_ids.push(alert_id);
-                    }
-                }
+                let named = [state.expiry_alert_id, state.under_use_alert_id];
+                let named = named.iter().flatten();
+                over.extend(named.filter_map(|id| Resolution::Gone.ends(project_id, id)));
                 gone_ids.push(row.id);
             }
         }
         if !gone_ids.is_empty() {
-            sqlx::query(r#"DELETE FROM "CloudCommitment" WHERE "_id" = ANY($1)"#)
-                .bind(&gone_ids)
-                .execute(pool)
-                .await?;
+            let delete = sqlx::query(r#"DELETE FROM "CloudCommitment" WHERE "_id" = ANY($1)"#)
+                .bind(&gone_ids);
+            write_and_resolve(deps, delete, &over).await?;
             result.removed = gone_ids.len();
         }
     }
