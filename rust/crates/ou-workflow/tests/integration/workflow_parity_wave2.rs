@@ -33,9 +33,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use http_body_util::BodyExt;
+use ou_base_api::{MarkdownFile, MarkdownFiles};
 use ou_cache::LocalCacheBackend;
 use ou_config::js_json::{JsObject, JsValue};
 use ou_config::EnvSource;
@@ -1178,8 +1178,7 @@ async fn live_integration_backend_executes_paging_ai_verify_files_and_external_t
     let user_id = Uuid::new_v4().to_string();
     let service_id = Uuid::new_v4().to_string();
     let runbook_id = Uuid::new_v4().to_string();
-    let incident_id = Uuid::new_v4().to_string();
-    let png_id = Uuid::new_v4().to_string();
+    let incident_id = Uuid::new_v4();
 
     models.seed_record(
         "Runbook",
@@ -1193,33 +1192,20 @@ async fn live_integration_backend_executes_paging_ai_verify_files_and_external_t
         })),
         false,
     );
-    let png_b64 = base64::engine::general_purpose::STANDARD
-        .encode([0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
-    models.seed_record(
-        "File",
-        &project_id,
-        &png_id,
-        json_map(json!({
-            "_id": png_id,
-            "projectId": project_id,
-            "name": "graph.png",
-            "fileType": "image/png",
-            "accessToken": "tok-graph",
-            "file": png_b64
-        })),
-        false,
-    );
-    models.seed_record(
-        "Incident",
-        &project_id,
-        &incident_id,
-        json_map(json!({
-            "_id": incident_id,
-            "projectId": project_id,
-            "description": "![g](/file/image/access-token/tok-graph)"
-        })),
-        false,
-    );
+    let graph = MarkdownFile {
+        name: "graph.png".to_string(),
+        mime_type: "image/png".to_string(),
+        size_in_bytes: 5,
+        base64: "aGVsbG8=".to_string(),
+        content_id: "image-graph".to_string(),
+        urls: vec!["/file/image/access-token/cafe0001".to_string()],
+        fields: vec!["description".to_string()],
+    };
+    let shown = MarkdownFiles {
+        files: vec![graph],
+        left_out: Vec::new(),
+    };
+    models.seed_markdown_files(incident_id, shown);
 
     let wf_id = Uuid::new_v4().to_string();
     store.upsert_workflow(WorkflowDefinition {

@@ -12,6 +12,7 @@ mod model_store;
 mod nested_templates;
 mod oauth2_token;
 mod record_events;
+mod record_files_pg;
 mod refused_steps;
 mod resume_state;
 mod run_log_and_trace;
