@@ -158,12 +158,7 @@ impl ModelHooks for RecordHooks {
                 self.tell_postmortem_note_changed(ctx, &record, data, props)
                     .await;
             }
-            if changes_topic(data) {
-                self.feeds
-                    .workspace_messaging
-                    .refresh_channel_topic(&record)
-                    .await;
-            }
+            topic_follows_edit(&self.feeds, &record, data).await;
         }
 
         // Status-page scope-change feed entries & missed added-pages requeue (`A4-T2-18`).
@@ -704,6 +699,18 @@ impl ModelHooks for RecordHooks {
                         "Failed to recount episode after member record deletion"
                     );
                 }
+                let kind = if is_incident {
+                    WorkspaceEventType::IncidentEpisode
+                } else {
+                    WorkspaceEventType::AlertEpisode
+                };
+                let episode =
+                    WorkspaceRecord::new(project_id.to_string(), kind, episode_id.to_string());
+                // Its title may say how many it has.
+                self.feeds
+                    .workspace_messaging
+                    .refresh_channel_topic(&episode)
+                    .await;
             }
 
             cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
