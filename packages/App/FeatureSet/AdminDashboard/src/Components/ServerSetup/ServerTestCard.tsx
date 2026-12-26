@@ -201,7 +201,7 @@ const ServerTestCard: FunctionComponent<ComponentProps> = (
             )}
 
             {/*
-             * Numbers Twilio could not reach while SMS and calls work
+             * Numbers that could not be reached while SMS and calls work
              * (#12941): said here, never as the channel failing.
              */}
             {props.check === ServerSetupCheckId.SmsAndCalls ? (
