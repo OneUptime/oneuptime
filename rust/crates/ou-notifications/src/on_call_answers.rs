@@ -58,6 +58,10 @@ pub trait OnCallKeypadAnswers: Send + Sync + fmt::Debug {
     /// paging its person. Whether it was passed on.
     async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError>;
 
+    /// Resolves the incident or alert that the page the notification `timeline_id` is of is
+    /// about, as its person. Nothing when it is resolved then, else why not.
+    async fn resolve(&self, timeline_id: Uuid) -> Result<Option<String>, DbError>;
+
     /// Does what the page said the key does, and gives the words the person hears then. Nothing
     /// when OneUptime did not sign `press.answers` for this page: then nothing is done.
     async fn press(&self, press: KeyPress<'_>) -> Result<Option<AfterKey>, DbError>;
@@ -103,6 +107,10 @@ mod tests {
 
         async fn pass_on(&self, _: Uuid) -> Result<bool, DbError> {
             Ok(false)
+        }
+
+        async fn resolve(&self, _: Uuid) -> Result<Option<String>, DbError> {
+            Ok(None)
         }
 
         async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
