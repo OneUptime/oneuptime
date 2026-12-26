@@ -55,7 +55,7 @@ Die Zeiten sind in UTC, rechnen Sie also von Ihrer eigenen Zeitzone um, wenn Sie
 
 Solange der Workflow aus ist, wird nichts eingeplant. Ein **Variable**-Zeitplan liest eine Workflow- oder globale Variable, etwa `{{local.variables.schedule}}`. Ein neuer Wert, der in der Variable gespeichert wird, ändert den Zeitplan sofort, ohne dass der Workflow gespeichert wird. Ergibt er keinen gültigen Cron-Ausdruck, behält der Workflow seinen bisherigen Zeitplan, und eine Zeile **Nicht geplant** in seiner Ausführungsliste sagt, warum. Eine gelöschte Variable lässt den Zeitplan, wie er ist.
 
-A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+Ein geplanter Zeitpunkt, der kommt, während OneUptime nicht läuft oder seine Warteschlange voll ist, geht nicht verloren: Der Workflow läuft einmal, sobald er kann, gleich wie viele seiner Zeitpunkte verstrichen sind. Ein Workflow, der zu diesem Zeitpunkt ausgeschaltet war oder einen anderen Zeitplan hatte, läuft dafür nicht.
 
 Um den Workflow zu testen, ohne auf den Zeitplan zu warten, klicken Sie im **Editor** auf **Arbeitsablauf ausführen**: Das startet sofort eine Ausführung.
 
