@@ -1,6 +1,6 @@
 //! WHERE clause, scope predicate, relation filter, and scalar column filter SQL compilation.
 
-use super::json_columns::{compile_json_keys, keys_asked};
+use super::json_columns::{compile_json_keys, keys_asked, text_of};
 use super::no_such_field::filter_refusal;
 use super::*;
 use crate::labelled_references::LabelJoin;
@@ -755,7 +755,7 @@ fn compile_multi_search(
     map: &Map<String, Value>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let term = map.get("value").and_then(Value::as_str).unwrap_or("");
+    let term = searched_text(map)?;
     let fields = map
         .get("fields")
         .and_then(Value::as_array)
@@ -765,7 +765,7 @@ fn compile_multi_search(
             "MultiSearch requires at least one field.".to_string(),
         ));
     }
-    let like_val = format!("%{}%", escape_like_literal(term));
+    let like_val = format!("%{}%", escape_like_literal(&term));
     let p = binder.push(SqlParam::Text(like_val));
     let mut parts = Vec::with_capacity(fields.len());
     for f in fields {
@@ -1439,31 +1439,22 @@ fn compile_scalar_expr_filter(
                             "({col_ref} >= {p_start} AND {col_ref} {end_op} {p_end})"
                         ));
                     }
-                    ObjectType::Search => {
-                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
-                        let p =
-                            binder.push(SqlParam::Text(format!("%{}%", escape_like_literal(raw))));
-                        return Ok(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
-                    }
-                    ObjectType::StartsWith => {
-                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
-                        let p =
-                            binder.push(SqlParam::Text(format!("{}%", escape_like_literal(raw))));
-                        return Ok(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
-                    }
-                    ObjectType::EndsWith => {
-                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
-                        let p =
-                            binder.push(SqlParam::Text(format!("%{}", escape_like_literal(raw))));
-                        return Ok(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
-                    }
-                    ObjectType::NotContains => {
-                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
-                        let p =
-                            binder.push(SqlParam::Text(format!("%{}%", escape_like_literal(raw))));
-                        return Ok(format!(
-                            "({col_ref} IS NULL OR CAST({col_ref} AS TEXT) NOT ILIKE {p} ESCAPE '\\')"
-                        ));
+                    ObjectType::Search
+                    | ObjectType::StartsWith
+                    | ObjectType::EndsWith
+                    | ObjectType::NotContains => {
+                        let text = escape_like_literal(&searched_text(map)?);
+                        let p = binder.push(SqlParam::Text(match op {
+                            ObjectType::StartsWith => format!("{text}%"),
+                            ObjectType::EndsWith => format!("%{text}"),
+                            _ => format!("%{text}%"),
+                        }));
+                        let text_ref = format!("CAST({col_ref} AS TEXT)");
+                        return Ok(if op == ObjectType::NotContains {
+                            format!("({col_ref} IS NULL OR {text_ref} NOT ILIKE {p} ESCAPE '\\')")
+                        } else {
+                            format!("{text_ref} ILIKE {p} ESCAPE '\\'")
+                        });
                     }
                     ObjectType::Wildcard => {
                         let globs = extract_wildcard_patterns(map)?;
@@ -1563,16 +1554,34 @@ fn compile_scalar_expr_filter(
     Ok(format!("{col_ref} = {p}"))
 }
 
-pub(super) fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, DbError> {
+/// The text a search looks for: a number by its digits, and nothing of the white space around it,
+/// which a paste brings along. A search without a text finds every record that has one.
+pub(crate) fn searched_text(search: &Map<String, Value>) -> Result<String, DbError> {
+    let asked = search.get("value").unwrap_or(&Value::Null);
+    match unwrap_typed_wire_scalar(asked)? {
+        Value::Null => Ok(String::new()),
+        asked @ (Value::String(_) | Value::Number(_)) => Ok(text_of(&asked).trim().to_string()),
+        _ => {
+            let tag = search.get("_type").and_then(Value::as_str);
+            let tag = tag.unwrap_or("A search");
+            Err(DbError::BadData(format!(
+                "{tag} takes a text or a number as its value."
+            )))
+        }
+    }
+}
+
+/// The patterns of a wildcard filter, without the white space around each.
+pub(crate) fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, DbError> {
     let globs = match map.get("value") {
-        Some(Value::String(single)) => vec![single.clone()],
+        Some(Value::String(single)) => vec![single.trim().to_string()],
         Some(Value::Array(arr)) => {
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
                 let s = item.as_str().ok_or_else(|| {
                     DbError::BadData("Wildcard patterns must be strings.".to_string())
                 })?;
-                out.push(s.to_string());
+                out.push(s.trim().to_string());
             }
             out
         }
