@@ -1,9 +1,16 @@
 //! Lexer/tokenizer for the bounded ECMAScript interpreter.
 
 use crate::error::SandboxError;
+use crate::js::heap;
 
 /// Maximum token count permitted in a single script to guard against DoS inputs.
 pub const MAX_SCRIPT_TOKENS: usize = 200_000;
+
+/// Bytes a token takes while a script is read, with the room its lists keep for more of them.
+pub const TOKEN_BYTES: usize = 128;
+
+/// Tokens after which it is looked at whether the script has memory for more.
+const TOKENS_AT_ONCE: usize = 4_096;
 
 /// A piece of a template literal's text. Between two of them stand the tokens of an expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +241,16 @@ static PUNCTUATORS: [(&str, TokenKind); 57] = [
 ];
 
 impl TokenKind {
+    /// Bytes the token's texts take.
+    pub fn text_bytes(&self) -> usize {
+        match self {
+            Self::Ident(text) | Self::PrivateIdent(text) | Self::String(text) => text.capacity(),
+            Self::RegExp(pattern, flags) => pattern.capacity().saturating_add(flags.capacity()),
+            Self::Template(text) => text.cooked.capacity().saturating_add(text.raw.capacity()),
+            _ => 0,
+        }
+    }
+
     /// The reserved word this token is, as written.
     pub fn keyword(&self) -> Option<&'static str> {
         KEYWORDS
@@ -368,6 +385,9 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
         if tokens.len() > line_breaks.len() {
             line_breaks.push(line_break);
             line_break = false;
+            if tokens.len().is_multiple_of(TOKENS_AT_ONCE) {
+                heap::ensure_room(tokens.len().saturating_mul(TOKEN_BYTES))?;
+            }
         }
 
         let b = bytes[pos];
