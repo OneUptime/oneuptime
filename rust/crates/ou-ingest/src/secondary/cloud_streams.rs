@@ -875,25 +875,23 @@ async fn ingest_and_note_firehose_batch(
         }
     }
 
-    // Record per-minute health/headline readings and source freshness in Valkey (non-fatal).
-    if let Some(store) = state.stream_readings.as_ref() {
-        let sources: Vec<StreamedReadingSource> = metric_sighting_order
-            .iter()
-            .filter_map(|key| metric_sightings.get(key))
-            .map(|accum| StreamedReadingSource {
-                account_id: accum.account_id.clone(),
-                region: accum.region.clone(),
-                newest_ms: accum.newest_ms,
-            })
-            .collect();
-        note_stream_readings_delivery(
-            store.as_ref(),
-            &conn.connection_id,
-            &shaped.reading_minutes,
-            &sources,
-        )
-        .await;
-    }
+    // Record per-minute health/headline readings and source freshness (non-fatal).
+    let sources: Vec<StreamedReadingSource> = metric_sighting_order
+        .iter()
+        .filter_map(|key| metric_sightings.get(key))
+        .map(|accum| StreamedReadingSource {
+            account_id: accum.account_id.clone(),
+            region: accum.region.clone(),
+            newest_ms: accum.newest_ms,
+        })
+        .collect();
+    note_stream_readings_delivery(
+        state.stream_readings.as_ref(),
+        &conn.connection_id,
+        &shaped.reading_minutes,
+        &sources,
+    )
+    .await;
 
     let mut sightings: Vec<CloudStreamSighting> = Vec::new();
     for key in metric_sighting_order {
