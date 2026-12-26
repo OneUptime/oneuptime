@@ -876,7 +876,7 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
     let connection = w
         .connection(
             "aws",
-            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER"}),
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER0000000001"}),
             json!({"secretAccessKey": "reader-secret"}),
         )
         .await?;
@@ -1189,7 +1189,7 @@ async fn what_each_aws_resource_costs_is_laid_over_the_accounts_own_figures() ->
     let connection = w
         .connection(
             "aws",
-            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "resourceCosts": "on"}),
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER0000000001", "resourceCosts": "on"}),
             json!({"secretAccessKey": "reader-secret"}),
         )
         .await?;
@@ -1307,7 +1307,7 @@ async fn a_savings_change_is_proved_by_the_costs_read_after_it() -> TestResult {
     let connection = w
         .connection(
             "aws",
-            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "resourceCosts": "on"}),
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER0000000001", "resourceCosts": "on"}),
             json!({"secretAccessKey": "reader-secret"}),
         )
         .await?;
@@ -1994,7 +1994,7 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
     let connection = w
         .connection(
             "aws",
-            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER"}),
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER0000000001"}),
             json!({"secretAccessKey": "reader-secret"}),
         )
         .await?;

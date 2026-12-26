@@ -234,7 +234,7 @@ pub fn build_filter(metric: &GcpReadMetric) -> String {
 
 /// `^[a-z][a-z0-9-]{4,28}[a-z0-9]$`: a Google Cloud project id
 /// (`GoogleMonitoringClient.validateProjectId`).
-fn is_project_id(value: &str) -> bool {
+pub(crate) fn is_project_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     let [first, middle @ .., last] = bytes else {
         return false;

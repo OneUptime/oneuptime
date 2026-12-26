@@ -5,8 +5,10 @@
 
 mod alert_policies;
 mod api;
+mod audit_log_exports;
 mod baseline_alerts;
 mod call_sms_settings;
+mod cloud_connections;
 mod connection_tests;
 mod device_management;
 mod hosts;

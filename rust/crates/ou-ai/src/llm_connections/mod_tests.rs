@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_security_connectors::catalog::{ConnectorField, FieldKind};
 use ou_security_connectors::{ConnectorTransport, HttpRequest, HttpResponse, TransportError};
 use serde_json::{json, Map, Value};
 
 use super::test_results::TestStatus;
 use super::{
     guarded_transport, merge_secrets, read_setting, test_connection, validate_settings,
-    ConnectionKind, Settings, TestedProvider,
+    with_defaults, ConnectionKind, Settings, TestedProvider,
 };
 
 fn obj(v: Value) -> Map<String, Value> {
@@ -221,4 +222,47 @@ async fn llm_connections_mod_helpers_validation_merge_and_test_dispatch() {
             .status,
         TestStatus::Fail
     );
+}
+
+/// The services and the fields of the Dashboard's forms, written by
+/// `RustConnectionFieldsGuard.test.ts`.
+const FORMS: &str = include_str!("../../tests/fixtures/llm_connection_fields.json");
+
+#[test]
+fn a_connection_has_the_settings_of_its_form() -> Result<(), Box<dyn std::error::Error>> {
+    let forms: Vec<Value> = serde_json::from_str(FORMS)?;
+    assert_eq!(forms.len(), 8);
+    for form in &forms {
+        let service = form["of"].as_str().and_then(TestedProvider::of);
+        let service = service.ok_or(format!("{} is not known", form["of"]))?;
+        let defaults = with_defaults(service, Map::new());
+        let fields = |fields: &[ConnectorField]| -> Vec<Value> {
+            fields
+                .iter()
+                .map(|field| {
+                    let default = defaults.get(field.key);
+                    json!({
+                        "key": field.key,
+                        "title": field.title,
+                        "kind": match field.kind {
+                            FieldKind::Dropdown(options) => json!(options),
+                            kind => json!(format!("{kind:?}").to_lowercase()),
+                        },
+                        "isNeeded": field.required && default.is_none(),
+                        "default": default,
+                        "signsInWith": [],
+                    })
+                })
+                .collect()
+        };
+        let here = json!({
+            "of": service.as_str(),
+            "title": service.title(),
+            "signsInWith": [],
+            "settings": fields(service.config_fields()),
+            "credentials": fields(service.secret_fields()),
+        });
+        assert_eq!(here, *form);
+    }
+    Ok(())
 }

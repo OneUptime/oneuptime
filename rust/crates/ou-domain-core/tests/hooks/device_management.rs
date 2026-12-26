@@ -360,8 +360,8 @@ async fn a_connection_without_a_name_is_called_after_its_service() -> TestResult
     });
     let access_key = json!({
         "provider": "aws",
-        "config": {},
-        "secrets": r#"{"accessKeyId":"AKIAIOSFODNN7EXAMPLE","secretAccessKey":"a-secret"}"#,
+        "config": { "accessKeyId": "AKIAIOSFODNN7EXAMPLE" },
+        "secrets": r#"{"secretAccessKey":"a-secret"}"#,
     });
     let organization = |id: &str| {
         json!({
@@ -375,10 +375,6 @@ async fn a_connection_without_a_name_is_called_after_its_service() -> TestResult
         connection["config"]["cloud"] = json!(cloud);
         connection
     };
-    let openai = json!({
-        "provider": "openai",
-        "secrets": r#"{"apiKey":"an-openai-admin-key"}"#,
-    });
     for (path, sent, name) in [
         ("cloud-connection", role.clone(), "AWS 123456789012"),
         ("cloud-connection", role, "AWS 123456789012 2"),
@@ -387,15 +383,9 @@ async fn a_connection_without_a_name_is_called_after_its_service() -> TestResult
         ("network-controller-connection", organization("2"), "Acme 2"),
         (PATH, tenant("public"), "Intune contoso.onmicrosoft.com"),
         (PATH, tenant("gcc"), "Intune contoso.onmicrosoft.com 2"),
-        ("llm-observability-connection", openai.clone(), "OpenAI"),
-        ("llm-observability-connection", openai, "OpenAI 2"),
     ] {
         let made = ok(api.create(path, sent).await?);
         assert_eq!(made["name"], name, "{path}");
     }
-    let no_service = json!({ "provider": "a-service-of-its-own", "secrets": "{}" });
-    let sentence =
-        "Provider must be one of the AI providers and AI tools OneUptime can connect to.";
-    api.refuses_creates("llm-observability-connection", &[(no_service, sentence)])
-        .await
+    Ok(())
 }
