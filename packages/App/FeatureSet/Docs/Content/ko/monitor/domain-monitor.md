@@ -39,7 +39,7 @@ flowchart TB
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS, 포트 443 | 각 TLD의 RDAP 서버 위치를 알려 주는 IANA RDAP 부트스트랩 레지스트리. 한 번 가져와 24시간 동안 캐시합니다. |
 | 레지스트리의 RDAP 서버 | HTTPS, 포트 443 | RDAP 조회. |
-| WHOIS 서버 | TCP 포트 43 | WHOIS 조회. |
+| `whois.iana.org`와 레지스트리의 WHOIS 서버 | TCP 포트 43 | WHOIS 조회. 어떤 서버가 TLD에 대해 답하는지는 IANA가 알려 줍니다. |
 
 RDAP 요청은 프로브의 `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` 설정을 따릅니다. WHOIS는 원시 소켓으로 동작하며 이 설정을 따르지 않습니다. 프로브가 `data.iana.org`에 연결할 수 없으면 **자동**은 WHOIS로 대체하고 5분 뒤에 IANA를 다시 시도합니다.
 
@@ -96,7 +96,7 @@ RDAP 요청은 프로브의 `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` �
 
 **RDAP**([RFC 9083](https://www.rfc-editor.org/rfc/rfc9083))는 ICANN이 의무화한 WHOIS의 후속 프로토콜입니다. 각 TLD의 권한 서버는 [IANA의 부트스트랩 레지스트리](https://www.rfc-editor.org/rfc/rfc9224)에서 찾으므로, 레지스트리가 옮겨 가도 올바르게 유지됩니다. 모든 gTLD가 RDAP 서버를 게시합니다. TLD의 RDAP 서버가 도메인이 등록되지 않았다고 하면, **자동**은 그것을 답으로 받아들이고 WHOIS에 묻지 않습니다.
 
-**WHOIS**에는 이에 상응하는 탐색 메커니즘이 없습니다. 클라이언트는 TLD와 WHOIS 호스트를 잇는 고정된 대응표를 함께 배포하며, 이 대응표는 낡아 갑니다. Identity Digital의 모든 TLD(`.digital`, `.email`, `.life`, `.today`, `.zone` 외 약 290개)는 여전히 폐지된 호스트에 대응되어 있으며, 이 호스트는 이제 모든 쿼리에 레코드 대신 `TLD is not supported.`라는 문자 그대로의 텍스트로 답합니다. RDAP 서비스를 전혀 게시하지 않는 많은 ccTLD(`.io`, `.co`, `.de`, `.ch`, `.jp` 등)에는 WHOIS가 유일한 선택지로 남아 있습니다.
+**WHOIS** 서버는 IANA를 통해 찾습니다. 프로브는 어떤 서버가 TLD에 대해 답하는지 `whois.iana.org`에 묻고, 그다음 그 서버에 묻습니다. WHOIS 서버를 닫은 레지스트리는 그곳에 서버가 없습니다. `.app`, `.dev`, `.uk`와 Identity Digital의 모든 TLD(`.digital`, `.email`, `.life`, `.today`, `.zone` 외 약 290개)는 RDAP로만 읽을 수 있습니다. 반대로 RDAP 서비스를 전혀 게시하지 않는 많은 ccTLD(`.io`, `.co`, `.de`, `.eu`, `.jp` 등)에는 WHOIS가 유일한 선택지로 남아 있습니다.
 
 ## 모니터링 기준
 
@@ -163,11 +163,15 @@ OneUptime이 이 경고를 추가하기 전에 만든 모니터에는 "곧 만�
 ## 문제 해결
 
 :::details WHOIS 서버가 "answered without any registration data"로 응답함
-TLD의 WHOIS 호스트가 폐지되었거나, 프로브에 속도 제한을 걸고 있거나, 잠시 고장 났습니다. Identity Digital TLD에 아직 대응되어 있는 호스트 같은 폐지된 호스트는 매번 `TLD is not supported.`라고 답합니다. **조회 방법**이 **WHOIS**인 상태로 실패가 계속되면 **자동**으로 바꿔, RDAP 서비스가 있는 TLD에서는 프로브가 그 서비스를 읽게 합니다.
+레지스트리의 WHOIS 서버가 프로브를 거부하거나, 물을 수 있는 횟수를 제한하거나, 잠시 고장 났습니다. **조회 방법**이 **WHOIS**인 상태로 실패가 계속되면 **자동**으로 바꿔, RDAP 서비스가 있는 TLD에서는 프로브가 그 서비스를 읽게 합니다.
 :::
 
 :::details 확인이 "No RDAP service is published"로 실패함
 모니터가 **RDAP**를 사용하는데, 많은 ccTLD처럼 TLD가 RDAP 서비스를 게시하지 않습니다. **조회 방법**을 WHOIS로 대체하는 **자동**으로 바꿉니다.
+:::
+
+:::details 확인이 "No WHOIS server is published"로 실패함
+레지스트리에 WHOIS 서버가 없거나, 레지스트리가 서버를 닫았습니다. **조회 방법**이 **WHOIS**이면 **자동**으로 바꿔, 프로브가 TLD의 RDAP 서비스를 읽게 합니다. 이미 **자동**이면 그 TLD는 `.gr`처럼 둘 다 게시하지 않으므로, 그 등록은 모니터링할 수 없습니다.
 :::
 
 :::details 도메인이 등록되지 않았다고 보고됨
