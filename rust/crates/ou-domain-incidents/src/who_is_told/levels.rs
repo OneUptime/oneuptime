@@ -673,13 +673,14 @@ impl<'a> LevelReader<'a> {
             applies_override: true,
         }));
 
+        // In the order of a page: whoever is on call before whoever is next.
         let schedules: Vec<ScheduleOfRule> = sqlx::query_as(
             r#"SELECT r."onCallDutyPolicyScheduleId"::text, s."name", r."pageNextInRotation"
                FROM "OnCallDutyPolicyEscalationRuleSchedule" r
                LEFT JOIN "OnCallDutyPolicySchedule" s
                  ON s."_id" = r."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
                WHERE r."onCallDutyPolicyEscalationRuleId" = $1 AND r."deletedAt" IS NULL
-               ORDER BY r."createdAt" ASC, r."_id" ASC LIMIT $2"#,
+               ORDER BY r."pageNextInRotation" ASC, r."createdAt" ASC, r."_id" ASC LIMIT $2"#,
         )
         .bind(rule)
         .bind(LIMIT_PER_PROJECT)
@@ -705,17 +706,21 @@ impl<'a> LevelReader<'a> {
             .into_iter()
             .collect();
         let away = self.away_overrides(&overridden, policy).await?;
-        // Who is paged, or who covers for them: whether they are members is asked of these.
+        // Who is paged, and who covers for them: whether they are members is asked of these.
         let after_overrides: Vec<String> = candidates
             .iter()
-            .filter_map(|candidate| {
+            .flat_map(|candidate| {
                 let their_own = &candidate.target.user_id;
                 match away
                     .get(&their_own.to_lowercase())
                     .filter(|_| candidate.applies_override)
                 {
-                    Some(away) => away.cover_user_id.clone(),
-                    None => Some(their_own.clone()),
+                    Some(away) => away
+                        .cover_user_id
+                        .iter()
+                        .flat_map(|cover| [cover.clone(), their_own.clone()])
+                        .collect(),
+                    None => vec![their_own.clone()],
                 }
             })
             .collect();
@@ -734,26 +739,31 @@ impl<'a> LevelReader<'a> {
         let name_of = |id: &str| names.get(&id.to_lowercase()).cloned().unwrap_or_default();
 
         let mut seen: HashSet<String> = HashSet::new();
-        let mut seen_away: HashSet<String> = HashSet::new();
+        // Whom a line says nothing reaches: named twice, by a team and themselves, once.
+        let mut said: HashSet<String> = HashSet::new();
         let mut targets: Vec<LevelTarget> = Vec::new();
         for candidate in candidates {
             let mut target = candidate.target;
-            let away = away
-                .get(&target.user_id.to_lowercase())
-                .filter(|_| candidate.applies_override);
+            let own_id = target.user_id.to_lowercase();
+            let away = away.get(&own_id).filter(|_| candidate.applies_override);
             if let Some(away) = away {
-                let who = name_of(&target.user_id);
                 let Some(cover) = away.cover_user_id.clone() else {
-                    // Named twice, by a team and themselves: said once.
-                    if seen_away.insert(target.user_id.to_lowercase()) {
+                    if said.insert(own_id.clone()) {
+                        let who = name_of(&target.user_id);
                         not_paged.push(NotPaged::AwayWithNobodyCovering(who, away.ends_at));
                     }
                     continue;
                 };
-                target = LevelTarget {
-                    user_id: cover,
-                    reached_through: ReachedThrough::CoveringFor(who).if_named(),
-                };
+                if members.contains(&cover.to_lowercase()) || !members.contains(&own_id) {
+                    let who = name_of(&target.user_id);
+                    target = LevelTarget {
+                        user_id: cover,
+                        reached_through: ReachedThrough::CoveringFor(who).if_named(),
+                    };
+                } else if said.insert(cover.to_lowercase()) {
+                    // A cover who left the project: the page goes to the person themselves.
+                    not_paged.push(NotPaged::NotProjectMember(name_of(&cover)));
+                }
             }
             let key = target.user_id.to_lowercase();
             if !seen.insert(key.clone()) {

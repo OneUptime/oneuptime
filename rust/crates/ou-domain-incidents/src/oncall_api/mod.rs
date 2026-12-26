@@ -39,6 +39,7 @@ mod schedule_reach;
 mod schedules;
 mod setup_reminder;
 mod test_page;
+mod test_page_preview;
 mod timeline;
 
 pub use keypad_ladder_holidays::mobile_oncall_contract_routes;
@@ -49,6 +50,7 @@ use schedule_reach::CallerReach;
 use schedules::*;
 use setup_reminder::readiness_send_setup_reminder;
 use test_page::*;
+use test_page_preview::{test_page_preview, TestPreview};
 use timeline::*;
 
 use crate::call_keypad::{answer_keypad_press, KeypadPress};
