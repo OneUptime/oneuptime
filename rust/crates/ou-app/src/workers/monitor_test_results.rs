@@ -10,6 +10,7 @@ use ou_monitor::evidence_redaction::{
     configured_destination_of_step, find_check_step, to_stored_check,
 };
 use ou_monitor::incoming_request::to_storable_json;
+use ou_monitor::url_in_text::write_probe_response;
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -51,6 +52,9 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
                 .entry("monitoredAt")
                 .or_insert_with(|| json!(now.to_rfc3339()));
         }
+
+        // A probe from before 18.0.0 names the whole URL in what it says of a failure.
+        write_probe_response(&mut check);
 
         let failed = |error: sqlx::Error| HandlerError::Failed(error.to_string());
         let test: Option<TestedMonitor> = sqlx::query_as(
@@ -505,6 +509,44 @@ mod tests {
                 json!({
                     "port": 80, "cause": "no-icmp-on-probe", "reason": "", "isGlobalProbe": true,
                 })
+            );
+        }
+        Ok(())
+    }
+
+    /// The errors of a monitor's own checks name a URL so. A probe from before 18.0.0 sends it
+    /// whole.
+    #[tokio::test]
+    async fn an_error_names_a_url_by_its_scheme_host_and_port_alone() -> TestResult {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let error = |url: &str| format!("Request to {url} did not finish in time.");
+        let sent = error("https://shop.example.com:8443/orders/42?page=2");
+        let mut answer = answer_of_down();
+        answer["failureCause"] = json!(sent);
+        answer["probeAttempts"] = json!([{ "attemptNumber": 1, "failureCause": sent }]);
+        answer["requestFailedDetails"] = json!({
+            "failedPhase": "Request Timeout", "errorCode": "ETIMEDOUT",
+            "errorDescription": sent, "rawErrorMessage": sent,
+        });
+        let test = world.start_test().await?;
+        world.send_answer(test, answer).await?;
+        for job in world.queued().await? {
+            world.consumer.run(job).await?;
+        }
+        let results = world.results_of(test).await?;
+        let kept = &results[DOWN];
+        for told in [
+            &kept["failureCause"],
+            &kept["probeAttempts"][0]["failureCause"],
+            &kept["requestFailedDetails"]["errorDescription"],
+            &kept["requestFailedDetails"]["rawErrorMessage"],
+        ] {
+            assert_eq!(
+                told,
+                &json!(error("https://shop.example.com:8443")),
+                "{kept}"
             );
         }
         Ok(())
