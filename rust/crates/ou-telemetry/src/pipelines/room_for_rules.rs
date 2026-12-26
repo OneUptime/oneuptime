@@ -93,7 +93,12 @@ impl RoomForRules {
 
     /// Whether there is time to read the record once more.
     pub(super) fn has_time(&mut self) -> bool {
-        let has_time = self.time.is_left_for(self.texts);
+        self.has_time_for(self.texts)
+    }
+
+    /// Whether there is time to read `bytes` of it.
+    pub(super) fn has_time_for(&mut self, bytes: usize) -> bool {
+        let has_time = self.time.is_left_for(bytes);
         self.is_held_back |= !has_time;
         has_time
     }
