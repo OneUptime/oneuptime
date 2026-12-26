@@ -1,0 +1,90 @@
+{
+  "about": "SQL migrations, and why a release cannot run on the schema each one leaves; no why when it can. npm run rollback (Scripts/Install/RollbackCheck.js, held to this table in Tests/Ops/RollbackCheck.test.js) and oneuptime rollback (rust/crates/ou-ops/src/migration_sql.rs, held to it in rust/crates/ou-ops/tests/ops/rollback_check.rs) judge them alike.",
+  "cases": [
+    {
+      "name": "a new table and a new column",
+      "sql": "CREATE TABLE \"Note\" (\"_id\" uuid NOT NULL, \"text\" text);\nALTER TABLE \"Monitor\" ADD \"color\" character varying(100);\nCREATE INDEX \"IDX_1\" ON \"Monitor\" (\"color\");",
+      "version": "18.8.0"
+    },
+    {
+      "name": "a column that goes",
+      "sql": "ALTER TABLE \"Monitor\" DROP COLUMN \"color\";",
+      "version": "18.8.0",
+      "why": "it drops the column \"color\" of \"Monitor\""
+    },
+    {
+      "name": "one of several clauses, with a schema and in lower case",
+      "sql": "alter table if exists only \"public\".\"Monitor\"\n  add column if not exists \"a\" numeric(10, 2) default 0,\n  drop column if exists \"b\",\n  add constraint \"c\" check (\"a\" > 0);",
+      "version": "18.8.0",
+      "why": "it drops the column \"b\" of \"Monitor\""
+    },
+    {
+      "name": "what is no column",
+      "sql": "ALTER TABLE \"Monitor\" DROP CONSTRAINT \"FK_1\", DROP CONSTRAINT IF EXISTS \"FK_2\";\nALTER TABLE \"Monitor\" ALTER COLUMN \"name\" DROP NOT NULL, ALTER COLUMN \"name\" DROP DEFAULT;\nALTER TABLE \"Monitor\" ADD PRIMARY KEY (\"_id\");\nALTER TABLE \"Monitor\" RENAME CONSTRAINT \"PK_1\" TO \"PK_2\";",
+      "version": "18.8.0"
+    },
+    {
+      "name": "a column that is made anew",
+      "sql": "ALTER TABLE \"Monitor\" DROP COLUMN \"color\";\nALTER TABLE \"Monitor\" ADD \"color\" integer;",
+      "version": "18.8.0",
+      "why": "it drops the column \"color\" of \"Monitor\" and adds it back, which empties it"
+    },
+    {
+      "name": "a table that goes",
+      "sql": "DROP TABLE IF EXISTS \"public\".\"OldNote\", \"OlderNote\" CASCADE;",
+      "version": "18.8.0",
+      "why": "it drops the table \"OldNote\""
+    },
+    {
+      "name": "a column with another name",
+      "sql": "ALTER TABLE \"Monitor\" RENAME COLUMN \"color\" TO \"colour\";",
+      "version": "18.8.0",
+      "why": "it renames the column \"color\" of \"Monitor\" to \"colour\""
+    },
+    {
+      "name": "a table with another name",
+      "sql": "ALTER TABLE \"Monitor\" RENAME TO \"Check\";",
+      "version": "18.8.0",
+      "why": "it renames the table \"Monitor\" to \"Check\""
+    },
+    {
+      "name": "a column of another type",
+      "sql": "ALTER TABLE \"Monitor\" ALTER COLUMN \"color\" SET DATA TYPE character varying(50) USING left(\"color\", 50), ADD \"b\" text;",
+      "version": "18.8.0",
+      "why": "it changes the type of the column \"color\" of \"Monitor\" to character varying(50)"
+    },
+    {
+      "name": "what the migration made itself",
+      "sql": "CREATE UNLOGGED TABLE IF NOT EXISTS \"Copy\" (\"_id\" uuid);\nALTER TABLE \"Copy\" DROP COLUMN \"_id\";\nDROP TABLE \"Copy\";\nALTER TABLE \"Monitor\" ADD \"next\" text;\nALTER TABLE \"Monitor\" ALTER \"next\" TYPE integer USING 0;\nALTER TABLE \"Monitor\" RENAME \"next\" TO \"after\";",
+      "version": "18.8.0"
+    },
+    {
+      "name": "what only a comment says",
+      "sql": "-- ALTER TABLE \"Monitor\" DROP COLUMN \"color\";\n/* DROP TABLE \"Monitor\"; /* and */ DROP TABLE \"Note\"; */\nALTER TABLE \"Monitor\" ADD \"a--b\" text DEFAULT '-- no comment';",
+      "version": "18.8.0"
+    },
+    {
+      "name": "what a block runs",
+      "sql": "DO $$\nBEGIN\n  IF EXISTS (SELECT 1 FROM \"Project\") THEN\n    ALTER TABLE \"Monitor\" DROP COLUMN \"color\";\n  END IF;\nEND\n$$;",
+      "version": "18.8.0",
+      "why": "it drops the column \"color\" of \"Monitor\""
+    },
+    {
+      "name": "what a string runs",
+      "sql": "DO $body$ BEGIN EXECUTE 'ALTER TABLE \"Monitor\" DROP COLUMN \"color\"'; END $body$;",
+      "version": "18.8.0",
+      "why": "it drops the column \"color\" of \"Monitor\""
+    },
+    {
+      "name": "what no release has used since the one that says so",
+      "sql": "-- contract: unused since 18.9.0\nALTER TABLE \"Monitor\" DROP COLUMN \"color\";",
+      "version": "18.9.0"
+    },
+    {
+      "name": "what a release before that one used",
+      "sql": "-- contract: unused since 18.8.4\n/* Contract: unused since v18.10.0. */\nALTER TABLE \"Monitor\" DROP COLUMN \"color\";",
+      "version": "18.9.0",
+      "why": "it drops what OneUptime has not used since 18.10.0, and 18.9.0 is older"
+    }
+  ]
+}

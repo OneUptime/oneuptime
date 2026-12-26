@@ -1,5 +1,5 @@
 {
-  "about": "The schema migrations each release from 17.0.0 to the first Rust one brought, read once from their tags: a release has those of typeorm_migrations.tsv that no later one brought, and what it brought itself. 17.0.0 stands for all before it, so it names none. breaking: which migrations since a release take away what it uses, held to the models of each tag: every column that 17.3.0 and later map is still there, and 17.2.0 and earlier map deletedByUserId, which 17.3.0 dropped. npm run rollback is held to this table (Tests/Ops/RollbackCheck.test.js).",
+  "about": "The schema migrations each release from 17.0.0 to the first Rust one brought, read once from their tags: a release has those of typeorm_migrations.tsv that no later one brought, and what it brought itself. 17.0.0 stands for all before it, so it names none. breaking: which migrations since a release take away what it uses, held to the models of each tag: every column that 17.3.0 and later map is still there, and 17.2.0 and earlier map deletedByUserId, which 17.3.0 dropped. npm run rollback (Tests/Ops/RollbackCheck.test.js) and oneuptime rollback (rust/crates/ou-ops/tests/ops/rollback_check.rs) are held to this table.",
   "releases": [
     {
       "version": "17.0.0",

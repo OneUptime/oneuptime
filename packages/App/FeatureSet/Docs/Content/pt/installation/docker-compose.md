@@ -286,7 +286,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 Antes da primeira inicialização, substitua você mesmo os segredos de exemplo, como mostra [Gere segredos aleatórios](#gere-segredos-aleatórios): só o `npm start` faz isso por você.
 
-Depois de `oneuptime init`, `.env` é um link para `config.env`, então um simples `docker compose up --remove-orphans -d` lê o `config.env` diretamente. Lembre-se de que um simples `docker compose` não adiciona sozinho a sobreposição de pouca RAM (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) e dá preferência às variáveis já exportadas no seu shell em vez do `.env`. Por isso, use `npm start` ou `sh Scripts/Install/WithConfig.sh docker compose ...` quando depender de uma dessas coisas.
+Um `docker compose` simples lê `.env`, não `config.env`. Para executá-lo sem `WithConfig.sh`, vincule uma vez um ao outro: `ln -s config.env .env`. Mesmo assim, ele não adiciona a sobreposição de pouca RAM (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`), e as variáveis exportadas pelo seu shell têm precedência sobre as de `.env`. Se você depende de uma das duas coisas, use `npm start` ou `sh Scripts/Install/WithConfig.sh docker compose ...`.
 :::
 
 O `npm start` verifica primeiro o servidor: o Docker, a memória, o espaço em disco, as portas que o OneUptime usa e o `HOST`. Ele para diante de qualquer coisa que impediria o OneUptime de funcionar, e diz o que mudar. Depois dá a cada segredo de exemplo do `config.env` um valor aleatório próprio, inicia o OneUptime e espera cada parte responder. A primeira inicialização leva alguns minutos, enquanto o Docker baixa as imagens e o OneUptime cria os bancos de dados. Ele termina com **OneUptime is up!** e o endereço a abrir.

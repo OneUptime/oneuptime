@@ -9,6 +9,9 @@
  *
  * What those migrations take away stands in a record beside the list of
  * them. NpmRollback.test.js has the rest of the check, with made-up releases.
+ *
+ * The two tables read here, and that record, hold `oneuptime rollback` to the
+ * same answers (rust/crates/ou-ops/tests/ops/rollback_check.rs, #18707).
  */
 
 const fs = require("fs");
@@ -18,16 +21,15 @@ const {
   MIGRATIONS_FOLDER,
   TAKE_AWAY_FILE,
   checkGoingBack,
+  whySqlBreaks,
 } = require("../../Scripts/Install/RollbackCheck");
 const {
   NODE_MIGRATIONS_FILES,
   OWN_MIGRATIONS_FOLDER,
 } = require("../../Scripts/Install/ReleaseMigrations");
-const {
-  contractChangesOf,
-  statementsOf,
-} = require("../../Scripts/Postgres/MigrationContract");
+const MigrationContract = require("../../Scripts/Postgres/MigrationContract");
 
+const { contractChangesOf, statementsOf } = MigrationContract;
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
 const read = (file) => {
@@ -138,11 +140,13 @@ const gitOf = (unreadable) => {
   };
 };
 
-const goingBackTo = (version, unreadable) => {
+const goingBackTo = (version, unreadable, from) => {
   return checkGoingBack({
     runGit: gitOf(unreadable),
     cwd: "/x",
-    from: { version: "18.8.0", ref: "HEAD" },
+    from: from
+      ? { version: from, ref: from }
+      : { version: "18.8.0", ref: "HEAD" },
     to: { version: version, ref: version },
   });
 };
@@ -182,6 +186,21 @@ describe("going back from today's release, by the migrations the releases had (#
         ),
       ),
     );
+  });
+
+  test("the one migration of 18.7.4 that the finished list lacks takes nothing away", () => {
+    expect(RECORD.alsoRan.map(fileOf)).toEqual(
+      RELEASES.find((release) => {
+        return release.version === "18.7.4";
+      }).brought,
+    );
+    expect(goingBackTo("18.7.0", [], "18.7.4")).toEqual({
+      checked: true,
+      reason: null,
+      since: 1,
+      breaking: [],
+      unread: [],
+    });
   });
 
   test("one of the server's own that git cannot show is said to be unread, and nothing is said to break the release", () => {
@@ -294,5 +313,15 @@ describe("what the migrations of the releases before 18.8 take away (typeorm_mig
         return !listed.has(name);
       }),
     ).toEqual([]);
+  });
+});
+
+describe("a migration in SQL is judged as oneuptime rollback judges it (#18707)", () => {
+  const { cases } = JSON.parse(
+    read("Tests/Ops/Fixtures/SqlMigrationsJudged.json"),
+  );
+
+  test.each(cases)("$name", ({ sql, version, why }) => {
+    expect(whySqlBreaks(sql, version, MigrationContract)).toBe(why || null);
   });
 });

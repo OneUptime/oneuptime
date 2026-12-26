@@ -18,7 +18,7 @@ use ou_ops::update_parity::{
 };
 use serde_json::{json, Value};
 
-use crate::common::{Terminal, TestResult};
+use crate::common::{oneuptime_that_answers, Terminal, TestResult};
 use crate::world::{context, failed, ok, World};
 
 const LIST: &str = "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
@@ -224,7 +224,10 @@ async fn updated_from_this_release(
     let folder = tempfile::tempdir()?;
     fs::write(
         folder.path().join("config.env"),
-        "HOST=example.com\nIS_ENTERPRISE_EDITION=true\nAPP_TAG=enterprise-release\nDATABASE_PASSWORD=made-up\n",
+        format!(
+            "HOST=example.com\nIS_ENTERPRISE_EDITION=true\nAPP_TAG=enterprise-release\nDATABASE_PASSWORD=made-up\nONEUPTIME_HTTP_PORT={}\nONEUPTIME_SKIP_PREFLIGHT=true\n",
+            oneuptime_that_answers().await?
+        ),
     )?;
     let list = fs::read_to_string(repository().join(LIST))?;
     let applied: Vec<&str> = list
