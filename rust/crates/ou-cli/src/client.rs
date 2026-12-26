@@ -9,6 +9,7 @@ use ou_http_kit::{
 };
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -33,6 +34,17 @@ pub struct ApiResponse {
     pub retry_after: Option<String>,
     /// Optional `Date` response header (for server clock in `logs --follow`).
     pub server_date: Option<String>,
+}
+
+/// What a list is asked for.
+#[derive(Serialize)]
+struct ListRequest<Sort> {
+    query: Value,
+    select: Value,
+    skip: Value,
+    limit: Value,
+    /// Its fields in the order they were given: the one named first counts first.
+    sort: Sort,
 }
 
 /// Outcome of `GET /api/admin/health/doctor?live=true`.
@@ -391,7 +403,7 @@ impl ApiClient {
         http: &reqwest::Client,
         method: reqwest::Method,
         path: &str,
-        body: Option<Value>,
+        body: Option<impl Serialize>,
         extra_headers: HeaderMap,
         expect_text: bool,
     ) -> Result<ApiResponse, CliError> {
@@ -539,19 +551,20 @@ impl ApiClient {
         select: Value,
         skip: impl Into<Value>,
         limit: impl Into<Value>,
-        sort: Value,
+        sort: impl Serialize,
     ) -> Result<ApiResponse, CliError> {
         let answer = self
-            .send_json(
+            .send_json_with(
+                &self.http,
                 reqwest::Method::POST,
                 &format!("/api{api_path}/get-list"),
-                Some(json!({
-                    "query": query,
-                    "select": select,
-                    "skip": skip.into(),
-                    "limit": limit.into(),
-                    "sort": sort,
-                })),
+                Some(ListRequest {
+                    query,
+                    select,
+                    skip: skip.into(),
+                    limit: limit.into(),
+                    sort,
+                }),
                 self.api_headers("application/json")?,
                 false,
             )

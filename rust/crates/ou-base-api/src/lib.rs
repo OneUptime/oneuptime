@@ -17,6 +17,7 @@ pub mod session_length;
 pub mod session_token;
 pub mod signing_key;
 pub mod wire_response;
+mod with_text;
 
 #[cfg(any(test, feature = "testkit"))]
 pub use auth::InMemoryAuthResolver;
@@ -48,3 +49,4 @@ pub use router::{
     model_named_with_capitals, render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState,
     BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary, WriteWarnings, Written,
 };
+pub use with_text::WithText;

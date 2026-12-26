@@ -43,6 +43,7 @@ pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::{get, post, put};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{Duration as ChronoDuration, NaiveDateTime, SecondsFormat, Utc};
+pub(super) use ou_base_api::WithText;
 pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_db_ch::{
     count_in_answer, format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value,
@@ -54,7 +55,9 @@ pub(super) use ou_db_ch::{
 pub(super) use ou_db_pg::InteractionProps;
 pub(super) use ou_model_hooks::metric_name::stored_metric_name;
 pub(super) use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
-pub(super) use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
+pub(super) use ou_wire::{
+    copy_safe_json_value, order_as_written, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT,
+};
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, BTreeSet};
@@ -97,14 +100,14 @@ pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
                     let st = Arc::clone(&state);
                     move |headers: RequestCaller,
                           params: AxumQuery<ListQueryParams>,
-                          body: Option<Json<Value>>| async move {
-                        handle_get_list(st, table_ref, headers, params.0, body.map(|b| b.0)).await
+                          body: WithText<Option<Json<Value>>>| async move {
+                        handle_get_list(st, table_ref, headers, params.0, body).await
                     }
                 })
                 .get({
                     let st = Arc::clone(&state);
                     move |headers: RequestCaller, params: AxumQuery<ListQueryParams>| async move {
-                        handle_get_list(st, table_ref, headers, params.0, None).await
+                        handle_get_list(st, table_ref, headers, params.0, WithText::default()).await
                     }
                 }),
             )
@@ -112,14 +115,14 @@ pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
                 &format!("{path}/aggregate"),
                 post({
                     let st = Arc::clone(&state);
-                    move |headers: RequestCaller, body: Option<Json<Value>>| async move {
-                        handle_aggregate(st, table_ref, headers, body.map(|b| b.0)).await
+                    move |headers: RequestCaller, body: WithText<Option<Json<Value>>>| async move {
+                        handle_aggregate(st, table_ref, headers, body).await
                     }
                 })
                 .get({
                     let st = Arc::clone(&state);
                     move |headers: RequestCaller| async move {
-                        handle_aggregate(st, table_ref, headers, None).await
+                        handle_aggregate(st, table_ref, headers, WithText::default()).await
                     }
                 }),
             )

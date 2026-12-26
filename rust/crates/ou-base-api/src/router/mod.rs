@@ -37,7 +37,7 @@ use ou_wire::{
     read_whole_numbers, serialize_value, AsSent, ErrorField, ExceptionCode, ListData,
     PaginationQuery, WireErrorResponse, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
