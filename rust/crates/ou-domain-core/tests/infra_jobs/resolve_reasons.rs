@@ -127,7 +127,7 @@ async fn what_a_monitor_left_open_says_who_did_it_and_that_nobody_checked() -> T
                 .bind(record)
                 .fetch_all(&mut conn)
                 .await?;
-                assert_eq!(feed, [format!("**Cause:**\n\n{says}")]);
+                assert_eq!(feed, [format!("**Cause:**\n{says}")]);
             }
             assert!(retail
                 .resolved("Alert", watching.kept_alert)
