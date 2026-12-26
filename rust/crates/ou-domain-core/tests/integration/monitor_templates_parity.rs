@@ -13,6 +13,7 @@ use ou_domain_core::monitors_parity::{
     overlay_template_custom_fields, rebind_network_device_monitor_steps, CriteriaReplacedBecause,
 };
 use ou_domain_core::state::{MonitorRecord, MonitorTemplateRecord};
+use ou_markdown::MarkdownText;
 use serde_json::json;
 
 #[test]
@@ -310,7 +311,18 @@ fn criteria_clear_and_auto_resolve_diff_identify_removed_criteria_and_removed_te
         "Edge Router",
         "Router Standard",
         false,
+        &MarkdownText::default(),
     );
     assert!(msg.contains("Edge Router"));
     assert!(msg.contains("Router Standard"));
+    // Names stay what they are, whatever Markdown would read in them.
+    let because = CriteriaReplacedBecause::LinkedToTemplate;
+    let (monitor, template) = (
+        "*Edge* _1_",
+        "[Std](https://e.test) ![x](https://e.test/x.png)",
+    );
+    let nobody = MarkdownText::default();
+    let said = criteria_replaced_root_cause(false, because, monitor, template, false, &nobody);
+    let named = r"The monitor **\*Edge\* \_1\_** was linked to the template **\[Std\](https://e.test) !\[x\](https://e.test/x.png)**";
+    assert!(said.starts_with(named), "{said}");
 }

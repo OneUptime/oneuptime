@@ -685,7 +685,8 @@ pub(super) fn register_model_hooks_inner(
     ou_domain_platform::public_form::register_form_template_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
-    registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    let lifecycle = MonitorLifecycleHooks::new(deps.dashboard_url.clone());
+    registry.register_additional("Monitor", Arc::new(lifecycle))?;
     let status_locks: Arc<dyn DistributedLock> = match &relays.status_locks {
         Some(locks) => Arc::clone(locks) as Arc<dyn DistributedLock>,
         None => Arc::new(LocalCacheBackend::new(1_000)),
