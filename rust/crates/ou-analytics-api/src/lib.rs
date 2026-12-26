@@ -7,6 +7,7 @@
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
 //! - `in_process`: The routes asked by the server itself, for someone it has told apart.
 //! - `reads`: The same rows read for someone the server acts for, under their permissions.
+//! - `entity_activity`: How active a host, a user or an address was in the security events.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
 //! - `telemetry_filter_sql`: A drop filter's query as a ClickHouse condition that matches what
@@ -26,6 +27,7 @@ pub mod compatible_query_limit;
 pub mod created_row_retention;
 mod created_row_values;
 pub mod created_rows;
+pub mod entity_activity;
 pub mod exception_search_hooks;
 pub mod hashed_address;
 pub mod in_process;

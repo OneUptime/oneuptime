@@ -6,9 +6,6 @@
 mod action_tools;
 mod backends;
 mod change_rollback;
-mod clickhouse_analytics;
-mod clickhouse_tools;
-mod data_obs_and_rules;
 mod data_security_reads;
 mod docs_tools;
 mod executor;

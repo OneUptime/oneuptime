@@ -2,6 +2,8 @@
 //! project (`QueryProbesTool` in `Common/Server/Utils/AI/Toolbox/WorkflowProbeTools.ts`).
 
 use chrono::{DateTime, Utc};
+use ou_ai::read_widgets::{Column, ReadLabel, ReadWidget};
+use ou_ai::setup_actions::words::Sentence;
 use ou_db_pg::{InteractionProps, PgRow};
 use serde_json::{json, Map, Value};
 
@@ -13,6 +15,7 @@ use super::super::read::{
     Page, Reader,
 };
 use super::super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::super::shown::{cells_with, figure, named, yes_or_no};
 use super::super::ToolOutput;
 
 /// How long a probe is taken to be connected after its last sign of life: the job that writes a
@@ -90,6 +93,33 @@ fn minutes_since_alive(probe: &PgRow, now: DateTime<Utc>) -> Option<i64> {
     Some((now - last).num_minutes().max(0))
 }
 
+/// What an answer calls a probe's status (`AI_READ_PROBE_STATUSES`).
+const STATUS_NAMES: [(&str, &str); 2] =
+    [("connected", "Connected"), ("disconnected", "Disconnected")];
+
+/// The probes under an answer, by whether each is connected.
+fn table(rows: &[Row]) -> Option<ReadWidget> {
+    let columns = [
+        Column::text("name", "Name"),
+        Column::text("status", "Status"),
+        Column::date("lastAlive", "Last alive"),
+        Column::text("probeVersion", "Version"),
+        Column::number("monitorsServed", "Monitors"),
+        Column::text("isGlobalProbe", "Global"),
+    ];
+    let cells = cells_with(rows, &columns, |key, value| match key {
+        "status" => named(value, &STATUS_NAMES),
+        "isGlobalProbe" => yes_or_no(value == json!(true)),
+        _ => value.into(),
+    });
+    let title = Sentence::of("Probes ({{count}})", vec![("count", figure(rows.len()))]);
+    let line = Sentence::of(
+        "Disconnected = no heartbeat in the last {{minutes}} minutes",
+        vec![("minutes", figure(CONNECTED_FOR_MINUTES))],
+    );
+    (!rows.is_empty()).then(|| ReadWidget::table(&title, &columns, cells).saying(&line))
+}
+
 /// `query_probes`: the project's own probes by name, then the installation's: whether each is
 /// connected, when it was last alive and how many of the project's monitors it checks.
 pub(super) async fn query_probes(
@@ -161,15 +191,21 @@ pub(super) async fn query_probes(
         page.saying_which_rows(rows.len(), total, &result.text),
     );
     let count = Page::count_words(rows.len(), total);
-    let label = match rows.is_empty() {
-        true => format!("Probes ({count})"),
-        false => format!("Probes ({count}, {disconnected} disconnected)"),
+    let label: ReadLabel = match (total > rows.len() as u64, rows.is_empty()) {
+        // The Dashboard has no words for one page of them.
+        (true, true) => format!("Probes ({count})").into(),
+        (true, false) => format!("Probes ({count}, {disconnected} disconnected)").into(),
+        (false, true) => Sentence::plain("Probes (0 found)").into(),
+        (false, false) => Sentence::of(
+            "Probes ({{count}} found, {{disconnected}} disconnected)",
+            vec![
+                ("count", figure(rows.len())),
+                ("disconnected", figure(disconnected)),
+            ],
+        )
+        .into(),
     };
-    Ok(ToolOutput::of(
-        result,
-        label,
-        CitationTarget::page("Probes"),
-    ))
+    Ok(ToolOutput::of(result, label, CitationTarget::page("Probes")).showing(table(&rows)))
 }
 
 #[cfg(test)]

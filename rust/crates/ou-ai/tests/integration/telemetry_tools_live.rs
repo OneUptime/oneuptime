@@ -26,18 +26,19 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The tables the tools read.
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 12] = [
     "SpanItemV3",
     "ExceptionItemV3",
     "RumSessionV1",
     "LogItemV3",
     "MetricItemV3",
+    "MetricItemAggMV1m",
+    "MetricItemAggMV1m_mv",
     "MetricBaselineHourly",
     "ProfileItemV3",
     "ProfileSampleItemV3",
     "SecurityEventItemV1",
     "ChangeEventV1",
-    "ThreatIntelIndicatorItemV1",
 ];
 
 /// The trace of the checkout service, and the company AI tool's chat.
@@ -356,28 +357,6 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     clickhouse
         .insert_json_each_row_bytes("ChangeEventV1", ndjson(&[change_row]).as_bytes())
         .await?;
-    let mut indicator = row(
-        project,
-        checkout,
-        json!({
-            "feedId": "feed-1",
-            "feedName": "Abuse feed",
-            "stixId": "indicator--1",
-            "indicatorType": "ipv4-addr",
-            "indicatorValue": "203.0.113.7",
-            "indicatorName": "scanner",
-            "confidence": 80,
-        }),
-    );
-    if let Value::Object(indicator) = &mut indicator {
-        indicator.remove("primaryEntityId");
-    }
-    clickhouse
-        .insert_json_each_row_bytes(
-            "ThreatIntelIndicatorItemV1",
-            ndjson(&[indicator]).as_bytes(),
-        )
-        .await?;
 
     let dev_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname, "transceiverSnapshot")
@@ -491,24 +470,11 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             "transceivers",
         ),
         ("get_profile_hotspots", json!({}), "profiles"),
-        (
-            "lookup_threat_intel",
-            json!({ "values": ["203.0.113.7"] }),
-            "indicators",
-        ),
     ] {
         let read = answer(&tools, project, tool, arguments).await?;
         assert_eq!(read["count"], json!(1), "{tool}: {read}");
         assert!(read[key].is_array(), "{tool}: {read}");
     }
-    let indicators = answer(
-        &tools,
-        project,
-        "lookup_threat_intel",
-        json!({ "values": ["203.0.113.7"] }),
-    )
-    .await?;
-    assert_eq!(indicators["indicators"][0]["source"], json!("Abuse feed"));
 
     // The spans: the company AI tool's chat is left out of every read of them...
     let no_chat = format!("Trace {CHAT_TRACE} (0 spans)\n(no data found)");
@@ -642,185 +608,6 @@ fn label_scoped_viewer_props(
         user_tenant_access_permission: perms_map,
         ..InteractionProps::default()
     }
-}
-
-/// Regression for #16405: `lookup_threat_intel` deduplicates by `version` via `argMax`
-/// and excludes revoked, expired (`validUntil`), not-yet-valid (`validFrom`), and
-/// past-`retentionDate` rows while matching case-insensitively.
-#[tokio::test]
-async fn lookup_threat_intel_deduplicates_version_and_excludes_revoked_and_expired() -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (ch_db, clickhouse) = ou_testkit::or_skip!(
-        ou_db_ch::testing::fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?
-    );
-    let project: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'TI', $1) RETURNING "_id""#,
-    )
-    .bind(format!("ti-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-
-    let now = Utc::now();
-    let future = ch_time(now + Duration::hours(24));
-    let past = ch_time(now - Duration::hours(24));
-    let ret_future = (now + Duration::days(30))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    let ret_past = (now - Duration::days(2))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    let created = now.format("%Y-%m-%d %H:%M:%S").to_string();
-
-    let make_ti = |feed_id: &str,
-                   stix_id: &str,
-                   val: &str,
-                   version: u64,
-                   revoked: bool,
-                   valid_from: &str,
-                   valid_until: &str,
-                   retention: &str,
-                   confidence: i32| {
-        json!({
-            "_id": Uuid::new_v4().to_string(),
-            "projectId": project.to_string(),
-            "feedId": feed_id,
-            "feedName": "Threat Feed",
-            "stixId": stix_id,
-            "indicatorType": "domain-name",
-            "indicatorValue": val,
-            "indicatorName": "ioc",
-            "confidence": confidence,
-            "revoked": revoked,
-            "version": version,
-            "validFrom": valid_from,
-            "validUntil": valid_until,
-            "retentionDate": retention,
-            "createdAt": created,
-        })
-    };
-
-    let rows = vec![
-        // Revoked in v2 after being active in v1 -> MUST be excluded!
-        make_ti(
-            "f1",
-            "s-rev",
-            "revoked.evil",
-            1,
-            false,
-            &past,
-            &future,
-            &ret_future,
-            90,
-        ),
-        make_ti(
-            "f1",
-            "s-rev",
-            "revoked.evil",
-            2,
-            true,
-            &past,
-            &future,
-            &ret_future,
-            90,
-        ),
-        // Expired validUntil -> MUST be excluded!
-        make_ti(
-            "f1",
-            "s-exp",
-            "expired.evil",
-            1,
-            false,
-            &past,
-            &past,
-            &ret_future,
-            85,
-        ),
-        // Future validFrom -> MUST be excluded!
-        make_ti(
-            "f1",
-            "s-fut",
-            "future.evil",
-            1,
-            false,
-            &future,
-            &future,
-            &ret_future,
-            85,
-        ),
-        // Past retentionDate -> MUST be excluded!
-        make_ti(
-            "f1",
-            "s-ret",
-            "retained.evil",
-            1,
-            false,
-            &past,
-            &future,
-            &ret_past,
-            85,
-        ),
-        // Active, updated from confidence 50 (v1) to 95 (v2) -> MUST return single v2 row!
-        make_ti(
-            "f1",
-            "s-act",
-            "active.evil",
-            1,
-            false,
-            &past,
-            &future,
-            &ret_future,
-            50,
-        ),
-        make_ti(
-            "f1",
-            "s-act",
-            "active.evil",
-            2,
-            false,
-            &past,
-            &future,
-            &ret_future,
-            95,
-        ),
-    ];
-    clickhouse
-        .insert_json_each_row_bytes("ThreatIntelIndicatorItemV1", ndjson(&rows).as_bytes())
-        .await?;
-
-    let server = ch_db.server();
-    let reads: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
-        server.base_url.clone(),
-        server.username.clone(),
-        server.password.clone(),
-        ch_db.database(),
-    )?);
-    let tools =
-        PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)), caller(project));
-
-    let res = answer(
-        &tools,
-        project,
-        "lookup_threat_intel",
-        json!({
-            "values": [
-                "revoked.evil",
-                "expired.evil",
-                "future.evil",
-                "retained.evil",
-                "ACTIVE.EVIL"
-            ]
-        }),
-    )
-    .await?;
-
-    assert_eq!(
-        res["count"],
-        json!(1),
-        "only active v2 row should match: {res}"
-    );
-    assert_eq!(res["indicators"][0]["indicatorValue"], json!("active.evil"));
-    assert_eq!(res["indicators"][0]["confidence"], json!(95));
-    Ok(())
 }
 
 /// Regression for #16406 & #16407: `query_rum_web_vitals`, `query_containers`, and

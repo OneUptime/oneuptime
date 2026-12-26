@@ -68,3 +68,28 @@ pub(crate) async fn store_log_line(
         .insert_json_each_row_bytes("LogItemV3", line.to_string().as_bytes())
         .await
 }
+
+/// Stores a sign-in of `user` that `writer` saw ten minutes ago.
+pub(crate) async fn store_sign_in(
+    store: &ClickHouseClient,
+    project: Uuid,
+    writer: Uuid,
+    user: &str,
+) -> Result<(), ClickHouseError> {
+    let at = Utc::now() - Duration::minutes(10);
+    let sign_in = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project.to_string(),
+        "primaryEntityId": writer.to_string(),
+        "time": at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+        "className": "Authentication",
+        "principalUser": user,
+        "observables": [user],
+        "attributes": {},
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    store
+        .insert_json_each_row_bytes("SecurityEventItemV1", sign_in.to_string().as_bytes())
+        .await
+}
