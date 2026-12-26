@@ -17,7 +17,7 @@ use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use brotli::CompressorWriter as BrotliEncoder;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use hmac::{Hmac, Mac};
@@ -827,11 +827,14 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     assert_eq!(st, StatusCode::OK);
 
     // 15. Kubernetes Cost (`KubernetesCostAllocationV1` + 4 `oneuptime.kubernetes.cost.*` metrics!)
+    let (hour_from, hour_to) = (Utc::now() - Duration::hours(1), Utc::now());
     let k8s_cost_payload = json!({
         "clusterName": "prod-eks-1",
         "currency": "USD",
         "allocations": [
             {
+                "windowStart": hour_from.to_rfc3339(),
+                "windowEnd": hour_to.to_rfc3339(),
                 "namespace": "payments",
                 "controllerKind": "deployment",
                 "controllerName": "payments-api",
@@ -842,6 +845,8 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
                 "totalEfficiency": 0.65
             },
             {
+                "windowStart": hour_from.to_rfc3339(),
+                "windowEnd": hour_to.to_rfc3339(),
                 "namespace": "__idle__",
                 "totalCost": 1.5
             }
