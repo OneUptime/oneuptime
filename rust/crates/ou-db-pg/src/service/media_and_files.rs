@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer};
+use crate::custom_field_files::FilesLetGo;
 use crate::metadata::{find_column, join_table_columns};
 use crate::product_usage;
 use crate::relation_id;
@@ -213,17 +214,41 @@ impl PgService {
         read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await
     }
 
+    /// Deletes those of `files`, which the custom fields of `project_id`'s records held until now,
+    /// that nothing holds any more: for a write of custom fields around [`Self::update_by`],
+    /// which does so itself ([`crate::custom_field_files::files_let_go`]).
+    pub async fn delete_files_let_go(&self, project_id: Uuid, files: HashSet<Uuid>) {
+        self.delete_unheld_files(&HashMap::from([(project_id, files)]))
+            .await;
+    }
+
+    /// The same for the files that records of each project let go of. The records are written, so
+    /// what fails is logged, and the files stay.
+    pub(super) async fn delete_unheld_files(&self, let_go: &FilesLetGo) {
+        let Some(pool) = self.primary_pool() else {
+            return;
+        };
+        for (&project_id, files) in let_go {
+            let files = files.iter().copied().collect();
+            if let Err(error) = delete_unheld_files_of(pool, project_id, files).await {
+                tracing::warn!(
+                    %project_id,
+                    %error,
+                    "Could not delete the files that records let go of: they stay"
+                );
+            }
+        }
+    }
+
     pub(super) async fn after_delete_media_and_files(
         &self,
-        released_files: HashMap<Uuid, HashSet<Uuid>>,
+        released_files: FilesLetGo,
         before_delete_published: HashMap<Uuid, HashSet<String>>,
     ) {
         let Some(pool) = self.primary_pool() else {
             return;
         };
-        if !released_files.is_empty() {
-            delete_unheld_files(pool, &released_files).await;
-        }
+        self.delete_unheld_files(&released_files).await;
         for (pid, tokens) in before_delete_published {
             if !tokens.is_empty() {
                 let tok_list: Vec<String> = tokens.into_iter().collect();
@@ -1106,81 +1131,62 @@ fn collect_file_reference_columns() -> Vec<(&'static str, String)> {
     cols
 }
 
-async fn delete_unheld_files(pool: &PgPool, released: &HashMap<Uuid, HashSet<Uuid>>) {
-    let ref_cols = collect_file_reference_columns();
-    for (&project_id, file_id_set) in released {
-        if file_id_set.is_empty() {
-            continue;
-        }
-        let file_ids: Vec<Uuid> = file_id_set.iter().copied().collect();
-        let file_id_strings: Vec<String> = file_ids
-            .iter()
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .collect();
-        let mut held: HashSet<Uuid> = HashSet::new();
+/// Takes the files `held` out of `ids`.
+fn leave_out(ids: &mut Vec<Uuid>, held: Vec<Uuid>) {
+    let held: HashSet<Uuid> = held.into_iter().collect();
+    ids.retain(|id| !held.contains(id));
+}
 
-        // Check customFields across all 14 custom-field tables in this project.
-        for &cf_table in CUSTOM_FIELD_RECORD_TABLES {
-            if held.len() >= file_ids.len() {
-                break;
-            }
-            let sql = format!(
-                r#"SELECT "candidate"
-                   FROM unnest($2::text[]) AS "candidate"
-                   WHERE EXISTS (
-                       SELECT 1 FROM "{cf_table}" AS "record"
-                       WHERE "record"."projectId" = $1
-                         AND "record"."customFields" IS NOT NULL
-                         AND "record"."customFields"::text LIKE '%' || "candidate" || '%'
-                   )"#
-            );
-            if let Ok(found) = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-                .bind(project_id)
-                .bind(&file_id_strings)
-                .fetch_all(pool)
-                .await
-            {
-                for id_str in found {
-                    if let Ok(u) = Uuid::parse_str(&id_str) {
-                        held.insert(u);
-                    }
-                }
-            }
+/// Deletes those of the files `ids` of `project_id` that nothing holds: no custom field of the
+/// project's records, deleted ones too, and no column that points at a file. When one of them
+/// cannot be read, nothing is deleted.
+async fn delete_unheld_files_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    mut ids: Vec<Uuid>,
+) -> Result<(), sqlx::Error> {
+    // A template's value is copied to what is made from it, and a monitor's to its incidents, so
+    // several records may hold one file.
+    for records in CUSTOM_FIELD_RECORD_TABLES {
+        if ids.is_empty() {
+            return Ok(());
         }
-
-        // Check every table/join-table column referencing File.
-        for (ref_table, ref_col) in &ref_cols {
-            if held.len() >= file_ids.len() {
-                break;
-            }
-            let sql = format!(
-                r#"SELECT DISTINCT "{ref_col}" FROM "{ref_table}" WHERE "{ref_col}" = ANY($1::uuid[])"#
-            );
-            if let Ok(found) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql))
-                .bind(&file_ids)
-                .fetch_all(pool)
-                .await
-            {
-                for u in found {
-                    held.insert(u);
-                }
-            }
-        }
-
-        let unheld: Vec<Uuid> = file_ids
-            .into_iter()
-            .filter(|id| !held.contains(id))
-            .collect();
-        if !unheld.is_empty() {
-            let _ = sqlx::query(
-                r#"DELETE FROM "File" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2"#,
-            )
-            .bind(&unheld)
+        let sql = format!(
+            r#"SELECT "candidate"
+               FROM unnest($2::uuid[]) AS "candidate"
+               WHERE EXISTS (
+                   SELECT 1 FROM "{records}" AS "record"
+                   WHERE "record"."projectId" = $1
+                     AND "record"."customFields" IS NOT NULL
+                     AND "record"."customFields"::text LIKE '%' || "candidate"::text || '%'
+               )"#
+        );
+        let held: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(project_id)
-            .execute(pool)
-            .await;
-        }
+            .bind(&ids)
+            .fetch_all(pool)
+            .await?;
+        leave_out(&mut ids, held);
     }
+    for (table, column) in collect_file_reference_columns() {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let sql = format!(
+            r#"SELECT DISTINCT "{column}" FROM "{table}" WHERE "{column}" = ANY($1::uuid[])"#
+        );
+        let held: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(&ids)
+            .fetch_all(pool)
+            .await?;
+        leave_out(&mut ids, held);
+    }
+    sqlx::query(r#"DELETE FROM "File" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2"#)
+        .bind(&ids)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

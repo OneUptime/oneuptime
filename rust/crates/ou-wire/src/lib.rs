@@ -6,11 +6,14 @@
 //! - Whole numbers, however a body writes them ([`numbers`])
 //! - The key that active hours name their type under ([`restriction_type`])
 //! - The bytes of a file, held as text and sent as numbers ([`held_bytes`])
+//! - The kinds of file a record takes, and whether a file holds what its type says
+//!   ([`file_content`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 
 pub mod codec;
 pub mod error;
+pub mod file_content;
 pub mod held_bytes;
 pub mod numbers;
 pub mod object_type;

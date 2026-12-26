@@ -443,6 +443,8 @@ impl PgService {
         .await?;
         // Node's assertFileReferencesOwnedOnCreate: the files it names are its owner's.
         file_references::check_create(self, table, &on_create.create_by.data).await?;
+        // And so are those its custom fields name, each stored as the file says it is.
+        boxed(|| self.store_files_of_create(table, &mut on_create.create_by)).await?;
         let data = &mut on_create.create_by.data;
 
         // Node's ListOrderMaintainer.planCreate: append @ListOrderColumn records (both

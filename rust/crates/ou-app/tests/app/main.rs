@@ -18,6 +18,7 @@ mod client_routes;
 mod cloud_stream_keys;
 mod compose;
 mod custom_domain_certificates;
+mod custom_field_files;
 mod data_migrations_access_analytics;
 mod data_migrations_core;
 mod data_migrations_security_runbooks;

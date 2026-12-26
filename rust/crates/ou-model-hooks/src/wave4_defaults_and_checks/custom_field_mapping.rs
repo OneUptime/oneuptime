@@ -14,10 +14,13 @@ use super::custom_field_value_validator::{
 use super::extract_str;
 use crate::custom_fields::{dropdown_options, CustomFieldKind, Renamed, KINDS};
 use async_trait::async_trait;
+use ou_db_pg::custom_field_files::{
+    files_let_go, files_with_room, is_custom_field_value_empty, read_file_id,
+};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     quote_table_ident, relation_id, resolve_reference_ids, CreateBy, DbError, HookContext,
-    InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+    InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{Map, Value};
@@ -27,9 +30,6 @@ use uuid::Uuid;
 
 /// `CustomFieldMappingSourceResource.Monitor`.
 const MONITOR_SOURCE_RESOURCE: &str = "Monitor";
-
-/// `CUSTOM_FIELD_MAX_FILES` (`Common/Types/CustomField/CustomFieldFile.ts`).
-pub(super) const CUSTOM_FIELD_MAX_FILES: usize = 10;
 
 /// Page size during project-wide backfill (`FAN_OUT_PAGE_SIZE`).
 const FAN_OUT_PAGE_SIZE: i64 = 500;
@@ -474,31 +474,9 @@ pub(super) async fn validate_custom_field_mapping_on_update(
 // Pure Value Resolution & Backfill (CustomFieldValueMapping.ts + Service.ts)
 // ============================================================================
 
-/// Whether a custom field's value says nothing (`isCustomFieldValueEmpty`).
-pub fn is_custom_field_value_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::String(s) => s.is_empty(),
-        Value::Array(items) => items.is_empty(),
-        _ => false,
-    }
-}
-
-pub(super) fn read_file_id_from_entry(value: &Value) -> Option<String> {
-    let candidate = match value {
-        Value::String(s) => Some(s.as_str()),
-        Value::Object(obj) => ["fileId", "_id", "id"]
-            .iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_str)),
-        _ => None,
-    }?;
-    let trimmed = candidate.trim().to_ascii_lowercase();
-    Uuid::parse_str(&trimmed).ok().map(|_| trimmed)
-}
-
 fn entry_key(value: &Value) -> String {
-    if let Some(file_id) = read_file_id_from_entry(value) {
-        return file_id;
+    if let Some(file_id) = read_file_id(value) {
+        return file_id.to_string();
     }
     match value {
         Value::String(s) => s.clone(),
@@ -562,8 +540,8 @@ fn union_of_files(values: &[&Value]) -> Value {
         .map(|(file_id, (name, obj))| (name, file_id, obj))
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    entries.truncate(CUSTOM_FIELD_MAX_FILES);
-    Value::Array(entries.into_iter().map(|(_, _, obj)| obj).collect())
+    let files = entries.into_iter().map(|(_, _, obj)| obj).collect();
+    Value::Array(files_with_room(files))
 }
 
 /// Resolves mapped values across 0..N sources non-destructively (`resolveMappedCustomFieldValue`).
@@ -720,6 +698,7 @@ async fn load_configured_mappings(
 }
 
 async fn backfill_project_pg(
+    service: &PgService,
     pool: &PgPool,
     target: MappingTargetSpec,
     project_id: Uuid,
@@ -834,6 +813,7 @@ async fn backfill_project_pg(
             }
         }
 
+        let mut let_go = HashSet::new();
         for (row_id, existing_cf, _) in &page {
             let attached = monitor_ids_by_target
                 .get(row_id)
@@ -872,14 +852,17 @@ async fn backfill_project_pg(
                    SET "customFields" = $1, "updatedAt" = now()
                    WHERE "_id" = $2 AND "deletedAt" IS NULL"#
             );
+            let merged = Value::Object(merged);
             sqlx::query(sqlx::AssertSqlSafe(update_sql))
-                .bind(Value::Object(merged))
+                .bind(&merged)
                 .bind(*row_id)
                 .execute(pool)
                 .await
                 .map_err(|e| DbError::Database(e.to_string()))?;
+            let_go.extend(files_let_go(existing_cf.as_ref(), Some(&merged)));
             updated_count += 1;
         }
+        service.delete_files_let_go(project_id, let_go).await;
 
         if page_len < FAN_OUT_PAGE_SIZE {
             break;
@@ -924,7 +907,7 @@ pub(super) async fn backfill_mapped_custom_field_values(
         }
     };
 
-    match backfill_project_pg(pool, target, project_uuid, &mappings).await {
+    match backfill_project_pg(ctx.service, pool, target, project_uuid, &mappings).await {
         Ok(updated) => {
             if updated > 0 {
                 tracing::debug!(
@@ -1072,8 +1055,10 @@ fn does_update_affect_mapped_values(target: MappingTargetSpec, update_by: &Updat
     }
 }
 
+/// What `mappings` copy from the monitors to a record of `project_id`, as the record stores it.
 async fn resolve_mappings_for_monitor_ids(
     ctx: HookContext<'_>,
+    project_id: &str,
     mappings: &[ConfiguredMapping],
     monitor_ids: &[String],
     hydrated_bags: &mut HashMap<String, Map<String, Value>>,
@@ -1150,7 +1135,15 @@ async fn resolve_mappings_for_monitor_ids(
             resolved.insert(mapping.target_field_name.clone(), value);
         }
     }
-    Ok(resolved)
+    // A file of a monitor that the record does not take keeps nobody from writing the record.
+    match Uuid::parse_str(project_id) {
+        Ok(project_id) => {
+            ctx.service
+                .copied_custom_fields(ctx.table, project_id, resolved)
+                .await
+        }
+        Err(_) => Ok(resolved),
+    }
 }
 
 async fn load_attached_monitor_ids_for_target_pg(
@@ -1185,8 +1178,9 @@ async fn load_attached_monitor_ids_for_target_pg(
 }
 
 async fn restamp_target_rows_pg(
+    service: &PgService,
     pool: &PgPool,
-    target: MappingTargetSpec,
+    (project_id, target): (Uuid, MappingTargetSpec),
     mappings: &[ConfiguredMapping],
     rows: &[(Uuid, Option<Value>, Option<Uuid>)],
 ) -> Result<usize, DbError> {
@@ -1251,6 +1245,7 @@ async fn restamp_target_rows_pg(
     }
 
     let mut updated_count = 0usize;
+    let mut let_go = HashSet::new();
     for (row_id, existing_cf, _) in rows {
         let attached = monitor_ids_by_target
             .get(row_id)
@@ -1288,17 +1283,20 @@ async fn restamp_target_rows_pg(
                  AND "deletedAt" IS NULL
                  AND "customFields" IS NOT DISTINCT FROM $3"#
         );
+        let merged = Value::Object(merged);
         let res = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(Value::Object(merged))
+            .bind(&merged)
             .bind(*row_id)
             .bind(existing_cf)
             .execute(pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
         if res.rows_affected() > 0 {
+            let_go.extend(files_let_go(existing_cf.as_ref(), Some(&merged)));
             updated_count += 1;
         }
     }
+    service.delete_files_let_go(project_id, let_go).await;
     Ok(updated_count)
 }
 
@@ -1360,7 +1358,8 @@ async fn restamp_records_by_ids_pg(
         if mappings.is_empty() {
             continue;
         }
-        total += restamp_target_rows_pg(pool, target, &mappings, &project_rows).await?;
+        let of = (project_id, target);
+        total += restamp_target_rows_pg(ctx.service, pool, of, &mappings, &project_rows).await?;
     }
     Ok(total)
 }
@@ -1462,7 +1461,9 @@ async fn propagate_from_monitor_pg(
                 break;
             }
             let page_len = page_rows.len() as i64;
-            if let Err(err) = restamp_target_rows_pg(pool, target, &mappings, &page_rows).await {
+            let of = (project_id, target);
+            let restamped = restamp_target_rows_pg(ctx.service, pool, of, &mappings, &page_rows);
+            if let Err(err) = restamped.await {
                 tracing::error!(
                     table = target.target_table,
                     project_id = %project_id,
@@ -1527,6 +1528,7 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
                     let mut hydrated = read_hydrated_monitor_bags(self.target, &create_by.data);
                     match resolve_mappings_for_monitor_ids(
                         ctx,
+                        pid,
                         &mappings,
                         &monitor_ids,
                         &mut hydrated,
@@ -1662,6 +1664,7 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
                         let mut hydrated = read_hydrated_monitor_bags(self.target, &update_by.data);
                         if let Ok(resolved) = resolve_mappings_for_monitor_ids(
                             ctx,
+                            &pid,
                             &mappings,
                             &monitor_ids,
                             &mut hydrated,

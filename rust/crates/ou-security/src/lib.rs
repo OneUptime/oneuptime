@@ -8,7 +8,6 @@ pub mod disposable_email;
 pub mod edge_action;
 pub mod email_domain_blocklist;
 pub mod event_normalizer;
-pub mod file_content;
 pub mod google_secops_udm;
 pub mod http_guards;
 pub mod log_parsers;
