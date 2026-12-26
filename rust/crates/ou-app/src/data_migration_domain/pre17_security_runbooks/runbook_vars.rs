@@ -4,8 +4,10 @@
 use super::{
     base64_encode, decrypt_maybe_encrypted, is_transient_sqlx_error, unwrap_hashed_string_envelope,
 };
+use ou_config::{js, placeholders::placeholders};
 use ou_crypto::encrypt;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
+use ou_runbook::LEGACY_RUNBOOK_SECRET_PREFIX;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -182,18 +184,24 @@ fn has_non_empty_str(obj: &Map<String, Value>, key: &str) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
+/// `rewriteLegacyRunbookSecretReferences`: `script` with each `{{runbookSecrets.NAME}}` of a secret
+/// in `secret_names`, with blanks in its braces or without, written as the variable of that secret.
 fn rewrite_legacy_secret_placeholders(
     script: &str,
     secret_names: &HashMap<String, String>,
 ) -> String {
-    let mut out = script.to_string();
-    for (old_name, new_name) in secret_names {
-        let needle = format!("{{{{runbookSecrets.{old_name}}}}}");
-        if out.contains(&needle) {
-            let replacement = format!("{{{{global.variables.{new_name}}}}}");
-            out = out.replace(&needle, &replacement);
-        }
+    let mut out = String::with_capacity(script.len());
+    let mut copied = 0;
+    for placeholder in placeholders(script) {
+        let old_name = js::trim(placeholder.inner).strip_prefix(LEGACY_RUNBOOK_SECRET_PREFIX);
+        let Some(new_name) = old_name.and_then(|name| secret_names.get(js::trim(name))) else {
+            continue;
+        };
+        out.push_str(&script[copied..placeholder.start]);
+        out.push_str(&format!("{{{{global.variables.{new_name}}}}}"));
+        copied = placeholder.end;
     }
+    out.push_str(&script[copied..]);
     out
 }
 
