@@ -355,8 +355,9 @@ impl DataSecurityProjectConfig {
             if !belongs_to_store {
                 continue;
             }
-            for variant in ["draft", "narrowed"] {
-                let Some(draft_obj) = plan.get(variant).and_then(Value::as_object) else {
+            // What the probe counts is kept for a draft of this name only.
+            for (field, variant) in [("draft", "AsDrafted"), ("narrowed", "Narrowed")] {
+                let Some(draft_obj) = plan.get(field).and_then(Value::as_object) else {
                     continue;
                 };
                 let Some(definition) = shadow_draft_definition(draft_obj) else {
