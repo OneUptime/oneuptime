@@ -112,7 +112,7 @@ const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b')');
 
 type IterFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<Vec<JsValue>>, SandboxError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Option<Tracked<Vec<JsValue>>>, SandboxError>> + Send + 'a>>;
 
 #[derive(Debug)]
 enum ControlFlow {
@@ -146,6 +146,9 @@ pub struct Evaluator {
     running: AtomicU64,
     /// See [`event_loop::Position`].
     lift: AtomicIsize,
+    /// How deep the stack was at most, and what that is charged with.
+    deepest: AtomicIsize,
+    stack: Mutex<Charged>,
     /// How deep the code was that waits since last.
     waits_at: AtomicUsize,
     /// The generators whose bodies run, the innermost last.
@@ -179,6 +182,8 @@ impl Evaluator {
             next_coroutine: AtomicU64::new(1),
             running: AtomicU64::new(0),
             lift: AtomicIsize::new(0),
+            deepest: AtomicIsize::new(0),
+            stack: Mutex::new(Charged::new(0)),
             waits_at: AtomicUsize::new(0),
             generators: Mutex::new(Vec::new()),
             is_first_turn: AtomicBool::new(true),

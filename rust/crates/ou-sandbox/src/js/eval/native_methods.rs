@@ -445,18 +445,18 @@ impl Evaluator {
                         .await?
                         .to_number()
                         .max(0.0) as usize;
-                    let mut out = String::new();
+                    let mut out = Tracked::new(String::new());
                     for i in 0..raw_len {
                         self.host.check_budget(1)?;
                         let segment = self
                             .get_index_async(&raw_val, &JsValue::Number(i as f64), depth + 1)
                             .await?;
-                        self.push_text_of(&mut out, &segment)?;
+                        out.edit(|out| self.push_text_of(out, &segment))?;
                         if let Some(value) = args.get(i + 1).filter(|_| i + 1 < raw_len) {
-                            self.push_text_of(&mut out, value)?;
+                            out.edit(|out| self.push_text_of(out, value))?;
                         }
                     }
-                    Ok(JsValue::string(out))
+                    Ok(JsValue::string(out.into_inner()))
                 }
                 _ => Err(callee.not_a_function()),
             },
@@ -624,8 +624,8 @@ impl Evaluator {
                     JsValue::Null | JsValue::Undefined => Err(not_an_object()),
                     JsValue::Object(cell) => Ok(JsValue::Bool(cell.contains_key(&key))),
                     JsValue::Array(cell) => Ok(JsValue::Bool(
-                        key == "length"
-                            || array_index(&JsValue::string(key.clone()))
+                        *key == "length"
+                            || array_index(&JsValue::String(key.clone()))
                                 .is_some_and(|i| i < cell.len())
                             || cell.lock().get_extra(&key).is_some(),
                     )),
@@ -640,7 +640,7 @@ impl Evaluator {
                     .await?
                     .ok_or_else(|| not_iterable_value(&source))?;
                 let grouped = SharedCell::new_object(JsObjectData::with_proto(ObjectProto::Null));
-                for (idx, item) in items.into_iter().enumerate() {
+                for (idx, item) in items.iter().enumerate() {
                     let key = self
                         .call_value(
                             &cb,
@@ -651,10 +651,11 @@ impl Evaluator {
                         )
                         .await?
                         .to_property_key();
+                    let item = vec![item.clone()];
                     if let Some(JsValue::Array(arr)) = grouped.get(&key) {
-                        arr.push_all(vec![item]);
+                        arr.push_all(item);
                     } else {
-                        grouped.insert(key, JsValue::array(vec![item]));
+                        grouped.insert(key.to_string(), JsValue::array(item));
                     }
                     self.host.memory.check()?;
                 }
@@ -709,8 +710,8 @@ impl Evaluator {
                             .ok_or(unread)?
                     }
                 };
-                let mut out = JsObjectData::new();
-                for entry in entries {
+                let mut out = Tracked::new(JsObjectData::new());
+                for entry in entries.iter() {
                     self.host.check_budget(1)?;
                     if matches!(
                         entry,
@@ -726,16 +727,16 @@ impl Evaluator {
                         )));
                     }
                     let key = self
-                        .get_index_async(&entry, &JsValue::Number(0.0), depth + 1)
+                        .get_index_async(entry, &JsValue::Number(0.0), depth + 1)
                         .await?;
                     let value = self
-                        .get_index_async(&entry, &JsValue::Number(1.0), depth + 1)
+                        .get_index_async(entry, &JsValue::Number(1.0), depth + 1)
                         .await?;
                     let key = key.to_js_string();
                     clock::read(key.len())?;
-                    out.insert(key, value);
+                    out.edit(|out| out.insert(key, value));
                 }
-                Ok(JsValue::object_data(out))
+                Ok(JsValue::object_data(out.into_inner()))
             }
             "create" => {
                 let proto_arg = args.first().cloned().unwrap_or(JsValue::Undefined);
@@ -853,7 +854,7 @@ impl Evaluator {
                         "TypeError: Object.defineProperty called on non-object".to_string(),
                     ));
                 };
-                apply_property_descriptor(cell, key, desc)?;
+                apply_property_descriptor(cell, key.to_string(), desc)?;
                 Ok(target)
             }
             "freeze" => {
@@ -949,7 +950,7 @@ impl Evaluator {
                     .iterated_async(source.clone(), false, depth + 1)
                     .await?;
                 let items: Vec<JsValue> = match (iterated, source) {
-                    (Some(items), _) => items,
+                    (Some(items), _) => items.into_inner(),
                     (None, JsValue::Object(cell)) => {
                         let length = cell.get("length").as_ref().map_or(0.0, JsValue::to_number);
                         let length = if length > 0.0 { length.floor() } else { 0.0 };

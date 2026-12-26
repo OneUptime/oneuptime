@@ -14,30 +14,34 @@ fn thrown(error: SandboxError) -> SandboxError {
 }
 
 impl Evaluator {
+    /// The arguments of a call, and what they count for until it ends: a built-in has them while
+    /// it runs the script's functions.
     pub(super) async fn eval_arg_list(
         &self,
         items: &[ArrayItem],
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
-    ) -> Result<Vec<JsValue>, SandboxError> {
-        let mut out = Vec::new();
+    ) -> Result<(Vec<JsValue>, Charged), SandboxError> {
+        let mut out = Tracked::new(Vec::with_capacity(items.len()));
         for item in items {
             match item {
-                ArrayItem::Hole => out.push(JsValue::Undefined),
+                ArrayItem::Hole => out.edit(|out| out.push(JsValue::Undefined)),
                 ArrayItem::Item(e) => {
-                    out.push(self.eval_expr(e, Arc::clone(&env), depth).await?);
+                    let item = self.eval_expr(e, Arc::clone(&env), depth).await?;
+                    out.edit(|out| out.push(item));
                 }
                 ArrayItem::Spread(e) => {
                     let v = self.eval_expr(e, Arc::clone(&env), depth).await?;
-                    out.extend(
-                        self.iterated_async(v, false, depth)
-                            .await?
-                            .ok_or_else(spread_not_iterable)?,
-                    );
+                    let items = self
+                        .iterated_async(v, false, depth)
+                        .await?
+                        .ok_or_else(spread_not_iterable)?;
+                    out.edit(|out| out.extend(items.into_inner()));
                 }
             }
         }
-        Ok(out)
+        let held = Charged::new(out.footprint());
+        Ok((out.into_inner(), held))
     }
 
     pub(super) async fn eval_call(
@@ -50,7 +54,7 @@ impl Evaluator {
     ) -> Result<(JsValue, bool), SandboxError> {
         // `super(...args)` inside a derived class constructor
         if matches!(callee, Expr::Super) {
-            let args = self
+            let (args, _held) = self
                 .eval_arg_list(arg_exprs, Arc::clone(&env), depth)
                 .await?;
             let this_val = EnvFrame::get(&env, "this").unwrap_or(JsValue::Undefined);
@@ -111,7 +115,7 @@ impl Evaluator {
                     return Ok((JsValue::Undefined, true));
                 }
                 let this_val = EnvFrame::get(&env, "this").unwrap_or(JsValue::Undefined);
-                let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                 let res = self
                     .call_value(
                         &method_val,
@@ -143,7 +147,7 @@ impl Evaluator {
                 if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
                     return Ok((JsValue::Undefined, true));
                 }
-                let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                 let res = self
                     .call_value(
                         &prop_val,
@@ -160,7 +164,7 @@ impl Evaluator {
                     if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
                         return Ok((JsValue::Undefined, true));
                     }
-                    let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                    let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                     let res = self
                         .call_value(
                             &prop_val,
@@ -179,7 +183,7 @@ impl Evaluator {
                     if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
                         return Ok((JsValue::Undefined, true));
                     }
-                    let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                    let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                     let res = self
                         .call_value(
                             &prop_val,
@@ -201,7 +205,7 @@ impl Evaluator {
                 if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
                     return Ok((JsValue::Undefined, true));
                 }
-                let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                 if prop_val.is_function() {
                     let res = self
                         .call_value(
@@ -226,7 +230,7 @@ impl Evaluator {
             if optional && !has_builtin_method(&target, property) {
                 return Ok((JsValue::Undefined, true));
             }
-            let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+            let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
             let res = self
                 .call_method(object, target, property, args, depth)
                 .await?;
@@ -257,7 +261,7 @@ impl Evaluator {
             let key = self.eval_expr(index, Arc::clone(&env), depth).await?;
             let mut key_str = key.to_property_key();
             if let Some(method) = method_of_symbol(&target, &key_str) {
-                key_str = method.to_string();
+                key_str = Shared::new(method.to_string());
             }
             // For arrays indexed by number (e.g. `arr[0]()`), fetch element and call directly.
             if let JsValue::Array(_) = &target {
@@ -266,7 +270,7 @@ impl Evaluator {
                     if optional && matches!(elem, JsValue::Null | JsValue::Undefined) {
                         return Ok((JsValue::Undefined, true));
                     }
-                    let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                    let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                     let res = self
                         .call_value(&elem, target, args, depth, Callee::Value(callee))
                         .await?;
@@ -278,7 +282,7 @@ impl Evaluator {
                 if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
                     return Ok((JsValue::Undefined, true));
                 }
-                let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
                 if prop_val.is_function() {
                     let res = self
                         .call_value(&prop_val, target, args, depth, Callee::Value(callee))
@@ -295,7 +299,7 @@ impl Evaluator {
             if optional && !has_builtin_method(&target, &key_str) {
                 return Ok((JsValue::Undefined, true));
             }
-            let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+            let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
             let res = self
                 .call_method_with_callee(target, &key_str, args, depth, Callee::Value(callee))
                 .await?;
@@ -308,7 +312,7 @@ impl Evaluator {
         if short || (optional && matches!(func_val, JsValue::Null | JsValue::Undefined)) {
             return Ok((JsValue::Undefined, true));
         }
-        let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+        let (args, _held) = self.eval_arg_list(arg_exprs, env, depth).await?;
         let res = self
             .call_value(
                 &func_val,
@@ -905,7 +909,7 @@ impl Evaluator {
                     .await?
                     .to_property_key()
             } else {
-                field.name.clone()
+                Shared::new(field.name.clone())
             };
             let val = match &field.init {
                 Some(expr) => {
@@ -916,7 +920,7 @@ impl Evaluator {
             };
             if let JsValue::Object(cell) = instance {
                 check_nesting_at(&val, 1)?;
-                define_field(cell, field_name, val);
+                define_field(cell, field_name.to_string(), val);
                 self.host.memory.check()?;
             } else {
                 self.set_property_async(instance, &field_name, val, 1, depth + 1)

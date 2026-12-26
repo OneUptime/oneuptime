@@ -465,35 +465,38 @@ impl Evaluator {
         })
     }
 
-    /// `array.toLocaleString(locales, options)`: what each item writes for people.
+    /// `array.toLocaleString(locales, options)`: what each item writes for people. One that is
+    /// among the `open` ones, which it is part of itself, writes nothing.
     pub(super) fn locale_array(
         &self,
-        items: &[JsValue],
+        list: &SharedCell<JsArrayData>,
         args: &[JsValue],
-        depth: usize,
+        open: &mut Vec<usize>,
     ) -> Result<String, SandboxError> {
-        if depth >= MAX_VALUE_DEPTH {
-            return Ok(String::new());
-        }
         let mut out = String::new();
-        for (at, item) in items.iter().enumerate() {
+        if open.len() >= MAX_VALUE_DEPTH || open.contains(&list.addr()) {
+            return Ok(out);
+        }
+        open.push(list.addr());
+        for (at, item) in list.walk() {
             if at > 0 {
                 out.push(',');
             }
             let text = match item {
                 JsValue::Undefined | JsValue::Null => continue,
-                JsValue::Number(number) => self.locale_number(*number, args)?.to_js_string(),
-                JsValue::BigInt(number) => self.locale_bigint(***number, args)?.to_js_string(),
+                JsValue::Number(number) => self.locale_number(number, args)?.to_js_string(),
+                JsValue::BigInt(number) => self.locale_bigint(**number, args)?.to_js_string(),
                 JsValue::Native(NativeHandle::Date(time)) => {
                     let time = *time.lock();
                     self.locale_date(time, "toLocaleString", args)?
                         .to_js_string()
                 }
-                JsValue::Array(cell) => self.locale_array(&cell.snapshot(), args, depth + 1)?,
+                JsValue::Array(list) => self.locale_array(&list, args, open)?,
                 other => other.to_js_string(),
             };
             push_str_bounded(&mut out, &text, &self.host.memory)?;
         }
+        open.pop();
         Ok(out)
     }
 }

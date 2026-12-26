@@ -657,7 +657,7 @@ fn append_form_value(
         }
         JsValue::Array(cell) => {
             name.push_str("[]");
-            for item in cell.snapshot() {
+            for (_, item) in cell.walk() {
                 append_form_value(form, name, &item, budget)?;
             }
         }

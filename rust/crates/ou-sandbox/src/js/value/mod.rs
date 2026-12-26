@@ -357,6 +357,17 @@ pub struct TypedArrayData {
     pub length: usize,
 }
 
+impl TypedArrayData {
+    /// Its elements with their places, each read as its turn comes.
+    pub fn walk(&self) -> impl Iterator<Item = (usize, JsValue)> + '_ {
+        (0..self.length).map(|place| {
+            let bytes = self.buffer.lock();
+            let element = self.kind.read_element(&bytes, self.byte_offset, place);
+            (place, element)
+        })
+    }
+}
+
 /// Backing view for a JavaScript `DataView`.
 #[derive(Debug)]
 pub struct DataViewData {
