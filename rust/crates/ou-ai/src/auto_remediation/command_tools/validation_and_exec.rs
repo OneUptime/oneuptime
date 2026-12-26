@@ -341,13 +341,6 @@ impl RemediationCommandToolkit {
             return Err(refusal);
         }
 
-        // Detect Cloud managedAsCode from linked CloudResources.
-        let managed_as_code = detect_cloud_command_managed_as_code(
-            resource_type,
-            &common.command_raw,
-            &resource.linked_cloud_resources,
-        );
-
         let bypasses = resource.mode == TargetRemediationMode::BypassApproval;
         let round = self.config.suggestion.round();
         let auto_verdict = if resource.mode.lets_round_run_unattended(round) {
@@ -387,7 +380,7 @@ impl RemediationCommandToolkit {
             resource_id: Some(resource_id.to_string()),
             resource_name_snapshot: Some(resource.resource_name.clone()),
             resource_command_tier: Some(resource_tier),
-            managed_as_code,
+            managed_as_code: None,
             command: common.command_raw,
             timeout_in_ms: common.timeout_in_ms,
             rationale: common.rationale,
@@ -508,12 +501,19 @@ impl RemediationCommandToolkit {
     }
 
     /// Keeps on a command that is proposed what the person who approves it is shown: who
-    /// declares what a kubectl command changes, and what a change to an OpenStack cloud
-    /// touches. `Err` says why it is not proposed.
+    /// declares what a kubectl command changes, which code a cloud resource, and what a change
+    /// to an OpenStack cloud touches. One on a cluster or a resource runs once a person approves
+    /// it, whatever may run there without asking. `Err` says why it is not proposed.
     pub(super) async fn enrich_proposed_command(
         &self,
         cmd: &mut PlanCommand,
     ) -> Result<(), String> {
+        if matches!(
+            cmd.step_type,
+            CommandStepType::Kubectl | CommandStepType::ResourceCommand
+        ) {
+            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+        }
         if cmd.step_type == CommandStepType::Kubectl {
             if let Some(insp) =
                 git_ops_inspector::inspect(&self.config.pool, &self.config.suggestion, cmd).await
@@ -521,6 +521,7 @@ impl RemediationCommandToolkit {
                 cmd.git_ops = insp.git_ops;
             }
         }
+        self.find_declaring_code(cmd).await?;
         self.inspect_openstack_reach(cmd).await
     }
 
@@ -719,13 +720,18 @@ impl RemediationCommandToolkit {
         });
     }
 
-    pub(super) async fn record_needing_approval(&self, mut cmd: PlanCommand) {
+    /// Keeps a change that needs a person, up to as many as a plan holds: where it goes from
+    /// here, for the model to be told (`recordNeedingApproval`, `describeWhereRefusedChangesGo`).
+    pub(super) async fn record_needing_approval(&self, mut cmd: PlanCommand) -> &'static str {
         let mut state = self.state.lock().await;
-        if state.commands_needing_approval.len() < MAX_PLAN_COMMANDS {
-            cmd.sequence = i64::try_from(state.commands_needing_approval.len() + 1).unwrap_or(1);
-            cmd.was_auto_executed = false;
-            state.commands_needing_approval.push(cmd);
+        if state.commands_needing_approval.len() >= MAX_PLAN_COMMANDS {
+            return "Include this action in your final recommendations for a human.";
         }
+        cmd.sequence = i64::try_from(state.commands_needing_approval.len() + 1).unwrap_or(1);
+        cmd.was_auto_executed = false;
+        cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+        state.commands_needing_approval.push(cmd);
+        "It is recorded for a human: if you run no other change in this round, OneUptime AI proposes it for one-click approval when the round ends. Also put it in your final recommendations."
     }
 
     /// The slot a cluster's or a resource's unattended fixes are counted in, or why the change

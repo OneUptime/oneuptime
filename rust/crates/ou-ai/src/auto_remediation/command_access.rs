@@ -3,7 +3,8 @@
 //! `getResourceExecutionRefusal`).
 //!
 //! A plan is approved hours after it was composed, and undone at the end of its window: what an
-//! operator chose since wins. Fixes turned off there, or an agent that was replaced, stop the
+//! operator chose since wins. Fixes turned off there, an agent that was replaced, or a cloud
+//! resource that its account's inventory no longer lists ([`super::cloud_targets`]) stop the
 //! command. An undo runs with nobody watching, so it also has to be one OneUptime AI may make
 //! there without asking; one that is not is left for a person. What cannot be read is a no.
 //!
@@ -19,8 +20,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::agent_job::REMOVED_SSH_COMMAND_MESSAGE;
+use super::cloud_targets::{check_change, ChangeCheck};
 use super::command_plan::{CommandPlan, CommandStepType, PlanCommand};
 use super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
+use super::resource_type::AiResourceType;
 use super::suggestion::Suggestion;
 
 /// What a command is run for.
@@ -208,6 +211,31 @@ async fn refusal_of_runner(
     }
 }
 
+/// Why `text` may not change what it names in `label`, the cloud account `account` of type
+/// `kind`; none when its inventory lists that, and for any other resource.
+async fn refusal_of_inventory(
+    pool: &PgPool,
+    fix: &Suggestion,
+    (kind, account): (AiResourceType, Uuid),
+    label: &str,
+    text: &str,
+) -> Option<String> {
+    match check_change(pool, fix.project_id, kind.to_policy_type(), account, text).await {
+        Ok(ChangeCheck::NoChange | ChangeCheck::Listed(_)) => None,
+        Ok(ChangeCheck::Refused(why)) => Some(without_closing_full_stop(&why).to_string()),
+        Err(error) => {
+            tracing::error!(
+                suggestion_id = %fix.id,
+                %error,
+                "whether a cloud account lists the resource of a change could not be read"
+            );
+            Some(format!(
+                "could not confirm that the inventory of {label} lists the resource this changes"
+            ))
+        }
+    }
+}
+
 /// Why the approval of `plan`, the commands of `fix`, is not kept: the first of them that cannot
 /// run where it goes, as that is set up now. None when all of them can.
 pub async fn refusal_of_approval(
@@ -308,6 +336,12 @@ pub async fn refusal(
     let label = format!("{place} \"{}\"", access.name);
     if let Some(refusal) = access.refusal(&label, agent_name, command) {
         return Some(refusal);
+    }
+    if let Some(kind) = command.resource_type {
+        let refusal = refusal_of_inventory(pool, fix, (kind, id), &label, text).await;
+        if refusal.is_some() {
+            return refusal;
+        }
     }
     if purpose != Purpose::Undo {
         return None;

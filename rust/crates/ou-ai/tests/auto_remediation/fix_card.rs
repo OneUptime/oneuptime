@@ -13,6 +13,7 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::auto_remediation::cloud_dry_run::OLD_AGENT_DRY_RUN_SUMMARY;
+use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::{build_app_pipelines_router, AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{
@@ -141,28 +142,15 @@ impl<'a> Server<'a> {
     }
 }
 
-/// An AWS account of the world's project in `mode`, with its Cloud AI agent connected.
+/// An AWS account of the world's project in `mode`, which lists the service, and its Cloud AI
+/// agent.
 async fn aws_account(world: &World, mode: &str) -> TestResult<(Uuid, Uuid)> {
-    let account: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudAccount" (version, "projectId", name, "accountId", provider,
-               "isAiInvestigationEnabled", "aiRemediationMode")
-           VALUES (1, $1, 'prod', '123456789012', 'aws', TRUE, $2) RETURNING "_id""#,
-    )
-    .bind(world.project_id)
-    .bind(mode)
-    .fetch_one(&world.pool)
-    .await?;
-    let agent: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId",
-               "resourceIdentifier", "connectionStatus", "lastAliveAt")
-           VALUES (1, $1, 'AwsAccount', $2, '123456789012', 'connected', now())
-           RETURNING "_id""#,
-    )
-    .bind(world.project_id)
-    .bind(account)
-    .fetch_one(&world.pool)
-    .await?;
-    Ok((account, agent))
+    let kind = AiResourceType::AwsAccount;
+    let account = world.cloud_account(kind, "123456789012", mode).await?;
+    world
+        .list_in_account(account.0, ECS_SERVICE, json!({}))
+        .await?;
+    Ok(account)
 }
 
 /// A fix of the incident in `status`, its plan `commands`, verified when `is_verified`.
@@ -427,6 +415,33 @@ async fn dry_run_again_says_why_a_change_was_not_sent_and_refuses_a_fix_with_non
     );
     assert!(dry_run_jobs(&world, bash).await?.is_empty());
     assert!(dry_run_jobs(&world, approved).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_of_what_the_inventory_does_not_list_is_not_dry_run_and_says_why() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world)?;
+    let owner = server
+        .member(vec![UserPermission::allow("ProjectOwner")])
+        .await?;
+    let account = world
+        .cloud_account(
+            AiResourceType::AwsAccount,
+            "123456789012",
+            "RequireApproval",
+        )
+        .await?;
+    let id = fix(&world, "Suggested", json!([scale_out(1, account)]), false).await?;
+    let (status, answer) = server.press("dry-run", id, &owner).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let dry_run = answered_dry_run(&world, id, 1).await?;
+    assert_eq!(dry_run["status"], "Failed");
+    assert_eq!(
+        dry_run["summary"],
+        json!(format!("The resource {ECS_SERVICE} is not in this AWS account's inventory, so OneUptime AI may not change it. One created since the last listing is listed within 30 minutes."))
+    );
+    assert!(dry_run_jobs(&world, id).await?.is_empty());
     Ok(())
 }
 

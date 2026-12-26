@@ -24,11 +24,12 @@ use super::creators::{find_create_call, find_member, log_ids, read_create_calls}
 use super::notifier::{email, raise_alerts, recipients, tags_link, Notice};
 use super::rules::{read_tags, rules_for_account, Rule};
 use super::suggestions::{
-    declared_code, find_missing, read_missing_list, subjects_by_ids, Subject, SUBJECT_COLUMNS,
+    find_missing, read_missing_list, subjects_by_ids, Subject, SUBJECT_COLUMNS,
 };
 use super::ISSUE;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use ou_code_host::declared_code::managed_as_code;
 use ou_db_ch::parse_datetime_str;
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
@@ -823,7 +824,7 @@ impl ProjectRun<'_> {
                 creator_actor: creator_actor.filter(|actor| !actor.is_empty()),
                 creator_user_id: row.try_get("creatorUserId")?,
                 missing: read_missing_list(missing.as_ref()),
-                declared_code: declared_code(&read_tags(tags.as_ref())),
+                declared_code: managed_as_code(read_tags(tags.as_ref())),
             });
         }
         if notices.is_empty() {

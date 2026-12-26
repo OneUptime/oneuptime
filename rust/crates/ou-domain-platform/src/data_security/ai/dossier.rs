@@ -23,13 +23,13 @@ use crate::data_security::checks::{
     is_telemetry_finding_check, telemetry_check_of_data_type, CheckedFinding,
     FINDING_FRESHNESS_IN_DAYS,
 };
-use crate::data_security::grouping::{managed_as_code, Tags};
+use crate::data_security::grouping::Tags;
 use crate::data_security::resolution::RESPONSE_ACTIONS;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_code_host::declared_code::{
-    best as get_best, read_declared_code as parse_declared_code, repository_full_name,
-    DeclaredCodeKind, DeclaredResource,
+    best as get_best, managed_as_code, read_declared_code as parse_declared_code,
+    repository_full_name, DeclaredCodeKind, DeclaredResource,
 };
 use ou_db_pg::PgService;
 use ou_model_hooks::feed::{member_name, pending_invitee_name, FEED_INVITEE_UNNAMED};
