@@ -1010,6 +1010,32 @@ async fn post(
     ))
 }
 
+/// The coverage route of a server the project is on, and who signs its readers in.
+fn coverage_routes(
+    pool: &PgPool,
+    clickhouse: &ClickHouseClient,
+    project: Uuid,
+) -> (Arc<InMemoryAuthResolver>, Router) {
+    let resolver = Arc::new(InMemoryAuthResolver::new(SIGNING));
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let router = routes(Arc::new(CoverageRoutesState {
+        auth: resolver.clone(),
+        pool: pool.clone(),
+        service: Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        )),
+        clickhouse: Some(clickhouse.clone()),
+    }));
+    (resolver, router)
+}
+
 #[tokio::test]
 async fn the_coverage_route_answers_what_cloud_tags_reads_as_the_reader_may() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1158,23 +1184,7 @@ async fn the_coverage_route_answers_what_cloud_tags_reads_as_the_reader_may() ->
     let support = team(&pool, project, "Support", "ReadIncident").await?;
     let vera = person(&pool, project, viewers, "Vera Viewer", "vera@example.com").await?;
     let sam = person(&pool, project, support, "Sam Support", "sam@example.com").await?;
-    let resolver = Arc::new(InMemoryAuthResolver::new(SIGNING));
-    resolver.add_project(ProjectAuthState {
-        project_id: project.to_string(),
-        is_blocked: false,
-        current_plan: None,
-        is_subscription_unpaid: false,
-        requires_sso: false,
-    });
-    let router = routes(Arc::new(CoverageRoutesState {
-        auth: resolver.clone(),
-        pool: pool.clone(),
-        service: Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        )),
-        clickhouse: Some(clickhouse.clone()),
-    }));
+    let (resolver, router) = coverage_routes(&pool, &clickhouse, project);
     let vera = bearer(&resolver, project, vera, "CloudViewer")?;
     let sam = bearer(&resolver, project, sam, "ReadIncident")?;
 
@@ -1301,5 +1311,72 @@ async fn the_coverage_route_answers_what_cloud_tags_reads_as_the_reader_may() ->
             .starts_with("Invalid ID format: \"nope\""),
         "{refused}"
     );
+    Ok(())
+}
+
+/// Thousands of resources lack a tag and most of them cost nothing, while thousands of tagged
+/// ones cost money. The list begins with the costliest that lack one, whichever the database
+/// names first (#19412).
+#[tokio::test]
+async fn the_costliest_of_thousands_of_untagged_resources_come_first() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["CloudCostV1"]).await?);
+    let listed = Utc::now() - Duration::days(1);
+    let (project, connection) = project(&pool).await?;
+    let prod = account(&pool, project, "prod", ACCOUNT, Some(listed)).await?;
+    required_tag(&pool, project, "team", json!([]), None, None, listed).await?;
+    // 2,100 machines with their tag, then 2,500 security groups without.
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudRegion", "cloudAccountId", "cloudResourceKind", "cloudResourceType",
+               "providerResourceId", "cloudConnectionId", "cloudTags", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), 1, $1, 'many-' || n, 'many-' || n, 'aws:many-' || n, 'aws',
+                  'us-east-1', $2, 'resource', 'AWS::EC2::Instance', $3 || n, $4,
+                  CASE WHEN n <= 2100 THEN '{"team": "search"}'::jsonb ELSE '{}'::jsonb END, $5, $5
+           FROM generate_series(1, 4600) AS n"#,
+    )
+    .bind(project)
+    .bind(ACCOUNT)
+    .bind(arn("ec2", ACCOUNT, "many/"))
+    .bind(connection)
+    .bind(listed)
+    .execute(&pool)
+    .await?;
+    let mut costs: Vec<Value> = (1..=2100)
+        .map(|n| {
+            let id = arn("ec2", ACCOUNT, &format!("many/{n}"));
+            cost(project, prod, ACCOUNT, &id, 5.0, json!({"team": "search"}))
+        })
+        .collect();
+    for (name, amount) in [("small", 1.0), ("large", 90.0)] {
+        let id = arn("ec2", ACCOUNT, &format!("instance/{name}"));
+        costs.push(cost(project, prod, ACCOUNT, &id, amount, json!({})));
+        let machine = Listed {
+            name,
+            resource_type: "AWS::EC2::Instance",
+            provider_resource_id: id,
+            tags: json!({}),
+            created_at: listed,
+        };
+        resource(&pool, project, connection, ACCOUNT, machine).await?;
+    }
+    insert(&clickhouse, "CloudCostV1Local", &costs).await?;
+
+    let viewers = team(&pool, project, "Viewers", "CloudViewer").await?;
+    let vera = person(&pool, project, viewers, "Vera Viewer", "vera@example.com").await?;
+    let (resolver, router) = coverage_routes(&pool, &clickhouse, project);
+    let vera = bearer(&resolver, project, vera, "CloudViewer")?;
+    let (status, coverage) = post(&router, Some(&vera), project, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{coverage}");
+    assert_eq!(coverage["untaggedCount"], json!(2502));
+    let untagged = coverage["untagged"].as_array().ok_or("untagged")?;
+    assert_eq!(untagged.len(), 50);
+    assert_eq!(untagged[0]["name"], json!("large"));
+    assert_eq!(untagged[0]["spend"], json!(90));
+    assert_eq!(untagged[1]["name"], json!("small"));
+    assert_eq!(untagged[1]["spend"], json!(1));
+    // The rest cost nothing.
+    assert!(untagged.iter().skip(2).all(|item| item["spend"].is_null()));
     Ok(())
 }
