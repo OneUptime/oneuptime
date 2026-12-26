@@ -46,6 +46,7 @@ use ou_security::{CounterRefusal, DistinctRefusal, RateLimitStore, RateLimitStor
 use ou_workers::subscriber_webhook::post_to_subscriber_webhook;
 use parking_lot::Mutex;
 use serde_json::{json, Map};
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1650,27 +1651,17 @@ async fn pg_subscribers_full_lifecycle_and_routes_work_against_live_pg(
     .execute(&pool)
     .await?;
 
-    // 1. Validate resource IDs (empty, invalid UUID, valid live resource, non-existent)
-    assert!(
-        store
-            .validate_status_page_resource_ids(&page_id.to_string(), &[])
-            .await?
-    );
-    assert!(
-        !store
-            .validate_status_page_resource_ids(&page_id.to_string(), &["not-a-uuid".into()])
-            .await?
-    );
-    assert!(
-        store
-            .validate_status_page_resource_ids(&page_id.to_string(), &[resource_id.to_string()])
-            .await?
-    );
-    assert!(
-        !store
-            .validate_status_page_resource_ids(&page_id.to_string(), &[Uuid::new_v4().to_string()])
-            .await?
-    );
+    // 1. Of the resources asked about, those the page shows: not what is no ID or names nothing.
+    let page = page_id.to_string();
+    let asked = [
+        "not-a-uuid".to_string(),
+        resource_id.to_string().to_uppercase(),
+        Uuid::new_v4().to_string(),
+    ];
+    let shown = store.resources_shown_to_visitors(&page, &asked).await?;
+    assert_eq!(shown, HashSet::from([resource_id.to_string()]));
+    let of_no_page = store.resources_shown_to_visitors("no-page", &asked).await?;
+    assert!(of_no_page.is_empty(), "{of_no_page:?}");
 
     // 2. Upsert full subscriber with resource join, atomic unsubscribe (idempotent), soft delete
     let token = "a".repeat(64);

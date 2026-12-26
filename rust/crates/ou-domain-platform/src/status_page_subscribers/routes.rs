@@ -348,18 +348,8 @@ async fn make_subscription(
         }
     }
 
-    // Resource ownership check (`StatusPageSubscriberResources.assertOnPage`).
     let resource_ids = read_resource_ids(body, "statusPageResources");
-    if !resource_ids.is_empty()
-        && !state
-            .store
-            .validate_status_page_resource_ids(&page.id, &resource_ids)
-            .await?
-    {
-        return Err(PlatformError::BadData(
-            "One or more selected resources do not belong to this status page.".to_string(),
-        ));
-    }
+    check_resources_picked(state, &page.id, &resource_ids, &[]).await?;
 
     // Billing checks when enabled: unpaid subscription & Free plan subscriber limit.
     let project_id = Uuid::parse_str(&page.project_id).ok();
@@ -1590,16 +1580,8 @@ pub(crate) async fn update_subscription(
 
     if let Some(ids) = new_res_ids {
         if allow_resources {
-            if !ids.is_empty()
-                && !state
-                    .store
-                    .validate_status_page_resource_ids(&sub.record.status_page_id, &ids)
-                    .await?
-            {
-                return Err(PlatformError::BadData(
-                    "One or more selected resources do not belong to this status page.".to_string(),
-                ));
-            }
+            let held = &sub.record.subscribed_resource_ids;
+            check_resources_picked(&state, &sub.record.status_page_id, &ids, held).await?;
             sub.record.subscribed_resource_ids = ids.clone();
             updated_fields.insert("subscribedResourceIds".to_string(), json!(ids));
         }

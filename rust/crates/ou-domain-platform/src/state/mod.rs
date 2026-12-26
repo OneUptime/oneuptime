@@ -2010,10 +2010,10 @@ mod tests {
             .is_none());
         assert_eq!(
             store
-                .validate_status_page_resource_ids(&page_id, &["r1".to_string()])
+                .resources_shown_to_visitors(&page_id, &["R1".to_string()])
                 .await
                 .ok(),
-            Some(true)
+            Some(HashSet::from(["r1".to_string()]))
         );
         assert!(store
             .find_status_page_notice_recipients(&page_id, None)

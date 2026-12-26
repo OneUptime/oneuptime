@@ -928,7 +928,7 @@ mod tests {
         let _ = store
             .atomic_unsubscribe_subscriber(page_id, &Uuid::new_v4().to_string(), now)
             .await;
-        let _ = store.validate_status_page_resource_ids(page_id, &[]).await;
+        let _ = store.resources_shown_to_visitors(page_id, &[]).await;
         let _ = store
             .get_scheduled_maintenance(project_id, &Uuid::new_v4().to_string())
             .await;
