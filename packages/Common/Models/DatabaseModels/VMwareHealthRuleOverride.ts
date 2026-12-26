@@ -4,6 +4,7 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -80,6 +81,7 @@ const serverWrittenColumnAccess: {
 };
 
 @EnableDocumentation()
+@OwnedThrough("vmwareVCenterId", VMwareVCenter)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/vmware-health-rule-override"))
 @TableMetadata({

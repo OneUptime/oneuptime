@@ -9,6 +9,7 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -76,6 +77,7 @@ const deletePermissions: Array<Permission> = [
   update: PlanType.Free,
   delete: PlanType.Free,
 })
+@OwnedThrough("openStackCloudId", OpenStackCloud)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/openstack-budget"))
 @TableMetadata({
