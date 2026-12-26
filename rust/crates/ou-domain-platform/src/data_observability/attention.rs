@@ -6,6 +6,9 @@
 //! pipeline that failed, was stopped by its circuit breaker or is late, a check failing or unable
 //! to run, a data product past its promise and a reconciliation that drifted or could not run.
 //! Each names the open alert about it, when its reader may see that alert: someone has been told.
+//!
+//! The database names the pipelines and checks that can need someone, however many others the
+//! project has, and each is then judged as its reader sees it.
 
 use crate::data_observability::circuit_breaker::{describe_stop, read_stop_reasons, StopReason};
 use crate::data_observability::pipeline_schedule::{
@@ -26,10 +29,12 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
-/// The most records of each source one read takes.
+/// The most data products and reconciliations one read takes, all of which need someone.
 const MAX_RECORDS_READ: u32 = 5_000;
-/// The most open alerts one read names.
-const MAX_ALERTS_READ: u32 = 2_000;
+/// How many named records are read at once: page follows page until all are read.
+const RECORDS_PER_PAGE: usize = 1_000;
+/// How many open alerts are read at once: read follows read until each monitor has its first.
+const ALERTS_PER_READ: u32 = 2_000;
 /// The most late tables one read lists, the most overdue kept.
 const MAX_LATE_TABLES_READ: u32 = 50_000;
 
@@ -363,6 +368,60 @@ pub(crate) async fn find(
     Ok(found.rows)
 }
 
+/// The records `ids` of a table of the project, each of them that `props` may read.
+async fn find_named(
+    service: &PgService,
+    table_name: &str,
+    project_id: Uuid,
+    ids: &[Uuid],
+    select: &Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<Vec<PgRow>, DbError> {
+    let mut found = Vec::with_capacity(ids.len());
+    for page in ids.chunks(RECORDS_PER_PAGE) {
+        let named = query([
+            ("projectId", json!(project_id.to_string())),
+            ("_id", any_of(page.iter().copied())),
+        ]);
+        let limit = u32::try_from(page.len()).unwrap_or(u32::MAX);
+        found.extend(find(service, table_name, named, select, None, limit, props).await?);
+    }
+    Ok(found)
+}
+
+/// How many records of a table `conditions` names, of those `props` may read.
+async fn count(
+    service: &PgService,
+    table_name: &str,
+    conditions: Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<u64, DbError> {
+    let counted = service
+        .count_by(table(table_name)?, conditions, None, props, false)
+        .await?;
+    Ok(counted.count)
+}
+
+/// How many records a source has, or 0: one that cannot be counted is left out of the answer,
+/// never the reason it fails.
+fn count_or_nothing(what: &str, counted: Result<u64, DbError>) -> u64 {
+    counted.unwrap_or_else(|error| {
+        tracing::error!("Data Observability: could not count {what}: {error}");
+        0
+    })
+}
+
+/// The states of an alert that is open.
+async fn open_alert_states(service: &PgService, project_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+    let states = unresolved_state_ids(service, SecurityRecordKind::Alert, project_id)
+        .await
+        .map_err(DbError::Database)?;
+    Ok(states
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect())
+}
+
 /// The open alerts `conditions` names that the reader may see, oldest first: read as OneUptime,
 /// and held to the private ones that are the reader's. A run of OneUptime's own sees those that
 /// are not private.
@@ -374,14 +433,9 @@ pub(crate) async fn open_alerts(
     limit: u32,
     reader: &InteractionProps,
 ) -> Result<Vec<PgRow>, DbError> {
-    let states = unresolved_state_ids(service, SecurityRecordKind::Alert, project_id)
-        .await
-        .map_err(DbError::Database)?;
+    let states = open_alert_states(service, project_id).await?;
     conditions.insert("projectId".to_string(), json!(project_id.to_string()));
-    conditions.insert(
-        "currentAlertStateId".to_string(),
-        json!({ "_type": "Includes", "value": states }),
-    );
+    conditions.insert("currentAlertStateId".to_string(), any_of(states));
     let mut find = FindBy::new(conditions, InteractionProps::root());
     find.select = Some(select.clone());
     find.sort = Some(query([("createdAt", json!("ASC"))]));
@@ -419,28 +473,29 @@ async fn open_alerts_by_monitor(
     checks: &[PgRow],
     reader: &InteractionProps,
 ) -> Result<HashMap<Uuid, AttentionAlert>, DbError> {
-    let monitors: HashSet<Uuid> = checks
+    let mut asked: HashSet<Uuid> = checks
         .iter()
         .filter_map(|check| row::id(check, "monitorId"))
         .collect();
+    let select = columns(&["_id", "title", "alertNumberWithPrefix", "monitorId"]);
     let mut by_monitor = HashMap::new();
-    if monitors.is_empty() {
-        return Ok(by_monitor);
-    }
-    let alerts = open_alerts(
-        service,
-        project_id,
-        query([("monitorId", any_of(monitors))]),
-        &columns(&["_id", "title", "alertNumberWithPrefix", "monitorId"]),
-        MAX_ALERTS_READ,
-        reader,
-    )
-    .await?;
-    for alert in &alerts {
-        if let (Some(monitor), Some(told)) =
-            (row::id(alert, "monitorId"), AttentionAlert::of(alert))
-        {
-            by_monitor.entry(monitor).or_insert(told);
+    while !asked.is_empty() {
+        let named = query([("monitorId", any_of(asked.iter().copied()))]);
+        let alerts =
+            open_alerts(service, project_id, named, &select, ALERTS_PER_READ, reader).await?;
+        for alert in &alerts {
+            if let (Some(monitor), Some(told)) =
+                (row::id(alert, "monitorId"), AttentionAlert::of(alert))
+            {
+                by_monitor.entry(monitor).or_insert(told);
+            }
+        }
+        // A full read may have left out the alerts of the monitors it says nothing of, so those
+        // are asked about again.
+        let before = asked.len();
+        asked.retain(|monitor| !by_monitor.contains_key(monitor));
+        if alerts.len() < ALERTS_PER_READ as usize || asked.len() == before {
+            break;
         }
     }
     Ok(by_monitor)
@@ -544,8 +599,8 @@ pub struct Attention {
     pub failing_check_count: usize,
     /// The checks a person made: a reconciliation's own two, and dbt's tests, are not counted.
     pub check_count: u64,
-    /// The pipelines seen.
-    pub pipeline_count: usize,
+    /// The pipelines the reader may read.
+    pub pipeline_count: u64,
     /// The database of each check told of: what Issues' database filter matches a check by.
     pub store_by_check: HashMap<Uuid, Uuid>,
 }
@@ -565,9 +620,28 @@ pub async fn read_attention(
     let product_columns = columns(&["_id", "name", "statusChangedAt"]);
     let reconciliation_columns =
         columns(&["_id", "name", "status", "statusMessage", "statusChangedAt"]);
-    let (pipelines, checks, products, reconciliations) = tokio::join!(
-        read_pipelines(service, scope),
-        read_checks(service, scope),
+    let (pipelines, pipeline_count, checks, check_count, products, reconciliations) = tokio::join!(
+        read_pipelines(service, pool, scope, now),
+        count(
+            service,
+            "DataPipeline",
+            query([("projectId", project.clone())]),
+            scope.pipeline_props(),
+        ),
+        read_checks(service, pool, scope),
+        count(
+            service,
+            "DataCheck",
+            query([
+                ("projectId", project.clone()),
+                ("dataReconciliationId", json!({ "_type": "IsNull" })),
+                (
+                    "checkType",
+                    json!({ "_type": "NotEqual", "value": DBT_TEST_CHECK_TYPE }),
+                ),
+            ]),
+            scope.check_props(),
+        ),
         find(
             service,
             "DataProduct",
@@ -594,10 +668,9 @@ pub async fn read_attention(
         ),
     );
     let (pipelines, readable_stop_tables) = pipelines;
-    let (checks, check_count) = checks;
     let mut attention = Attention {
-        check_count,
-        pipeline_count: pipelines.len(),
+        check_count: count_or_nothing("checks", check_count),
+        pipeline_count: count_or_nothing("pipelines", pipeline_count),
         ..Attention::default()
     };
     let items = &mut attention.items;
@@ -687,16 +760,35 @@ pub async fn read_attention(
     attention
 }
 
-/// The pipelines the reader may read, and of the tables their stops name, the ones they may read;
-/// none when they may read every one.
-async fn read_pipelines(
+/// The pipelines that can need someone, as the reader may read them: stopped by the circuit
+/// breaker, failed, or due before `now`, of those not retired. [`pipeline_item`] says which do.
+async fn pipelines_that_can_need_someone(
     service: &PgService,
+    pool: &PgPool,
     scope: &ReadScope<'_>,
-) -> (Vec<PgRow>, Option<HashSet<Uuid>>) {
-    let pipelines = find(
+    now: DateTime<Utc>,
+) -> Result<Vec<PgRow>, DbError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataPipeline"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+             AND ("circuitBreakerStoppedAt" >= $3
+                  OR ("lastRunState" IN ('FAIL', 'ABORT')
+                      AND ("lastRunStartedAt" IS NULL OR "lastRunStartedAt" >= $3))
+                  OR ("lastRunStartedAt" >= $3
+                      AND "lastRunStartedAt"
+                          + "expectedRunIntervalInSeconds" * INTERVAL '1 second' < $2))"#,
+    )
+    .bind(scope.project_id)
+    .bind(now)
+    .bind(now - Duration::seconds(MAX_LATENESS_WATCH_IN_SECONDS))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    find_named(
         service,
         "DataPipeline",
-        query([("projectId", json!(scope.project_id.to_string()))]),
+        scope.project_id,
+        &ids,
         &columns(&[
             "_id",
             "jobName",
@@ -710,11 +802,20 @@ async fn read_pipelines(
             "circuitBreakerStoppedAt",
             "circuitBreakerReasons",
         ]),
-        None,
-        MAX_RECORDS_READ,
         scope.pipeline_props(),
     )
-    .await;
+    .await
+}
+
+/// The pipelines that can need someone, and of the tables their stops name, the ones the reader
+/// may read; none when they may read every one.
+async fn read_pipelines(
+    service: &PgService,
+    pool: &PgPool,
+    scope: &ReadScope<'_>,
+    now: DateTime<Utc>,
+) -> (Vec<PgRow>, Option<HashSet<Uuid>>) {
+    let pipelines = pipelines_that_can_need_someone(service, pool, scope, now).await;
     let pipelines = rows_or_nothing("pipelines", pipelines);
     if scope.is_whole_project() {
         return (pipelines, None);
@@ -739,32 +840,52 @@ async fn read_pipelines(
     (pipelines, Some(readable))
 }
 
-/// The checks the reader may read that can need someone, and how many checks a person made
-/// (`readChecks`). Only a check with an alert, or whose last run failed, can be failing or unable
-/// to run, so only those are read. A reconciliation's two checks are told of as the
-/// reconciliation.
-async fn read_checks(service: &PgService, scope: &ReadScope<'_>) -> (Vec<PgRow>, u64) {
-    let of_a_person = || {
-        query([
-            ("projectId", json!(scope.project_id.to_string())),
-            ("dataReconciliationId", json!({ "_type": "IsNull" })),
-        ])
-    };
-    let mut with_alert = of_a_person();
-    with_alert.insert("monitorId".to_string(), json!({ "_type": "NotNull" }));
-    let mut with_failed_run = of_a_person();
-    with_failed_run.insert("monitorId".to_string(), json!({ "_type": "IsNull" }));
-    with_failed_run.insert(
-        "lastRunStatus".to_string(),
-        json!({ "_type": "Includes", "value": [
-            CHECK_RUN_FAILED_STATUS, DBT_TEST_FAILED_STATUS, DBT_TEST_ERRORED_STATUS
-        ] }),
-    );
-    let mut made_by_hand = of_a_person();
-    made_by_hand.insert(
-        "checkType".to_string(),
-        json!({ "_type": "NotEqual", "value": DBT_TEST_CHECK_TYPE }),
-    );
+/// The checks that can be failing or unable to run, of `tables` when they are given, as the reader
+/// may read them. The database names them: a check whose last run failed, or with an alert open.
+/// How each stands is then worked out as its reader sees it, who may not see every alert. A
+/// reconciliation's two checks are told of as the reconciliation.
+pub(crate) async fn checks_that_can_need_someone(
+    service: &PgService,
+    pool: &PgPool,
+    scope: &ReadScope<'_>,
+    tables: Option<&[Uuid]>,
+    select: &Map<String, Value>,
+) -> Result<Vec<PgRow>, DbError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataCheck"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled"
+             AND "dataReconciliationId" IS NULL
+             AND ($2::uuid[] IS NULL OR "dataAssetId" = ANY($2))
+             AND ("lastRunStatus" = ANY($3)
+                  OR "monitorId" IN (SELECT "monitorId" FROM "Alert"
+                                     WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                                       AND "monitorId" IS NOT NULL
+                                       AND "currentAlertStateId" = ANY($4)))"#,
+    )
+    .bind(scope.project_id)
+    .bind(tables)
+    .bind([
+        CHECK_RUN_FAILED_STATUS,
+        DBT_TEST_FAILED_STATUS,
+        DBT_TEST_ERRORED_STATUS,
+    ])
+    .bind(open_alert_states(service, scope.project_id).await?)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    find_named(
+        service,
+        "DataCheck",
+        scope.project_id,
+        &ids,
+        select,
+        scope.check_props(),
+    )
+    .await
+}
+
+/// The checks that can need someone, as they are told of (`readChecks`).
+async fn read_checks(service: &PgService, pool: &PgPool, scope: &ReadScope<'_>) -> Vec<PgRow> {
     let mut select = columns(&CHECK_HEALTH_COLUMNS);
     select.extend(columns(&[
         "name",
@@ -773,45 +894,10 @@ async fn read_checks(service: &PgService, scope: &ReadScope<'_>) -> (Vec<PgRow>,
         "lastRunMessage",
     ]));
     select.insert("dataAsset".to_string(), json!({ "assetKey": true }));
-    let checks = match table("DataCheck") {
-        Ok(checks) => checks,
-        Err(error) => {
-            tracing::error!("Data Observability: could not read checks: {error}");
-            return (Vec::new(), 0);
-        }
-    };
-    let (with_alert, with_failed_run, count) = tokio::join!(
-        find(
-            service,
-            "DataCheck",
-            with_alert,
-            &select,
-            None,
-            MAX_RECORDS_READ,
-            scope.check_props(),
-        ),
-        find(
-            service,
-            "DataCheck",
-            with_failed_run,
-            &select,
-            None,
-            MAX_RECORDS_READ,
-            scope.check_props(),
-        ),
-        service.count_by(checks, made_by_hand, None, scope.check_props(), false),
-    );
-    let mut read = rows_or_nothing("checks", with_alert);
-    read.extend(rows_or_nothing("checks", with_failed_run));
-    read.sort_by_key(|check| row::id(check, "_id"));
-    let count = match count {
-        Ok(counted) => counted.count,
-        Err(error) => {
-            tracing::error!("Data Observability: could not count checks: {error}");
-            0
-        }
-    };
-    (read, count)
+    let checks = checks_that_can_need_someone(service, pool, scope, None, &select).await;
+    let mut checks = rows_or_nothing("checks", checks);
+    checks.sort_by_key(|check| row::id(check, "_id"));
+    checks
 }
 
 /// A pipeline whose last run failed, or that has not started when it usually has - or, before
@@ -883,6 +969,9 @@ enum Subject {
     Database(Uuid),
 }
 
+/// An alert, and the table, pipeline or store it is about.
+type AlertSubjectRow = (Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>);
+
 fn subject_of(item: &AttentionItem) -> Option<Subject> {
     match item.kind {
         AttentionKind::TableLate => item.data_asset_id.map(Subject::Table),
@@ -894,9 +983,48 @@ fn subject_of(item: &AttentionItem) -> Option<Subject> {
     }
 }
 
+/// The open alerts about any of `subjects`, the oldest first. A database's own alert is not one
+/// about a table of it.
+async fn open_alerts_about(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    subjects: &HashSet<Subject>,
+) -> Result<Vec<AlertSubjectRow>, DbError> {
+    let ids = |pick: fn(&Subject) -> Option<Uuid>| -> Vec<Uuid> {
+        subjects.iter().filter_map(pick).collect()
+    };
+    sqlx::query_as(
+        r#"SELECT told."alertId", told."dataAssetId", told."dataPipelineId", told."dataStoreId"
+           FROM "DataAlert" told
+           JOIN "Alert" alert_row ON alert_row."_id" = told."alertId"
+             AND alert_row."deletedAt" IS NULL AND alert_row."currentAlertStateId" = ANY($5)
+           WHERE told."projectId" = $1 AND told."deletedAt" IS NULL
+             AND (told."dataAssetId" = ANY($2) OR told."dataPipelineId" = ANY($3)
+                  OR (told."dataStoreId" = ANY($4) AND told."dataAssetId" IS NULL))
+           ORDER BY told."createdAt""#,
+    )
+    .bind(project_id)
+    .bind(ids(|subject| match subject {
+        Subject::Table(id) => Some(*id),
+        _ => None,
+    }))
+    .bind(ids(|subject| match subject {
+        Subject::Pipeline(id) => Some(*id),
+        _ => None,
+    }))
+    .bind(ids(|subject| match subject {
+        Subject::Database(id) => Some(*id),
+        _ => None,
+    }))
+    .bind(open_alert_states(service, project_id).await?)
+    .fetch_all(pool)
+    .await
+    .map_err(db)
+}
+
 /// The open alert about each table, pipeline and database told of, as the data alerts record what
-/// each alert is about (`addOpenAlerts`): only one the reader may see. A database's own alert is
-/// not one about a table of it.
+/// each alert is about (`addOpenAlerts`): only one the reader may see.
 async fn add_open_alerts(
     service: &PgService,
     pool: &PgPool,
@@ -911,64 +1039,37 @@ async fn add_open_alerts(
     if subjects.is_empty() {
         return;
     }
-    let ids = |pick: fn(&Subject) -> Option<Uuid>| -> Vec<Uuid> {
-        subjects.iter().filter_map(pick).collect()
-    };
-    // An alert, and the table, pipeline or store it is about.
-    type AlertSubjectRow = (Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>);
-    let rows: Result<Vec<AlertSubjectRow>, sqlx::Error> = sqlx::query_as(
-        r#"SELECT "alertId", "dataAssetId", "dataPipelineId", "dataStoreId" FROM "DataAlert"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ("dataAssetId" = ANY($2) OR "dataPipelineId" = ANY($3)
-                      OR ("dataStoreId" = ANY($4) AND "dataAssetId" IS NULL))
-               ORDER BY "createdAt" DESC
-               LIMIT $5"#,
-    )
-    .bind(scope.project_id)
-    .bind(ids(|subject| match subject {
-        Subject::Table(id) => Some(*id),
-        _ => None,
-    }))
-    .bind(ids(|subject| match subject {
-        Subject::Pipeline(id) => Some(*id),
-        _ => None,
-    }))
-    .bind(ids(|subject| match subject {
-        Subject::Database(id) => Some(*id),
-        _ => None,
-    }))
-    .bind(i64::from(MAX_ALERTS_READ) * 3)
-    .fetch_all(pool)
-    .await;
-    let rows = match rows.map_err(db) {
+    let rows = match open_alerts_about(service, pool, scope.project_id, &subjects).await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::error!("Data Observability: could not read data alerts: {error}");
             return;
         }
     };
-    let alert_ids: HashSet<Uuid> = rows.iter().map(|(alert, ..)| *alert).collect();
-    if alert_ids.is_empty() {
-        return;
+    let select = columns(&["_id", "title", "alertNumberWithPrefix"]);
+    let mut open: HashMap<Uuid, AttentionAlert> = HashMap::new();
+    for page in rows.chunks(RECORDS_PER_PAGE) {
+        let named = query([("_id", any_of(page.iter().map(|(alert, ..)| *alert)))]);
+        let limit = u32::try_from(page.len()).unwrap_or(u32::MAX);
+        let read = open_alerts(
+            service,
+            scope.project_id,
+            named,
+            &select,
+            limit,
+            scope.reader(),
+        )
+        .await;
+        open.extend(
+            rows_or_nothing("open alerts", read)
+                .iter()
+                .filter_map(AttentionAlert::of)
+                .map(|alert| (alert.id, alert)),
+        );
     }
-    let limit = u32::try_from(alert_ids.len()).unwrap_or(u32::MAX);
-    let open = open_alerts(
-        service,
-        scope.project_id,
-        query([("_id", any_of(alert_ids))]),
-        &columns(&["_id", "title", "alertNumberWithPrefix"]),
-        limit,
-        scope.reader(),
-    )
-    .await;
-    let open: HashMap<Uuid, AttentionAlert> = rows_or_nothing("open alerts", open)
-        .iter()
-        .filter_map(AttentionAlert::of)
-        .map(|alert| (alert.id, alert))
-        .collect();
     // The oldest open alert about each subject: what was told of first.
     let mut by_subject: HashMap<Subject, &AttentionAlert> = HashMap::new();
-    for (alert, asset, pipeline, store) in rows.iter().rev() {
+    for (alert, asset, pipeline, store) in &rows {
         let Some(alert) = open.get(alert) else {
             continue;
         };
