@@ -398,8 +398,9 @@ async fn a_page_waits_only_for_an_agent_that_fixes_on_its_own_and_is_ready() -> 
                 "a Docker host whose agent fixes on its own",
                 r#"INSERT INTO "DockerHost" ("_id", version, "projectId", name, slug, "hostIdentifier", "aiRemediationMode")
                        VALUES (:host, 1, :project, 'edge-1', 'edge-1', 'edge-1', 'Automatic');
-                   INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId", "connectionStatus", posture)
-                       VALUES (1, :project, 'DockerHost', :host, 'connected', '{"allowWrites": true}');
+                   INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId", "connectionStatus", "lastAliveAt", posture)
+                       VALUES (1, :project, 'DockerHost', :host, 'connected', now(),
+                               '{"resourceType": "DockerHost", "resourceIdentifier": "edge-1", "allowWrites": true}');
                    INSERT INTO "{kind}DockerHost" ({id}, "dockerHostId") VALUES (:record, :host)"#,
                 None,
             ),
