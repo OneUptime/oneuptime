@@ -1289,45 +1289,46 @@ impl PgAiPipelinesStore {
         Ok(res.rows_affected() > 0)
     }
 
-    pub(super) async fn pg_agent_holds_active_code_fix_run(
+    pub(super) async fn pg_active_code_fix_run_of_agent(
         &self,
         agent_id: &str,
         project_id: &str,
-        exception_id: Option<&str>,
-    ) -> Result<bool, DbError> {
+        (exception_id, code_repository_id): (Option<&str>, Option<&str>),
+    ) -> Result<Option<String>, DbError> {
         let (Some(agent_uuid), Some(project_uuid)) =
             (parse_lookup_uuid(agent_id), parse_lookup_uuid(project_id))
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let exception_uuid = match exception_id {
-            Some(eid) => {
-                let Some(parsed) = parse_lookup_uuid(eid) else {
-                    return Ok(false);
-                };
-                Some(parsed)
-            }
-            None => None,
-        };
-        let held: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1
-                   FROM "AIRun"
-                   WHERE "projectId" = $1
-                     AND "runType" = 'CodeFix'
-                     AND "status" IN ('Running', 'InProgress')
-                     AND "aiAgentId" = $2
-                     AND ($3::uuid IS NULL OR "triggeredByTelemetryExceptionId" = $3)
-                     AND "deletedAt" IS NULL
-               )"#,
+        let exception_uuid = exception_id.and_then(parse_lookup_uuid);
+        let repository_uuid = code_repository_id.and_then(parse_lookup_uuid);
+        // No run is about something that has no ID.
+        if exception_uuid.is_some() != exception_id.is_some()
+            || repository_uuid.is_some() != code_repository_id.is_some()
+        {
+            return Ok(None);
+        }
+        let held: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "AIRun"
+               WHERE "projectId" = $1
+                 AND "runType" = 'CodeFix'
+                 AND "status" IN ('Running', 'InProgress')
+                 AND "aiAgentId" = $2
+                 AND ($3::uuid IS NULL OR "triggeredByTelemetryExceptionId" = $3)
+                 AND ($4::uuid IS NULL OR "codeRepositoryId" IS NULL OR "codeRepositoryId" = $4)
+                 AND "deletedAt" IS NULL
+               ORDER BY "codeRepositoryId" IS NULL, "startedAt" DESC NULLS LAST
+               LIMIT 1"#,
         )
         .bind(project_uuid)
         .bind(agent_uuid)
         .bind(exception_uuid)
-        .fetch_one(&self.pool)
+        .bind(repository_uuid)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed("AIRun"))?;
-        Ok(held)
+        Ok(held.map(|id| id.to_string()))
     }
 
     /// `markedOfflineAt` stays: only the job `Runner:UpdateLiveStatus` writes it.

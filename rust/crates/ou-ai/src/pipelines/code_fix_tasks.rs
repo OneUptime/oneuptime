@@ -162,9 +162,9 @@ async fn ensure_exception_access(
     }
     let held = state
         .pipeline_store
-        .agent_holds_active_code_fix_run(&identity.id, exception_project_id, Some(exception_id))
+        .active_code_fix_run_of_agent(&identity.id, exception_project_id, Some(exception_id), None)
         .await?;
-    if !held {
+    if held.is_none() {
         return Err(deny());
     }
     Ok(())
@@ -817,9 +817,9 @@ pub(super) async fn code_fix_get_code_repositories(
                 .ok_or_else(|| AiError::BadData("taskId or exceptionId is required".to_string()))?;
             let held = state
                 .pipeline_store
-                .agent_holds_active_code_fix_run(&identity.id, &pid, None)
+                .active_code_fix_run_of_agent(&identity.id, &pid, None, None)
                 .await?;
-            if !held {
+            if held.is_none() {
                 return Err(AiError::BadData("Task not found".to_string()));
             }
             (pid, None)

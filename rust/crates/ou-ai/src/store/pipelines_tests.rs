@@ -407,11 +407,10 @@ async fn helpers_debug_redaction_and_default_trait_methods_are_covered() -> Test
         .get_telemetry_exception_details("ex1")
         .await?
         .is_none());
-    assert!(
-        !store
-            .agent_holds_active_code_fix_run("a1", "p1", None)
-            .await?
-    );
+    assert!(store
+        .active_code_fix_run_of_agent("a1", "p1", None, None)
+        .await?
+        .is_none());
     assert!(store.list_project_code_repositories("p1").await?.is_empty());
     assert!(store.get_code_repository("r1").await?.is_none());
     assert!(store

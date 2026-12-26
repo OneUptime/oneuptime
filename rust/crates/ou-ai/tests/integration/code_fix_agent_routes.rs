@@ -9,8 +9,8 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_ai::store::{
-    AiAgentRecord, AiPipelineStore, AiRunRecord, CodeFixAgentSource, CodeFixExceptionDetails,
-    CodeFixRepositoryRecord, InMemoryAiPipelinesStore, PgAiPipelinesStore,
+    AiAgentRecord, AiPipelineStore, AiRunRecord, AiRunUpdate, CodeFixAgentSource,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, InMemoryAiPipelinesStore, PgAiPipelinesStore,
 };
 use ou_ai::*;
 use ou_cache::LocalCacheBackend;
@@ -1413,22 +1413,25 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     assert_eq!(body["exception"]["service"]["name"], json!("billing-svc"));
     assert_eq!(body["exception"]["message"], json!("divide by zero"));
 
-    let (st, body) = post_json(
-        &app,
-        "/api/ai-agent-data/get-repository-token",
-        json!({
-            "aiAgentId": runner_id,
-            "aiAgentKey": runner_key_plain,
-            "taskId": task_id,
-            "codeRepositoryId": repo_id,
-        }),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{body}");
     // The installation's token for the repository, minted from the GitHub App the project
-    // is bound to - never the token stored on the repository.
-    assert_eq!(body["token"], json!("installation-token-4242"));
-    assert_ne!(body["token"], json!("ghp_pg_encrypted_repo_token"));
+    // is bound to - never the token stored on the repository. An older Runner names no run, and
+    // is served for the one it holds.
+    for named in [Value::Null, json!(task_id)] {
+        let (st, body) = post_json(
+            &app,
+            "/api/ai-agent-data/get-repository-token",
+            json!({
+                "aiAgentId": runner_id,
+                "aiAgentKey": runner_key_plain,
+                "taskId": named,
+                "codeRepositoryId": repo_id,
+            }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{named}: {body}");
+        assert_eq!(body["token"], json!("installation-token-4242"));
+        assert_ne!(body["token"], json!("ghp_pg_encrypted_repo_token"));
+    }
 
     // 4. A Runner's pull request is opened on GitHub through the project's installation, and
     //    what GitHub answered is recorded - without the Runner in the AIAgent foreign key.
@@ -1989,6 +1992,74 @@ async fn a_github_token_is_minted_only_for_a_bound_installation_and_as_narrow_as
         "AI fix pull requests are blocked for repository acme/web \u{2014} its \"Max Open Fix Pull Requests\" setting is 0. Raise or unset the setting on the repository's Settings page to allow AI fix pull requests again."
     );
     assert_eq!(github.seen().len(), asked_before);
+    Ok(())
+}
+
+/// A Runner before 13.0.5 names no run when it asks for a repository's token. A project's own is
+/// served for the fix it works on there, as if it had named it.
+#[tokio::test]
+async fn a_projects_runner_that_names_no_run_is_given_the_token_of_the_fix_it_works_on(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let repo = repository(&project_id, "GitHub", Some("4242"));
+    let elsewhere = repository(&project_id, "GitHub", Some("4242"));
+    let foreign = repository(&Uuid::new_v4().to_string(), "GitHub", Some("4242"));
+    for repo in [&repo, &elsewhere, &foreign] {
+        store.seed_code_repository(repo.clone());
+    }
+    let ask = |repository_id: &str| {
+        let asked = json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "codeRepositoryId": repository_id,
+        });
+        post_json(&app, "/api/ai-agent-data/get-repository-token", asked)
+    };
+    let not_found = json!("Code repository not found");
+
+    // It works on nothing, and then in another repository.
+    let (st, reply) = ask(&repo.id).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["message"], not_found);
+    let other = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    assert!(store.link_run_to_repository(&other, &elsewhere.id).await?);
+    let (st, reply) = ask(&repo.id).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["message"], not_found);
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+
+    // A fix that has not found its repository yet: it works in this one from now on.
+    let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = ask(&repo.id).await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["token"], json!("installation-token-4242"));
+    assert_eq!(reply["serverOpensPullRequest"], json!(false));
+    let minted = github.seen().pop().ok_or("GitHub was asked for a token")?;
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "write", "pull_requests": "write", "metadata": "read"})
+    );
+    let run = store.get_run(&fix).await?.ok_or("the fix")?;
+    assert_eq!(run.code_repository_id.as_deref(), Some(repo.id.as_str()));
+
+    // Another project's repository stays missing, and so does this one once the fix is over.
+    let (st, reply) = ask(&foreign.id).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["message"], not_found);
+    let over = AiRunUpdate {
+        status: Some("Completed".to_string()),
+        ..AiRunUpdate::default()
+    };
+    store.update_run(&fix, over).await?.ok_or("the fix")?;
+    let (st, reply) = ask(&repo.id).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["message"], not_found);
     Ok(())
 }
 
@@ -3692,6 +3763,38 @@ async fn pg_code_fix_data_routes_require_claimed_run_and_block_cross_tenant_prob
     r4.triggered_by_telemetry_exception_id = Some(exc_a2.to_string());
     r4.ai_agent_id = Some(proj_a_runner_id.to_string());
     store.create_run(r4).await?;
+
+    // Without taskId it is served in a repository of project_a alone, and a Global Runner in
+    // none. This one has no GitHub App installation: that is the next thing it is told.
+    for (id, key, repository, told) in [
+        (
+            proj_a_runner_id,
+            proj_a_runner_key,
+            repo_a,
+            "No GitHub App installation ID found for this repository",
+        ),
+        (
+            proj_a_runner_id,
+            proj_a_runner_key,
+            repo_b,
+            "Code repository not found",
+        ),
+        (
+            global_runner_id,
+            global_runner_key,
+            repo_a,
+            "Code repository not found",
+        ),
+    ] {
+        let (st, body) = post_json(
+            &app,
+            "/api/ai-agent-data/get-repository-token",
+            json!({ "aiAgentId": id, "aiAgentKey": key, "codeRepositoryId": repository }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["message"], json!(told), "{body}");
+    }
 
     // Legacy call without taskId now succeeds for exc_a2, still denied for exc_a1 and exc_b!
     let (st, body) = post_json(
