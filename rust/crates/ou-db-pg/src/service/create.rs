@@ -96,6 +96,17 @@ impl PgService {
         record_id: Uuid,
         create_by: CreateBy,
     ) -> Result<Option<PgRow>, DbError> {
+        // Boxed, as `create_with` boxes its pipeline: a hook announces what it wrote inside a
+        // write of its own.
+        boxed(|| self.announce_written(table, record_id, create_by)).await
+    }
+
+    async fn announce_written(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
         let persisted = {
             let mut read_as = InteractionProps::root();
             read_as.ignore_hooks = true;
@@ -350,6 +361,8 @@ impl PgService {
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                let CreateBy { data, props, .. } = &mut on_create.create_by;
+                stamp_tenant_on_create(table, data, props);
                 // What a hook set, too, for everything that reads the write from here on.
                 make_switches_booleans(table, &mut on_create.create_by.data);
                 refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
