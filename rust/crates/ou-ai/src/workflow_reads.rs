@@ -14,7 +14,11 @@ use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::agentic::ReadDetails;
+use crate::read_widgets::shown::{cells_with, figure, named, yes_or_no};
+use crate::read_widgets::{Column, ReadCard, ReadWidget};
 use crate::setup_actions::reads::{row_flag, row_id};
+use crate::setup_actions::words::{term, text as said, PluralTemplate, Sentence};
 use crate::setup_actions::workflow::graph_revision_of;
 use crate::tool_frame::fit_to_frame;
 use crate::tool_serialize::{
@@ -32,6 +36,22 @@ const FAILED_RUNS: [&str; 4] = [
     "Workflow Count Exceeded",
     "Not Scheduled",
 ];
+/// A run's status, and how the Dashboard names it (`WORKFLOW_STATUS_LABELS`).
+const RUN_STATUSES: [(&str, &str); 8] = [
+    ("Scheduled", "Scheduled"),
+    ("Running", "Running"),
+    ("Waiting", "Waiting"),
+    ("Success", "Executed"),
+    ("Error", "Error"),
+    ("Timeout", "Timeout"),
+    ("Workflow Count Exceeded", "Execution Exceeded Current Plan"),
+    ("Not Scheduled", "Not Scheduled"),
+];
+/// A workflow that was read with its last runs (`AI_READ_CITATION_PLURALS.workflow`).
+const WITH_ITS_RUNS: PluralTemplate = PluralTemplate {
+    one: "Workflow \"{{name}}\" ({{count}} recent run)",
+    other: "Workflow \"{{name}}\" ({{count}} recent runs)",
+};
 /// How many of the listed workflows' last runs the list counts (`RECENT_RUNS_LOOKBACK`).
 const RECENT_RUNS_LOOKBACK: u32 = 50;
 /// How much of a failed run's log is shown, from its end, where the failure is
@@ -69,6 +89,8 @@ pub(crate) struct StepsShown {
 pub(crate) struct WorkflowsRead {
     pub(crate) text: String,
     pub(crate) row_count: usize,
+    /// What its source is called, and what the answer shows of it.
+    pub(crate) details: ReadDetails,
     /// The steps it shows; none when it shows none.
     pub(crate) steps_shown: Option<StepsShown>,
 }
@@ -212,6 +234,7 @@ async fn read_one(
         return Ok(WorkflowsRead {
             text: nothing.text,
             row_count: 0,
+            details: ReadDetails::of(called(workflow_id), Some(page_of(workflow_id))),
             steps_shown: None,
         });
     };
@@ -243,9 +266,31 @@ async fn read_one(
         ("archived", json!(is_archived.then_some(true))),
         ("createdAt", moment_json(row_moment(&workflow, "createdAt"))),
     ]];
-    rows.extend(runs.iter().flatten().map(run_row));
+    let run_rows: Vec<Row> = runs.iter().flatten().map(run_row).collect();
+    let name = row_text(&workflow, "name");
+    let count_of_runs = runs.as_ref().map(Vec::len);
+    let page = page_of(&id.to_string());
+    let widget = if run_rows.is_empty() {
+        card(&workflow, count_of_runs).into()
+    } else {
+        runs_table(&workflow, &run_rows)
+    };
+    rows.extend(run_rows);
 
     let serialized = serialize_rows(&rows, HIDE_ALL);
+    let details = match count_of_runs {
+        Some(count) => ReadDetails::of(
+            Sentence::counting(
+                WITH_ITS_RUNS,
+                i64::try_from(count).unwrap_or(i64::MAX),
+                vec![("name", said(&name))],
+            ),
+            Some(page.clone()),
+        ),
+        None => ReadDetails::of(called(&name), Some(page.clone())),
+    }
+    .told_as(&serialized)
+    .showing(Some(widget.opening(page)));
     let mut text = serialized.text;
     if is_archived {
         text = format!("{ARCHIVED_WORKFLOW_NOTE}\n{text}");
@@ -279,8 +324,75 @@ async fn read_one(
     Ok(WorkflowsRead {
         text,
         row_count: serialized.row_count,
+        details,
         steps_shown,
     })
+}
+
+/// A workflow by its name, or its id where no name is known.
+fn called(name: &str) -> Sentence {
+    Sentence::of("Workflow {{id}}", vec![("id", said(name))])
+}
+
+/// A workflow's own page.
+fn page_of(id: &str) -> Value {
+    json!({ "type": "WorkflowView", "params": { "workflowId": id } })
+}
+
+/// The table of a workflow's last runs, of their rows.
+fn runs_table(workflow: &PgRow, runs: &[Row]) -> ReadWidget {
+    let columns = [
+        Column::text("status", "Status"),
+        Column::date("startedAt", "Started"),
+        Column::date("completedAt", "Completed"),
+        Column::number("durationSeconds", "Duration (s)"),
+    ];
+    let cells = cells_with(runs, &columns, |key, value| match key {
+        "status" => named(value, &RUN_STATUSES),
+        _ => value.into(),
+    });
+    let title = Sentence::of(
+        "Workflow \"{{name}}\" — recent runs",
+        vec![("name", said(row_text(workflow, "name")))],
+    );
+    let table = ReadWidget::table(&title, &columns, cells);
+    if row_flag(workflow, "isArchived") {
+        table.saying(&Sentence::plain(ARCHIVED_WORKFLOW_NOTE))
+    } else if row_flag(workflow, "isEnabled") {
+        table
+    } else {
+        table.saying(&Sentence::plain("This workflow is disabled."))
+    }
+}
+
+/// The card of a workflow that has not run (`getUnrunWorkflowCardWords`), or whose runs the
+/// person may not read: they are not counted then.
+fn card(workflow: &PgRow, count_of_runs: Option<usize>) -> ReadCard {
+    let name = row_text(workflow, "name");
+    let description = row_text(workflow, "description");
+    let mut facts = vec![(
+        term("Enabled").into(),
+        yes_or_no(row_flag(workflow, "isEnabled")),
+    )];
+    if row_flag(workflow, "isArchived") {
+        let does_not_run = term("Yes - does not run");
+        facts.push((term("Archived").into(), does_not_run.into()));
+    }
+    facts.extend(count_of_runs.map(|count| (term("Recent runs").into(), figure(count).into())));
+    ReadCard {
+        title: format!("Workflow \"{name}\""),
+        heading: match name.is_empty() {
+            true => "Workflow".to_string(),
+            false => name,
+        },
+        kind: "Workflow",
+        line: match description.is_empty() {
+            true => Vec::new(),
+            false => vec![json!(description).into()],
+        },
+        facts,
+        status_color: None,
+    }
 }
 
 /// A run of a workflow as a row.
@@ -317,6 +429,13 @@ struct Outcome {
     last_at: Option<DateTime<Utc>>,
     runs: u32,
     failures: u32,
+}
+
+impl Outcome {
+    /// None before a first run.
+    fn last_status(&self) -> Option<&str> {
+        Some(self.last_status.as_str()).filter(|status| !status.is_empty())
+    }
 }
 
 /// The project's workflows that are not archived, newest first, each with how its last runs
@@ -400,7 +519,7 @@ async fn list(
                     .and_then(|id| outcomes.get(&id))
                     .unwrap_or(&none);
                 row.extend([
-                    ("lastRunStatus", json!(outcome.last_status)),
+                    ("lastRunStatus", json!(outcome.last_status())),
                     ("lastRunAt", moment_json(outcome.last_at)),
                     ("recentRuns", json!(outcome.runs)),
                     ("recentFailures", json!(outcome.failures)),
@@ -410,8 +529,22 @@ async fn list(
         })
         .collect();
     let serialized = serialize_rows(&rows, HIDE_ALL);
-    let mut text = serialized.text;
     let shown = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+    let count = ("count", figure(shown));
+    let label = if total > shown {
+        Sentence::of(
+            "Workflows (showing {{count}} of {{total}})",
+            vec![count, ("total", figure(total))],
+        )
+    } else {
+        Sentence::of("Workflows ({{count}} found)", vec![count])
+    };
+    let page = json!({ "type": "Workflows" });
+    let table = (!rows.is_empty()).then(|| list_table(&rows, runs.is_some()).opening(page.clone()));
+    let details = ReadDetails::of(label, Some(page))
+        .told_as(&serialized)
+        .showing(table);
+    let mut text = serialized.text;
     if total > shown {
         text = format!(
             "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{text}",
@@ -425,8 +558,38 @@ async fn list(
     Ok(WorkflowsRead {
         text,
         row_count: serialized.row_count,
+        details,
         steps_shown: None,
     })
+}
+
+/// The table of the workflows listed: each with how it last ran, where that may be read.
+fn list_table(rows: &[Row], with_runs: bool) -> ReadWidget {
+    let mut columns = vec![
+        Column::text("name", "Name"),
+        Column::text("enabled", "Enabled"),
+    ];
+    if with_runs {
+        columns.extend([
+            Column::text("lastRunStatus", "Last run"),
+            Column::date("lastRunAt", "Last run at"),
+            Column::number("recentFailures", "Recent failures"),
+        ]);
+    }
+    let cells = cells_with(rows, &columns, |key, value| match key {
+        "enabled" => yes_or_no(value == json!(true)),
+        "lastRunStatus" => named(value, &RUN_STATUSES),
+        _ => value.into(),
+    });
+    let title = Sentence::of("Workflows ({{count}})", vec![("count", figure(rows.len()))]);
+    let table = ReadWidget::table(&title, &columns, cells);
+    if !with_runs {
+        return table;
+    }
+    table.saying(&Sentence::of(
+        "Run outcomes from the last {{count}} runs across these workflows",
+        vec![("count", figure(RECENT_RUNS_LOOKBACK))],
+    ))
 }
 
 #[cfg(test)]

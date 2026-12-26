@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use ou_ai::setup_actions::words::Sentence;
 use ou_sandbox::js::utf16::utf16_slice;
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
@@ -16,6 +17,7 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{between, moment, number, plain, text, wire_date, Page, Reader};
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{figure, window as window_of};
 use super::ToolOutput;
 
 /// The attribute of the cloud account a change was made in: what tells the changes a connected
@@ -536,12 +538,9 @@ pub(super) async fn recent_changes(
             unread.join(", ")
         );
     }
-    let label = format!(
-        "Changes {} \u{2192} {} ({} events)",
-        iso(window.start),
-        iso(window.end),
-        result.row_count
-    );
+    let mut values = window_of(window.start, window.end);
+    values.push(("count", figure(result.row_count)));
+    let label = Sentence::of("Changes {{start}} → {{end}} ({{count}} events)", values);
     // One service's feed opens its page, which draws its deploys on its charts; the whole
     // project's is on no single page.
     let target = match (scope.service, scope.cloud_resource) {
@@ -553,11 +552,7 @@ pub(super) async fn recent_changes(
         ),
         (None, None) => None,
     };
-    Ok(ToolOutput {
-        result,
-        label,
-        target,
-    })
+    Ok(ToolOutput::of(result, label, target))
 }
 
 #[cfg(test)]

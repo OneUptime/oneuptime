@@ -47,7 +47,7 @@ use crate::insight_scan::change_rollback::{
 use crate::investigation_engine::{RunTool, RunToolOutcome};
 use crate::llm::LLMToolDefinition;
 use crate::run_shared::RunShared;
-use crate::toolbox::ClickHouseQueryClient;
+use crate::toolbox::{ClickHouseQueryClient, COMMAND_TARGETS_CITATION};
 
 use super::agent_job::{self, AgentJob};
 use super::command_plan::{
@@ -480,7 +480,7 @@ impl RemediationCommandToolkit {
             text: lines.join("\n"),
             error_message: None,
             row_count,
-            citation_label: Some("Command targets".to_string()),
+            citation_label: Some(COMMAND_TARGETS_CITATION.to_string()),
         }
     }
 
@@ -605,7 +605,7 @@ impl RemediationCommandToolkit {
             text: summary_lines.join("\n"),
             error_message: None,
             row_count: count,
-            citation_label: Some("Proposed remediation commands".to_string()),
+            citation_label: Some(format!("Proposed a {count}-command remediation plan")),
         }
     }
 
@@ -788,15 +788,21 @@ impl RemediationCommandToolkit {
                 self.execute_single_command(&rollback, Some(target.change.id))
                     .await
             }
-            ToolkitMode::Suggest => self.propose_rollback(&rollback, target.change.id).await,
+            ToolkitMode::Suggest => {
+                let deployment = format!("{}/{}", target.namespace, target.deployment_name);
+                self.propose_rollback(&rollback, target.change.id, &deployment)
+                    .await
+            }
         }
     }
 
-    /// Records `rollback`, of the change `change_id`, as the first step of the plan.
+    /// Records `rollback`, of the change `change_id` of `deployment`, as the first step of the
+    /// plan.
     async fn propose_rollback(
         &self,
         rollback: &Map<String, Value>,
         change_id: String,
+        deployment: &str,
     ) -> RunToolOutcome {
         if self.proposed_commands().await.len() >= MAX_PLAN_COMMANDS {
             return tool_error(format!(
@@ -835,7 +841,7 @@ impl RemediationCommandToolkit {
             text,
             error_message: None,
             row_count: 1,
-            citation_label: Some("Recorded change rollback".to_string()),
+            citation_label: Some(format!("Proposed rolling back {deployment}")),
         }
     }
 }

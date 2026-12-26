@@ -3,7 +3,7 @@
 //! say of a window is what the Profiler's pages say of it.
 
 use chrono::{DateTime, Duration, Utc};
-use ou_ai::agentic::ObservabilityToolExecutor;
+use ou_ai::agentic::{ObservabilityToolExecutor, ReadDetails, ToolExecutionOutcome};
 use ou_ai::{HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
@@ -87,13 +87,22 @@ impl Tools {
         Ok(())
     }
 
-    async fn ask(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+    async fn run(&self, tool: &str, arguments: Value) -> Result<ToolExecutionOutcome, String> {
         let arguments: Map<String, Value> = arguments.as_object().cloned().unwrap_or_default();
-        let answer = self
-            .executor
+        self.executor
             .execute_observability_tool(&self.project.to_string(), tool, &arguments)
-            .await?;
+            .await
+    }
+
+    async fn ask(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let answer = self.run(tool, arguments).await?;
         serde_json::from_str(&answer.text).map_err(|error| format!("{tool}: {error}"))
+    }
+
+    /// The source and the table a person is shown of an answer.
+    async fn shown(&self, tool: &str, arguments: Value) -> Result<ReadDetails, String> {
+        let answer = self.run(tool, arguments).await?;
+        answer.details.ok_or_else(|| format!("{tool}: no source"))
     }
 
     fn at(&self, minutes_ago: i64) -> String {
@@ -317,6 +326,105 @@ async fn a_function_is_one_of_its_file() -> TestResult {
         listed(&one["callees"], &["function", "sharePct"]),
         ["read 22.22"]
     );
+    Ok(())
+}
+
+/// Under an answer stand the window it was read of, which opens in the Profiler, and a table of
+/// the functions.
+#[tokio::test]
+async fn what_was_read_is_shown_with_its_window() -> TestResult {
+    let (database, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let tools = Tools::new(&database, clickhouse)?;
+    let at = |minutes_ago: i64| {
+        let time = tools.now - Duration::minutes(minutes_ago);
+        time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let below = "'handle@src/server.ts:2'";
+    for (frames, minutes_ago, count) in [
+        (format!("['parse@src/parse.ts:1', {below}]"), 5, 90),
+        (format!("[{below}]"), 5, 10),
+        (format!("['parse@src/parse.ts:1', {below}]"), 45, 50),
+        (format!("[{below}]"), 45, 50),
+    ] {
+        tools
+            .add(["cpu", &frames, "10"], minutes_ago, count)
+            .await?;
+    }
+    let [start, change, end] = [at(60), at(30), at(0)];
+
+    let window = json!({ "startTime": change, "endTime": end });
+    let hotspots = tools.shown("get_profile_hotspots", window.clone()).await?;
+    let between = json!({ "start": { "moment": change }, "end": { "moment": end } });
+    let page = json!({
+        "type": "Profiles",
+        "params": { "startTime": change, "endTime": end, "profileType": "cpu" },
+    });
+    assert_eq!(
+        (hotspots.words, hotspots.target.as_ref()),
+        (
+            Some(
+                json!({ "template": "Profile hotspots, {{start}} to {{end}}", "values": between })
+            ),
+            Some(&page)
+        )
+    );
+    let table = hotspots.widget.unwrap_or_default();
+    assert_eq!(table["title"], "Where the time goes");
+    assert_eq!(
+        table["data"]["rows"],
+        json!([
+            {
+                "function": "parse",
+                "file": "src/parse.ts",
+                "code": "the application's own code",
+                "self": "90%",
+                "total": "90%",
+            },
+            {
+                "function": "handle",
+                "file": "src/server.ts",
+                "code": "the application's own code",
+                "self": "10%",
+                "total": "100%",
+            },
+        ])
+    );
+    let said = &table["data"]["tableWords"]["description"];
+    assert_eq!(said["template"], "{{kind}} · {{start}} to {{end}}");
+    assert_eq!(said["values"]["kind"], json!({ "term": "CPU time" }));
+
+    let windows = json!({
+        "beforeStartTime": start,
+        "beforeEndTime": change,
+        "afterStartTime": change,
+        "afterEndTime": end,
+    });
+    let comparison = tools.shown("compare_profiles", windows).await?;
+    assert_eq!(
+        comparison.words.unwrap_or_default()["template"],
+        "Profile comparison, {{beforeStart}} to {{beforeEnd}} vs {{afterStart}} to {{afterEnd}}"
+    );
+    let table = comparison.widget.unwrap_or_default();
+    assert_eq!(table["title"], "What got slower");
+    assert_eq!(
+        table["data"]["rows"],
+        json!([{
+            "function": "parse",
+            "code": "the application's own code",
+            "selfBefore": "50%",
+            "selfAfter": "90%",
+            "change": "+40.0 points",
+        }])
+    );
+
+    let mut asked = window;
+    asked["functionName"] = json!("parse");
+    let function = tools.shown("get_profile_function", asked).await?;
+    assert_eq!(
+        function.words.unwrap_or_default()["template"],
+        "Profile of {{function}}, {{start}} to {{end}}"
+    );
+    assert_eq!((function.target, function.widget), (Some(page), None));
     Ok(())
 }
 

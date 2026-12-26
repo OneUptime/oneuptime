@@ -21,7 +21,7 @@ mod pg_viewer_reads;
 mod profile_tools;
 mod transceivers;
 
-pub(crate) use action_tools::ai_resource_type_table;
+pub(crate) use action_tools::{ai_resource_type_table, COMMAND_TARGETS_CITATION};
 pub use backends::*;
 pub use executor::*;
 pub use metadata::*;

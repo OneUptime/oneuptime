@@ -564,12 +564,9 @@ impl ExternalMcpToolExecutor for EngineTools {
             text: outcome.text,
             row_count: Some(outcome.row_count),
             error_message: outcome.error_message,
-            details: outcome.citation_label.map(|label| ReadDetails {
-                label,
-                target: None,
-                redaction_count: 0,
-                is_truncated: false,
-            }),
+            details: outcome
+                .citation_label
+                .map(|label| ReadDetails::of(label, None)),
         });
         self.ended(name, arguments, &tool_arguments, started, executed)
             .await

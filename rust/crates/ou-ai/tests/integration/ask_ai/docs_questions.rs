@@ -115,10 +115,8 @@ async fn a_how_do_i_is_answered_from_the_docs_and_ends_at_its_page() -> TestResu
     let (status, _, citations) = f.answer_of(asked.assistant_message).await?;
     assert_eq!(status, "Completed");
     // Each source by its name; the page that was read, and the project's page, are opened by it.
-    let cited: Vec<(&Value, &Value)> = citations
-        .as_array()
-        .into_iter()
-        .flatten()
+    let sources = || citations.as_array().into_iter().flatten();
+    let cited: Vec<(&Value, &Value)> = sources()
         .map(|citation| (&citation["label"], &citation["target"]))
         .collect();
     assert_eq!(
@@ -149,6 +147,27 @@ async fn a_how_do_i_is_answered_from_the_docs_and_ends_at_its_page() -> TestResu
                     },
                 })
             ),
+        ]
+    );
+    // And as the Dashboard says it in the reader's language.
+    let words: Vec<&Value> = sources().map(|citation| &citation["words"]).collect();
+    assert_eq!(
+        words,
+        [
+            &json!({
+                "template": "Docs search: {{query}}",
+                "values": { "query": "text me when my site is down" },
+            }),
+            &json!({
+                "template": "Docs: {{page}} > {{section}}",
+                "values": { "page": "Notification Methods", "section": "Text messages" },
+            }),
+            &json!({
+                "template": "Page: {{path}}",
+                "values": { "path": { "menuPath": [
+                    "User Settings", "Alerts & Notifications", "Notification Methods",
+                ] } },
+            }),
         ]
     );
     assert_eq!(

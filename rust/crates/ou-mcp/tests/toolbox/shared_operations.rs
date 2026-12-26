@@ -62,12 +62,12 @@ async fn every_security_event_is_counted() -> TestResult {
             true => (604, Some("- class=Base Event | severity=Unknown | count=3")),
             false => (601, None),
         };
-        let first = told.lines().next().unwrap_or_default();
-        assert!(
-            first.ends_with(&format!(" ({total} events)")),
-            "{who}: {told}"
-        );
-        let mut wanted = vec!["- class=Authentication | severity=High | count=600"];
+        assert!(told.starts_with("Security event summary "), "{who}: {told}");
+        let events = format!("({total} events)");
+        let mut wanted = vec![
+            events.as_str(),
+            "- class=Authentication | severity=High | count=600",
+        ];
         wanted.extend(unnamed);
         wanted.push("- class=Process Activity | severity=Critical | count=1");
         assert_eq!(told.lines().skip(1).collect::<Vec<_>>(), wanted, "{who}");
@@ -79,7 +79,7 @@ async fn every_security_event_is_counted() -> TestResult {
             json!({ "observable": "till-1" }),
         )
         .await?;
-    assert!(told.contains(" (1 event)\n"), "{told}");
+    assert!(told.contains("\n(1 event)\n"), "{told}");
     assert_eq!(fields(&told, "class"), ["Process Activity"], "{told}");
     Ok(())
 }

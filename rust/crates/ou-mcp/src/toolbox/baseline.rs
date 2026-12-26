@@ -3,6 +3,8 @@
 //! the range learned from its earlier weeks, as the anomaly monitors judge it.
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::read_widgets::{ReadWidget, Series};
+use ou_ai::setup_actions::words::{number as plain_number, text as said, Sentence};
 use ou_analytics_api::metric_baseline::{
     coverage, hour_baseline, hour_of_week, HourBaseline, MetricOf, MIN_SAMPLES,
 };
@@ -12,13 +14,19 @@ use serde_json::{json, Map, Value};
 use super::args::{iso, parse_date, Args, TimeRange};
 use super::citation::CitationTarget;
 use super::error::ToolError;
-use super::metrics::{aggregate, METRIC_NAME_REQUIRED};
+use super::metrics::{aggregate, points_of, METRIC_NAME_REQUIRED};
 use super::read::{between, number, rows_of, Reader};
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{figure, moment, window};
 use super::ToolOutput;
 
 /// How many minutes before the moment asked about are judged, as one average.
 const CURRENT_WINDOW_MINUTES: i64 = 15;
+
+/// How many hours before the moment asked about the chart shows, and how many minutes one of its
+/// points is of.
+const CHART_HOURS: i64 = 6;
+const CHART_MINUTES: i64 = 15;
 
 /// How many days a baseline may be learned from (`ANOMALY_WINDOW_DAYS_OPTIONS`), the most first.
 const WINDOW_DAYS: [u32; 4] = [90, 60, 28, 14];
@@ -61,6 +69,23 @@ fn judge(baseline: &HourBaseline, sigmas: f64, current: Option<f64>) -> Judged {
     }
 }
 
+/// The data points of `metric`, of one entity's when named, from `start` to `end`.
+fn metric_query(
+    metric: &str,
+    entity: Option<&str>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Map<String, Value> {
+    let mut query = Map::from_iter([
+        ("name".to_owned(), json!(metric)),
+        ("time".to_owned(), between(start, end)),
+    ]);
+    if let Some(entity) = entity {
+        query.insert("primaryEntityId".to_owned(), json!(entity));
+    }
+    query
+}
+
 /// The metric's average in the minutes before `at`, as the caller reads it; none without data.
 async fn current_value(
     read: Reader<'_>,
@@ -72,19 +97,81 @@ async fn current_value(
         start: at - Duration::minutes(CURRENT_WINDOW_MINUTES),
         end: at,
     };
-    let mut query = Map::from_iter([
-        ("name".to_owned(), json!(metric)),
-        ("time".to_owned(), between(window.start, window.end)),
-    ]);
-    if let Some(entity) = entity {
-        query.insert("primaryEntityId".to_owned(), json!(entity));
-    }
+    let query = metric_query(metric, entity, window.start, window.end);
     let answer = aggregate(read, "Avg", &query, window, Value::Null).await?;
     let values: Vec<f64> = rows_of(&answer, "data")
         .iter()
         .filter_map(|bucket| number(bucket, "value"))
         .collect();
     Ok((!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64))
+}
+
+/// The chart under the verdict: the range expected in the hours before `at`, and what the metric
+/// was. None where no hour of them has a baseline.
+async fn expected_and_actual(
+    read: Reader<'_>,
+    of: MetricOf<'_>,
+    at: DateTime<Utc>,
+    sigmas: f64,
+    window_days: u32,
+) -> Result<Option<ReadWidget>, ToolError> {
+    let start = at - Duration::hours(CHART_HOURS);
+    let analytics = read.analytics()?;
+    let hours = (0..=CHART_HOURS).map(|hours| start + Duration::hours(hours));
+    let baselines = futures::future::try_join_all(
+        hours.map(|hour| hour_baseline(&analytics.client, of, hour, window_days)),
+    )
+    .await?;
+    let bands: Vec<(DateTime<Utc>, (f64, f64))> = (0..=CHART_HOURS * 60 / CHART_MINUTES)
+        .map(|step| start + Duration::minutes(step * CHART_MINUTES))
+        .filter_map(|point| {
+            // The hour of the clock the point is in, counted from the chart's first.
+            let hours = point.timestamp().div_euclid(3600) - start.timestamp().div_euclid(3600);
+            let baseline = baselines.get(usize::try_from(hours).ok()?)?.as_ref()?;
+            let band = baseline.band(sigmas).filter(|_| baseline.is_reliable)?;
+            Some((point, band))
+        })
+        .collect();
+    if bands.is_empty() {
+        return Ok(None);
+    }
+    let edge = |name: &str, pick: fn(&(f64, f64)) -> f64| Series {
+        name: name.to_owned(),
+        points: bands
+            .iter()
+            .map(|(point, band)| (iso(*point), Some(pick(band))))
+            .collect(),
+    };
+    let mut lines = vec![
+        edge("expected high", |band| band.1),
+        edge("expected low", |band| band.0),
+    ];
+    let query = metric_query(of.metric, of.entity_id, start, at);
+    let shown = TimeRange { start, end: at };
+    let points = points_of(&aggregate(read, "Avg", &query, shown, Value::Null).await?);
+    if !points.is_empty() {
+        lines.push(Series {
+            name: "actual".to_owned(),
+            points,
+        });
+    }
+    let mut values = window(start, at);
+    values.push(("sigma", plain_number(sigmas)));
+    values.push(("days", figure(window_days)));
+    Ok(Some(
+        ReadWidget::lines_over_time(
+            &Sentence::of(
+                "{{metric}} vs expected range",
+                vec![("metric", said(of.metric))],
+            ),
+            &lines,
+        )
+        .saying(&Sentence::of(
+            "Hour-of-week baseline (±{{sigma}}σ, {{days}}-day window), {{start}} – {{end}}",
+            values,
+        ))
+        .with("valueLabel", json!(of.metric)),
+    ))
 }
 
 /// `baseline_anomaly`: whether a metric is normal for this hour of the week.
@@ -137,9 +224,16 @@ pub(super) async fn baseline_anomaly(
     let analytics = read.analytics()?;
     let hour = hour_of_week(at);
     let target = CitationTarget::page("Metrics");
+    let mut values = vec![("metric", said(metric)), ("at", moment(at))];
     let label = match entity {
-        Some(entity) => format!("Expected range of {metric} \u{b7} {entity} at {}", iso(at)),
-        None => format!("Expected range of {metric} at {}", iso(at)),
+        Some(entity) => {
+            values.push(("entity", said(entity)));
+            Sentence::of(
+                "Expected range of {{metric}} · {{entity}} at {{at}}",
+                values,
+            )
+        }
+        None => Sentence::of("Expected range of {{metric}} at {{at}}", values),
     };
     let baseline = hour_baseline(&analytics.client, of, at, window_days).await?;
 
@@ -208,11 +302,14 @@ pub(super) async fn baseline_anomaly(
         ("hourOfWeek", json!(hour)),
         ("sensitivity", json!(sensitivity)),
     ];
-    Ok(ToolOutput::of(
-        serialize_rows(&[row], HIDE_ALL),
-        label,
-        target,
-    ))
+    // The chart only shows what the verdict says: without it the verdict still stands.
+    let chart = expected_and_actual(read, of, at, sigmas, window_days)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(error = %error.message, "the chart of a metric's expected range was not read");
+            None
+        });
+    Ok(ToolOutput::of(serialize_rows(&[row], HIDE_ALL), label, target).showing(chart))
 }
 
 #[cfg(test)]

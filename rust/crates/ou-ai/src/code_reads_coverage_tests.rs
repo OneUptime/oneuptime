@@ -108,7 +108,7 @@ fn pure_code_reads_helpers_cover_errors_frames_lists_and_range_caps() {
             redaction_count: 0,
             is_truncated: false,
         },
-        label: "lbl".to_string(),
+        label: "lbl".into(),
         citation_page: Some("Exceptions"),
         file: None,
     }

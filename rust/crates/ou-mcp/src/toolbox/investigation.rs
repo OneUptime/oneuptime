@@ -9,6 +9,8 @@
 //! investigation posted to the record's timeline, which the caller reads.
 
 use ou_ai::investigation_card::{investigation_wait, posted_report_of, SubjectKind};
+use ou_ai::read_widgets::{Column, ReadWidget};
+use ou_ai::setup_actions::words::{list, text as said_as_written, PluralTemplate, Sentence};
 use ou_db_pg::{InteractionProps, PgRow};
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Value};
@@ -19,6 +21,7 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{moment, moment_text, object, pg_table, plain, text, Reader};
 use super::serialize::{serialize_rows, serialize_text, Row, Serialized, HIDE_ALL};
+use super::shown::{cells_with, counted, named};
 use super::ToolOutput;
 use crate::caller::js_trim;
 
@@ -28,17 +31,70 @@ const MAX_RUNS: u32 = 5;
 /// What is said when the arguments name no record, or two.
 const NOT_ONE_SUBJECT: &str = "Error: pass exactly one of incidentId or alertId \u{2014} an investigation belongs to a single incident OR a single alert.";
 
+const RUNS: PluralTemplate = PluralTemplate {
+    one: "{{count}} run",
+    other: "{{count}} runs",
+};
+
+/// What the Dashboard calls a run's status (`AI_READ_AI_RUN_STATUSES`).
+const RUN_STATUSES: [(&str, &str); 8] = [
+    ("Queued", "Queued"),
+    ("Running", "Running"),
+    ("WaitingForApproval", "Waiting for approval"),
+    ("Completed", "Completed"),
+    ("NoFixFound", "No fix found"),
+    ("Error", "Failed"),
+    ("Cancelled", "Cancelled"),
+    ("Stale", "Timed out"),
+];
+
 /// The incident or the alert an investigation is of, as the caller reads it
 /// (`AIInvestigationSubject`).
 struct Subject {
     kind: SubjectKind,
     id: Uuid,
-    /// `Incident #12`, or `Incident <its id>` when it has no number: its label, and how a citation
-    /// names it (`AI_READ_CITATIONS.incident`).
-    label: String,
+    /// `#12`, or its id when it has no number.
+    reference: String,
 }
 
 impl Subject {
+    /// `Incident #12`: how a citation names it (`AI_READ_CITATIONS.incident`).
+    fn name(&self) -> Sentence {
+        let reference = said_as_written(&self.reference);
+        match self.kind {
+            SubjectKind::Incident => {
+                Sentence::of("Incident {{incident}}", vec![("incident", reference)])
+            }
+            SubjectKind::Alert => Sentence::of("Alert {{alert}}", vec![("alert", reference)]),
+        }
+    }
+
+    /// The runs that investigated it, in the table under an answer.
+    fn table(&self, rows: &[Row]) -> ReadWidget {
+        let reference = said_as_written(&self.reference);
+        let title = match self.kind {
+            SubjectKind::Incident => Sentence::of(
+                "AI investigations — Incident {{incident}}",
+                vec![("incident", reference)],
+            ),
+            SubjectKind::Alert => Sentence::of(
+                "AI investigations — Alert {{alert}}",
+                vec![("alert", reference)],
+            ),
+        };
+        let columns = [
+            Column::text("status", "Status"),
+            Column::text("analysisTldr", "TL;DR"),
+            Column::date("startedAt", "Started"),
+            Column::date("completedAt", "Completed"),
+        ];
+        let cells = cells_with(rows, &columns, |key, value| match key {
+            "status" => named(value, &RUN_STATUSES),
+            _ => value.into(),
+        });
+        ReadWidget::table(&title, &columns, cells)
+    }
+
     /// The dashboard's page of the record.
     fn page(&self) -> CitationTarget {
         match self.kind {
@@ -53,21 +109,14 @@ impl Subject {
 }
 
 /// What a tool says when it read nothing, in `label`'s words.
-fn said(
-    text: impl Into<String>,
-    label: impl Into<String>,
-    target: Option<CitationTarget>,
-) -> ToolOutput {
-    ToolOutput {
-        result: Serialized {
-            text: text.into(),
-            row_count: 0,
-            redaction_count: 0,
-            is_truncated: false,
-        },
-        label: label.into(),
-        target,
-    }
+fn said(text: impl Into<String>, label: Sentence, target: Option<CitationTarget>) -> ToolOutput {
+    let nothing = Serialized {
+        text: text.into(),
+        row_count: 0,
+        redaction_count: 0,
+        is_truncated: false,
+    };
+    ToolOutput::of(nothing, label, target)
 }
 
 /// `get_ai_investigation`: the latest runs that investigated one incident or alert, what state
@@ -82,7 +131,7 @@ pub(super) async fn get_ai_investigation(
         _ => {
             return Ok(said(
                 NOT_ONE_SUBJECT,
-                "AI investigation (invalid arguments)",
+                Sentence::plain("AI investigation (invalid arguments)"),
                 None,
             ))
         }
@@ -95,7 +144,7 @@ pub(super) async fn get_ai_investigation(
     let Some(subject) = subject(read, kind, id).await? else {
         return Ok(said(
             format!("Error: {noun} not found (or you do not have access to it)."),
-            "AI investigation (subject not found)",
+            Sentence::plain("AI investigation (subject not found)"),
             None,
         ));
     };
@@ -104,7 +153,10 @@ pub(super) async fn get_ai_investigation(
     let Some(latest) = runs.first() else {
         return Ok(said(
             no_run_words(read, &subject).await,
-            format!("AI investigation for {} (none found)", subject.label),
+            Sentence::of(
+                "AI investigation for {{subject}} (none found)",
+                vec![("subject", list(vec![subject.name()]))],
+            ),
             Some(subject.page()),
         ));
     };
@@ -156,20 +208,20 @@ pub(super) async fn get_ai_investigation(
         ));
     }
     let count = serialized_runs.row_count;
-    let runs_words = match count {
-        1 => "1 run".to_owned(),
-        count => format!("{count} runs"),
+    let answer = Serialized {
+        text: parts.join("\n\n"),
+        row_count: count,
+        redaction_count,
+        is_truncated,
     };
-    Ok(ToolOutput {
-        result: Serialized {
-            text: parts.join("\n\n"),
-            row_count: count,
-            redaction_count,
-            is_truncated,
-        },
-        label: format!("AI investigation for {} ({runs_words})", subject.label),
-        target: Some(subject.page()),
-    })
+    let label = Sentence::of(
+        "AI investigation for {{subject}} ({{runs}})",
+        vec![
+            ("subject", list(vec![subject.name()])),
+            ("runs", counted(RUNS, count)),
+        ],
+    );
+    Ok(ToolOutput::of(answer, label, subject.page()).showing(Some(subject.table(&rows))))
 }
 
 /// The incident or the alert `id`, as the caller reads it (`fetchInvestigationSubject`); none
@@ -179,9 +231,9 @@ async fn subject(
     kind: SubjectKind,
     id: Uuid,
 ) -> Result<Option<Subject>, ToolError> {
-    let (table, number_key, word) = match kind {
-        SubjectKind::Incident => ("Incident", "incidentNumber", "Incident"),
-        SubjectKind::Alert => ("Alert", "alertNumber", "Alert"),
+    let (table, number_key) = match kind {
+        SubjectKind::Incident => ("Incident", "incidentNumber"),
+        SubjectKind::Alert => ("Alert", "alertNumber"),
     };
     let found = read
         .service
@@ -204,7 +256,7 @@ async fn subject(
         Subject {
             kind,
             id,
-            label: format!("{word} {reference}"),
+            reference,
         }
     }))
 }
@@ -309,14 +361,14 @@ async fn no_run_words(read: Reader<'_>, subject: &Subject) -> String {
     match waiting {
         Some(wait) => format!(
             "No AI investigation has started for {} yet: an AI rule makes OneUptime AI wait {} {} after it was created, and investigate it at {} only if it is still open then. If the user wants the investigation now, offer to start it with start_investigation, which starts it at once.",
-            subject.label,
+            subject.name().english(),
             wait.wait_minutes,
             if wait.wait_minutes == 1 { "minute" } else { "minutes" },
             iso(wait.wait_until),
         ),
         None => format!(
             "No AI investigation runs exist for {}. The automatic gates may have skipped it (severity floor, dedupe window, the project's automatic-investigation setting being off, or the daily AI budget). You can offer to start one with start_investigation.",
-            subject.label
+            subject.name().english()
         ),
     }
 }

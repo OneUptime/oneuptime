@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::daily_limits::to_en_us;
 use crate::prompt_text;
+use crate::read_widgets::ReadLabel;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
 // ============================================================================
@@ -1292,7 +1293,7 @@ pub struct PagedToolOutput {
 }
 
 /// Slice returned by `ToolOutputPager::read`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolOutputPage {
     /// Requested text slice.
     pub text: String,
@@ -1305,13 +1306,13 @@ pub struct ToolOutputPage {
     /// Whether additional characters exist beyond `end`.
     pub has_more: bool,
     /// Label of the original tool output.
-    pub label: String,
+    pub label: ReadLabel,
 }
 
 /// A stored output, as the UTF-16 code units JavaScript counts and slices a string in.
 #[derive(Debug, Clone)]
 struct StoredOutput {
-    label: String,
+    label: ReadLabel,
     units: Vec<u16>,
 }
 
@@ -1394,7 +1395,7 @@ impl ToolOutputPager {
     /// Paginates `text`, returning it untouched when `<= page_chars` or storing it under `out-N`.
     pub fn paginate(
         &self,
-        label: impl Into<String>,
+        label: impl Into<ReadLabel>,
         text: &str,
         continuation_hint: Option<&str>,
     ) -> PagedToolOutput {
@@ -1499,7 +1500,7 @@ impl ToolOutputPager {
         let page = self.read(output_id, offset, length)?;
         let header = format!(
             "{} — characters {}–{} of {}",
-            page.label,
+            page.label.text(),
             en_us_count(page.offset),
             en_us_count(page.end),
             en_us_count(page.total_chars)
@@ -1519,7 +1520,7 @@ impl ToolOutputPager {
         Ok((page, text))
     }
 
-    fn store(&self, label: String, units: Vec<u16>) -> String {
+    fn store(&self, label: ReadLabel, units: Vec<u16>) -> String {
         let mut guard = self.inner.lock();
         let id = format!("out-{}", guard.next_id);
         guard.next_id = guard.next_id.saturating_add(1);

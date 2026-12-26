@@ -323,6 +323,7 @@ impl Answer {
                 target: Some(self.target),
                 redaction_count: self.told.redaction_count,
                 is_truncated: self.told.is_truncated,
+                ..ReadDetails::default()
             }),
         }
     }
