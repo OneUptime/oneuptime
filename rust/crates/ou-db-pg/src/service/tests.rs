@@ -3038,6 +3038,37 @@ fn rows_owned_through_another_are_weighed_as_the_sql_weighs_them(
     Ok(())
 }
 
+/// A host's load above twice its cores: twice exactly is not above it, and a host whose load or
+/// cores nobody told is not either.
+#[test]
+fn a_column_is_compared_with_another_of_its_row_times_a_factor(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let above_twice = ScopePredicate::AboveOtherColumnTimes {
+        column: "latestLoadAverage15m".into(),
+        other: "cpuCores".into(),
+        times: 2.0,
+    };
+    let state = InMemoryState::default();
+    let reached = |row: Value| eval_scope_pred(&state, &row_of(row), &above_twice);
+    assert!(reached(
+        json!({ "latestLoadAverage15m": 8.01, "cpuCores": 4 })
+    ));
+    assert!(!reached(
+        json!({ "latestLoadAverage15m": 8, "cpuCores": 4 })
+    ));
+    assert!(!reached(
+        json!({ "latestLoadAverage15m": 8, "cpuCores": null })
+    ));
+    assert!(!reached(json!({ "cpuCores": 4 })));
+
+    let mut binder = crate::query::ParamBinder::new();
+    let sql = above_twice.compile("t0", &mut binder)?;
+    let compared = r#"(t0."latestLoadAverage15m" > $1::float8 * t0."cpuCores")"#;
+    assert_eq!(sql, compared);
+    assert_eq!(binder.into_params(), [crate::query::SqlParam::F64(2.0)]);
+    Ok(())
+}
+
 /// Node's UpdatePermission.checkParentPermission, for a part of a private record: an update
 /// moving it under another private record is held as a create under that record. No part's
 /// own key is any member's to update in the Node release (each is `update: []`), so the rule

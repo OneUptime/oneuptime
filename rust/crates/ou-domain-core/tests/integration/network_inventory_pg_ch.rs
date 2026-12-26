@@ -753,7 +753,8 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     assert_eq!(st, StatusCode::OK, "needs-attention failed: {attn_json}");
     assert_eq!(attn_json["isTruncated"], false);
     assert_eq!(attn_json["hosts"].as_array().map(Vec::len), Some(1));
-    assert_eq!(attn_json["hosts"][0]["id"], aws_host_id.to_string());
+    assert_eq!(attn_json["hosts"][0]["_id"], aws_host_id.to_string());
+    assert_eq!(attn_json["hosts"][0]["latestDiskPercent"], 92.5);
 
     let (st, machine_json) = send_json(
         &app,
@@ -1188,7 +1189,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     assert!(
         attn["hosts"]
             .as_array()
-            .is_some_and(|arr| arr.iter().any(|h| h["id"] == failed_host_id.to_string())),
+            .is_some_and(|arr| arr.iter().any(|h| h["_id"] == failed_host_id.to_string())),
         "expected lowercase collectorConfigStatus='failed' host in needs-attention: {attn}"
     );
 

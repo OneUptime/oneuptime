@@ -208,8 +208,6 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         project_id: PROJ_ID.to_string(),
         hostname: "web-01.prod".to_string(),
         cloud_resource_id: Some("i-012345".to_string()),
-        needs_attention: true,
-        attention_reason: Some("High disk usage".to_string()),
     });
     store.insert_host_log_session(HostLogSessionRecord {
         id: HLOG_1.to_string(),

@@ -577,10 +577,6 @@ pub struct HostRecord {
     pub hostname: String,
     /// Linked cloud resource UUID, if any.
     pub cloud_resource_id: Option<String>,
-    /// Whether the host currently needs attention.
-    pub needs_attention: bool,
-    /// Reason for attention, if any.
-    pub attention_reason: Option<String>,
 }
 
 /// Host log session lines.
