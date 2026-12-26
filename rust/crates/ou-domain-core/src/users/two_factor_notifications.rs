@@ -479,7 +479,7 @@ async fn owner_to_tell(
         state.store.pg_pool().map(|pool| {
             let env = EnvSource::from_process_env().unwrap_or_default();
             let home = public_base_url_of(state);
-            build_live_mail_service(state, pool, &env, state.config.billing_enabled, &home)
+            build_live_mail_service(state, pool, &env, &home)
         })
     });
     let Some(mail) = mail else {

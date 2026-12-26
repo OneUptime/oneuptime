@@ -848,7 +848,7 @@ async fn send_bulk_profile_updated_email(
                 return;
             };
             let env = EnvSource::from_process_env().unwrap_or_default();
-            build_live_mail_service(state, pool, &env, state.config.billing_enabled, &home)
+            build_live_mail_service(state, pool, &env, &home)
         }
     };
     let (subject, message) =

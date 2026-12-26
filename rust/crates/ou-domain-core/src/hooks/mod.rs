@@ -9,6 +9,7 @@
 
 mod cloud_streams;
 mod delete_guards;
+mod hook_mail;
 mod invitation_emails;
 mod invited_name;
 mod invited_phone;
@@ -25,6 +26,7 @@ mod views_timelines;
 
 pub(crate) use cloud_streams::read_cloud_streams_again;
 pub use delete_guards::*;
+pub(crate) use hook_mail::HookMail;
 pub use invitation_emails::SEND_INVITATION_EMAIL_KEY;
 pub use monitor_probe_ties::*;
 pub use monitors_of_devices::*;
@@ -58,7 +60,7 @@ pub(super) use ou_billing::{
     MeteredPlanReportOptions, NewCustomer, ProductType, ServerMeteredPlan, SubscribeToPlan,
     SubscriptionPlans, Trial,
 };
-pub(super) use ou_cache::{CacheBackend, LocalCacheBackend};
+pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_pg::enterprise_features::EnterpriseFeatures;
 pub(super) use ou_db_pg::grant_ceiling::{self, PermissionHolder};
@@ -74,20 +76,12 @@ pub(super) use ou_db_pg::{
 };
 pub(super) use ou_model_hooks::ScheduleRosterRefresherRelay;
 pub(super) use ou_notifications::email_log::EmailAbout;
-pub(super) use ou_notifications::email_service::{
-    EmailSendOptions, MailService, ProviderMailTransports,
-};
-pub(super) use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
-pub(super) use ou_notifications::email_store::PgEmailStore;
-pub(super) use ou_notifications::email_templates::EmailRenderSettings;
+pub(super) use ou_notifications::email_service::{EmailSendOptions, MailService};
 pub(super) use ou_notifications::operator_slack::{
     OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice,
 };
 pub(super) use ou_notifications::project_messaging::{channels_switched, PaidMessagingChannel};
 pub(super) use ou_notifications::sms_or_call_auto_recharge::AutoRechargeChange;
-pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_security::malware_scan::MalwareScanner;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
@@ -369,6 +363,7 @@ pub fn register_model_hooks_with_deps(
     let saas_analytics = Arc::clone(&deps.billing.saas_analytics);
     let operator_slack = deps.billing.operator_slack.clone();
     let cache = deps.billing.cache.clone();
+    let mail = HookMail::of_the_server(deps.enterprise_features.clone(), cache.clone());
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
@@ -388,16 +383,21 @@ pub fn register_model_hooks_with_deps(
     registry.register_additional("UserPush", Arc::new(crate::users::PushDeviceHooks))?;
     registry.register_additional(
         "User",
-        Arc::new(AccountEmailHooks::default().with_operator_slack(operator_slack)),
+        Arc::new(
+            AccountEmailHooks::default()
+                .with_operator_slack(operator_slack)
+                .with_hook_mail(mail.clone()),
+        ),
     )?;
     registry.register_additional(
         "UserNotificationRule",
-        Arc::new(UserNotificationRuleAdminEmailHooks::default()),
+        Arc::new(UserNotificationRuleAdminEmailHooks::default().with_hook_mail(mail.clone())),
     )?;
     registry.register_additional("MonitorProbe", Arc::new(MonitorProbeTieFollowUpHooks))?;
     registry.register_additional("Monitor", Arc::new(NewMonitorTieHooks))?;
     registry.register_additional("Monitor", Arc::new(MonitorsOfDevicesHooks))?;
     let mut team_member_hooks = TeamMemberHooks::default()
+        .with_hook_mail(mail)
         .with_permissions(deps.permissions.clone())
         .with_schedule_roster_refresher(deps.schedule_roster_refresher)
         .with_public_note_approver_reconciler(deps.public_note_approver_reconciler);

@@ -32,7 +32,7 @@ pub(crate) const SCIM_FEATURE: &str = "scim";
 pub struct TeamMemberHooks {
     pub(super) billing_enabled: Option<bool>,
     pub(super) permissions: PermissionRefreshRelay,
-    pub(super) mail_service: Option<Arc<MailService>>,
+    pub(super) mail: HookMail,
     pub(super) message_limits: Option<Arc<MessageLimits>>,
     pub(super) invitation_windows: Option<Arc<dyn ChallengeStore>>,
     pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
@@ -44,7 +44,7 @@ impl std::fmt::Debug for TeamMemberHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TeamMemberHooks")
             .field("billing_enabled", &self.billing_enabled)
-            .field("has_mail_service", &self.mail_service.is_some())
+            .field("mail", &self.mail)
             .field("has_message_limits", &self.message_limits.is_some())
             .field("has_invitation_windows", &self.invitation_windows.is_some())
             .field(
@@ -79,7 +79,13 @@ impl TeamMemberHooks {
     /// Attaches an explicit [`MailService`] for sending team invitation emails (used by
     /// tests and callers wiring a custom transport).
     pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
-        self.mail_service = Some(mail_service);
+        self.mail = HookMail::given(mail_service);
+        self
+    }
+
+    /// Sends invitations with what `mail` names.
+    pub(super) fn with_hook_mail(mut self, mail: HookMail) -> Self {
+        self.mail = mail;
         self
     }
 
@@ -153,47 +159,6 @@ pub(crate) fn hook_home_url(env: &EnvSource) -> String {
         .get_non_empty("HOST")
         .unwrap_or_else(|| "localhost".to_string());
     format!("{protocol}://{}", host.trim_end_matches('/'))
-}
-
-/// What sends the emails of hooks, with the server's own email settings.
-pub(crate) fn build_hook_mail_service(
-    pool: &PgPool,
-    encryption_secret: &str,
-    billing_enabled: bool,
-    env: &EnvSource,
-    home_url: &str,
-) -> Arc<MailService> {
-    let pg_cfg = PgServiceConfig {
-        encryption_secret: encryption_secret.to_string(),
-        ..PgServiceConfig::without_key()
-    };
-    let pg_service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        pg_cfg,
-    ));
-    let store = Arc::new(PgEmailStore::new(pg_service));
-    let transports = Arc::new(ProviderMailTransports::new(
-        Arc::new(LocalCacheBackend::new(16)),
-        EgressPolicy::new(true),
-    ));
-    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-        .iter()
-        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-        .collect();
-    let env_reading = read_server_email_environment(&values);
-    let render_settings = EmailRenderSettings {
-        branding: None,
-        is_billing_enabled: billing_enabled,
-        server_support_email: None,
-        year: None,
-    };
-    Arc::new(MailService::new(
-        store,
-        transports,
-        env_reading,
-        render_settings,
-        format!("{home_url}/admin"),
-    ))
 }
 
 pub(super) struct TeamMemberUpdateCarry {

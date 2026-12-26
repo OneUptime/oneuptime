@@ -51,6 +51,7 @@ mod custom_notification_channels_pg;
 mod device_monitors_pg;
 mod discovered_devices_pg;
 mod discovery_scan_run_pg;
+mod emails_of_hooks_pg;
 mod file_access_pg;
 mod file_uploads;
 mod github_connect_state_valkey;
