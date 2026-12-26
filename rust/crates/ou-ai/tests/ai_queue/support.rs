@@ -20,6 +20,8 @@ pub(crate) type TestResult = Result<(), Failure>;
 pub(crate) struct AiSays {
     /// What stops automatic work altogether.
     pub(crate) blocker: Mutex<Option<&'static str>>,
+    /// What stops it on an LLM provider that a rule picked, when that is something else.
+    pub(crate) blocker_of_a_pick: Mutex<Option<Option<&'static str>>>,
     /// What stops one more run from being queued.
     pub(crate) skip: Mutex<Option<QueueingSkip>>,
 }
@@ -37,9 +39,13 @@ impl ProjectLlm for AiSays {
     async fn automatic_work_blocker(
         &self,
         _project_id: Uuid,
-        _llm_provider_id: Option<Uuid>,
+        llm_provider_id: Option<Uuid>,
     ) -> Result<Option<&'static str>, DbError> {
-        Ok(*self.blocker.lock())
+        let of_the_pick = *self.blocker_of_a_pick.lock();
+        Ok(match of_the_pick.filter(|_| llm_provider_id.is_some()) {
+            Some(blocker) => blocker,
+            None => *self.blocker.lock(),
+        })
     }
 
     async fn queueing_must_skip(

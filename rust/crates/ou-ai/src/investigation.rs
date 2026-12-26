@@ -26,6 +26,7 @@ use crate::governance::{
     AIAgentRunLimits, AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::incident_follow_up::{check_again_if_due, why_again, WhyAgain};
 use crate::insight_triage::{code_repositories_of_triage, insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
 use crate::investigation_context::{self, log_stall, RunSubject};
@@ -41,12 +42,12 @@ use crate::investigation_recording::{
     InvestigationRecordedToolDefinition, InvestigationRecorder, InvestigationRecordingInputs,
     InvestigationRecordingRunLimits,
 };
-use crate::investigation_report::{build_branded_report, ReportCitation};
+use crate::investigation_report::{build_branded_report, with_lead, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_context};
-use crate::root_cause_post::post_root_cause;
+use crate::root_cause_post::{post_root_cause, RootCauseNews};
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::hand_off_settled_investigation;
@@ -465,6 +466,8 @@ struct Briefing {
     additional_instructions: Option<String>,
     offered_tools: Vec<String>,
     extra_tools: Vec<InvestigationRecordedToolDefinition>,
+    /// Why its incident is checked again, of a second investigation.
+    again: Option<WhyAgain>,
 }
 
 impl Briefing {
@@ -519,6 +522,7 @@ async fn brief(
             .collect();
     // What of its infrastructure an incident's or alert's run can look at directly.
     let mut linked_access: Vec<String> = Vec::new();
+    let again = why_again(&services.pool, run, activity).await;
     let (persona, context) = if run.subject_kind == "security_case" {
         let context = load_security_case(&services.pool, run.project_id, run.subject_id)
             .await
@@ -581,6 +585,9 @@ async fn brief(
             }
             linked_access = starting.instructions;
         }
+        if let Some(again) = &again {
+            context = format!("{}\n{context}", again.context());
+        }
         (INVESTIGATION_PERSONA, context)
     };
     let mut system = format!(
@@ -608,6 +615,7 @@ async fn brief(
         additional_instructions,
         offered_tools,
         extra_tools,
+        again,
     }))
 }
 
@@ -938,6 +946,7 @@ pub async fn run_agentic_investigation(
         subject_id,
         run.llm_provider_id,
         fix_subject,
+        briefing.again.as_ref(),
         covered.as_deref(),
         completed_at,
         &report,
@@ -951,6 +960,9 @@ pub async fn run_agentic_investigation(
     let settled = hand_off_settled_investigation(pool, run_id)
         .await
         .is_some_and(|outcome| outcome.settled_waiting_decision);
+    if subject_kind == "incident" {
+        check_again_if_due(services, project_id, run_id).await;
+    }
     Ok(executed(
         run_id,
         report,
@@ -1032,6 +1044,7 @@ async fn finalize_and_post_investigation_report(
     subject_id: Uuid,
     llm_provider_id: Option<Uuid>,
     fix_subject: Option<FixSubject>,
+    again: Option<&WhyAgain>,
     covered: Option<&CoveredAlerts>,
     completed_at: DateTime<Utc>,
     report: &str,
@@ -1129,15 +1142,19 @@ async fn finalize_and_post_investigation_report(
             .await;
     }
 
-    // The report as it is posted, kept and shown: the heading, the analysis, the note of a
-    // limit that stopped the run, the evidence it checked (Node's `buildBrandedMarkdown`).
-    let posted = build_branded_report(
+    // The report as it is posted, kept and shown: the heading, why it was written when it is not
+    // the first, the analysis, the note of a limit that stopped the run, the evidence it checked
+    // (Node's `buildBrandedMarkdown`).
+    let mut posted = build_branded_report(
         report,
         result.stop_note.as_deref(),
         citations,
         result.tool_call_count,
         Some(result.model_name.as_str()),
     );
+    if let Some(again) = again {
+        posted = with_lead(&posted, &again.report_lead());
+    }
     if subject_kind == "insight" {
         if let Err(error) = keep_triage(pool, subject_id, report, &posted).await {
             tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
@@ -1151,7 +1168,10 @@ async fn finalize_and_post_investigation_report(
             run_id,
             &posted,
             completed_at,
-            confidence.is_none_or(Confidence::is_told_in_channels),
+            RootCauseNews {
+                is_told_in_channels: confidence.is_none_or(Confidence::is_told_in_channels),
+                is_second_look: again.is_some(),
+            },
         )
         .await;
         if let InvestigationSubject::Incident(incident_id) = subject {
