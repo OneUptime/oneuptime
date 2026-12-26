@@ -688,8 +688,8 @@ impl FixProductionSideEffectGuard {
     }
 
     /// The exception types first seen in the deployed version since a little before the
-    /// deploy, the most frequent first, leaving out the fix's own exception
-    /// (`readNewExceptionTypes`).
+    /// deploy, the most frequent first, leaving out the fix's own exception and those merged
+    /// into another one (`readNewExceptionTypes`).
     pub async fn read_new_exception_types(
         &self,
         project_id: Uuid,
@@ -704,6 +704,8 @@ impl FixProductionSideEffectGuard {
                FROM "TelemetryException"
                WHERE "projectId" = $1 AND "primaryEntityId" = $2 AND "firstSeenInRelease" = $3
                  AND "firstSeenAt" >= $4 AND "firstSeenAt" <= $5 AND "deletedAt" IS NULL
+                 AND "mergedIntoTelemetryExceptionId" IS NULL
+                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
                ORDER BY "occuranceCount" DESC
                LIMIT $6"#,
         )

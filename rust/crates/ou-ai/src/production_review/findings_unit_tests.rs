@@ -549,7 +549,7 @@ async fn exceptions_and_incidents_are_read_from_the_projects_rows(
                VALUES ('{GROUP}', 1, '{PROJECT}', '{CHECKOUT}', 'TypeError', $${trace}$$, 'fp-1', 52000, now() - interval '2 days', now() - interval '2 hours', true, false, NULL),
                       ('{}', 1, '{PROJECT}', '{CHECKOUT}', 'RangeError', $${server_trace}$$, 'fp-2', 9, now() - interval '2 days', now() - interval '2 hours', false, false, NULL),
                       ('{}', 1, '{PROJECT}', '{CHECKOUT}', 'TypeError', $${trace}$$, 'fp-3', 99999, now() - interval '2 days', now() - interval '2 hours', false, true, NULL),
-                      ('{}', 1, '{PROJECT}', '{CHECKOUT}', 'TypeError', 'merged', 'fp-merged', 3, now() - interval '20 days', now() - interval '20 days', false, false, '{GROUP}'),
+                      ('{}', 1, '{PROJECT}', '{CHECKOUT}', 'TypeError', $${trace}$$, 'fp-merged', 5, now() - interval '20 days', now() - interval '2 hours', false, false, '{GROUP}'),
                       ('{}', 1, '{PROJECT}', '{OTHER}', 'TypeError', $${trace}$$, 'fp-4', 77777, now() - interval '2 days', now() - interval '2 hours', false, false, NULL);"#,
             Uuid::new_v4(),
             Uuid::new_v4(),
@@ -694,6 +694,29 @@ async fn exceptions_and_incidents_are_read_from_the_projects_rows(
             .first()
             .map(|exception| (exception.occurrences, exception.is_window_count)),
         Some((52000, false))
+    );
+    // Of a service with source maps every exception is read, but for the archived ones and those
+    // merged into another.
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId",
+               "serviceVersion", "bundlePath")
+           VALUES ($1, 1, $2, $3, '1.0.0', 'app.js')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(CHECKOUT)
+    .execute(&pool)
+    .await?;
+    let month_ago = now - chrono::Duration::days(30);
+    let groups = reads
+        .read_groups(PROJECT, &changed, &[], &[CHECKOUT], month_ago)
+        .await?;
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| group.fingerprint.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("fp-1"), Some("fp-2")]
     );
     // A read that fails is no list at all, and says the part is unread.
     pool.close().await;
