@@ -16,6 +16,8 @@ pub(super) use chrono::{
     Utc,
 };
 pub(super) use ou_tz::Tz;
+use ou_wire::RESTRICTION_TYPE_KEYS_IN_ANSWERS;
+use serde::ser::SerializeMap as _;
 pub(super) use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub(super) use std::collections::{BTreeMap, HashSet};
 
@@ -211,7 +213,8 @@ impl WeeklyRestriction {
 }
 
 /// Restriction configuration supporting both `restrictionType` and legacy misspelled
-/// `restictionType` on deserialize, and emitting **both** in JSON until June 2027 deprecation.
+/// `restictionType` on deserialize, and emitting its type under each of
+/// [`RESTRICTION_TYPE_KEYS_IN_ANSWERS`] in JSON.
 ///
 /// Its JSON is this crate's own, not the column Node stores: Node wraps it as
 /// `{"_type":"RestrictionTimes","value":{...}}` and holds each time of day as a
@@ -241,25 +244,15 @@ struct RestrictionTimesWireIn {
     weekly_restriction_times: Vec<WeeklyRestriction>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RestrictionTimesWireOut<'a> {
-    restriction_type: RestrictionType,
-    #[serde(rename = "restictionType")]
-    legacy_restiction_type: RestrictionType,
-    day_restriction_times: &'a Option<DailyRestriction>,
-    weekly_restriction_times: &'a [WeeklyRestriction],
-}
-
 impl Serialize for RestrictionTimes {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let wire = RestrictionTimesWireOut {
-            restriction_type: self.restriction_type,
-            legacy_restiction_type: self.restriction_type,
-            day_restriction_times: &self.day_restriction_times,
-            weekly_restriction_times: &self.weekly_restriction_times,
-        };
-        wire.serialize(serializer)
+        let mut wire = serializer.serialize_map(None)?;
+        for key in RESTRICTION_TYPE_KEYS_IN_ANSWERS {
+            wire.serialize_entry(key, &self.restriction_type)?;
+        }
+        wire.serialize_entry("dayRestrictionTimes", &self.day_restriction_times)?;
+        wire.serialize_entry("weeklyRestrictionTimes", &self.weekly_restriction_times)?;
+        wire.end()
     }
 }
 

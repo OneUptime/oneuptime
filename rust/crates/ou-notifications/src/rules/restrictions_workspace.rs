@@ -329,9 +329,9 @@ impl RestrictionTimes {
             weekly_restriction_times,
         })
     }
-    /// Serialize for API responses (includes both `restrictionType` and legacy `restictionType`).
+    /// Serialize for API responses (its type under each of [`RESTRICTION_TYPE_KEYS_IN_ANSWERS`]).
     pub fn to_api_json(&self) -> Value {
-        self.to_json(&[RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY])
+        self.to_json(&RESTRICTION_TYPE_KEYS_IN_ANSWERS)
     }
 
     /// Serialize for database storage (canonical `restrictionType` key alone).
