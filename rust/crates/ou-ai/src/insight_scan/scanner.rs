@@ -3,13 +3,16 @@
 //! The projects are gone through in id order, [`INSIGHT_SCAN_CONCURRENCY`] at a time, from
 //! after the last project the previous run started (its cursor, kept a day in the cache) round
 //! to it, and no project is started once the run is out of time: a large server is gone round
-//! over several runs, each project once a round.
+//! over several runs, each project once a round. Where a run got to is kept at that moment, not
+//! once the projects it still looks at are done: one of them may take longer than the run has.
 
 use std::collections::HashSet;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures::future::{select, Either};
 use futures::stream::{self, StreamExt};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::ClickHouseClient;
@@ -75,6 +78,9 @@ pub const INSIGHT_SCAN_CURSOR_KEY: &str = "ai-insight-scan-cursor";
 
 /// How long the cursor is kept.
 pub const INSIGHT_SCAN_CURSOR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How often a run looks whether it is out of time while the projects it started are looked at.
+const TIME_CHECK: Duration = Duration::from_secs(1);
 
 /// The Profiles lane's look: once an hour (`TELEMETRY_AI_LANES.Profile.scanEveryMinutes`).
 pub const PROFILE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
@@ -312,9 +318,28 @@ impl std::fmt::Debug for InsightScanner {
 }
 
 struct RoundState {
+    /// Where the previous run stopped.
+    start_after: Option<Uuid>,
+    /// The last project this run started, in id order.
     last_started: Option<Uuid>,
+    /// It stopped before every project was reached.
     stopped: bool,
+    /// Where it got to is in the cache, for the next run.
+    is_place_kept: bool,
     summary: InsightScanSummary,
+}
+
+impl RoundState {
+    /// Whether the run starts `project`, the next in id order; it stops once it is out of time.
+    fn starts(&mut self, project: &ScannedProject, out_of_time: &dyn Fn() -> bool) -> bool {
+        if self.stopped || out_of_time() {
+            self.stopped = true;
+            return false;
+        }
+        // Every project before it has started too.
+        self.last_started = Some(project.id);
+        true
+    }
 }
 
 impl InsightScanner {
@@ -394,30 +419,76 @@ impl InsightScanner {
         let run_started_at = Utc::now();
         let start_after = self.read_cursor().await;
         let round = Mutex::new(RoundState {
+            start_after,
             last_started: None,
             stopped: false,
+            is_place_kept: false,
             summary: InsightScanSummary::default(),
         });
+        let scan = pin!(self.go_round(&round, out_of_time, run_started_at));
+        let time = pin!(self.keep_place_once_out_of_time(&round, out_of_time));
+        if let Either::Right(((), scan)) = select(scan, time).await {
+            scan.await;
+        }
+
+        let mut summary = round.lock().summary.clone();
+        summary.stopped_early = round.lock().stopped;
+        if summary.stopped_early {
+            self.keep_place(&round).await;
+        } else {
+            // Every project was reached: the next run starts from the top.
+            self.save_cursor(None).await;
+        }
+        summary
+    }
+
+    /// Goes through the projects after the last one that the previous run started, then through
+    /// those before it, until every one was started or the run stops.
+    async fn go_round(
+        &self,
+        round: &Mutex<RoundState>,
+        out_of_time: &(dyn Fn() -> bool + Send + Sync),
+        run_started_at: DateTime<Utc>,
+    ) {
+        let start_after = round.lock().start_after;
         let passes = match start_after {
             Some(cursor) => vec![(Some(cursor), None), (None, Some(cursor))],
             None => vec![(None, None)],
         };
         for (after, before) in passes {
-            self.scan_pass(after, before, &round, out_of_time, run_started_at)
+            self.scan_pass(after, before, round, out_of_time, run_started_at)
                 .await;
             if round.lock().stopped {
-                let cursor = round.lock().last_started.or(start_after);
-                self.save_cursor(cursor).await;
-                let mut summary = round.lock().summary.clone();
-                summary.stopped_early = true;
-                return summary;
+                return;
             }
         }
+    }
 
-        // Every project was reached: the next run starts from the top.
-        self.save_cursor(None).await;
-        let summary = round.lock().summary.clone();
-        summary
+    /// Keeps the place as soon as the run is out of time. The projects it still looks at may
+    /// never be done, and the job is then dropped with them; the next run goes on after them.
+    async fn keep_place_once_out_of_time(
+        &self,
+        round: &Mutex<RoundState>,
+        out_of_time: &(dyn Fn() -> bool + Send + Sync),
+    ) {
+        while !out_of_time() {
+            tokio::time::sleep(TIME_CHECK).await;
+        }
+        self.keep_place(round).await;
+    }
+
+    /// Keeps where a run that starts no further project got to: the last project it started, or
+    /// where it began itself (Node's `stopRound`).
+    async fn keep_place(&self, round: &Mutex<RoundState>) {
+        let place = {
+            let state = round.lock();
+            if state.is_place_kept {
+                return;
+            }
+            state.last_started.or(state.start_after)
+        };
+        self.save_cursor(place).await;
+        round.lock().is_place_kept = true;
     }
 
     async fn scan_pass(
@@ -457,16 +528,9 @@ impl InsightScanner {
 
             stream::iter(to_scan)
                 .for_each_concurrent(INSIGHT_SCAN_CONCURRENCY, |project| async move {
-                    {
-                        let mut state = round.lock();
-                        if state.stopped || out_of_time() {
-                            state.stopped = true;
-                            return;
-                        }
-                        // Started in id order: every project before it has started too.
-                        if state.last_started.is_none_or(|last| project.id > last) {
-                            state.last_started = Some(project.id);
-                        }
+                    if !round.lock().starts(&project, out_of_time) {
+                        self.keep_place(round).await;
+                        return;
                     }
                     let summary = self
                         .scan_project_in_run(&project, run_started_at, out_of_time)
