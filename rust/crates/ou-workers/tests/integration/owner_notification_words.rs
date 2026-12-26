@@ -1898,7 +1898,7 @@ async fn an_alerts_events_are_told_in_nodes_words_and_a_flapping_condition_is_ca
         true,
     )
     .await?;
-    state_change(
+    let change = state_change(
         &pool,
         "AlertStateTimeline",
         project_id,
@@ -1910,12 +1910,27 @@ async fn an_alerts_events_are_told_in_nodes_words_and_a_flapping_condition_is_ca
         false,
     )
     .await?;
+    // As a change by hand is stored: with a link to the person who made it.
+    sqlx::query(r#"UPDATE "AlertStateTimeline" SET "rootCause" = $2 WHERE "_id" = $1"#)
+        .bind(change)
+        .bind("Alert state created by [Bo Kim](https://ou.test/dashboard/p1/users/u1)")
+        .execute(&pool)
+        .await?;
     run_job(&deps, "AlertOwner:SendStateChangeEmail").await?;
     let sent = mail.take_sent();
     let email = email_titled(&sent, "ana@acme.test", "[Resolved Alert #3] - CPU high")?;
     assert!(email
         .html
         .contains("Resolved · Checkout API · Was Firing for 4"));
+    let (_, cause) = email
+        .html
+        .split_once("Root Cause:")
+        .ok_or("the email has a row for the cause")?;
+    let (cause, _) = cause
+        .split_once("Duration in Previous State:")
+        .ok_or("the cause is told before how long it was Firing")?;
+    assert!(cause.contains("Alert state created by"), "{cause}");
+    assert!(cause.contains(">Bo Kim</a>"), "{cause}");
     let (texts, _) = texts_and_calls(&pool, project_id).await?;
     assert!(texts.contains(&node_sms(
         "Alert #3 (CPU high) - state changed from Firing to Resolved."

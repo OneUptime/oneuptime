@@ -2297,6 +2297,140 @@ async fn a_record_a_workflow_moves_is_audited_with_what_it_ran_as() -> TestResul
     Ok(())
 }
 
+/// Whoever moves a record on without a word why is named as the cause: in its state timeline,
+/// and in its feed. A cause that was given stays, and a change nobody made names nobody.
+#[test]
+fn a_state_change_by_hand_says_who_made_it_pg() -> TestResult {
+    on_a_deep_stack(a_state_change_by_hand_says_who_made_it)
+}
+
+async fn a_state_change_by_hand_says_who_made_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let p = seed_project(&pool).await?;
+    let service = &build_service(&pool)?;
+    let project = p.project_id;
+    let (alice, root) = (owner_props(p.user_a, project), InteractionProps::root());
+    let mut by_key = root.clone();
+    by_key.api_key_id = Some(Uuid::new_v4().to_string());
+    by_key.api_key_name = Some("Deploys".to_string());
+    let create = async |name: &str, data: Value, props: &InteractionProps| -> TestResult<PgRow> {
+        let mut data = obj(data);
+        data.insert("projectId".to_string(), json!(project));
+        let created = service
+            .create(table(name)?, data, props, Vec::new())
+            .await?;
+        Ok(created.record)
+    };
+    let person =
+        |name: &str, id: Uuid| format!("[{name}](http://localhost/dashboard/{project}/users/{id})");
+    let of_incidents = (
+        "incidentStateId",
+        [p.inc_ack, p.inc_investigating, p.inc_resolved, p.inc_closed],
+    );
+    // A record only moves on in the order of its states, so alerts get one after Closed.
+    let alert_reviewed = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+               "isCreatedState", "isAcknowledgedState", "isResolvedState")
+           VALUES ($1, 1, $2, 'Reviewed', '#10b981', 5, FALSE, FALSE, FALSE)"#,
+    )
+    .bind(alert_reviewed)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let of_alerts = (
+        "alertStateId",
+        [
+            p.alert_ack,
+            p.alert_resolved,
+            p.alert_closed,
+            alert_reviewed,
+        ],
+    );
+    for (record, severity, record_key, (state_key, states), said) in [
+        (
+            "Incident",
+            json!({ "incidentSeverityId": p.sev_high }),
+            "incidentId",
+            of_incidents,
+            "Incident state created by",
+        ),
+        (
+            "Alert",
+            json!({ "alertSeverityId": p.alert_sev_high }),
+            "alertId",
+            of_alerts,
+            "Alert state created by",
+        ),
+        (
+            "IncidentEpisode",
+            json!({}),
+            "incidentEpisodeId",
+            of_incidents,
+            "Episode state created by",
+        ),
+        (
+            "AlertEpisode",
+            json!({}),
+            "alertEpisodeId",
+            of_alerts,
+            "Episode state created by",
+        ),
+    ] {
+        let mut data = obj(severity);
+        data.insert("title".to_string(), json!("Checkout is down"));
+        let id = id_of(&create(record, Value::Object(data), &root).await?)?;
+        let given = "Failed over to the **second** site.";
+        let mut causes = Vec::new();
+        for (state, by, extra) in [
+            (states[0], &alice, json!({})),
+            // As a chat button or the link of a page writes it.
+            (states[1], &root, json!({ "createdByUserId": p.user_b })),
+            (states[2], &alice, json!({ "rootCause": given })),
+            (states[3], &by_key, json!({})),
+        ] {
+            let mut data = obj(extra);
+            data.insert(record_key.to_string(), json!(id));
+            data.insert(state_key.to_string(), json!(state));
+            let timeline = format!("{record}StateTimeline");
+            let row = id_of(&create(&timeline, Value::Object(data), by).await?)?;
+            let cause: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "rootCause" FROM "{timeline}" WHERE "_id" = $1"#
+            )))
+            .bind(row)
+            .fetch_one(&pool)
+            .await?;
+            causes.push(cause);
+        }
+        let by_alice = format!("{said} {}", person("Alice", p.user_a));
+        let by_bob = format!("{said} {}", person("Bob", p.user_b));
+        assert_eq!(
+            causes,
+            [
+                Some(by_alice.clone()),
+                Some(by_bob.clone()),
+                Some(given.to_string()),
+                None
+            ],
+            "{record}"
+        );
+        let in_feed: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "moreInformationInMarkdown" FROM "{record}Feed"
+               WHERE "{record_key}" = $1 AND "moreInformationInMarkdown" LIKE '**Cause:**%'
+               ORDER BY "createdAt", "_id""#
+        )))
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            in_feed,
+            [by_alice, by_bob, given.to_string()].map(|cause| format!("**Cause:**\n\n{cause}")),
+            "{record}"
+        );
+    }
+    Ok(())
+}
+
 // ============================================================================
 // #14419: Node-parity grouping (waiting buffer, criteria, suppress) & member hooks
 // ============================================================================
