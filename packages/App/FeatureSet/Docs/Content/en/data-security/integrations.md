@@ -110,6 +110,9 @@ A store with no owners can get them from OneUptime AI. It reads what already poi
 - **Data Security Issue → On Create** runs when an issue opens for the first time. Read its severity in an **If / Else** block, and post Critical ones to a channel or open a ticket in your tracker.
 - **Data Security Issue → On Update**, with **Fields to watch** set to its status, runs when an issue is resolved, accepted or opens again.
 - **Data Store → On Create** runs when discovery finds a store, for example to tell a team about every new bucket.
+- **Data Store → On Update**, with **Exposure** and **Sensitivity** under **Fields to watch**, runs when OneUptime finds that a store is public now, or holds more sensitive data than before. Watch **Archived** to hear that a store is gone from your cloud, or back.
+
+OneUptime looks at each store again and again. What moves with every look starts only a workflow that watches that very field: when the store was last seen, read, scanned or used, when it is scanned next, how much it holds, and when its tables were last collected, how many there were and what was left out. A workflow without **Fields to watch** runs for every other change.
 
 See [Workflow Triggers](/docs/workflows/triggers) for the fields each trigger passes on.
 

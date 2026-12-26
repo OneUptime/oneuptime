@@ -110,6 +110,9 @@ Un magasin sans propriétaire peut en recevoir de OneUptime AI. Il lit ce qui d�
 - **Problème de sécurité des données → À la création** s'exécute quand un problème s'ouvre pour la première fois. Lisez sa gravité dans un bloc **Si / Sinon**, et publiez ceux de gravité Critique dans un canal ou ouvrez un ticket dans votre outil de suivi.
 - **Problème de sécurité des données → À la mise à jour**, avec **Champs à surveiller** réglé sur son statut, s'exécute quand un problème est résolu, accepté ou s'ouvre à nouveau.
 - **Magasin de données → À la création** s'exécute quand la découverte trouve un magasin de données, par exemple pour informer une équipe de chaque nouveau bucket.
+- **Magasin de données → À la mise à jour**, avec **Exposition** et **Sensibilité** sous **Champs à surveiller**, s'exécute quand OneUptime constate qu'un magasin de données est désormais public, ou qu'il contient des données plus sensibles qu'avant. Surveillez **Archivé** pour savoir qu'un magasin de données a disparu de votre cloud, ou qu'il est de retour.
+
+OneUptime examine chaque magasin de données encore et encore. Ce qui change à chaque passage ne déclenche qu'un flux de travail qui surveille précisément ce champ : quand le magasin de données a été vu, lu, analysé ou utilisé pour la dernière fois, quand il sera analysé de nouveau, combien il contient, et quand ses tables ont été collectées pour la dernière fois, combien il y en avait et ce qui a été laissé de côté. Un flux de travail sans **Champs à surveiller** s'exécute pour toute autre modification.
 
 Voir [Déclencheurs de flux de travail](/docs/workflows/triggers) pour les champs que transmet chaque déclencheur.
 

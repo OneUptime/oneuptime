@@ -110,6 +110,9 @@ Um repositório sem proprietários pode recebê-los do OneUptime AI. Ele lê o q
 - **Problema de segurança de dados → Ao criar** roda quando um problema abre pela primeira vez. Leia a gravidade dele em um bloco **Se / Senão**, e publique os Críticos em um canal ou abra um ticket no seu rastreador.
 - **Problema de segurança de dados → Ao atualizar**, com **Campos a observar** definido como o status dele, roda quando um problema é resolvido, aceito ou abre de novo.
 - **Repositório de dados → Ao criar** roda quando o Discovery encontra um repositório, por exemplo para avisar uma equipe sobre cada bucket novo.
+- **Repositório de dados → Ao atualizar**, com **Exposição** e **Sensibilidade** em **Campos a observar**, roda quando o OneUptime descobre que um repositório agora é público, ou que guarda dados mais sensíveis do que antes. Observe **Arquivado** para saber que um repositório sumiu da sua nuvem, ou que voltou.
+
+O OneUptime examina cada repositório repetidamente. O que muda a cada passagem inicia apenas um fluxo de trabalho que observa exatamente aquele campo: quando o repositório foi visto, lido, varrido ou usado pela última vez, quando será varrido de novo, quanto ele guarda, e quando as tabelas dele foram coletadas pela última vez, quantas eram e o que ficou de fora. Um fluxo de trabalho sem **Campos a observar** roda para qualquer outra alteração.
 
 Veja [Gatilhos de fluxo de trabalho](/docs/workflows/triggers) para os campos que cada gatilho repassa.
 

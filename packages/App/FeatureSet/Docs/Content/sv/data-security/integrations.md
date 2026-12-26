@@ -110,6 +110,9 @@ Ett datalager utan ägare kan få dem från OneUptime AI. Den läser det som red
 - **Datasäkerhetsproblem → Vid skapande** körs när ett problem öppnas för första gången. Läs dess allvarlighetsgrad i ett block av typen **Om / Annars**, och posta kritiska problem i en kanal eller öppna en ticket i ditt ärendesystem.
 - **Datasäkerhetsproblem → Vid uppdatering**, med **Fält att bevaka** inställt på dess status, körs när ett problem löses, accepteras eller öppnas igen.
 - **Datalager → Vid skapande** körs när upptäckten hittar ett datalager, till exempel för att berätta för ett team om varje ny bucket.
+- **Datalager → Vid uppdatering**, med **Exponering** och **Känslighet** under **Fält att bevaka**, körs när OneUptime ser att ett datalager nu är offentligt, eller att det innehåller känsligare data än förut. Bevaka **Arkiverad** för att få veta att ett datalager är borta från ditt moln, eller är tillbaka.
+
+OneUptime går igenom varje datalager om och om igen. Det som ändras vid varje genomgång startar bara ett arbetsflöde som bevakar just det fältet: när datalagret senast sågs, lästes, skannades eller användes, när det skannas nästa gång, hur mycket det innehåller, och när dess tabeller senast samlades in, hur många de var och vad som utelämnades. Ett arbetsflöde utan **Fält att bevaka** körs för alla andra ändringar.
 
 Se [Utlösare för arbetsflöden](/docs/workflows/triggers) för de fält som varje utlösare skickar vidare.
 

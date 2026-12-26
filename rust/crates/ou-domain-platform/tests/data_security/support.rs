@@ -10,12 +10,14 @@ use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
 use ou_ai::ProjectLlm;
-use ou_base_api::InMemoryAuthResolver;
+use ou_base_api::{InMemoryAuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::CodeHostTransport;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, WorkflowTriggerEmitter,
+};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::data_security::ai::executor::DataSecurityAiExecutor;
@@ -38,7 +40,8 @@ use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
-use ou_workers::ExecutorDeps;
+use ou_workers::{ExecutorDeps, PgQueueBackend};
+use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -146,6 +149,36 @@ impl MailTransports for Transports {
     }
 }
 
+/// The records' service of a server on `pool`, with the hooks the server registers. Its writes
+/// start workflows by `workflow_emitter`, or none.
+fn records_of(
+    pool: &PgPool,
+    workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>>,
+) -> TestResult<Arc<PgService>> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None)
+            .with_dashboard_url(DashboardUrl::new(true, "app.example.com")),
+    )?;
+    // The alerts and incidents an issue raises are made as the server makes them: numbered,
+    // in their first state.
+    ou_domain_incidents::hooks::register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    Ok(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: ou_domain_platform::state::PlatformConfig::default()
+                .encryption_secret,
+            workflow_emitter,
+            ..PgServiceConfig::default()
+        },
+    )))
+}
+
 /// A server on a database of its own, with one project.
 pub struct Harness {
     _database: ou_testkit::TestPgDatabase,
@@ -162,27 +195,7 @@ impl Harness {
             return Ok(None);
         };
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
-        let mut hooks = PgHookRegistry::new();
-        register_model_hooks(
-            &mut hooks,
-            &SecurityDataHookDeps::new(Some(pool.clone()), None)
-                .with_dashboard_url(DashboardUrl::new(true, "app.example.com")),
-        )?;
-        // The alerts and incidents an issue raises are made as the server makes them: numbered,
-        // in their first state.
-        ou_domain_incidents::hooks::register_model_hooks(
-            &mut hooks,
-            &IncidentsHookDeps::default().with_postgres(pool.clone()),
-        )?;
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                hooks,
-                encryption_secret: ou_domain_platform::state::PlatformConfig::default()
-                    .encryption_secret,
-                ..PgServiceConfig::default()
-            },
-        ));
+        let service = records_of(&pool, None)?;
         let mailbox = Arc::new(Mailbox::default());
         let mail = MailService::new(
             Arc::new(PgEmailStore::new(Arc::clone(&service))),
@@ -241,6 +254,25 @@ impl Harness {
             ])
             .await?;
         Ok(Some(harness))
+    }
+
+    /// The same server, whose writes start the project's workflows as a server's do. Nobody carries
+    /// the runs out: they wait among the jobs.
+    pub fn with_workflows(mut self) -> TestResult<Self> {
+        let standing = PgAuthResolver::with_signing_key(
+            self.pool.clone(),
+            PgAuthSettings::default(),
+            String::new(),
+        );
+        let runs = PgRunQueue::new(
+            self.pool.clone(),
+            Arc::clone(&self.deps.service),
+            Arc::new(standing),
+            Arc::new(PgQueueBackend::new(self.pool.clone())),
+        );
+        let emitter = PgWorkflowTriggerEmitter::new(self.pool.clone(), Arc::new(runs));
+        self.deps.service = records_of(&self.pool, Some(Arc::new(emitter)))?;
+        Ok(self)
     }
 
     /// Runs `statements`, `{project}` standing for the project.

@@ -22,7 +22,9 @@
 //!
 //! What the cloud's activity log says of a change to a sensitive store - made public, its snapshot
 //! shared, its encryption taken off - is told to Security Events ([`change_signals`]). What is found
-//! about a sensitive store counts for more in its risk score ([`entity_criticality`]).
+//! about a sensitive store counts for more in its risk score ([`entity_criticality`]). What is found
+//! out about a store is written on its row through [`store_row`], which starts the workflows that
+//! wait for it.
 //!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
@@ -93,6 +95,7 @@ pub mod settings;
 pub mod similar_findings;
 pub mod store;
 pub mod store_change_access;
+pub(crate) mod store_row;
 pub mod store_telemetry_retention;
 pub mod telemetry;
 pub mod telemetry_scrub_coverage;

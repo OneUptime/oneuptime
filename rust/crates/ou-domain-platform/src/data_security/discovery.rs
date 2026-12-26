@@ -8,9 +8,9 @@
 //! itself ([`super::declared_stores`]).
 //!
 //! Every source builds the same key for the same store ([`super::kinds`]), so a store found
-//! twice is one row, and only what changed on it is written. A person's own settings are never
-//! overwritten. A store whose source is gone is archived with its history, never deleted, and
-//! its issues resolve with it; one found again is restored.
+//! twice is one row, and only what changed on it is written ([`super::store_row`]). A person's own
+//! settings are never overwritten. A store whose source is gone is archived with its history, never
+//! deleted, and its issues resolve with it; one found again is restored.
 
 use super::access::{sync_read_access, AccessEntry, FoundAccess, UnreadAccess};
 use super::cloud::note_read_in_part;
@@ -27,6 +27,7 @@ use super::kinds::{
 use super::posture::{access_uses_of, Fact, Posture, ACCESS};
 use super::reconciler::Reconciler;
 use super::row_changes::{changed_columns, is_seen_since};
+use super::store_row::StoreRow;
 use crate::data_observability::watched_tables::stop_judging_tables;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_database_agent::js::{js_string_to_number, utf16_prefix};
@@ -339,37 +340,6 @@ struct Recorded {
     is_evaluation_due: bool,
 }
 
-/// Writes the columns of `changed` on a store's row, with no hook: each read from the JSON by
-/// the column's own type.
-async fn update_columns(
-    pool: &PgPool,
-    store_id: Uuid,
-    changed: &Map<String, Value>,
-) -> Result<(), sqlx::Error> {
-    let columns: Vec<String> = changed
-        .keys()
-        .map(|column| format!("\"{column}\""))
-        .collect();
-    let from: Vec<String> = columns
-        .iter()
-        .map(|column| format!("wanted.{column}"))
-        .collect();
-    // The columns are this module's own names; their values are bound.
-    let sql = format!(
-        r#"UPDATE "DataStore" AS store SET ({}) = ROW({})
-           FROM jsonb_populate_record(NULL::"DataStore", $2) AS wanted
-           WHERE store."_id" = $1"#,
-        columns.join(", "),
-        from.join(", ")
-    );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(store_id)
-        .bind(Value::Object(changed.clone()))
-        .execute(pool)
-        .await
-        .map(drop)
-}
-
 /// Where discovery reads and writes.
 #[derive(Debug, Clone, Copy)]
 struct Discovery<'a> {
@@ -381,6 +351,16 @@ struct Discovery<'a> {
 }
 
 impl Discovery<'_> {
+    /// The row of a store of the project.
+    fn row(&self, id: Uuid) -> StoreRow<'_> {
+        StoreRow {
+            service: Some(self.service),
+            pool: self.pool,
+            id,
+            project_id: Some(self.project_id),
+        }
+    }
+
     /// `upsert`: creates a store, or brings an existing one up to date; an archived one found
     /// again is restored.
     async fn upsert(
@@ -412,7 +392,8 @@ impl Discovery<'_> {
         if existing.is_archived {
             changed.insert("isArchived".to_string(), json!(false));
         }
-        update_columns(self.pool, existing.id, &changed)
+        (self.row(existing.id))
+            .write(Value::Object(changed))
             .await
             .map_err(|error| error.to_string())?;
         // Found again: the store's timeline says it is back.
@@ -505,20 +486,17 @@ impl Discovery<'_> {
             if store.is_archived {
                 continue;
             }
+            // Nobody reads its tables any more, so nobody knows when they change either. This comes
+            // first: where the store cannot be archived now, the next sweep does both again.
+            stop_judging_tables(self.pool, &[store.id]).await?;
             // Its issues go with it, so it has none open, and no risk.
-            // Nobody reads its tables any more, so nobody knows when they change either.
-            let mut archiving = self.pool.begin().await?;
-            stop_judging_tables(&mut *archiving, &[store.id]).await?;
-            sqlx::query(
-                r#"UPDATE "DataStore"
-                   SET "isArchived" = true, "openIssueCount" = 0, "highestIssueSeverity" = NULL,
-                       "riskScore" = 0
-                   WHERE "_id" = $1"#,
-            )
-            .bind(store.id)
-            .execute(&mut *archiving)
-            .await?;
-            archiving.commit().await?;
+            let gone_from_its_source = json!({
+                "isArchived": true,
+                "openIssueCount": 0,
+                "highestIssueSeverity": null,
+                "riskScore": 0,
+            });
+            self.row(store.id).write(gone_from_its_source).await?;
             archived += 1;
             // Its timeline says why it left the everyday lists.
             self.say(
@@ -537,6 +515,32 @@ impl Discovery<'_> {
             .resolve_issues_of_archived_stores(self.project_id, &gone, self.now)
             .await?;
         Ok(archived)
+    }
+
+    /// `DataStoreService.markSeen`: stores found again exactly as their rows say, marked seen.
+    async fn mark_seen(
+        &self,
+        ids: &[Uuid],
+        not_seen_since: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        for chunk in ids.chunks(1000) {
+            let marked: Vec<Uuid> = sqlx::query_scalar(
+                r#"UPDATE "DataStore" SET "lastSeenAt" = $3
+                   WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
+                     AND ("lastSeenAt" IS NULL OR "lastSeenAt" < $4)
+                   RETURNING "_id""#,
+            )
+            .bind(self.project_id)
+            .bind(chunk)
+            .bind(self.now)
+            .bind(not_seen_since)
+            .fetch_all(self.pool)
+            .await?;
+            self.service
+                .announce_bookkeeping("DataStore", self.project_id, &marked, &["lastSeenAt"])
+                .await;
+        }
+        Ok(())
     }
 }
 
@@ -889,7 +893,7 @@ pub async fn discover_project(
             }
         }
     }
-    if let Err(error) = mark_seen(pool, project_id, &seen, now, not_seen_since).await {
+    if let Err(error) = discovery.mark_seen(&seen, not_seen_since).await {
         tracing::error!(
             "DataSecurity: could not mark the stores of project {project_id} seen: {error}"
         );
@@ -917,30 +921,6 @@ pub async fn discover_project(
         created,
         archived,
     })
-}
-
-/// `DataStoreService.markSeen`: stores found again exactly as their rows say, marked seen.
-async fn mark_seen(
-    pool: &PgPool,
-    project_id: Uuid,
-    ids: &[Uuid],
-    now: DateTime<Utc>,
-    not_seen_since: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
-    for chunk in ids.chunks(1000) {
-        sqlx::query(
-            r#"UPDATE "DataStore" SET "lastSeenAt" = $3
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
-                 AND ("lastSeenAt" IS NULL OR "lastSeenAt" < $4)"#,
-        )
-        .bind(project_id)
-        .bind(chunk)
-        .bind(now)
-        .bind(not_seen_since)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
 }
 
 /// A store a cloud connection's data-security read found (`CloudDataStoreRead`).
@@ -1075,6 +1055,8 @@ pub async fn record_cloud_reads(
     let keys: Vec<String> = found.keys().cloned().collect();
     let existing = read_by_key(pool, project_id, &keys).await.map_err(failed)?;
     let mut recorded: Vec<FoundAccess> = Vec::new();
+    // The stores found exactly as last time.
+    let mut read_again: Vec<Uuid> = Vec::new();
     for (key, (store, read)) in &found {
         match discovery.upsert(store, existing.get(key)).await {
             Ok(outcome) => {
@@ -1094,6 +1076,7 @@ pub async fn record_cloud_reads(
                         );
                         continue;
                     }
+                    read_again.push(outcome.id);
                 }
                 recorded.push(found_access(outcome.id, store, read));
             }
@@ -1105,13 +1088,17 @@ pub async fn record_cloud_reads(
             }
         }
     }
+    let moved = ["configurationReadAt", "lastSeenAt"];
+    (discovery.service)
+        .announce_bookkeeping("DataStore", project_id, &read_again, &moved)
+        .await;
     let synced = sync_read_access(pool, project_id, &recorded, now).await;
     queue_evaluation(pool, project_id).await;
     Ok(synced)
 }
 
 /// `DataStoreService.markConfigurationRead`: a store a read found exactly as last time - only
-/// when its configuration was read moves on.
+/// when its configuration was read, and it was seen, moves on.
 async fn mark_configuration_read(
     pool: &PgPool,
     project_id: Uuid,
@@ -1151,18 +1138,28 @@ pub async fn ensure_telemetry_store(
     now: DateTime<Utc>,
 ) -> Result<Option<Uuid>, String> {
     let store_key = telemetry_store_key(&owner.id.to_string(), of_kind);
+    let failed = |error: sqlx::Error| error.to_string();
     let find = || async {
-        sqlx::query_scalar::<_, Uuid>(
-            r#"UPDATE "DataStore" SET "lastSeenAt" = $3, "isArchived" = false
-               WHERE "projectId" = $1 AND "storeKey" = $2 AND "deletedAt" IS NULL
-               RETURNING "_id""#,
+        let found: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "DataStore"
+               WHERE "projectId" = $1 AND "storeKey" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
         .bind(&store_key)
-        .bind(now)
         .fetch_optional(pool)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(failed)?;
+        if let Some(id) = found {
+            let store = StoreRow {
+                service: Some(service),
+                pool,
+                id,
+                project_id: Some(project_id),
+            };
+            let seen = json!({ "lastSeenAt": now, "isArchived": false });
+            store.write(seen).await.map_err(failed)?;
+        }
+        Ok::<_, String>(found)
     };
     if let Some(found) = find().await? {
         return Ok(Some(found));

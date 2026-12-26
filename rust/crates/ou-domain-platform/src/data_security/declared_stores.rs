@@ -16,6 +16,7 @@
 use super::feed::{write_store_event, StoreEvent};
 use super::kinds::{declared_store_key, kind, kind_info, source, DECLARED_KINDS};
 use super::posture::exposure;
+use super::store_row::StoreRow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::{find_table, InteractionProps, PgService};
@@ -391,21 +392,15 @@ impl Declare<'_> {
         if !is_changed && row.last_seen_at.is_some_and(|at| now - at < SEEN_REFRESH) {
             return Ok(DeclaredChange::Unchanged);
         }
-        sqlx::query(
-            r#"UPDATE "DataStore"
-               SET "isArchived" = false, "dataTypeIds" = $2, "dataCategories" = $3,
-                   "sensitivity" = $4, "exposure" = $5, "lastSeenAt" = $6
-               WHERE "_id" = $1"#,
-        )
-        .bind(row.id)
-        .bind(json!(info.data_type_ids))
-        .bind(json!([DATA_CATEGORY]))
-        .bind(SENSITIVITY)
-        .bind(exposure::PRIVATE)
-        .bind(now)
-        .execute(self.pool)
-        .await
-        .map_err(|error| error.to_string())?;
+        let holds = json!({
+            "isArchived": false,
+            "dataTypeIds": info.data_type_ids,
+            "dataCategories": [DATA_CATEGORY],
+            "sensitivity": SENSITIVITY,
+            "exposure": exposure::PRIVATE,
+            "lastSeenAt": now,
+        });
+        self.write(project_id, row.id, holds).await?;
         if !row.is_archived {
             return Ok(DeclaredChange::Refreshed);
         }
@@ -415,11 +410,8 @@ impl Declare<'_> {
     }
 
     async fn archive(&self, project_id: Uuid, store_id: Uuid) -> Result<DeclaredChange, String> {
-        sqlx::query(r#"UPDATE "DataStore" SET "isArchived" = true WHERE "_id" = $1"#)
-            .bind(store_id)
-            .execute(self.pool)
-            .await
-            .map_err(|error| error.to_string())?;
+        let archived = json!({ "isArchived": true });
+        self.write(project_id, store_id, archived).await?;
         self.say(
             project_id,
             store_id,
@@ -429,6 +421,18 @@ impl Declare<'_> {
         )
         .await;
         Ok(DeclaredChange::Archived)
+    }
+
+    async fn write(&self, project_id: Uuid, id: Uuid, columns: Value) -> Result<(), String> {
+        StoreRow {
+            service: Some(self.service),
+            pool: self.pool,
+            id,
+            project_id: Some(project_id),
+        }
+        .write(columns)
+        .await
+        .map_err(|error| error.to_string())
     }
 
     async fn say(&self, project_id: Uuid, store_id: Uuid, event: StoreEvent<'_>) {

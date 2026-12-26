@@ -5,8 +5,9 @@ A workflow can start when a record is created, changed or deleted. `PgService` s
 workflows of each write made through it. A write made around it, with plain SQL, starts none
 unless its writer says what it wrote, by one of the shared calls of
 `rust/crates/ou-db-pg/src/service/direct_writes.rs`: `announce_insert`, `announce_update`,
-`announce_upsert`, `announce_delete`; or it makes an update inside `make_update`, which tells of
-it. Forgetting it leaves the workflow enabled and silent, and nobody is told.
+`announce_upsert`, `announce_delete`, or `announce_bookkeeping` for what only the workflows that
+watch it should hear; or it makes an update inside `make_update`, which tells of it. Forgetting it
+leaves the workflow enabled and silent, and nobody is told.
 
 This check reads the production Rust of both editions for plain `INSERT`, `UPDATE` and `DELETE`
 statements on the tables workflows can wait for (`enableWorkflow` in the schema). It fails on one
@@ -74,6 +75,7 @@ SHARED_CALLS: Dict[str, Tuple[str, ...]] = {
     "announce_update": (UPDATE,),
     "announce_upsert": (INSERT, UPDATE),
     "announce_delete": (DELETE,),
+    "announce_bookkeeping": (UPDATE,),
     "start_workflows_watching": (UPDATE,),
     "make_update": (UPDATE,),
 }
@@ -460,8 +462,8 @@ def run_check(root: pathlib.Path) -> int:
     if found.unlisted:
         print(
             "\nAfter the write is committed, call announce_insert, announce_update, "
-            "announce_upsert or announce_delete\n(rust/crates/ou-db-pg/src/service/"
-            "direct_writes.rs). When Node starts no workflow for the write either,\nadd it to "
+            "announce_upsert, announce_delete\nor announce_bookkeeping (rust/crates/ou-db-pg/src/"
+            "service/direct_writes.rs). When Node starts no workflow\nfor the write either, add it to "
             f"{LIST_PATH} with the reason:\n--unlisted prints the entries to "
             "complete.",
             file=sys.stderr,
