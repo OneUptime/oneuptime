@@ -99,6 +99,18 @@ fn a_text_is_found_the_way_the_log_showed_it() -> TestResult {
     Ok(())
 }
 
+/// Whether a body is JSON is seen without a copy of its values.
+#[cfg(target_os = "linux")]
+#[test]
+fn whether_a_body_is_json_is_seen_without_its_values() -> TestResult {
+    let check = answered(format!("[{}]", vec![r#"{"a":1}"#; 600_000].join(",")));
+    let before = ou_testkit::most_memory_kb()?;
+    assert_eq!(look_for(r#""b""#, "API", &check)?, ABSENT);
+    let grown = ou_testkit::most_memory_kb()? - before;
+    assert!(grown < 60_000, "{grown} kB");
+    Ok(())
+}
+
 /// A text was `{{responseBody.data}}` to an expression, and is `{{responseBody}}` as well.
 #[tokio::test]
 async fn an_expression_reads_a_text_by_both_of_its_names() {

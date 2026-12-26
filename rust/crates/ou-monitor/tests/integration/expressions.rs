@@ -3,8 +3,10 @@
 //! quotes, as on Node (issue #17215).
 
 use ou_monitor::js_expression::evaluate_javascript_expression;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::error::Error;
+use std::sync::Arc;
+use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
@@ -106,5 +108,32 @@ async fn an_expression_is_met_where_node_meets_it() -> TestResult {
         let is_asked = met_on_one_only.iter().any(|one| one == expression);
         assert!(is_asked, "{expression} is met on both, or on none");
     }
+    Ok(())
+}
+
+/// What a body takes as values, it takes while they are read and no longer.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_values_of_a_body_are_let_go_before_the_script_runs() -> TestResult {
+    let body = format!("[{}]", vec![r#"{"a":1}"#; 150_000].join(","));
+    let check = Arc::new(json!({ "responseBody": body }));
+    let before = ou_testkit::most_memory_kb()?;
+    let mut filters = JoinSet::new();
+    for _ in 0..20 {
+        let check = Arc::clone(&check);
+        filters.spawn(async move {
+            let expression = "{{responseBody.length}} === 150000 && (await sleep(500), true)";
+            evaluate_javascript_expression("API", &check, expression, true).await
+        });
+    }
+    while let Some(met) = filters.join_next().await {
+        let sentence = met?.unwrap_or_default();
+        assert!(
+            sentence.ends_with("responseBody.length = 150000."),
+            "{sentence}"
+        );
+    }
+    let grown = ou_testkit::most_memory_kb()? - before;
+    assert!(grown < 200_000, "{grown} kB");
     Ok(())
 }
