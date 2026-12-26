@@ -669,6 +669,7 @@ impl ModelHooks for EpisodeHooks {
                 NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE,
                 "subscriberNotificationStatusOnEpisodeCreated",
                 SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE,
+                false,
             );
         }
 

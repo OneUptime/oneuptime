@@ -425,11 +425,12 @@ fn on_call_policies_are_counted_once_each() {
 #[test]
 fn status_page_subscribers_are_told_as_the_switch_says() {
     let skipped = "Skipped for this test.";
-    let decide = |data: Value| {
+    let decided = |data: Value, is_told_by_note: bool| {
         let mut data = row(data);
-        decide_subscribers(&mut data, "notify", "status", skipped);
+        decide_subscribers(&mut data, "notify", "status", skipped, is_told_by_note);
         data
     };
+    let decide = |data: Value| decided(data, false);
     assert_eq!(
         decide(json!({"notify": false})),
         row(
@@ -444,6 +445,19 @@ fn status_page_subscribers_are_told_as_the_switch_says() {
         decide(json!({"notify": "yes"})),
         row(json!({"notify": "yes"}))
     );
+
+    // Its public note is the one message they get, when they are told at all.
+    assert_eq!(
+        decided(json!({"notify": true}), true),
+        row(json!({
+            "notify": true,
+            "status": "Success",
+            "subscriberNotificationStatusMessage": "Subscribers are notified by the public note posted with this state change, so they get one message instead of two.",
+        }))
+    );
+    for says in [json!({"notify": false}), json!({})] {
+        assert_eq!(decided(says.clone(), true), decided(says, false));
+    }
 }
 
 #[test]
