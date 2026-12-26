@@ -10929,6 +10929,7 @@
   "Containers Paused": "Containers Paused",
   "Containers Running": "Containers Running",
   "Containers Stopped": "Containers Stopped",
+  "Containers left to the next scan, which starts with them: {{count}} of {{total}}.": "Containers die zijn overgelaten aan de volgende scan, die ermee begint: {{count}} van {{total}}.",
   "Containers may add only the capabilities the Baseline policy lists, such as NET_BIND_SERVICE or CHOWN.": "Containers mogen alleen de capabilities toevoegen die het Baseline-beleid opsomt, zoals NET_BIND_SERVICE of CHOWN.",
   "Containers must be required to run as a user other than root.": "Voor containers moet zijn vastgelegd dat ze als een andere gebruiker dan root draaien.",
   "Containers must drop ALL capabilities, and may add back only NET_BIND_SERVICE.": "Containers moeten alle capabilities (ALL) verwijderen en mogen alleen NET_BIND_SERVICE weer toevoegen.",
