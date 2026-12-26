@@ -62,6 +62,7 @@ mod status_page_subscribers;
 mod subscriber_contacts;
 mod support;
 mod told_at_the_old_address;
+mod told_with_the_write;
 mod unique_names_on_rename;
 mod user_session_ends;
 mod webauthn_dashboard_form_runbook_hooks;
