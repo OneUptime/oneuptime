@@ -166,6 +166,35 @@ impl ProxyConfig {
         }
     }
 
+    /// The same as the programs outside the server read it, the command line and the agents. They
+    /// run on a customer's machine, whose settings curl and others read too, and so do they: a name
+    /// in `NO_PROXY` stands for its whole domain, `example.com` and `.example.com` alike for
+    /// `example.com` and every host under it, and a proxy written without a scheme is an `http`
+    /// one. To the server a plain name is that one host.
+    #[must_use]
+    pub fn outside_the_server(mut self) -> Self {
+        let set = [
+            &mut self.http_proxy,
+            &mut self.https_proxy,
+            &mut self.all_proxy,
+        ];
+        for proxy in set.into_iter().flatten() {
+            if !proxy.contains("://") {
+                proxy.insert_str(0, "http://");
+            }
+        }
+        let others: Vec<String> = self
+            .no_proxy
+            .iter()
+            .map(|entry| match entry.strip_prefix('.') {
+                Some(name) => name.to_string(),
+                None => format!(".{entry}"),
+            })
+            .collect();
+        self.no_proxy.extend(others);
+        self
+    }
+
     /// The proxy a request to `url` goes through, or `None` for one that goes directly. A request
     /// whose proxy cannot be used must fail: it may not go around the proxy unseen.
     pub fn proxy_for(&self, url: &Url) -> Result<Option<Url>, ProxySettingError> {
@@ -236,7 +265,7 @@ impl ProxyConfig {
     }
 
     /// What is wrong with a proxy that is set, if any of them cannot be used.
-    fn problem(&self) -> Option<ProxySettingError> {
+    pub fn problem(&self) -> Option<ProxySettingError> {
         ["https", "http"]
             .iter()
             .find_map(|scheme| match self.proxy_of(scheme) {
@@ -273,7 +302,12 @@ type Way = fn(&ProxyConfig, &Url) -> Result<Option<Url>, ProxySettingError>;
 /// `https_proxy` from it, and it knows neither OneUptime's own services nor every form of
 /// `NO_PROXY`. A client that must go directly says `.no_proxy()` after this.
 pub fn through_the_outbound_proxy(builder: ClientBuilder) -> ClientBuilder {
-    ProxyConfig::of_process().lead(builder, ProxyConfig::proxy_for)
+    through_the_proxies(ProxyConfig::of_process(), builder)
+}
+
+/// The same by `proxies`, for a program that reads the settings in a way of its own.
+pub fn through_the_proxies(proxies: ProxyConfig, builder: ClientBuilder) -> ClientBuilder {
+    proxies.lead(builder, ProxyConfig::proxy_for)
 }
 
 /// `builder`, a client's for Twilio, going by [`ProxyConfig::proxy_for_twilio`].

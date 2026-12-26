@@ -3,7 +3,10 @@
 
 use crate::error::CliError;
 use crate::js_value::JsValue;
-use ou_http_kit::{connecting_within, program_user_agent, with_process_roots};
+use ou_http_kit::{
+    connecting_within, program_user_agent, through_the_proxies, with_process_roots, ProxyConfig,
+    ProxySettingError,
+};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
@@ -165,11 +168,22 @@ fn native_ca_certs() -> &'static [Vec<u8>] {
 /// Mozilla roots, OS native CA roots (`SSL_CERT_FILE`/`SSL_CERT_DIR`), process
 /// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::with_process_roots`), and what `settings` names,
 /// that gives up on a connection after [`CONNECT_TIMEOUT`] and, when `answer_timeout` is
-/// given, on an answer that does not come. Its requests say that this CLI sends them.
+/// given, on an answer that does not come. Its requests say that this CLI sends them, and take
+/// the proxies the environment names.
 pub fn build_same_server_client(
     settings: &ConnectionSettings,
     answer_timeout: Option<Duration>,
 ) -> Result<reqwest::Client, CliError> {
+    same_server_client(settings, answer_timeout)
+        .build()
+        .map_err(transport_error("Failed to initialize HTTP client"))
+}
+
+/// What [`build_same_server_client`] builds its client of.
+fn same_server_client(
+    settings: &ConnectionSettings,
+    answer_timeout: Option<Duration>,
+) -> reqwest::ClientBuilder {
     let policy = Policy::custom(|attempt| {
         if attempt.previous().len() >= 10 {
             return attempt.error("Too many redirects");
@@ -187,13 +201,14 @@ pub fn build_same_server_client(
         }
     });
 
+    let builder = through_the_proxies(
+        ProxyConfig::of_process().outside_the_server(),
+        with_process_roots(reqwest::Client::builder()),
+    );
     let mut builder = native_ca_certs()
         .iter()
         .filter_map(|der| reqwest::Certificate::from_der(der).ok())
-        .fold(
-            with_process_roots(reqwest::Client::builder()),
-            reqwest::ClientBuilder::add_root_certificate,
-        )
+        .fold(builder, reqwest::ClientBuilder::add_root_certificate)
         .redirect(policy)
         .user_agent(program_user_agent("OneUptime-CLI", CLI_VERSION))
         .tcp_keepalive(Duration::from_secs(60))
@@ -207,8 +222,6 @@ pub fn build_same_server_client(
         .iter()
         .cloned()
         .fold(builder, reqwest::ClientBuilder::add_root_certificate)
-        .build()
-        .map_err(transport_error("Failed to initialize HTTP client"))
 }
 
 /// Turns a `reqwest` failure into a [`CliError`] that says what the CLI was doing.
@@ -231,11 +244,15 @@ fn request_failed(error: &reqwest::Error) -> CliError {
 
 /// Why a request failed: what kind of failure it was, then the deepest cause in the chain
 /// of errors behind it, which says what the system saw (`failed to lookup address
-/// information`, `Connection refused`, `invalid peer certificate: UnknownIssuer`).
+/// information`, `Connection refused`, `invalid peer certificate: UnknownIssuer`). Of a proxy
+/// that cannot be used, what is wrong with the setting that names it.
 pub fn describe_transport_error(error: &reqwest::Error) -> String {
     let mut causes: Vec<String> = Vec::new();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
+        if let Some(problem) = cause.downcast_ref::<ProxySettingError>() {
+            return problem.to_string();
+        }
         let text = cause.to_string();
         if !text.is_empty() && !causes.contains(&text) {
             causes.push(text);
@@ -844,6 +861,7 @@ mod tests {
         routing::{get, post},
         Json, Router,
     };
+    use ou_http_kit::testing::{goes_by_no_proxy, TestError};
     use std::future::IntoFuture;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -1401,6 +1419,26 @@ mod tests {
             warnings_bad.iter().any(|w| w.contains("load failed")),
             "{warnings_bad:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_cli_reaches_the_hosts_in_no_proxy_directly() -> Result<(), TestError> {
+        let test = "client::tests::the_cli_reaches_the_hosts_in_no_proxy_directly";
+        let settings = ConnectionSettings::default();
+        goes_by_no_proxy(test, || Ok(vec![same_server_client(&settings, None)])).await
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_cannot_be_used_is_told_by_its_setting() -> TestResult {
+        let proxies = ProxyConfig {
+            all_proxy: Some("socks5://me:secret@proxy.example.com:1080".to_string()),
+            ..ProxyConfig::default()
+        };
+        let client = through_the_proxies(proxies, reqwest::Client::builder()).build()?;
+        let sent = client.get("http://oneuptime.example.com/").send().await;
+        let error = request_failed(&sent.err().ok_or("the request was answered")?);
+        assert_eq!(error.message, "Request failed to http://oneuptime.example.com/. The outbound proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY is not an http or https proxy.");
         Ok(())
     }
 
