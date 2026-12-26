@@ -22,7 +22,7 @@ pub use routes::*;
 use crate::caller_guard::{CallerGuard, Check};
 use crate::dashboards_integrations::{INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ};
 use crate::state::PlatformStore;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -83,6 +83,17 @@ pub const ENTITY_TYPE_SERVICE: &str = "service";
 pub const ENTITY_SOURCE_DISCOVERED: &str = "discovered";
 /// Relationship type for service dependencies (`EntityRelationshipType.DependsOn`).
 pub const REL_DEPENDS_ON: &str = "depends-on";
+
+/// The minutes that a connection's figures are of: those that
+/// `TelemetryEntity:ComputeServiceDependencies` counts, every ten minutes.
+const CALLS_WINDOW_MINUTES: i64 = 15;
+
+/// Since when a connection must have been counted for its figures to be those of the latest
+/// minutes at `now`. One without calls is not counted again and keeps the figures of the last
+/// minutes that had some, which the maps and their drawers do not show as the latest.
+pub(crate) fn calls_counted_since(now: DateTime<Utc>) -> DateTime<Utc> {
+    now - Duration::minutes(CALLS_WINDOW_MINUTES)
+}
 
 /// Fallback label for known resources without a display name (`UNNAMED_RESOURCE_LABEL`).
 pub const UNNAMED_RESOURCE_LABEL: &str = "Unnamed resource";

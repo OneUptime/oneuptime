@@ -908,6 +908,119 @@ async fn entity_and_all_time_endpoints_classify_paginate_and_include_archived() 
     Ok(())
 }
 
+/// What `connections` say of their calls, each beside the other end, which `end` names.
+fn figures_of(connections: &Value, end: &str) -> Vec<Value> {
+    let connections = connections.as_array().map(Vec::as_slice);
+    connections
+        .unwrap_or_default()
+        .iter()
+        .map(|one| {
+            json!([
+                one[end],
+                one["callCount"],
+                one["errorCount"],
+                one["avgDurationMs"]
+            ])
+        })
+        .collect()
+}
+
+/// The figures of the maps and of their drawers are those of the latest fifteen minutes. A
+/// connection without calls in them is still one of the range, and has none.
+async fn a_connection_without_calls_in_the_latest_minutes_has_no_figures() -> TwinResult {
+    let (state, store) = common::twin_platform();
+    let now = fixed_now();
+    state.config.set_now(Some(now));
+    let project = leak(Uuid::new_v4().to_string());
+    let headers = user_headers(leak(Uuid::new_v4().to_string()), project);
+    let yesterday = now - Duration::days(1);
+
+    for (key, kind) in [
+        ("svc:cart", "service"),
+        ("svc:nightly", "service"),
+        ("svc:shop", "service"),
+        ("host:1", "host"),
+        ("host:2", "host"),
+    ] {
+        let seen = Some(now);
+        let one = item(project, key, kind, Some(key), "discovered", seen, yesterday);
+        store.seed_inventory_item(one).await?;
+    }
+    for (service, host) in [
+        ("svc:shop", "host:1"),
+        ("svc:cart", "host:2"),
+        ("svc:nightly", "host:2"),
+    ] {
+        let runs_on = rel(project, service, host, "runs-on", Some(now), yesterday);
+        store.seed_inventory_relationship(runs_on).await?;
+    }
+    for (callee, minutes, calls) in [("svc:cart", 15, 10), ("svc:nightly", 16, 500)] {
+        let counted = now - Duration::minutes(minutes);
+        let first_seen = yesterday - Duration::minutes(minutes);
+        let mut call = rel(
+            project,
+            "svc:shop",
+            callee,
+            "depends-on",
+            Some(counted),
+            first_seen,
+        );
+        call.call_count = Some(calls);
+        call.error_count = Some(calls / 10);
+        call.avg_duration_ms = Some(20);
+        store.seed_inventory_relationship(call).await?;
+    }
+
+    let router = &common::router(Arc::clone(&state));
+    let headers = &headers;
+    let ask = |route: &'static str, question: Value| async move {
+        let path = format!("/api/telemetry/topology/{route}");
+        let answer = send_json(router, Method::POST, &path, headers, &question).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{route}: {}", answer.text()?);
+        answer.json()
+    };
+    let since = iso_ms(yesterday);
+
+    let map = ask("service-map", json!({ "rangeStart": since })).await?;
+    let latest = vec![
+        json!(["svc:cart", 10, 1, 20]),
+        json!(["svc:nightly", null, null, null]),
+    ];
+    assert_eq!(figures_of(&map["dependencies"], "to"), latest);
+
+    let infrastructure = ask("infrastructure", json!({ "rangeStart": since })).await?;
+    assert_eq!(
+        figures_of(&infrastructure["dependencies"], "to"),
+        [json!([0, 10, 1, 20]), json!([1, null, null, null])]
+    );
+
+    // The busiest first: the calls of last night are not those of the latest minutes.
+    let shop = json!({ "entityKey": "svc:shop", "rangeStart": since });
+    let drawer = ask("entity", shop).await?;
+    let calls = &drawer["sections"]["calls"];
+    assert_eq!(figures_of(&calls["rows"], "otherKey"), latest);
+    assert_eq!(calls["total"], 2);
+    let page = json!({
+        "entityKey": "svc:shop", "rangeStart": since, "section": "calls", "offset": 1, "limit": 5,
+    });
+    let page = ask("entity/connections", page).await?;
+    assert_eq!(
+        figures_of(&page["connections"]["rows"], "otherKey"),
+        latest[1..]
+    );
+
+    // An item's page has no window: it says when each connection was last seen.
+    let ever = ask("entity/all-time", json!({ "entityKey": "svc:shop" })).await?;
+    assert_eq!(
+        figures_of(&ever["sections"]["calls"]["rows"], "otherKey"),
+        [
+            json!(["svc:nightly", 500, 50, 20]),
+            json!(["svc:cart", 10, 1, 20])
+        ]
+    );
+    Ok(())
+}
+
 const SERVICE_MAP: &str = "/api/telemetry/topology/service-map";
 
 /// The names of the services on the map `answer` holds, in the alphabet's order.
@@ -1413,6 +1526,7 @@ async fn topology_shows_the_items_that_a_role_reaches() -> TestResult {
 }
 
 ou_domain_platform::twin_tests!(
+    a_connection_without_calls_in_the_latest_minutes_has_no_figures,
     a_map_is_kept_for_a_minute_for_all_who_may_see_it,
     empty_project_returns_exact_v1_empty_states_across_all_endpoints,
     service_map_computes_entities_filtered_attributes_dependencies_and_runs_on,

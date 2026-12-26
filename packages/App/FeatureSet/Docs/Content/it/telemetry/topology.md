@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Viene disegnato solo ciò che era attivo.** Una vista mostra i servizi e le risorse che hanno inviato dati nell'intervallo di tempo, e le connessioni viste in esso. Attivate **Mostra inattivi** per disegnare anche quelli rimasti in silenzio.
-- **Le chiamate sono contate su una finestra recente.** OneUptime cerca le chiamate tra servizi ogni 10 minuti, e i dati di traffico coprono gli ultimi 15 minuti, non l'intero intervallo di tempo.
+- **Le chiamate sono contate su una finestra recente.** OneUptime cerca le chiamate tra servizi ogni 10 minuti, e i dati di traffico coprono gli ultimi 15 minuti, non l'intero intervallo di tempo. Una connessione senza chiamate in quei minuti resta sulla mappa, in grigio, e lo dice.
 - **La vista di rete è in tempo reale.** Mostra i vostri dispositivi come sono collegati adesso, quindi non ha un intervallo di tempo.
 
 ## Prima di iniziare

@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Only what was active is drawn.** A view shows the services and resources that reported in the time range, and the connections seen in it. Turn on **Show inactive** to draw the silent ones too.
-- **Calls are counted over a recent window.** OneUptime looks for calls between services every 10 minutes, and the traffic figures cover the latest 15 minutes, not the whole time range.
+- **Calls are counted over a recent window.** OneUptime looks for calls between services every 10 minutes, and the traffic figures cover the latest 15 minutes, not the whole time range. A connection without calls in them stays on the map, in grey, and says so.
 - **The network view is live.** It shows your devices as they are connected now, so it has no time range.
 
 ## Before you begin

@@ -29592,6 +29592,7 @@
   "No call yet": "Pas encore d'appel",
   "No calls between services in this time range": "Aucun appel entre services sur cette plage de temps",
   "No calls between these services were recorded in the selected time range.": "Aucun appel entre ces services n'a été enregistré sur la plage de temps sélectionnée.",
+  "No calls counted in the latest 15 minutes": "Aucun appel compté au cours des 15 dernières minutes",
   "No calls observed": "Aucun appel observé",
   "No calls to this policy yet.": "Aucun appel vers cette politique pour l'instant.",
   "No cap": "Sans plafond",

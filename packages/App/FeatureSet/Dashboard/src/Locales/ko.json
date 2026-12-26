@@ -29592,6 +29592,7 @@
   "No call yet": "No call yet",
   "No calls between services in this time range": "이 기간에 서비스 간 호출이 없습니다",
   "No calls between these services were recorded in the selected time range.": "No calls between these services were recorded in the selected time range.",
+  "No calls counted in the latest 15 minutes": "최근 15분 동안 집계된 호출 없음",
   "No calls observed": "관찰된 호출 없음",
   "No calls to this policy yet.": "아직 이 정책으로 걸려온 통화가 없습니다.",
   "No cap": "No cap",

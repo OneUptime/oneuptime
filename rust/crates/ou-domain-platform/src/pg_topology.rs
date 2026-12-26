@@ -9,11 +9,11 @@ use crate::dashboards_integrations::map_db_error;
 use crate::pg_store::{failed, id_of, PgPlatformStore};
 use crate::state::StoreResult;
 use crate::topology::{
-    empty_infrastructure_response, empty_sections_json, empty_service_map_response,
-    escape_like_term, filter_service_map_string_bag, is_flat_infrastructure_type,
-    is_topology_infrastructure_type, iso_ms, TopologyCollectionRequest,
-    TopologyCollectionSearchRequest, TopologyConnectionSection, TopologyConnectionsPage,
-    TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
+    calls_counted_since, empty_infrastructure_response, empty_sections_json,
+    empty_service_map_response, escape_like_term, filter_service_map_string_bag,
+    is_flat_infrastructure_type, is_topology_infrastructure_type, iso_ms,
+    TopologyCollectionRequest, TopologyCollectionSearchRequest, TopologyConnectionSection,
+    TopologyConnectionsPage, TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
     TopologyEntityConnectionsRequest, TopologyEntityRequest, TopologyEntityTarget,
     CONTAINER_SPECIFICITY_ENTRIES, ENTITY_CONNECTION_SCAN_LIMIT, ENTITY_DEPENDENCY_ROWS,
     ENTITY_OTHER_ROWS, ENTITY_SOURCE_DISCOVERED, ENTITY_TYPE_SERVICE, INLINE_FLAT_ITEMS_PER_TYPE,
@@ -344,17 +344,37 @@ fn push_dependencies_where(
     Ok(())
 }
 
+/// The figures of the relationship `r`: what was counted of its calls, or `NULL` when that was
+/// before `counted_since`.
+fn push_figures(qb: &mut QueryBuilder<Postgres>, counted_since: Option<DateTime<Utc>>) {
+    for (index, column) in ["callCount", "errorCount", "avgDurationMs"]
+        .iter()
+        .enumerate()
+    {
+        qb.push(if index == 0 { "" } else { ", " });
+        if let Some(since) = counted_since {
+            qb.push(r#"CASE WHEN r."lastSeenAt" >= "#);
+            qb.push_bind(since);
+            qb.push(format!(r#" THEN r."{column}" END AS "{column}""#));
+        } else {
+            qb.push(format!(r#"r."{column}" AS "{column}""#));
+        }
+    }
+}
+
 async fn read_dependencies_capped(
     tx: &mut Transaction<'_, Postgres>,
     inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
+    counted_since: DateTime<Utc>,
     service_keys: &[String],
     callee_keys: Option<&[String]>,
     cap: usize,
 ) -> StoreResult<(Vec<PgRow>, usize)> {
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        r#"SELECT r."fromEntityKey" AS "from", r."toEntityKey" AS "to", r."callCount" AS "callCount", r."errorCount" AS "errorCount", r."avgDurationMs" AS "avgDurationMs" FROM "InventoryItemRelationship" r WHERE "#,
-    );
+    let mut qb: QueryBuilder<Postgres> =
+        QueryBuilder::new(r#"SELECT r."fromEntityKey" AS "from", r."toEntityKey" AS "to", "#);
+    push_figures(&mut qb, Some(counted_since));
+    qb.push(r#" FROM "InventoryItemRelationship" r WHERE "#);
     push_dependencies_where(&mut qb, inventory, range_start, service_keys, callee_keys)?;
     qb.push(r#" ORDER BY r."createdAt" DESC, r."_id" ASC LIMIT "#);
     qb.push_bind(i64::try_from(cap + 1).unwrap_or(i64::MAX));
@@ -650,6 +670,7 @@ impl PgPlatformStore {
             &mut tx,
             &inventory,
             range_start,
+            calls_counted_since(generated_at),
             &service_keys,
             None,
             MAX_SERVICE_MAP_DEPENDENCIES,
@@ -793,6 +814,7 @@ impl PgPlatformStore {
                     &mut tx,
                     &inventory,
                     range_start,
+                    calls_counted_since(generated_at),
                     &services,
                     &node_index_by_key,
                 )
@@ -998,11 +1020,13 @@ impl PgPlatformStore {
         target: &TopologyEntityTarget,
         range_start: Option<DateTime<Utc>>,
         window: EntitySectionWindow,
+        generated_at: DateTime<Utc>,
     ) -> StoreResult<(Option<Value>, Value, bool)> {
         let Some(project_uuid) = id_of(project_id) else {
             return Ok((None, empty_sections_json(), false));
         };
         let all_time = range_start.is_none();
+        let counted_since = range_start.map(|_| calls_counted_since(generated_at));
         let mut tx = begin_readonly_snapshot(self.pool()).await?;
 
         let project_types = read_project_types(&mut tx, project_uuid).await?;
@@ -1083,8 +1107,11 @@ impl PgPlatformStore {
             .collect();
 
         let mut sec_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            r#"WITH scan_out AS MATERIALIZED (SELECT r."relationshipType" AS "relationshipType", 'out'::text AS "direction", r."toEntityKey" AS "otherKey", r."callCount" AS "callCount", r."errorCount" AS "errorCount", r."avgDurationMs" AS "avgDurationMs", r."lastSeenAt" AS "lastSeenAt" FROM "InventoryItemRelationship" r WHERE "#,
+            r#"WITH scan_out AS MATERIALIZED (SELECT r."relationshipType" AS "relationshipType", 'out'::text AS "direction", r."toEntityKey" AS "otherKey", "#,
         );
+        push_figures(&mut sec_qb, counted_since);
+        sec_qb
+            .push(r#", r."lastSeenAt" AS "lastSeenAt" FROM "InventoryItemRelationship" r WHERE "#);
         if let Some(start) = range_start {
             push_in_range_rel_where(&mut sec_qb, "r", project_uuid, start);
         } else {
@@ -1096,8 +1123,11 @@ impl PgPlatformStore {
         sec_qb.push(r#" ORDER BY r."lastSeenAt" DESC, r."_id" ASC LIMIT "#);
         sec_qb.push_bind(scan_limit_i32);
         sec_qb.push(
-            r#"::int), scan_in AS MATERIALIZED (SELECT r."relationshipType" AS "relationshipType", 'in'::text AS "direction", r."fromEntityKey" AS "otherKey", r."callCount" AS "callCount", r."errorCount" AS "errorCount", r."avgDurationMs" AS "avgDurationMs", r."lastSeenAt" AS "lastSeenAt" FROM "InventoryItemRelationship" r WHERE "#,
+            r#"::int), scan_in AS MATERIALIZED (SELECT r."relationshipType" AS "relationshipType", 'in'::text AS "direction", r."fromEntityKey" AS "otherKey", "#,
         );
+        push_figures(&mut sec_qb, counted_since);
+        sec_qb
+            .push(r#", r."lastSeenAt" AS "lastSeenAt" FROM "InventoryItemRelationship" r WHERE "#);
         if let Some(start) = range_start {
             push_in_range_rel_where(&mut sec_qb, "r", project_uuid, start);
         } else {
@@ -1201,6 +1231,7 @@ impl PgPlatformStore {
                 &req.target,
                 Some(req.range_start),
                 EntitySectionWindow::Top,
+                generated_at,
             )
             .await?;
         Ok(json!({
@@ -1225,6 +1256,7 @@ impl PgPlatformStore {
                 &req.target,
                 Some(req.range_start),
                 EntitySectionWindow::Page(req.page),
+                generated_at,
             )
             .await?;
         let connections = sections
@@ -1250,7 +1282,13 @@ impl PgPlatformStore {
         generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
         let (entity, sections, is_scan_limited) = self
-            .pg_read_entity_and_sections(project_id, req, None, EntitySectionWindow::Top)
+            .pg_read_entity_and_sections(
+                project_id,
+                req,
+                None,
+                EntitySectionWindow::Top,
+                generated_at,
+            )
             .await?;
         Ok(json!({
             "formatVersion": TOPOLOGY_API_FORMAT_VERSION,
@@ -1273,6 +1311,7 @@ impl PgPlatformStore {
                 &req.target,
                 None,
                 EntitySectionWindow::Page(req.page),
+                generated_at,
             )
             .await?;
         let connections = sections
@@ -1529,6 +1568,7 @@ async fn read_infrastructure_placements_and_deps(
     tx: &mut Transaction<'_, Postgres>,
     inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
+    counted_since: DateTime<Utc>,
     services: &[(String, Option<String>)],
     node_index_by_key: &HashMap<String, usize>,
 ) -> StoreResult<(Vec<[usize; 2]>, Vec<Value>, Value)> {
@@ -1564,6 +1604,7 @@ async fn read_infrastructure_placements_and_deps(
         tx,
         inventory,
         range_start,
+        counted_since,
         &placed_keys,
         Some(&placed_keys),
         MAX_SERVICE_MAP_DEPENDENCIES,
@@ -1870,7 +1911,8 @@ mod tests {
 
         let svc_keys = vec!["svc:api".to_string(), "svc:worker".to_string()];
         let (deps_capped, deps_total) =
-            read_dependencies_capped(&mut tx, &inventory, range_start, &svc_keys, None, 1).await?;
+            read_dependencies_capped(&mut tx, &inventory, range_start, now, &svc_keys, None, 1)
+                .await?;
         assert_eq!(deps_capped.len(), 1);
         assert!(deps_total >= 3);
 
@@ -1878,6 +1920,7 @@ mod tests {
             &mut tx,
             &inventory,
             range_start,
+            now,
             &svc_keys,
             Some(&callees),
             1,

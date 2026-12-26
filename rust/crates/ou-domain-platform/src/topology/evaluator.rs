@@ -11,6 +11,23 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 // Pure In-Memory Evaluation Engine (`InMemoryPlatformStore` + unit tests)
 // ============================================================================
 
+/// A connection's calls, errors and average duration.
+type Figures = (Option<i64>, Option<i64>, Option<i64>);
+
+/// What was counted of a connection, or nothing when that was before `counted_since`.
+fn figures_of(
+    r: &TopologyInventoryRelationshipRecord,
+    counted_since: Option<DateTime<Utc>>,
+) -> Figures {
+    let is_shown = counted_since
+        .is_none_or(|since| r.last_seen_at.is_some_and(|counted_at| counted_at >= since));
+    if is_shown {
+        (r.call_count, r.error_count, r.avg_duration_ms)
+    } else {
+        (None, None, None)
+    }
+}
+
 /// Returns `true` if `item` counts as active for `range_start` (`activeSql`).
 pub fn is_entity_active(item: &TopologyInventoryItemRecord, range_start: DateTime<Utc>) -> bool {
     if !item.source.is_empty() && item.source != ENTITY_SOURCE_DISCOVERED {
@@ -206,15 +223,17 @@ pub fn evaluate_service_map(
         })
         .collect();
 
+    let counted_since = Some(calls_counted_since(generated_at));
     let dependencies: Vec<Value> = deps
         .iter()
         .map(|r| {
+            let (call_count, error_count, avg_duration_ms) = figures_of(r, counted_since);
             json!({
                 "from": r.from_entity_key,
                 "to": r.to_entity_key,
-                "callCount": r.call_count,
-                "errorCount": r.error_count,
-                "avgDurationMs": r.avg_duration_ms,
+                "callCount": call_count,
+                "errorCount": error_count,
+                "avgDurationMs": avg_duration_ms,
             })
         })
         .collect();
@@ -447,6 +466,7 @@ pub fn evaluate_infrastructure(
             relationships,
             project_id,
             range_start,
+            calls_counted_since(generated_at),
             &services,
             shipped_nodes,
             &node_index_by_key,
@@ -474,6 +494,7 @@ fn build_infrastructure_service_placements_and_deps(
     relationships: &[TopologyInventoryRelationshipRecord],
     project_id: &str,
     range_start: DateTime<Utc>,
+    counted_since: DateTime<Utc>,
     services: &[&TopologyInventoryItemRecord],
     shipped_nodes: &[&TopologyInventoryItemRecord],
     node_index_by_key: &HashMap<&str, usize>,
@@ -540,22 +561,21 @@ fn build_infrastructure_service_placements_and_deps(
                 "total": total_dep_rows,
             });
         }
-        type InfraDepEdge = (usize, usize, Option<i64>, Option<i64>, Option<i64>);
-        let mut mapped: Vec<InfraDepEdge> = Vec::new();
+        let mut mapped: Vec<(usize, usize, Figures)> = Vec::new();
         for r in dep_rows {
             if let (Some(&from), Some(&to)) = (
                 service_index_by_key.get(r.from_entity_key.as_str()),
                 service_index_by_key.get(r.to_entity_key.as_str()),
             ) {
                 if from != to {
-                    mapped.push((from, to, r.call_count, r.error_count, r.avg_duration_ms));
+                    mapped.push((from, to, figures_of(r, Some(counted_since))));
                 }
             }
         }
         mapped.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         infra_deps = mapped
             .into_iter()
-            .map(|(from, to, call_count, error_count, avg_duration_ms)| {
+            .map(|(from, to, (call_count, error_count, avg_duration_ms))| {
                 json!({
                     "from": from,
                     "to": to,
@@ -711,8 +731,10 @@ pub(super) fn evaluate_entity_core(
     target: &TopologyEntityTarget,
     range_start: Option<DateTime<Utc>>,
     window: EntitySectionWindow,
+    generated_at: DateTime<Utc>,
 ) -> (Option<Value>, Value, bool) {
     let all_time = range_start.is_none();
+    let counted_since = range_start.map(|_| calls_counted_since(generated_at));
 
     // Find entity (matching entityStatement ordering).
     let mut entity_candidates: Vec<&TopologyInventoryItemRecord> = items
@@ -900,6 +922,7 @@ pub(super) fn evaluate_entity_core(
             _ => UNDISCOVERED_RESOURCE_LABEL,
         };
         let section = classify(r, direction);
+        let (call_count, error_count, avg_duration_ms) = figures_of(r, counted_since);
         if let Some(bucket) = by_section.get_mut(&section) {
             bucket.push(ClassifiedConnection {
                 relationship_type: r.relationship_type.as_str(),
@@ -909,9 +932,9 @@ pub(super) fn evaluate_entity_core(
                 other_id: other.map(|o| o.id.as_str()),
                 other_name,
                 other_type: other.map(|o| o.entity_type.as_str()),
-                call_count: r.call_count,
-                error_count: r.error_count,
-                avg_duration_ms: r.avg_duration_ms,
+                call_count,
+                error_count,
+                avg_duration_ms,
                 last_seen_at: r.last_seen_at.map(|ts| ts.timestamp_millis()),
                 label,
             });
@@ -1056,6 +1079,7 @@ pub fn evaluate_entity(
         &req.target,
         Some(req.range_start),
         EntitySectionWindow::Top,
+        generated_at,
     );
     json!({
         "formatVersion": TOPOLOGY_API_FORMAT_VERSION,
@@ -1082,6 +1106,7 @@ pub fn evaluate_entity_connections(
         &req.target,
         Some(req.range_start),
         EntitySectionWindow::Page(req.page),
+        generated_at,
     );
     let connections = sections
         .get(req.page.section.as_str())
@@ -1114,6 +1139,7 @@ pub fn evaluate_entity_all_time(
         req,
         None,
         EntitySectionWindow::Top,
+        generated_at,
     );
     json!({
         "formatVersion": TOPOLOGY_API_FORMAT_VERSION,
@@ -1139,6 +1165,7 @@ pub fn evaluate_entity_all_time_connections(
         &req.target,
         None,
         EntitySectionWindow::Page(req.page),
+        generated_at,
     );
     let connections = sections
         .get(req.page.section.as_str())
