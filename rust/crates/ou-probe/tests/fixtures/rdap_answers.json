@@ -1,0 +1,676 @@
+{
+ "google.app": {
+  "objectClassName": "domain",
+  "ldhName": "google.app",
+  "status": [
+   "client delete prohibited",
+   "client transfer prohibited",
+   "client update prohibited"
+  ],
+  "events": [
+   {
+    "eventAction": "registration",
+    "eventActor": "markmonitor",
+    "eventDate": "2018-03-29T16:02:13.209Z"
+   },
+   {
+    "eventAction": "expiration",
+    "eventDate": "2027-03-29T16:02:13.209Z"
+   },
+   {
+    "eventAction": "last update of RDAP database",
+    "eventDate": "2026-12-25T03:44:49.244Z"
+   },
+   {
+    "eventAction": "last changed",
+    "eventDate": "2026-03-02T10:37:52.278Z"
+   }
+  ],
+  "secureDNS": {
+   "delegationSigned": false,
+   "zoneSigned": true
+  },
+  "links": [
+   {
+    "href": "https://pubapi.registry.google/rdap/domain/google.app",
+    "rel": "self",
+    "type": "application/rdap+json",
+    "value": "https://pubapi.registry.google/rdap/domain/google.app"
+   },
+   {
+    "href": "https://rdap.markmonitor.com/rdap/domain/google.app",
+    "rel": "related",
+    "type": "application/rdap+json",
+    "value": "https://pubapi.registry.google/rdap/domain/google.app"
+   }
+  ],
+  "entities": [
+   {
+    "objectClassName": "entity",
+    "handle": "292",
+    "roles": [
+     "registrar"
+    ],
+    "links": [
+     {
+      "href": "https://pubapi.registry.google/rdap/entity/292",
+      "rel": "self",
+      "type": "application/rdap+json",
+      "value": "https://pubapi.registry.google/rdap/domain/google.app"
+     },
+     {
+      "href": "http://www.markmonitor.com",
+      "rel": "about",
+      "type": "text/html",
+      "value": "https://rdap.markmonitor.com/rdap/"
+     }
+    ],
+    "vcardArray": [
+     "vcard",
+     [
+      [
+       "version",
+       {},
+       "text",
+       "4.0"
+      ],
+      [
+       "fn",
+       {},
+       "text",
+       "MarkMonitor Inc."
+      ]
+     ]
+    ],
+    "entities": [
+     {
+      "objectClassName": "entity",
+      "roles": [
+       "abuse"
+      ],
+      "vcardArray": [
+       "vcard",
+       [
+        [
+         "version",
+         {},
+         "text",
+         "4.0"
+        ],
+        [
+         "fn",
+         {},
+         "text",
+         "Example Contact"
+        ],
+        [
+         "tel",
+         {
+          "type": [
+           "voice"
+          ]
+         },
+         "uri",
+         "tel:+1.5555550100"
+        ],
+        [
+         "email",
+         {},
+         "text",
+         "hostmaster@example.com"
+        ]
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "nameservers": [
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns1.googledomains.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns2.googledomains.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns3.googledomains.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns4.googledomains.com"
+   }
+  ]
+ },
+ "google.ch": {
+  "objectClassName": "domain",
+  "ldhName": "google.ch",
+  "status": [
+   "active"
+  ],
+  "events": [
+   {
+    "eventAction": "registration",
+    "eventDate": "1999-05-31"
+   }
+  ],
+  "secureDNS": {
+   "delegationSigned": false
+  },
+  "entities": [
+   {
+    "objectClassName": "entity",
+    "roles": [
+     "registrar"
+    ],
+    "url": "https://www.markmonitor.com",
+    "vcardArray": [
+     "vcard",
+     [
+      [
+       "version",
+       {},
+       "text",
+       "4.0"
+      ],
+      [
+       "org",
+       {},
+       "text",
+       "MarkMonitor"
+      ],
+      [
+       "kind",
+       {},
+       "text",
+       "group"
+      ]
+     ]
+    ]
+   }
+  ],
+  "nameservers": [
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns1.google.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns2.google.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns3.google.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns4.google.com"
+   }
+  ]
+ },
+ "google.com": {
+  "objectClassName": "domain",
+  "ldhName": "GOOGLE.COM",
+  "status": [
+   "client delete prohibited",
+   "client transfer prohibited",
+   "client update prohibited",
+   "server delete prohibited",
+   "server transfer prohibited",
+   "server update prohibited"
+  ],
+  "events": [
+   {
+    "eventAction": "registration",
+    "eventDate": "1997-09-15T04:00:00Z"
+   },
+   {
+    "eventAction": "expiration",
+    "eventDate": "2028-09-14T04:00:00Z"
+   },
+   {
+    "eventAction": "last changed",
+    "eventDate": "2019-09-09T15:39:04Z"
+   },
+   {
+    "eventAction": "last update of RDAP database",
+    "eventDate": "2026-12-25T03:45:09Z"
+   }
+  ],
+  "secureDNS": {
+   "delegationSigned": false
+  },
+  "links": [
+   {
+    "value": "https://rdap.verisign.com/com/v1/domain/google.com",
+    "rel": "self",
+    "href": "https://rdap.verisign.com/com/v1/domain/google.com",
+    "type": "application/rdap+json"
+   },
+   {
+    "value": "https://rdap.verisign.com/com/v1/domain/google.com",
+    "rel": "related",
+    "href": "https://rdap.markmonitor.com/rdap/domain/GOOGLE.COM",
+    "type": "application/rdap+json"
+   }
+  ],
+  "entities": [
+   {
+    "objectClassName": "entity",
+    "handle": "292",
+    "roles": [
+     "registrar"
+    ],
+    "links": [
+     {
+      "href": "http://www.markmonitor.com",
+      "type": "text/html",
+      "value": "https://rdap.markmonitor.com/rdap/",
+      "rel": "about"
+     }
+    ],
+    "vcardArray": [
+     "vcard",
+     [
+      [
+       "version",
+       {},
+       "text",
+       "4.0"
+      ],
+      [
+       "fn",
+       {},
+       "text",
+       "MarkMonitor Inc."
+      ]
+     ]
+    ],
+    "entities": [
+     {
+      "objectClassName": "entity",
+      "roles": [
+       "abuse"
+      ],
+      "vcardArray": [
+       "vcard",
+       [
+        [
+         "version",
+         {},
+         "text",
+         "4.0"
+        ],
+        [
+         "fn",
+         {},
+         "text",
+         "Example Contact"
+        ],
+        [
+         "tel",
+         {
+          "type": "voice"
+         },
+         "uri",
+         "tel:+1.5555550100"
+        ],
+        [
+         "email",
+         {},
+         "text",
+         "hostmaster@example.com"
+        ]
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "nameservers": [
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "NS1.GOOGLE.COM"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "NS2.GOOGLE.COM"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "NS3.GOOGLE.COM"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "NS4.GOOGLE.COM"
+   }
+  ]
+ },
+ "google.org": {
+  "objectClassName": "domain",
+  "ldhName": "google.org",
+  "unicodeName": "google.org",
+  "status": [
+   "client delete prohibited",
+   "server delete prohibited",
+   "client transfer prohibited",
+   "server transfer prohibited",
+   "client update prohibited",
+   "server update prohibited"
+  ],
+  "events": [
+   {
+    "eventAction": "transfer",
+    "eventDate": "2005-07-19T17:03:26.896Z"
+   },
+   {
+    "eventAction": "expiration",
+    "eventDate": "2027-10-20T04:00:00Z"
+   },
+   {
+    "eventAction": "registration",
+    "eventDate": "1998-10-21T04:00:00.896Z"
+   },
+   {
+    "eventAction": "last changed",
+    "eventDate": "2026-09-23T10:16:34.765Z"
+   },
+   {
+    "eventAction": "last update of RDAP database",
+    "eventDate": "2026-12-25T03:50:10.201Z"
+   }
+  ],
+  "secureDNS": {
+   "delegationSigned": false,
+   "maxSigLife": 1
+  },
+  "links": [
+   {
+    "value": "https://rdap.publicinterestregistry.org/rdap/domain/google.org",
+    "rel": "related",
+    "href": "https://rdap.markmonitor.com/rdap/domain/google.org",
+    "type": "application/rdap+json"
+   },
+   {
+    "value": "https://rdap.publicinterestregistry.org/rdap/domain/google.org",
+    "rel": "self",
+    "href": "https://rdap.publicinterestregistry.org/rdap/domain/google.org",
+    "type": "application/rdap+json"
+   }
+  ],
+  "entities": [
+   {
+    "objectClassName": "entity",
+    "handle": "292",
+    "roles": [
+     "registrar"
+    ],
+    "links": [
+     {
+      "value": "https://rdap.publicinterestregistry.org/rdap/entity/292",
+      "rel": "self",
+      "href": "https://rdap.publicinterestregistry.org/rdap/entity/292",
+      "type": "application/rdap+json"
+     },
+     {
+      "value": "https://rdap.markmonitor.com/rdap/",
+      "rel": "about",
+      "href": "https://rdap.markmonitor.com/rdap/",
+      "type": "application/rdap+json"
+     }
+    ],
+    "vcardArray": [
+     "vcard",
+     [
+      [
+       "version",
+       {},
+       "text",
+       "4.0"
+      ],
+      [
+       "fn",
+       {},
+       "text",
+       "MarkMonitor Inc."
+      ]
+     ]
+    ],
+    "entities": [
+     {
+      "objectClassName": "entity",
+      "roles": [
+       "abuse"
+      ],
+      "vcardArray": [
+       "vcard",
+       [
+        [
+         "version",
+         {},
+         "text",
+         "4.0"
+        ],
+        [
+         "fn",
+         {},
+         "text",
+         "Example Contact"
+        ],
+        [
+         "tel",
+         {
+          "type": "voice"
+         },
+         "uri",
+         "tel:+1.5555550100"
+        ],
+        [
+         "email",
+         {},
+         "text",
+         "hostmaster@example.com"
+        ]
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "nameservers": [
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns1.google.com",
+    "unicodeName": "ns1.google.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns2.google.com",
+    "unicodeName": "ns2.google.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns3.google.com",
+    "unicodeName": "ns3.google.com"
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns4.google.com",
+    "unicodeName": "ns4.google.com"
+   }
+  ]
+ },
+ "google.co.uk": {
+  "objectClassName": "domain",
+  "ldhName": "google.co.uk",
+  "unicodeName": "google.co.uk",
+  "status": [
+   "server update prohibited",
+   "server delete prohibited",
+   "server transfer prohibited"
+  ],
+  "events": [
+   {
+    "eventAction": "registration",
+    "eventActor": "COMPUSOLVE",
+    "eventDate": "1999-02-14T11:29:16Z"
+   },
+   {
+    "eventAction": "last changed",
+    "eventDate": "2026-01-13T10:26:48.349955Z"
+   },
+   {
+    "eventAction": "expiration",
+    "eventDate": "2027-02-14T11:29:16Z"
+   },
+   {
+    "eventAction": "last update of RDAP database",
+    "eventDate": "2026-12-25T03:45:50.405Z"
+   }
+  ],
+  "secureDNS": {
+   "delegationSigned": false,
+   "maxSigLife": 3024000
+  },
+  "links": [
+   {
+    "value": "https://rdap.nominet.uk/uk/domain/google.co.uk",
+    "rel": "self",
+    "href": "https://rdap.nominet.uk/uk/domain/google.co.uk",
+    "type": "application/rdap+json"
+   }
+  ],
+  "entities": [
+   {
+    "objectClassName": "entity",
+    "handle": "MARKMONITOR",
+    "roles": [
+     "registrar"
+    ],
+    "links": [
+     {
+      "value": "https://rdap.nominet.uk/uk/entity/MARKMONITOR",
+      "rel": "self",
+      "href": "https://rdap.nominet.uk/uk/entity/MARKMONITOR",
+      "type": "application/rdap+json"
+     }
+    ],
+    "vcardArray": [
+     "vcard",
+     [
+      [
+       "version",
+       {},
+       "text",
+       "4.0"
+      ],
+      [
+       "fn",
+       {},
+       "text",
+       "Markmonitor Inc."
+      ],
+      [
+       "url",
+       {},
+       "uri",
+       "https://www.markmonitor.com"
+      ]
+     ]
+    ],
+    "entities": [
+     {
+      "objectClassName": "entity",
+      "roles": [
+       "abuse"
+      ],
+      "vcardArray": [
+       "vcard",
+       [
+        [
+         "version",
+         {},
+         "text",
+         "4.0"
+        ],
+        [
+         "fn",
+         {},
+         "text",
+         "Example Contact"
+        ],
+        [
+         "tel",
+         {
+          "type": "voice"
+         },
+         "uri",
+         "tel:+1.5555550100"
+        ],
+        [
+         "email",
+         {},
+         "text",
+         "hostmaster@example.com"
+        ]
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "objectClassName": "entity",
+    "roles": [
+     "registrant"
+    ],
+    "vcardArray": [
+     "vcard",
+     [
+      [
+       "version",
+       {},
+       "text",
+       "4.0"
+      ],
+      [
+       "fn",
+       {},
+       "text",
+       "Example Contact"
+      ],
+      [
+       "email",
+       {},
+       "text",
+       "hostmaster@example.com"
+      ]
+     ]
+    ]
+   }
+  ],
+  "nameservers": [
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns1.google.com.",
+    "unicodeName": "ns1.google.com."
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns2.google.com.",
+    "unicodeName": "ns2.google.com."
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns3.google.com.",
+    "unicodeName": "ns3.google.com."
+   },
+   {
+    "objectClassName": "nameserver",
+    "ldhName": "ns4.google.com.",
+    "unicodeName": "ns4.google.com."
+   }
+  ]
+ }
+}
