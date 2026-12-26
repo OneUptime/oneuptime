@@ -289,6 +289,11 @@ impl RecordFacts {
         self.channels.as_deref().unwrap_or_default()
     }
 
+    /// Has it hold the channels just opened for it.
+    pub(super) fn hold(&mut self, channels: Vec<WorkspaceRecordChannel>) {
+        self.channels = Some(channels);
+    }
+
     /// The list of channels it holds; none when its setup has not run.
     pub(crate) fn held_channels(&self) -> Option<&[WorkspaceRecordChannel]> {
         self.channels.as_deref()
