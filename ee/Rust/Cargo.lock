@@ -4654,6 +4654,7 @@ dependencies = [
  "ou-tz",
  "ou-wire",
  "ou-workers",
+ "ou-workflow",
  "parking_lot",
  "serde",
  "serde_json",

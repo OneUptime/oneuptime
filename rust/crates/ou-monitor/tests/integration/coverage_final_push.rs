@@ -1,3 +1,4 @@
+use crate::coverage_criteria_and_telemetry::workflow_runs;
 use crate::expressions::evaluated;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
@@ -1781,7 +1782,9 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
     let srv_ingest = ServerMonitorIngestJob::new(evaluator.clone(), keys_store.clone());
     assert!(!srv_ingest.job_name().is_empty());
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
-    let em_ingest = IncomingEmailIngestJob::new(evaluator.clone(), keys_store.clone());
+    let standing = Arc::new(InMemoryAuthResolver::new("fin-runs"));
+    let em_ingest = IncomingEmailIngestJob::new(evaluator.clone(), keys_store.clone())
+        .with_workflow_runs(Arc::new(workflow_runs(&pool, standing)));
     assert!(!em_ingest.job_name().is_empty());
 
     let wf_disabled = Uuid::new_v4();

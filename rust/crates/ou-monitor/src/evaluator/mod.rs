@@ -83,10 +83,7 @@ use crate::stored_check::{with_fewer_series, CheckToKeep};
 use crate::telemetry_monitor::telemetry_query;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fred::prelude::Client as ValkeyClient;
-use ou_cache::{
-    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
-};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -757,8 +754,6 @@ pub struct PgMonitorEvaluator {
     /// Optional steady-state write fence throttling redundant `MonitorProbe.lastMonitoringLog`
     /// JSONB TOAST updates (`MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS`, `#14693`).
     last_log_fence: Option<ProbeLastLogWriteFence>,
-    /// Optional raw Valkey client attached via [`Self::with_valkey`].
-    valkey_client: Option<ValkeyClient>,
     /// The projects' lists of the metrics that checks and polls store.
     metric_list: MetricList,
     /// Which projects have a rule that hashes addresses, as far as it was asked of late.
@@ -832,7 +827,6 @@ impl PgMonitorEvaluator {
             probe_result_order: ProbeResultOrder::default(),
             secret_reader: None,
             last_log_fence: None,
-            valkey_client: None,
             metric_list,
             hashing_projects: Arc::default(),
             maintenance_suppression: MaintenanceSuppressionCache::new(),
@@ -951,8 +945,7 @@ impl PgMonitorEvaluator {
     /// servers know of each other's entries in the lists of metrics.
     pub fn with_valkey(mut self, valkey: ValkeyCacheBackend) -> Self {
         let client = valkey.client().clone();
-        self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client.clone())));
-        self.valkey_client = Some(client);
+        self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client)));
         self.metric_list = self.metric_list.with_valkey(valkey);
         self
     }
@@ -969,18 +962,6 @@ impl PgMonitorEvaluator {
 
     pub(crate) fn is_billing_enabled(&self) -> bool {
         self.records.is_billing_enabled()
-    }
-
-    pub(crate) fn quota_cache_backends(
-        &self,
-    ) -> Option<(Arc<dyn CacheBackend>, Arc<dyn AtomicCacheBackend>)> {
-        self.last_log_fence
-            .as_ref()
-            .map(|fence| (Arc::clone(fence.cache()), Arc::clone(fence.atomic())))
-    }
-
-    pub(crate) fn valkey_client(&self) -> Option<&ValkeyClient> {
-        self.valkey_client.as_ref()
     }
 
     /// Whether a `MonitorLogV4` writer is currently attached.
