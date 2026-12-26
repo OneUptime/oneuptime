@@ -225,6 +225,11 @@ fn is_ipv4(text: &str) -> bool {
             .all(|part| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether a text is surely neither an IPv4 nor an IPv6 address: a name, or nothing.
+fn is_no_address(text: &str) -> bool {
+    text.is_empty() || (!text.contains(':') && text.bytes().any(|byte| byte.is_ascii_alphabetic()))
+}
+
 fn screen_comparison(held: &Held<'_>, operator: &str, value: &SigmaValue) -> ScreenVerdict {
     let wanted = value.to_number();
     if !wanted.is_finite() {
@@ -274,6 +279,14 @@ fn screen_value(
             Held::Text(text) => ScreenVerdict::of((!text.is_empty()) == wants_it),
         };
     }
+    // A list is what any of its values is.
+    if let Held::List(items) = held {
+        let verdicts: Vec<ScreenVerdict> = items
+            .iter()
+            .map(|item| screen_value(&Held::Text(item), requirement, value))
+            .collect();
+        return ScreenVerdict::any(&verdicts);
+    }
     if requirement.has("re") {
         return Maybe;
     }
@@ -283,7 +296,7 @@ fn screen_value(
             .then(|| NetworkAddressBlock::parse(&written))
             .flatten();
         return match (held.text(), range) {
-            (Some(text), Some(_)) if text.is_empty() => No,
+            (Some(text), Some(_)) if is_no_address(&text) => No,
             (Some(text), Some(range)) if is_ipv4(&text) => ScreenVerdict::of(range.contains(&text)),
             _ => Maybe,
         };
@@ -298,19 +311,6 @@ fn screen_value(
         .iter()
         .any(|modifier| requirement.has(modifier));
     match (held, value) {
-        (Held::List(items), _) if requirement.has("contains") => {
-            let contains = SigmaFieldRequirement {
-                field: String::new(),
-                modifiers: vec!["contains".to_owned()],
-                values: Vec::new(),
-            };
-            let verdicts: Vec<ScreenVerdict> = items
-                .iter()
-                .map(|item| screen_text(Some(item), &written, &contains))
-                .collect();
-            ScreenVerdict::any(&verdicts)
-        }
-        (Held::List(items), _) => ScreenVerdict::of(items.contains(&written.as_str())),
         (Held::Number(number), SigmaValue::Number(wanted)) if !is_partial => {
             ScreenVerdict::of(number == wanted)
         }
@@ -482,10 +482,24 @@ mod tests {
             ("src_ip|cidr: 203.0.113.0/24", Yes),
             ("src_ip|cidr: 10.0.0.0/8", No),
             ("src_ip|cidr: 203.0.113.7", Maybe),
+            ("user|cidr: 10.0.0.0/8", No),
             ("targetIp|cidr: 10.0.0.0/8", No),
             ("observables: Ana", Yes),
-            ("observables: ana", No),
+            ("observables: ana", Yes),
+            ("observables|cased: ana", No),
+            ("observables: 'a?a'", Yes),
+            ("observables: an", No),
             ("observables|contains: '.113.'", Yes),
+            ("observables|contains|cased: AN", No),
+            ("observables|startswith: '203.0.'", Yes),
+            ("observables|endswith: 203", No),
+            ("observables|cidr: 203.0.113.0/24", Yes),
+            ("observables|cidr: 10.0.0.0/8", No),
+            ("observables|re: ana", Maybe),
+            ("observables|gt: 5", Maybe),
+            ("observables|all: [ana, '203.*']", Yes),
+            ("observables|all: [ana, bob]", No),
+            ("mitreTactics|re: '.*'", No),
             ("targetHost: BÜCHER", Maybe),
             ("targetHost|cased: bücher", Yes),
             ("user|expand: '%vip%'", Maybe),
