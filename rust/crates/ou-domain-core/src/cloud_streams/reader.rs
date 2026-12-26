@@ -13,14 +13,18 @@
 //! 2. finds the connection's namespaces, kept five minutes once there are some;
 //! 3. reads each from where the last read stopped - Postgres's `streamState`, or the newer
 //!    offsets the shared cache holds of a read that stopped before it wrote them - within
-//!    [`CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ`] and [`CLOUD_STREAM_READ_DEADLINE`];
+//!    [`CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ`] and [`CLOUD_STREAM_READ_DEADLINE`]: each
+//!    gets its share, and those the last read had no time for come first. When some hold more,
+//!    the next read follows at once ([`CloudStreamReadOutcome::read_on_after`]);
 //! 4. decodes each fetch's events against the connection's telemetry service, its resources as
 //!    its reads wrote them and the metric definitions its reads keep, hands them to the
 //!    telemetry ingest - drop filters, scrub rules, pipelines, retention and billing apply as
 //!    to any other telemetry - and only once they are taken moves the partition's offset: in
 //!    the shared cache at once, so a read that stops half way never ingests an event twice,
 //!    and in Postgres when it is done;
-//! 5. notes on the connection what came from where, that it read, or why it could not.
+//! 5. notes on the connection what came from where, that it read, or why it could not, and which
+//!    regions are behind or let go of events before they were read. The project's owners are
+//!    emailed about both, `behind` says when.
 //!
 //! The project is the connection's: nothing an event says changes where it is written. A read
 //! never fails its job: a failure is said on the connection and logged.
@@ -29,21 +33,24 @@ use super::azure::{
     read_azure_cloud_stream_state, AzureCloudStreamState, StreamOffsets,
     AZURE_CLOUD_STREAM_MAX_PARTITIONS, CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ,
 };
+use super::behind::{is_lost_soon, tell_owners, AboutConnection, LostSoon, Standing};
 use super::diagnostic_records::{
     decode_azure_diagnostic_events, AzureStreamContext, AzureStreamMetricDefinition,
     AzureStreamResource, DeliveredResource, StreamSighting,
 };
 use super::event_hubs::{
     describe_cloud_error, EventHubBatch, EventHubNamespace, EventHubsDelivery, EventHubsProblem,
-    EventHubsStream, KafkaConnector,
+    EventHubsRead, EventHubsStream, KafkaConnector,
 };
-use super::stream_summary::{note_delivery, note_read, note_refusal};
+use super::stream_summary::{note_delivery, note_read, note_refusal, note_standing};
 use crate::cloud_savings::cloud::ConnectionSettings;
 use crate::cloud_savings::clouds::Clouds;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::CacheBackend;
+use ou_notifications::email_service::MailService;
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::cloud_stream_summary::CloudStreamSummary;
 use ou_workers::execution::{
     take_lease, CronLeaseError, CronLockConfig, CronLockGuard, DeadlineReason, JobDeadline,
     PgCronLeaseStore,
@@ -52,7 +59,7 @@ use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -64,6 +71,10 @@ pub const CLOUD_STREAM_READ_DEADLINE: Duration = Duration::from_secs(45);
 const NAMESPACES_TTL: Duration = Duration::from_secs(5 * 60);
 /// How long a connection's resources are kept.
 const RESOURCES_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long it is kept for how long an event hub keeps its events.
+const RETENTION_TTL: Duration = Duration::from_secs(60 * 60);
+/// How long an event hub keeps its events unless it is told otherwise, the least there is.
+const SHORTEST_RETENTION: Duration = Duration::from_secs(60 * 60);
 /// The most connections whose namespaces and resources are kept.
 const MAX_CACHED_CONNECTIONS: usize = 1000;
 /// The most resources of one connection read for linking events.
@@ -109,6 +120,8 @@ pub struct CloudStreamReadOutcome {
     pub events: usize,
     /// Why it skipped or failed, in a word or two.
     pub reason: Option<&'static str>,
+    /// The event hubs hold more than this read took: how long until the next one can go on.
+    pub read_on_after: Option<Duration>,
 }
 
 impl CloudStreamReadOutcome {
@@ -117,6 +130,7 @@ impl CloudStreamReadOutcome {
             status,
             events,
             reason,
+            read_on_after: None,
         }
     }
 }
@@ -143,6 +157,8 @@ pub struct StreamReadDeps<'a> {
     pub admission: &'a dyn StreamAdmission,
     /// The shared cache, where there is one.
     pub cache: Option<&'a dyn CacheBackend>,
+    /// What the project's owners are emailed with; none of them are without it.
+    pub mail: Option<&'a MailService>,
     /// The key a connection's secrets are encrypted with.
     pub encryption_secret: &'a str,
     /// The one before it, while secrets are moved to the new one.
@@ -164,6 +180,7 @@ static NAMESPACES: LazyLock<Kept<Vec<EventHubNamespace>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static RESOURCES: LazyLock<Kept<HashMap<String, AzureStreamResource>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static RETENTIONS: LazyLock<Kept<Duration>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn kept<T: Clone>(store: &Kept<T>, key: &str, ttl: Duration) -> Option<T> {
     store
@@ -192,6 +209,7 @@ fn keep<T>(store: &Kept<T>, key: &str, value: T) {
 pub fn reset() {
     NAMESPACES.lock().clear();
     RESOURCES.lock().clear();
+    RETENTIONS.lock().clear();
 }
 
 /// The key metrics each resource type is read with, from what the connection's reads keep
@@ -372,6 +390,8 @@ struct Delivery<'a> {
     connection_id: Uuid,
     context: AzureStreamContext,
     sightings: Mutex<Vec<StreamSighting>>,
+    /// Region -> the events its event hub let go of before they were read.
+    lost: Mutex<BTreeMap<String, i64>>,
 }
 
 #[async_trait]
@@ -420,20 +440,31 @@ impl EventHubsDelivery for Delivery<'_> {
                 .await;
         }
     }
+
+    async fn on_lost(
+        &self,
+        namespace: &EventHubNamespace,
+        partition: i32,
+        events: i64,
+        first: i64,
+    ) {
+        *self
+            .lost
+            .lock()
+            .entry(namespace.region.clone())
+            .or_default() += events;
+        // Kept at once, so the next read does not count the same events again.
+        self.on_offset(&namespace.name, partition, first).await;
+    }
 }
 
-/// The offsets reached, kept with the event hubs' subscription - unless streaming was stopped
-/// while the read ran (`writeOffsets`).
-async fn write_offsets(
+/// The offsets reached and what the next read begins with, kept with the event hubs'
+/// subscription - unless streaming was stopped while the read ran (`writeOffsets`).
+async fn write_state(
     pool: &PgPool,
     connection_id: Uuid,
     state: &AzureCloudStreamState,
-    offsets: StreamOffsets,
 ) -> Result<(), sqlx::Error> {
-    let state = AzureCloudStreamState {
-        host_subscription_id: state.host_subscription_id.clone(),
-        offsets,
-    };
     sqlx::query(
         r#"UPDATE "CloudConnection" SET "streamState" = $2
            WHERE "_id" = $1 AND "streamKeyCreatedAt" IS NOT NULL AND "deletedAt" IS NULL"#,
@@ -504,6 +535,136 @@ impl EventHubsDelivery for LockedDelivery<'_> {
             .or_default()
             .insert(partition, offset);
         self.delivery.on_offset(namespace, partition, offset).await;
+    }
+
+    async fn on_lost(
+        &self,
+        namespace: &EventHubNamespace,
+        partition: i32,
+        events: i64,
+        first: i64,
+    ) {
+        self.reached
+            .lock()
+            .entry(namespace.name.clone())
+            .or_default()
+            .insert(partition, first);
+        let counted = self.delivery.on_lost(namespace, partition, events, first);
+        counted.await;
+    }
+}
+
+/// The namespaces in the order they are read: those the last read had no time for first.
+fn in_turn(namespaces: &[EventHubNamespace], read_first: &[String]) -> Vec<EventHubNamespace> {
+    let mut in_turn = namespaces.to_vec();
+    in_turn.sort_by_key(|namespace| {
+        let waited = read_first.iter().position(|name| *name == namespace.name);
+        waited.unwrap_or(read_first.len())
+    });
+    in_turn
+}
+
+/// A read of a connection's event hubs that got to them.
+struct Reading<'a> {
+    deps: &'a StreamReadDeps<'a>,
+    stream: &'a EventHubsStream<'a>,
+    connection: AboutConnection<'a>,
+    host_subscription_id: &'a str,
+    namespaces: &'a [EventHubNamespace],
+}
+
+impl Reading<'_> {
+    /// How long a namespace's event hub keeps its events: the shortest there is when Azure does
+    /// not say.
+    async fn retention_of(&self, namespace: &str) -> Duration {
+        if let Some(retention) = kept(&RETENTIONS, namespace, RETENTION_TTL) {
+            return retention;
+        }
+        let connection_id = self.connection.id.to_string();
+        let asked = self
+            .stream
+            .retention(&connection_id, self.host_subscription_id, namespace);
+        match asked.await {
+            Ok(Some(retention)) => {
+                keep(&RETENTIONS, namespace, retention);
+                retention
+            }
+            Ok(None) => SHORTEST_RETENTION,
+            Err(error) => {
+                tracing::debug!(
+                    %connection_id,
+                    "Cloud stream: Azure did not say how long an event hub keeps its events: {}",
+                    error.message
+                );
+                SHORTEST_RETENTION
+            }
+        }
+    }
+
+    /// The event hubs that let go of events soon which were not read yet.
+    async fn lost_soon(&self, standing: &Standing, now: DateTime<Utc>) -> Vec<LostSoon> {
+        let mut hubs = Vec::new();
+        for hub in &standing.behind {
+            let mut namespaces = self.namespaces.iter();
+            let namespace = namespaces.find(|namespace| namespace.region == hub.region);
+            let since = DateTime::parse_from_rfc3339(&hub.since).map(|since| since.to_utc());
+            let (Some(namespace), Ok(since)) = (namespace, since) else {
+                continue;
+            };
+            let long = |kept_for: Duration| TimeDelta::from_std(kept_for).unwrap_or(TimeDelta::MAX);
+            if !is_lost_soon(since, long(SHORTEST_RETENTION), now) {
+                continue;
+            }
+            let kept_for = long(self.retention_of(&namespace.name).await);
+            if is_lost_soon(since, kept_for, now) {
+                hubs.push(LostSoon {
+                    region: hub.region.clone(),
+                    since,
+                    kept_for,
+                });
+            }
+        }
+        hubs
+    }
+
+    /// Says on the connection how far behind its event hubs are after `read` and what they let go
+    /// of unread, and tells the project's owners.
+    async fn say_standing(
+        &self,
+        before: &CloudStreamSummary,
+        read: &EventHubsRead,
+        lost: &BTreeMap<String, i64>,
+        now: DateTime<Utc>,
+    ) {
+        let connection_id = self.connection.id;
+        for (region, events) in lost {
+            tracing::warn!(
+                %connection_id,
+                "Cloud stream: the event hub in {region} let go of {events} events before they were read"
+            );
+        }
+        let standing = Standing::after(before, self.namespaces, read, lost, now);
+        if standing.is_news(before) {
+            note_standing(self.deps.pool, connection_id, &standing, now).await;
+        }
+        let Some(mail) = self.deps.mail else {
+            return;
+        };
+        let lost_soon = self.lost_soon(&standing, now).await;
+        let told = tell_owners(
+            self.deps.pool,
+            mail,
+            &self.connection,
+            lost,
+            &lost_soon,
+            now,
+        );
+        if let Err(error) = told.await {
+            tracing::warn!(
+                %connection_id,
+                "Cloud stream: the project's owners could not be told how its event hubs are read: {error}"
+            );
+        }
     }
 }
 
@@ -582,8 +743,8 @@ async fn try_read_azure(
 ) -> Result<CloudStreamReadOutcome, Failure> {
     let started = Instant::now();
     let row = sqlx::query(
-        r#"SELECT "projectId", "provider", "isEnabled", "config",
-                  "secrets"::text AS "secretsText", "streamState", "pullState",
+        r#"SELECT "projectId", "name", "provider", "isEnabled", "config",
+                  "secrets"::text AS "secretsText", "streamState", "streamSummary", "pullState",
                   "streamKeyCreatedAt" IS NOT NULL AS "isStreaming"
            FROM "CloudConnection" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -703,6 +864,7 @@ async fn try_read_azure(
             definitions: read_definitions(pull_state.as_ref()),
         },
         sightings: Mutex::new(Vec::new()),
+        lost: Mutex::new(BTreeMap::new()),
     };
     let locked = LockedDelivery {
         lock,
@@ -713,7 +875,7 @@ async fn try_read_azure(
         with_cached_offsets(deps.cache, connection_id, &namespaces, &state.offsets).await;
     let read = stream
         .read(
-            &namespaces,
+            &in_turn(&namespaces, &state.read_first),
             &offsets,
             CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ,
             started + CLOUD_STREAM_READ_DEADLINE,
@@ -725,26 +887,45 @@ async fn try_read_azure(
     if !is_ours.map_err(|error| Failure::Other(said(error), EventHubsProblem::Unreachable))? {
         return Err(Failure::Overtaken);
     }
-    let read = match read {
-        Ok(read) => read,
-        Err(error) => {
-            // What the ingest took before it took no more is not read again.
-            let reached = std::mem::take(&mut *locked.reached.lock());
-            if !reached.is_empty() {
-                for (namespace, partitions) in reached {
-                    offsets.entry(namespace).or_default().extend(partitions);
-                }
-                write_offsets(deps.pool, connection_id, &state, offsets)
-                    .await
-                    .map_err(store_failure)?;
-            }
-            return Err(Failure::Delivery(error.to_string()));
-        }
+    // What the ingest took before it took no more is not read again.
+    let reached = match read.failed {
+        Some(_) => std::mem::take(&mut *locked.reached.lock()),
+        None => read.offsets.clone(),
     };
-    offsets.extend(read.offsets.clone());
-    write_offsets(deps.pool, connection_id, &state, offsets)
-        .await
-        .map_err(store_failure)?;
+    if !reached.is_empty() || read.read_first != state.read_first {
+        for (namespace, partitions) in reached {
+            offsets.entry(namespace).or_default().extend(partitions);
+        }
+        let state = AzureCloudStreamState {
+            host_subscription_id: state.host_subscription_id.clone(),
+            offsets,
+            read_first: read.read_first.clone(),
+        };
+        write_state(deps.pool, connection_id, &state)
+            .await
+            .map_err(store_failure)?;
+    }
+    let summary: Option<Value> = row.try_get("streamSummary").map_err(store_failure)?;
+    let before: CloudStreamSummary = summary
+        .and_then(|summary| serde_json::from_value(summary).ok())
+        .unwrap_or_default();
+    let name: Option<String> = row.try_get("name").map_err(store_failure)?;
+    let reading = Reading {
+        deps,
+        stream: &stream,
+        connection: AboutConnection {
+            id: connection_id,
+            project_id,
+            name: name.as_deref().unwrap_or_default(),
+        },
+        host_subscription_id: &state.host_subscription_id,
+        namespaces: &namespaces,
+    };
+    let lost = std::mem::take(&mut *delivery.lost.lock());
+    reading.say_standing(&before, &read, &lost, now).await;
+    if let Some(error) = &read.failed {
+        return Err(Failure::Delivery(error.to_string()));
+    }
 
     if read.events > 0 {
         let sightings = std::mem::take(&mut *delivery.sightings.lock());
@@ -777,21 +958,21 @@ async fn try_read_azure(
     } else {
         note_read(deps.pool, connection_id, now).await;
     }
-    Ok(CloudStreamReadOutcome::of(
-        if !problems.is_empty() && read.events == 0 {
-            StreamReadStatus::Failed
-        } else {
-            StreamReadStatus::Read
-        },
-        read.events,
-        None,
-    ))
+    let status = if !problems.is_empty() && read.events == 0 {
+        StreamReadStatus::Failed
+    } else {
+        StreamReadStatus::Read
+    };
+    Ok(CloudStreamReadOutcome {
+        // A read that got nowhere waits for the next minute's.
+        read_on_after: read.read_on_after.filter(|_| read.events > 0),
+        ..CloudStreamReadOutcome::of(status, read.events, None)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     #[test]
     fn definitions_are_read_as_the_reads_keep_them() {
@@ -823,6 +1004,27 @@ mod tests {
         );
         assert_eq!(vm.len(), 1);
         assert!(read_definitions(None).is_empty());
+    }
+
+    #[test]
+    fn a_read_begins_where_the_last_one_had_no_time_left() {
+        let hub = |name: &str| EventHubNamespace {
+            name: name.to_string(),
+            region: name.to_string(),
+            host: format!("{name}.servicebus.windows.net"),
+        };
+        let hubs = ["eastus", "uksouth", "westeurope", "westus"].map(hub);
+        let order = |read_first: &[&str]| -> Vec<String> {
+            let read_first: Vec<String> =
+                read_first.iter().map(|name| (*name).to_string()).collect();
+            let in_turn = in_turn(&hubs, &read_first);
+            in_turn.into_iter().map(|hub| hub.name).collect()
+        };
+        assert_eq!(order(&[]), ["eastus", "uksouth", "westeurope", "westus"]);
+        assert_eq!(
+            order(&["westus", "gone", "westeurope"]),
+            ["westus", "westeurope", "eastus", "uksouth"]
+        );
     }
 
     #[test]
@@ -912,7 +1114,7 @@ mod tests {
         assert_eq!(merged["ns1"][&1], 50);
         assert!(!merged["ns1"].contains_key(&2));
 
-        // Real PG paths for try_read_azure / read_azure / resources_of / write_offsets / Delivery
+        // Real PG paths for try_read_azure / read_azure / resources_of / write_state / Delivery
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -1033,6 +1235,7 @@ mod tests {
             importer: &ok_imp,
             admission: &adm_yes,
             cache: Some(&cache),
+            mail: None,
             encryption_secret: "",
             previous_encryption_secret: None,
         };
@@ -1054,12 +1257,13 @@ mod tests {
             StreamReadStatus::Skipped
         );
 
-        // Set streamState via write_offsets
+        // Set streamState via write_state
         let st = AzureCloudStreamState {
             host_subscription_id: "11111111-1111-1111-1111-111111111111".into(),
-            offsets: StreamOffsets::new(),
+            read_first: vec!["oneuptime-8f3c2a1b-westus".to_string()],
+            ..AzureCloudStreamState::default()
         };
-        write_offsets(&pool, conn_az, &st, StreamOffsets::new()).await?;
+        write_state(&pool, conn_az, &st).await?;
 
         // Admission denied -> Skipped
         let adm_no = StubAdmission(Ok(false));
@@ -1101,11 +1305,23 @@ mod tests {
                 definitions: defs,
             },
             sightings: Mutex::new(Vec::new()),
+            lost: Mutex::new(BTreeMap::new()),
         };
         delivery.on_offset("ns1", 3, 99).await;
         assert_eq!(
             cache.get(&cached_offset_key(conn_az, "ns1", 3)).await?,
             Some("99".into())
+        );
+        // What was let go of is counted, and read from the first event that is still there.
+        delivery.on_lost(&ns, 3, 21, 120).await;
+        delivery.on_lost(&ns, 4, 2, 2).await;
+        assert_eq!(
+            *delivery.lost.lock(),
+            BTreeMap::from([("eastus".to_string(), 23)])
+        );
+        assert_eq!(
+            cache.get(&cached_offset_key(conn_az, "ns1", 3)).await?,
+            Some("120".into())
         );
         delivery
             .deliver(EventHubBatch {
