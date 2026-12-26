@@ -17,7 +17,7 @@ use axum::Router;
 use chrono::Utc;
 use ou_ai::unified_approval::{
     clean_reason, compute_approval_fingerprint, private_record_refusal, reaches_private_record,
-    row_text, row_time, subject_type, truncate_text, ApprovalContext, ApprovalError,
+    row_text, row_time, subject_type, truncate_text, ApprovalContext, ApprovalError, ApprovalPage,
     ApprovalSource, AskAiApprovals, AutoRemediationApprovals, UnifiedApprovalDecisionAction,
     UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult, UnifiedApprovalEngine,
     UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalState, UnifiedApprovalStatus,
@@ -336,9 +336,13 @@ fn normalize_step(
         .or_else(|| runbook_id.clone());
     item.subject_name = Some(runbook_name);
     item.action_preview = Some(truncate_text(&wait_description, PREVIEW_MAX_LENGTH));
-    item.deep_link_path = Some(format!(
-        "/dashboard/{project_id}/runbooks/executions/{execution_id}"
-    ));
+    item.deep_link_path = runbook_id.as_deref().map(|runbook| {
+        ApprovalPage::RunbookRun {
+            runbook,
+            run: &execution_id,
+        }
+        .path(&project_id)
+    });
     let mut metadata = Map::new();
     metadata.insert("executionId".to_string(), json!(execution_id));
     metadata.insert("stepId".to_string(), json!(step_id));

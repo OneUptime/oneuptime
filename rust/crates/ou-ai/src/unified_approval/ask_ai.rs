@@ -4,17 +4,18 @@
 //! ([`crate::ask_ai`]); an inbox given no way to resume turns offers no Approve for them and
 //! refuses a decision in words.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::{DatabaseRequestType, PgService};
+use ou_db_pg::{DatabaseRequestType, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::ApprovalError;
 use super::{
     compute_approval_fingerprint, is_same_approval_user, row_text, row_time, subject_type,
-    truncate_text, ApprovalContext, ApprovalSource, UnifiedApprovalDecisionAction,
+    truncate_text, ApprovalContext, ApprovalPage, ApprovalSource, UnifiedApprovalDecisionAction,
     UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult, UnifiedApprovalEngine,
     UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalStatus, PREVIEW_MAX_LENGTH,
 };
@@ -24,6 +25,8 @@ use crate::AiError;
 
 /// The model the answers are read as.
 const TABLE: &str = "AIConversationMessage";
+/// The model of the conversations they are in.
+const CONVERSATION_TABLE: &str = "AIConversation";
 
 /// The Ask AI tool that calls an external MCP server's tool once a person approves it
 /// (`CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME`).
@@ -97,6 +100,61 @@ impl AskAiApprovals {
             .await?;
         Ok(found.rows)
     }
+
+    /// The page of the incident or alert each shared thread among the answers in `rows` is
+    /// about, by its conversation. Read as OneUptime: a thread is no one person's conversation.
+    async fn pages_of_threads(
+        &self,
+        context: &ApprovalContext,
+        rows: &[Map<String, Value>],
+    ) -> Result<HashMap<String, String>, ApprovalError> {
+        let conversations: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row_text(row, "conversationId"))
+            .collect();
+        if conversations.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let table = ou_db_pg::find_table(CONVERSATION_TABLE).ok_or_else(|| {
+            AiError::Internal(format!("{CONVERSATION_TABLE} is not a known table"))
+        })?;
+        let select: Map<String, Value> = ["_id", "incidentId", "alertId"]
+            .iter()
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
+        let limit = u32::try_from(conversations.len()).unwrap_or(u32::MAX);
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), json!(context.project_id));
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": conversations }),
+        );
+        let found = self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let page_of = |row: &Map<String, Value>| {
+            if let Some(incident) = row_text(row, "incidentId") {
+                return Some(ApprovalPage::Incident(&incident).path(&context.project_id));
+            }
+            let alert = row_text(row, "alertId")?;
+            Some(ApprovalPage::Alert(&alert).path(&context.project_id))
+        };
+        Ok(found
+            .rows
+            .iter()
+            .filter_map(|row| Some((row_text(row, "_id")?, page_of(row)?)))
+            .collect())
+    }
 }
 
 /// The actions of an answer that wait for its person (`getPendingActions`).
@@ -142,9 +200,11 @@ fn risk_of(actions: &[&Map<String, Value>]) -> UnifiedApprovalRiskLevel {
 }
 
 /// An answer as the inbox shows it (`normalizeMessage`): only the caller's own; with no way to
-/// resume its turn (`can_decide`), without an Approve.
+/// resume its turn (`can_decide`), without an Approve. It links to its conversation, or to the
+/// page among `pages_of_threads` for a question asked on an incident or an alert.
 fn normalize(
     row: &Map<String, Value>,
+    pages_of_threads: &HashMap<String, String>,
     context: &ApprovalContext,
     can_decide: bool,
 ) -> Option<UnifiedApprovalItem> {
@@ -242,7 +302,12 @@ fn normalize(
     item.subject_type = Some(subject_type::AI_CONVERSATION.to_string());
     item.subject_id = Some(conversation_id.clone());
     item.action_preview = Some(truncate_text(&preview, PREVIEW_MAX_LENGTH));
-    item.deep_link_path = Some(format!("/dashboard/{project_id}"));
+    item.deep_link_path = Some(
+        pages_of_threads
+            .get(&conversation_id)
+            .cloned()
+            .unwrap_or_else(|| ApprovalPage::Conversation(&conversation_id).path(&project_id)),
+    );
     let mut metadata = Map::new();
     metadata.insert("conversationId".to_string(), json!(conversation_id));
     metadata.insert("assistantMessageId".to_string(), json!(message_id));
@@ -300,9 +365,10 @@ impl ApprovalSource for AskAiApprovals {
         let rows = self
             .read_rows(context, query, u32::try_from(limit).unwrap_or(u32::MAX))
             .await?;
+        let pages = self.pages_of_threads(context, &rows).await?;
         Ok(rows
             .iter()
-            .filter_map(|row| normalize(row, context, self.turns.is_some()))
+            .filter_map(|row| normalize(row, &pages, context, self.turns.is_some()))
             .collect())
     }
 
@@ -329,7 +395,10 @@ impl ApprovalSource for AskAiApprovals {
         }) {
             return Ok(None);
         }
-        Ok(normalize(&row, context, self.turns.is_some()))
+        let pages = self
+            .pages_of_threads(context, std::slice::from_ref(&row))
+            .await?;
+        Ok(normalize(&row, &pages, context, self.turns.is_some()))
     }
 
     async fn decide(
