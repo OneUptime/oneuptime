@@ -5,17 +5,28 @@
 //! Valkey; and an application seen alive written as Node's
 //! `ResourceHeartbeat` writes it, gated on Valkey across processes.
 use crate::logged::Logged;
+use async_trait::async_trait;
 use fred::prelude::{Builder, Expiration, KeysInterface};
+use ou_cache::generations::dispatch_bump_message;
 use ou_cache::ValkeyCacheBackend;
+use ou_db_pg::{
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
+};
 use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{
-    kill_key, new_application_view, PgSessionReplayPolicySource, SessionReplayGate,
-    SessionReplayPolicyRefusal, SessionReplayPolicyResolution, SessionReplayPolicySource,
+    new_application_view, PgSessionReplayPolicySource, PolicyReadError, RumApplicationRow,
+    SessionReplayGate, SessionReplayPolicyRefusal, SessionReplayPolicyResolution,
+    SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyReplay};
+use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_testkit::TestPgDatabase;
+use serde_json::json;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -57,6 +68,27 @@ async fn valkey() -> Result<Option<(Arc<ValkeyCacheBackend>, Arc<dyn ReplayValke
     let backend = Arc::new(ValkeyCacheBackend::connect(&url).await?);
     let replay: Arc<dyn ReplayValkey> = Arc::new(ValkeyReplay::new(backend.client().clone()));
     Ok(Some((backend, replay)))
+}
+
+/// The service that writes as the Dashboard and the API do, its hooks telling `cache` of what
+/// the other servers have to hear.
+fn hooked_service(
+    pool: &PgPool,
+    cache: Option<Arc<ValkeyCacheBackend>>,
+) -> Result<PgService, Failure> {
+    let mut deps = ModelHookDeps::default().with_postgres(pool.clone());
+    if let Some(cache) = cache {
+        deps = deps.with_cache(cache);
+    }
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &deps)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
 }
 
 /// A client that never connected: every command fails, as Node's do
@@ -200,6 +232,67 @@ async fn an_applications_policy_is_read_from_its_row_as_node_reads_it() -> TestR
         .find_application(project, "never-seen")
         .await?
         .is_none());
+    Ok(())
+}
+
+/// What a save takes and stores is what the recorders are told: the ends of every range, each
+/// kind of signal, and the pages and properties of the policy's lists.
+#[tokio::test]
+async fn settings_that_were_saved_reach_the_recorders_as_they_were_saved() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&db.pool, db.project_id.as_str());
+    let service = hooked_service(pool, None)?;
+    let table = find_table("RumApplication").ok_or("no such table")?;
+    let signals = [
+        ("Pay clicked", "click", "#pay"),
+        ("Pay tapped", "tap", "pay-*"),
+        ("Failed", "page", "*/failed"),
+        ("Paid", "event", "paid"),
+        ("Broken", "error", "TypeError"),
+    ]
+    .map(|(name, trigger, matched)| {
+        json!({ "name": name, "trigger": trigger, "match": matched, "isFrustration": false })
+    });
+    // The least and the most of each number.
+    let ranges = [
+        ([3, 300, 5], 500, 100, [2, 10]),
+        ([10, 5000, 200], 10_000, 5000, [10, 600]),
+    ];
+    for (index, (rage, dead_ms, error_ms, refresh)) in ranges.into_iter().enumerate() {
+        let settings = json!({
+            "rageClick": { "isEnabled": false, "clickCount": rage[0], "windowMs": rage[1], "radiusPx": rage[2], "ignoreSelectors": [".stepper"] },
+            "deadClick": { "isEnabled": true, "timeoutMs": dead_ms, "ignoreSelectors": ["a > b"] },
+            "errorClick": { "isEnabled": false, "windowMs": error_ms },
+            "refreshRage": { "isEnabled": true, "reloadCount": refresh[0], "windowSeconds": refresh[1] },
+            "customSignals": signals,
+        });
+        let name = format!("shop-{index}");
+        let row = json!({
+            "projectId": project, "name": name, "appIdentifier": name,
+            "sessionReplayFrustrationSignals": settings,
+            "sessionReplayRecordOnlyPages": [" /shop* "],
+            "sessionReplayNeverRecordPages": ["/admin*", "*/account"],
+            "sessionReplayReadableEventProperties": ["step"],
+            "productAnalyticsUserPropertyKeys": ["plan"],
+        });
+        let row = row.as_object().cloned().unwrap_or_default();
+        service
+            .create(table, row, &InteractionProps::root(), Vec::new())
+            .await?;
+        let source = Arc::new(PgSessionReplayPolicySource::new(pool.clone()));
+        let gate = SessionReplayGate::new(source, None, ManualClock::new());
+        let policy = gate.resolve_policy(project, &name).await?.policy;
+        let policy = policy.ok_or("no policy")?;
+        assert_eq!(serde_json::to_value(&policy.frustration_signals)?, settings);
+        assert_eq!(policy.custom_signal_ids.len(), signals.len());
+        assert_eq!(policy.page_rules.record_only, ["/shop*"]);
+        assert_eq!(policy.page_rules.never_record, ["/admin*", "*/account"]);
+        assert_eq!(policy.readable_event_property_keys, ["step"]);
+        assert_eq!(policy.product_analytics_user_property_keys, ["plan"]);
+        assert!(policy.is_product_analytics_enabled);
+    }
     Ok(())
 }
 
@@ -377,6 +470,131 @@ async fn a_policy_is_kept_a_minute_and_a_kill_key_felt_within_five_seconds() -> 
         sample(&unread.resolve_policy(project, "shop").await?),
         Some(50.0)
     );
+    Ok(())
+}
+
+/// A server that hears of no change goes on with the settings it has.
+#[derive(Debug)]
+struct OldSettings(Option<RumApplicationRow>);
+
+#[async_trait]
+impl SessionReplayPolicySource for OldSettings {
+    async fn project_allows_replay(&self, _: &str) -> Result<Option<bool>, PolicyReadError> {
+        Ok(Some(true))
+    }
+
+    async fn find_application(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<RumApplicationRow>, PolicyReadError> {
+        Ok(self.0.clone())
+    }
+
+    async fn create_application(&self, _: &str, _: &str) -> Result<(), PolicyReadError> {
+        Ok(())
+    }
+}
+
+/// Whoever switches the recording off, for an application or the whole project, or deletes the
+/// application, has nothing more recorded: at once by the server that saved it, and within six
+/// seconds by one that did not hear of it. Switched on again, it is recorded as soon.
+#[tokio::test]
+async fn replay_that_is_switched_off_stops_at_once() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let Some((backend, valkey)) = valkey().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&db.pool, db.project_id.as_str());
+    let shop = insert_app(pool, project, "shop").await?;
+    let source = Arc::new(PgSessionReplayPolicySource::new(pool.clone()));
+    let old = Arc::new(OldSettings(source.find_application(project, "shop").await?));
+    let clock = ManualClock::new();
+    let saved_it = SessionReplayGate::new(source, Some(valkey.clone()), clock.clone());
+    let another = SessionReplayGate::new(old, Some(valkey), clock.clone());
+    let service = hooked_service(pool, Some(backend.clone()))?;
+    let root = InteractionProps::root();
+
+    for (table, id, column) in [
+        ("RumApplication", shop.as_str(), "isSessionReplayEnabled"),
+        ("Project", project, "isSessionReplayAllowed"),
+    ] {
+        let table = find_table(table).ok_or("no such table")?;
+        for gate in [&saved_it, &another] {
+            assert!(policy_id(&gate.resolve_policy(project, "shop").await?).is_some());
+        }
+        for is_on in [false, true] {
+            let data = json!({ column: is_on });
+            let data = data.as_object().cloned().unwrap_or_default();
+            let update = UpdateBy::by_id(Uuid::parse_str(id)?, data, root.clone());
+            assert_eq!(service.update_by(table, update).await?, 1);
+            let resolved = saved_it.resolve_policy(project, "shop").await?;
+            assert_eq!(resolved.policy.is_some(), is_on, "{column} {is_on}");
+            clock.advance(Duration::from_secs(6));
+            let resolved = another.resolve_policy(project, "shop").await?;
+            assert_eq!(resolved.policy.is_some(), is_on, "{column} {is_on}");
+        }
+    }
+
+    let table = find_table("RumApplication").ok_or("no such table")?;
+    let delete = DeleteBy::by_id(Uuid::parse_str(&shop)?, root);
+    assert_eq!(service.delete_by(table, delete).await?, 1);
+    // A recorder that still runs has the application made anew, which records nothing yet either.
+    let killed = refused(SessionReplayPolicyRefusal::ProjectKilled);
+    assert_eq!(saved_it.resolve_policy(project, "shop").await?, killed);
+    clock.advance(Duration::from_secs(6));
+    assert_eq!(another.resolve_policy(project, "shop").await?, killed);
+    let _: u64 = backend.client().del(&kill_key(project)).await?;
+    Ok(())
+}
+
+/// A policy whose row changes while it is read is not kept: the next chunk reads it again.
+#[tokio::test]
+async fn a_policy_read_while_it_changed_is_not_kept() -> TestResult {
+    #[derive(Debug)]
+    struct Changing(AtomicU32);
+
+    #[async_trait]
+    impl SessionReplayPolicySource for Changing {
+        async fn project_allows_replay(&self, _: &str) -> Result<Option<bool>, PolicyReadError> {
+            Ok(Some(true))
+        }
+
+        async fn find_application(
+            &self,
+            project: &str,
+            _: &str,
+        ) -> Result<Option<RumApplicationRow>, PolicyReadError> {
+            let read = self.0.fetch_add(1, Ordering::SeqCst);
+            let mut view = new_application_view();
+            view.insert("isSessionReplayEnabled".to_string(), json!(read > 0));
+            if read == 0 {
+                // It is switched on once this read has it as it was.
+                let change = json!([REPLAY_SETTINGS_NAMESPACE, project, "change"]);
+                assert!(dispatch_bump_message(&change.to_string()));
+            }
+            Ok(Some(RumApplicationRow {
+                id: "shop".to_string(),
+                view,
+                updated_at_ms: None,
+            }))
+        }
+
+        async fn create_application(&self, _: &str, _: &str) -> Result<(), PolicyReadError> {
+            Ok(())
+        }
+    }
+
+    let source = Arc::new(Changing(AtomicU32::new(0)));
+    let gate = SessionReplayGate::new(source.clone(), None, ManualClock::new());
+    let project = Uuid::new_v4().to_string();
+    for is_on in [false, true, true] {
+        let resolved = gate.resolve_policy(&project, "shop").await?;
+        assert_eq!(resolved.policy.is_some(), is_on);
+    }
+    assert_eq!(source.0.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
