@@ -465,6 +465,17 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
                         .all(|pred| eval_scope_pred(state, record, pred))
             })
         }),
+        ScopePredicate::MadeByOrShared {
+            person,
+            said_in,
+            shared,
+        } => {
+            let made_by = row
+                .get("createdByUserId")
+                .and_then(|id| extract_uuid(id).ok());
+            let says = row.get(said_in).and_then(|said| said.get(shared));
+            made_by == Some(*person) || says == Some(&Value::Bool(true))
+        }
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.

@@ -353,7 +353,7 @@ pub(super) async fn handle_mobile_passkey_enrolment_options(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Result<Response, ThrownRefusal> {
     assert_passkey_origin(
         headers
             .get(http::header::ORIGIN)
@@ -450,7 +450,7 @@ pub(super) async fn handle_passkey_login_options(
     headers: HeaderMap,
     meta: RequestMeta,
     body: Option<Json<Value>>,
-) -> Result<Response, AuthError> {
+) -> Result<Response, ThrownRefusal> {
     assert_passkey_origin(
         headers
             .get(http::header::ORIGIN)
@@ -458,22 +458,24 @@ pub(super) async fn handle_passkey_login_options(
         &state.rp.origin,
     )?;
     let mobile_ctx = match body.as_ref().and_then(|Json(b)| b.get("mobileAuth")) {
-        Some(v) if !v.is_null() => {
-            let req: MobilePasskeyRequest = serde_json::from_value(v.clone()).map_err(|_| {
-                AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
-            })?;
+        Some(asked) => {
+            let req: MobilePasskeyRequest =
+                serde_json::from_value(asked.clone()).map_err(|_| {
+                    AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
+                })?;
             Some(MobilePasskeyLogin::validate_request(&req, &state.rp)?)
         }
-        _ => None,
+        None => None,
     };
 
     let (options, challenge_id) =
         generate_passkey_authentication_options(state.challenges.as_ref(), &state.rp).await?;
-    if let Some(ctx) = mobile_ctx {
-        MobilePasskeyLogin::store_challenge_context(state.challenges.as_ref(), &challenge_id, &ctx)
+    if let Some(ctx) = &mobile_ctx {
+        MobilePasskeyLogin::store_challenge_context(state.challenges.as_ref(), &challenge_id, ctx)
             .await?;
     }
-    let cookie = build_passkey_login_cookie(&challenge_id, meta.cookie_protocol);
+    let cookie =
+        build_passkey_login_cookie(&challenge_id, mobile_ctx.is_some(), meta.cookie_protocol);
     Ok(json_with_cookies(
         StatusCode::OK,
         json!({ "options": options }),
@@ -486,16 +488,32 @@ pub(super) async fn handle_passkey_login(
     headers: HeaderMap,
     meta: RequestMeta,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Result<Response, ThrownRefusal> {
     assert_passkey_origin(
         headers
             .get(http::header::ORIGIN)
             .and_then(|v| v.to_str().ok()),
         &state.rp.origin,
     )?;
-    let cookies = request_cookies(&headers);
-    let challenge_id = cookies
+    let answer = sign_in_with_passkey(&state, &headers, &meta, &body).await;
+    // The cookie is good for one sign-in, whatever became of it.
+    let spent = BuiltCookie::removal(cookie_names::PASSKEY_LOGIN, "/", meta.cookie_protocol, true);
+    Ok(attach_cookies(
+        answer.unwrap_or_else(AuthError::into_thrown_response),
+        &[spent],
+    ))
+}
+
+async fn sign_in_with_passkey(
+    state: &Arc<IdentityAppState>,
+    headers: &HeaderMap,
+    meta: &RequestMeta,
+    body: &Value,
+) -> Result<Response, AuthError> {
+    let cookies = request_cookies(headers);
+    let (challenge_id, is_mobile) = cookies
         .get(cookie_names::PASSKEY_LOGIN)
+        .map(|cookie| read_passkey_login_cookie(cookie))
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
     let expected_challenge = state
         .challenges
@@ -503,7 +521,7 @@ pub(super) async fn handle_passkey_login(
         .await?
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
 
-    let data = payload_data(&body);
+    let data = payload_data(body);
     let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
 
@@ -521,7 +539,9 @@ pub(super) async fn handle_passkey_login(
         &cred,
         &assertion,
         true,
-    )?;
+    )
+    // What did not hold is not told: the asker has proved nothing yet.
+    .map_err(|_| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
     if !state.store.set_webauthn_counter(&cred.id, new_cnt).await? {
         return Err(AuthError::BadData(
             crate::passkeys::PASSKEY_LOGIN_ERROR.to_string(),
@@ -535,15 +555,21 @@ pub(super) async fn handle_passkey_login(
         .filter(|u| u.is_email_verified && !u.is_blocked)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
     // Before a mobile sign-in is handed its code.
-    assert_non_sso_sign_in_allowed(&state, &user).await?;
+    assert_non_sso_sign_in_allowed(state, &user).await?;
 
-    if let Some(mobile_ctx) = MobilePasskeyLogin::consume_challenge_context(
+    let mobile_ctx = MobilePasskeyLogin::consume_challenge_context(
         state.challenges.as_ref(),
         challenge_id,
         &state.rp,
     )
-    .await?
-    {
+    .await?;
+    // What the app started never signs the phone's browser in instead, nor the other way round.
+    if mobile_ctx.is_some() != is_mobile {
+        return Err(AuthError::BadData(
+            crate::passkeys::PASSKEY_LOGIN_ERROR.to_string(),
+        ));
+    }
+    if let Some(mobile_ctx) = mobile_ctx {
         let (_, callback_url) = MobilePasskeyLogin::create_authorization_code(
             state.challenges.as_ref(),
             &user.id,
@@ -554,14 +580,14 @@ pub(super) async fn handle_passkey_login(
         let answer = json!({ "mobileAuth": { "callbackUrl": callback_url } });
         return Ok((StatusCode::OK, Json(answer)).into_response());
     }
-    refresh_all_permissions(&state, &user).await?;
-    let device = extract_device_info(&headers, Some(&body));
+    refresh_all_permissions(state, &user).await?;
+    let device = extract_device_info(headers, Some(body));
     let (session, access_token, cookies) = issue_user_session(
-        &state,
+        state,
         &user,
         true,
-        &headers,
-        &meta,
+        headers,
+        meta,
         device,
         Some(SessionSignIn::simple(SignInMethod::Passkey)),
     )
@@ -589,7 +615,7 @@ pub(super) async fn handle_mobile_passkey_exchange(
     headers: HeaderMap,
     meta: RequestMeta,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Result<Response, ThrownRefusal> {
     let req: MobilePasskeyExchangeRequest = serde_json::from_value(body.clone()).map_err(|_| {
         AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
     })?;

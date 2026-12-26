@@ -184,7 +184,7 @@ pub(super) async fn handle_logout(
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let answer = match end_session_signed_out_of(&state, &headers, &body).await {
         Ok(ended) => {
-            let mut answer = json!({ "loggedOut": true });
+            let mut answer = json!({});
             // The OneUptime session has ended: the browser may now be sent on to the identity
             // provider to end its session there too (Node's `IdentityProviderSignOut`).
             if let Some(url) = identity_provider_sign_out_url(&state, ended).await {
@@ -684,7 +684,7 @@ pub(super) async fn handle_send_sso_sign_in_links(
     MessageClient(client): MessageClient,
     meta: RequestMeta,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Result<Response, ThrownRefusal> {
     if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
         return Ok(refusal);
     }
@@ -695,9 +695,8 @@ pub(super) async fn handle_send_sso_sign_in_links(
         .await
         .unwrap_or(false)
     {
-        return Err(AuthError::BadData(
-            SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE.to_string(),
-        ));
+        let refusal = SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE.to_string();
+        return Err(AuthError::BadData(refusal).into());
     }
     // Counted before anything is looked up, whether or not the address has
     // an account, so a refusal says nothing about one.
@@ -818,7 +817,7 @@ pub(super) async fn handle_reseller_auth(
 pub(super) async fn handle_mobile_sso_exchange(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Result<Response, ThrownRefusal> {
     // One that is not whole says no more than one that has expired.
     let req: MobileSsoExchangeRequest = serde_json::from_value(body)
         .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
