@@ -13,6 +13,7 @@ mod oneuptime_away;
 mod registrar;
 mod ring_time;
 mod security_and_hardening;
+mod sound_formats;
 mod srtp;
 mod stopping;
 mod trusted_ca;
