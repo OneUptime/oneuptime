@@ -7,8 +7,9 @@
  * the page words each code in the reader's language
  * (Dashboard Components/ToolImport/ToolImportText). The values are data -
  * names, emails, dates, numbers - or one of the tokens the page translates
- * itself (a ToolImportResourceKind under `kind`). A code's values never
- * change once shipped, because stored reports keep them.
+ * itself (a ToolImportResourceKind or a ToolImportOtherList under `kind`).
+ * A code's values never change once shipped, because stored reports keep
+ * them.
  */
 export enum ToolImportNoteCode {
   // ---- Why an item is skipped.
@@ -179,6 +180,28 @@ export enum ToolImportNoteCode {
    */
   MaintenanceWindowsNotRead = "MaintenanceWindowsNotRead",
   MonitorsFromMetricsFile = "MonitorsFromMetricsFile",
+}
+
+/*
+ * The lists of a tool that no ToolImportResourceKind stands for: what
+ * CouldNotRead names under `kind` when the key may not read one of them.
+ */
+export enum ToolImportOtherList {
+  // StatusCake's.
+  SslCheck = "SslCheck",
+  HeartbeatCheck = "HeartbeatCheck",
+  MaintenanceWindow = "MaintenanceWindow",
+  // Atlassian Statuspage's: the groups of a page.
+  ComponentGroup = "ComponentGroup",
+}
+
+export function isToolImportOtherList(
+  value: unknown,
+): value is ToolImportOtherList {
+  return (
+    typeof value === "string" &&
+    (Object.values(ToolImportOtherList) as Array<string>).includes(value)
+  );
 }
 
 export type ToolImportNoteValue = string | number;

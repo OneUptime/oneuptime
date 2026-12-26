@@ -42,14 +42,14 @@ use crate::tool_import::http::{HttpError, ReadError, ToolImportHttpClient};
 use crate::tool_import::schedule_rules::iso;
 use crate::tool_import::support::{
     as_array, as_number, as_string, cap_records, clean_description, clean_email, clean_name,
-    create_client, either, encode_component, field, is_list_not_available, to_fatal_read_error,
-    ReadContext, ReadSettings,
+    could_not_read, create_client, either, encode_component, field, is_list_not_available,
+    to_fatal_read_error, ReadContext, ReadSettings,
 };
 use crate::tool_import::types::{
     note, note_with, ImportedMonitor, ImportedStatusPage, ImportedStatusPageGroup,
     ImportedStatusPageResource, ImportedStatusPageSubscriber, NoteCode, NoteValue, ToolImportNote,
-    ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
-    TOOL_IMPORT_MAX_RECORDS_PER_KIND,
+    ToolImportOtherList as List, ToolImportResourceKind as Kind, ToolImportSnapshot,
+    ToolImportSource, TOOL_IMPORT_MAX_RECORDS_PER_KIND,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -184,10 +184,9 @@ pub async fn read_passing_over(
     Ok(snapshot)
 }
 
-/// `readPage`: one page's components, its groups (none when the key may not
-/// read them), its email subscribers (a `CouldNotRead` note, said once for
-/// the whole read, when the key may not read them) and how many follow it
-/// another way.
+/// `readPage`: one page's components, its groups and its email subscribers (a
+/// `CouldNotRead` note each, said once for the whole read, when the key may
+/// not read them) and how many follow it another way.
 async fn read_page(
     client: &mut ToolImportHttpClient,
     page: &Value,
@@ -209,8 +208,11 @@ async fn read_page(
             None,
         )
         .await,
-    )?
-    .unwrap_or_default();
+    )?;
+    if groups.is_none() {
+        add_note_once(notes, could_not_read(List::ComponentGroup.as_str()));
+    }
+    let groups = groups.unwrap_or_default();
     let subscribers = optional_paged(
         read_paged(
             client,
@@ -227,13 +229,7 @@ async fn read_page(
     )?;
     let subscribers_readable = subscribers.is_some();
     if !subscribers_readable {
-        add_note_once(
-            notes,
-            note_with(
-                NoteCode::CouldNotRead,
-                [("kind", NoteValue::from(Kind::StatusPageSubscriber.as_str()))],
-            ),
-        );
+        add_note_once(notes, could_not_read(Kind::StatusPageSubscriber.as_str()));
     }
     // How many follow it another way, asked only when its subscribers could be read.
     let counts = if subscribers_readable {
@@ -1114,6 +1110,29 @@ mod tests {
             .calls_to(&format!("{}/count", subscribers_path()))
             .is_empty());
         assert!(api.calls_to(&format!("{internal_path}/count")).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn component_groups_the_key_may_not_read_are_said_once_and_the_components_still_come(
+    ) -> TestResult {
+        let api = statuspage_api();
+        for (page_id, status) in [(PUBLIC_PAGE_ID, 403), (INTERNAL_PAGE_ID, 404)] {
+            api.route(
+                &format!("/v1/pages/{page_id}/component-groups"),
+                vec![json_status(statuspage_error("Forbidden"), status)],
+            );
+        }
+        let snapshot = read_from(&api, None).await?;
+        let note = could_not_read(List::ComponentGroup.as_str());
+        assert_eq!(snapshot.notes, vec![note]);
+        let page = page_of(&snapshot, PUBLIC_PAGE_ID)?;
+        assert!(page.groups.is_empty());
+        assert!(!page.resources.is_empty());
+        assert!(page
+            .resources
+            .iter()
+            .all(|resource| resource.group_key.is_none()));
         Ok(())
     }
 
