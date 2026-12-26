@@ -1087,7 +1087,8 @@ async fn a_change_has_its_entry_though_nothing_answers_right_after_it() -> TestR
             json!(["Shop", "Alice", { "action": "Create", "changes": [
                 { "field": "name", "newValue": "Shop" },
             ] }]),
-            json!(["Store", "Alice", { "action": "Update", "changes": [
+            // By the name it had: whoever looks for "Shop" learns here what it is called now.
+            json!(["Shop", "Alice", { "action": "Update", "changes": [
                 { "field": "name", "oldValue": "Shop", "newValue": "Store" },
             ] }]),
             json!(["Store", "Alice", { "action": "Delete", "changes": [
