@@ -1842,6 +1842,55 @@ describe("streaming an AWS connection's metrics and logs", () => {
     );
   });
 
+  test("an Azure connection says when its stream is behind and that events were lost", () => {
+    renderTable();
+
+    const azure: (streamSummary: JSONObject) => CloudConnection = (
+      streamSummary: JSONObject,
+    ): CloudConnection => {
+      return connection({
+        lastPulledAt: READ_AT,
+        lastSuccessfulPullAt: READ_AT,
+        provider: CloudProvider.Azure,
+        streamKeyCreatedAt: STREAM_KEY_MADE_AT,
+        streamSummary: { lastDeliveryAt: minutesAgo(1), ...streamSummary },
+      });
+    };
+
+    const behind: HTMLElement = drawCell(
+      "Status",
+      azure({
+        behind: [{ region: "eastus", since: minutesAgo(90) }],
+        lost: [{ region: "westus", events: 3, lastAt: minutesAgo(90) }],
+      }),
+    );
+    const line: HTMLElement = within(behind).getByTestId(
+      "cloud-connection-stream",
+    );
+
+    expect(line).toHaveAttribute("data-state", "behind");
+    expect(line).toHaveTextContent("Stream behind");
+    expect(line).toHaveAttribute(
+      "title",
+      expect.stringContaining("Behind in eastus"),
+    );
+    expect(
+      within(behind).getByTestId("cloud-connection-stream-lost"),
+    ).toHaveTextContent("Events lost");
+
+    cleanup();
+    renderTable();
+
+    const fine: HTMLElement = drawCell("Status", azure({}));
+
+    expect(
+      within(fine).getByTestId("cloud-connection-stream"),
+    ).toHaveTextContent("Streaming");
+    expect(
+      within(fine).queryByTestId("cloud-connection-stream-lost"),
+    ).not.toBeInTheDocument();
+  });
+
   test("its status says how streaming is doing - and nothing of it before a key", () => {
     renderTable();
 

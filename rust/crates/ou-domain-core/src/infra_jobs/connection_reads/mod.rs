@@ -40,7 +40,9 @@ pub(super) use crate::cloud_reads::streamed::{streamed_metric_keys, without_stre
 pub(super) use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 pub(super) use crate::cloud_savings::clouds::Clouds;
 pub(super) use crate::cloud_streams::event_hubs::TlsKafkaConnector;
-pub(super) use crate::cloud_streams::reader::{read_azure, StreamAdmission, StreamReadDeps};
+pub(super) use crate::cloud_streams::reader::{
+    read_azure, CloudStreamReadOutcome, StreamAdmission, StreamReadDeps,
+};
 pub(super) use crate::device_management::check_ins::{
     record_connection_reads, ReadConnection, ReadWent,
 };

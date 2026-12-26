@@ -6,15 +6,19 @@
 //!   namespace itself, and hands each fetch's events on before its offset moves;
 //! - a later read carries on from the stored offsets, and from the earliest again where an
 //!   offset is no longer the partition's;
+//! - event hubs that hold more than one read takes are read side by side and at once again, those
+//!   a read had no time for are named, and what was let go of unread is told (#18736);
 //! - a refused token is no access, said on the namespace; events the caller could not take fail
 //!   the read, and their partition's offset stays;
 //! - a connection's read (`CloudStream:ReadEventHubs`, on PostgreSQL) ingests its events as the
 //!   project's metrics and logs, keeps where it got to and says what came from where on the
 //!   connection; the next read carries on from there; a project that may not take telemetry is
-//!   not read, and events the ingest could not take are read again;
+//!   not read, and events the ingest could not take are read again; it says which event hubs are
+//!   behind and what they let go of, and its project's owner is emailed (#18736);
 //! - one read of a connection waits or runs at a time, and of two that run all the same only one
 //!   ingests (#18679).
 
+use super::cloud_savings_pg::mail_kept;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -37,6 +41,7 @@ use ou_domain_core::cloud_streams::reader::{
 use ou_domain_core::infra_jobs::connection_reads::enqueue_due_azure_event_hubs;
 use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_jobs::{ClaimedJob, PgJobQueue};
+use ou_notifications::email_service::MailService;
 use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -138,6 +143,19 @@ async fn handle(
             ]}),
         );
     }
+    if path
+        == format!(
+            "/azure/subscriptions/{READ_SUBSCRIPTION}/resourceGroups/oneuptime-stream-8f3c2a1b/providers/Microsoft.EventHub/namespaces/{NAMESPACE}/eventhubs/oneuptime"
+        )
+    {
+        return answer(
+            StatusCode::OK,
+            json!({ "name": "oneuptime", "properties": {
+                "messageRetentionInDays": 1,
+                "retentionDescription": { "cleanupPolicy": "Delete", "retentionTimeInHours": 24 }
+            }}),
+        );
+    }
     answer(
         StatusCode::NOT_FOUND,
         json!({ "error": { "code": "ResourceGroupNotFound", "message": "Not found." } }),
@@ -166,6 +184,9 @@ struct Broker {
     token: &'static str,
     /// The tokens it was signed in with.
     tokens: Mutex<Vec<String>>,
+    /// The most events of a partition one fetch brings, and how long it asks to wait after it.
+    events_per_fetch: usize,
+    throttle_ms: i32,
 }
 
 fn varint(value: i64) -> Vec<u8> {
@@ -225,6 +246,16 @@ fn batch(base_offset: i64, values: &[&str]) -> Result<Vec<u8>, AnyError> {
 }
 
 impl Broker {
+    fn holding(partitions: BTreeMap<i32, (i64, Vec<&'static str>)>) -> Self {
+        Self {
+            partitions,
+            token: HUB_TOKEN,
+            tokens: Mutex::new(Vec::new()),
+            events_per_fetch: usize::MAX,
+            throttle_ms: 0,
+        }
+    }
+
     fn latest(&self, partition: i32) -> i64 {
         self.partitions
             .get(&partition)
@@ -312,7 +343,7 @@ impl Broker {
                 request.array_count(10)?;
                 let topic = request.string()?.unwrap_or_default();
                 let count = request.array_count(100)?.unwrap_or(0);
-                out.int32(0)
+                out.int32(self.throttle_ms)
                     .array_count(1)?
                     .string(Some(&topic))?
                     .array_count(count)?;
@@ -326,7 +357,8 @@ impl Broker {
                         .cloned()
                         .unwrap_or((0, Vec::new()));
                     let skip = usize::try_from(offset - first).unwrap_or(0);
-                    let values: Vec<&str> = events.iter().skip(skip).copied().collect();
+                    let brought = events.iter().skip(skip).take(self.events_per_fetch);
+                    let values: Vec<&str> = brought.copied().collect();
                     let records = if values.is_empty() {
                         Vec::new()
                     } else {
@@ -372,7 +404,19 @@ async fn serve(mut stream: DuplexStream, broker: Arc<Broker>) -> TestResult {
 /// Opens an in-memory stream to the broker, and notes where it was asked to go.
 struct FakeConnector {
     broker: Arc<Broker>,
+    /// The hosts that have a broker of their own.
+    others: BTreeMap<String, Arc<Broker>>,
     dialed: Mutex<Vec<(String, u16)>>,
+}
+
+impl FakeConnector {
+    fn to(broker: Arc<Broker>) -> Self {
+        Self {
+            broker,
+            others: BTreeMap::new(),
+            dialed: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 #[async_trait]
@@ -385,7 +429,8 @@ impl KafkaConnector for FakeConnector {
     ) -> Result<Box<dyn KafkaStream>, KafkaClientError> {
         self.dialed.lock().push((host.to_string(), port));
         let (client, server) = tokio::io::duplex(1 << 20);
-        tokio::spawn(serve(server, Arc::clone(&self.broker)));
+        let broker = self.others.get(host).unwrap_or(&self.broker);
+        tokio::spawn(serve(server, Arc::clone(broker)));
         Ok(Box::new(client))
     }
 }
@@ -421,6 +466,30 @@ impl KafkaConnector for HeldConnector<'_> {
     }
 }
 
+/// Namespaces that stand still until the time to reach them is over; the others are reached.
+struct StallingConnector<'a> {
+    connector: &'a FakeConnector,
+    stalled: Vec<String>,
+}
+
+#[async_trait]
+impl KafkaConnector for StallingConnector<'_> {
+    async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Box<dyn KafkaStream>, KafkaClientError> {
+        if self.stalled.iter().any(|stalled| stalled == host) {
+            tokio::time::sleep(timeout).await;
+            return Err(KafkaClientError::Connection(
+                "It did not answer in time.".to_string(),
+            ));
+        }
+        self.connector.connect(host, port, timeout).await
+    }
+}
+
 /// A partition, and the offset and text of each event handed on from it.
 type Batch = (i32, Vec<(i64, String)>);
 
@@ -429,6 +498,8 @@ type Batch = (i32, Vec<(i64, String)>);
 struct Recording {
     batches: Mutex<Vec<Batch>>,
     offsets: Mutex<Vec<(String, i32, i64)>>,
+    /// Each region's partition that let go of events, how many, and its first one now.
+    lost: Mutex<Vec<(String, i32, i64, i64)>>,
     refuse: Mutex<bool>,
 }
 
@@ -459,6 +530,18 @@ impl EventHubsDelivery for Recording {
         self.offsets
             .lock()
             .push((namespace.to_string(), partition, offset));
+    }
+
+    async fn on_lost(
+        &self,
+        namespace: &EventHubNamespace,
+        partition: i32,
+        events: i64,
+        first: i64,
+    ) {
+        self.lost
+            .lock()
+            .push((namespace.region.clone(), partition, events, first));
     }
 }
 
@@ -491,7 +574,8 @@ fn clouds(base: &str) -> Result<Clouds, AnyError> {
 
 fn broker(token: &'static str) -> Arc<Broker> {
     Arc::new(Broker {
-        partitions: BTreeMap::from([
+        token,
+        ..Broker::holding(BTreeMap::from([
             (
                 0,
                 (
@@ -504,9 +588,7 @@ fn broker(token: &'static str) -> Arc<Broker> {
                 ),
             ),
             (1, (5, vec!["{\"records\":[4]}"])),
-        ]),
-        token,
-        tokens: Mutex::new(Vec::new()),
+        ]))
     })
 }
 
@@ -518,15 +600,21 @@ fn namespace() -> EventHubNamespace {
     }
 }
 
+fn namespace_in(region: &str) -> EventHubNamespace {
+    let name = format!("oneuptime-8f3c2a1b-{region}");
+    EventHubNamespace {
+        region: region.to_string(),
+        host: format!("{name}.servicebus.windows.net"),
+        name,
+    }
+}
+
 #[tokio::test]
 async fn the_namespaces_are_the_connections_own_and_provisioned() -> TestResult {
     let (fake, base) = start_fake_azure().await?;
     let clouds = clouds(&base)?;
     let settings = settings()?;
-    let connector = FakeConnector {
-        broker: broker(HUB_TOKEN),
-        dialed: Mutex::new(Vec::new()),
-    };
+    let connector = FakeConnector::to(broker(HUB_TOKEN));
     let stream = EventHubsStream {
         clouds: &clouds,
         settings: &settings,
@@ -568,10 +656,7 @@ async fn a_read_takes_each_partition_from_where_it_was_read_to() -> TestResult {
     let clouds = clouds(&base)?;
     let settings = settings()?;
     let broker = broker(HUB_TOKEN);
-    let connector = FakeConnector {
-        broker: Arc::clone(&broker),
-        dialed: Mutex::new(Vec::new()),
-    };
+    let connector = FakeConnector::to(Arc::clone(&broker));
     let stream = EventHubsStream {
         clouds: &clouds,
         settings: &settings,
@@ -590,8 +675,9 @@ async fn a_read_takes_each_partition_from_where_it_was_read_to() -> TestResult {
             deadline,
             &recording,
         )
-        .await?;
+        .await;
     assert_eq!(read.events, 4);
+    assert_eq!((read.read_on_after, read.namespaces[0].left), (None, None));
     assert_eq!(read.namespaces.len(), 1);
     assert_eq!(read.namespaces[0].problem, None);
     assert_eq!(
@@ -632,8 +718,9 @@ async fn a_read_takes_each_partition_from_where_it_was_read_to() -> TestResult {
     let stored = BTreeMap::from([(NAMESPACE.to_string(), BTreeMap::from([(0, 2), (1, 99)]))]);
     let read = stream
         .read(&[namespace()], &stored, 1 << 20, deadline, &recording)
-        .await?;
+        .await;
     assert_eq!(read.events, 2);
+    assert!(recording.lost.lock().is_empty());
     let mut batches = recording.batches.lock().clone();
     batches.sort();
     assert_eq!(
@@ -652,9 +739,160 @@ async fn a_read_takes_each_partition_from_where_it_was_read_to() -> TestResult {
     let recording = Recording::default();
     let read = stream
         .read(&[namespace()], &read.offsets, 1 << 20, deadline, &recording)
-        .await?;
-    assert_eq!((read.events, read.is_budget_spent), (0, false));
+        .await;
+    assert_eq!((read.events, read.read_on_after), (0, None));
     assert!(recording.batches.lock().is_empty());
+    Ok(())
+}
+
+/// Two event hubs that both hold more than a read takes: each read takes of both, the next one
+/// can go on at once, and none of their events is handed on twice (#18736).
+#[tokio::test]
+async fn event_hubs_that_hold_more_than_a_read_takes_are_read_side_by_side() -> TestResult {
+    let (_fake, base) = start_fake_azure().await?;
+    let clouds = clouds(&base)?;
+    let settings = settings()?;
+    let slow = || {
+        let events = [
+            "{\"records\":[1]}",
+            "{\"records\":[2]}",
+            "{\"records\":[3]}",
+            "{\"records\":[4]}",
+            "{\"records\":[5]}",
+        ];
+        Arc::new(Broker {
+            events_per_fetch: 1,
+            ..Broker::holding(BTreeMap::from([(0, (0, events.to_vec()))]))
+        })
+    };
+    let hubs = [namespace(), namespace_in("westus")];
+    let mut connector = FakeConnector::to(slow());
+    connector.others.insert(hubs[1].host.clone(), slow());
+    let stream = EventHubsStream {
+        clouds: &clouds,
+        settings: &settings,
+        us_government: false,
+        connector: &connector,
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+
+    let recording = Recording::default();
+    let mut offsets = StreamOffsets::new();
+    let mut read_of_each = Vec::new();
+    for _ in 0..3 {
+        // An event has 15 bytes: two of them are past the most a read takes of an event hub.
+        let read = stream.read(&hubs, &offsets, 20, deadline, &recording).await;
+        let mut events: Vec<(String, usize)> = read
+            .namespaces
+            .iter()
+            .map(|hub| (hub.namespace.region.clone(), hub.events))
+            .collect();
+        events.sort();
+        read_of_each.push((events, read.read_on_after));
+        let is_left = read.namespaces.iter().any(|hub| hub.left.is_some());
+        assert_eq!(is_left, read.read_on_after.is_some());
+        if let Some(left) = read.namespaces[0].left {
+            assert_eq!(left.since_ms, Some(1_766_000_000_000));
+        }
+        offsets = read.offsets;
+    }
+    let of_both = |events: usize| {
+        vec![
+            ("eastus".to_string(), events),
+            ("westus".to_string(), events),
+        ]
+    };
+    assert_eq!(
+        read_of_each,
+        vec![
+            (of_both(2), Some(Duration::ZERO)),
+            (of_both(2), Some(Duration::ZERO)),
+            (of_both(1), None),
+        ]
+    );
+    let mut moved = recording.offsets.lock().clone();
+    moved.sort();
+    let mut to_the_end: Vec<(String, i32, i64)> = Vec::new();
+    for hub in &hubs {
+        to_the_end.extend((1..=5).map(|offset| (hub.name.clone(), 0, offset)));
+    }
+    assert_eq!(moved, to_the_end);
+    Ok(())
+}
+
+/// Event hubs that take up a read's whole time do not keep the others from being read for ever:
+/// the read says which it had no time for (#18736).
+#[tokio::test]
+async fn a_read_names_the_event_hubs_it_had_no_time_for() -> TestResult {
+    let (_fake, base) = start_fake_azure().await?;
+    let clouds = clouds(&base)?;
+    let settings = settings()?;
+    let regions = [
+        "centralus",
+        "eastus",
+        "northeurope",
+        "uksouth",
+        "westeurope",
+        "westus",
+    ];
+    let hubs = regions.map(namespace_in);
+    let connector = FakeConnector::to(broker(HUB_TOKEN));
+    let stalling = StallingConnector {
+        connector: &connector,
+        stalled: hubs[..4].iter().map(|hub| hub.host.clone()).collect(),
+    };
+    let stream = EventHubsStream {
+        clouds: &clouds,
+        settings: &settings,
+        us_government: false,
+        connector: &stalling,
+    };
+    let recording = Recording::default();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let read = stream
+        .read(&hubs, &StreamOffsets::new(), 1 << 20, deadline, &recording)
+        .await;
+    assert_eq!((read.events, read.namespaces.len()), (0, 4));
+    let unreachable = Some(EventHubsProblem::Unreachable);
+    assert!(read.namespaces.iter().all(|hub| hub.problem == unreachable));
+    let waiting = [hubs[4].name.clone(), hubs[5].name.clone()];
+    assert_eq!(read.read_first, waiting);
+    assert_eq!(read.read_on_after, Some(Duration::ZERO));
+
+    // The next read, which begins with those, reads them while the others stand still again.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let in_turn = [&hubs[4..], &hubs[..4]].concat();
+    let read = stream
+        .read(&in_turn, &read.offsets, 1 << 20, deadline, &recording)
+        .await;
+    assert_eq!(read.events, 8);
+    Ok(())
+}
+
+/// What an event hub let go of before it was read is told, and the rest is read (#18736).
+#[tokio::test]
+async fn events_an_event_hub_let_go_of_unread_are_told() -> TestResult {
+    let (_fake, base) = start_fake_azure().await?;
+    let clouds = clouds(&base)?;
+    let settings = settings()?;
+    let connector = FakeConnector::to(broker(HUB_TOKEN));
+    let stream = EventHubsStream {
+        clouds: &clouds,
+        settings: &settings,
+        us_government: false,
+        connector: &connector,
+    };
+    let recording = Recording::default();
+    let stored = BTreeMap::from([(NAMESPACE.to_string(), BTreeMap::from([(0, 3), (1, 2)]))]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let read = stream
+        .read(&[namespace()], &stored, 1 << 20, deadline, &recording)
+        .await;
+    assert_eq!(read.events, 1);
+    assert_eq!(
+        *recording.lost.lock(),
+        vec![("eastus".to_string(), 1, 3, 5)]
+    );
     Ok(())
 }
 
@@ -665,10 +903,7 @@ async fn a_refused_token_is_no_access_and_events_not_taken_fail_the_read() -> Te
     let settings = settings()?;
     let deadline = Instant::now() + Duration::from_secs(30);
 
-    let refusing = FakeConnector {
-        broker: broker("another-token"),
-        dialed: Mutex::new(Vec::new()),
-    };
+    let refusing = FakeConnector::to(broker("another-token"));
     let stream = EventHubsStream {
         clouds: &clouds,
         settings: &settings,
@@ -684,7 +919,7 @@ async fn a_refused_token_is_no_access_and_events_not_taken_fail_the_read() -> Te
             deadline,
             &recording,
         )
-        .await?;
+        .await;
     assert_eq!(read.events, 0);
     assert_eq!(read.namespaces[0].problem, Some(EventHubsProblem::NoAccess));
     assert_eq!(
@@ -696,10 +931,7 @@ async fn a_refused_token_is_no_access_and_events_not_taken_fail_the_read() -> Te
         BTreeMap::from([(NAMESPACE.to_string(), BTreeMap::new())])
     );
 
-    let taking = FakeConnector {
-        broker: broker(HUB_TOKEN),
-        dialed: Mutex::new(Vec::new()),
-    };
+    let taking = FakeConnector::to(broker(HUB_TOKEN));
     let stream = EventHubsStream {
         clouds: &clouds,
         settings: &settings,
@@ -716,12 +948,11 @@ async fn a_refused_token_is_no_access_and_events_not_taken_fail_the_read() -> Te
             deadline,
             &full,
         )
-        .await;
+        .await
+        .failed;
     assert_eq!(
-        failed
-            .map(|read| read.events)
-            .map_err(|error| error.to_string()),
-        Err("Events read could not be handed on: the telemetry queue is full".to_string())
+        failed.map(|error| error.to_string()).as_deref(),
+        Some("Events read could not be handed on: the telemetry queue is full")
     );
     assert!(full.offsets.lock().is_empty());
     Ok(())
@@ -807,6 +1038,7 @@ impl StreamAdmission for Admission {
 
 struct World {
     pool: sqlx::PgPool,
+    project_id: Uuid,
     clouds: Clouds,
     connector: FakeConnector,
     ingest: RecordingIngest,
@@ -819,7 +1051,16 @@ impl World {
     }
 
     async fn read_through(&self, connector: &dyn KafkaConnector) -> CloudStreamReadOutcome {
+        self.read_with(connector, None).await
+    }
+
+    async fn read_with(
+        &self,
+        connector: &dyn KafkaConnector,
+        mail: Option<&MailService>,
+    ) -> CloudStreamReadOutcome {
         let deps = StreamReadDeps {
+            mail,
             pool: &self.pool,
             clouds: &self.clouds,
             connector,
@@ -836,6 +1077,34 @@ impl World {
             chrono::Utc::now(),
         )
         .await
+    }
+
+    /// Makes somebody an owner of the project.
+    async fn add_owner(&self) -> TestResult {
+        let (user, team) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"WITH "person" AS (
+                   INSERT INTO "User" ("_id", "email", "name", "slug", "version")
+                   VALUES ($2, 'owner@example.com', 'Owner', $4, 1)
+               ), "owners" AS (
+                   INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version")
+                   VALUES ($3, $1, 'Owners', $4, 1)
+               ), "may" AS (
+                   INSERT INTO "TeamPermission"
+                   ("_id", "projectId", "teamId", "permission", "version")
+                   VALUES (gen_random_uuid(), $1, $3, 'ProjectOwner', 1)
+               )
+               INSERT INTO "TeamMember"
+               ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+               VALUES (gen_random_uuid(), $1, $3, $2, TRUE, 1)"#,
+        )
+        .bind(self.project_id)
+        .bind(user)
+        .bind(team)
+        .bind(format!("owner-{}", user.simple()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn stream(&self) -> Result<(Value, Value), AnyError> {
@@ -892,18 +1161,12 @@ async fn world(pool: sqlx::PgPool) -> Result<World, AnyError> {
     .await?;
     Ok(World {
         pool,
+        project_id,
         clouds: clouds(&base)?,
-        connector: FakeConnector {
-            broker: Arc::new(Broker {
-                partitions: BTreeMap::from([
-                    (0, (0, vec![METRIC_EVENT, LOG_EVENT])),
-                    (1, (0, vec![])),
-                ]),
-                token: HUB_TOKEN,
-                tokens: Mutex::new(Vec::new()),
-            }),
-            dialed: Mutex::new(Vec::new()),
-        },
+        connector: FakeConnector::to(Arc::new(Broker::holding(BTreeMap::from([
+            (0, (0, vec![METRIC_EVENT, LOG_EVENT])),
+            (1, (0, vec![])),
+        ])))),
         ingest: RecordingIngest::default(),
         admission: Admission {
             admit: Mutex::new(true),
@@ -931,6 +1194,7 @@ async fn a_read_ingests_the_connections_events_and_keeps_where_it_got_to() -> Te
             status: StreamReadStatus::Read,
             events: 2,
             reason: None,
+            read_on_after: None,
         }
     );
     // The metric is the read's own series, on the connection's telemetry service.
@@ -1032,14 +1296,10 @@ async fn a_refused_project_or_ingest_moves_no_offset() -> TestResult {
 async fn what_was_taken_before_the_ingest_was_full_is_not_read_again() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mut w = world(pool).await?;
-    w.connector.broker = Arc::new(Broker {
-        partitions: BTreeMap::from([
-            (0, (0, vec![METRIC_EVENT, LOG_EVENT])),
-            (1, (0, vec![LOG_EVENT])),
-        ]),
-        token: HUB_TOKEN,
-        tokens: Mutex::new(Vec::new()),
-    });
+    w.connector.broker = Arc::new(Broker::holding(BTreeMap::from([
+        (0, (0, vec![METRIC_EVENT, LOG_EVENT])),
+        (1, (0, vec![LOG_EVENT])),
+    ])));
 
     *w.ingest.room.lock() = Some(2);
     let outcome = w.read().await;
@@ -1058,6 +1318,102 @@ async fn what_was_taken_before_the_ingest_was_full_is_not_read_again() -> TestRe
         (StreamReadStatus::Read, 1)
     );
     assert_eq!(w.ingest.taken(), (1, 2));
+    Ok(())
+}
+
+/// A connection whose event hub let go of events before they were read says so with its region,
+/// counts them once, and its project's owner is emailed once (#18736).
+#[tokio::test]
+async fn events_that_were_lost_are_said_on_the_connection_and_told_its_owner() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut w = world(pool).await?;
+    w.add_owner().await?;
+    let (outbox, mail) = mail_kept(&w.pool).await?;
+    w.connector.broker = Arc::new(Broker::holding(BTreeMap::from([(
+        0,
+        (5, vec![METRIC_EVENT]),
+    )])));
+    sqlx::query(r#"UPDATE "CloudConnection" SET "streamState" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(CONNECTION)?)
+        .bind(json!({ "hostSubscriptionId": READ_SUBSCRIPTION, "offsets": { NAMESPACE: { "0": 2 } } }))
+        .execute(&w.pool)
+        .await?;
+
+    for events in [1, 0] {
+        let outcome = w.read_with(&w.connector, Some(&mail)).await;
+        assert_eq!(
+            (outcome.status, outcome.events),
+            (StreamReadStatus::Read, events)
+        );
+        let (state, summary) = w.stream().await?;
+        assert_eq!(state["offsets"], json!({ NAMESPACE: { "0": 6 } }));
+        let lost = &summary["lost"];
+        assert_eq!(lost.as_array().map(Vec::len), Some(1), "{summary}");
+        assert_eq!(
+            (&lost[0]["region"], &lost[0]["events"]),
+            (&json!("eastus"), &json!(3))
+        );
+        assert!(lost[0]["lastAt"].is_string(), "{summary}");
+        assert!(summary["behind"].is_null(), "{summary}");
+    }
+    let sent = outbox.0.lock().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "owner@example.com");
+    assert_eq!(
+        sent[0].subject,
+        "Production Azure: events of its Azure stream were lost"
+    );
+    assert!(sent[0].html.contains("<strong>eastus</strong>: 3 events"));
+    Ok(())
+}
+
+/// A connection whose event hub gives its events more slowly than they are to be read says since
+/// when they wait, and its project's owner is emailed before they are lost; once they are read it
+/// says so no more (#18736).
+#[tokio::test]
+async fn a_stream_that_is_behind_is_said_on_the_connection_and_told_its_owner() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut w = world(pool).await?;
+    w.add_owner().await?;
+    let (outbox, mail) = mail_kept(&w.pool).await?;
+    let held = || Broker::holding(BTreeMap::from([(0, (0, vec![METRIC_EVENT, LOG_EVENT]))]));
+    w.connector.broker = Arc::new(Broker {
+        events_per_fetch: 1,
+        throttle_ms: 60_000,
+        ..held()
+    });
+
+    let outcome = w.read_with(&w.connector, Some(&mail)).await;
+    assert_eq!(
+        outcome,
+        CloudStreamReadOutcome {
+            status: StreamReadStatus::Read,
+            events: 1,
+            reason: None,
+            read_on_after: Some(Duration::from_secs(60)),
+        }
+    );
+    let (_, summary) = w.stream().await?;
+    assert_eq!(
+        summary["behind"],
+        json!([{ "region": "eastus", "since": "2025-12-17T19:33:20.000Z" }])
+    );
+    assert!(summary["lost"].is_null(), "{summary}");
+
+    w.connector.broker = Arc::new(held());
+    let outcome = w.read_with(&w.connector, Some(&mail)).await;
+    assert_eq!((outcome.events, outcome.read_on_after), (1, None));
+    let (_, summary) = w.stream().await?;
+    assert!(summary["behind"].is_null(), "{summary}");
+    assert_eq!(w.ingest.taken(), (1, 1));
+
+    let sent = outbox.0.lock().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].subject,
+        "Production Azure: events of its Azure stream will be lost soon"
+    );
+    assert!(sent[0].html.contains("keeps its events for 24 hours"));
     Ok(())
 }
 
@@ -1183,6 +1539,7 @@ async fn reader_cache_offsets_skips_and_problem_branches_work_on_pg() -> TestRes
         importer: &w.ingest,
         admission: &w.admission,
         cache: Some(&cache),
+        mail: None,
         encryption_secret: SECRET,
         previous_encryption_secret: None,
     };
