@@ -12,7 +12,7 @@
 //! Not as Node: an update of several records writes each on its own, so that a table's hooks are
 //! run for one record at a time.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -28,7 +28,9 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate, TEMPLATE_COLUMN};
+use crate::components::{
+    BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate, NamedMembers, TEMPLATE_COLUMN,
+};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::record_attachments::{read_record_attachments, RecordAttachments};
@@ -457,54 +459,36 @@ impl BaseModelStore for PgBaseModelStore {
         project_id: &str,
         user_ids: &[String],
         emails: &[String],
-    ) -> Result<Vec<String>, WorkflowError> {
-        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-            return Ok(Vec::new());
-        };
-        let mut candidate_uuids: Vec<Uuid> = user_ids
+    ) -> Result<NamedMembers, WorkflowError> {
+        let ids: Vec<Uuid> = user_ids
             .iter()
             .filter_map(|id| Uuid::parse_str(id.trim()).ok())
             .collect();
-        let lower_emails: Vec<String> = emails
+        let addresses: Vec<String> = emails
             .iter()
-            .map(|e| e.trim().to_lowercase())
-            .filter(|e| !e.is_empty())
+            .map(|email| email.trim().to_lowercase())
             .collect();
-        if !lower_emails.is_empty() {
-            let by_email: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT \"_id\" FROM \"User\" \
-                 WHERE LOWER(\"email\") = ANY($1) AND \"deletedAt\" IS NULL",
-            )
-            .bind(&lower_emails)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(stored)?;
-            candidate_uuids.extend(by_email);
-        }
-        if candidate_uuids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let member_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT \"userId\"::text FROM \"TeamMember\" \
-             WHERE \"projectId\" = $1 AND \"userId\" = ANY($2) \
-             AND \"hasAcceptedInvitation\" = true AND \"deletedAt\" IS NULL",
+        let members: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT account.\"_id\"::text, LOWER(account.\"email\") FROM \"User\" account \
+             WHERE (account.\"_id\" = ANY($1) OR LOWER(account.\"email\") = ANY($2)) \
+             AND account.\"deletedAt\" IS NULL \
+             AND EXISTS (SELECT 1 FROM \"TeamMember\" member \
+                 WHERE member.\"projectId\" = $3 AND member.\"userId\" = account.\"_id\" \
+                 AND member.\"hasAcceptedInvitation\" = true AND member.\"deletedAt\" IS NULL)",
         )
-        .bind(project_uuid)
-        .bind(&candidate_uuids)
+        .bind(&ids)
+        .bind(&addresses)
+        .bind(Uuid::parse_str(project_id.trim()).ok())
         .fetch_all(&self.pool)
         .await
         .map_err(stored)?;
-        let member_set: BTreeSet<String> = member_ids.iter().map(|id| id.to_lowercase()).collect();
-        let mut ordered = Vec::new();
-        let mut seen = BTreeSet::new();
-        for uuid in candidate_uuids {
-            let s = uuid.to_string();
-            let lower = s.to_lowercase();
-            if member_set.contains(&lower) && seen.insert(lower) {
-                ordered.push(s);
-            }
-        }
-        Ok(ordered)
+        let named = user_ids.iter().chain(emails);
+        Ok(NamedMembers::among(named, |name| {
+            let name = name.trim().to_lowercase();
+            let mut members = members.iter();
+            let member = members.find(|(id, email)| *id == name || email.as_ref() == Some(&name));
+            member.map(|(id, _)| id.clone())
+        }))
     }
 
     async fn markdown_files(

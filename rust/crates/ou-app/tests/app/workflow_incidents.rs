@@ -1,7 +1,7 @@
 //! What an incident or alert that a workflow opens does to the monitors of its project, with every
 //! hook the app registers: linked to the router it names, it leaves the checks of a monitor
-//! with the same name alone (#17600). What the workflow's next steps read of it. And what an
-//! incident takes from the template that its step picked (#18599).
+//! with the same name alone (#17600). What the workflow's next steps read of it. What an incident
+//! takes from the template that its step picked (#18599). And who owns the record (#18662).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -250,6 +250,23 @@ impl Office {
         Ok(id)
     }
 
+    /// A team of `project`, and its only member.
+    async fn on_call(&self, project: Uuid, email: &str) -> TestResult<(Uuid, Uuid)> {
+        let [user, team] = [(); 2].map(|()| Uuid::new_v4());
+        let person = json!({ "_id": user, "version": 1, "slug": user, "email": email });
+        self.store("User", person).await?;
+        let on_call = json!({
+            "_id": team, "version": 1, "projectId": project, "name": "On call", "slug": team
+        });
+        self.store("Team", on_call).await?;
+        let member = json!({
+            "version": 1, "projectId": project, "teamId": team, "userId": user,
+            "hasAcceptedInvitation": true
+        });
+        self.store("TeamMember", member).await?;
+        Ok((user, team))
+    }
+
     /// The incident that Create One Incident declares with these settings, as it is stored.
     async fn declare(&self, settings: Value) -> TestResult<Value> {
         let run = self.run_step("incident-create-one", settings, "").await?;
@@ -430,7 +447,8 @@ async fn a_workflows_incident_takes_what_its_template_says() -> TestResult {
     let Some(office) = Office::start().await? else {
         return Ok(());
     };
-    let [host, other_host, user, team] = [(); 4].map(|()| Uuid::new_v4());
+    let (user, team) = office.on_call(PROJECT, "ada@example.com").await?;
+    let [host, other_host] = [(); 2].map(|()| Uuid::new_v4());
     for (id, name) in [(host, "web-1"), (other_host, "web-2")] {
         let row = json!({
             "_id": id, "version": 1, "projectId": PROJECT, "name": name, "slug": name,
@@ -444,17 +462,6 @@ async fn a_workflows_incident_takes_what_its_template_says() -> TestResult {
         });
         office.store("IncidentCustomField", row).await?;
     }
-    let person = json!({ "_id": user, "version": 1, "slug": user, "email": "ada@example.com" });
-    office.store("User", person).await?;
-    let on_call = json!({
-        "_id": team, "version": 1, "projectId": PROJECT, "name": "On call", "slug": team
-    });
-    office.store("Team", on_call).await?;
-    let member = json!({
-        "version": 1, "projectId": PROJECT, "teamId": team, "userId": user,
-        "hasAcceptedInvitation": true
-    });
-    office.store("TeamMember", member).await?;
     let template = office
         .template(json!({
             "description": "Nobody can work",
@@ -499,6 +506,55 @@ async fn a_workflows_incident_takes_what_its_template_says() -> TestResult {
         ("IncidentOwnerTeam", "teamId", BTreeSet::from([team])),
     ] {
         assert_eq!(office.links(table, column).await?, ids, "{table}");
+    }
+    Ok(())
+}
+
+/// Whoever Owner Users and Owner Teams name owns the record, but for people who are not members of
+/// the project and teams that are not its own: the run's log names each of those (#18662).
+#[tokio::test]
+async fn a_workflows_record_is_owned_by_those_named_who_are_in_the_project() -> TestResult {
+    let Some(office) = Office::start().await? else {
+        return Ok(());
+    };
+    let elsewhere = Uuid::new_v4();
+    let project = json!({ "_id": elsewhere, "version": 1, "name": "Branch", "slug": "branch" });
+    office.store("Project", project).await?;
+    let (ada, ours) = office.on_call(PROJECT, "ada@example.com").await?;
+    let (bob, theirs) = office.on_call(elsewhere, "bob@example.com").await?;
+
+    for (table, people, left_out) in [
+        (
+            "Incident",
+            json!([ada, bob, "nobody@example.com"]),
+            format!("\"{bob}\", \"nobody@example.com\""),
+        ),
+        (
+            "Alert",
+            json!("Ada@example.com, bob@example.com"),
+            "\"bob@example.com\"".to_string(),
+        ),
+    ] {
+        let noun = table.to_lowercase();
+        let severity = format!("{noun}SeverityId");
+        let settings = json!({
+            "json": { "title": "The office is offline", severity: SEVERITY },
+            "ownerUsers": people, "ownerTeams": [theirs, ours]
+        });
+        let component = format!("{noun}-create-one");
+        let log = office.run_step(&component, settings, "").await?.logs;
+        for said in [
+            format!("Owner Users: no member of this project has the ID or email address {left_out}: left out."),
+            format!("Owner Teams: no team of this project has the ID \"{theirs}\": left out."),
+        ] {
+            assert!(log.contains(&said), "{table}: {log}");
+        }
+        for (owners, column, owner) in [("User", "userId", ada), ("Team", "teamId", ours)] {
+            let owners = office
+                .links(&format!("{table}Owner{owners}"), column)
+                .await?;
+            assert_eq!(owners, BTreeSet::from([owner]), "{table}");
+        }
     }
     Ok(())
 }
