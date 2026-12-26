@@ -227,6 +227,10 @@ struct Inner {
     contact: Mutex<Option<SocketAddr>>,
     /// Whether it opens a connection for each thing it asks for.
     opens_connections: AtomicBool,
+    /// What it says of the sound of a phone that is picked up, instead of what holds.
+    answers_with: Mutex<Option<String>>,
+    /// What its confirmation of a call it brings says of the sound.
+    confirms_with: Mutex<Option<String>>,
     /// Who signed its certificate.
     authority: Option<TestCa>,
     socket: Option<Arc<UdpSocket>>,
@@ -354,6 +358,8 @@ impl TelephoneSystem {
             address,
             contact: Mutex::default(),
             opens_connections: AtomicBool::default(),
+            answers_with: Mutex::default(),
+            confirms_with: Mutex::default(),
             authority,
             socket: socket.clone(),
             telephone: Telephone::new().await?,
@@ -413,6 +419,16 @@ impl TelephoneSystem {
     /// It opens a connection from now on for each thing it asks for.
     pub fn opens_connections(&self) {
         self.inner.opens_connections.store(true, Ordering::SeqCst);
+    }
+
+    /// A phone that is picked up says `sound` of its own from now on.
+    pub fn answers_with(&self, sound: &str) {
+        *lock(&self.inner.answers_with) = Some(sound.to_string());
+    }
+
+    /// The calls it brings from now on are confirmed with `sound`.
+    pub fn confirms_with(&self, sound: &str) {
+        *lock(&self.inner.confirms_with) = Some(sound.to_string());
     }
 
     /// The next `times` messages of a kind have this fate.
@@ -756,7 +772,8 @@ impl Inner {
         }
         if status == 200 && request.method.as_deref() == Some("INVITE") {
             extra.push(("Content-Type", "application/sdp"));
-            body = Some(self.telephone.describes("sendrecv"));
+            let own = lock(&self.answers_with).clone();
+            body = Some(own.unwrap_or_else(|| self.telephone.describes("sendrecv")));
         }
         reply(request, status, reason, &to, &extra, body.as_deref())
     }
@@ -890,6 +907,7 @@ impl Inner {
             other: format!("<{target}>"),
             target,
             asked: 1,
+            confirms_with: lock(&self.confirms_with).clone(),
             ..PhoneCall::new(
                 &peer,
                 &SipMessage {

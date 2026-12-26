@@ -610,7 +610,10 @@ impl SipClient {
             Ok(Rung::PickedUp) => {}
             Ok(Rung::Refused { status, .. }) => return ended(status_of(status), status),
             Ok(Rung::NotSignedIn(status)) => return ended(BridgeStatus::Failed, status),
-            Ok(Rung::NoSound { status, .. }) => return ended(BridgeStatus::Failed, status),
+            Ok(Rung::NoSound { status, why }) => {
+                tracing::warn!("The call to {} is ended: {why}", input.to);
+                return ended(BridgeStatus::Failed, status);
+            }
             Ok(Rung::NobodyPickedUp) => return ended(BridgeStatus::NoAnswer, 408),
             Ok(Rung::NothingHeard) => {
                 tracing::warn!("{}", self.silence(ring_time.silent_for));
