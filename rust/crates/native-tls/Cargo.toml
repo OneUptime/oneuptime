@@ -1,0 +1,25 @@
+[package]
+name = "native-tls"
+description = "The interface of native-tls over ou-tls"
+# Within the 0.2 the libraries ask for: `[patch.crates-io]` puts it in place of the original.
+version = "0.2.18"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Features of the original that libraries switch on. Both are always on here.
+alpn = []
+vendored = []
+
+[dependencies]
+ou-tls.workspace = true
+
+[dev-dependencies]
+ou-tls = { workspace = true, features = ["testing"] }
+reqwest = { workspace = true, features = ["http2", "native-tls", "native-tls-alpn"] }
+tempfile.workspace = true
+tokio.workspace = true

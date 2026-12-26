@@ -880,16 +880,16 @@ pub fn assess_logs_health(
 /// API server's certificate against them, and explicitly bypasses egress proxies for in-cluster calls.
 fn kubernetes_api_client(cluster_ca_path: &str) -> AgentResult<Client> {
     let cluster_ca = fs::read(cluster_ca_path).unwrap_or_default();
-    let builder = reqwest::Certificate::from_pem_bundle(&cluster_ca)
-        .unwrap_or_default()
-        .into_iter()
-        .fold(
-            crate::framework::agent_http_builder()
-                .timeout(Duration::from_secs(15))
-                .no_proxy(),
-            reqwest::ClientBuilder::add_root_certificate,
-        );
-    builder.build().map_err(|e| {
+    let client = reqwest::Certificate::from_pem_bundle(&cluster_ca).and_then(|certificates| {
+        let builder = crate::framework::agent_http_builder()
+            .timeout(Duration::from_secs(15))
+            .no_proxy();
+        certificates
+            .into_iter()
+            .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+            .build()
+    });
+    client.map_err(|e| {
         let cause = std::error::Error::source(&e)
             .map(ToString::to_string)
             .unwrap_or_default();
@@ -2364,34 +2364,42 @@ mod tests {
 
     #[tokio::test]
     async fn a_cluster_ca_holding_a_broken_certificate_stops_the_collector() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let ca = dir.path().join("ca.crt");
-        fs::write(
-            &ca,
-            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-        )?;
-        let ca_env = ca.to_string_lossy();
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
-            ("ONEUPTIME_INGESTION_KEY", "k"),
-            ("CLUSTER_NAME", "c"),
-            ("KUBERNETES_API_URL", "https://127.0.0.1:1"),
-            ("KUBERNETES_CA_PATH", ca_env.as_ref()),
-        ]);
-        let ctx = collector_ctx(env, OtlpExporterConfig::new("http://127.0.0.1:1", "k"))?;
-        let (_tx, rx) = watch::channel(false);
+        // No certificate, in the words of the TLS that is compiled in: rustls in the agent, and
+        // OpenSSL as well where the server is built with it. And one that was cut off.
+        let of_no_certificate = [
+            "invalid peer certificate",
+            "holds no certificate that can be read",
+        ];
+        let cut_off = ["invalid certificate encoding"];
+        for (body, said) in [("AAAA", &of_no_certificate[..]), ("MIIB*", &cut_off[..])] {
+            let dir = tempfile::tempdir()?;
+            let ca = dir.path().join("ca.crt");
+            let pem = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+            fs::write(&ca, pem)?;
+            let ca_env = ca.to_string_lossy();
+            let env = EnvSource::from_pairs([
+                ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+                ("ONEUPTIME_INGESTION_KEY", "k"),
+                ("CLUSTER_NAME", "c"),
+                ("KUBERNETES_API_URL", "https://127.0.0.1:1"),
+                ("KUBERNETES_CA_PATH", ca_env.as_ref()),
+            ]);
+            let ctx = collector_ctx(env, OtlpExporterConfig::new("http://127.0.0.1:1", "k"))?;
+            let (_tx, rx) = watch::channel(false);
 
-        let error = K8sLogsCollector::new()
-            .run(ctx, rx)
-            .await
-            .err()
-            .ok_or("the collector started with a broken cluster CA")?;
+            let collector = K8sLogsCollector::new();
+            let ended = tokio::time::timeout(Duration::from_secs(20), collector.run(ctx, rx));
+            let error = ended
+                .await?
+                .err()
+                .ok_or("the collector started with a broken cluster CA")?;
 
-        // Names the file and says what is wrong with it.
-        let error = error.to_string();
-        let prefix = format!("HTTP error: cannot use the cluster CA {}: ", ca.display());
-        assert!(error.starts_with(&prefix), "{error}");
-        assert!(error.contains("invalid peer certificate"), "{error}");
+            // Names the file and says what is wrong with it.
+            let error = error.to_string();
+            let prefix = format!("HTTP error: cannot use the cluster CA {}: ", ca.display());
+            assert!(error.starts_with(&prefix), "{error}");
+            assert!(said.iter().any(|words| error.contains(words)), "{error}");
+        }
         Ok(())
     }
 

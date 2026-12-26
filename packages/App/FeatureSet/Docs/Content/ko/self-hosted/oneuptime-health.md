@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`를 설정하고, 공개 CA가 서명한 것이 아니라면 PostgreSQL의 인증서에 서명한 CA를 `DATABASE_SSL_CA`에 넣은 다음 `npm start`를 실행하세요. 인증서가 검증을 통과하지 못하면 OneUptime은 연결하지 않으며, app의 로그에 그 이유가 나옵니다:
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 app이 Helm 값에서 무엇을 받는지 확인하세요:
@@ -454,7 +454,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 `externalPostgres.ssl.verify: true`를 설정하고, 공개 CA가 서명한 것이 아니라면 PostgreSQL의 인증서에 서명한 CA를 `externalPostgres.ssl.ca`에 넣은 다음 `helm upgrade`를 실행하세요. 인증서가 검증을 통과하지 못하면 OneUptime은 연결하지 않으며, app과 migrate Job이 그 이유를 로그에 남깁니다:
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 

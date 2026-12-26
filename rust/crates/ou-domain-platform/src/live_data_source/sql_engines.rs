@@ -11,7 +11,7 @@ use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
 use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -648,13 +648,6 @@ impl LiveDataSourceExecutor {
                 ("default_transaction_read_only", "on"),
                 ("statement_timeout", "30000"),
             ]);
-        // A checked certificate may be signed by one of the public CAs or, as Node trusted
-        // them, by a certificate of the file NODE_EXTRA_CA_CERTS names.
-        if matches!(ssl_mode, PgSslMode::VerifyFull) {
-            if let Some(pem) = ou_http_kit::process_extra_certificates_pem() {
-                opts = opts.ssl_root_cert_from_pem(pem);
-            }
-        }
         if let Some(ref db) = source.database_name {
             if !db.trim().is_empty() {
                 opts = opts.database(db.trim());
@@ -1220,11 +1213,6 @@ pub(crate) fn build_mysql_connect_options(
         .timezone(None)
         .set_names(false)
         .statement_cache_capacity(0);
-    if matches!(ssl_mode, MySqlSslMode::VerifyIdentity) {
-        if let Some(pem) = ou_http_kit::process_extra_certificates_pem() {
-            opts = opts.ssl_ca_from_pem(pem);
-        }
-    }
     if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
         opts = opts.database(db);
     }
