@@ -89,6 +89,8 @@ KEY_RE = re.compile(
 )
 LONGEST_KEY = len(" skip_serializing_if = ")
 PATH_IN_STRING_RE = re.compile(r"[A-Za-z_][\w:<>, ]*")
+# The `..` of a range, which is no part of the name after it: not that of a file's `../`.
+RANGE_RE = re.compile(r"\.\.(?!/)")
 RAW_NAME_RE = re.compile(r"\br#(?=[a-z])")
 
 CFG_RE = re.compile(r"#(!?)\[\s*cfg\s*\(")
@@ -232,7 +234,7 @@ def _stand_in(token_match: "re.Match[str]") -> str:
 def code_of(text: str) -> str:
     """The code of a file without its comments, and of its strings only the names they take from
     the code. Every line stays on its line."""
-    code = TOKEN_RE.sub(_stand_in, text).replace("..", ".. ")
+    code = RANGE_RE.sub(".. ", TOKEN_RE.sub(_stand_in, text))
     return RAW_NAME_RE.sub("", code) if "r#" in code else code
 
 
@@ -1599,6 +1601,8 @@ pub(crate) use words::*;
 
 pub fn from_the_root() {}
 === parts/mod.rs
+#[path = "../elsewhere/beside.rs"]
+mod beside;
 mod inner;
 mod wide {
     pub fn go() {
@@ -1612,6 +1616,7 @@ pub fn run() {
     named();
     word();
     wide::go();
+    beside::go();
     crate::other::go();
 }
 
@@ -1631,6 +1636,10 @@ pub fn not_called() {}
 pub fn word() {}
 
 pub fn no_word() {}
+=== elsewhere/beside.rs
+pub fn go() {}
+
+pub fn beside_it() {}
 === elsewhere/other.rs
 mod deeper;
 
@@ -1642,7 +1651,7 @@ pub fn go() {}
 
 pub fn stay() {}
 """,
-        "no_word not_called stay",
+        "beside_it no_word not_called stay",
     ),
     (
         "names behind generics, aliases and parameters",
