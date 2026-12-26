@@ -245,6 +245,28 @@ pub(super) async fn assign_site_by_rules(service: &PgService, pool: &PgPool, dev
 const FORGET_DETAILS_SQL: &str =
     r#"UPDATE "NetworkDevice" SET "discoveredDetails" = NULL WHERE "_id" = ANY($1)"#;
 
+/// Names a device that is added without a name after its hostname, and takes the spaces from
+/// around a name that is given (`fillDeviceNameOnCreate`). With neither, it is left to the check
+/// of the required fields to say which one is missing.
+pub(super) fn settle_name(data: &mut PgRow) {
+    let text = |column: &str| match data.get(column) {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(text)) => Some(text.trim().to_string()),
+        Some(Value::Number(number)) => Some(number.to_string()),
+        // No text: that is refused further on.
+        Some(_) => None,
+    };
+    let Some(mut name) = text("name") else {
+        return;
+    };
+    if name.is_empty() {
+        name = text("hostname").unwrap_or_default();
+    }
+    if !name.is_empty() {
+        data.insert("name".to_string(), json!(name));
+    }
+}
+
 /// What a create says of the name discovery or a rule gave the device
 /// (`recordDiscoveredNameOnCreate`): a rule's name is kept as one only while it is the
 /// device's, and the discovered name is the device's unless a rule named it.
@@ -357,6 +379,7 @@ impl ModelHooks for NetworkDeviceHooks {
         settle_addresses(&mut create_by.data)?;
         read_own_tables(&mut create_by.data)?;
         read_own_oids(&mut create_by.data, &[])?;
+        settle_name(&mut create_by.data);
         record_discovered_name(&mut create_by.data)?;
         let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
         create_by
