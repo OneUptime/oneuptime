@@ -33,6 +33,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   ParsedTraceFilterExpression,
+  joinAttributeFilters,
   parseTraceFilterExpression,
 } from "../Utils/TelemetryFilterExpression";
 
@@ -375,10 +376,11 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
                     }
                     const parsed: ParsedTraceFilterExpression =
                       parseTraceFilterExpression(trimmed);
-                    const mergedAttributes: Dictionary<DictionaryEntryValue> = {
-                      ...toFilterDictionary(args.attributeFilters),
-                      ...parsed.attributeFilters,
-                    };
+                    const mergedAttributes: Dictionary<DictionaryEntryValue> =
+                      joinAttributeFilters(
+                        toFilterDictionary(args.attributeFilters),
+                        parsed.attributeFilters,
+                      );
                     writeArgs({
                       ...(parsed.spanNameContains
                         ? { spanNameContains: parsed.spanNameContains }
@@ -412,10 +414,11 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
                   }
                   const parsed: ParsedTraceFilterExpression =
                     parseTraceFilterExpression(trimmed);
-                  const mergedAttributes: Dictionary<DictionaryEntryValue> = {
-                    ...toFilterDictionary(args.attributeFilters),
-                    ...parsed.attributeFilters,
-                  };
+                  const mergedAttributes: Dictionary<DictionaryEntryValue> =
+                    joinAttributeFilters(
+                      toFilterDictionary(args.attributeFilters),
+                      parsed.attributeFilters,
+                    );
                   writeArgs({
                     ...(parsed.spanNameContains
                       ? { spanNameContains: parsed.spanNameContains }
@@ -468,6 +471,7 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
               keyPlaceholder="attribute (e.g. url.host)"
               valuePlaceholder="value"
               enableOperators={true}
+              joinsRowsOnOneKey={true}
               onKeySelected={(attributeKey: string): void => {
                 void loadAttributeValues(attributeKey);
               }}

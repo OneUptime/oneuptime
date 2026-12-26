@@ -910,7 +910,11 @@ describe("applyLogsFacetFiltersToQuery", () => {
     expect(typed["severityText"]).toBe("Error");
   });
 
-  test("a chip on an attribute the page is scoped by still takes its place", () => {
+  test("a chip on an attribute the page is scoped by applies beside the page's value", () => {
+    /*
+     * It took the page's place: the Logs of web-01 listed those of web-02
+     * under the locked chip of web-01.
+     */
     const query: Record<string, unknown> = {
       attributes: { "resource.host.name": "web-01", env: "prod" },
     };
@@ -918,13 +922,28 @@ describe("applyLogsFacetFiltersToQuery", () => {
     Pivot.applyLogsFacetFiltersToQuery(
       query as Parameters<typeof Pivot.applyLogsFacetFiltersToQuery>[0],
       facets({ "attributes.resource.host.name": ["web-02"] }),
-      { "resource.host.name": "web-01", env: "prod" },
     );
 
-    expect(query["attributes"]).toEqual({
-      "resource.host.name": "web-02",
+    expect(JSON.parse(JSON.stringify(query["attributes"]))).toEqual({
+      "resource.host.name": [
+        { _type: "EqualTo", value: "web-01" },
+        { _type: "EqualTo", value: "web-02" },
+      ],
       env: "prod",
     });
+  });
+
+  test("the page's own value chosen in the sidebar is one condition", () => {
+    const query: Record<string, unknown> = {
+      attributes: { "resource.host.name": "web-01" },
+    };
+
+    Pivot.applyLogsFacetFiltersToQuery(
+      query as Parameters<typeof Pivot.applyLogsFacetFiltersToQuery>[0],
+      facets({ "attributes.resource.host.name": ["web-01"] }),
+    );
+
+    expect(query["attributes"]).toEqual({ "resource.host.name": "web-01" });
   });
 
   test("applying the same chips again changes nothing", () => {
@@ -1413,19 +1432,19 @@ describe("LogsViewer wiring (source-pinned)", () => {
 
   test("URL-hydrated facet filters are compiled into the initial list query", () => {
     expect(logsViewerCode).toMatch(
-      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*base;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*initialUrlState\?\.facetFilters \|\| new Map\(\),\s*pinnedAttributes,?\s*\)/,
+      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*base;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*initialUrlState\?\.facetFilters \|\| new Map\(\),?\s*\)/,
     );
   });
 
   test("the props-sync effect keeps the applied chips compiled into the rebuilt list query", () => {
     expect(logsViewerCode).toMatch(
-      /setFilterOptions\(\s*applyLogsFacetFiltersToQuery\(\s*base,\s*appliedFacetFilters,\s*\(base as any\)\.attributes,?\s*\),?\s*\)/,
+      /setFilterOptions\(\s*applyLogsFacetFiltersToQuery\(\s*base,\s*appliedFacetFilters,?\s*\),?\s*\)/,
     );
   });
 
   test("the chip-interaction rebuild routes through the same shared compilation", () => {
     expect(logsViewerCode).toMatch(
-      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*updatedFilter;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*facets,\s*logQueryAttributes,?\s*\)/,
+      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*updatedFilter;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*facets,?\s*\)/,
     );
   });
 

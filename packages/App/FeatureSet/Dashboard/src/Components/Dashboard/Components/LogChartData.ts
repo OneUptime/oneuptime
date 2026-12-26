@@ -10,6 +10,7 @@ import {
   queryStringToFilter,
 } from "Common/Types/Log/LogQueryToFilter";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
+import { getAppliedDictionaryFilterValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import DashboardChartType from "Common/Types/Dashboard/Chart/ChartType";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
@@ -148,14 +149,23 @@ export function getExactAttributeFilters(data: {
        * them; refusing them here was the only reason they did not work.
        */
       exactAttributes[key] = value.toJSON();
-    } else if (Array.isArray(value) && value.length > 0) {
-      exactAttributes[key] = value.map(
-        (entry: unknown): string | JSONObject => {
-          return entry instanceof QueryOperator
-            ? entry.toJSON()
-            : String(entry);
+    } else if (Array.isArray(value)) {
+      // A row that is still being filled in is none of an attribute's filters.
+      const entries: Array<unknown> = value.filter(
+        (entry: unknown): boolean => {
+          return getAppliedDictionaryFilterValue(entry) !== undefined;
         },
       );
+
+      if (entries.length > 0) {
+        exactAttributes[key] = entries.map(
+          (entry: unknown): string | JSONObject => {
+            return entry instanceof QueryOperator
+              ? entry.toJSON()
+              : String(entry);
+          },
+        );
+      }
     }
   }
 

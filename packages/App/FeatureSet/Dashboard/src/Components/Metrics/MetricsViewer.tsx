@@ -156,6 +156,7 @@ import {
   METRICS_FIELD_ALIAS_MAP,
   METRICS_KNOWN_FIELD_KEYS,
   MetricNameFilter,
+  MetricsAttributeFilterValue,
   MetricsAttributeFilters,
   MetricsTextMatcher,
   ParsedMetricsSearch,
@@ -1749,16 +1750,16 @@ const MetricsViewer: FunctionComponent<Props> = (
         /*
          * The host's own values first; the default aggregate skips those
          * names. A host's values cover its whole scope, so they step aside
-         * while the user narrows the list by an attribute of their own.
+         * while the user narrows the list by an attribute, the page's own
+         * included.
          */
-        const hasUserAttributeFilters: boolean = Object.keys(
+        const hasUserAttributeFilters: boolean = Object.entries(
           effectiveAttributes,
-        ).some((key: string): boolean => {
-          return !(
-            attributeFilters &&
-            Object.prototype.hasOwnProperty.call(attributeFilters, key)
-          );
-        });
+        ).some(
+          ([key, value]: [string, MetricsAttributeFilterValue]): boolean => {
+            return value !== attributeFilters?.[key];
+          },
+        );
         let overrides: MetricRowValueOverrideMap = new Map();
         if (props.fetchRowValueOverrides && !hasUserAttributeFilters) {
           try {

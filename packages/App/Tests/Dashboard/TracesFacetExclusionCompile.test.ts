@@ -477,7 +477,7 @@ describe("an attribute left out", () => {
     ]);
   });
 
-  test("the page's own scope still owns its key outright", () => {
+  test("a value left out beside the page's own value adds nothing", () => {
     const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
       chipValues: {},
       excludedChipValues: { "k8s.cluster.name": ["prod"] },

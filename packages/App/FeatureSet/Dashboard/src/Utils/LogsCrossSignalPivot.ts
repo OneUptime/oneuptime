@@ -597,8 +597,6 @@ export const applyLogsSessionScopeToQuery: ApplyLogsSessionScopeToQueryFunction 
 type ApplyLogsFacetFiltersToQueryFunction = (
   query: Query<Log>,
   facetFilters: Map<string, Set<string>>,
-  // The attributes the page itself is scoped by, which the query holds too.
-  pinnedAttributes?: Record<string, unknown> | undefined,
 ) => Query<Log>;
 
 /**
@@ -620,9 +618,8 @@ type ApplyLogsFacetFiltersToQueryFunction = (
  *    primary entity at all. Each facet is its own AND group, so a cluster
  *    and a service intersect;
  *  - `attributes.<key>` facets land under `query.attributes[<key>]`, beside
- *    what the search bar typed for that attribute: a log has to match both.
- *    On an attribute the page itself is scoped by, a chip is a drill-down and
- *    takes the place of the page's value;
+ *    what the search bar typed for that attribute and what the page itself is
+ *    scoped by: a log has to match all of them;
  *  - a `body` facet compiles to a CONTAINS match, not equality — a message
  *    filter is only ever a substring of the line, and equality on a body
  *    carrying a timestamp or a request id matches nothing. This is what
@@ -635,11 +632,7 @@ type ApplyLogsFacetFiltersToQueryFunction = (
  *    applyLogsFacetExclusionsToQuery.
  */
 export const applyLogsFacetFiltersToQuery: ApplyLogsFacetFiltersToQueryFunction =
-  (
-    query: Query<Log>,
-    facetFilters: Map<string, Set<string>>,
-    pinnedAttributes?: Record<string, unknown> | undefined,
-  ): Query<Log> => {
+  (query: Query<Log>, facetFilters: Map<string, Set<string>>): Query<Log> => {
     const resourceFilters: ResourceEntityFacetSelections =
       collectResourceEntityFacetSelections(facetFilters.entries());
 
@@ -724,15 +717,11 @@ export const applyLogsFacetFiltersToQuery: ApplyLogsFacetFiltersToQueryFunction 
           continue;
         }
 
-        const typed: unknown = isSameCondition(
-          existing[attributeKey],
-          pinnedAttributes?.[attributeKey],
-        )
-          ? undefined
-          : existing[attributeKey];
-
         existing[attributeKey] = joinAttributeConditions(
-          typed as SearchQueryValue | Array<SearchQueryValue> | undefined,
+          existing[attributeKey] as
+            | SearchQueryValue
+            | Array<SearchQueryValue>
+            | undefined,
           compiled,
         );
         (query as any).attributes = existing;
@@ -754,14 +743,6 @@ export const applyLogsFacetFiltersToQuery: ApplyLogsFacetFiltersToQueryFunction 
 
     return applyLogsFacetExclusionsToQuery(query, facetFilters);
   };
-
-// By value: a host page hands over a new but equal scope whenever it renders.
-const isSameCondition: (first: unknown, second: unknown) => boolean = (
-  first: unknown,
-  second: unknown,
-): boolean => {
-  return JSON.stringify(first) === JSON.stringify(second);
-};
 
 type ApplyLogsFacetExclusionsToQueryFunction = (
   query: Query<Log>,

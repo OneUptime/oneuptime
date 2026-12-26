@@ -465,8 +465,8 @@ export interface MergeMetricsAttributeFiltersInput {
 
 /**
  * Merge the three sources of attribute filters into the one map the queries
- * take. A chip applies beside what is typed for its attribute; the page's
- * pinned scope owns its keys.
+ * take. A chip applies beside what is typed for its attribute, and both beside
+ * the page's pinned scope: they narrow the page and never leave it.
  *
  * Chip values are compiled with the shared grammar, exactly as the typed
  * search string is, so `@platform.team:a*` means the same thing whether it is
@@ -507,7 +507,7 @@ export function mergeMetricsAttributeFilters(
 
   for (const [key, value] of Object.entries(input.pinned || {})) {
     if (value) {
-      merged[key] = value;
+      assignAttribute(merged, key, value);
     }
   }
 

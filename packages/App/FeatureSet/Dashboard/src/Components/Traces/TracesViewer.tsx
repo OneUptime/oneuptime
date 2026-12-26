@@ -1287,10 +1287,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
      * The host's stored span scope, written BEFORE the user's filters so a
      * facet click or a typed token on the same column narrows within it
      * rather than being overwritten by it — the same precedence
-     * `props.primaryEntityId` has always had. `attributes` is the documented
-     * exception: it rides compileTraceAttributeFilters' `scope`, which owns
-     * its keys outright. `entityKeys` is merged after the facets, with the
-     * entityKeysFilter prop.
+     * `props.primaryEntityId` has always had. `attributes` rides
+     * compileTraceAttributeFilters' `scope`, where the user's filters on the
+     * same attribute join it. `entityKeys` is merged after the facets, with
+     * the entityKeysFilter prop.
      */
     for (const [key, value] of Object.entries(spanScope.passthrough)) {
       (query as Record<string, unknown>)[key] = value;
@@ -1628,20 +1628,18 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         parsed: parsed.attributeFilters,
         legacyContainsChips: attributeSearchChips,
         scope: { ...(props.attributeFilters || {}), ...spanScope.attributes },
+        /*
+         * Attribute filters the scope reader could not model ride the LIST
+         * only: the analytics compiler understands more value shapes than the
+         * aggregation payload does, and a narrower list with a hint beats a
+         * list that quietly shows spans the monitor never matched. The
+         * widening of the chart is reported through spanScope.notCarried.
+         */
+        listOnlyScope: spanScope.attributesPassthrough,
       });
-    /*
-     * Attribute filters the scope reader could not model ride the LIST only:
-     * the analytics compiler understands more value shapes than the
-     * aggregation payload does, and a narrower list with a hint beats a list
-     * that quietly shows spans the monitor never matched. The widening of the
-     * chart is reported through spanScope.notCarried.
-     */
-    const queryAttributes: Record<string, unknown> = {
-      ...spanScope.attributesPassthrough,
-      ...attributeFilters.queryAttributes,
-    };
-    if (Object.keys(queryAttributes).length > 0) {
-      (query as Record<string, unknown>)["attributes"] = queryAttributes;
+    if (Object.keys(attributeFilters.queryAttributes).length > 0) {
+      (query as Record<string, unknown>)["attributes"] =
+        attributeFilters.queryAttributes;
     }
 
     const scopedEntityKeys: Array<string> = [
