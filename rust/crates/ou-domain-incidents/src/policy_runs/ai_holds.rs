@@ -64,7 +64,8 @@ const HELD_RUNS_READ_LIMIT: i64 = 500;
 const AI_HOLD_INVESTIGATION_START_GRACE_MINUTES: i64 = 2;
 const AI_HOLD_REMEDIATION_GRACE_MINUTES: i64 = 2;
 const MAX_EARLY_REASON_LEN: usize = 500;
-const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: &str = "Execution started...";
+/// What a run says until it pages its first level.
+pub(crate) const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: &str = "Execution started...";
 const NO_ESCALATION_RULES_MESSAGE: &str = "On-call policy has no escalation rules.";
 const AI_RESOLVED_ROOT_CAUSE: &str =
     "Resolved by OneUptime AI: its fix was verified - every affected monitor is operational again - so nobody was paged.";

@@ -91,7 +91,7 @@ Cada mudança de estado de um alerta é verificada contra a lista, seja quem for
 - **Mudar para o estado em que ele já está é recusado**: "Alert state cannot be same as previous state."
 - **Os seletores só oferecem os estados posteriores ao atual**, para que ninguém receba uma mudança que seria recusada.
 
-Os episódios de alertas seguem a mesma lista, com suas próprias mensagens ("Episode cannot transition to …"). O único passo de volta para cima na lista é do próprio OneUptime: uma regra de agrupamento que reabre um episódio resolvido recentemente. Para corrigir um estado definido por engano, exclua a linha dele na página **Linha do tempo de estado** do alerta; o alerta volta ao estado da sua linha restante mais recente.
+Os episódios de alertas seguem a mesma lista, com suas próprias mensagens ("Episode cannot transition to …"). O único passo de volta para cima na lista é do próprio OneUptime: uma regra de agrupamento que reabre um episódio resolvido recentemente. Para corrigir um estado definido por engano, exclua a linha dele na página **Linha do tempo de estado** do alerta; o alerta volta ao estado da sua linha restante mais recente. Se então o alerta não estiver mais confirmado, os acionamentos continuam de onde pararam: cada política de plantão aciona seu próximo nível, e as pessoas cujas regras ainda têm algo a enviar o recebem.
 
 ## As gravidades predefinidas
 
