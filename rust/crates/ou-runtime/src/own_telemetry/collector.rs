@@ -1,6 +1,8 @@
+use super::spans::{innermost, EnteredSpan, OpenSpan, ACTIVE_SPAN_STACK};
 use super::*;
 use crate::hidden_values::hide_in_field;
 use crate::log_lines::without_credential;
+use tracing_core::span::Current;
 
 /// Field name in a global probe's `/alive` answer carrying self-monitoring config (`#12833`).
 pub const SELF_MONITORING_PROBE_ANSWER_FIELD: &str = "selfMonitoring";
@@ -338,16 +340,29 @@ pub struct OtlpSpanRecord {
     pub parent_span_id: Option<String>,
     /// Span name.
     pub name: String,
-    /// OTLP span kind (`1 = INTERNAL`, `2 = SERVER`, `3 = CLIENT`).
+    /// OTLP span kind (`1 = INTERNAL`, `2 = SERVER`, `3 = CLIENT`, `4 = PRODUCER`,
+    /// `5 = CONSUMER`).
     pub kind: u8,
     /// Start timestamp in Unix nanoseconds.
     pub start_time_unix_nano: String,
     /// End timestamp in Unix nanoseconds.
     pub end_time_unix_nano: String,
     /// Span attributes.
-    pub attributes: Vec<(String, String)>,
+    pub attributes: Vec<(String, OtlpAttributeValue)>,
+    /// The spans of other traces it goes back to: for a job, the request that queued it.
+    pub links: Vec<TraceParent>,
+    /// What happened in it: an exception.
+    pub events: Vec<OtlpSpanEvent>,
     /// Span status.
     pub status: OtlpSpanStatus,
+}
+
+/// Attributes as OTLP's JSON has them.
+fn otlp_attributes(attributes: &[(String, OtlpAttributeValue)]) -> Vec<Value> {
+    attributes
+        .iter()
+        .map(|(key, value)| json!({ "key": key, "value": value.to_otlp_json() }))
+        .collect()
 }
 
 /// Builds an OTLP/JSON `resourceSpans` request payload for `/v1/traces`.
@@ -364,11 +379,6 @@ pub fn otlp_spans_request(
     let encoded_spans: Vec<Value> = spans
         .iter()
         .map(|span| {
-            let attrs: Vec<Value> = span
-                .attributes
-                .iter()
-                .map(|(k, v)| json!({ "key": k, "value": { "stringValue": v } }))
-                .collect();
             let status = match &span.status {
                 OtlpSpanStatus::Unset => json!({ "code": 0 }),
                 OtlpSpanStatus::Ok => json!({ "code": 1 }),
@@ -381,11 +391,31 @@ pub fn otlp_spans_request(
                 "kind": span.kind,
                 "startTimeUnixNano": span.start_time_unix_nano,
                 "endTimeUnixNano": span.end_time_unix_nano,
-                "attributes": attrs,
+                "attributes": otlp_attributes(&span.attributes),
                 "status": status,
             });
             if let Some(ref parent) = span.parent_span_id {
                 obj["parentSpanId"] = Value::String(parent.clone());
+            }
+            let links = span.links.iter();
+            let links: Vec<Value> = links
+                .map(|link| json!({ "traceId": link.trace_id, "spanId": link.parent_span_id }))
+                .collect();
+            if !links.is_empty() {
+                obj["links"] = links.into();
+            }
+            let events = span.events.iter();
+            let events: Vec<Value> = events
+                .map(|event| {
+                    json!({
+                        "timeUnixNano": event.time_unix_nano,
+                        "name": event.name,
+                        "attributes": otlp_attributes(&event.attributes),
+                    })
+                })
+                .collect();
+            if !events.is_empty() {
+                obj["events"] = events.into();
             }
             obj
         })
@@ -739,29 +769,68 @@ pub(super) fn is_noisy_library_span_target(target: &str) -> bool {
         || target.starts_with("fred")
 }
 
+/// A span of `inner`'s that is open while traces are sent.
 #[derive(Debug)]
 pub(super) struct ActiveSpanEntry {
     pub(super) inner_id: Id,
     pub(super) ref_count: usize,
-    pub(super) trace_id: String,
-    pub(super) span_id: String,
-    pub(super) parent_span_id: Option<String>,
-    pub(super) name: String,
-    pub(super) kind: u8,
-    pub(super) start_time_unix_nano: String,
-    pub(super) attributes: Vec<(String, String)>,
-    pub(super) status: OtlpSpanStatus,
+    pub(super) metadata: &'static Metadata<'static>,
+    pub(super) span: Arc<OpenSpan>,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct EnteredSpanContext {
-    pub(super) our_id: u64,
-    pub(super) trace_id: String,
-    pub(super) span_id: String,
+/// What the fields of a new span say of the span, and what they say of its work.
+#[derive(Default)]
+struct AskedSpan {
+    remote_trace_id: Option<String>,
+    remote_span_id: Option<String>,
+    is_remote_kept: Option<bool>,
+    link: Option<TraceParent>,
+    is_ingest: bool,
+    kind: u8,
+    name: Option<String>,
+    attributes: Vec<(String, OtlpAttributeValue)>,
 }
 
-thread_local! {
-    pub(super) static ACTIVE_SPAN_STACK: RefCell<Vec<EnteredSpanContext>> = const { RefCell::new(Vec::new()) };
+impl AskedSpan {
+    fn read(attrs: &Attributes<'_>) -> Self {
+        let mut visitor = FieldCollectorVisitor::default();
+        attrs.record(&mut visitor);
+        let mut asked = Self {
+            kind: 1,
+            attributes: Vec::with_capacity(visitor.attributes.len() + 1),
+            ..Self::default()
+        };
+        for (key, value) in visitor.attributes {
+            if !key.starts_with("otel.") {
+                asked.attributes.push((key, value));
+                continue;
+            }
+            let said = value.to_string();
+            match key.as_str() {
+                "otel.parent_trace_id" if is_valid_nonzero_hex(&said, 32) => {
+                    asked.remote_trace_id = Some(said.to_ascii_lowercase());
+                }
+                "otel.parent_span_id" if is_valid_nonzero_hex(&said, 16) => {
+                    asked.remote_span_id = Some(said.to_ascii_lowercase());
+                }
+                "otel.parent_sampled" => asked.is_remote_kept = Some(said == "true"),
+                "otel.link" => asked.link = parse_traceparent(&said),
+                "otel.is_ingest" => asked.is_ingest = said == "true",
+                "otel.span_kind" => {
+                    asked.kind = match said.as_str() {
+                        "server" => 2,
+                        "client" => 3,
+                        "producer" => 4,
+                        "consumer" => 5,
+                        _ => 1,
+                    };
+                }
+                "otel.name" if !said.is_empty() => asked.name = Some(said),
+                _ => asked.attributes.push((key, value)),
+            }
+        }
+        asked
+    }
 }
 
 /// `tracing::Subscriber` that tees all events and spans to `inner` while recording OTLP logs
@@ -785,6 +854,76 @@ impl OwnTelemetryTeeSubscriber {
             .lock()
             .get(&raw)
             .map_or_else(|| id.clone(), |entry| entry.inner_id.clone())
+    }
+
+    /// Notes `attributes` in a span that is open, and sends it when they say that it ended.
+    fn note_in(&self, open: &OpenSpan, attributes: Vec<(String, OtlpAttributeValue)>) {
+        let mut slot = open.record.lock();
+        let mut has_ended = false;
+        for (key, value) in attributes {
+            let Some(record) = slot.as_mut() else {
+                return;
+            };
+            match key.as_str() {
+                "otel.ended" => has_ended = true,
+                "otel.name" => {
+                    let name = value.to_string();
+                    if !name.is_empty() {
+                        record.name = name;
+                    }
+                }
+                // Without a text it did not fail, whatever it logged on the way.
+                "otel.status_error" => {
+                    let error = value.to_string();
+                    record.status = if error.is_empty() {
+                        OtlpSpanStatus::Unset
+                    } else {
+                        OtlpSpanStatus::Error(error)
+                    };
+                }
+                _ => record.set(key, value),
+            }
+        }
+        if has_ended {
+            let record = slot.take();
+            drop(slot);
+            self.send(record);
+        }
+    }
+
+    /// Sends the record of a span that ends now.
+    fn send(&self, record: Option<OtlpSpanRecord>) {
+        if let Some(mut record) = record.filter(|_| self.collector.traces_enabled()) {
+            record.end_time_unix_nano = now_unix_nanos_string();
+            self.collector.push_span(record);
+        }
+    }
+
+    /// The trace of a span that is asked for, its parent, and whether it is kept: as the span
+    /// that is open here is; as the caller's, whose share is kept too; as the one it goes back
+    /// to; or by the share of traces that is sent.
+    fn trace_of(
+        &self,
+        asked: &mut AskedSpan,
+        parent: Option<Arc<OpenSpan>>,
+    ) -> (String, Option<String>, bool) {
+        if let Some(open) = parent {
+            let trace_id = open.trace_id.clone();
+            return (trace_id, Some(open.span_id.clone()), open.is_kept);
+        }
+        let ratio = self.collector.trace_sample_ratio(asked.is_ingest);
+        if let Some(trace_id) = asked.remote_trace_id.take() {
+            // Honor remote sampled decision AND deterministic ratio (TraceSampling.ts).
+            let is_kept =
+                asked.is_remote_kept != Some(false) && is_trace_id_under_ratio(&trace_id, ratio);
+            return (trace_id, asked.remote_span_id.take(), is_kept);
+        }
+        let trace_id = next_trace_id_hex(&self.collector.id_counter);
+        let is_kept = match &asked.link {
+            Some(link) => link.sampled,
+            None => is_trace_id_under_ratio(&trace_id, ratio),
+        };
+        (trace_id, None, is_kept)
     }
 }
 
@@ -845,69 +984,40 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
         {
             return inner_id;
         }
-        let mut visitor = FieldCollectorVisitor::default();
-        attrs.record(&mut visitor);
-
-        let mut parent_trace_id: Option<String> = None;
-        let mut parent_span_id_override: Option<String> = None;
-        let mut parent_sampled: Option<bool> = None;
-        let mut is_ingest = false;
-        let mut span_kind: u8 = 1;
-        let mut custom_name: Option<String> = None;
-        let mut attributes = Vec::with_capacity(visitor.attributes.len() + 1);
-        for (k, v) in visitor.attributes {
-            match k.as_str() {
-                "otel.parent_trace_id" if is_valid_nonzero_hex(&v, 32) => {
-                    parent_trace_id = Some(v.to_ascii_lowercase());
-                }
-                "otel.parent_span_id" if is_valid_nonzero_hex(&v, 16) => {
-                    parent_span_id_override = Some(v.to_ascii_lowercase());
-                }
-                "otel.parent_sampled" => {
-                    parent_sampled = Some(v == "true");
-                }
-                "otel.is_ingest" => {
-                    is_ingest = v == "true";
-                }
-                "otel.span_kind" => {
-                    span_kind = match v.as_str() {
-                        "server" => 2,
-                        "client" => 3,
-                        "producer" => 4,
-                        "consumer" => 5,
-                        _ => 1,
-                    };
-                }
-                "otel.name" if !v.is_empty() => {
-                    custom_name = Some(v);
-                }
-                _ => attributes.push((k, v)),
-            }
-        }
-
-        let local_parent = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
-        let (trace_id, parent_span_id) = if let Some(ctx) = local_parent {
-            (ctx.trace_id, Some(ctx.span_id))
-        } else {
-            let ratio = self.collector.trace_sample_ratio(is_ingest);
-            if let Some(remote_trace_id) = parent_trace_id {
-                // Honor remote sampled decision AND deterministic ratio (TraceSampling.ts).
-                if parent_sampled == Some(false)
-                    || !is_trace_id_under_ratio(&remote_trace_id, ratio)
-                {
-                    return inner_id;
-                }
-                (remote_trace_id, parent_span_id_override)
-            } else {
-                let candidate = next_trace_id_hex(&self.collector.id_counter);
-                if !is_trace_id_under_ratio(&candidate, ratio) {
-                    return inner_id;
-                }
-                (candidate, None)
+        let parent = if attrs.is_root() { None } else { innermost() };
+        let span = match parent {
+            // Nothing of a trace that is not kept is noted: the mark is enough.
+            Some(open) if !open.is_kept => open,
+            parent => {
+                let mut asked = AskedSpan::read(attrs);
+                let (trace_id, parent_span_id, is_kept) = self.trace_of(&mut asked, parent);
+                let span_id = next_span_id_hex(&self.collector.id_counter);
+                let record = is_kept.then(|| {
+                    let mut attributes = asked.attributes;
+                    attributes.push(("code.namespace".to_string(), target.into()));
+                    let name = attrs.metadata().name();
+                    OtlpSpanRecord {
+                        trace_id: trace_id.clone(),
+                        span_id: span_id.clone(),
+                        parent_span_id,
+                        name: asked.name.unwrap_or_else(|| name.to_string()),
+                        kind: asked.kind,
+                        start_time_unix_nano: now_unix_nanos_string(),
+                        end_time_unix_nano: String::new(),
+                        attributes,
+                        links: asked.link.into_iter().collect(),
+                        events: Vec::new(),
+                        status: OtlpSpanStatus::Unset,
+                    }
+                });
+                Arc::new(OpenSpan {
+                    trace_id,
+                    span_id,
+                    is_kept,
+                    record: Mutex::new(record),
+                })
             }
         };
-        let span_id = next_span_id_hex(&self.collector.id_counter);
-        attributes.push(("code.namespace".to_string(), target.to_string()));
         let raw_seq = self
             .next_span_id
             .fetch_add(1, Ordering::Relaxed)
@@ -919,14 +1029,8 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
             ActiveSpanEntry {
                 inner_id,
                 ref_count: 1,
-                trace_id,
-                span_id,
-                parent_span_id,
-                name: custom_name.unwrap_or_else(|| attrs.metadata().name().to_string()),
-                kind: span_kind,
-                start_time_unix_nano: now_unix_nanos_string(),
-                attributes,
-                status: OtlpSpanStatus::Unset,
+                metadata: attrs.metadata(),
+                span,
             },
         );
         our_id
@@ -934,37 +1038,20 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
 
     fn record(&self, span: &Id, values: &Record<'_>) {
         let raw = span.into_u64();
-        let inner_id = if (raw & OWN_SPAN_ID_BIT) != 0 {
+        let open = {
+            let guard = self.active_spans.lock();
+            guard
+                .get(&raw)
+                .map(|entry| (entry.inner_id.clone(), Arc::clone(&entry.span)))
+        };
+        let Some((inner_id, open)) = open else {
+            return self.inner.record(span, values);
+        };
+        if open.is_kept {
             let mut visitor = FieldCollectorVisitor::default();
             values.record(&mut visitor);
-            let mut guard = self.active_spans.lock();
-            if let Some(entry) = guard.get_mut(&raw) {
-                for (k, v) in visitor.attributes {
-                    if k == "otel.name" {
-                        if !v.is_empty() {
-                            entry.name = v;
-                        }
-                        continue;
-                    }
-                    if k == "otel.status_error" {
-                        if !v.is_empty() {
-                            entry.status = OtlpSpanStatus::Error(v);
-                        }
-                        continue;
-                    }
-                    if let Some(existing) = entry.attributes.iter_mut().find(|(ek, _)| *ek == k) {
-                        existing.1 = v;
-                    } else {
-                        entry.attributes.push((k, v));
-                    }
-                }
-                entry.inner_id.clone()
-            } else {
-                span.clone()
-            }
-        } else {
-            span.clone()
-        };
+            self.note_in(&open, visitor.attributes);
+        }
         self.inner.record(&inner_id, values);
     }
 
@@ -981,9 +1068,9 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
         if target != OWN_TELEMETRY_INTERNAL_TARGET
             && (!self.filter_events_by_inner || inner_enabled)
         {
-            let current_ctx = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
+            let open = innermost().filter(|open| open.is_kept);
             let record_log = self.collector.accepts_log_level(level);
-            let mark_span_error = level == Level::ERROR && current_ctx.is_some();
+            let mark_span_error = level == Level::ERROR && open.is_some();
             if record_log || mark_span_error {
                 let mut visitor = FieldCollectorVisitor {
                     of_a_line: true,
@@ -991,16 +1078,17 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
                 };
                 event.record(&mut visitor);
                 let body = visitor.render_body(target);
-                if mark_span_error {
-                    if let Some(ref ctx) = current_ctx {
-                        if let Some(entry) = self.active_spans.lock().get_mut(&ctx.our_id) {
-                            entry.status = OtlpSpanStatus::Error(body.clone());
-                        }
+                if let Some(open) = open.as_ref().filter(|_| mark_span_error) {
+                    if let Some(record) = open.record.lock().as_mut() {
+                        record.status = OtlpSpanStatus::Error(body.clone());
                     }
                 }
                 if record_log && !body.is_empty() {
                     let (severity_number, severity_text) = level_to_otlp_severity(level);
-                    let mut attributes = visitor.attributes;
+                    let attributes = visitor.attributes.into_iter();
+                    let mut attributes: Vec<(String, String)> = attributes
+                        .map(|(key, value)| (key, value.to_string()))
+                        .collect();
                     attributes.push(("log.target".to_string(), target.to_string()));
                     self.collector.push_log(OtlpLogRecord {
                         time_unix_nano: now_unix_nanos_string(),
@@ -1008,14 +1096,29 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
                         severity_text,
                         body,
                         attributes,
-                        trace_id: current_ctx.as_ref().map(|c| c.trace_id.clone()),
-                        span_id: current_ctx.as_ref().map(|c| c.span_id.clone()),
+                        trace_id: open.as_ref().map(|open| open.trace_id.clone()),
+                        span_id: open.as_ref().map(|open| open.span_id.clone()),
                     });
                 }
             }
         }
         if inner_enabled {
             self.inner.event(event);
+        }
+    }
+
+    /// The innermost span this thread is in: what goes on in a task of its own
+    /// (`in_current_span`) stays in it.
+    fn current_span(&self) -> Current {
+        let entered = ACTIVE_SPAN_STACK.with(|stack| {
+            let stack = stack.borrow();
+            stack
+                .last()
+                .map(|entered| (entered.our_id, entered.metadata))
+        });
+        match entered {
+            Some((our_id, metadata)) => Current::new(Id::from_u64(our_id), metadata),
+            None => self.inner.current_span(),
         }
     }
 
@@ -1027,10 +1130,10 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
                 guard.get(&raw).map(|entry| {
                     (
                         entry.inner_id.clone(),
-                        EnteredSpanContext {
+                        EnteredSpan {
                             our_id: raw,
-                            trace_id: entry.trace_id.clone(),
-                            span_id: entry.span_id.clone(),
+                            metadata: entry.metadata,
+                            span: Arc::clone(&entry.span),
                         },
                     )
                 })
@@ -1103,19 +1206,8 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
             if let Some((inner_id, finished)) = maybe_finished {
                 let inner_closed = self.inner.try_close(inner_id);
                 if let Some(done) = finished {
-                    if self.collector.traces_enabled() {
-                        self.collector.push_span(OtlpSpanRecord {
-                            trace_id: done.trace_id,
-                            span_id: done.span_id,
-                            parent_span_id: done.parent_span_id,
-                            name: done.name,
-                            kind: done.kind,
-                            start_time_unix_nano: done.start_time_unix_nano,
-                            end_time_unix_nano: now_unix_nanos_string(),
-                            attributes: done.attributes,
-                            status: done.status,
-                        });
-                    }
+                    let record = done.span.record.lock().take();
+                    self.send(record);
                     return true;
                 }
                 return inner_closed;
@@ -1128,7 +1220,7 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
 #[derive(Default)]
 pub(super) struct FieldCollectorVisitor {
     pub(super) message: Option<String>,
-    pub(super) attributes: Vec<(String, String)>,
+    pub(super) attributes: Vec<(String, OtlpAttributeValue)>,
     /// Whether they are a log line's, in which no credential stands.
     of_a_line: bool,
 }
@@ -1157,14 +1249,11 @@ impl FieldCollectorVisitor {
         } else {
             hide_in_field(value)
         };
-        let text = match value {
-            Value::String(text) => text,
-            other => other.to_string(),
-        };
+        let value = OtlpAttributeValue::from(value);
         if field.name() == "message" {
-            self.message = Some(text);
+            self.message = Some(value.to_string());
         } else {
-            self.attributes.push((field.name().to_string(), text));
+            self.attributes.push((field.name().to_string(), value));
         }
     }
 }
@@ -1187,7 +1276,9 @@ impl Visit for FieldCollectorVisitor {
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.add(field, value.to_string().into());
+        // Not finite, it is no number of JSON's.
+        let number = Number::from_f64(value).map(Value::Number);
+        self.add(field, number.unwrap_or_else(|| value.to_string().into()));
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
@@ -1335,7 +1426,7 @@ mod tests {
 
         let span = collector.drain_spans(1).pop().ok_or("no span")?;
         assert_eq!(span.status, OtlpSpanStatus::Error(said.to_string()));
-        let counted = ("cache_read_tokens".to_string(), "7".to_string());
+        let counted = ("cache_read_tokens".to_string(), OtlpAttributeValue::Int(7));
         assert!(span.attributes.contains(&counted));
         Ok(())
     }
@@ -1446,6 +1537,8 @@ mod tests {
                 start_time_unix_nano: "1".to_string(),
                 end_time_unix_nano: "2".to_string(),
                 attributes: Vec::new(),
+                links: Vec::new(),
+                events: Vec::new(),
                 status: OtlpSpanStatus::Unset,
             });
         }

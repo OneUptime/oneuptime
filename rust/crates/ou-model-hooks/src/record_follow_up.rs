@@ -19,9 +19,11 @@ use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_runtime::own_telemetry::with_queueing_trace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::borrow::Cow;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -200,7 +202,7 @@ pub async fn hold(pool: Option<&PgPool>, record: &WorkspaceRecord) {
            ON CONFLICT DO NOTHING"#,
     )
     .bind(RECORD_FOLLOW_UP_QUEUE)
-    .bind(payload(record))
+    .bind(&*with_queueing_trace(Cow::Owned(payload(record))))
     .bind(&key)
     .bind(f64::from(HELD_FOR_AT_MOST_SECONDS))
     .execute(pool)
@@ -244,6 +246,7 @@ async fn try_let_go(
 ) -> Result<(), sqlx::Error> {
     let mut payload = payload(record);
     payload["data"]["isQuiet"] = json!(is_quiet);
+    let payload = with_queueing_trace(Cow::Owned(payload));
     let held = sqlx::query(
         r#"UPDATE "ou_jobs"
            SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW(),
@@ -252,7 +255,7 @@ async fn try_let_go(
     )
     .bind(RECORD_FOLLOW_UP_QUEUE)
     .bind(key)
-    .bind(&payload)
+    .bind(&*payload)
     .execute(pool)
     .await?;
     if held.rows_affected() == 0 {
@@ -266,7 +269,7 @@ async fn try_let_go(
                ON CONFLICT DO NOTHING"#,
         )
         .bind(RECORD_FOLLOW_UP_QUEUE)
-        .bind(&payload)
+        .bind(&*payload)
         .bind(key)
         .execute(pool)
         .await;
