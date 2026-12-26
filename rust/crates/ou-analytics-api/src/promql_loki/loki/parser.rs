@@ -15,9 +15,9 @@ use super::super::quoted::{loki_refusal, QueryLanguage};
 use super::super::*;
 use super::labels::to_logql_label_name;
 use super::pipeline::{
-    parse_logql_bytes, parse_logql_duration_secs, LineFilterOp, LogLineFilter, LogPipelineStage,
-    LogQLCompareOp, LogQLLabelFilterExpr, LogQLUnwrap, LogQLUnwrapConversion, LogQLValueKind,
-    RichLineFilter, RichLogStage,
+    parse_logql_bytes, parse_logql_duration_secs, LineFilterOp, LineTemplate, LogLineFilter,
+    LogPipelineStage, LogQLCompareOp, LogQLLabelFilterExpr, LogQLUnwrap, LogQLUnwrapConversion,
+    LogQLValueKind, RichLineFilter, RichLogStage,
 };
 
 pub(super) const LOGQL_RANGE_SERIES_PREFIX: &str = "__logql_range_";
@@ -188,7 +188,9 @@ impl RichLogSelector {
                 RichLogStage::LabelFilter(LogQLLabelFilterExpr::Match(m)) => {
                     stages.push(LogPipelineStage::LabelFilter(written(m)));
                 }
-                RichLogStage::LineFormat(t) => stages.push(LogPipelineStage::LineFormat(t.clone())),
+                RichLogStage::LineFormat(template) => {
+                    stages.push(LogPipelineStage::LineFormat(template.written.clone()));
+                }
                 _ => {}
             }
         }
@@ -398,13 +400,22 @@ impl LogQLParser<'_> {
         loop {
             self.p.skip_ws();
             let start = self.p.pos;
+            if self.is_ip_next() {
+                return Err(loki_refusal(
+                    self.p.src,
+                    start,
+                    "ip() line filters are not supported yet: search for the text of the \
+                     addresses, such as |= \"10.0.0.\" for 10.0.0.0/24.",
+                ));
+            }
             let value = self.p.parse_quoted_string()?;
             filter
                 .add(value, self.p.patterns)
                 .map_err(|refusal| loki_refusal(self.p.src, start, &refusal))?;
             // Loki 3 `or`-joined line filter values: `|= "error" or "fatal"`
             let saved = self.p.pos;
-            if self.p.consume_keyword("or") && matches!(self.p.peek_char(), Some('"' | '\'' | '`'))
+            if self.p.consume_keyword("or")
+                && (matches!(self.p.peek_char(), Some('"' | '\'' | '`')) || self.is_ip_next())
             {
                 continue;
             }
@@ -412,6 +423,62 @@ impl LogQLParser<'_> {
             break;
         }
         Ok(filter)
+    }
+
+    /// Whether Loki's `ip(...)`, which matches addresses, comes next.
+    fn is_ip_next(&mut self) -> bool {
+        let saved = self.p.pos;
+        let is_ip = self.p.consume_keyword("ip") && self.p.peek_char() == Some('(');
+        self.p.pos = saved;
+        is_ip
+    }
+
+    /// Refuses the flags and the named fields that Loki reads after `| json` and `| logfmt`.
+    fn refuse_flags_and_fields(&mut self, parser: &str) -> Result<(), String> {
+        self.p.skip_ws();
+        let start = self.p.pos;
+        let more = if self.p.rest().starts_with("--") {
+            "flags"
+        } else if !self.p.consume_keyword("offset")
+            && self
+                .p
+                .rest()
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        {
+            "named fields"
+        } else {
+            self.p.pos = start;
+            return Ok(());
+        };
+        let refusal = format!(
+            "| {parser} with {more} is not supported yet: use | {parser}, which extracts every \
+             field."
+        );
+        Err(loki_refusal(self.p.src, start, &refusal))
+    }
+
+    fn parse_label_names(&mut self, stage: &str) -> Result<Vec<String>, String> {
+        let mut labels = Vec::new();
+        loop {
+            labels.push(self.p.parse_ident()?);
+            if self.peek_label_filter_op().is_some() {
+                let refusal = format!(
+                    "| {stage} with a value is not supported yet: name the labels only, and \
+                     write a line filter before | {stage}."
+                );
+                return Err(loki_refusal(self.p.src, self.p.pos, &refusal));
+            }
+            if !self.p.consume_str(",") {
+                return Ok(labels);
+            }
+        }
+    }
+
+    fn parse_line_template(&mut self) -> Result<LineTemplate, String> {
+        self.p.skip_ws();
+        let start = self.p.pos;
+        let written = self.p.parse_quoted_string()?;
+        LineTemplate::of(written).map_err(|refusal| loki_refusal(self.p.src, start, &refusal))
     }
 
     fn parse_pipe_stage(&mut self) -> Result<RichLogStage, String> {
@@ -422,27 +489,25 @@ impl LogQLParser<'_> {
         let saved = self.p.pos;
         let ident = self.p.parse_ident()?;
         match ident.as_str() {
-            "json" => Ok(RichLogStage::Json),
-            "logfmt" => Ok(RichLogStage::Logfmt),
-            "decolorize" => Ok(RichLogStage::Decolorize),
-            "line_format" => Ok(RichLogStage::LineFormat(self.p.parse_quoted_string()?)),
-            "drop" | "keep" => {
-                let mut labels = Vec::new();
-                loop {
-                    labels.push(self.p.parse_ident()?);
-                    if !self.p.consume_str(",") {
-                        break;
-                    }
-                }
-                if ident == "drop" {
-                    Ok(RichLogStage::Drop(labels))
-                } else {
-                    Ok(RichLogStage::Keep(labels))
-                }
+            "json" => {
+                self.refuse_flags_and_fields(&ident)?;
+                Ok(RichLogStage::Json)
             }
-            "label_format" | "pattern" | "regexp" | "unpack" => Err(format!(
-                "| {ident} is not supported yet; use | json, | logfmt, | drop, | keep, | decolorize, or | line_format"
-            )),
+            "logfmt" => {
+                self.refuse_flags_and_fields(&ident)?;
+                Ok(RichLogStage::Logfmt)
+            }
+            "decolorize" => Ok(RichLogStage::Decolorize),
+            "line_format" => Ok(RichLogStage::LineFormat(self.parse_line_template()?)),
+            "drop" => Ok(RichLogStage::Drop(self.parse_label_names(&ident)?)),
+            "keep" => Ok(RichLogStage::Keep(self.parse_label_names(&ident)?)),
+            "label_format" | "pattern" | "regexp" | "unpack" => {
+                let refusal = format!(
+                    "| {ident} is not supported yet: use | json or | logfmt to extract labels, \
+                     and | line_format \"{{{{.label}}}}\" to rewrite a line."
+                );
+                Err(loki_refusal(self.p.src, saved, &refusal))
+            }
             _ => {
                 self.p.pos = saved;
                 Ok(RichLogStage::LabelFilter(self.parse_label_filter_or()?))
@@ -541,6 +606,14 @@ impl LogQLParser<'_> {
             return CompiledMatcher::of(&written, label, self.p.patterns)
                 .map(LogQLLabelFilterExpr::Match)
                 .map_err(|refusal| loki_refusal(self.p.src, start, &refusal));
+        }
+
+        if self.is_ip_next() {
+            let refusal = format!(
+                "ip() label filters are not supported yet: compare the label with the text of \
+                 the addresses, such as {label}=~\"10[.]0[.]0[.].+\" for 10.0.0.0/24."
+            );
+            return Err(loki_refusal(self.p.src, self.p.pos, &refusal));
         }
 
         // Typed numeric / duration / byte-size value (possibly negative)

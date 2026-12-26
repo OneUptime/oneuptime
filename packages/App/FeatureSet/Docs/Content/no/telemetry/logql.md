@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Hva LogQL dekker
 
-- **Loggspørringer**: strømvelgere med `=`, `!=`, `=~` og `!~`; linjefiltre `|=`, `!=`, `|~` og `!~`, med `or`; parserne `json` og `logfmt`; etikettfiltre på tekst, tall, varigheter og størrelser, med `and`, `or` og `__error__`; `line_format` med `{{.label}}`; `drop`, `keep` og `decolorize`.
+- **Loggspørringer**: strømvelgere med `=`, `!=`, `=~` og `!~`; linjefiltre `|=`, `!=`, `|~` og `!~`, med `or`; parserne `json` og `logfmt`; etikettfiltre på tekst, tall, varigheter og størrelser, med `and`, `or` og `__error__`; `line_format` med `{{.label}}` og `{{__line__}}`; `drop`, `keep` og `decolorize`.
 - **Målingsspørringer**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` og `absent_over_time`; over en etikett tatt med `unwrap` (med `duration()` eller `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` og `quantile_over_time`; og `offset`.
 - **Rundt dem**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` og `bottomk`, med `by` eller `without`; aritmetikk, sammenligninger (med `bool`), `and`, `or` og `unless`, med `on`, `ignoring`, `group_left` og `group_right`; `sort`, `sort_desc`, `label_replace` og `vector()`.
 
-Parserne `pattern`, `regexp` og `unpack`, `label_format`, `json` med navngitte felt, `ip()`-filtre og `line_format`-maler utover `{{.label}}` er ikke tilgjengelige ennå. En spørring som bruker en av dem, avvises med en melding som nevner den.
+Parserne `pattern`, `regexp` og `unpack`, `label_format`, `json` og `logfmt` med navngitte felt eller flagg, `drop` og `keep` med en verdi, `ip()`-filtre og `line_format`-maler utover `{{.label}}` og `{{__line__}}` er ikke tilgjengelige ennå. En spørring som bruker en av dem, avvises med en melding som nevner den.
 
 ## API-et
 
