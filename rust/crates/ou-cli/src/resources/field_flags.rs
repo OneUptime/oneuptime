@@ -240,6 +240,7 @@ pub fn coerce_field_value(col_type: &str, raw: &str) -> Result<Value, CliError> 
         description: String::new(),
         related_resource: None,
         is_secret: false,
+        is_readable: true,
         person: None,
     };
     let given = if kind == FieldFlagKind::Bool && ou_config::js::trim(raw).is_empty() {
@@ -511,8 +512,11 @@ pub struct CliFieldFlagDescriptor {
     /// What the field is for, on one line: the model's words, or its title.
     pub description: String,
     pub related_resource: Option<String>,
-    /// Hashed or encrypted: OneUptime never shows it again.
+    /// Its model keeps it secret.
     pub is_secret: bool,
+    /// An API key with the right role reads its value: not of a field that no key may read, nor of
+    /// a password, of which OneUptime keeps the hash.
+    pub is_readable: bool,
     pub person: Option<PersonField>,
 }
 
@@ -589,6 +593,11 @@ impl ModelField {
     /// secret, and no count groups by it.
     pub(super) fn is_secret(self) -> bool {
         matches!(self, Self::Column(col) if col.is_kept_secret())
+    }
+
+    /// Whether OneUptime keeps only its hash.
+    fn is_kept_as_a_hash(self) -> bool {
+        matches!(self, Self::Column(col) if col.is_kept_as_a_hash())
     }
 }
 
@@ -975,14 +984,15 @@ pub fn cli_field_flags(resource: &ResourceDescriptor) -> Vec<CliFieldFlagDescrip
             ),
             related_resource: attribute.related_table.and_then(related_cli_resource_name),
             is_secret: attribute.is_secret,
+            is_readable: !field.is_kept_as_a_hash() && is_readable_field(pg, field),
             person,
         });
     }
     flags
 }
 
-/// A flag's help: what the field is for, then what the flag takes, and whether a create must
-/// give it (`getCliFieldFlagHelp` in `CliCommands.ts`).
+/// A flag's help: what the field is for, then what the flag takes, whether a create must give it,
+/// and of a secret who sees it again (`getCliFieldFlagHelp` in `CliCommands.ts`).
 pub fn field_flag_help(flag: &CliFieldFlagDescriptor, op: FieldFlagOperation) -> String {
     let mut parts: Vec<String> = Vec::new();
     if op == FieldFlagOperation::Create && flag.is_required {
@@ -1009,7 +1019,12 @@ pub fn field_flag_help(flag: &CliFieldFlagDescriptor, op: FieldFlagOperation) ->
         (_, Some(related)) => parts.push(format!("An ID from `oneuptime {related} list`.")),
         (_, None) => {}
     }
-    if flag.is_secret {
+    if flag.is_secret && flag.is_readable {
+        parts.push(format!(
+            "Secret: whoever may read it sees it with `--fields {}`.",
+            flag.column_name
+        ));
+    } else if flag.is_secret {
         parts.push("Secret: OneUptime never shows it again.".to_string());
     }
     parts.join(" ")

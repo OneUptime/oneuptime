@@ -10,8 +10,8 @@ use crate::support::{
     INCIDENT_IDENTIFIED,
 };
 use ou_cli::resources::{
-    build_resource_catalog, default_select_for, describe_fields, find_resource, model_fields,
-    ModelField,
+    build_resource_catalog, cli_field_flags, default_select_for, describe_fields, field_flag_help,
+    find_resource, model_fields, FieldFlagOperation, ModelField,
 };
 use ou_cli::CliExitCode;
 use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
@@ -184,6 +184,64 @@ async fn a_list_says_who_last_changed_a_record() -> TestResult {
     assert_eq!(by_ada["version"], 1, "{by_ada}");
     let by_key = incident(INCIDENT_3)?;
     assert_eq!(by_key["lastModifiedByActorType"], "ApiKey", "{by_key}");
+    Ok(())
+}
+
+/// REGRESSION (#18777): the help said of every secret that nobody is shown it again, also of those
+/// that the server answers to a key with the right role.
+#[test]
+fn the_help_of_a_secret_flag_says_who_is_shown_it_again() -> TestResult {
+    const NEVER: &str = "Secret: OneUptime never shows it again.";
+    let catalog = build_resource_catalog();
+    for resource in &catalog {
+        let Some(table) = resource.pg_table else {
+            continue;
+        };
+        for flag in cli_field_flags(resource) {
+            let help = field_flag_help(&flag, FieldFlagOperation::Create);
+            let of = format!("{} {}", resource.name, flag.flag);
+            // A relation's flag takes the IDs of records.
+            let Some(column) = table.find_column(flag.column_name) else {
+                assert!(!help.contains("Secret:"), "{of}: {help}");
+                continue;
+            };
+            if !column.is_kept_secret() {
+                assert!(!help.contains("Secret:"), "{of}: {help}");
+                continue;
+            }
+            let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+            let is_a_hash = matches!(column.column_type, Some("Hashed String" | "Password"));
+            let is_never_shown = is_a_hash || column.hashed || readers.is_empty();
+            let named = format!("sees it with `--fields {}`.", flag.column_name);
+            let expected = if is_never_shown { NEVER } else { &named };
+            assert!(help.ends_with(expected), "{of}: {help}");
+            // Who may read the field has a command that shows it.
+            let is_shown = resource
+                .operations
+                .iter()
+                .any(|operation| operation == "get");
+            assert!(is_never_shown || is_shown, "{of}");
+        }
+    }
+
+    for (resource, flag, end) in [
+        // Kept encrypted, and read by the project's members.
+        (
+            "network-device",
+            "--snmp-community-string",
+            "Secret: whoever may read it sees it with `--fields snmpCommunityString`.",
+        ),
+        // Kept as a hash, though the field may be read.
+        ("status-page", "--master-password", NEVER),
+        // Kept encrypted, and read by nobody.
+        ("monitor-secret", "--secret-value", NEVER),
+    ] {
+        let resource = find_resource(&catalog, resource).ok_or("no such resource")?;
+        let flags = cli_field_flags(resource);
+        let flag = flags.iter().find(|given| given.flag == flag);
+        let help = field_flag_help(flag.ok_or("no such flag")?, FieldFlagOperation::Update);
+        assert!(help.ends_with(end), "{help}");
+    }
     Ok(())
 }
 

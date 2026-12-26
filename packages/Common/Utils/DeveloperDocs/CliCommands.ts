@@ -46,6 +46,7 @@ import {
   isApiExcludedForPermissions,
   TerraformAttributeDescriptor,
   TerraformModelOperations,
+  TerraformSecretKind,
   TerraformValueKind,
   toTerraformSnakeCase,
   toTerraformTypeSnakeCase,
@@ -608,8 +609,13 @@ export interface CliFieldFlag {
   description: string;
   // The command of the resource an ID names: incident-severity.
   relatedResource?: string | undefined;
-  // Hashed or encrypted: OneUptime never shows it again.
+  // Its model keeps it secret.
   isSecret: boolean;
+  /*
+   * An API key with the right role reads its value: not of a field that no
+   * key may read, nor of a password, of which OneUptime keeps the hash.
+   */
+  isReadable: boolean;
   person?: CliPersonFlag | undefined;
 }
 
@@ -785,6 +791,9 @@ export function getCliFieldFlags(
       description: describeField(descriptor),
       relatedResource: getRelatedResource(descriptor),
       isSecret: Boolean(descriptor.secretKind),
+      isReadable:
+        descriptor.secretKind !== TerraformSecretKind.Hashed &&
+        !isApiExcludedForPermissions(descriptor.readPermissions),
       person,
     });
   }
@@ -804,8 +813,8 @@ export function getCliFieldFlagsFor(
 
 /*
  * A flag's help: what the field is for, then what the flag takes - an ID
- * of which resource, IDs separated by commas, JSON - and whether a create
- * must give it.
+ * of which resource, IDs separated by commas, JSON -, whether a create must
+ * give it, and of a secret who sees it again.
  */
 export function getCliFieldFlagHelp(
   flag: CliFieldFlag,
@@ -849,7 +858,11 @@ export function getCliFieldFlagHelp(
   }
 
   if (flag.isSecret) {
-    parts.push("Secret: OneUptime never shows it again.");
+    parts.push(
+      flag.isReadable
+        ? `Secret: whoever may read it sees it with \`--fields ${flag.columnName}\`.`
+        : "Secret: OneUptime never shows it again.",
+    );
   }
 
   return parts.join(" ");
