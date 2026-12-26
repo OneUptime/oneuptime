@@ -1,4 +1,5 @@
 use super::*;
+use crate::stored_stacks::StoredStacks;
 
 /// Files each resource's telemetry under its entity, finding or making its service and the
 /// resources it names, with retention overrides and fenced maintenance.
@@ -22,6 +23,8 @@ pub struct TelemetryServiceResolver {
     maintenance_fences: LocalCacheBackend,
     /// The deploys and rollouts the resources it resolves tell of.
     pub(crate) change_detector: ChangeDetector,
+    /// The call stacks of profiles that are stored.
+    pub(crate) stored_stacks: StoredStacks,
 }
 
 impl std::fmt::Debug for TelemetryServiceResolver {
@@ -84,6 +87,7 @@ impl TelemetryServiceResolver {
             probe_reads: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             dashboard_url: DashboardUrl::default(),
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
+            stored_stacks: StoredStacks::default(),
         }
     }
 

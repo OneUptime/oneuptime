@@ -111,6 +111,29 @@ async fn a_request_of_more_rows_than_wait_in_memory_is_stored_in_parts() -> Test
     Ok(())
 }
 
+/// The frames of a call stack are stored with the first profile that has it, and not again with
+/// each that follows.
+#[tokio::test]
+async fn a_call_stack_that_is_stored_is_not_stored_with_every_profile() -> TestResult {
+    let [.., (signal, _, profile)] = requests("handle_request", 3);
+    let harness = harness(512 * 1024 * 1024)?;
+    for _ in 0..2 {
+        let status = send(&harness, signal, TOKEN.1, profile.clone()).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (rows, _) = stored(&harness).await?;
+    let expected = [
+        ("ProfileItemV3", 2),
+        ("ProfileSampleItemV3", 6),
+        ("ProfileStackV1", 1),
+    ];
+    let expected: BTreeMap<String, usize> = expected
+        .map(|(table, rows)| (table.to_string(), rows))
+        .into();
+    assert_eq!(rows, expected);
+    Ok(())
+}
+
 /// What a sender is told to send again must not be stored in part: the log on the disk has room
 /// for all of it, or takes nothing of it.
 #[tokio::test]

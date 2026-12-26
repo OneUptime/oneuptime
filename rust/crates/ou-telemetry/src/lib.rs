@@ -88,6 +88,7 @@ pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
+mod stored_stacks;
 pub mod swift_demangle;
 pub mod syslog_raw_copies;
 pub mod team_label_budget;
