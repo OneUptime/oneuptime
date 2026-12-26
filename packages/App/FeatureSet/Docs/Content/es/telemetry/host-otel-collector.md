@@ -884,9 +884,11 @@ receivers:
     start_at: end
     operators:
       - type: json_parser
+        # log stream begins with a line of its own, which is not JSON.
+        if: 'body startsWith "{"'
         timestamp:
           parse_from: attributes.timestamp
-          layout: "%Y-%m-%d %H:%M:%S.%f%j"
+          layout: "%Y-%m-%d %H:%M:%S.%f%z"
 ```
 
 Muchas flotas de Mac funcionan bien con métricas del host y unos pocos logs de archivos, sin el log unificado.
