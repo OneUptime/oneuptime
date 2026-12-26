@@ -6,7 +6,7 @@
 //! without depending on `ee/`, scrubs credentials defensively, and degrades
 //! gracefully on single-node or unavailable datastores.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -18,6 +18,9 @@ use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 
+use crate::clickhouse_replica_disks::{
+    read_disks_of_server_asked, read_replica_disks, ReplicaDisks,
+};
 use crate::clickhouse_retention::read_retention_backlog;
 use crate::AdminState;
 
@@ -190,10 +193,6 @@ fn literal(value: &str) -> String {
 
 fn quote_ch_identifier(value: &str) -> String {
     format!("`{}`", value.replace('`', "``"))
-}
-
-fn normalize_host_label(host: &str) -> String {
-    ou_db_ch::diagnostics::normalize_host_label(host)
 }
 
 fn text_of(value: Option<&Value>) -> String {
@@ -740,91 +739,33 @@ pub(crate) async fn clickhouse_stats(
             .map_or(Value::Null, to_number_or_null);
     }
 
-    // 2. Disk capacity per writable physical disk across answering replicas (fallback standalone).
-    let cluster_disks_sql = format!(
-        "SELECT _shard_num AS shard_num, hostName() AS host, name AS disk_name, path, free_space, unreserved_space, total_space, (total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0) AS is_local_writable FROM clusterAllReplicas('{cluster}', system.disks) ORDER BY shard_num ASC, host ASC, disk_name ASC"
-    );
-    let standalone_disks_sql = "SELECT 1 AS shard_num, hostName() AS host, name AS disk_name, path, free_space, unreserved_space, total_space, (total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0) AS is_local_writable FROM system.disks ORDER BY disk_name ASC";
-
-    let disk_query = match ch_rows(client, &cluster_disks_sql).await {
-        Ok(rows) => Some((rows, true)),
-        Err(_) => ch_rows(client, standalone_disks_sql)
-            .await
-            .ok()
-            .map(|rows| (rows, false)),
-    };
-
-    if let Some((rows, used_cluster)) = disk_query {
-        result["connected"] = json!(true);
-        let mut unanswered: Vec<String> = Vec::new();
-        if used_cluster {
-            if let Ok(replicas) = ch_rows(
-                client,
-                &format!(
-                    "SELECT host_name FROM system.clusters WHERE cluster = '{cluster}' ORDER BY shard_num ASC, replica_num ASC"
-                ),
-            )
-            .await
-            {
-                let answered: HashSet<String> = rows
-                    .iter()
-                    .map(|row| normalize_host_label(&text_of(row.get("host"))))
-                    .collect();
-                let configured: Vec<String> = replicas
-                    .iter()
-                    .map(|row| text_of(row.get("host_name")))
-                    .collect();
-                if configured.len() > answered.len() {
-                    let missing_count = configured.len() - answered.len();
-                    let missing: Vec<String> = configured
-                        .iter()
-                        .filter(|host| !answered.contains(&normalize_host_label(host)))
-                        .cloned()
-                        .collect();
-                    unanswered = if missing.len() == missing_count {
-                        missing
-                    } else {
-                        vec![format!("{missing_count} of {} replicas", configured.len())]
-                    };
-                }
-            }
+    // 2. Disk capacity per writable physical disk of the replicas that answer, and which do not.
+    let disks = match read_replica_disks(client, cluster_name).await {
+        Ok(read) => Some(read),
+        Err(error) => {
+            tracing::warn!("AdminHealth: only the disks of the ClickHouse replica asked could be read: {error}");
+            read_disks_of_server_asked(client).await.ok()
         }
-
+    };
+    if let Some(ReplicaDisks { disks, unanswered }) = disks {
+        result["connected"] = json!(true);
         let mut nodes = Vec::new();
         let mut total_sum = 0.0_f64;
         let mut free_sum = 0.0_f64;
-        for row in &rows {
-            let is_local_writable = row
-                .get("is_local_writable")
-                .and_then(number_of)
-                .is_some_and(|v| v == 1.0);
-            if !is_local_writable {
-                continue;
-            }
-            let total_in_bytes = row.get("total_space").and_then(number_of).unwrap_or(0.0);
-            let free_in_bytes = row.get("free_space").and_then(number_of).unwrap_or(0.0);
-            let unreserved_in_bytes = row
-                .get("unreserved_space")
-                .and_then(number_of)
-                .unwrap_or(0.0);
-            let used = (total_in_bytes - free_in_bytes).max(0.0);
-            let utilization = if total_in_bytes > 0.0 {
-                (used / total_in_bytes) * 100.0
-            } else {
-                0.0
-            };
+        for disk in disks {
+            let used = (disk.total_space - disk.free_space).max(0.0);
             nodes.push(json!({
-                "shardNum": row.get("shard_num").and_then(number_of).map_or(json!(0), js_number),
-                "host": text_of(row.get("host")),
-                "diskName": text_of(row.get("disk_name")),
-                "path": scrub_clickhouse_disk_path(&text_of(row.get("path"))),
-                "freeInBytes": js_number(free_in_bytes),
-                "unreservedInBytes": js_number(unreserved_in_bytes),
-                "totalInBytes": js_number(total_in_bytes),
-                "utilizationPercent": js_number(utilization),
+                "shardNum": js_number(disk.shard_num),
+                "host": disk.host,
+                "diskName": disk.disk_name,
+                "path": scrub_clickhouse_disk_path(&disk.path),
+                "freeInBytes": js_number(disk.free_space),
+                "unreservedInBytes": js_number(disk.unreserved_space),
+                "totalInBytes": js_number(disk.total_space),
+                "utilizationPercent": js_number((used / disk.total_space) * 100.0),
             }));
-            total_sum += total_in_bytes;
-            free_sum += free_in_bytes;
+            total_sum += disk.total_space;
+            free_sum += disk.free_space;
         }
         // Each disk's forecast and its last 30 days (#12799, #15614).
         crate::clickhouse_growth::add_clickhouse_disk_outlooks(

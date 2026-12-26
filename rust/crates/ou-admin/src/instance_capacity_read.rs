@@ -198,7 +198,7 @@ struct DiskRow {
 }
 
 /// A ClickHouse number, which JSON gives as a string for 64-bit integers.
-fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+pub(crate) fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     match value {
         serde_json::Value::Number(number) => Ok(number.as_f64().unwrap_or(0.0)),

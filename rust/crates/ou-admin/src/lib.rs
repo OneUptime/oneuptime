@@ -42,6 +42,7 @@ pub mod clickhouse_disk_forecast;
 pub mod clickhouse_growth;
 pub mod clickhouse_health;
 pub mod clickhouse_insert_refusals;
+mod clickhouse_replica_disks;
 pub mod clickhouse_retention;
 pub mod clickhouse_schema;
 pub mod clock;
