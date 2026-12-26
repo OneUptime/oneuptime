@@ -62,7 +62,7 @@ where
             })
             .await?;
             let Some(tls) = tls else {
-                return Ok(MaybeHttpsStream::Http(stream));
+                return Ok(MaybeHttpsStream::Http(stream.into()));
             };
             let host = to.host().unwrap_or_default().trim_matches(['[', ']']);
             let stream = tls.connect(host, TokioIo::new(stream)).await?;

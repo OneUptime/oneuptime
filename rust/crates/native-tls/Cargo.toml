@@ -17,6 +17,7 @@ vendored = []
 
 [dependencies]
 http.workspace = true
+ou-connect.workspace = true
 ou-tls.workspace = true
 
 [dev-dependencies]
