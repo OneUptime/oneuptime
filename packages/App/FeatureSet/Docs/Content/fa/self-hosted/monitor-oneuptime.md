@@ -131,7 +131,7 @@ Prometheus متریک‌های OneUptime را به یکی از دو روش می�
 - **آن‌ها را اسکرپ می‌کند.** هر سرویس OneUptime متریک‌هایش را در قالب Prometheus در `/metrics` ارائه می‌دهد، روی پورتی که `OPENTELEMETRY_PROMETHEUS_PORT` نام می‌برد (`metrics.prometheus` در چارت Helm). چارت می‌تواند یک ServiceMonitor، هشدارهای زیر و یک داشبورد Grafana اضافه کند. این روش به هیچ نقطه پایانی OTLP نیاز ندارد.
 - **OneUptime آن‌ها را می‌فرستد.** Prometheus 3 را با `--web.enable-otlp-receiver` اجرا کنید، و نقطه پایانی OneUptime را روی `http://prometheus:9090/api/v1/otlp`، سرآیندهایش را روی `none` و زمان‌مندی متریک‌ها را خالی بگذارید. آن‌گاه Prometheus واحد هر متریک را به نامش اضافه می‌کند، `http_server_request_duration_milliseconds_bucket` برای `http.server.request.duration`، و نام گِیجی با واحد `1` به `_ratio` ختم می‌شود. برچسب `job` هر متریک نام سرویس است. هشدارها و داشبورد زیر نام‌های اسکرپ‌شده را می‌خوانند: برای خواندن آن‌ها به این روش، واحد را به هر نام اضافه کنید.
 
-نام‌های اسکرپ‌شده همان نام‌های متریک‌ها هستند با `_` به‌جای هر `.`. نام یک شمارنده به `_total` ختم می‌شود، یک هیستوگرام `_bucket`، `_sum` و `_count` است، و واحد در نام نیست: `worker.job.count` همان `worker_job_count_total` است، و `http.server.request.duration` همان `http_server_request_duration_bucket`. ویژگی‌های هر متریک برچسب‌های آن هستند، آن‌ها هم با `_` به‌جای `.`. `target_info` ویژگی‌های خود سرویس را نگه می‌دارد، مانند `service_name`. شمارنده‌ها و هیستوگرام‌ها، هر چه زمان‌مندی متریک‌ها بگوید، مجموع‌های جاری‌اند. هر متریک در هر سرویس حداکثر ۵٬۰۰۰ سری نگه می‌دارد، همان‌طور که ارسال OTLP نگه می‌دارد.
+نام‌های اسکرپ‌شده همان نام‌های متریک‌ها هستند با `_` به‌جای هر `.`. نام یک شمارنده به `_total` ختم می‌شود، یک هیستوگرام `_bucket`، `_sum` و `_count` است، و واحد در نام نیست: `worker.job.count` همان `worker_job_count_total` است، و `http.server.request.duration` همان `http_server_request_duration_bucket`. ویژگی‌های هر متریک برچسب‌های آن هستند، آن‌ها هم با `_` به‌جای `.`. `target_info` ویژگی‌های خود سرویس را نگه می‌دارد، مانند `service_name`. شمارنده‌ها و هیستوگرام‌ها، هر چه زمان‌مندی متریک‌ها بگوید، مجموع‌های جاری‌اند. هر متریک در هر سرویس حداکثر ۵٬۰۰۰ سری نگه می‌دارد، همان‌طور که ارسال OTLP نگه می‌دارد. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 این پورت هرگز عمومی نیست. چارت Helm آن را از راه یک Service از نوع ClusterIP مخصوص هر بار کاری، `<release>-<workload>-metrics`، ارائه می‌دهد که هیچ ingress، مسیر Gateway یا LoadBalancer آن را ارائه نمی‌دهد. Docker Compose هیچ پورتی برای آن منتشر نمی‌کند.
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### درخواست‌های HTTP
 
-هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست.
+هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

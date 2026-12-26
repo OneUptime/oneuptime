@@ -514,10 +514,18 @@ impl NotedRoute {
     }
 }
 
+/// Says that no route took `request`, though one has its path: that one does not take its method.
+/// The HTTP metrics count it as [`app_metrics::http::UNMATCHED_ROUTE`].
+pub fn note_that_no_route_took(request: &Request) {
+    if let Some(noted) = request.extensions().get::<NotedRoute>() {
+        *noted.0.lock() = None;
+    }
+}
+
 /// One request being answered, for the HTTP metrics: counted as active from its start, and
 /// counted once when it is answered, or when it is dropped unanswered.
 struct AnsweringRequest {
-    method: String,
+    method: &'static str,
     route: NotedRoute,
     started: Instant,
     request_bytes: u64,
@@ -525,8 +533,8 @@ struct AnsweringRequest {
 }
 
 impl AnsweringRequest {
-    fn start(method: String, route: NotedRoute, request_bytes: u64) -> Self {
-        app_metrics::http::SERVER_ACTIVE_REQUESTS.add(1.0, &[("http.request.method", &method)]);
+    fn start(method: &'static str, route: NotedRoute, request_bytes: u64) -> Self {
+        app_metrics::http::SERVER_ACTIVE_REQUESTS.add(1.0, &[("http.request.method", method)]);
         Self {
             method,
             route,
@@ -544,7 +552,7 @@ impl AnsweringRequest {
         let duration_ms = self.started.elapsed().as_secs_f64() * 1000.0;
         let code = status_code.to_string();
         let class = http::status_class(status_code);
-        let method = self.method.as_str();
+        let method = self.method;
         let route = self.route.route();
         let route = route.as_str();
         let answered = [
@@ -586,8 +594,9 @@ impl Drop for AnsweringRequest {
 /// Records each request a server answers in the HTTP metrics of the Monitor OneUptime page
 /// (Node's `HttpMetricsMiddleware`): how many, how long each took to answer, how many are
 /// being answered now, and the size of each request's and answer's body. Attributes stay a
-/// few values: the method, the route's pattern ([`app_metrics::http::UNMATCHED_ROUTE`] when no
-/// route took the request, never the address itself), the status code and its class.
+/// few values: the method ([`app_metrics::http::OTHER_METHOD`] for one that is not HTTP's), the
+/// route's pattern ([`app_metrics::http::UNMATCHED_ROUTE`] when no route took the request, never
+/// the address itself), the status code and its class.
 ///
 /// Layer a router that a server hands requests on to unrouted with it too: a request counted
 /// where it came in is not counted again there, and is counted under the route that router
@@ -600,7 +609,12 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
     let noted = NotedRoute::default();
     noted.note(&request);
     request.extensions_mut().insert(noted.clone());
-    let method = request.method().as_str().to_ascii_uppercase();
+    let method = http::known_method(request.method().as_str());
+    let span_name = if method == http::OTHER_METHOD {
+        "HTTP"
+    } else {
+        method
+    };
     let request_bytes = body_bytes(request.headers(), request.body().size_hint().exact());
     let server_span = if own_telemetry::own_telemetry_collector().traces_enabled() {
         let path = request.uri().path();
@@ -609,7 +623,7 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
             .get(own_telemetry::SELF_TELEMETRY_HEADER)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-        if !is_self_telemetry && own_telemetry::should_trace_incoming_request(&method, path) {
+        if !is_self_telemetry && own_telemetry::should_trace_incoming_request(method, path) {
             let parent = request
                 .headers()
                 .get("traceparent")
@@ -629,12 +643,12 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
                 target: "ou_runtime::http",
                 "http.server.request",
                 "otel.span_kind" = "server",
-                "otel.name" = method.as_str(),
+                "otel.name" = span_name,
                 "otel.is_ingest" = is_ingest,
                 "otel.parent_trace_id" = parent_trace,
                 "otel.parent_span_id" = parent_span,
                 "otel.parent_sampled" = parent_sampled,
-                "http.request.method" = method.as_str(),
+                "http.request.method" = method,
                 "http.route" = tracing::field::Empty,
                 "http.response.status_code" = tracing::field::Empty,
                 "otel.status_error" = tracing::field::Empty,
@@ -645,7 +659,7 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
     } else {
         None
     };
-    let mut answering = AnsweringRequest::start(method.clone(), noted.clone(), request_bytes);
+    let mut answering = AnsweringRequest::start(method, noted.clone(), request_bytes);
     let response = match server_span.as_ref() {
         Some(span) => next.run(request).instrument(span.clone()).await,
         None => next.run(request).await,
@@ -654,7 +668,7 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
     if let Some(span) = server_span {
         let route = noted.route();
         if route != http::UNMATCHED_ROUTE {
-            let full_name = format!("{method} {route}");
+            let full_name = format!("{span_name} {route}");
             span.record("otel.name", full_name.as_str());
             span.record("http.route", route.as_str());
         }
@@ -1282,6 +1296,95 @@ mod tests {
             http::SERVER_ACTIVE_REQUESTS.sum_of(&[("http.request.method", "PUT")]),
             0.0
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_method_and_a_route_of_the_metrics_are_ones_the_server_knows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let collector = own_telemetry::own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let _guard =
+            tracing::subscriber::set_default(collector.tee_subscriber(tracing::Dispatch::none()));
+        let _ = collector.drain_spans(100);
+
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "abc1234");
+        state.gate().open();
+        // As `ou-app` answers what none of its routes takes.
+        let not_found = |request: Request| async move {
+            note_that_no_route_took(&request);
+            StatusCode::NOT_FOUND
+        };
+        let routes = Router::new()
+            .route("/api/test-known-names/{id}", get(|| async { "found" }))
+            .route(
+                "/api/test-any-method",
+                axum::routing::any(|| async { "ok" }),
+            )
+            .fallback(not_found)
+            .method_not_allowed_fallback(not_found);
+        let app = build_runtime_router(state, routes);
+        let send = |method: &str, uri: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty());
+            let app = app.clone();
+            async move {
+                let answer = app.oneshot(request?).await?;
+                Ok::<_, Box<dyn std::error::Error>>(answer.status())
+            }
+        };
+        for method in ["REPORT", "PURGE"] {
+            let status = send(method, "/api/test-any-method").await?;
+            assert_eq!(status, StatusCode::OK, "{method}");
+        }
+        for (method, uri) in [
+            ("DELETE", "/api/test-known-names/1"),
+            ("REPORT", "/api/test-known-names/2"),
+        ] {
+            let status = send(method, uri).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        }
+
+        let answered = |method: &str, route: &str, code: &str, class: &str| {
+            http::SERVER_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", method),
+                ("http.route", route),
+                ("http.response.status_code", code),
+                ("status_class", class),
+            ])
+        };
+        // A method that is none of HTTP's is counted under one name for them all.
+        let any = "/api/test-any-method";
+        assert_eq!(answered(http::OTHER_METHOD, any, "200", "2xx"), 2.0);
+        assert_eq!(answered("REPORT", any, "200", "2xx"), 0.0);
+        let other = [("http.request.method", http::OTHER_METHOD)];
+        assert_eq!(http::SERVER_ACTIVE_REQUESTS.sum_of(&other), 0.0);
+        // A request no route took is unmatched, also where another method has a route.
+        let unmatched = http::UNMATCHED_ROUTE;
+        assert!(answered("DELETE", unmatched, "404", "4xx") >= 1.0);
+        assert!(answered(http::OTHER_METHOD, unmatched, "404", "4xx") >= 1.0);
+        let by_id = "/api/test-known-names/:id";
+        assert_eq!(answered("DELETE", by_id, "404", "4xx"), 0.0);
+
+        // The traces say the same, and name such a request as OpenTelemetry does.
+        let spans = collector.drain_spans(100);
+        let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "HTTP /api/test-any-method",
+                "HTTP /api/test-any-method",
+                "DELETE",
+                "HTTP"
+            ]
+        );
+        let written = format!("{spans:?}");
+        assert!(written.contains(http::OTHER_METHOD), "{written}");
+        assert!(!written.contains("REPORT"), "{written}");
+        assert!(!written.contains("PURGE"), "{written}");
+        collector.configure(false, false, false, 1.0);
         Ok(())
     }
 

@@ -131,7 +131,7 @@ Prometheus は、次の二つの方法のどちらかで OneUptime のメトリ�
 - **スクレイプする。** OneUptime の各サービスは、`OPENTELEMETRY_PROMETHEUS_PORT` (Helm チャートでは `metrics.prometheus`) が指定するポートの `/metrics` で、Prometheus の形式でメトリクスを提供します。チャートは ServiceMonitor、以下のアラート、Grafana のダッシュボードを追加できます。OTLP のエンドポイントは必要ありません。
 - **OneUptime が送る。** Prometheus 3 を `--web.enable-otlp-receiver` 付きで起動し、OneUptime のエンドポイントを `http://prometheus:9090/api/v1/otlp`、ヘッダーを `none` にして、メトリクスのテンポラリティを空にします。すると Prometheus は各メトリクスの単位を名前に付け加え、`http.server.request.duration` は `http_server_request_duration_milliseconds_bucket` になり、単位が `1` のゲージは `_ratio` で終わります。`job` ラベルはサービスの名前です。以下のアラートとダッシュボードはスクレイプした名前を読むため、この方法で読むには各名前に単位を付け加えてください。
 
-スクレイプした名前は、メトリクスの名前のすべての `.` を `_` にしたものです。カウンターは `_total` で終わり、ヒストグラムは `_bucket`、`_sum`、`_count` になり、単位は名前に含まれません。`worker.job.count` は `worker_job_count_total`、`http.server.request.duration` は `http_server_request_duration_bucket` です。各メトリクスの属性はラベルになり、こちらも `.` が `_` になります。`target_info` は、`service_name` などのサービス自身の属性を保持します。カウンターとヒストグラムは、メトリクスのテンポラリティにかかわらず累計値です。OTLP のエクスポートと同じく、各メトリクスはサービスごとに最大 5,000 の系列を保持します。
+スクレイプした名前は、メトリクスの名前のすべての `.` を `_` にしたものです。カウンターは `_total` で終わり、ヒストグラムは `_bucket`、`_sum`、`_count` になり、単位は名前に含まれません。`worker.job.count` は `worker_job_count_total`、`http.server.request.duration` は `http_server_request_duration_bucket` です。各メトリクスの属性はラベルになり、こちらも `.` が `_` になります。`target_info` は、`service_name` などのサービス自身の属性を保持します。カウンターとヒストグラムは、メトリクスのテンポラリティにかかわらず累計値です。OTLP のエクスポートと同じく、各メトリクスはサービスごとに最大 5,000 の系列を保持します。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 このポートが公開されることはありません。Helm チャートは、ワークロードごとの ClusterIP Service `<release>-<workload>-metrics` を通じて提供し、ingress、Gateway のルート、LoadBalancer はこれを提供しません。Docker Compose はこのポートを公開しません。
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### HTTP リクエスト
 
-OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。
+OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |

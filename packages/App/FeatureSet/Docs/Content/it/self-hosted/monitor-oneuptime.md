@@ -131,7 +131,7 @@ Prometheus legge le metriche di OneUptime in uno di due modi:
 - **Ne fa lo scrape.** Ogni servizio OneUptime espone le sue metriche nel formato di Prometheus su `/metrics`, sulla porta indicata da `OPENTELEMETRY_PROMETHEUS_PORT` (`metrics.prometheus` nel chart Helm). Il chart può aggiungere un ServiceMonitor, gli avvisi più sotto e una dashboard Grafana. Non serve alcun endpoint OTLP.
 - **Gliele invia OneUptime.** Avvia Prometheus 3 con `--web.enable-otlp-receiver` e imposta l'endpoint di OneUptime a `http://prometheus:9090/api/v1/otlp`, le sue intestazioni a `none` e la temporalità delle metriche vuota. Prometheus aggiunge allora l'unità di ogni metrica al suo nome, `http_server_request_duration_milliseconds_bucket` per `http.server.request.duration`, e un gauge in `1` termina in `_ratio`. La sua etichetta `job` è il nome del servizio. Gli avvisi e la dashboard più sotto leggono i nomi dello scrape: aggiungi l'unità a ogni nome per leggerli in questo modo.
 
-I nomi dello scrape sono i nomi delle metriche con `_` al posto di ogni `.`. Un contatore termina in `_total`, un istogramma è `_bucket`, `_sum` e `_count`, e l'unità non compare nel nome: `worker.job.count` è `worker_job_count_total`, e `http.server.request.duration` è `http_server_request_duration_bucket`. Gli attributi di ogni metrica sono le sue etichette, anch'esse con `_` al posto di `.`. `target_info` contiene gli attributi propri del servizio, come `service_name`. Contatori e istogrammi sono totali progressivi, qualunque cosa dica la temporalità delle metriche. Ogni metrica mantiene al massimo 5.000 serie in ogni servizio, come fa l'esportazione OTLP.
+I nomi dello scrape sono i nomi delle metriche con `_` al posto di ogni `.`. Un contatore termina in `_total`, un istogramma è `_bucket`, `_sum` e `_count`, e l'unità non compare nel nome: `worker.job.count` è `worker_job_count_total`, e `http.server.request.duration` è `http_server_request_duration_bucket`. Gli attributi di ogni metrica sono le sue etichette, anch'esse con `_` al posto di `.`. `target_info` contiene gli attributi propri del servizio, come `service_name`. Contatori e istogrammi sono totali progressivi, qualunque cosa dica la temporalità delle metriche. Ogni metrica mantiene al massimo 5.000 serie in ogni servizio, come fa l'esportazione OTLP. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 La porta non è mai pubblica. Il chart Helm la espone tramite un Service ClusterIP proprio di ogni workload, `<release>-<workload>-metrics`, che nessun ingress, route del Gateway o LoadBalancer espone. Docker Compose non pubblica alcuna porta per essa.
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### Richieste HTTP
 
-Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso.
+Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
