@@ -9,6 +9,7 @@ use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -146,6 +147,32 @@ async fn the_owners_of_a_monitor_hear_when_its_last_probe_is_off_and_when_one_is
     let nothing = json!({ "monitorId": acme.checkout });
     let told = run(&acme.deps, job(TELL_OWNERS_OF_PROBES_JOB, nothing)).await;
     assert!(told.is_err());
+    Ok(())
+}
+
+/// The job is tried again when somebody could not be told: whoever was told hears it once.
+#[tokio::test]
+async fn nobody_hears_twice_which_monitors_a_probe_was_given() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Acme::new(&pool).await?;
+    let probe: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe" (version, key, name, slug, "probeVersion", "isGlobalProbe", "connectionStatus")
+           VALUES (1, 'key', 'Frankfurt', 'frankfurt', '1.0.0', TRUE, 'connected') RETURNING _id"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let monitors = [acme.checkout, acme.blog];
+    let data = json!({ "probeId": probe, "monitorIds": monitors, "changeId": Uuid::new_v4() });
+    let given = || job(TELL_OWNERS_OF_GIVEN_MONITORS_JOB, data.clone());
+
+    acme.mailbox.is_away.store(true, Ordering::Relaxed);
+    let not_told = run(&acme.deps, given()).await;
+    assert!(not_told.is_err(), "{not_told:?}");
+    acme.mailbox.is_away.store(false, Ordering::Relaxed);
+    for emails in [1, 0] {
+        run(&acme.deps, given()).await?;
+        assert_eq!(acme.sent().len(), emails);
+    }
     Ok(())
 }
 

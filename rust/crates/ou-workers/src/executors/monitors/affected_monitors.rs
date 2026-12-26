@@ -4,16 +4,19 @@
 //! `ProbeMonitorsNotification`). A monitor's owners are told of it, or the project's owners when
 //! it has none.
 
+use super::connection_news::BeingTold;
 use super::probe_status::ProbeFlipCandidate;
 use crate::executors::owner_notifications::{
-    build_whatsapp_payload, resolve_project_owner_user_ids,
+    build_whatsapp_payload, resolve_project_owner_user_ids, start_telling_owner, DeliveryRowParams,
+    OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::ExecutorDeps;
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
 };
-use ou_model_hooks::probe_flags::ChangedMonitor;
+use chrono::Utc;
+use futures::{stream, StreamExt};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
@@ -26,6 +29,9 @@ use uuid::Uuid;
 /// (`NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES`).
 pub(super) const EVENT_PROBE_STATUS_OF_MONITORS_CHANGED: &str =
     "Send monitor notification when probe status changes";
+
+/// What the owners' `OwnerNotificationDelivery` rows call the message.
+const MONITORS_OF_PROBE_CHANGED: &str = "ProbeMonitorsConnectionChanged";
 
 /// How many monitors the email lists before it says how many more there are.
 const MOST_MONITORS_LISTED: usize = 25;
@@ -56,46 +62,88 @@ struct Recipient {
     ownership: &'static str,
 }
 
-/// Tells people of their monitors among `changed` that nothing checks any more since `probe`
-/// disconnected, or that are checked again since it connected. A monitor whose mark moved for
-/// another reason than this probe is not named.
-pub(super) async fn tell_owners_of_affected_monitors(
-    deps: &ExecutorDeps,
+/// Those of `monitor_ids` of which it is so by now that nothing checks them, where `probe` is
+/// disconnected, or that something does, where it is connected: a monitor may have been changed
+/// since.
+pub(super) async fn monitors_that_say_so(
+    pool: &PgPool,
     probe: &ProbeFlipCandidate,
-    changed: &[ChangedMonitor],
-) -> Result<(), sqlx::Error> {
-    let affected: Vec<Uuid> = changed
-        .iter()
-        .filter(|monitor| {
-            monitor.uses_probe && monitor.all_probes_disconnected == Some(probe.is_disconnected())
-        })
-        .map(|monitor| monitor.id)
-        .collect();
-    tell_owners_of_monitors(deps, probe, &affected).await
+    monitor_ids: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Monitor"
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+             AND NOT COALESCE("isNoProbeEnabledOnThisMonitor", false)
+             AND COALESCE("isAllProbesDisconnectedFromThisMonitor", false) = $2"#,
+    )
+    .bind(monitor_ids)
+    .bind(probe.is_disconnected())
+    .fetch_all(pool)
+    .await
 }
 
-/// Tells people of their monitors among `affected` that nothing checks them while `probe` is
-/// disconnected, or that they are checked again where it is connected.
-pub(super) async fn tell_owners_of_monitors(
+/// Starts to tell people of their monitors among `affected` that nothing checks them while
+/// `probe` is disconnected, or that they are checked again where it is connected: each person
+/// once in each project for the change `change_id`. A project that cannot be read holds up no
+/// other.
+pub(super) async fn start_telling_owners_of_monitors(
     deps: &ExecutorDeps,
+    service: &UserNotificationService,
     probe: &ProbeFlipCandidate,
+    change_id: Uuid,
     affected: &[Uuid],
-) -> Result<(), sqlx::Error> {
+) -> Vec<BeingTold> {
     if affected.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
-    let owners = owners_of_monitors(&deps.pool, affected).await?;
-    for (project_id, project) in read_projects(deps, affected).await? {
-        if let Err(err) = tell_project(deps, probe, project_id, &project, &owners).await {
-            tracing::error!(
-                probe_id = %probe.id,
-                project_id = %project_id,
-                error = %err,
-                "Probe:UpdateConnectionStatus: could not tell a project's people of the monitors of the probe"
-            );
+    let read = async {
+        let owners = owners_of_monitors(&deps.pool, affected).await?;
+        Ok::<_, sqlx::Error>((owners, read_projects(deps, affected).await?))
+    };
+    let (owners, projects) = match read.await {
+        Ok(read) => read,
+        Err(error) => return vec![Err(error)],
+    };
+    let mut being_told = Vec::new();
+    for (project_id, project) in projects {
+        match messages_for_project(deps, probe, project_id, &project, &owners).await {
+            Ok(messages) => {
+                let started: Vec<BeingTold> = stream::iter(messages)
+                    .map(|message| {
+                        start_telling_of_monitors(deps, service, probe, change_id, message)
+                    })
+                    .buffer_unordered(OWNERS_TOLD_AT_ONCE)
+                    .collect()
+                    .await;
+                being_told.extend(started);
+            }
+            Err(error) => being_told.push(Err(error)),
         }
     }
-    Ok(())
+    being_told
+}
+
+/// Starts to send one person their message, unless they had it. `is_project_owner`: they are told
+/// as an owner of the project alone.
+async fn start_telling_of_monitors(
+    deps: &ExecutorDeps,
+    service: &UserNotificationService,
+    probe: &ProbeFlipCandidate,
+    change_id: Uuid,
+    (message, is_project_owner): (SendUserNotificationRequest, bool),
+) -> BeingTold {
+    let row = DeliveryRowParams {
+        project_id: message.project_id,
+        kind: MONITORS_OF_PROBE_CHANGED,
+        resource_id: probe.id,
+        event_id: change_id,
+        occurrence: 1,
+        user_id: message.user_id,
+        is_project_owner,
+        writes_feed: false,
+        now: Utc::now(),
+    };
+    Ok(start_telling_owner(&deps.pool, service, &row, &message).await)
 }
 
 async fn read_projects(
@@ -208,13 +256,15 @@ fn recipients(
     recipients
 }
 
-async fn tell_project(
+/// What the people of a project are told, and whether each is told as an owner of the project
+/// alone.
+async fn messages_for_project(
     deps: &ExecutorDeps,
     probe: &ProbeFlipCandidate,
     project_id: Uuid,
     project: &ProjectMonitors,
     owners: &HashMap<Uuid, Vec<Uuid>>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<(SendUserNotificationRequest, bool)>, sqlx::Error> {
     let is_one_without_owners = project
         .monitors
         .iter()
@@ -236,20 +286,13 @@ async fn tell_project(
         },
         probe.id,
     );
-    let service = UserNotificationService::from_executor_deps(deps);
-    for recipient in recipients(&project.monitors, owners, &project_owners) {
-        let user_id = recipient.user_id;
-        let request = message(probe, project_id, &project.name, &list_link, recipient);
-        if let Err(err) = service.start_user_notification(&request).await {
-            tracing::error!(
-                probe_id = %probe.id,
-                user_id = %user_id,
-                error = %err,
-                "Probe:UpdateConnectionStatus: could not tell somebody of their monitors of the probe"
-            );
-        }
-    }
-    Ok(())
+    let messages = recipients(&project.monitors, owners, &project_owners).into_iter();
+    let messages = messages.map(|recipient| {
+        let is_project_owner = recipient.ownership == "ProjectOwner";
+        let message = message(probe, project_id, &project.name, &list_link, recipient);
+        (message, is_project_owner)
+    });
+    Ok(messages.collect())
 }
 
 fn count_label(count: usize) -> String {

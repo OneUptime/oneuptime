@@ -1021,6 +1021,100 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
 /// An incident reminder posted through the real Teams workspace engine renders an Adaptive Card
 /// whose `Add Note` `Action.Submit` carries `AddIncidentNote` for that incident (the payload the
 /// Microsoft Teams bot route opens the note card on).
+/// Two alerts are due, and the owners of one cannot be read: that reminder stays due and comes
+/// with the next run, once, and the other alert's is not held up (#17768).
+#[tokio::test]
+async fn a_reminder_whose_owners_cannot_be_read_comes_with_the_next_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, ana) = seed_project(&pool, EVENT_ALERT_REMINDER).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let channels = Arc::new(RecordedChannels::default());
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let deps = deps(&pool, &mailbox, &channels, &workflows);
+    let subjects = || -> Vec<String> {
+        let emails = mailbox.take().into_iter();
+        emails.map(|email| email.subject).collect()
+    };
+
+    let table = "AlertState";
+    let created = insert_state(&pool, table, project, "Created", 1, "isCreatedState").await?;
+    insert_state(&pool, table, project, "Resolved", 2, "isResolvedState").await?;
+    let (disk, memory) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"WITH severity AS (
+               INSERT INTO "AlertSeverity" ("projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, 'Critical', 'critical', '#dc2626', 1, 1) RETURNING "_id"
+           ),
+           rule AS (
+               INSERT INTO "AlertReminderRule" ("projectId", "name", "order", "isEnabled",
+                   "reminderIntervalInMinutes", "stopRemindersOnState", "version")
+               VALUES ($1, 'Hourly', 1, TRUE, 60, 'Resolved', 1)
+           )
+           INSERT INTO "Alert" ("_id", "projectId", "title", "alertNumber", "currentAlertStateId",
+               "alertSeverityId", "nextReminderNotificationAt", "version")
+           SELECT a.id, $1, a.title, a.number, $2, s."_id", NOW() - INTERVAL '1 minute', 1
+           FROM severity s, (VALUES ($3::uuid, 'Disk full', 3), ($4::uuid, 'Out of memory', 4))
+               AS a (id, title, number)"#,
+    )
+    .bind(project)
+    .bind(created)
+    .bind(disk)
+    .bind(memory)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertOwnerUser" ("projectId", "alertId", "userId", "isOwnerNotified", "version")
+           SELECT $1, alert, $2, TRUE, 1 FROM UNNEST($3::uuid[]) alert"#,
+    )
+    .bind(project)
+    .bind(ana)
+    .bind(vec![disk, memory])
+    .execute(&pool)
+    .await?;
+
+    for statement in [
+        r#"ALTER TABLE "AlertOwnerUser" RENAME TO "AlertOwnerUserKept""#.to_string(),
+        format!(
+            r#"CREATE FUNCTION is_readable(alert uuid) RETURNS boolean LANGUAGE plpgsql AS $$
+               BEGIN
+                   IF alert = '{disk}' THEN
+                       RAISE EXCEPTION 'the test fails this read';
+                   END IF;
+                   RETURN TRUE;
+               END $$"#
+        ),
+        r#"CREATE VIEW "AlertOwnerUser" AS
+           SELECT * FROM "AlertOwnerUserKept" WHERE is_readable("alertId")"#
+            .to_string(),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await?;
+    }
+    assert_eq!(run(&deps, ALERT_JOB).await?, 1);
+    let of_memory = "[Reminder] Alert #4 is still Created - Out of memory";
+    assert_eq!(subjects(), [of_memory]);
+    let (due, sent) = reminder_columns(&pool, "Alert", disk).await?;
+    assert!(
+        due.is_some_and(|due| due < Utc::now()) && sent.is_none(),
+        "{due:?}: {sent:?}"
+    );
+
+    for statement in [
+        r#"DROP VIEW "AlertOwnerUser""#,
+        r#"ALTER TABLE "AlertOwnerUserKept" RENAME TO "AlertOwnerUser""#,
+    ] {
+        sqlx::query(statement).execute(&pool).await?;
+    }
+    assert_eq!(run(&deps, ALERT_JOB).await?, 1);
+    let of_disk = "[Reminder] Alert #3 is still Created - Disk full";
+    assert_eq!(subjects(), [of_disk]);
+    assert_eq!(reminder_columns(&pool, "Alert", disk).await?.1, Some(1));
+    assert_eq!(run(&deps, ALERT_JOB).await?, 0);
+    assert!(subjects().is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_incident_reminder_posts_a_teams_adaptive_card_with_add_note_button() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

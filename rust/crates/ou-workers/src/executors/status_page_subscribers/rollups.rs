@@ -1,5 +1,9 @@
 //! Sends the email that stands for the many notifications one person got at once
 //! (`EmailRollup:FlushDueRollups`).
+//!
+//! A notification counts as sent once its email was taken. Until then it waits: the next email to
+//! that person has what the last one could not bring, also after the server was stopped in the
+//! middle of one.
 
 use super::rollup_email::{rollup_email, RollupItem, RollupLinks};
 use super::*;
@@ -10,10 +14,41 @@ use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
+
+/// How long a batch may say that its email is on its way: longer than a run lasts. After that the
+/// server was stopped in the middle, and the next batch takes its notifications. Whether they went
+/// out nobody knows then, and an email that comes twice is better than one that never comes.
+const UNDER_WAY_FOR_MINUTES: i64 = 10;
+/// How old a notification gets while its email fails for a reason that passes.
+const TRIED_FOR_HOURS: i64 = 24;
+/// The same while its email is refused, which ends when somebody corrects the settings.
+const TRIED_FOR_HOURS_WHEN_REFUSED: i64 = 1;
+/// For how long after an email failed its project's people are served after everybody else.
+const SERVED_LAST_FOR_MINUTES: i64 = 10;
+/// How long it takes before each further try to write down that an email went out. Without that
+/// note it would go out again.
+const NOTED_AGAIN_AFTER: [StdDuration; 5] = [
+    StdDuration::from_secs(1),
+    StdDuration::from_secs(2),
+    StdDuration::from_secs(5),
+    StdDuration::from_secs(10),
+    StdDuration::from_secs(20),
+];
 
 /// The project, the person and the address that notifications are held back for.
 type Recipient = (Uuid, Uuid, String);
+
+/// What came of the notifications that were held back for somebody.
+enum Flushed {
+    /// There were none, or another run has them.
+    Nothing,
+    /// They went out as one email, or are not wanted any more.
+    Done,
+    /// The email was not taken, for this reason.
+    NotSent(String),
+}
 
 /// Job #19: `EmailRollup:FlushDueRollups` (owner-email burst rollup using
 /// `NotificationRollup.hbs`).
@@ -26,7 +61,8 @@ pub async fn flush_due_email_rollups(
 }
 
 /// Sends those that are due at `now`, to the people who have waited longest first: one run does
-/// not serve everybody in an outage.
+/// not serve everybody in an outage. An email that fails makes the run say so, and holds up
+/// nobody else's.
 pub(super) async fn flush_rollups_due_at(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -47,8 +83,10 @@ pub(super) async fn flush_rollups_due_at(
             break;
         }
         match send_held_back(deps, &dispatcher, &recipient, now, claim_epoch).await {
-            Ok(had_any) => {
-                processed = processed.saturating_add(u64::from(had_any));
+            Ok(Flushed::NotSent(reason)) => report.partial("recipients", 1, 0, Some(reason)),
+            Ok(flushed) => {
+                let is_done = matches!(flushed, Flushed::Done);
+                processed = processed.saturating_add(u64::from(is_done));
                 report.partial("recipients", 0, 1, None);
             }
             Err(error) => report.partial("recipients", 1, 0, Some(error.to_string())),
@@ -58,44 +96,72 @@ pub(super) async fn flush_rollups_due_at(
 }
 
 /// Whose notifications are due, those of the oldest first. Somebody who has had their email of
-/// this epoch takes no place: more is left when they had too many for one email.
+/// this epoch takes no place: more is left when they had too many for one email. The people of a
+/// project whose emails failed lately come after everybody else's, and those whose own email
+/// failed last: a mail server that is away takes the time of a whole run.
 async fn longest_waiting(
     pool: &PgPool,
     now: DateTime<Utc>,
     claim_epoch: DateTime<Utc>,
 ) -> Result<Vec<Recipient>, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT i."projectId", i."userId", i."toEmail"
-           FROM "UserNotificationEmailRollupItem" i
-           WHERE i."deletedAt" IS NULL
-             AND i."sentAt" IS NULL
-             AND i."createdAt" <= $1
-             AND NOT EXISTS (
-                 SELECT 1 FROM "UserNotificationEmailRollupBatch" b
-                 WHERE b."projectId" = i."projectId" AND b."userId" = i."userId"
-                   AND b."toEmail" = i."toEmail" AND b."claimEpochStartsAt" = $2
-             )
-           GROUP BY i."projectId", i."userId", i."toEmail"
-           ORDER BY MIN(i."createdAt")
+        r#"WITH due AS (
+               SELECT i."projectId", i."userId", i."toEmail", MIN(i."createdAt") AS "since"
+               FROM "UserNotificationEmailRollupItem" i
+               WHERE i."deletedAt" IS NULL
+                 AND i."sentAt" IS NULL
+                 AND i."createdAt" <= $1
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "UserNotificationEmailRollupBatch" b
+                     WHERE b."_id" = i."rollupBatchId"
+                       AND b."status" = 'Claimed' AND b."claimedAt" > $4
+                 )
+               GROUP BY i."projectId", i."userId", i."toEmail"
+           ),
+           failing AS (
+               SELECT p."projectId"
+               FROM (SELECT DISTINCT "projectId" FROM due) p
+               WHERE EXISTS (
+                   SELECT 1 FROM "UserNotificationEmailRollupBatch" b
+                   WHERE b."projectId" = p."projectId" AND b."claimEpochStartsAt" >= $5
+                     AND b."status" = 'Failed'
+               )
+           )
+           SELECT d."projectId", d."userId", d."toEmail"
+           FROM due d
+           WHERE NOT EXISTS (
+               SELECT 1 FROM "UserNotificationEmailRollupBatch" b
+               WHERE b."projectId" = d."projectId" AND b."userId" = d."userId"
+                 AND b."toEmail" = d."toEmail" AND b."claimEpochStartsAt" = $2
+           )
+           ORDER BY EXISTS (
+                        SELECT 1 FROM "UserNotificationEmailRollupBatch" b
+                        WHERE b."projectId" = d."projectId" AND b."userId" = d."userId"
+                          AND b."toEmail" = d."toEmail" AND b."claimEpochStartsAt" >= $5
+                          AND b."status" = 'Failed'
+                    ),
+                    d."projectId" IN (SELECT "projectId" FROM failing),
+                    d."since"
            LIMIT $3"#,
     )
     .bind(now - ChronoDuration::minutes(EMAIL_ROLLUP_FLUSH_AFTER_MINUTES))
     .bind(claim_epoch)
     .bind(EMAIL_ROLLUP_MAX_BUCKETS_PER_TICK)
+    .bind(now - ChronoDuration::minutes(UNDER_WAY_FOR_MINUTES))
+    .bind(claim_epoch - ChronoDuration::minutes(SERVED_LAST_FOR_MINUTES))
     .fetch_all(pool)
     .await
 }
 
-/// Sends what is held back for `recipient` as one email, and says whether there was anything.
-/// What it depends on is read before anything is taken: when the database fails, the
-/// notifications wait for a later run.
+/// Sends what is held back for `recipient` as one email. What it depends on is read before
+/// anything is taken: when the database fails, the notifications wait for a later run.
 async fn send_held_back(
     deps: &ExecutorDeps,
     dispatcher: &ChannelDispatcher,
     recipient: &Recipient,
     now: DateTime<Utc>,
     claim_epoch: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Flushed, sqlx::Error> {
     let pool = &deps.pool;
     let (project_id, user_id, to_email) = recipient;
     let standing = Standing::read(pool, recipient).await?;
@@ -118,7 +184,7 @@ async fn send_held_back(
     .execute(pool)
     .await?;
     if claimed.rows_affected() == 0 {
-        return Ok(false);
+        return Ok(Flushed::Nothing);
     }
 
     let mut items = match claim_items(pool, batch_id, recipient, now).await {
@@ -126,19 +192,24 @@ async fn send_held_back(
         Err(error) => {
             // They go on waiting, and the next batch takes them.
             let reason = format!("The notifications could not be read: {error}");
-            finalize_rollup_batch(pool, batch_id, "Failed", 0, &reason).await?;
+            let all_of_them = Some(DateTime::UNIX_EPOCH);
+            BatchEnd::new("Failed", 0, &reason, all_of_them)
+                .note(pool, batch_id)
+                .await?;
             return Err(error);
         }
     };
     if items.is_empty() {
-        finalize_rollup_batch(pool, batch_id, "Empty", 0, "No pending items.").await?;
-        return Ok(false);
+        BatchEnd::new("Empty", 0, "No pending items.", None)
+            .note(pool, batch_id)
+            .await?;
+        return Ok(Flushed::Nothing);
     }
 
     let taken = items.len();
     items.retain(|item| standing.wants_by_email.contains(&item.event_type));
-    let (status, count, message) = match standing.reason_to_send_nothing(&items) {
-        Some(reason) => ("Skipped", taken, reason.to_owned()),
+    let (end, flushed) = match standing.reason_to_send_nothing(&items) {
+        Some(reason) => (BatchEnd::new("Skipped", taken, reason, None), Flushed::Done),
         None => {
             let dashboard = format!("{}/dashboard/{project_id}", deps.public_base_url());
             let links = RollupLinks {
@@ -156,16 +227,28 @@ async fn send_held_back(
                 .send_email(to_email, envelope, &about, None)
                 .await;
             if out.sent {
-                let sent = "Rollup digest email sent.".to_owned();
-                ("Sent", items.len(), sent)
+                let sent = "Rollup digest email sent.";
+                (
+                    BatchEnd::new("Sent", items.len(), sent, None),
+                    Flushed::Done,
+                )
             } else {
-                ("Failed", items.len(), out.status_message)
+                let tried_for = if out.another_try.is_due() {
+                    TRIED_FOR_HOURS
+                } else {
+                    TRIED_FOR_HOURS_WHEN_REFUSED
+                };
+                let wait_on_since = Some(now - ChronoDuration::hours(tried_for));
+                let reason = out.status_message;
+                (
+                    BatchEnd::new("Failed", items.len(), &reason, wait_on_since),
+                    Flushed::NotSent(reason),
+                )
             }
         }
     };
-    let count = i32::try_from(count).unwrap_or(0);
-    finalize_rollup_batch(pool, batch_id, status, count, &message).await?;
-    Ok(true)
+    end.note_surely(pool, batch_id).await?;
+    Ok(flushed)
 }
 
 /// What decides whether somebody gets the notifications that were held back for them.
@@ -236,7 +319,8 @@ impl Standing {
 }
 
 /// Takes the oldest notifications that wait for an email to this address into the batch, the
-/// oldest first.
+/// oldest first. What another batch is sending is left to that one, and of two that take the same
+/// at one moment only the first gets it.
 async fn claim_items(
     pool: &PgPool,
     batch_id: Uuid,
@@ -245,19 +329,25 @@ async fn claim_items(
 ) -> Result<Vec<RollupItem>, sqlx::Error> {
     let rows = sqlx::query(
         r#"WITH picked AS (
-               SELECT "_id" FROM "UserNotificationEmailRollupItem"
-               WHERE "deletedAt" IS NULL
-                 AND "sentAt" IS NULL
-                 AND "projectId" = $1
-                 AND "userId" = $2
-                 AND "toEmail" = $3
-               ORDER BY "createdAt" ASC, "_id" ASC
+               SELECT w."_id", w."rollupBatchId" FROM "UserNotificationEmailRollupItem" w
+               WHERE w."deletedAt" IS NULL
+                 AND w."sentAt" IS NULL
+                 AND w."projectId" = $1
+                 AND w."userId" = $2
+                 AND w."toEmail" = $3
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "UserNotificationEmailRollupBatch" b
+                     WHERE b."_id" = w."rollupBatchId"
+                       AND b."status" = 'Claimed' AND b."claimedAt" > $7
+                 )
+               ORDER BY w."createdAt" ASC, w."_id" ASC
                LIMIT $4
            )
            UPDATE "UserNotificationEmailRollupItem" i
-           SET "sentAt" = $5, "rollupBatchId" = $6, "updatedAt" = $5
+           SET "rollupBatchId" = $6, "updatedAt" = $5
            FROM picked
            WHERE i."_id" = picked."_id" AND i."sentAt" IS NULL
+             AND i."rollupBatchId" IS NOT DISTINCT FROM picked."rollupBatchId"
            RETURNING i."eventType", i."rollupCategory", i."subject", i."viewLink",
                      i."severity", i."severityColor",
                      i."currentState", i."currentStateColor", i."createdAt""#,
@@ -268,6 +358,7 @@ async fn claim_items(
     .bind(EMAIL_ROLLUP_MAX_ITEMS_PER_BATCH)
     .bind(now)
     .bind(batch_id)
+    .bind(now - ChronoDuration::minutes(UNDER_WAY_FOR_MINUTES))
     .fetch_all(pool)
     .await?;
     let mut items = Vec::with_capacity(rows.len());
@@ -288,28 +379,66 @@ async fn claim_items(
     Ok(items)
 }
 
-async fn finalize_rollup_batch(
-    pool: &PgPool,
-    batch_id: Uuid,
-    status: &str,
+/// How a batch ended, as its row says it.
+struct BatchEnd {
+    status: &'static str,
     item_count: i32,
-    message: &str,
-) -> Result<(), sqlx::Error> {
-    let clipped: String = message.chars().take(500).collect();
-    sqlx::query(
-        r#"UPDATE "UserNotificationEmailRollupBatch"
-           SET "status" = $2,
-               "itemCount" = $3,
-               "statusMessage" = $4,
-               "sentAt" = CASE WHEN $2 = 'Sent' THEN NOW() ELSE "sentAt" END,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(batch_id)
-    .bind(status)
-    .bind(item_count)
-    .bind(&clipped)
-    .execute(pool)
-    .await?;
-    Ok(())
+    message: String,
+    /// The notifications from this time on wait for the next batch; none does without it.
+    wait_on_since: Option<DateTime<Utc>>,
+}
+
+impl BatchEnd {
+    fn new(
+        status: &'static str,
+        item_count: usize,
+        message: &str,
+        wait_on_since: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            status,
+            item_count: i32::try_from(item_count).unwrap_or(0),
+            message: message.chars().take(500).collect(),
+            wait_on_since,
+        }
+    }
+
+    /// Writes it down, together with which of the batch's notifications are done with.
+    async fn note(&self, pool: &PgPool, batch_id: Uuid) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"WITH ended AS (
+                   UPDATE "UserNotificationEmailRollupBatch"
+                   SET "status" = $2,
+                       "itemCount" = $3,
+                       "statusMessage" = $4,
+                       "sentAt" = CASE WHEN $2 = 'Sent' THEN NOW() ELSE "sentAt" END,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL
+               )
+               UPDATE "UserNotificationEmailRollupItem"
+               SET "sentAt" = NOW(), "updatedAt" = NOW()
+               WHERE "rollupBatchId" = $1 AND "sentAt" IS NULL
+                 AND ($5::timestamptz IS NULL OR "createdAt" < $5)"#,
+        )
+        .bind(batch_id)
+        .bind(self.status)
+        .bind(self.item_count)
+        .bind(&self.message)
+        .bind(self.wait_on_since)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// [`Self::note`], tried again while the database does not take it.
+    async fn note_surely(&self, pool: &PgPool, batch_id: Uuid) -> Result<(), sqlx::Error> {
+        for pause in NOTED_AGAIN_AFTER {
+            let Err(error) = self.note(pool, batch_id).await else {
+                return Ok(());
+            };
+            tracing::warn!(%batch_id, %error, "How a collected email ended could not be written, and is tried again.");
+            tokio::time::sleep(pause).await;
+        }
+        self.note(pool, batch_id).await
+    }
 }

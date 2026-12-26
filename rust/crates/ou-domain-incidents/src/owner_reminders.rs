@@ -507,11 +507,11 @@ async fn move_from(
 }
 
 /// Writes down whom `reminder` tells (`OwnerNotificationDeliveries.plan`): the record's owners,
-/// or the project's when it has none, each once. A failure to read them tells nobody; a failure
-/// to write them leaves the reminder due.
+/// or the project's when it has none, each once. While they can be neither read nor written, the
+/// reminder stays due.
 async fn plan(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> Result<(), String> {
     let of = reminder.of;
-    let (owners, is_project_owners) = match resolve_resource_owners(
+    let owners = resolve_resource_owners(
         &deps.pool,
         reminder.project_id,
         of.owner_users,
@@ -519,21 +519,10 @@ async fn plan(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> R
         of.owner_column,
         reminder.record_id,
         true,
-    )
-    .await
-    {
-        Ok(found) => found,
-        Err(error) => {
-            tracing::error!(
-                record_id = %reminder.record_id,
-                project_id = %reminder.project_id,
-                table = of.table,
-                error = %error,
-                "the owners of a record to remind could not be read; the reminder tells nobody"
-            );
-            (Vec::new(), false)
-        }
-    };
+    );
+    let (owners, is_project_owners) = owners
+        .await
+        .map_err(|error| format!("whom the reminder tells could not be read: {error}"))?;
     for user_id in owners {
         sqlx::query(
             r#"INSERT INTO "OwnerNotificationDelivery"

@@ -83,6 +83,8 @@ Kun e-mail er berørt. SMS, opkald, pushnotifikationer, WhatsApp, Telegram, Slac
 
 Loftet pr. time håndhæves af databasen, ikke af en timer, så det holder også under en storm, der varer i timevis.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Slå oversigten fra for dig selv
 
 Nogle vil gerne have samlingen. Andre arkiverer hver notifikation, når den lander, eller lader noget andet gøre det med indbakken, og en oversigts-e-mail ødelægger det. Derfor kan oversigten slås fra, pr. person og pr. projekt.

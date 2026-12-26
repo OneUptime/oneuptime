@@ -2,6 +2,7 @@
 //! and `Slo` (1) worker jobs (4 domains, 16 core jobs).
 
 mod affected_monitors;
+mod connection_news;
 mod criteria_not_judged;
 mod given_up;
 mod no_probe_can_check;
@@ -42,6 +43,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use connection_news::{tell_of_connection, TELL_OF_CONNECTION_JOB_NAME};
 use criteria_not_judged::say_which_criteria_are_not_judged;
 use given_up::say_what_was_not_opened;
 use no_probe_can_check::say_whether_a_probe_can_check;
@@ -98,12 +100,13 @@ pub(super) const PROBE_GRACE_MISSED_TICK_SECS: u64 = 120;
 pub(super) const PROBE_GRACE_COOLDOWN_SECS: u64 = 10 * 60;
 
 /// The jobs of these domains that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 5] = [
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 6] = [
     tells_owners(NO_PROBE_CAN_CHECK_JOB_NAME),
     tells_owners(CRITERIA_NOT_JUDGED_JOB_NAME),
     tells_owners(NOT_OPENED_JOB_NAME),
     tells_owners(TELL_OWNERS_OF_PROBES_JOB),
     tells_owners(TELL_OWNERS_OF_GIVEN_MONITORS_JOB),
+    tells_owners(TELL_OF_CONNECTION_JOB_NAME),
 ];
 
 /// A job that tells the owners of monitors about them, when something queues it.
@@ -199,6 +202,7 @@ impl DomainJobExecutor for MonitorsExecutor {
             TELL_OWNERS_OF_GIVEN_MONITORS_JOB => {
                 tell_owners_of_given_monitors(&self.deps, ctx).await?
             }
+            TELL_OF_CONNECTION_JOB_NAME => tell_of_connection(&self.deps, ctx).await?,
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }
