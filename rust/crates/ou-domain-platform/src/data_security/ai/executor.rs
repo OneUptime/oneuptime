@@ -523,17 +523,20 @@ impl DataSecurityAiExecutor {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
                     return Ok(done(0, "The job names no project".into()));
                 };
-                let proposed = propose_telemetry_fixes_for_project(
+                let ProposedInTurn { proposed, left } = propose_telemetry_fixes_for_project(
                     &self.deps,
                     self.deps.clickhouse.as_ref(),
                     self.code_tasks.as_deref(),
                     project_id,
                     Utc::now(),
+                    &ctx.deadline,
                 )
                 .await;
                 Ok(done(
                     count(proposed),
-                    format!("Project {project_id}: {proposed} telemetry fixes proposed"),
+                    format!(
+                        "Project {project_id}: {proposed} telemetry fixes proposed, {left} services left for the next run"
+                    ),
                 ))
             }
             other => Err(HandlerError::Failed(format!(
