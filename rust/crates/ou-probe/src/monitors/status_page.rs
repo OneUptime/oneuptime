@@ -1293,6 +1293,10 @@ fn make_offline_response(
     }
 }
 
+/// How much of an answer is read. A page with many components and incidents says more than a
+/// website that is checked.
+const MAX_ANSWER_BYTES: usize = 5 * 1024 * 1024;
+
 fn build_subrequest_cfg(
     config: &ExternalStatusPageConfig,
     url: String,
@@ -1306,6 +1310,7 @@ fn build_subrequest_cfg(
         config.ssrf_policy.clone(),
     );
     http_cfg.timeout = remaining.max(Duration::from_millis(1));
+    http_cfg.max_response_bytes = MAX_ANSWER_BYTES;
     http_cfg.trusted_cas = config.trusted_cas.clone();
     http_cfg.proxy = config.proxy.clone();
     http_cfg.private_network_hint = config.private_network_hint.clone();

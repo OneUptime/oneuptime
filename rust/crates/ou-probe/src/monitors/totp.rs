@@ -5,7 +5,6 @@
 use chrono::Utc;
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::Sha1;
@@ -14,6 +13,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 use thiserror::Error;
+use uuid::Uuid;
 
 /// Minimum remaining validity (in milliseconds) required before issuing a TOTP code
 /// (`TOTP_MINIMUM_VALIDITY_IN_MS` in `TotpSecret.ts`).
@@ -477,23 +477,32 @@ impl TotpCodeIssuer {
     }
 }
 
-/// Expands `{{timestamp}}` (UTC Unix epoch seconds) and `{{random}}` (16-char lowercase hex)
-/// placeholders inside Website/API monitor URLs, headers, and bodies (`Monitor.ts`).
-pub fn expand_dynamic_placeholders(input: &str) -> String {
-    if !input.contains("{{") {
-        return input.to_string();
+/// What `{{timestamp}}` and `{{random}}` stand for in the URL, the headers and the body of one
+/// Website or API check. They stay the same at each of its attempts (`Monitor.ts`,
+/// `resolveUrlPlaceholders`).
+#[derive(Debug, Clone)]
+pub struct DynamicValues {
+    /// Seconds since 1970.
+    timestamp: String,
+    /// 32 hexadecimal characters.
+    random: String,
+}
+
+impl DynamicValues {
+    /// Those of a check that begins now.
+    pub fn of_this_check() -> Self {
+        Self {
+            timestamp: Utc::now().timestamp().to_string(),
+            random: Uuid::new_v4().simple().to_string(),
+        }
     }
-    let mut out = input.to_string();
-    if out.contains("{{timestamp}}") {
-        let ts = Utc::now().timestamp().to_string();
-        out = out.replace("{{timestamp}}", &ts);
+
+    /// `input` with them in the place of their placeholders.
+    pub fn fill(&self, input: &str) -> String {
+        input
+            .replace("{{timestamp}}", &self.timestamp)
+            .replace("{{random}}", &self.random)
     }
-    while out.contains("{{random}}") {
-        let random_val: u64 = rand::thread_rng().gen();
-        let hex = format!("{random_val:016x}");
-        out = out.replacen("{{random}}", &hex, 1);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -649,9 +658,8 @@ mod tests {
         assert_eq!(deserialized.algorithm, TotpAlgorithm::Sha1);
 
         let before_secs = Utc::now().timestamp();
-        let expanded = expand_dynamic_placeholders(
-            "https://a.test/?t={{timestamp}}&r={{random}}&r2={{random}}",
-        );
+        let values = DynamicValues::of_this_check();
+        let expanded = values.fill("https://a.test/?t={{timestamp}}&r={{random}}&r2={{random}}");
         let after_secs = Utc::now().timestamp();
         assert!(!expanded.contains("{{timestamp}}"));
         assert!(!expanded.contains("{{random}}"));
@@ -670,7 +678,13 @@ mod tests {
             ts_raw.len() <= 11,
             "timestamp should be Unix seconds, got {ts_raw}"
         );
-        assert_eq!(expand_dynamic_placeholders("plain"), "plain");
+        // The same text wherever it stands, and another one in the next check.
+        let (_, random) = expanded.rsplit_once('=').ok_or("missing random value")?;
+        assert!(expanded.ends_with(&format!("&r={random}&r2={random}")));
+        let is_hexadecimal = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+        assert!(random.len() == 32 && random.chars().all(is_hexadecimal));
+        assert_ne!(DynamicValues::of_this_check().fill("{{random}}"), random);
+        assert_eq!(values.fill("plain"), "plain");
         Ok(())
     }
 

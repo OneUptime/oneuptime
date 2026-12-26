@@ -13,7 +13,7 @@ use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::monitors::tls_failures::{
     first_given, handshake_words, said_by_tls, CertificateFault, CLOSED_IN_HANDSHAKE,
 };
-use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
+use crate::monitors::totp::{DynamicValues, TotpCodeIssuer, TotpSecretSpec};
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, PinnedTunnel, TunnelError, TunnelErrorKind};
 use crate::trusted_ca::TrustedCas;
@@ -70,8 +70,9 @@ pub(crate) use ssrf_and_errors::*;
 use timings::{ConnectClock, FirstAnswer};
 use tls::*;
 
-/// Maximum response body size captured by Website/API monitors (`5 MiB`).
-pub const MAX_HTTP_MONITOR_BODY_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum response body size read by Website/API monitors (`512 KiB`,
+/// `HTTP_MONITOR_MAX_RESPONSE_BYTES`). It is kept with each check, and shown to the project.
+pub const MAX_HTTP_MONITOR_BODY_BYTES: usize = 512 * 1024;
 /// Default maximum redirects followed per check.
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
 /// Responses slower than 10 seconds are retried unless the step's criteria ignore response time
@@ -467,6 +468,7 @@ where
     Fut: Future<Output = Result<Option<ParsedClientIdentity>, String>>,
 {
     let mut totp = TotpCodeIssuer::new(config.totp_secrets.clone());
+    let values = DynamicValues::of_this_check();
     let mut attempts = Vec::new();
     let mut attempt_idx = 1u32;
 
@@ -525,7 +527,7 @@ where
         // The attempt's timeout, or what is left of its check's time budget when that is less.
         let timeout = cap_attempt_timeout(config.timeout, Duration::ZERO);
         let identity = parsed_client_identity.as_ref();
-        let attempt = run_single_http_attempt(config, timeout, &mut totp, identity);
+        let attempt = run_single_http_attempt(config, timeout, &values, &mut totp, identity);
         let outcome = unreadable::attempt("The server", attempt).await;
         if answers_memory::is_short() {
             let longest = cap_attempt_timeout(config.timeout, Duration::ZERO) / 2;
@@ -608,7 +610,10 @@ where
                     is_online: false,
                     failure_cause: Some(redacted_cause.clone()),
                 });
-                if fail.refusal.is_none() && can_retry(attempt_idx, config.retries) {
+                // It would be as large at the next attempt.
+                let is_too_large = fail.error_code.as_deref() == Some(RESPONSE_TOO_LARGE);
+                let is_final = fail.refusal.is_some() || is_too_large;
+                if !is_final && can_retry(attempt_idx, config.retries) {
                     if !config.retry_delay.is_zero() {
                         tokio::time::sleep(config.retry_delay).await;
                     }
@@ -660,12 +665,10 @@ fn error_status_details(status: u16) -> RequestFailedDetails {
 
 async fn expand_and_fill_totp_batch(
     inputs: &[String],
+    values: &DynamicValues,
     totp: &mut TotpCodeIssuer,
 ) -> Result<Vec<String>, AttemptFailure> {
-    let expanded: Vec<String> = inputs
-        .iter()
-        .map(|s| expand_dynamic_placeholders(s))
-        .collect();
+    let expanded: Vec<String> = inputs.iter().map(|input| values.fill(input)).collect();
     let refs: Vec<&str> = expanded.iter().map(String::as_str).collect();
     totp.fill_many(&refs).await.map_err(|e| {
         let msg = e.to_string();
@@ -927,6 +930,7 @@ struct PreparedHttpAttempt {
 
 async fn prepare_http_attempt_request(
     config: &HttpMonitorRequestConfig,
+    values: &DynamicValues,
     totp: &mut TotpCodeIssuer,
 ) -> Result<PreparedHttpAttempt, AttemptFailure> {
     let header_pairs: Vec<(String, String)> = config
@@ -957,7 +961,7 @@ async fn prepare_http_attempt_request(
     if let Some((_, ref body_str)) = raw_body {
         to_fill.push(body_str.clone());
     }
-    let mut filled = expand_and_fill_totp_batch(&to_fill, totp).await?;
+    let mut filled = expand_and_fill_totp_batch(&to_fill, values, totp).await?;
     let mut filled_iter = filled.drain(..);
     let expanded_url = filled_iter.next().unwrap_or_default();
 
@@ -1222,6 +1226,7 @@ fn apply_http_redirect(
 async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
     timeout: Duration,
+    values: &DynamicValues,
     totp: &mut TotpCodeIssuer,
     parsed_client_identity: Option<&ParsedClientIdentity>,
 ) -> Result<HttpMonitorOutcome, AttemptFailure> {
@@ -1229,7 +1234,7 @@ async fn run_single_http_attempt(
         expanded_url,
         req_headers,
         body_bytes,
-    } = prepare_http_attempt_request(config, totp).await?;
+    } = prepare_http_attempt_request(config, values, totp).await?;
 
     let initial_url_str = expanded_url.clone();
     let initial_parsed_url = Url::parse(&initial_url_str).ok();

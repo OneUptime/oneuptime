@@ -13,7 +13,9 @@ use crate::monitors::ping::{
     ping_reference_site, PingProgram, DEFAULT_PING_RETRIES, DEFAULT_PING_TIMEOUT,
 };
 use crate::monitors::probe_egress::{EgressReport, ProbeEgress, ReferenceSitesVerdict};
-use crate::monitors::website_api::{execute_http_monitor, HttpMonitorRequestConfig};
+use crate::monitors::website_api::{
+    execute_http_monitor, HttpMonitorRequestConfig, RESPONSE_TOO_LARGE,
+};
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use chrono::Utc;
@@ -470,7 +472,10 @@ async fn ask_site(sites: &ReferenceSites, site: &str) -> Result<(), String> {
     config.timeout = sites.timeout;
     config.retries = sites.retries;
     let outcome = execute_http_monitor(&config).await;
-    if outcome.is_online {
+    let details = outcome.request_failed_details.as_ref();
+    let error_code = details.and_then(|details| details.error_code.as_deref());
+    // A page that is longer than the probe reads is an answer, too.
+    if outcome.is_online || error_code == Some(RESPONSE_TOO_LARGE) {
         Ok(())
     } else {
         Err(outcome.failure_cause)
@@ -482,6 +487,7 @@ mod tests {
     use super::*;
     use crate::monitors::check_budget;
     use crate::monitors::probe_egress::{run_scheduled, start_step, CheckTarget};
+    use crate::monitors::website_api::MAX_HTTP_MONITOR_BODY_BYTES;
     use crate::test_support::{serve, FakeResolver};
     use axum::http::StatusCode;
     use axum::routing::get;
@@ -523,6 +529,16 @@ mod tests {
             }
         });
         Ok((url, visits))
+    }
+
+    #[tokio::test]
+    async fn a_site_whose_page_is_longer_than_the_probe_reads_has_answered() -> std::io::Result<()>
+    {
+        let page = || async { "x".repeat(MAX_HTTP_MONITOR_BODY_BYTES + 1) };
+        let address = serve(Router::new().route("/", get(page))).await?;
+        let check = OnlineCheck::asking(vec![format!("http://{address}/")]);
+        assert!(check.can_probe_website_monitors().await);
+        Ok(())
     }
 
     #[test]
