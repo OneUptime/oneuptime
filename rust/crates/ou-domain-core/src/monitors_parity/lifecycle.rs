@@ -415,6 +415,10 @@ pub(super) fn extract_host_from_string(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 512 {
         return None;
     }
+    let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(address) = bare.parse::<IpAddr>() {
+        return Some(address.to_string());
+    }
     if let Ok(parsed) = url::Url::parse(trimmed) {
         if let Some(h) = parsed.host_str() {
             let norm = h.trim_end_matches('.').to_ascii_lowercase();
@@ -1306,6 +1310,26 @@ mod tests {
         })));
         assert!(hosts.iter().any(|h| h == "api.acme.example"));
         assert!(hosts.iter().any(|h| h == "db.internal.example"));
+    }
+
+    #[test]
+    fn the_host_of_a_destination_is_a_name_or_an_address() {
+        for (destination, host) in [
+            ("https://Shop.example.com:8443/cart", "shop.example.com"),
+            ("shop.example.com:8443", "shop.example.com"),
+            ("Shop.example.com.", "shop.example.com"),
+            ("192.0.2.7", "192.0.2.7"),
+            ("192.0.2.7:8443", "192.0.2.7"),
+            ("2001:db8::5", "2001:db8::5"),
+            ("[2001:DB8::5]", "2001:db8::5"),
+        ] {
+            assert_eq!(
+                extract_host_from_string(destination).as_deref(),
+                Some(host),
+                "{destination}"
+            );
+        }
+        assert_eq!(extract_host_from_string("not a host"), None);
     }
 
     #[tokio::test]

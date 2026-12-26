@@ -1,6 +1,7 @@
 //! MonitorAPI HTTP handlers and permission guards.
 
 use super::super::*;
+use crate::cloud_endpoint_names::names_of_hosts;
 
 // ============================================================================
 // MonitorAPI Handlers
@@ -631,9 +632,12 @@ pub(in super::super) async fn cloud_resource_suggestions(
         return Ok(no_cache_json(json!({ "suggestions": [] })));
     }
     let hosts = extract_hosts_from_monitor_steps(monitor.monitor_steps.as_ref());
+    let keeps_off_private_networks =
+        state.config.billing_enabled || state.config.data_source_block_private_addresses;
+    let names = names_of_hosts(state.dns.as_deref(), &hosts, keeps_off_private_networks).await;
     let suggestions = state
         .store
-        .suggest_cloud_resources_for_monitor(&project_id, &monitor.id, &hosts, &props)
+        .suggest_cloud_resources_for_monitor(&project_id, &monitor.id, &names, &props)
         .await?;
     let serialized: Vec<Value> = suggestions
         .into_iter()
