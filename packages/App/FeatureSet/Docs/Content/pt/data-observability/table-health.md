@@ -63,7 +63,7 @@ Cada linha traz `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneupti
 
 ## Tabelas não utilizadas
 
-Cada mecanismo que conta leituras diz quando cada tabela foi lida pela última vez: as varreduras do PostgreSQL, o performance_schema do MySQL, as buscas, varreduras e pesquisas do SQL Server, e o histórico de consultas do Redshift, do ClickHouse e do Databricks. Uma leitura vista nos spans de banco de dados dos seus serviços também conta.
+Cada mecanismo que conta leituras diz quando cada tabela foi lida pela última vez: as varreduras do PostgreSQL, o performance_schema do MySQL, as buscas, varreduras e pesquisas do SQL Server, e o histórico de consultas do Redshift, do ClickHouse e do Databricks. Uma leitura vista nos spans de banco de dados dos seus serviços também conta. As amostras que a Segurança de dados tira de uma tabela não contam.
 
 **Tabelas não utilizadas** lista as tabelas que ninguém leu em 90 dias, das maiores para as menores, com quando cada uma foi escrita pela última vez: uma tabela que ainda recebe escritas, mas nunca é lida, custa as escritas e o armazenamento dela. Um contador em 0 na primeira coleta de uma tabela significa que ela não foi lida desde que as estatísticas do mecanismo começaram, então uma tabela não utilizada aparece como não utilizada desde o início.
 

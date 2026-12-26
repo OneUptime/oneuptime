@@ -63,7 +63,7 @@ Elke rij heeft `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptim
 
 ## Ongebruikte tabellen
 
-Elke engine die leesacties telt, zegt wanneer elke tabel voor het laatst is gelezen: de scans van PostgreSQL, het performance_schema van MySQL, de seeks, scans en lookups van SQL Server, en de querygeschiedenis van Redshift, ClickHouse en Databricks. Een leesactie die in de databasespans van je services is gezien, telt ook mee.
+Elke engine die leesacties telt, zegt wanneer elke tabel voor het laatst is gelezen: de scans van PostgreSQL, het performance_schema van MySQL, de seeks, scans en lookups van SQL Server, en de querygeschiedenis van Redshift, ClickHouse en Databricks. Een leesactie die in de databasespans van je services is gezien, telt ook mee. De steekproeven die Gegevensbeveiliging uit een tabel neemt, tellen niet mee.
 
 **Ongebruikte tabellen** toont de tabellen die 90 dagen door niemand zijn gelezen, de grootste eerst, met wanneer er voor het laatst naar elke tabel is geschreven: een tabel waarnaar nog wordt geschreven maar die nooit wordt gelezen, kost haar schrijfacties en haar opslag. Een teller van 0 bij de eerste verzamelronde van een tabel betekent dat ze niet is gelezen sinds de statistieken van de engine begonnen, dus een ongebruikte tabel wordt vanaf het begin als ongebruikt getoond.
 

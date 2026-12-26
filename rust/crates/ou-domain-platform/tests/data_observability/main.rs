@@ -9,6 +9,7 @@ mod collection;
 mod freshness_columns;
 mod js;
 mod last_collected;
+mod last_read;
 mod metric_rows;
 mod owed_metrics;
 mod pipeline;

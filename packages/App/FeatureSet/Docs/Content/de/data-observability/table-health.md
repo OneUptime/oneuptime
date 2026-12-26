@@ -63,7 +63,7 @@ Jede Zeile trägt `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneup
 
 ## Ungenutzte Tabellen
 
-Jede Engine, die Lesezugriffe zählt, sagt, wann jede Tabelle zuletzt gelesen wurde: die Scans von PostgreSQL, das performance_schema von MySQL, die Seeks, Scans und Lookups von SQL Server sowie der Abfrageverlauf von Redshift, ClickHouse und Databricks. Auch ein Lesezugriff, der in den Datenbank-Spans Ihrer Dienste erscheint, zählt.
+Jede Engine, die Lesezugriffe zählt, sagt, wann jede Tabelle zuletzt gelesen wurde: die Scans von PostgreSQL, das performance_schema von MySQL, die Seeks, Scans und Lookups von SQL Server sowie der Abfrageverlauf von Redshift, ClickHouse und Databricks. Auch ein Lesezugriff, der in den Datenbank-Spans Ihrer Dienste erscheint, zählt. Die Stichproben, die Datensicherheit von einer Tabelle nimmt, zählen nicht.
 
 **Ungenutzte Tabellen** listet die Tabellen auf, die seit 90 Tagen niemand gelesen hat, die größten zuerst, mit dem Zeitpunkt, zu dem jede zuletzt beschrieben wurde: Eine Tabelle, die noch beschrieben, aber nie gelesen wird, kostet ihre Schreibvorgänge und ihren Speicher. Ein Zähler von 0 bei der ersten Erfassung einer Tabelle bedeutet, dass sie seit dem Start der Statistiken der Engine nicht gelesen wurde, sodass eine ungenutzte Tabelle von Anfang an als ungenutzt erscheint.
 

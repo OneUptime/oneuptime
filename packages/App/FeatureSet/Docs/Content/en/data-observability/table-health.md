@@ -63,7 +63,7 @@ Every row carries `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneup
 
 ## Unused tables
 
-Every engine that counts reads says when each table was last read: PostgreSQL's scans, MySQL's performance_schema, SQL Server's seeks, scans and lookups, and the query history of Redshift, ClickHouse and Databricks. A read seen in your services' database spans counts too.
+Every engine that counts reads says when each table was last read: PostgreSQL's scans, MySQL's performance_schema, SQL Server's seeks, scans and lookups, and the query history of Redshift, ClickHouse and Databricks. A read seen in your services' database spans counts too. The samples that Data Security takes of a table do not count.
 
 **Unused Tables** lists the tables nobody has read for 90 days, biggest first, with when each was last written: a table still written but never read costs its writes and its storage. A counter of 0 at a table's first collection means it has not been read since the engine's statistics started, so an unused table shows as unused from the start.
 
