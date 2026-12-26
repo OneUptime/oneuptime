@@ -621,6 +621,13 @@ pub(super) async fn answer_chunk(
         // Only now that it is stored: a chunk sent again counts nothing twice.
         count_signals(state, &accepted, &frame.envelope, received_at).await;
     }
+    // The recorder is told that all went well, and never hears of the chunks its request was
+    // read without: they are counted here, where the application took the request and it is not
+    // sent again (`recordRefusedFrames`).
+    for refused in &parsed.refused_frames {
+        let reason = refused.reason.as_code();
+        count_drop(state, &key_policy.project_id, app_id, reason, received_at).await;
+    }
 
     state.mark_application_alive(&accepted.rum_application_id, mark);
     send_chunk_directive(StatusCode::ACCEPTED, &decision)
