@@ -14,7 +14,9 @@
 //! `step.value.totpSecrets` for the probe to generate live codes at check time.
 
 use crate::monitor_keys::KeySecrets;
-use ou_config::{TextRoom, TextTooLong};
+use ou_config::js::is_line_terminator;
+use ou_config::placeholders::{placeholders, ClosingBraces};
+use ou_config::{each_once, TextRoom, TextTooLong};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
@@ -492,34 +494,14 @@ pub fn calls_totp_code_function(script: &str) -> bool {
 
 /// Extracts all `{{monitorSecrets.NAME}}` secret names referenced in `text`.
 pub fn referenced_secret_names(text: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for inner in find_placeholder_inners(text) {
-        if let Some(name) = inner.strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX) {
-            if !name.is_empty() && !names.iter().any(|existing| existing == name) {
-                names.push(name.to_string());
-            }
-        }
-    }
-    names
-}
-
-fn find_placeholder_inners(text: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(offset) = text[from..].find("{{") {
-        let start = from + offset + 2;
-        let line_end = text[start..]
-            .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map_or(text.len(), |o| start + o);
-        match text[start..line_end].find("}}") {
-            Some(close) => {
-                found.push(&text[start..start + close]);
-                from = start + close + 2;
-            }
-            None => from = line_end,
-        }
-    }
-    found
+    let names = placeholders(text)
+        .filter_map(|placeholder| {
+            placeholder
+                .inner
+                .strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX)
+        })
+        .filter(|name| !name.is_empty());
+    each_once(names).into_iter().map(str::to_string).collect()
 }
 
 /// Replaces `{{monitorSecrets.NAME}}` (and optionally `{{monitorSecrets}}`) in plain text
@@ -535,22 +517,9 @@ fn replace_secrets_in_text(
     }
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    while let Some(offset) = text[pos..].find("{{") {
-        let start = pos + offset;
-        let after = start + 2;
-        let line_end = text[after..]
-            .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map_or(text.len(), |o| after + o);
-        let Some(close) = text[after..line_end].find("}}") else {
-            out.push_str(&text[pos..line_end]);
-            pos = line_end;
-            continue;
-        };
-        let end = after + close + 2;
-        let inner = &text[after..after + close];
-        let trimmed_inner = inner.trim();
-
-        out.push_str(&text[pos..start]);
+    for placeholder in placeholders(text) {
+        let trimmed_inner = placeholder.inner.trim();
+        out.push_str(&text[pos..placeholder.start]);
         if allow_whole_map && trimmed_inner == WHOLE_SECRETS_MAP {
             for v in values.values() {
                 filled.insert(v.clone());
@@ -562,12 +531,12 @@ fn replace_secrets_in_text(
                 filled.insert(secret_val.clone());
                 out.push_str(secret_val);
             } else {
-                out.push_str(&text[start..end]);
+                out.push_str(placeholder.text);
             }
         } else {
-            out.push_str(&text[start..end]);
+            out.push_str(placeholder.text);
         }
-        pos = end;
+        pos = placeholder.end;
     }
     out.push_str(&text[pos..]);
     out
@@ -596,13 +565,14 @@ pub fn fill_secrets_in_request_body(
     let mut active_quote: Option<u8> = None;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
+    let mut closing = ClosingBraces::default();
 
     while i < bytes.len() {
         if in_line_comment {
             let ch = body[i..].chars().next().unwrap_or('\n');
             out.push(ch);
             i += ch.len_utf8();
-            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            if is_line_terminator(ch) {
                 in_line_comment = false;
             }
             continue;
@@ -635,8 +605,9 @@ pub fn fill_secrets_in_request_body(
                 continue;
             }
             if body[i..].starts_with("{{") {
+                let close = closing.after(body, i + 2);
                 if let Some((end, replacement)) =
-                    try_expand_body_placeholder(body, i, values, Some(quote), filled)
+                    try_expand_body_placeholder(body, i, close, values, Some(quote), filled)
                 {
                     out.push_str(&replacement);
                     i = end;
@@ -669,8 +640,9 @@ pub fn fill_secrets_in_request_body(
             continue;
         }
         if body[i..].starts_with("{{") {
+            let close = closing.after(body, i + 2);
             if let Some((end, replacement)) =
-                try_expand_body_placeholder(body, i, values, None, filled)
+                try_expand_body_placeholder(body, i, close, values, None, filled)
             {
                 out.push_str(&replacement);
                 i = end;
@@ -685,20 +657,18 @@ pub fn fill_secrets_in_request_body(
     out
 }
 
+/// The secret that the placeholder from `start` to `close` names, as it is written there, and
+/// where the placeholder ends.
 fn try_expand_body_placeholder(
     body: &str,
     start: usize,
+    close: Result<usize, usize>,
     values: &BTreeMap<String, String>,
     quote: Option<u8>,
     filled: &mut HashSet<String>,
 ) -> Option<(usize, String)> {
-    let after = start + 2;
-    let line_end = body[after..]
-        .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-        .map_or(body.len(), |o| after + o);
-    let close = body[after..line_end].find("}}")?;
-    let end = after + close + 2;
-    let inner = &body[after..after + close];
+    let close = close.ok()?;
+    let inner = &body[start + 2..close];
     let name = inner.strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX)?;
     let secret_val = values.get(name)?;
     filled.insert(secret_val.clone());
@@ -706,7 +676,7 @@ fn try_expand_body_placeholder(
         Some(q) => escape_for_json_string(secret_val, q),
         None => secret_val.clone(),
     };
-    Some((end, rendered))
+    Some((close + 2, rendered))
 }
 
 fn escape_for_json_string(value: &str, quote: u8) -> String {
@@ -737,9 +707,8 @@ fn take_room_for_secrets(
         if !has_secret_reference(text) {
             return Ok(());
         }
-        find_placeholder_inners(text)
-            .into_iter()
-            .map(str::trim)
+        placeholders(text)
+            .map(|placeholder| placeholder.inner.trim())
             .try_for_each(|inner| {
                 if inner == WHOLE_SECRETS_MAP {
                     return room.take_json(values);
@@ -1270,6 +1239,27 @@ mod tests {
         };
         assert_eq!(filled(4), (Some(4 * 1024 * 1024), true));
         assert_eq!(filled(5), (Some(5 * 22), false));
+    }
+
+    /// A line is read once, and not once for each `{{` on it, closed or not.
+    #[test]
+    fn many_braces_of_a_body_are_read_in_a_time_in_line_with_their_number() {
+        const MANY: usize = 400_000;
+        let secrets = BTreeMap::from([("Key".to_string(), "k".to_string())]);
+        let filled = |body: &str, format: &str| {
+            fill_secrets_in_request_body(body, &secrets, Some(format), &mut HashSet::new())
+        };
+        let opened = "{".repeat(MANY);
+        let quoted = format!("\"{opened}\"");
+        for format in ["JSON", "Text"] {
+            assert_eq!(filled(&opened, format), opened);
+            assert_eq!(filled(&quoted, format), quoted);
+            let named = "{{monitorSecrets.Key}}".repeat(MANY);
+            assert_eq!(filled(&named, format), "k".repeat(MANY));
+        }
+        let names = (0..MANY).map(|n| format!("{{{{monitorSecrets.v{n}}}}}"));
+        let named = names.collect::<String>();
+        assert_eq!(referenced_secret_names(&named).len(), MANY);
     }
 
     /// A secret of letters of more than one byte is no setup key and no link: it is none.

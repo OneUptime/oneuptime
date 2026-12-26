@@ -6,6 +6,7 @@
 //! Positions are byte offsets into the text (Node counts UTF-16 units); every reader here
 //! slices the same text with them.
 
+use ou_config::placeholders::placeholders;
 use serde_json::Value;
 
 /// What an expression is (`TemplateExpressionKind`).
@@ -42,34 +43,12 @@ pub struct TemplateExpression {
     pub is_inside_each_block: bool,
 }
 
-/// A line terminator, which JavaScript's `.` does not match.
-fn is_line_terminator(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-/// Every placeholder of a text as `/{{(.*?)}}/g` finds them (`findTemplatePlaceholders`):
-/// `{{`, the fewest characters other than a line break, `}}`. A `{{` with no `}}` after it on
-/// its line takes the rest of that line, and is no placeholder. Each is `(start, end, inner)`.
+/// Every placeholder of a text as `/{{(.*?)}}/g` finds them (`findTemplatePlaceholders`), each as
+/// `(start, end, inner)`.
 pub fn find_template_placeholders(text: &str) -> Vec<(usize, usize, &str)> {
-    let mut found = Vec::new();
-    let mut position = 0;
-    while let Some(offset) = text.get(position..).and_then(|rest| rest.find("{{")) {
-        let start = position + offset;
-        let after = start + 2;
-        let rest = text.get(after..).unwrap_or_default();
-        let line_end = rest.find(is_line_terminator).unwrap_or(rest.len());
-        let line = rest.get(..line_end).unwrap_or_default();
-        match line.find("}}") {
-            Some(close) => {
-                let inner = line.get(..close).unwrap_or_default();
-                let end = after + close + 2;
-                found.push((start, end, inner));
-                position = end;
-            }
-            None => position = after + line_end,
-        }
-    }
-    found
+    placeholders(text)
+        .map(|found| (found.start, found.end, found.inner))
+        .collect()
 }
 
 /// What an expression's trimmed inside makes it (`classifyExpression`).
@@ -243,27 +222,17 @@ fn is_non_reference_character(c: char) -> bool {
 fn without_array_accessors(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let after = rest.get(open + 1..).unwrap_or_default();
-        let index_length = match after.find(']') {
-            Some(close) => {
-                let index = after.get(..close).unwrap_or_default();
-                let is_accessor = index == "last"
-                    || (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()));
-                is_accessor.then_some(close)
+    while let Some((before, after)) = rest.split_once('[') {
+        kept.push_str(before);
+        let digits = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        let after_index = after.strip_prefix("last").unwrap_or(digits);
+        rest = match after_index.strip_prefix(']') {
+            Some(after_accessor) if after_index.len() < after.len() => after_accessor,
+            _ => {
+                kept.push('[');
+                after
             }
-            None => None,
         };
-        match index_length {
-            Some(close) => {
-                kept.push_str(rest.get(..open).unwrap_or_default());
-                rest = after.get(close + 1..).unwrap_or_default();
-            }
-            None => {
-                kept.push_str(rest.get(..=open).unwrap_or_default());
-                rest = after;
-            }
-        }
     }
     kept.push_str(rest);
     kept
@@ -495,7 +464,10 @@ mod tests {
             "local.components.x.returnValues.items[last]"
         ));
         assert!(!looks_like_reference_path(" return 1; "));
-        assert!(!looks_like_reference_path("a[b]"));
+        assert!(looks_like_reference_path("list[12].tags[last][0]"));
+        for code in ["a[b]", "a[]", "a[1", "a[[1]", "a[1x]", "a[last1]"] {
+            assert!(!looks_like_reference_path(code), "{code}");
+        }
         assert!(!looks_like_reference_path("  "));
     }
 }
