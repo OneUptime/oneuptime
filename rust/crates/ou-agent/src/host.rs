@@ -48,11 +48,25 @@ mod mac_bsd;
 ))]
 mod mac_bsd_parsers;
 mod platform_parsers;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "windows",
+    test
+))]
+mod shared;
+#[cfg(target_os = "windows")]
+mod windows_answers;
+#[cfg(any(target_os = "windows", test))]
+mod windows_host;
 
 pub use collector::*;
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
 use mac_bsd::THIS_HOST;
 pub use platform_parsers::*;
+#[cfg(target_os = "windows")]
+use windows_answers::THIS_HOST;
 
 /// Header carrying the agent build version on verify & ingest requests.
 pub const AGENT_VERSION_HEADER: &str = "X-OneUptime-Agent-Version";
@@ -1279,3 +1293,5 @@ pub fn detect_linux_virtualization(
 mod mac_bsd_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;
