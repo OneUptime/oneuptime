@@ -121,7 +121,7 @@ Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, 
 
 Jede Stunde durchsucht OneUptime die Metriken, die Ihre Dienste in der letzten Stunde gesendet haben, nach solchen, die zu viele Werte erfassen, nach Histogrammen, deren Buckets nicht passen, und nach ausgelasteten Diensten, die keine Metriken für ihre Anfragen senden. Seine Befunde legt es mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
-OneUptime liest die 10 Metriken genau, für die Ihre Dienste in der Stunde die meisten Datenpunkte gesendet haben, jede mit mindestens 1.000 davon, und legt vier Arten von Befunden an:
+Jede Stunde liest OneUptime bis zu 10 der Metriken genau, für die Ihre Dienste mindestens 1.000 Datenpunkte gesendet haben, und legt vier Arten von Befunden an:
 
 | Befund | Wann OneUptime ihn anlegt | Der Pull Request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime liest die 10 Metriken genau, für die Ihre Dienste in der Stunde die m
 | **Falsche Histogramm-Buckets** | Eine dieser Metriken ist ein Histogramm, das 1.000 oder mehr Werte erfasst hat, und 90 % oder mehr davon fielen in seinen kleinsten Bucket oder über seinen größten, oder es hat keine Buckets, sodass sich seine Perzentile nicht unterscheiden lassen. | Gibt dem Histogramm Buckets, die zu seinen Werten passen, oder korrigiert seine Einheit. |
 | **Fehlende Metriken** | Ein Dienst hat in der Stunde 1.000 oder mehr Spans gesendet und noch nie eine Metrik. | Ergänzt die Anzahl der Anfragen, die Fehler und die Dauer seiner meistgenutzten Vorgänge als Metriken. |
 | **Fehlende Anfragemetriken** | Ein Dienst hat in der Stunde 1.000 oder mehr Spans und auch Metriken gesendet, aber noch nie eine Anfragemetrik für die HTTP-Anfragen, RPC-Aufrufe oder Nachrichten, die er verarbeitet, etwa `http.server.request.duration`. | Ergänzt diese Anfragemetriken mit der OpenTelemetry-Instrumentierung seines Frameworks. |
+
+Haben mehr Metriken so viele Datenpunkte, geht es in den nächsten Stunden mit denen weiter, die am längsten nicht gelesen wurden, und eine noch nicht gelesene Metrik kommt zuerst. Metriken, deren Namen sich nur in einer ID unterscheiden, werden als eine gelesen. **Fehlende Metriken** und **Fehlende Anfragemetriken** werden jeweils für bis zu drei Dienste pro Stunde angelegt, und in den nächsten Stunden geht es mit den übrigen weiter.
 
 Ein Befund speichert nie die Werte eines Attributs: nur den Namen des Attributs, wie viele Werte es hatte und wie sie aussehen.
 

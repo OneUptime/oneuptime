@@ -49,7 +49,7 @@ use crate::ai_rules::{
 use crate::code_task::access::Repository;
 use crate::code_task::telemetry_ai::{count_automatic_fixes_today, oneuptime_gate_props};
 use crate::code_task::CodeTaskApiState;
-use crate::insight_scan::turns::StillFound;
+use crate::insight_scan::turns::{turn_of_finding, StillFound};
 use crate::pipelines::{OpenPullRequestCap, OpenPullRequestCapDecision};
 use crate::telemetry_ai::lanes::{
     FixVerdict, TelemetryAiLane, TELEMETRY_AI_LANES, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
@@ -344,14 +344,17 @@ struct WaitingProblem {
 }
 
 /// The open problems of the types `$2` still being found, with no fix yet: last found since
-/// `$3`, or, in one of the services `$4`, since the time at its place in `$5`.
-const WITHOUT_FIX: &str = r#"i."projectId" = $1 AND i."insightType" = ANY($2)
+/// `$3`, or, those found in one of the turns `$4`, since the time at its place in `$5`.
+fn without_fix() -> String {
+    format!(
+        r#"i."projectId" = $1 AND i."insightType" = ANY($2)
               AND i.status IN ('ActionRequired', 'FixOpened') AND i."fixAiRunId" IS NULL
               AND i."lastSeenAt" >= COALESCE(
-                    (SELECT waited.since
-                       FROM UNNEST($4::uuid[], $5::timestamptz[]) AS waited("serviceId", since)
-                      WHERE waited."serviceId" = i."telemetryServiceId"), $3)
-              AND i."deletedAt" IS NULL"#;
+                    ($5::timestamptz[])[array_position($4::text[], {})], $3)
+              AND i."deletedAt" IS NULL"#,
+        turn_of_finding()
+    )
+}
 
 fn insight_types_of(lane: TelemetryAiLane) -> Vec<String> {
     lane.definition()
@@ -371,7 +374,8 @@ async fn count_waiting_problems(
 ) -> Result<i64, sqlx::Error> {
     let (waited, since) = still_found.waited(lane, now);
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM "AIInsight" i WHERE {WITHOUT_FIX}"#
+        r#"SELECT COUNT(*) FROM "AIInsight" i WHERE {}"#,
+        without_fix()
     )))
     .bind(project_id)
     .bind(insight_types_of(lane))
@@ -403,10 +407,11 @@ async fn waiting_problems(
              FROM "AIInsight" i
              LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
                                    AND s."deletedAt" IS NULL
-            WHERE {WITHOUT_FIX}
+            WHERE {}
             ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
                      i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
-            LIMIT $6 OFFSET $7"#
+            LIMIT $6 OFFSET $7"#,
+        without_fix()
     )))
     .bind(project_id)
     .bind(insight_types_of(lane))

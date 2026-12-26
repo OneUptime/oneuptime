@@ -121,7 +121,7 @@ Het tabblad **Inzichten** telt de metrieken in een tijdsbereik: **Actieve metrie
 
 Elk uur doorzoekt OneUptime de metrieken die uw services in het afgelopen uur hebben verstuurd op metrieken die te veel waarden vastleggen, histogrammen waarvan de buckets niet passen en drukke services die geen metrieken voor hun verzoeken versturen. Wat het vindt, legt het vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
-OneUptime leest de 10 metrieken waarvoor uw services in dat uur de meeste datapunten verstuurden nauwkeurig, elk met minstens 1.000 datapunten, en legt vier soorten bevindingen vast:
+Elk uur leest OneUptime tot 10 van de metrieken grondig waarvoor uw services minstens 1.000 datapunten verstuurden, en legt vier soorten bevindingen vast:
 
 | Bevinding | Wanneer OneUptime die vastlegt | De pull request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime leest de 10 metrieken waarvoor uw services in dat uur de meeste datapu
 | **Verkeerde histogram-buckets** | Een van die metrieken is een histogram dat 1.000 of meer waarden vastlegde, waarvan 90% of meer in de kleinste bucket viel of boven de grootste, of het heeft geen buckets, zodat de percentielen niet van elkaar te onderscheiden zijn. | Geeft het histogram buckets die bij de waarden passen, of corrigeert de eenheid. |
 | **Ontbrekende metrieken** | Een service verstuurde in het uur 1.000 of meer spans en heeft nog nooit een metriek verstuurd. | Voegt het aantal verzoeken, de fouten en de duur van de drukste bewerkingen toe als metrieken. |
 | **Ontbrekende verzoekmetrieken** | Een service verstuurde in het uur 1.000 of meer spans, en ook metrieken, maar heeft nog nooit een verzoekmetriek verstuurd voor de HTTP-verzoeken, RPC-aanroepen of berichten die ze afhandelt, zoals `http.server.request.duration`. | Voegt die verzoekmetrieken toe, met de OpenTelemetry-instrumentatie van haar framework. |
+
+Hebben meer metrieken zoveel datapunten, dan gaan de volgende uren verder met de metrieken die het langst geleden zijn gelezen, en een metriek die nog niet is gelezen komt eerst. Metrieken waarvan de namen alleen in een ID verschillen, worden als één gelezen. **Ontbrekende metrieken** en **Ontbrekende verzoekmetrieken** worden elk voor hoogstens drie services per uur vastgelegd, en de volgende uren gaan verder met de andere.
 
 Een bevinding slaat nooit de waarden van een attribuut op: alleen de naam van het attribuut, hoeveel waarden het kreeg en hoe ze eruitzien.
 

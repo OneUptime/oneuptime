@@ -108,11 +108,46 @@ fn a_service_past_a_gate_now_and_then_is_not_new_each_time() {
     }
 }
 
+/// Each of a service's metrics takes a turn of its own; those named with an ID take one together.
+#[test]
+fn a_metric_takes_a_turn_of_its_own() {
+    let service = "7E570000-0000-4000-8000-00000000000A";
+    let turn = |metric: &str| turn_of(service, Some(metric));
+    assert_eq!(turn_of(service, None), service.to_lowercase());
+    assert_eq!(turn("job.1041.size"), turn("Job.2077.size"));
+    let names = ["job.size", "job.1041.size", "job.length"];
+    let turns: HashSet<String> = names.map(turn).into_iter().collect();
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert!(!turns.contains(&turn_of(service, None)));
+}
+
+/// What no look has read and has no finding is not remembered: a service whose metrics have new
+/// names every hour leaves nothing behind.
+#[test]
+fn only_what_was_read_or_has_a_finding_is_remembered() {
+    let mut turns = Turns {
+        with_findings: HashSet::from(["known".to_string()]),
+        ..Turns::new(TelemetryAiLane::Metric)
+    };
+    turns.note(
+        at(0),
+        &[gate(&["read", "known", "waits"], 1)],
+        &read(&["read"]),
+        false,
+    );
+    let remembered: Vec<&String> = turns.remembered.services.keys().collect();
+    assert_eq!(remembered, ["known", "read"]);
+    assert_eq!(
+        turns.whose_turn(&[gate(&["read", "known", "waits"], 3)]),
+        ["waits", "known", "read"]
+    );
+}
+
 #[tokio::test]
 async fn a_look_that_left_a_service_waiting_does_not_say_its_problem_is_gone() {
     let lane = TelemetryAiLane::Trace;
-    let (waits, comes) = (Uuid::from_u128(1), Uuid::from_u128(2));
-    let (first, second) = (waits.to_string(), comes.to_string());
+    let (first, second) = ("waits".to_string(), "comes".to_string());
+    let (waits, comes) = (Some(first.as_str()), Some(second.as_str()));
     let gates = [gate(&[&first, &second], 1)];
     let cache = LocalCacheBackend::new(10);
 
@@ -125,18 +160,15 @@ async fn a_look_that_left_a_service_waiting_does_not_say_its_problem_is_gone() {
     turns.keep(&cache, PROJECT_ID).await;
     let still_found = StillFound::load(&cache, PROJECT_ID).await;
     // Where the last looks came, and for all that no look remembers, it is the last two looks.
-    assert_eq!(still_found.since(lane, Some(comes), at(5)), at(3));
+    assert_eq!(still_found.since(lane, comes, at(5)), at(3));
     assert_eq!(still_found.since(lane, None, at(5)), at(3));
-    assert_eq!(
-        still_found.since(TelemetryAiLane::Log, Some(waits), at(5)),
-        at(3)
-    );
-    assert_eq!(StillFound::default().since(lane, Some(waits), at(5)), at(3));
+    assert_eq!(still_found.since(TelemetryAiLane::Log, waits, at(5)), at(3));
+    assert_eq!(StillFound::default().since(lane, waits, at(5)), at(3));
     // Where they did not, what the first look found is still being found.
-    assert!(still_found.since(lane, Some(waits), at(5)) <= at(0));
+    assert!(still_found.since(lane, waits, at(5)) <= at(0));
     let (services, since) = still_found.waited(lane, at(5));
-    assert_eq!(services, [waits]);
-    assert_eq!(since, [still_found.since(lane, Some(waits), at(5))]);
+    assert_eq!(services, std::slice::from_ref(&first));
+    assert_eq!(since, [still_found.since(lane, waits, at(5))]);
     assert!(still_found.waited(TelemetryAiLane::Log, at(5)).0.is_empty());
 
     // Two looks that came without finding it say it is gone; one does not.
@@ -144,7 +176,7 @@ async fn a_look_that_left_a_service_waiting_does_not_say_its_problem_is_gone() {
         turns.note(at(hour), &gates, &read(&[&first]), false);
         turns.keep(&cache, PROJECT_ID).await;
         let still_found = StillFound::load(&cache, PROJECT_ID).await;
-        let since = still_found.since(lane, Some(waits), at(hour));
+        let since = still_found.since(lane, waits, at(hour));
         assert_eq!(since <= at(0), is_found, "look {hour}: {since}");
     }
 }
@@ -209,8 +241,8 @@ async fn a_service_whose_finding_was_past_the_cap_comes_first_again() -> Result<
 
     // An exception's insight has no turns to take.
     let past_cap = [
-        ("NewException", Uuid::from_u128(1)),
-        ("TraceSlowOperation", Uuid::from_u128(3)),
+        ("NewException", ids[0].clone()),
+        ("TraceSlowOperation", ids[2].clone()),
     ];
     come_first(&cache, PROJECT_ID, &past_cap).await;
     turns.remembered = Remembered::load(&cache, PROJECT_ID, lane).await;

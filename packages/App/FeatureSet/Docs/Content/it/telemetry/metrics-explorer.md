@@ -121,7 +121,7 @@ La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche at
 
 Ogni ora OneUptime esamina le metriche che i vostri servizi hanno inviato nell'ultima ora alla ricerca di quelle che registrano troppi valori, di istogrammi i cui bucket non sono adatti e di servizi molto usati che non inviano metriche per le loro richieste. Registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
-OneUptime legge con attenzione le 10 metriche per cui i vostri servizi hanno inviato più punti dati nell'ora, ciascuna con almeno 1.000 punti, e registra quattro tipi di rilevamento:
+Ogni ora OneUptime legge a fondo fino a 10 delle metriche per cui i vostri servizi hanno inviato almeno 1.000 punti dati, e registra quattro tipi di rilevamento:
 
 | Rilevamento | Quando OneUptime lo registra | La pull request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime legge con attenzione le 10 metriche per cui i vostri servizi hanno inv
 | **Bucket dell'istogramma errati** | Una di queste metriche è un istogramma che ha registrato 1.000 o più valori, e il 90% o più è caduto nel suo bucket più piccolo o sopra il più grande, oppure non ha bucket, così i suoi percentili non si possono distinguere. | Dà all'istogramma bucket adatti ai suoi valori, o ne corregge l'unità. |
 | **Metriche mancanti** | Un servizio ha inviato 1.000 o più span nell'ora e non ha mai inviato una metrica. | Aggiunge come metriche il numero di richieste, gli errori e la durata delle sue operazioni più usate. |
 | **Metriche delle richieste mancanti** | Un servizio ha inviato 1.000 o più span nell'ora, e anche metriche, ma non ha mai inviato una metrica delle richieste per le richieste HTTP, le chiamate RPC o i messaggi che gestisce, come `http.server.request.duration`. | Aggiunge quelle metriche delle richieste, con la strumentazione OpenTelemetry del suo framework. |
+
+Se più metriche hanno così tanti punti dati, le ore successive proseguono con quelle lette da più tempo, e una metrica non ancora letta viene per prima. Le metriche i cui nomi differiscono solo per un ID sono lette come una sola. **Metriche mancanti** e **Metriche delle richieste mancanti** sono registrate ciascuna per un massimo di tre servizi all'ora, e le ore successive proseguono con gli altri.
 
 Un rilevamento non memorizza mai i valori di un attributo: solo il nome dell'attributo, quanti valori ha assunto e che aspetto hanno.
 

@@ -121,7 +121,7 @@ Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärd
 
 Varje timme går OneUptime igenom mätvärdena som dina tjänster skickade under den senaste timmen efter sådana som registrerar för många värden, histogram vars buckets inte passar och hårt belastade tjänster som inte skickar några mätvärden för sina förfrågningar. Det den hittar registrerar den som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
-OneUptime läser noga de 10 mätvärden som dina tjänster skickade flest datapunkter för under timmen, vart och ett med minst 1 000 av dem, och registrerar fyra sorters fynd:
+Varje timme läser OneUptime noggrant upp till 10 av de mätvärden som dina tjänster skickade minst 1 000 datapunkter för, och registrerar fyra sorters fynd:
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime läser noga de 10 mätvärden som dina tjänster skickade flest datapu
 | **Fel histogram-buckets** | Ett av de mätvärdena är ett histogram som registrerade 1 000 eller fler värden, och 90 % eller fler av dem hamnade i dess minsta bucket eller över dess största, eller så har det inga buckets, så att dess percentiler inte går att skilja åt. | Ger histogrammet buckets som passar dess värden, eller rättar dess enhet. |
 | **Saknade mätvärden** | En tjänst skickade 1 000 eller fler spans under timmen och har aldrig skickat ett mätvärde. | Lägger till antalet förfrågningar, felen och varaktigheten för dess mest belastade operationer som mätvärden. |
 | **Saknade förfrågningsmätvärden** | En tjänst skickade 1 000 eller fler spans under timmen, och även mätvärden, men har aldrig skickat ett förfrågningsmätvärde för de HTTP-förfrågningar, RPC-anrop eller meddelanden den hanterar, till exempel `http.server.request.duration`. | Lägger till de förfrågningsmätvärdena med OpenTelemetry-instrumenteringen för dess ramverk. |
+
+Har fler mätvärden så många datapunkter fortsätter de följande timmarna med dem som lästes för längst sedan, och ett mätvärde som ännu inte har lästs kommer först. Mätvärden vars namn bara skiljer sig i ett ID läses som ett. **Saknade mätvärden** och **Saknade förfrågningsmätvärden** registreras vart och ett för upp till tre tjänster i timmen, och de följande timmarna fortsätter med de andra.
 
 Ett fynd lagrar aldrig ett attributs värden: bara attributets namn, hur många värden det fick och hur de ser ut.
 

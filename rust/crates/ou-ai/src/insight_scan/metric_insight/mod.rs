@@ -33,8 +33,8 @@ use serde_json::{json, Value};
 
 /// The window each look reads: one whole hour, as the hourly rollup holds it.
 pub const METRIC_INSIGHT_WINDOW_MINUTES: i64 = 60;
-/// How many of the hour's busiest metrics a look reads closely, and the fewest data points one
-/// needs in the hour to be read at all.
+/// How many of the hour's metrics a look reads closely, and the fewest data points one needs in
+/// the hour to be read at all.
 pub const METRIC_INSIGHT_METRICS_READ: usize = 10;
 pub const METRIC_INSIGHT_MIN_DATA_POINTS: f64 = 1000.0;
 /// High cardinality by an attribute: the fewest values one attribute must take in the hour.
@@ -55,11 +55,11 @@ pub const METRIC_INSIGHT_MAX_MISSING_REQUEST_METRICS_SERVICES: usize = 3;
 pub const METRIC_INSIGHT_SERVED_SPAN_SAMPLE_SIZE: u32 = 1000;
 pub const METRIC_INSIGHT_MIN_SERVED_SPANS: f64 = 100.0;
 pub const METRIC_INSIGHT_MAX_SERVED_SPAN_READS: usize = 6;
-/// The busy services the metric catalog is asked about on each look, the busiest first.
+/// The busy services the metric catalog is asked about on each look.
 pub const METRIC_INSIGHT_MAX_CATALOG_READS: usize = 20;
 /// The metrics a missing-request-metrics finding names of the ones it sent.
 pub const METRIC_INSIGHT_SENT_METRIC_NAMES: usize = 3;
-/// The findings kept of each service on each look.
+/// The new findings kept of each service on each look.
 pub const METRIC_INSIGHT_MAX_FINDINGS_PER_SERVICE: usize = 2;
 /// The name patterns a look reads, the most names first.
 pub const METRIC_INSIGHT_MAX_NAME_PATTERNS: usize = 20;
@@ -585,13 +585,13 @@ pub fn dominant_metric_value_shape(values: &[String]) -> MetricValueShape {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricVolumeReading {
     pub metric_name: String,
-    /// The primary entity it was sent for: a service's id, or another's.
+    /// The primary entity it was sent for: a service's id.
     pub service_id: String,
     pub data_point_count: f64,
 }
 
-/// `pickMetricsToRead`: the project's own services' busiest metrics of the hour, with enough data
-/// points, busiest first.
+/// `pickMetricsToRead`: the project's own services' metrics of the hour with enough data points to
+/// be read closely, busiest first. They take turns ([`super::turns`]).
 pub fn pick_metrics_to_read(
     readings: &[MetricVolumeReading],
     service_ids: &HashSet<String>,
@@ -618,7 +618,6 @@ pub fn pick_metrics_to_read(
             .then_with(|| a.metric_name.cmp(&b.metric_name))
             .then_with(|| a.service_id.cmp(&b.service_id))
     });
-    kept.truncate(METRIC_INSIGHT_METRICS_READ);
     kept
 }
 

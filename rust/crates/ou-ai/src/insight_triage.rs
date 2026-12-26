@@ -42,7 +42,7 @@ use crate::code_task::present::utf16_prefix;
 use crate::code_task::stack_repository::{candidate_paths, merge_candidate_paths};
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
-use crate::insight_scan::turns::StillFound;
+use crate::insight_scan::turns::{turn_of_finding, StillFound};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
 use crate::investigation_engine::formatted_date;
 use crate::investigation_report::{did_not_finish, TERMINAL_RUN_STATUSES};
@@ -799,8 +799,9 @@ async fn untriaged_insights(
     now: DateTime<Utc>,
     offset: i64,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    let turn = turn_of_finding();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT i."_id", i."insightType", i."telemetryServiceId", i."firstSeenAt", i."lastSeenAt",
+        r#"SELECT i."_id", i."insightType", {turn} AS turn, i."firstSeenAt", i."lastSeenAt",
                   i."fingerprint", i."title", i."severity", i."occurrenceCount", i."evidence",
                   i."triageAiRunId" IS NOT NULL AS "isStarted", i."fixAiRunId" IS NOT NULL AS "hasFix",
                   EXISTS (SELECT 1 FROM "AIRun" r
@@ -965,9 +966,11 @@ async fn start_triages_of(
                 }
                 WorkedOnBy::Product(product) => {
                     let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
-                    let found_in: Option<Uuid> = insight.try_get("telemetryServiceId")?;
-                    let is_found = TelemetryAiLane::of_insight_type(&insight_type)
-                        .is_some_and(|lane| last_seen >= still_found.since(lane, found_in, now));
+                    let turn: Option<String> = insight.try_get("turn")?;
+                    let is_found =
+                        TelemetryAiLane::of_insight_type(&insight_type).is_some_and(|lane| {
+                            last_seen >= still_found.since(lane, turn.as_deref(), now)
+                        });
                     if is_started || !is_found {
                         continue;
                     }
