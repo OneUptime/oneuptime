@@ -23709,6 +23709,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "其資料離開資料主體所在的國家/地區：{{transfers}}。",
   "Its data stays in its people's countries.": "其資料留在資料主體所在的國家/地區。",
   "Its database failover takes five minutes; don't page for it.": "其資料庫容錯移轉需要五分鐘；不要為此呼叫值班人員。",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "它的資料庫未受監看，或重新監看後尚未讀取，因此 OneUptime 無法判斷該資料表是否新鮮。",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "其磁碟已配置了其大小的 {{percent}}：隨著磁碟成長，可能會將其占滿。",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "其磁碟的精簡配置已超出其大小：雖然尚未占滿，但隨著磁碟成長，可能會將其占滿。",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "它的引擎和端點、OneUptime 在哪裡發現它，以及它的引擎指標。",

@@ -23709,6 +23709,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "Its data leaves its people's countries: {{transfers}}.",
   "Its data stays in its people's countries.": "Its data stays in its people's countries.",
   "Its database failover takes five minutes; don't page for it.": "Its database failover takes five minutes; don't page for it.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "Its disks are allocated {{percent}} of its size: they can fill it as they grow.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "Its engine and endpoints, where OneUptime found it, and its engine metrics.",

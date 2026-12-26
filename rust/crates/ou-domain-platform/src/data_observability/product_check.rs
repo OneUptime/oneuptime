@@ -237,7 +237,8 @@ pub async fn find_products_page(
     }
     let ids: Vec<Uuid> = products.iter().map(|product| product.id).collect();
     let tables = sqlx::query(
-        r#"SELECT link."dataProductId", asset."_id", asset."lastChangedAt"
+        r#"SELECT link."dataProductId", asset."_id", asset."lastChangedAt",
+                  asset."lastCollectedAt" IS NOT NULL AS "isWatched"
            FROM "DataProductDataAsset" link
            JOIN "DataAsset" asset ON asset."_id" = link."dataAssetId" AND asset."deletedAt" IS NULL
            WHERE link."dataProductId" = ANY($1)
@@ -256,6 +257,7 @@ pub async fn find_products_page(
             .push(DataProductTable {
                 data_asset_id: asset_id.to_string(),
                 last_changed_at: opt_to_ms(row.try_get("lastChangedAt")?),
+                is_watched: row.try_get("isWatched")?,
             });
     }
     for product in &mut products {
