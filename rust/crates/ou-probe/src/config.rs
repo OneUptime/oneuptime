@@ -140,8 +140,9 @@ pub struct ProbeConfig {
     pub network_device_poll_concurrency: usize,
     /// Concurrent synthetic browser checks (`PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, default `4`).
     pub synthetic_max_concurrency: usize,
-    /// Bounded synthetic waiter queue (`PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE`, default `max(4, concurrency * 4)`).
-    pub synthetic_max_queue_size: usize,
+    /// Bounded synthetic waiter queue (`PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE`). When it is not
+    /// set, four for each check that runs at once.
+    pub synthetic_max_queue_size: Option<usize>,
     /// Synthetic monitor script timeout in ms (`PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS`, default `60_000`).
     pub synthetic_script_timeout_ms: u64,
     /// The most screenshot bytes one synthetic check keeps, over every browser and screen size
@@ -330,7 +331,7 @@ struct MonitoringSettings {
     ingest_max_queue_size: usize,
     network_device_poll_concurrency: usize,
     synthetic_max_concurrency: usize,
-    synthetic_max_queue_size: usize,
+    synthetic_max_queue_size: Option<usize>,
     synthetic_script_timeout_ms: u64,
     synthetic_max_screenshot_bytes_per_check: u64,
     custom_code_script_timeout_ms: u64,
@@ -399,14 +400,11 @@ fn parse_monitoring_settings(
     let default_synthetic_queue = i64::try_from(synthetic_max_concurrency.saturating_mul(4))
         .unwrap_or(16)
         .max(4);
-    let synthetic_max_queue_size = usize::try_from(env.parse_int(
-        "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",
-        default_synthetic_queue,
-        Some(1),
-        None,
-        warnings,
-    ))
-    .unwrap_or(16);
+    let queue_key = "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE";
+    let queue_size = env.parse_int(queue_key, default_synthetic_queue, Some(1), None, warnings);
+    let synthetic_max_queue_size = env
+        .get_non_empty(queue_key)
+        .and_then(|_| usize::try_from(queue_size).ok());
 
     // At most what a timer holds less the worker's time to start, as the TS probe's
     // MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS has it.
@@ -1572,7 +1570,7 @@ mod tests {
         assert_eq!(cfg.ingest_max_queue_size, 2000);
         assert_eq!(cfg.network_device_poll_concurrency, 25);
         assert_eq!(cfg.synthetic_max_concurrency, 4);
-        assert_eq!(cfg.synthetic_max_queue_size, 16);
+        assert_eq!(cfg.synthetic_max_queue_size, None);
         assert_eq!(cfg.synthetic_script_timeout_ms, 60_000);
         assert_eq!(
             cfg.synthetic_max_screenshot_bytes_per_check,
