@@ -975,3 +975,70 @@ async fn whoever_is_cleared_while_the_mail_server_is_away_is_emailed_later() -> 
     assert_eq!(sent_to(&h.mailbox, "member@acme.test").len(), 1);
     Ok(())
 }
+
+/// Somebody's settings go together with their sessions. So a clear that cannot end the sessions
+/// leaves that person to the next one, which also records them.
+#[tokio::test]
+async fn whoever_s_sessions_could_not_be_ended_is_cleared_by_the_next_clear() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = harness(&pool).await?;
+    let session = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken",
+               "refreshTokenExpiresAt", "isRevoked")
+           VALUES ($1, 1, $2, $3, now() + interval '1 day', false)"#,
+    )
+    .bind(session)
+    .bind(id(MEMBER)?)
+    .bind(session.to_string())
+    .execute(&pool)
+    .await?;
+    confirm(&h.app, &h.master).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true"#)
+        .execute(&pool)
+        .await?;
+    let clear_everyone = || {
+        send(
+            &h.app,
+            Method::POST,
+            "/api/global-config/saved-sign-in-settings/clear",
+            &h.master,
+            None,
+            Some(json!({})),
+        )
+    };
+
+    sqlx::query(
+        r#"ALTER TABLE "UserSession" ADD CONSTRAINT "ends_none"
+           CHECK (NOT "isRevoked") NOT VALID"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, body) = clear_everyone().await?;
+    assert!(status.is_server_error(), "{status} {body}");
+    assert!(password_of(&pool, MEMBER).await?.is_some());
+    sqlx::query(r#"ALTER TABLE "UserSession" DROP CONSTRAINT "ends_none""#)
+        .execute(&pool)
+        .await?;
+
+    let (status, body) = clear_everyone().await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(password_of(&pool, MEMBER).await?, None);
+    let is_ended: bool =
+        sqlx::query_scalar(r#"SELECT "isRevoked" FROM "UserSession" WHERE "_id" = $1"#)
+            .bind(session)
+            .fetch_one(&pool)
+            .await?;
+    assert!(is_ended);
+    let mut recorded: Vec<String> = h
+        .audit
+        .cleared
+        .lock()
+        .iter()
+        .map(|person| person.user_id.to_string())
+        .collect();
+    recorded.sort_unstable();
+    assert_eq!(recorded, [OWNER, MEMBER, SHARED, ELSEWHERE, INVITED]);
+    assert_eq!(queued_emails(&pool).await?.len(), 5);
+    Ok(())
+}
