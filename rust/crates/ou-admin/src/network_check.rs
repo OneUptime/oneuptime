@@ -426,9 +426,8 @@ impl NetworkCheckOptions {
         }
     }
 
-    /// The proxy a request to `target` goes through (`getProxyFor`): the one
-    /// every request takes, and for Twilio's API, as Twilio's client sends
-    /// them, `HTTP_PROXY` too when it is the only proxy set.
+    /// The proxy a request to `target` goes through (`getProxyFor`), by the
+    /// rule the client that sends it goes by: Twilio's has one of its own.
     fn proxy_for(&self, target: &NetworkCheckTarget) -> Result<Option<Url>, String> {
         let scheme = if target.is_tls { "https" } else { "http" };
         let url = Url::parse(&format!(
@@ -437,21 +436,12 @@ impl NetworkCheckOptions {
             target.port
         ))
         .map_err(|err| err.to_string())?;
-        let way = |url: &Url| {
-            let way = self.proxies.proxy_for(url);
-            way.map_err(|problem| problem.to_string())
+        let way = if is_twilio_host(target) {
+            self.proxies.proxy_for_twilio(&url)
+        } else {
+            self.proxies.proxy_for(&url)
         };
-        let mut proxy = way(&url)?;
-        if proxy.is_none() && target.is_tls && is_twilio_host(target) {
-            let twin = Url::parse(&format!(
-                "http://{}:{}",
-                url_host(&target.host),
-                target.port
-            ))
-            .map_err(|err| err.to_string())?;
-            proxy = way(&twin)?;
-        }
-        Ok(proxy)
+        way.map_err(|problem| problem.to_string())
     }
 }
 
@@ -1403,6 +1393,10 @@ mod tests {
                 .map(|u| describe_proxy(&u)),
             Some("proxy.corp:3128".to_string())
         );
+        // Twilio's own client never read the small spelling, and OneUptime's asks the same rule.
+        let small = ou_config::EnvSource::from_pairs([("http_proxy", "http://proxy.corp:3128")]);
+        let direct = NetworkCheckOptions::from_env(&small).proxy_for(&twilio_t);
+        assert!(matches!(direct, Ok(None)), "{direct:?}");
         let _ = roots_for(&twilio_t, &opts);
         Ok(())
     }
