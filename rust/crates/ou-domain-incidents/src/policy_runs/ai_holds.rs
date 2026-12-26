@@ -32,6 +32,7 @@ use crate::policy_runs::runs::hand_started_run_to_escalation;
 use crate::policy_runs::stuck::StuckIn;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_delivery_ledger::timing::{self, PageStartMoment};
 use ou_runtime::app_metrics::notification::PageStartKind;
@@ -346,6 +347,8 @@ pub struct ReviewAiHoldsDeps<'a> {
     pub pool: &'a PgPool,
     /// `PgService` used to create `IncidentStateTimeline` / `AlertStateTimeline` through hooks.
     pub service: &'a PgService,
+    /// Where a run's level is marked while it is paged.
+    pub cache: &'a dyn CacheBackend,
     /// On-call store for advancing escalation rules on hand-off, and telling the record's feed
     /// a held run started paging.
     pub oncall_store: Arc<dyn OnCallStore>,
@@ -916,9 +919,11 @@ async fn page_first_level(
         start: PageStartKind::PageStarted,
     };
     let run = run_id.to_string();
-    let paged =
-        timing::run_in_page_start(page_start, engine.start_first_level(&run, &taken_at, None))
-            .await;
+    let paged = timing::run_in_page_start(
+        page_start,
+        engine.start_first_level(&run, &taken_at, Some(deps.cache)),
+    )
+    .await;
     let Err(error) = paged else {
         return;
     };
@@ -1408,6 +1413,7 @@ mod tests {
             ReviewAiHoldsDeps {
                 pool: &pool,
                 service: &pg_service,
+                cache: &ou_cache::LocalCacheBackend::new(16),
                 oncall_store: Arc::clone(&oncall_store),
                 dispatcher: Arc::clone(&dispatcher),
                 run_message_config: &run_message_config,

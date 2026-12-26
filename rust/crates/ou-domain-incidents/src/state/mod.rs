@@ -695,11 +695,14 @@ impl IncidentsDomainState {
             Arc::clone(&incidents_store),
             Arc::clone(&clock),
         ));
-        let escalation_engine = Arc::new(crate::escalation::EscalationEngine::new(
-            Arc::clone(&oncall_store),
-            Arc::clone(&notification_dispatcher),
-            Arc::clone(&clock),
-        ));
+        let escalation_engine = Arc::new(
+            crate::escalation::EscalationEngine::new(
+                Arc::clone(&oncall_store),
+                Arc::clone(&notification_dispatcher),
+                Arc::clone(&clock),
+            )
+            .with_cache(Arc::clone(&shared.cache)),
+        );
         Arc::new(Self {
             auth_resolver,
             incidents_store,
