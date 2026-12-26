@@ -4,11 +4,7 @@
 //! people type as a command has tests of its own (`slack_commands_pg`).
 
 use chrono::{Duration, Utc};
-use ou_cache::redis_semaphore::Semaphore;
-use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
-use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
-use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -34,14 +30,7 @@ pub(crate) struct Record {
 impl OnCallWorld {
     /// What asks people to approve public notes, for the forms and the buttons of a chat.
     pub(crate) fn public_note_asks(&self) -> PublicNoteAsks {
-        let workers = self.workers();
-        let teller = ScheduleChangeTeller::new(
-            self.pool.clone(),
-            UserNotificationService::from_executor_deps(&workers),
-            Semaphore::in_process(),
-            PolicyChannels::from_executor_deps(&workers),
-        );
-        teller.public_note_asks().clone()
+        PublicNoteAsks::from_executor_deps(&self.workers())
     }
 
     /// An open record of each kind that has a card.
@@ -250,7 +239,7 @@ impl Chat {
     }
 
     /// What one person alone was told in a channel, the first first, once there are as many.
-    async fn whispered(&self, count: usize) -> TestResult<Vec<String>> {
+    pub(crate) async fn whispered(&self, count: usize) -> TestResult<Vec<String>> {
         let told = self.sent("chat.postEphemeral", count).await?;
         self.on_call.settle().await;
         assert_eq!(self.slack.sent("chat.postEphemeral").len(), count);
@@ -258,7 +247,7 @@ impl Chat {
     }
 
     /// Nobody was told anything alone, once everything behind the requests is done.
-    async fn is_quiet(&self) {
+    pub(crate) async fn is_quiet(&self) {
         self.on_call.settle().await;
         for method in ["chat.postEphemeral", "/answers"] {
             assert_eq!(self.slack.sent(method), Vec::<Value>::new(), "{method}");

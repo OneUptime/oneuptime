@@ -41,7 +41,8 @@ pub async fn sync_reaction_notes(
         posts,
         format!("{}/dashboard", deps.public_base_url()),
         product_name,
-    );
+    )
+    .with_public_note_approvals(deps.public_note_approvals.clone());
     let channels = notes.watched_channels().await.map_err(failed)?;
     let total = channels.len();
     let last = read_cursor(deps.cache.as_ref(), JOB).await;

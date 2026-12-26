@@ -1,47 +1,41 @@
-//! Notes saved from Microsoft Teams reactions (Node's `ReactionNoteSync` and
-//! `WorkspaceReactionNote`): a 📌 on a message in the channel OneUptime opened for an
-//! incident, an alert, an episode or a maintenance event saves the message as a private note
-//! on it, and a 📣 as a public one.
+//! Notes saved from Microsoft Teams reactions (Node's `ReactionNoteSync`): a 📌 on a message in
+//! the channel OneUptime opened for an incident, an alert, an episode or a maintenance event
+//! saves the message as a private note on it, and a 📣 as a public one
+//! ([`crate::chat_reaction_notes`]).
 //!
 //! Microsoft Teams tells a bot of reactions only on its own messages, so the messages of each
 //! record's channel are read from Microsoft Graph: of the records that are open, and of those
 //! changed in the last day.
 //!
-//! - A note is created as the person who reacted, by the Microsoft Teams account they
-//!   connected in the record's project, as every chat action is ([`crate::chat_members`]):
-//!   a member of the project now, neither they nor the project blocked, through `PgService`
-//!   with their props, so their permissions, private records, the plan and the approval of
-//!   public notes hold as if they had written it on the record's page. Which message it came
-//!   from and who wrote that are written by OneUptime itself, never taken from a request.
-//! - A reaction is handled once, however often it is read, and a message is saved once,
-//!   whoever reacts to it.
+//! - A reaction is handled once, however often it is read.
 //! - Somebody who may not add the note is told so in the thread; somebody whose account is
 //!   not connected is asked to connect it, once, and their message is saved by the next look
 //!   after they have. Nobody is told anything about a reaction more than 15 minutes old.
-//! - A private incident takes no public notes: a 📣 there saves a private one, and says so.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::AtomicCacheBackend;
 use ou_db_pg::workspace_messaging::WorkspaceType;
-use ou_db_pg::{find_table, CreateBy, DbError, PgService};
+use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_wire::ExceptionCode;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::chat_members::{
-    assert_may_create, member_in_project, read_as_member, ChatMember, ChatRecordKind, ChatRefusal,
-    ChatWorkspace,
+use crate::chat_members::{member_in_project, ChatRefusal, ChatWorkspace};
+use crate::chat_reaction_notes::{
+    clean_name, MessagePlace, NoteAsked, NoteKind, NoteRecord, ReactionNotes, ReadMessage,
+    RecordKind, Saving,
 };
+use crate::chat_reader::server_address;
+use crate::public_note_approval::PublicNoteApprovalPresses;
 use crate::teams::MicrosoftTeamsClient;
-use crate::teams_message_markdown::{author, posted_at, read_time, to_markdown};
+use crate::teams_message_markdown::{author, posted_at, read, read_time};
 use crate::workspace_bot_posts::WorkspaceBotPosts;
 use crate::workspace_connection::ProjectAuth;
 use crate::workspace_user_groups::teams::installed_teams;
@@ -52,14 +46,8 @@ const CLAIM_NAMESPACE: &str = "microsoft-teams-reaction-note";
 /// A reaction whose person was asked to connect their account (`PROMPT_NAMESPACE`).
 const PROMPT_NAMESPACE: &str = "microsoft-teams-reaction-note-prompt";
 
-/// A message being saved now, from any workspace (`SAVE_CLAIM_NAMESPACE`).
-const SAVE_CLAIM_NAMESPACE: &str = "workspace-reaction-note-save";
-
 /// How long a reaction is remembered as handled: longer than one is looked at.
 const CLAIM_TTL: Duration = Duration::from_secs(2 * 24 * 60 * 60);
-
-/// How long saving one note may take (`SAVE_CLAIM_TTL_IN_SECONDS`).
-const SAVE_CLAIM_TTL: Duration = Duration::from_secs(60);
 
 /// Reactions older than this are left alone (`REACTION_MAX_AGE_IN_MINUTES`).
 const REACTION_MAX_AGE_HOURS: i64 = 24;
@@ -75,207 +63,13 @@ const RECENTLY_UPDATED_HOURS: i64 = 24;
 /// (`MAX_RESOURCES_PER_TYPE`).
 const MAX_RECORDS_PER_KIND: i64 = 50;
 
-/// The longest name of who wrote a message that is kept
-/// (`SAVED_CHAT_MESSAGE_AUTHOR_NAME_MAX_LENGTH`).
-const AUTHOR_NAME_MAX_LENGTH: usize = 100;
-
-/// What a reaction saves a message as (`WorkspaceNoteType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoteKind {
-    /// A private note, on the record's page alone.
-    Private,
-    /// A public note, on the status page.
-    Public,
-}
-
-impl NoteKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Private => "private",
-            Self::Public => "public",
-        }
-    }
-}
-
-/// A record whose channel is looked at (`WorkspaceNoteResourceType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordKind {
-    Incident,
-    Alert,
-    ScheduledMaintenance,
-    IncidentEpisode,
-    AlertEpisode,
-}
-
-/// Where a kind of record is kept, and what it is called.
-struct RecordTables {
-    table: &'static str,
-    state_table: &'static str,
-    state_column: &'static str,
-    private_note_table: &'static str,
-    /// None for a record that has no public notes.
-    public_note_table: Option<&'static str>,
-    /// The notes' column for the record.
-    note_column: &'static str,
-    number_column: &'static str,
-    number_with_prefix_column: &'static str,
-    /// Whether the record can be private, and then takes no public notes.
-    can_be_private: bool,
-    /// Its name in a sentence, and at the start of one.
-    noun: &'static str,
-    label: &'static str,
-    /// Where it opens in the Dashboard, after the project.
-    path: &'static str,
-}
-
-impl RecordKind {
-    /// Every kind, in Node's order.
-    pub const ALL: [Self; 5] = [
-        Self::Incident,
-        Self::Alert,
-        Self::ScheduledMaintenance,
-        Self::IncidentEpisode,
-        Self::AlertEpisode,
-    ];
-
-    const fn tables(self) -> RecordTables {
-        match self {
-            Self::Incident => RecordTables {
-                table: "Incident",
-                state_table: "IncidentState",
-                state_column: "currentIncidentStateId",
-                private_note_table: "IncidentInternalNote",
-                public_note_table: Some("IncidentPublicNote"),
-                note_column: "incidentId",
-                number_column: "incidentNumber",
-                number_with_prefix_column: "incidentNumberWithPrefix",
-                can_be_private: true,
-                noun: "incident",
-                label: "Incident",
-                path: "incidents",
-            },
-            Self::Alert => RecordTables {
-                table: "Alert",
-                state_table: "AlertState",
-                state_column: "currentAlertStateId",
-                private_note_table: "AlertInternalNote",
-                public_note_table: None,
-                note_column: "alertId",
-                number_column: "alertNumber",
-                number_with_prefix_column: "alertNumberWithPrefix",
-                can_be_private: false,
-                noun: "alert",
-                label: "Alert",
-                path: "alerts",
-            },
-            Self::ScheduledMaintenance => RecordTables {
-                table: "ScheduledMaintenance",
-                state_table: "ScheduledMaintenanceState",
-                state_column: "currentScheduledMaintenanceStateId",
-                private_note_table: "ScheduledMaintenanceInternalNote",
-                public_note_table: Some("ScheduledMaintenancePublicNote"),
-                note_column: "scheduledMaintenanceId",
-                number_column: "scheduledMaintenanceNumber",
-                number_with_prefix_column: "scheduledMaintenanceNumberWithPrefix",
-                can_be_private: false,
-                noun: "maintenance event",
-                label: "Scheduled Maintenance",
-                path: "scheduled-maintenance-events",
-            },
-            Self::IncidentEpisode => RecordTables {
-                table: "IncidentEpisode",
-                state_table: "IncidentState",
-                state_column: "currentIncidentStateId",
-                private_note_table: "IncidentEpisodeInternalNote",
-                public_note_table: None,
-                note_column: "incidentEpisodeId",
-                number_column: "episodeNumber",
-                number_with_prefix_column: "episodeNumberWithPrefix",
-                can_be_private: true,
-                noun: "incident episode",
-                label: "Incident Episode",
-                path: "incidents/episodes",
-            },
-            Self::AlertEpisode => RecordTables {
-                table: "AlertEpisode",
-                state_table: "AlertState",
-                state_column: "currentAlertStateId",
-                private_note_table: "AlertEpisodeInternalNote",
-                public_note_table: None,
-                note_column: "alertEpisodeId",
-                number_column: "episodeNumber",
-                number_with_prefix_column: "episodeNumberWithPrefix",
-                can_be_private: false,
-                noun: "alert episode",
-                label: "Alert Episode",
-                path: "alerts/episodes",
-            },
-        }
-    }
-
-    /// The record as a chat action names it.
-    const fn chat_kind(self) -> ChatRecordKind {
-        match self {
-            Self::Incident => ChatRecordKind::Incident,
-            Self::Alert => ChatRecordKind::Alert,
-            Self::ScheduledMaintenance => ChatRecordKind::ScheduledMaintenance,
-            Self::IncidentEpisode => ChatRecordKind::IncidentEpisode,
-            Self::AlertEpisode => ChatRecordKind::AlertEpisode,
-        }
-    }
-
-    /// The table of the record's notes of `kind`; none when it has none (`supportsNoteType`).
-    const fn note_table(self, kind: NoteKind) -> Option<&'static str> {
-        match kind {
-            NoteKind::Private => Some(self.tables().private_note_table),
-            NoteKind::Public => self.tables().public_note_table,
-        }
-    }
-}
-
-/// What a reaction saves the message as (`WorkspaceNoteReactionUtil.getNoteType`), by its
-/// character or its name, with or without the colons, the skin tone or the code point
-/// Microsoft Teams writes it with; none for any other reaction.
-pub fn note_kind_of(reaction: &Value) -> Option<NoteKind> {
+/// What a reaction saves the message as, by its character or else by its name; none for any other
+/// reaction.
+fn note_kind_of(reaction: &Value) -> Option<NoteKind> {
     ["reactionType", "displayName"]
         .into_iter()
         .filter_map(|key| reaction.get(key).and_then(Value::as_str))
-        .find_map(note_kind_of_name)
-}
-
-fn note_kind_of_name(value: &str) -> Option<NoteKind> {
-    let plain: String = value
-        .chars()
-        .filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}'))
-        .collect();
-    match plain.trim() {
-        "📌" | "📍" => return Some(NoteKind::Private),
-        "📣" | "📢" | "🗣" => return Some(NoteKind::Public),
-        _ => {}
-    }
-    let lower = plain.trim().to_lowercase();
-    let name = lower.trim_matches(':');
-    let mut words: Vec<&str> = name
-        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
-        .filter(|word| !word.is_empty())
-        .collect();
-    // "1f4cc_pushpin": the code point first.
-    while words.len() > 1
-        && (4..=6).contains(&words[0].len())
-        && words[0].bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        words.remove(0);
-    }
-    match words.join("_").as_str() {
-        "pushpin" | "round_pushpin" | "pin" => Some(NoteKind::Private),
-        "mega"
-        | "loudspeaker"
-        | "megaphone"
-        | "announcement"
-        | "speaking_head_in_silhouette"
-        | "speaking_head" => Some(NoteKind::Public),
-        _ => None,
-    }
+        .find_map(NoteKind::of_reaction)
 }
 
 /// A channel OneUptime opened for a record (`MicrosoftTeamsWatchedChannel`).
@@ -293,6 +87,14 @@ impl WatchedChannel {
     /// By which a job that takes the channels in turn keeps its place.
     pub fn key(&self) -> String {
         format!("{}/{}", self.project_id, self.channel_id)
+    }
+
+    const fn record(&self) -> NoteRecord {
+        NoteRecord {
+            project_id: self.project_id,
+            kind: self.kind,
+            id: self.record_id,
+        }
     }
 }
 
@@ -410,6 +212,8 @@ pub struct MicrosoftTeamsReactionNotes {
     dashboard_url: String,
     /// The product's name, as people read it.
     product_name: String,
+    /// Who knows whom a public note waits for.
+    approvals: Option<Arc<dyn PublicNoteApprovalPresses>>,
 }
 
 impl fmt::Debug for MicrosoftTeamsReactionNotes {
@@ -419,17 +223,6 @@ impl fmt::Debug for MicrosoftTeamsReactionNotes {
             .field("dashboard_url", &self.dashboard_url)
             .finish_non_exhaustive()
     }
-}
-
-/// Whether an error is a refusal a person is told, rather than something passing
-/// (`getRefusalMessage`).
-fn is_refusal(error: &DbError) -> bool {
-    matches!(
-        error.exception_code(),
-        ExceptionCode::NotAuthorizedException
-            | ExceptionCode::BadDataException
-            | ExceptionCode::PaymentRequiredException
-    )
 }
 
 fn failed(error: impl fmt::Display) -> String {
@@ -455,6 +248,26 @@ impl MicrosoftTeamsReactionNotes {
             posts,
             dashboard_url: dashboard_url.into(),
             product_name: product_name.into(),
+            approvals: None,
+        }
+    }
+
+    /// Lets the confirmation of a public note that has to be approved say whom it waits for.
+    #[must_use]
+    pub fn with_public_note_approvals(
+        mut self,
+        approvals: Option<Arc<dyn PublicNoteApprovalPresses>>,
+    ) -> Self {
+        self.approvals = approvals;
+        self
+    }
+
+    fn notes(&self) -> ReactionNotes<'_> {
+        ReactionNotes {
+            pool: &self.pool,
+            service: &self.service,
+            base_url: server_address(&self.dashboard_url).unwrap_or_default(),
+            approvals: self.approvals.as_deref(),
         }
     }
 
@@ -541,7 +354,7 @@ impl MicrosoftTeamsReactionNotes {
                          AND r."postUpdatesToWorkspaceChannels" @> '[{{"workspaceType": "MicrosoftTeams"}}]'::jsonb
                          AND {which}
                        ORDER BY r."createdAt" DESC LIMIT $3"#,
-                    table = tables.table,
+                    table = kind.chat_kind().table(),
                 );
                 let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(project_id)
@@ -678,12 +491,19 @@ impl MicrosoftTeamsReactionNotes {
         reaction: &NoteReaction,
         now: DateTime<Utc>,
     ) -> Result<Outcome, String> {
-        let kind = self.saved_as(channel, reaction.asked).await?;
-        let Some(note_table) = channel.kind.note_table(kind) else {
-            return Ok(Outcome::NotSupported);
+        let (notes, record) = (self.notes(), channel.record());
+        let note = NoteAsked {
+            record,
+            message: MessagePlace {
+                workspace: WorkspaceType::MicrosoftTeams,
+                channel_id: &channel.channel_id,
+                message_id: &reaction.message_id,
+            },
+            asked: reaction.asked,
+            kind: notes.saved_as(record, reaction.asked).await?,
         };
         // Somebody else's reaction saved it already.
-        if self.has_note(channel, note_table, reaction).await? {
+        if notes.has_note(&note).await? {
             return Ok(Outcome::AlreadySaved);
         }
         let is_fresh = reaction.reacted_at >= now - ChronoDuration::minutes(NOTICE_MAX_AGE_MINUTES);
@@ -700,31 +520,33 @@ impl MicrosoftTeamsReactionNotes {
         )
         .await
         {
-            Ok(member) => {
-                self.save(channel, reaction, kind, note_table, &member, now)
-                    .await?
-            }
+            Ok(member) => match notes.may_add(&member, &note).await {
+                Ok(()) => {
+                    let message = said_in(&reaction.message);
+                    let claims = Some(self.claims.as_ref());
+                    notes.save(&member, &note, &message, claims).await?
+                }
+                Err(refusal) => Saving::refused(refusal, workspace)?,
+            },
             Err(ChatRefusal::NotConnected) => {
                 if is_fresh {
-                    self.ask_to_connect(auth, channel, reaction, kind).await;
+                    self.ask_to_connect(auth, channel, reaction, &note).await;
                 }
                 return Ok(Outcome::NotLinked);
             }
-            Err(refusal) => refused(refusal)?,
+            Err(refusal) => Saving::refused(refusal, workspace)?,
         };
         let outcome = match &saved {
-            Saving::Saved { .. } => Outcome::Saved,
+            Saving::Saved(_) => Outcome::Saved,
             Saving::Duplicate => Outcome::AlreadySaved,
             Saving::Refused(_) => Outcome::Refused,
             Saving::NothingToSave(_) => Outcome::NothingToSave,
         };
         match saved {
             // The note is saved whatever becomes of its confirmation.
-            Saving::Saved { is_held } => {
-                let text = self
-                    .confirmation(channel, reaction.asked, kind, is_held)
-                    .await;
-                self.reply(auth, channel, &reaction.thread_id, &text).await;
+            Saving::Saved(confirmation) => {
+                let text = confirmation.as_str();
+                self.reply(auth, channel, &reaction.thread_id, text).await;
             }
             Saving::Refused(why) | Saving::NothingToSave(why) if is_fresh => {
                 let markdown = FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(&why)]);
@@ -736,291 +558,6 @@ impl MicrosoftTeamsReactionNotes {
         Ok(outcome)
     }
 
-    /// What a reaction is saved as (`getNoteTypeSavedAs`): a 📣 on a private record saves a
-    /// private note.
-    async fn saved_as(
-        &self,
-        channel: &WatchedChannel,
-        asked: NoteKind,
-    ) -> Result<NoteKind, String> {
-        let tables = channel.kind.tables();
-        if asked != NoteKind::Public || !tables.can_be_private {
-            return Ok(asked);
-        }
-        let sql = format!(
-            r#"SELECT COALESCE("isPrivate", FALSE) FROM "{}" WHERE "_id" = $1"#,
-            tables.table
-        );
-        // A record that cannot be found is nobody's to publish on.
-        let is_private: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(channel.record_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed)?
-            .unwrap_or(true);
-        Ok(if is_private { NoteKind::Private } else { asked })
-    }
-
-    /// Whether the message is saved as a note of the record already (`hasNote`). A note this
-    /// server saved before it kept Node's key is known by the message it names.
-    async fn has_note(
-        &self,
-        channel: &WatchedChannel,
-        note_table: &str,
-        reaction: &NoteReaction,
-    ) -> Result<bool, String> {
-        let sql = format!(
-            r#"SELECT EXISTS (
-                SELECT 1 FROM "{note_table}"
-                WHERE "{}" = $1 AND "deletedAt" IS NULL
-                  AND ("postedFromSlackMessageId" = $2
-                    OR ("savedFromChatMessage"->>'channelId' = $3 AND "savedFromChatMessage"->>'messageId' = $4)))"#,
-            channel.kind.tables().note_column
-        );
-        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(channel.record_id)
-            .bind(source_message_key(
-                &channel.channel_id,
-                &reaction.message_id,
-            ))
-            .bind(&channel.channel_id)
-            .bind(&reaction.message_id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(failed)
-    }
-
-    /// Saves the message as a note by `member`, after the same checks their own note has
-    /// (`WorkspaceActionAuthorization.authorize`): that they may add such a note, and may read
-    /// the record, in the words a chat action is refused with.
-    async fn save(
-        &self,
-        channel: &WatchedChannel,
-        reaction: &NoteReaction,
-        kind: NoteKind,
-        note_table: &'static str,
-        member: &ChatMember,
-        now: DateTime<Utc>,
-    ) -> Result<Saving, String> {
-        let tables = channel.kind.tables();
-        let Some(notes) = find_table(note_table) else {
-            return Err(format!("the schema has no table {note_table}"));
-        };
-        let action = format!("add a {} note to this {}", kind.as_str(), tables.noun);
-        let mut data = Map::new();
-        data.insert(
-            tables.note_column.into(),
-            json!(channel.record_id.to_string()),
-        );
-        data.insert("note".into(), json!("-"));
-        // Whether they may, before what the message says is looked at.
-        if let Err(refusal) =
-            assert_may_create(&self.service, member, note_table, data.clone(), &action).await
-        {
-            return refused(refusal);
-        }
-        if let Err(refusal) = read_as_member(
-            &self.service,
-            &self.pool,
-            member,
-            channel.kind.chat_kind(),
-            channel.record_id,
-            &[],
-            &action,
-        )
-        .await
-        {
-            return refused(refusal);
-        }
-
-        let note = to_markdown(&reaction.message, kind == NoteKind::Public);
-        if note.is_empty() {
-            let has_attachments = !to_markdown(&reaction.message, false).is_empty();
-            return Ok(Saving::NothingToSave(
-                if kind == NoteKind::Public && has_attachments {
-                    "The message you reacted to has only files or images, which the status page does not show, so it was not saved as a public note."
-                } else {
-                    "The message you reacted to has no text to save as a note."
-                }
-                .to_string(),
-            ));
-        }
-        data.insert("note".into(), json!(note));
-        let posted = posted_at(&reaction.message);
-        if kind == NoteKind::Private {
-            if let Some(at) = posted {
-                // A private note is of when its message was posted.
-                data.insert("postedAt".into(), json!(iso(at.min(now))));
-            }
-        }
-        let source_key = source_message_key(&channel.channel_id, &reaction.message_id);
-        // Which message it came from and who wrote that are OneUptime's to write, after the
-        // member's own columns are checked: never something a create of theirs could name.
-        let mut server_set = Map::new();
-        server_set.insert("postedFromSlackMessageId".into(), json!(source_key));
-        server_set.insert(
-            "savedFromChatMessage".into(),
-            self.written_by(channel.project_id, &reaction.message, posted)
-                .await,
-        );
-
-        // Two people reacting at once save it once.
-        let key = format!(
-            "{SAVE_CLAIM_NAMESPACE}-{}:{}:{source_key}",
-            channel.record_id,
-            kind.as_str(),
-        );
-        let holder = Uuid::new_v4().to_string();
-        if !self
-            .claims
-            .set_if_absent(&key, holder.clone(), SAVE_CLAIM_TTL)
-            .await
-            .map_err(failed)?
-        {
-            return Ok(Saving::Duplicate);
-        }
-        let saving = async {
-            if self.has_note(channel, note_table, reaction).await? {
-                return Ok(Saving::Duplicate);
-            }
-            data.insert("projectId".into(), json!(channel.project_id.to_string()));
-            let mut create_by = CreateBy::new(data, member.props.clone());
-            create_by.server_set_columns = server_set;
-            match self.service.create_with(notes, create_by).await {
-                // A public note held for approval is not on the status page yet.
-                Ok(created) => Ok(Saving::Saved {
-                    is_held: created.record.get("isPublished") == Some(&Value::Bool(false)),
-                }),
-                Err(err) if is_refusal(&err) => Ok(Saving::Refused(format!(
-                    "Could not save the message as a note: {err}"
-                ))),
-                Err(err) => Err(failed(err)),
-            }
-        }
-        .await;
-        if let Err(err) = self.claims.delete_if_value(&key, &holder).await {
-            tracing::debug!(error = %err, "Could not release the claim of a note's save.");
-        }
-        saving
-    }
-
-    /// Who wrote the message and when, as a note keeps it (`getSavedChatMessage`): by their
-    /// name in OneUptime when the account is a member's, else as Microsoft Teams names them.
-    async fn written_by(
-        &self,
-        project_id: Uuid,
-        message: &Value,
-        posted: Option<DateTime<Utc>>,
-    ) -> Value {
-        let author = author(message);
-        let member: Option<(Uuid, Option<String>, Option<String>)> = match &author.teams_user_id {
-            Some(id) => sqlx::query_as(
-                r#"SELECT u."_id", u."name", u."email" FROM "WorkspaceUserAuthToken" t
-                   JOIN "User" u ON u."_id" = t."userId"
-                   WHERE t."projectId" = $1 AND t."workspaceType" = 'MicrosoftTeams'
-                     AND t."workspaceUserId" = $2 AND t."deletedAt" IS NULL
-                   ORDER BY t."createdAt" DESC LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .unwrap_or_else(|err| {
-                tracing::debug!(error = %err, "Could not read whose Microsoft Teams account wrote a message.");
-                None
-            }),
-            None => None,
-        };
-        let mut saved = Map::new();
-        saved.insert("workspaceType".into(), json!("MicrosoftTeams"));
-        let name = member
-            .as_ref()
-            .and_then(|(_, name, email)| {
-                [name, email]
-                    .into_iter()
-                    .flatten()
-                    .find(|text| !text.trim().is_empty())
-                    .cloned()
-            })
-            .or(author.name)
-            .map(|name| clean_name(&name))
-            .filter(|name| !name.is_empty());
-        if let Some(name) = name {
-            saved.insert("authorName".into(), json!(name));
-        }
-        if let Some((id, _, _)) = member {
-            saved.insert("authorUserId".into(), json!(id.to_string()));
-        }
-        if let Some(at) = posted {
-            saved.insert("postedAt".into(), json!(iso(at)));
-        }
-        Value::Object(saved)
-    }
-
-    /// What the thread is told of a saved note (`getConfirmationMessage`).
-    async fn confirmation(
-        &self,
-        channel: &WatchedChannel,
-        asked: NoteKind,
-        kind: NoteKind,
-        is_held: bool,
-    ) -> String {
-        let tables = channel.kind.tables();
-        let sql = format!(
-            r#"SELECT "{}" AS prefixed, "{}"::text AS number FROM "{}" WHERE "_id" = $1"#,
-            tables.number_with_prefix_column, tables.number_column, tables.table
-        );
-        let numbers: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(channel.record_id)
-                .fetch_optional(&self.pool)
-                .await
-                .unwrap_or_default();
-        let number = numbers.and_then(|(prefixed, number)| {
-            prefixed
-                .filter(|text| !text.is_empty())
-                .or_else(|| number.map(|number| format!("#{number}")))
-        });
-        let label = match number {
-            Some(number) => format!("{} {number}", tables.label),
-            None => tables.label.to_string(),
-        };
-        let link = format!(
-            "{}/{}/{}/{}",
-            self.dashboard_url.trim_end_matches('/'),
-            channel.project_id,
-            tables.path,
-            channel.record_id
-        );
-        let on = |before: &str, after: &str| {
-            FeedMarkdown::template(
-                &[before, "](", after],
-                &[MarkdownArg::Text(&label), MarkdownArg::Text(&link)],
-            )
-            .into_string()
-        };
-        match (kind, asked) {
-            (NoteKind::Public, _) if is_held => on(
-                "⏳ Saved as a **public note** on [",
-                ") and sent for approval: it is shown on the status page once it is approved.",
-            ),
-            (NoteKind::Public, _) => on(
-                "✅ Saved as a **public note** on [",
-                "). It is shown on the status page.",
-            ),
-            (NoteKind::Private, NoteKind::Public) => on(
-                "✅ Saved as a **private note** on [",
-                &format!(
-                    "). The {} is private, so public notes cannot be added to it.",
-                    tables.noun
-                ),
-            ),
-            (NoteKind::Private, NoteKind::Private) => {
-                on("✅ Saved as a **private note** on [", ").")
-            }
-        }
-    }
-
     /// Asks somebody whose account is not connected to connect it, once (`promptToConnect`).
     /// Their message is saved by the next look after they have.
     async fn ask_to_connect(
@@ -1028,7 +565,7 @@ impl MicrosoftTeamsReactionNotes {
         auth: &ProjectAuth,
         channel: &WatchedChannel,
         reaction: &NoteReaction,
-        kind: NoteKind,
+        note: &NoteAsked<'_>,
     ) {
         let key = Self::claim_key(PROMPT_NAMESPACE, channel, reaction);
         match self
@@ -1043,11 +580,7 @@ impl MicrosoftTeamsReactionNotes {
                 return;
             }
         }
-        let purpose = format!(
-            "save the message you reacted to as a {} note on this {}",
-            kind.as_str(),
-            channel.kind.tables().noun
-        );
+        let purpose = note.purpose();
         let markdown = FeedMarkdown::template(
             &[
                 "🔗 **Connect your Microsoft Teams account to ",
@@ -1174,52 +707,15 @@ impl MicrosoftTeamsReactionNotes {
     }
 }
 
-/// What became of saving a note.
-enum Saving {
-    Saved {
-        /// Held for approval: not published yet.
-        is_held: bool,
-    },
-    Duplicate,
-    /// Why they may not, for them to read.
-    Refused(String),
-    NothingToSave(String),
-}
-
-/// What a refusal of a chat action makes of saving a note: an answer for whoever reacted, or,
-/// when something passing stopped it, an error, so the next look handles the reaction again.
-fn refused(refusal: ChatRefusal) -> Result<Saving, String> {
-    match refusal {
-        ChatRefusal::Unavailable(why) => Err(why),
-        refusal => Ok(Saving::Refused(
-            refusal.text(ChatWorkspace::MicrosoftTeams("")),
-        )),
+/// What a message says, who wrote it and when.
+fn said_in(message: &Value) -> ReadMessage {
+    let author = author(message);
+    ReadMessage {
+        blocks: read(message),
+        author_id: author.teams_user_id,
+        author_name: author.name,
+        posted_at: posted_at(message),
     }
-}
-
-/// What a message is known by on the note saved from it (`getSourceMessageKey`): its channel
-/// and its id.
-fn source_message_key(channel_id: &str, message_id: &str) -> String {
-    format!("{channel_id}:{message_id}")
-}
-
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-/// A name on one line, at most [`AUTHOR_NAME_MAX_LENGTH`] characters (`getCleanName`).
-fn clean_name(name: &str) -> String {
-    let spaced: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    words
-        .chars()
-        .take(AUTHOR_NAME_MAX_LENGTH)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
 }
 
 /// A name inside a mention, without what would end it or read as Markdown
@@ -1242,29 +738,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pin_saves_a_private_note_and_a_megaphone_a_public_one() {
-        let kind = |value: &str| note_kind_of(&json!({ "reactionType": value }));
-        for pin in [
-            "📌",
-            "📍",
-            ":pushpin:",
-            "Round Pushpin",
-            "1f4cc_pushpin",
-            "pin",
-        ] {
-            assert_eq!(kind(pin), Some(NoteKind::Private), "{pin}");
-        }
-        for megaphone in ["📣", "📢", "🗣\u{fe0f}", "megaphone", "speaking-head"] {
-            assert_eq!(kind(megaphone), Some(NoteKind::Public), "{megaphone}");
-        }
-        for other in ["👍", "like", "", "pinched_fingers", "megaton"] {
-            assert_eq!(kind(other), None, "{other}");
-        }
-        // Teams names a custom reaction beside its character.
+    fn a_reaction_is_known_by_its_character_or_by_its_name() {
+        let kind = |reaction: &Value| note_kind_of(reaction);
         assert_eq!(
-            note_kind_of(&json!({ "reactionType": "custom", "displayName": "Pushpin" })),
+            kind(&json!({ "reactionType": "📌" })),
             Some(NoteKind::Private)
         );
+        // Teams names a custom reaction beside its character.
+        assert_eq!(
+            kind(&json!({ "reactionType": "custom", "displayName": "Pushpin" })),
+            Some(NoteKind::Private)
+        );
+        assert_eq!(kind(&json!({ "reactionType": "like" })), None);
     }
 
     #[test]
@@ -1297,53 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn only_incidents_and_maintenance_have_public_notes() {
-        for kind in RecordKind::ALL {
-            assert!(kind.note_table(NoteKind::Private).is_some());
-            assert_eq!(
-                kind.note_table(NoteKind::Public).is_some(),
-                matches!(
-                    kind,
-                    RecordKind::Incident | RecordKind::ScheduledMaintenance
-                )
-            );
-        }
-    }
-
-    #[test]
     fn a_name_in_a_mention_cannot_end_it() {
         assert_eq!(mention_name("Ada </at>*Lovelace*\n"), "Ada /atLovelace");
-        assert_eq!(clean_name(&"a".repeat(200)).len(), AUTHOR_NAME_MAX_LENGTH);
-    }
-
-    #[test]
-    fn reaction_notes_record_kinds_refusals_and_held_public_note_wording() {
-        // chat_kind across all RecordKind variants
-        assert_eq!(RecordKind::Incident.chat_kind(), ChatRecordKind::Incident);
-        assert_eq!(RecordKind::Alert.chat_kind(), ChatRecordKind::Alert);
-        assert_eq!(
-            RecordKind::ScheduledMaintenance.chat_kind(),
-            ChatRecordKind::ScheduledMaintenance
-        );
-        assert_eq!(
-            RecordKind::IncidentEpisode.chat_kind(),
-            ChatRecordKind::IncidentEpisode
-        );
-        assert_eq!(
-            RecordKind::AlertEpisode.chat_kind(),
-            ChatRecordKind::AlertEpisode
-        );
-
-        // is_refusal on DbError variants
-        assert!(is_refusal(&DbError::BadData("bad".to_owned())));
-        assert!(is_refusal(&DbError::NotAuthorized("no".to_owned())));
-        assert!(!is_refusal(&DbError::Database("timeout".to_owned())));
-
-        // refused() mapping Unavailable -> Err vs Said -> Ok(Saving::Refused)
-        assert!(refused(ChatRefusal::Unavailable("retry".to_owned())).is_err());
-        assert!(matches!(
-            refused(ChatRefusal::Said("nope".to_owned())),
-            Ok(Saving::Refused(_))
-        ));
     }
 }
