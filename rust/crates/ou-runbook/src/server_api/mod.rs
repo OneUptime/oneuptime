@@ -1152,27 +1152,15 @@ impl RunbookServerState {
         &self,
         id: Uuid,
     ) -> Result<Option<Runbook>, PgRunbookStoreError> {
-        if let Some(ref store) = self.pg_store {
-            match store.get_runbook(id).await {
-                Ok(Some(rb)) => {
-                    self.engine.upsert_runbook(rb.clone());
-                    return Ok(Some(rb));
-                }
-                Ok(None) => {
-                    self.engine.forget_runbook(id);
-                    return Ok(None);
-                }
-                Err(err) => {
-                    tracing::error!(
-                        runbook_id = %id,
-                        error = %err,
-                        "failed to load Runbook from PostgreSQL"
-                    );
-                    return Err(err);
-                }
-            }
+        let Some(store) = &self.pg_store else {
+            return Ok(self.engine.get_runbook(id));
+        };
+        let runbook = store.get_runbook(id).await?;
+        match &runbook {
+            Some(runbook) => self.engine.upsert_runbook(runbook.clone()),
+            None => self.engine.forget_runbook(id),
         }
-        Ok(self.engine.get_runbook(id))
+        Ok(runbook)
     }
 
     /// The run as it stands.
@@ -1180,12 +1168,10 @@ impl RunbookServerState {
         &self,
         id: Uuid,
     ) -> Result<Option<RunbookExecution>, PgRunbookStoreError> {
-        let Some(store) = &self.pg_store else {
-            return Ok(self.engine.get_execution(id));
-        };
-        store.get_execution(id).await.inspect_err(|error| {
-            tracing::error!(execution_id = %id, %error, "a runbook's run could not be read");
-        })
+        match &self.pg_store {
+            Some(store) => store.get_execution(id).await,
+            None => Ok(self.engine.get_execution(id)),
+        }
     }
 
     /// A Runner as PostgreSQL holds it now, so that a deleted one's key stops working at once on

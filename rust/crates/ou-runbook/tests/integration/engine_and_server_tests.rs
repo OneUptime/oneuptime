@@ -611,7 +611,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     // grown, as each write of a run has it grow.
     let audit = audit_log_of(&engine);
     queue.fail_next_enqueue("postgres queue unavailable");
-    let (st_rb, _, _) = send_req(
+    let (st_rb, _, said) = send_req(
         &app,
         Method::POST,
         &format!("/runbook/execution/{exec_id}/step/manual/complete"),
@@ -620,6 +620,8 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     )
     .await?;
     assert_eq!(st_rb, StatusCode::SERVICE_UNAVAILABLE);
+    let not_queued = "OneUptime could not queue this run. Please try again.";
+    assert_eq!(said, json!({ "error": not_queued, "message": not_queued }));
     let after_rollback = engine.get_execution(exec_id).ok_or("exec")?;
     assert_eq!(
         after_rollback.status,

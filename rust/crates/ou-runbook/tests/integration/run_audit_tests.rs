@@ -211,16 +211,16 @@ async fn a_step_that_cannot_be_taken_back_is_in_the_audit_log() -> TestResult {
 }
 
 /// The runbook routes on a database, and what they tell the audit log.
-struct Acme {
+pub(crate) struct Acme {
     pool: PgPool,
-    project: Uuid,
-    routes: Router,
+    pub(crate) project: Uuid,
+    pub(crate) routes: Router,
     worker: RunbookJobExecutor,
     audit: Arc<RecordingAuditEmitter>,
 }
 
 impl Acme {
-    async fn new(pool: PgPool) -> TestResult<Self> {
+    pub(crate) async fn new(pool: PgPool) -> TestResult<Self> {
         let project = row(&pool, "Project", json!({ "name": "Acme", "slug": "acme" })).await?;
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(engine);
@@ -248,7 +248,7 @@ impl Acme {
     }
 
     /// What `POST /runbook/{path}` answers the caller with this header.
-    async fn ask(&self, credential: (&str, &str), path: &str) -> TestResult<Value> {
+    pub(crate) async fn ask(&self, credential: (&str, &str), path: &str) -> TestResult<Value> {
         let (status, answer) = ask_with(&self.routes, self.project, credential, path).await?;
         assert_eq!(status, StatusCode::OK, "{path}: {answer}");
         Ok(answer)

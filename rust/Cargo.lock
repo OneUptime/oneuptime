@@ -5339,6 +5339,7 @@ dependencies = [
  "ou-telemetry",
  "ou-testkit",
  "ou-tls",
+ "ou-wire",
  "ou-workers",
  "parking_lot",
  "rand 0.8.8",

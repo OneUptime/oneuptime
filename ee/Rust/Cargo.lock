@@ -4959,6 +4959,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-telemetry",
+ "ou-wire",
  "ou-workers",
  "parking_lot",
  "rand 0.8.8",
