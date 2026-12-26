@@ -1,5 +1,7 @@
 //! Monitor raw ingest consumers, probe test/SNMP/network-device consumers, waiting workflow recovery, and video call executors.
 
+use std::collections::HashSet;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +29,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::{PgQueueBackend, WorkerQueueBackend, WorkerRuntime};
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::monitor_test_results::ProbeMonitorTestConsumer;
@@ -306,68 +308,82 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
     }
 }
 
-/// Scans PostgreSQL for sleeping `WorkflowLog` rows (`workflowStatus = 'Waiting'`)
-/// that carry persisted `resumeData` but have no active `Workflow:Run` job on
-/// `QueueName::Workflow` (for example after a Node BullMQ → Rust cutover or crash)
-/// and idempotently enqueues delayed continuation jobs at `resumeAt` (`#14396`).
+/// How many waiting runs a server reads at a time (`#18853`).
+const WAITING_RUNS_AT_A_TIME: i64 = 5_000;
+
+/// How long after a failure a server looks for waiting runs again.
+pub(super) const LOOKED_AGAIN_AFTER: Duration = Duration::from_secs(10);
+
+/// The runs that an active job on `QueueName::Workflow` starts or wakes.
+const RUNS_WITH_A_JOB: &str = r#"SELECT COALESCE(payload->'data'->>'workflowLogId',
+                payload->>'workflowLogId')
+       FROM ou_jobs
+       WHERE queue = 'Workflow' AND status IN ('queued', 'running')"#;
+
+/// The next `$4` waiting runs behind run `$3`, due at `$2`, in the order they fall due. The job of
+/// one that began to wait at `$1` or later comes from the server that put it to sleep.
+const WAITING_RUNS: &str = r#"SELECT "_id", "workflowId", "resumeAt"
+       FROM "WorkflowLog"
+       WHERE "deletedAt" IS NULL
+         AND "workflowStatus" = 'Waiting'
+         AND "resumeData" IS NOT NULL
+         AND "updatedAt" < $1
+         AND ($3::uuid IS NULL
+              OR (COALESCE("resumeAt", '-infinity'), "_id")
+                 > (COALESCE($2::timestamptz, '-infinity'), $3))
+       ORDER BY COALESCE("resumeAt", '-infinity'), "_id"
+       LIMIT $4"#;
+
+/// A waiting run's `_id`, `workflowId` and `resumeAt`.
+type WaitingRun = (Uuid, Uuid, Option<DateTime<Utc>>);
+
+/// Enqueues a continuation job at `resumeAt` for every sleeping `WorkflowLog` row
+/// (`workflowStatus = 'Waiting'`) that carries persisted `resumeData` but has no active
+/// `Workflow:Run` job on `QueueName::Workflow` (for example after a Node BullMQ → Rust cutover or
+/// crash, `#14396`): page after page in the order they wake, up to the last one (`#18853`).
+/// Answers how many.
+///
+/// The jobs are read once, and compared here: PostgreSQL knows little of a table as new as
+/// `ou_jobs`, and may compare every run with every job.
 pub async fn requeue_waiting_workflows_on_boot(
     pool: &PgPool,
     queue: &PgQueueBackend,
 ) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT wl."_id", wl."workflowId", wl."resumeAt"
-           FROM "WorkflowLog" AS wl
-           WHERE wl."deletedAt" IS NULL
-             AND wl."workflowStatus" = 'Waiting'
-             AND wl."resumeData" IS NOT NULL
-             AND NOT EXISTS (
-                 SELECT 1 FROM ou_jobs AS j
-                 WHERE j.queue = 'Workflow'
-                   AND j.status IN ('queued', 'running')
-                   AND (
-                       j.payload->'data'->>'workflowLogId' = wl."_id"::text
-                       OR j.payload->>'workflowLogId' = wl."_id"::text
-                   )
-             )
-           ORDER BY wl."resumeAt" ASC NULLS FIRST
-           LIMIT 5000"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("querying Waiting workflows on boot: {err}"))?;
-
-    let now = Utc::now();
+    let now = queue
+        .now()
+        .await
+        .map_err(|err| format!("reading the queue's time: {err}"))?;
+    let with_a_job: HashSet<Uuid> = sqlx::query_scalar::<_, Option<String>>(RUNS_WITH_A_JOB)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| format!("querying the jobs of workflow runs: {err}"))?
+        .into_iter()
+        .filter_map(|log_id| log_id?.parse().ok())
+        .collect();
     let mut enqueued = 0u64;
-    for row in rows {
-        let log_id: Uuid = row
-            .try_get("_id")
-            .map_err(|err| format!("reading WorkflowLog._id: {err}"))?;
-        let workflow_id: Uuid = row
-            .try_get("workflowId")
-            .map_err(|err| format!("reading WorkflowLog.workflowId: {err}"))?;
-        let resume_at: Option<DateTime<Utc>> = row.try_get("resumeAt").ok().flatten();
-        let delay = resume_at
-            .and_then(|at| (at - now).to_std().ok())
-            .unwrap_or(Duration::ZERO);
-        let payload = json!({
-            "jobName": "Workflow:Run",
-            "data": {
-                "workflowId": workflow_id.to_string(),
-                "workflowLogId": log_id.to_string(),
-                "isResume": true,
-            }
-        });
-        let mut job = EnqueueJob::new(QueueName::Workflow.as_str(), payload);
-        job.idempotency_key = Some(format!("boot-resume-{log_id}"));
-        job.delay = delay;
-        if queue
-            .enqueue(&job)
+    let mut last: Option<WaitingRun> = None;
+    loop {
+        let page: Vec<WaitingRun> = sqlx::query_as(WAITING_RUNS)
+            .bind(now)
+            .bind(last.and_then(|(_, _, resume_at)| resume_at))
+            .bind(last.map(|(log_id, _, _)| log_id))
+            .bind(WAITING_RUNS_AT_A_TIME)
+            .fetch_all(pool)
             .await
-            .map_err(|err| format!("enqueuing boot resume for WorkflowLog {log_id}: {err}"))?
-            .is_some()
-        {
-            enqueued += 1;
+            .map_err(|err| format!("querying Waiting workflows: {err}"))?;
+        last = page.last().copied();
+        if last.is_none() {
+            break;
         }
+        let jobs: Vec<EnqueueJob> = page
+            .into_iter()
+            .filter(|(log_id, _, _)| !with_a_job.contains(log_id))
+            .map(resume_job)
+            .collect();
+        enqueued += queue
+            .enqueue_all(&jobs)
+            .await
+            .map_err(|err| format!("enqueuing Waiting workflows: {err}"))?;
     }
     if enqueued > 0 {
         tracing::info!(
@@ -376,6 +392,58 @@ pub async fn requeue_waiting_workflows_on_boot(
         );
     }
     Ok(enqueued)
+}
+
+/// The job that goes on with a waiting run at its `resumeAt`, or at once when that is over.
+fn resume_job((log_id, workflow_id, resume_at): WaitingRun) -> EnqueueJob {
+    let payload = json!({
+        "jobName": "Workflow:Run",
+        "data": {
+            "workflowId": workflow_id.to_string(),
+            "workflowLogId": log_id.to_string(),
+            "isResume": true,
+        }
+    });
+    let mut job = EnqueueJob::new(QueueName::Workflow.as_str(), payload);
+    job.idempotency_key = Some(format!("boot-resume-{log_id}"));
+    job.delay = resume_at
+        .and_then(|at| (at - Utc::now()).to_std().ok())
+        .unwrap_or(Duration::ZERO);
+    job
+}
+
+/// Has the sleeping workflow runs without a job go on ([`requeue_waiting_workflows_on_boot`]),
+/// until `stopped`. It looks for them at once, and after a failure again every `again_after` until
+/// each has its job. It looks once more when `node_has_stopped` answers that servers of a Node.js
+/// release ran beside this one and have stopped: what those put to sleep in the meantime has its
+/// job in their queue alone.
+pub(super) async fn recover_waiting_workflows(
+    pool: PgPool,
+    queue: Arc<PgQueueBackend>,
+    again_after: Duration,
+    node_has_stopped: impl Future<Output = bool>,
+    stopped: impl Future<Output = ()>,
+) {
+    let looks = async {
+        look_for_waiting_workflows(&pool, &queue, again_after).await;
+        if node_has_stopped.await {
+            look_for_waiting_workflows(&pool, &queue, again_after).await;
+        }
+    };
+    tokio::select! {
+        () = looks => {}
+        () = stopped => {}
+    }
+}
+
+async fn look_for_waiting_workflows(pool: &PgPool, queue: &PgQueueBackend, again_after: Duration) {
+    while let Err(error) = requeue_waiting_workflows_on_boot(pool, queue).await {
+        tracing::error!(
+            %error,
+            "not every sleeping workflow run without a job could be given one; it is tried again"
+        );
+        tokio::time::sleep(again_after).await;
+    }
 }
 
 /// Registers Wave 4 live domain job executors overriding base placeholders on

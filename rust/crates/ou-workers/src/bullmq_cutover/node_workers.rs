@@ -87,6 +87,16 @@ impl NodeWorkers {
         false
     }
 
+    /// Waits for as long as any runs. Answers whether one did.
+    pub async fn gone(&self) -> bool {
+        let mut one_ran = false;
+        while self.running().await.is_some() {
+            one_ran = true;
+            tokio::time::sleep(self.look_every).await;
+        }
+        one_ran
+    }
+
     /// Has a Node release that comes back read the workflows' schedules from the database as it
     /// starts. Within an hour of its last look there it would go by what it left in Valkey, and
     /// run no workflow made on this server, and the others when they were due before (#17074).
