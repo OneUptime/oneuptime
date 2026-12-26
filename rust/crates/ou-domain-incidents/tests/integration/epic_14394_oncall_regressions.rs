@@ -466,6 +466,55 @@ async fn issue_14414_test_page_escalation_wait_is_capped_to_two_minutes() -> Tes
     Ok(())
 }
 
+/// Whoever reads the on-call logs sees from a run's sentence that somebody was paged.
+#[tokio::test]
+async fn issue_20490_a_run_says_once_its_first_level_was_paged() -> TestResult {
+    const RUN_SAYS: &str = "First escalation rule executed...";
+    const TEST_SAYS: &str =
+        "Test page sent to the first escalation level. Waiting for somebody to acknowledge it.";
+
+    // A page, a test of the first level alone, and one that goes through every level.
+    for (is_test_page, walks_escalation, says) in [
+        (false, false, RUN_SAYS),
+        (true, false, TEST_SAYS),
+        (true, true, TEST_SAYS),
+    ] {
+        let what = format!("a test: {is_test_page}, of every level: {walks_escalation}");
+        let h = build_harness()?;
+        seed_base_policy(&h.state).await?;
+        let engine = &h.state.escalation_engine;
+        let request = StartExecutionRequest {
+            project_id: PROJ_A.to_string(),
+            on_call_duty_policy_id: POL_1.to_string(),
+            record_kind: if is_test_page {
+                TriggeredRecordKind::TestPage
+            } else {
+                TriggeredRecordKind::Incident
+            },
+            record_id: INC_1.to_string(),
+            trigger_title: "Checkout is slow".to_string(),
+            is_test_page,
+        };
+        let (run, started) = engine
+            .start_execution_with_options(request, walks_escalation, false)
+            .await?;
+        assert_eq!(started.executed_rule_id.as_deref(), Some(RULE_1), "{what}");
+        assert_eq!(run.status, OnCallDutyPolicyStatus::Executing, "{what}");
+        assert_eq!(run.status_message, says, "{what}");
+        if is_test_page && !walks_escalation {
+            continue;
+        }
+
+        h.clock.advance(Duration::minutes(10));
+        let moved = engine.advance_execution(&run.id, None, false).await?;
+        assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_2), "{what}");
+        let run = h.state.oncall_store.get_execution_log(&run.id).await?;
+        let run = run.ok_or("the run is gone")?;
+        assert_eq!(run.status_message, RUN_SAYS, "on its second level, {what}");
+    }
+    Ok(())
+}
+
 // ============================================================================
 // #14415: End-to-end signed page links (acknowledge & escalate)
 // ============================================================================

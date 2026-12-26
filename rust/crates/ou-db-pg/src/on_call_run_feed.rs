@@ -14,7 +14,8 @@ use uuid::Uuid;
 /// a run's sentences back, to say them in the reader's language.
 pub const ON_CALL_RUN_SCHEDULED_MESSAGE: &str = "Scheduled.";
 
-/// What a run says from its start until it ends (`ON_CALL_RUN_EXECUTION_STARTED_MESSAGE`).
+/// What a run says from its start until its first level was paged
+/// (`ON_CALL_RUN_EXECUTION_STARTED_MESSAGE`).
 pub const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: &str = "Execution started...";
 
 /// What happened to an `OnCallDutyPolicyExecutionLog` row, for its record's feed.

@@ -174,7 +174,7 @@ pub(crate) async fn stands(
 pub(crate) fn on_level(level: i32) -> (String, String, Option<i32>) {
     (
         "Executing".to_string(),
-        "Execution started...".to_string(),
+        "First escalation rule executed...".to_string(),
         Some(level),
     )
 }
