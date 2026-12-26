@@ -16,6 +16,7 @@ use crate::pipelines::{
     SpanNameMapping, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
 };
 use crate::project_retention::ProjectRetention;
+use crate::project_rules::{too_large, HeldRules, ReadRules, RuleRows, MAX_KEPT_BYTES};
 use crate::telemetry_config::{
     pg_project_set_read, reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects,
     FailedLoads, PipelineCache, TelemetryConfigKind, TelemetryConfigVersions, CONFIG_CACHE_TTL,
@@ -24,7 +25,7 @@ use crate::telemetry_config::{
 use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
 use futures::FutureExt;
-use ou_config::js;
+use ou_config::{js, TextRoom};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -65,6 +66,9 @@ fn llm_prices_sql(table: &str) -> String {
     )
 }
 const SECURITY_LOG_SOURCE_SQL: &str = r#"SELECT _id::text FROM "SecurityLogSource" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL LIMIT 1"#;
+
+/// The most that the settings of all processors of a project's pipelines may take, in MB.
+const MAX_SETTINGS_MB: usize = 64;
 
 /// One of a pipeline's processors, as read before it is understood.
 struct ProcessorRow {
@@ -135,23 +139,24 @@ struct LogDropFilters {
 /// What was read of a project with one of OneUptime's own filters depends on
 /// Security Events too, which no write of a filter says changed: kept a
 /// minute (`readsOnlyFilters`).
-fn reads_only_log_drop_filters(filters: &LogDropFilters) -> bool {
-    !filters.rules.iter().any(is_openstack_default_drop_filter)
+fn reads_only_log_drop_filters(filters: &Arc<ReadRules<LogDropFilters>>) -> bool {
+    let rules = &filters.rules.rules;
+    !rules.iter().any(is_openstack_default_drop_filter)
 }
 
 /// A kind of a project's configuration: which projects have some, and each
 /// one's.
 struct Kind<T> {
     configured: ConfiguredProjects,
-    cache: PipelineCache<T>,
+    cache: PipelineCache<Arc<ReadRules<T>>>,
 }
 
-impl<T: Clone + Default + Send + Sync + 'static> Kind<T> {
+impl<T: Default + Send + Sync + 'static> Kind<T> {
     fn new(
         kind: TelemetryConfigKind,
         pool: &PgPool,
         versions: &Arc<TelemetryConfigVersions>,
-        reads_only_its_kind: fn(&T) -> bool,
+        reads_only_its_kind: fn(&Arc<ReadRules<T>>) -> bool,
         clock: &Arc<dyn CacheClock>,
     ) -> Self {
         Self {
@@ -169,7 +174,8 @@ impl<T: Clone + Default + Send + Sync + 'static> Kind<T> {
                 CONFIG_CACHE_TTL,
                 reads_only_its_kind,
                 Arc::clone(clock),
-            ),
+            )
+            .up_to(MAX_KEPT_BYTES, |kept| kept.memory()),
         }
     }
 
@@ -177,12 +183,12 @@ impl<T: Clone + Default + Send + Sync + 'static> Kind<T> {
     async fn load(
         &self,
         key: &str,
-        read: impl FnOnce() -> ConfigLoad<T>,
-    ) -> Result<T, ConfigReadError> {
+        read: impl FnOnce() -> ConfigLoad<Arc<ReadRules<T>>>,
+    ) -> Result<Arc<ReadRules<T>>, ConfigReadError> {
         if !self.configured.may_have(key).await {
             // What was read last is not answered once it has some again (#12532).
             self.cache.forget(key);
-            return Ok(T::default());
+            return Ok(Arc::default());
         }
         self.cache.get_or_load(key, read).await
     }
@@ -353,25 +359,38 @@ impl PgPipelineConfigProvider {
 
     /// `kind`'s of the project, or none, said once a minute, when it cannot
     /// be read (`loadProjectConfigOrNone`).
-    async fn load_or_none<T: Clone + Default + Send + Sync + 'static>(
+    async fn load_or_none<T: Default + Send + Sync + 'static>(
         &self,
         surface: &str,
         what: &str,
         kind: &Kind<T>,
         project_id: &str,
-        read: impl FnOnce(PgPool, Uuid) -> ConfigLoad<T>,
-    ) -> T {
+        read: impl FnOnce(PgPool, Uuid) -> ConfigLoad<Arc<ReadRules<T>>>,
+    ) -> Arc<ReadRules<T>> {
         let key = project_id.trim().to_lowercase();
         // No row's project is anything but an id.
         let Ok(project) = Uuid::parse_str(&key) else {
-            return T::default();
+            return Arc::default();
         };
         let pool = self.pool.clone();
         match kind.load(&key, move || read(pool, project)).await {
             Ok(found) => found,
             Err(err) => {
                 self.failed_loads.without(surface, what, project_id, &err);
-                T::default()
+                Arc::default()
+            }
+        }
+    }
+
+    /// `bytes` for a batch's rules, or none, said once a minute, when others hold them.
+    async fn hold(&self, surface: &str, project_id: &str, bytes: usize) -> Option<HeldRules> {
+        match HeldRules::wait_for(bytes).await {
+            Ok(held) => Some(held),
+            Err(err) => {
+                let err = ConfigReadError(err.to_string());
+                self.failed_loads
+                    .without(surface, "rules", project_id, &err);
+                None
             }
         }
     }
@@ -412,9 +431,13 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         },
                     ),
                 );
-                config.log_pipelines = pipelines;
-                config.log_drop_filters = filters.rules;
-                config.security_events_reads_logs = filters.security_events_reads_logs;
+                let bytes = pipelines.memory() + filters.memory_of_filters();
+                if let Some(memory) = self.hold(surface, project_id, bytes).await {
+                    config.memory = memory;
+                    config.log_pipelines = pipelines.rules.clone();
+                    config.log_drop_filters = filters.rules.rules.clone();
+                    config.security_events_reads_logs = filters.rules.security_events_reads_logs;
+                }
             }
             BudgetSignal::Traces => {
                 let surface = "OTLP traces";
@@ -441,23 +464,33 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         "LLM model prices",
                         &self.llm_prices,
                         project_id,
-                        |pool, project| read_llm_prices(pool, project).boxed(),
+                        |pool, project| read_prices(pool, project).boxed(),
                     ),
                 );
-                config.trace_pipelines = pipelines;
-                config.trace_drop_filters = filters;
-                config.llm_price_overrides = prices;
+                let copied = pipelines.memory() + prices.memory();
+                let bytes = copied + filters.memory_of_filters();
+                if let Some(memory) = self.hold(surface, project_id, bytes).await {
+                    config.memory = memory;
+                    config.trace_pipelines = pipelines.rules.clone();
+                    config.trace_drop_filters = filters.rules.clone();
+                    config.llm_price_overrides = prices.rules.clone();
+                }
             }
             BudgetSignal::Metrics => {
-                config.metric_rules = self
+                let surface = "OTLP metrics";
+                let rules = self
                     .load_or_none(
-                        "OTLP metrics",
+                        surface,
                         "metric pipeline rules",
                         &self.metric_rules,
                         project_id,
                         |pool, project| read_metric_rules(pool, project).boxed(),
                     )
                     .await;
+                if let Some(memory) = self.hold(surface, project_id, rules.memory()).await {
+                    config.memory = memory;
+                    config.metric_rules = rules.rules.clone();
+                }
             }
             BudgetSignal::Profiles | BudgetSignal::SecurityEvents => {}
         }
@@ -493,32 +526,40 @@ async fn read_drop_filters(
     pool: PgPool,
     project: Uuid,
     kind: TelemetryConfigKind,
-) -> Result<Vec<DropFilterRule>, ConfigReadError> {
+) -> Result<Arc<ReadRules<Vec<DropFilterRule>>>, ConfigReadError> {
+    let (counted, filters) = drop_filters_of(&pool, project, kind).await?;
+    Ok(counted.made_into(filters))
+}
+
+async fn drop_filters_of(
+    pool: &PgPool,
+    project: Uuid,
+    kind: TelemetryConfigKind,
+) -> Result<(RuleRows, Vec<DropFilterRule>), ConfigReadError> {
     let sql = list_sql(DROP_FILTER_COLUMNS, kind.table(), r#""projectId" = $1"#);
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project)
-        .fetch_all(&pool)
-        .await?;
+    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(project);
+    let mut counted = RuleRows::default();
     let mut filters = Vec::new();
-    for row in &rows {
+    for row in &counted.read(found.fetch(pool)).await? {
         filters.extend(drop_filter(row)?);
     }
-    Ok(filters)
+    Ok((counted, filters))
 }
 
 async fn read_log_drop_filters(
     pool: PgPool,
     project: Uuid,
     security_events: Arc<SecurityEventsReads>,
-) -> Result<LogDropFilters, ConfigReadError> {
-    let rules = read_drop_filters(pool, project, TelemetryConfigKind::LogDropFilters).await?;
+) -> Result<Arc<ReadRules<LogDropFilters>>, ConfigReadError> {
+    let kind = TelemetryConfigKind::LogDropFilters;
+    let (counted, rules) = drop_filters_of(&pool, project, kind).await?;
     // Asked only of a project with one of OneUptime's own filters.
     let security_events_reads_logs = rules.iter().any(is_openstack_default_drop_filter)
         && security_events.reads_logs(project).await;
-    Ok(LogDropFilters {
+    Ok(counted.made_into(LogDropFilters {
         rules,
         security_events_reads_logs,
-    })
+    }))
 }
 
 /// A project's enabled pipelines, each with its enabled processors in their
@@ -529,21 +570,21 @@ async fn read_pipeline_rows(
     project: Uuid,
     kind: TelemetryConfigKind,
     pipeline_column: &str,
-) -> Result<(Vec<PgRow>, HashMap<String, Vec<ProcessorRow>>), ConfigReadError> {
+) -> Result<(RuleRows, Vec<PgRow>, HashMap<String, Vec<ProcessorRow>>), ConfigReadError> {
     let &[pipeline_table, processor_table] = kind.tables() else {
         return Err(ConfigReadError(format!(
             "{} have no processors.",
             kind.what()
         )));
     };
-    let pipelines = sqlx::query(sqlx::AssertSqlSafe(list_sql(
+    let mut counted = RuleRows::default();
+    let found = sqlx::query(sqlx::AssertSqlSafe(list_sql(
         PIPELINE_COLUMNS,
         pipeline_table,
         r#""projectId" = $1"#,
     )))
-    .bind(project)
-    .fetch_all(pool)
-    .await?;
+    .bind(project);
+    let pipelines = counted.read(found.fetch(pool)).await?;
     let mut by_pipeline: HashMap<String, Vec<ProcessorRow>> = HashMap::new();
     let mut ids = Vec::with_capacity(pipelines.len());
     for pipeline in &pipelines {
@@ -552,17 +593,19 @@ async fn read_pipeline_rows(
     let columns = format!(
         r#"_id::text AS id, name, "processorType" AS processor_type, configuration, "{pipeline_column}"::text AS pipeline_id"#
     );
-    let all = sqlx::query(sqlx::AssertSqlSafe(list_sql(
+    let found = sqlx::query(sqlx::AssertSqlSafe(list_sql(
         &columns,
         processor_table,
         &format!(r#""{pipeline_column}" = ANY($1)"#),
     )))
-    .bind(&ids)
-    .fetch_all(pool)
-    .await?;
+    .bind(&ids);
+    let of_pipelines = counted;
+    let all = counted.read(found.fetch(pool)).await?;
     let rows = if all.len() < READ_LIMIT {
         all
     } else {
+        drop(all);
+        counted = of_pipelines;
         let one = list_sql(
             &columns,
             processor_table,
@@ -570,15 +613,12 @@ async fn read_pipeline_rows(
         );
         let mut each = Vec::new();
         for id in &ids {
-            each.extend(
-                sqlx::query(sqlx::AssertSqlSafe(one.as_str()))
-                    .bind(id)
-                    .fetch_all(pool)
-                    .await?,
-            );
+            let found = sqlx::query(sqlx::AssertSqlSafe(one.as_str())).bind(id);
+            each.extend(counted.read(found.fetch(pool)).await?);
         }
         each
     };
+    let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
     for row in &rows {
         let processor = ProcessorRow {
             id: row.try_get("id")?,
@@ -587,20 +627,22 @@ async fn read_pipeline_rows(
             processor_type: text_column(row, "processor_type")?,
             configuration: row.try_get("configuration")?,
         };
+        room.take_value(&processor.configuration)
+            .map_err(|_| too_large(MAX_SETTINGS_MB))?;
         by_pipeline
             .entry(processor.pipeline_id.clone())
             .or_default()
             .push(processor);
     }
-    Ok((pipelines, by_pipeline))
+    Ok((counted, pipelines, by_pipeline))
 }
 
 async fn read_log_pipelines(
     pool: PgPool,
     project: Uuid,
     invalid: Arc<InvalidProcessors>,
-) -> Result<Vec<LogPipeline>, ConfigReadError> {
-    let (pipelines, mut processors) = read_pipeline_rows(
+) -> Result<Arc<ReadRules<Vec<LogPipeline>>>, ConfigReadError> {
+    let (counted, pipelines, mut processors) = read_pipeline_rows(
         &pool,
         project,
         TelemetryConfigKind::LogPipelines,
@@ -622,14 +664,14 @@ async fn read_log_pipelines(
             id,
         });
     }
-    Ok(read)
+    Ok(counted.made_into(read))
 }
 
 async fn read_trace_pipelines(
     pool: PgPool,
     project: Uuid,
-) -> Result<Vec<TracePipeline>, ConfigReadError> {
-    let (pipelines, mut processors) = read_pipeline_rows(
+) -> Result<Arc<ReadRules<Vec<TracePipeline>>>, ConfigReadError> {
+    let (counted, pipelines, mut processors) = read_pipeline_rows(
         &pool,
         project,
         TelemetryConfigKind::TracePipelines,
@@ -653,7 +695,7 @@ async fn read_trace_pipelines(
             id,
         });
     }
-    Ok(read)
+    Ok(counted.made_into(read))
 }
 
 /// A processor's configuration as Node reads it (`getPipelineProcessorConfig`):
@@ -965,21 +1007,19 @@ fn metric_rule(row: &PgRow) -> Result<Option<MetricPipelineRule>, sqlx::Error> {
 async fn read_metric_rules(
     pool: PgPool,
     project: Uuid,
-) -> Result<Vec<MetricPipelineRule>, ConfigReadError> {
+) -> Result<Arc<ReadRules<Vec<MetricPipelineRule>>>, ConfigReadError> {
     let sql = list_sql(
         METRIC_RULE_COLUMNS,
         TelemetryConfigKind::MetricPipelineRules.table(),
         r#""projectId" = $1"#,
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project)
-        .fetch_all(&pool)
-        .await?;
+    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(project);
+    let mut counted = RuleRows::default();
     let mut rules = Vec::new();
-    for row in &rows {
+    for row in &counted.read(found.fetch(&pool)).await? {
         rules.extend(metric_rule(row)?);
     }
-    Ok(rules)
+    Ok(counted.made_into(rules))
 }
 
 /// The project's model prices, each that can price a span: a price that is
@@ -989,11 +1029,17 @@ pub async fn read_llm_prices(
     pool: PgPool,
     project: Uuid,
 ) -> Result<Vec<LlmModelPrice>, ConfigReadError> {
+    Ok(read_prices(pool, project).await?.rules.clone())
+}
+
+async fn read_prices(
+    pool: PgPool,
+    project: Uuid,
+) -> Result<Arc<ReadRules<Vec<LlmModelPrice>>>, ConfigReadError> {
     let sql = llm_prices_sql(TelemetryConfigKind::LlmModelPrices.table());
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project)
-        .fetch_all(&pool)
-        .await?;
+    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(project);
+    let mut counted = RuleRows::default();
+    let rows = counted.read(found.fetch(&pool)).await?;
     let mut prices = Vec::with_capacity(rows.len());
     for row in &rows {
         let model_prefix = trim_js(&text_column(row, "model_prefix")?).to_lowercase();
@@ -1008,7 +1054,7 @@ pub async fn read_llm_prices(
             });
         }
     }
-    Ok(prices)
+    Ok(counted.made_into(prices))
 }
 
 /// A saved price, as `parseFloat` reads PostgreSQL's text of it, when it can
