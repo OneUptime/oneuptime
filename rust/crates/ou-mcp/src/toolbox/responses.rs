@@ -383,7 +383,7 @@ impl StateFilter {
 struct Listed {
     records: Vec<PgRow>,
     total: u64,
-    skip: i64,
+    page: Page,
     /// How many hours back the list reaches; none when it has no window.
     hours: Option<i64>,
 }
@@ -401,8 +401,10 @@ async fn list(
     let hours = args.number("createdWithinHours", default_hours, 1, 720);
     let hours =
         (filter != StateFilter::Active || args.has_number("createdWithinHours")).then_some(hours);
-    let limit = args.number("limit", 10, 1, 25);
-    let skip = args.number("skip", 0, 0, 500);
+    let page = Page {
+        skip: u32::try_from(args.number("skip", 0, 0, 500)).unwrap_or(0),
+        limit: u32::try_from(args.number("limit", 10, 1, 25)).unwrap_or(10),
+    };
     let mut query = Map::new();
     if let Some(hours) = hours {
         query.insert(
@@ -424,39 +426,15 @@ async fn list(
             Value::Object(query),
             select,
             json!({ "createdAt": "DESC" }),
-            Page {
-                skip: u32::try_from(skip).unwrap_or(0),
-                limit: u32::try_from(limit).unwrap_or(10),
-            },
+            page,
         )
         .await?;
     Ok(Listed {
         records,
         total,
-        skip,
+        page,
         hours,
     })
-}
-
-/// What a page of a longer list says before its rows: which rows these are, of how many; past the
-/// last of them, how many there are.
-fn say_which_rows(result: &mut Serialized, shown: usize, listed: &Listed) {
-    let Listed { total, skip, .. } = listed;
-    if *total <= shown as u64 {
-        return;
-    }
-    result.text = match shown {
-        0 => format!(
-            "No rows at skip={skip}; there are {total} total. Lower skip to page back.\n{}",
-            result.text
-        ),
-        _ => format!(
-            "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{}",
-            skip + 1,
-            skip + shown as i64,
-            result.text
-        ),
-    };
 }
 
 /// `query_incidents`: the newest incidents by state, or one of them in full.
@@ -495,7 +473,9 @@ pub(super) async fn query_incidents(
         })
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    say_which_rows(&mut result, rows.len(), &listed);
+    result.text = listed
+        .page
+        .saying_which_rows(rows.len(), listed.total, &result.text);
     let total = listed.total;
     let what = match filter {
         StateFilter::Active => "Active incidents",
@@ -559,7 +539,9 @@ pub(super) async fn query_alerts(
         })
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    say_which_rows(&mut result, rows.len(), &listed);
+    result.text = listed
+        .page
+        .saying_which_rows(rows.len(), listed.total, &result.text);
     let what = match filter {
         StateFilter::Active => "Active alerts",
         StateFilter::Resolved => "Resolved alerts",

@@ -25,6 +25,8 @@ use std::sync::{Arc, Mutex};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::shared_reads::{fields, store_log_line, WithStore};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -106,7 +108,7 @@ impl IncidentsToolReader for Incidents {
     }
 }
 
-/// Whose telemetry each person may read: `limited` the logs of `service` alone.
+/// Whose telemetry each person may read: `limited` the security events of `service` alone.
 struct Scopes {
     limited: Uuid,
     service: Uuid,
@@ -120,7 +122,7 @@ impl TelemetryReadScopes for Scopes {
         table: &str,
     ) -> Result<TelemetryScope, String> {
         if props.user_id.as_deref() == Some(self.limited.to_string().as_str())
-            && table == "LogItemV3"
+            && table == "SecurityEventItemV1"
         {
             return Ok(TelemetryScope {
                 readable_ids: Some(vec![self.service.to_string()]),
@@ -269,6 +271,8 @@ fn monitor_names(answer: &Value) -> Vec<String> {
 #[tokio::test]
 async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, store) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
     crate::shared_reads::install();
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Evidence', $1, TRUE) RETURNING "_id""#,
@@ -396,7 +400,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         ],
     )
     .await?;
-    // Reads every incident, and the logs of one service alone.
+    // Reads every incident, and the logs and security events of one service alone.
     let lou = caller(
         &pool,
         &resolver,
@@ -404,10 +408,31 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         vec![
             UserPermission::allow("ReadProjectIncident"),
             labelled("ReadTelemetryServiceLog"),
+            labelled("ReadSecurityEvent"),
         ],
     )
     .await?;
-    let service_of_lou = Uuid::new_v4();
+    let mut services = Vec::new();
+    for (name, body) in [("checkout", "pool exhausted"), ("billing", "pool drained")] {
+        let writer = one(
+            &pool,
+            &format!(
+                r#"INSERT INTO "Service" (version, "projectId", name, slug)
+                   VALUES (1, $1, '{name}', $2) RETURNING "_id""#
+            ),
+            project,
+            &format!("service-{}", Uuid::new_v4().simple()),
+        )
+        .await?;
+        store_log_line(&store, project, writer, "Error", body).await?;
+        services.push(writer);
+    }
+    let service_of_lou = services[0];
+    sqlx::query(r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1, $2)"#)
+        .bind(service_of_lou)
+        .bind(checkout)
+        .execute(&pool)
+        .await?;
 
     // The run, with the tool calls its report cites, as the runner writes them.
     let run: Uuid = sqlx::query_scalar(
@@ -430,6 +455,11 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         ("C5", "who_is_told", json!({ "monitor": "Checkout API" })),
         ("C6", "who_is_told", json!({ "monitor": "Billing API" })),
         ("C7", "query_workflows", json!({})),
+        (
+            "C8",
+            "security_entity_activity",
+            json!({ "values": ["alice"] }),
+        ),
     ];
     for (sequence, (citation, tool, arguments)) in (1_i32..).zip(calls) {
         sqlx::query(
@@ -447,7 +477,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         .await?;
     }
 
-    let telemetry = Arc::new(Telemetry::default());
+    let telemetry = Arc::new(WithStore(Telemetry::default(), store));
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
@@ -553,15 +583,30 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
 
     // The logs are read from the resources the viewer may read, and from every one for the
     // owner.
-    let sent = |telemetry: &Telemetry| -> AnyResult<Vec<String>> {
+    for (viewer, wanted) in [
+        (&lou, vec!["pool exhausted"]),
+        (&owner, vec!["pool drained", "pool exhausted"]),
+    ] {
+        let (status, rows) = post(&app, viewer, evidence("C3")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let text = rows["text"].as_str().ok_or("the evidence has no text")?;
+        let mut told = fields(text, "body");
+        told.sort_unstable();
+        assert_eq!(told, wanted, "{text}");
+        assert_eq!(rows["rowCount"], json!(wanted.len()));
+    }
+
+    // So are the security events, which the store is asked for.
+    let sent = |telemetry: &WithStore<Telemetry>| -> AnyResult<Vec<String>> {
         Ok(telemetry
+            .0
             .sent
             .lock()
             .map_err(|_| "poisoned")?
             .drain(..)
             .collect())
     };
-    let (status, rows) = post(&app, &lou, evidence("C3")).await?;
+    let (status, rows) = post(&app, &lou, evidence("C8")).await?;
     assert_eq!(status, StatusCode::OK, "{rows}");
     let queries = sent(&telemetry)?;
     assert_eq!(queries.len(), 1, "{queries:?}");
@@ -572,9 +617,13 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         "{}",
         queries[0]
     );
-    assert!(queries[0].contains("FROM LogItemV3"), "{}", queries[0]);
+    assert!(
+        queries[0].contains("FROM SecurityEventItemV1"),
+        "{}",
+        queries[0]
+    );
     assert_eq!(rows["rowCount"], json!(1));
-    let (status, rows) = post(&app, &owner, evidence("C3")).await?;
+    let (status, rows) = post(&app, &owner, evidence("C8")).await?;
     assert_eq!(status, StatusCode::OK, "{rows}");
     let queries = sent(&telemetry)?;
     assert_eq!(queries.len(), 1, "{queries:?}");

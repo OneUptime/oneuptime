@@ -820,7 +820,7 @@ impl AnalyticsRealtimeEmitter for RealtimeAnalyticsEmitterAdapter {
 }
 
 /// What the analytics API reads and writes with, telling callers apart with `resolver`.
-fn analytics_state(
+pub(super) fn analytics_state(
     parts: WiringParts<'_>,
     resolver: Arc<dyn AuthResolver>,
 ) -> Arc<AnalyticsApiState> {
@@ -862,11 +862,10 @@ fn analytics_state(
 /// The traces, logs and profiles the analytics API answers with, for whoever OneUptime AI reads
 /// them for: the person who asked, or OneUptime itself in a job.
 pub(super) fn telemetry_reads(
-    parts: WiringParts<'_>,
+    analytics: Arc<AnalyticsApiState>,
 ) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {
-    let state = analytics_state(parts, parts.resolver());
     Arc::new(crate::code_task_telemetry::AnalyticsTelemetryReads::new(
-        state,
+        analytics,
     ))
 }
 

@@ -32,6 +32,7 @@ use ou_wire::HEADER_API_KEY;
 use serde_json::Value;
 use sqlx::PgPool;
 
+use crate::in_process::Asker;
 use crate::read_scope::{ReadScopes, ResourceScopeStore};
 use crate::scope::{extract_api_key_from_headers, CallerContext, OperationKind};
 use crate::{AnalyticsApiError, AnalyticsApiState};
@@ -320,6 +321,9 @@ where
         request.uri = parts.uri.clone();
         request.version = parts.version;
         request.headers = parts.headers.clone();
+        if let Some(asker) = parts.extensions.get::<Asker>() {
+            request.extensions.insert(asker.clone());
+        }
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
         Ok(Self {
             request,

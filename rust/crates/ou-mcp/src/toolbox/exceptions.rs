@@ -11,7 +11,7 @@ use ou_db_pg::PgRow;
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use ou_telemetry::stack_trace_parser::parse_stack_trace_all_languages;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::args::Args;
 use super::citation::CitationTarget;
@@ -305,20 +305,28 @@ pub(super) async fn top_exceptions(
     args: Args<'_>,
 ) -> Result<ToolOutput, ToolError> {
     let hours = args.number("lastSeenWithinHours", 168, 1, 720);
-    let limit = args.number("limit", 10, 1, 25);
-    let mut query = json!({
-        "lastSeenAt": {
+    let page = Page {
+        skip: u32::try_from(args.number("skip", 0, 0, 500)).unwrap_or(0),
+        limit: u32::try_from(args.number("limit", 10, 1, 25)).unwrap_or(10),
+    };
+    let mut query = Map::from_iter([(
+        "lastSeenAt".to_owned(),
+        json!({
             "_type": "GreaterThanOrEqual",
             "value": wire_date(args.now() - Duration::hours(hours)),
-        },
-    });
+        }),
+    )]);
     if !args.boolean("includeResolved").unwrap_or(false) {
-        query["isResolved"] = json!(false);
+        query.insert("isResolved".to_owned(), json!(false));
     }
+    if let Some(service_id) = args.string("serviceId") {
+        query.insert("primaryEntityId".to_owned(), json!(service_id));
+    }
+    let total = read.count("TelemetryException", query.clone()).await?;
     let exceptions = read
         .records(
             "TelemetryException",
-            query,
+            Value::Object(query),
             json!({
                 "_id": true,
                 "message": true,
@@ -334,7 +342,7 @@ pub(super) async fn top_exceptions(
                 "lastSeenInRelease": true,
             }),
             json!({ "occuranceCount": "DESC" }),
-            Page::first(u32::try_from(limit).unwrap_or(10)),
+            page,
         )
         .await?;
 
@@ -356,10 +364,11 @@ pub(super) async fn top_exceptions(
         .zip(&frames)
         .map(|(exception, frames)| exception_row(exception, frames))
         .collect();
-    let label = format!("Top exceptions, last {hours}h ({} found)", rows.len());
+    let mut result = serialize_rows(&rows, HIDE_ALL);
+    result.text = page.saying_which_rows(rows.len(), total, &result.text);
     Ok(ToolOutput::of(
-        serialize_rows(&rows, HIDE_ALL),
-        label,
+        result,
+        format!("Top exceptions, last {hours}h ({total} found)"),
         CitationTarget::page("Exceptions"),
     ))
 }
