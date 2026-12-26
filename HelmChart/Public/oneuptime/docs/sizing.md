@@ -124,12 +124,12 @@ page has the same table, with what makes each database grow.
 | --- | --- | --- | --- | --- | --- | --- |
 | Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 2.0 CPUs, 4.1 GiB | `docker-compose.yml` |
 | Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 2.0 CPUs, 4.1 GiB | `docker-compose.yml` |
-| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.2 CPUs, 20.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.2 CPUs, 20.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.2 CPUs, 20.3 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 44.5 CPUs, 132.0 GiB | None |
-| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 44.5 CPUs, 132.0 GiB | None |
-| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 119.4 CPUs, 349.0 GiB | None |
+| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 9.9 CPUs, 19.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 9.9 CPUs, 19.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 9.9 CPUs, 19.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 44.3 CPUs, 131.3 GiB | None |
+| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 44.3 CPUs, 131.3 GiB | None |
+| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 119.0 CPUs, 348.0 GiB | None |
 
 ClickHouse's volume is the telemetry a day ÷ 3 (logs compress about 5:1 and
 metrics about 2:1) × (the days kept + 1, for the day on disk before each

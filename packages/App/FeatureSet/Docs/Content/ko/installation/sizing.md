@@ -96,7 +96,7 @@ OneUptime 백그라운드 작업의 큐도 PostgreSQL에 있습니다. 프로브
 
 ## 애플리케이션 컴퓨팅
 
-데이터 저장소 외에 상태 없는 워크로드도 사이징합니다. `resources`를 직접 설정하기 전까지 각 워크로드는 **작은 요청과 메모리 제한으로** 실행됩니다. 앱과 각 프로브는 4 Gi, 워커와 텔레메트리 라이터는 3 Gi, 인그레스 게이트웨이는 2 Gi이며, CPU 제한은 없습니다. 워크로드의 `resources`에 설정한 내용은 이 모두를 대신하므로, 요청과 제한을 함께 설정하세요. 복제본은 하나입니다. 단, 텔레메트리 라이터는 두 개입니다.
+데이터 저장소 외에 상태 없는 워크로드도 사이징합니다. `resources`를 직접 설정하기 전까지 각 워크로드는 **작은 요청과 메모리 제한으로** 실행됩니다. 앱, 각 프로브와 그 `browser-runner`는 4 Gi, 워커와 텔레메트리 라이터는 3 Gi, 인그레스 게이트웨이는 2 Gi이며, CPU 제한은 없습니다. 워크로드의 `resources`에 설정한 내용은 이 모두를 대신하므로, 요청과 제한을 함께 설정하세요. 복제본은 하나입니다. 단, 텔레메트리 라이터는 두 개입니다.
 
 | 워크로드 | values 키 | 커지는 요인 |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 최대 7 GB | 15일 | `small` | 50Gi(프로필 기본값) | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
 | 최대 7 GB | 30일 | `small` | 100Gi | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
-| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 10.2 CPU, 20.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 44.5 CPU, 132.0 GiB | 없음 |
-| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 44.5 CPU, 132.0 GiB | 없음 |
-| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 119.4 CPU, 349.0 GiB | 없음 |
+| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 9.9 CPU, 19.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 9.9 CPU, 19.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 9.9 CPU, 19.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 44.3 CPU, 131.3 GiB | 없음 |
+| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 44.3 CPU, 131.3 GiB | 없음 |
+| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 119.0 CPU, 348.0 GiB | 없음 |
 
 ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토리지-공식)에서 나온 값입니다. [결정하기 전에 측정하기](#결정하기-전에-측정하기)에서 말하듯 직접 디스크를 지켜보며 조정하세요. `large`와 `petabyte` 행은 새 설치에서 `highAvailability: true`가 필요합니다. 이 설정은 ClickHouse를 Altinity 오퍼레이터에서 프로필의 샤드 수와 샤드마다 복제본 두 개로 실행합니다. 이 행의 볼륨은 각 복제본의 볼륨으로 `clickhouseOperator.altinity.persistence.size`로 설정하고, PostgreSQL의 볼륨은 `postgresOperator.cnpg.persistence.size`로 설정합니다.
 

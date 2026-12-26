@@ -456,7 +456,7 @@ const SETTINGS = {
   },
   GLOBAL_PROBE_1_MEMORY_LIMIT: {
     reason:
-      "Docker's memory limit for probe-1: on Kubernetes, give the probe its memory in probes.one.resources",
+      "Docker's memory limit for probe-1 and its browser-runner: on Kubernetes, give the browsers of its synthetic checks their memory in probes.one.browserRunner.resources, and the probe its own in probes.one.resources",
   },
   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: { reason: CLICKHOUSE_SERVER },
   VALKEY_MAX_MEMORY: {

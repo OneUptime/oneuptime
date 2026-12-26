@@ -495,7 +495,7 @@ tests:
           path: data["config.xml"]
           pattern: '<mark_cache_size>10737418240</mark_cache_size>'
 
-  - it: sizes Probe memory to fit syntheticMonitorMaxConcurrency and aligns Node.js requests with V8 heap on scale=large and petabyte
+  - it: sizes the browser runner's memory to fit four synthetic checks at once and aligns Node.js requests with V8 heap on scale=large and petabyte
     templates:
       - templates/probe.yaml
       - templates/app.yaml
@@ -522,13 +522,27 @@ tests:
           value: Deployment
         equal:
           path: spec.template.spec.containers[0].resources.requests.memory
-          value: 4Gi
+          value: 512Mi
       - template: templates/probe.yaml
         documentSelector:
           path: kind
           value: Deployment
         equal:
           path: spec.template.spec.containers[0].resources.limits.memory
+          value: 4Gi
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[1].resources.requests.memory
+          value: 3584Mi
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
           value: 8Gi
       - template: templates/app.yaml
         documentSelector:
@@ -587,14 +601,28 @@ tests:
           value: Deployment
         equal:
           path: spec.template.spec.containers[0].resources.requests.memory
-          value: 6Gi
+          value: 1Gi
       - template: templates/probe.yaml
         documentSelector:
           path: kind
           value: Deployment
         equal:
           path: spec.template.spec.containers[0].resources.limits.memory
-          value: 10Gi
+          value: 4Gi
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[1].resources.requests.memory
+          value: 5Gi
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 8Gi
       - template: templates/app.yaml
         documentSelector:
           path: kind

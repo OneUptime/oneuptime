@@ -662,6 +662,7 @@ describeWithHelm(
       "app.resources": "oneuptime-app",
       "nginx.resources": "oneuptime-nginx",
       "probes.<key>.resources": "oneuptime-probe-one",
+      "probes.<key>.browserRunner.resources": "oneuptime-probe-one",
       "globalRunner.resources": "oneuptime-global-runner",
       "migrate.resources": "oneuptime-migrate",
       "worker.resources": "oneuptime-worker",
@@ -729,7 +730,10 @@ describeWithHelm(
         rendered: true,
       });
 
-      const resources = workload.pod.containers[0].resources || {};
+      // The browser runner is the second container of its probe's pods.
+      const container =
+        workload.pod.containers[key.includes(".browserRunner.") ? 1 : 0];
+      const resources = container.resources || {};
       const requests = resources.requests || {};
       const limit = (resources.limits || {}).memory;
 

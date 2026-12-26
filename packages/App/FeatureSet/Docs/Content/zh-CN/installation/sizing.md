@@ -96,7 +96,7 @@ OneUptime 后台任务的队列也保存在 PostgreSQL 中：探测器的结果�
 
 ## 应用的计算资源
 
-除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用和每个探测器 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
+除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用、每个探测器及其 `browser-runner` 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
 
 | 工作负载 | values 键 | 随什么增长 |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 最多 7 GB | 15 天 | `small` | 50Gi，配置档自带 | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
 | 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 10.2 个 CPU，20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 44.5 个 CPU，132.0 GiB | 不适用 |
-| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 44.5 个 CPU，132.0 GiB | 不适用 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 119.4 个 CPU，349.0 GiB | 不适用 |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 9.9 个 CPU，19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 9.9 个 CPU，19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 9.9 个 CPU，19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 44.3 个 CPU，131.3 GiB | 不适用 |
+| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 44.3 个 CPU，131.3 GiB | 不适用 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 119.0 个 CPU，348.0 GiB | 不适用 |
 
 ClickHouse 的卷来自[存储公式](#存储公式)，而不是实际测量的安装：请观察您自己的磁盘并调整，如[先测量再决定](#先测量再决定)所述。`large` 和 `petabyte` 这两行在新安装上需要 `highAvailability: true`：它会在 Altinity operator 上运行 ClickHouse，使用配置档的分片，每个分片两个副本。它们的卷是每个副本的卷，通过 `clickhouseOperator.altinity.persistence.size` 设置，PostgreSQL 的卷则通过 `postgresOperator.cnpg.persistence.size` 设置。
 

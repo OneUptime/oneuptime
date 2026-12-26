@@ -5454,13 +5454,6 @@
                                     "minimum": 1,
                                     "maximum": 65535
                                 },
-                                "maxRunsBeforeRecycle": {
-                                    "type": [
-                                        "integer",
-                                        "null"
-                                    ],
-                                    "minimum": 1
-                                },
                                 "resources": {
                                     "type": [
                                         "object",
