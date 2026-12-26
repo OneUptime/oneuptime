@@ -183,7 +183,7 @@ O RDAP passa pelas configurações de proxy da sonda, o WHOIS não. Libere a por
 :::
 
 :::details A data de vencimento está vazia, e os critérios de vencimento nunca disparam
-O registro não publica data de vencimento, ou publica uma num formato que não dá para interpretar. Os critérios de vencimento não conseguem decidir sem uma data, então ficam quietos. **Online** continua dizendo se o registro pode ser lido.
+O registro não publica data de vencimento, ou publica uma num formato que não dá para interpretar. Os registros de `.at`, `.be`, `.de` e `.eu`, por exemplo, não publicam nenhuma. Os critérios de vencimento não conseguem decidir sem uma data, então ficam quietos. **Online** continua dizendo se o registro pode ser lido.
 :::
 
 ## Próximos passos
