@@ -49,7 +49,8 @@ use crate::settings::{
 use crate::{CONFIG_FILE, CONFIG_TEMPLATE};
 
 mod missing_valkey;
-mod preflight;
+pub(crate) mod preflight;
+mod ready;
 
 use missing_valkey::missing_valkey;
 use preflight::{cname_records, database_secrets, placeholder_secrets, preflight, Config};
@@ -58,6 +59,7 @@ pub use preflight::{
     parse_database_state, postgres_data_volume, replace_shipped_value, version_numbers,
     DatabaseState, Docker,
 };
+pub(crate) use ready::ready_to_start;
 
 /// `oneuptime init`'s options: the installer's settings, as flags.
 #[derive(Debug, Clone, Default, Args)]
@@ -872,15 +874,7 @@ pub fn run_with_hooks(
         }
     }
     console.say("");
-    if is_truthy(context.process.get(SKIP_SETTING).map(String::as_str)) {
-        console.say(&format!(
-            "Not checking this server before OneUptime starts: {SKIP_SETTING} is set."
-        ));
-    } else if is_truthy(config.settings().get(SKIP_SETTING)) {
-        console.say(&format!(
-            "Not checking this server before OneUptime starts: {SKIP_SETTING} is set in {CONFIG_FILE}. Delete it from {CONFIG_FILE} to have each start checked again."
-        ));
-    } else {
+    if !is_check_skipped(&context.process, &config.settings(), console) {
         console.say(HEADING);
         if preflight(args, context, hooks, &folder, &mut config, console) {
             console.say("");
@@ -912,6 +906,27 @@ pub fn run_with_hooks(
     console.say("");
     console.say(&format!("{CONFIG_FILE} is ready: {ready}"));
     0
+}
+
+/// Whether the checks of this server are switched off, by the environment or
+/// config.env, which is said then.
+fn is_check_skipped(
+    process: &HashMap<String, String>,
+    settings: &Settings,
+    console: &mut Console<'_>,
+) -> bool {
+    if is_truthy(process.get(SKIP_SETTING).map(String::as_str)) {
+        console.say(&format!(
+            "Not checking this server before OneUptime starts: {SKIP_SETTING} is set."
+        ));
+    } else if is_truthy(settings.get(SKIP_SETTING)) {
+        console.say(&format!(
+            "Not checking this server before OneUptime starts: {SKIP_SETTING} is set in {CONFIG_FILE}. Delete it from {CONFIG_FILE} to have each start checked again."
+        ));
+    } else {
+        return false;
+    }
+    true
 }
 
 /// `.env` made a link to config.env, so that `docker compose`, run in the

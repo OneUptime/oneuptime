@@ -2,24 +2,39 @@
 //! takes a Docker Compose install back to an earlier release — its git tag,
 //! pinned `APP_TAG`, and images — optionally restoring the backup that release
 //! made (`--restore <backup>`) via `restore::run` with `--rollback`.
+//!
+//! What could stop the older release is looked at first, in the order of the
+//! npm script: the release's tag, the PostgreSQL it runs, the schema
+//! migrations since it, the workflow runs it cannot go on with, what the pull
+//! needs, and whether git can check it out. Until all of that is known
+//! nothing changes, the database least of all.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Args;
 
+use crate::before_update::can_pull;
 use crate::compose::{compose, words};
-use crate::console::{Console, OK, STOP};
-use crate::dumps::version_of;
+use crate::console::{Console, OK, STOP, WARN};
+use crate::dumps::{package_version, version_of};
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
 use crate::install::{Context, Install};
+use crate::is_up::is_up;
 use crate::restore::{self, RestoreArgs};
-use crate::runner::{Command, Output, Runner};
+use crate::rollback_check::{can_use_the_database, postgres_refusal, say_waiting_runs, ReleaseAt};
+use crate::runner::Output;
 use crate::settings::set_setting;
-use crate::update::{parse_version, read_previous_version};
+use crate::turned_off_services::{stop_turned_off_services, stop_turned_off_valkey};
+use crate::update::{
+    git, parse_version, read_previous_version, record_version_files, release_tag_of, SemVer,
+};
 use crate::CONFIG_FILE;
 
-const ROLLING_BACK_URL: &str = "https://oneuptime.com/docs/installation/upgrading#rolling-back";
+pub(crate) const ROLLING_BACK_URL: &str =
+    "https://oneuptime.com/docs/installation/upgrading#rolling-back";
+/// What every release has that this can go back to: the first is 14.0.94.
+const OLDEST_FILE_NEEDED: &str = "Scripts/Install/WithConfig.sh";
 const ENTERPRISE_TAG_PREFIX: &str = "enterprise-";
 
 /// `oneuptime rollback` CLI options.
@@ -37,10 +52,6 @@ pub struct RollbackArgs {
     /// Skip interactive confirmation during backup restore (`DATABASE_RESTORE_ASSUME_YES=1`).
     #[arg(long)]
     pub yes: bool,
-}
-
-fn git(runner: &dyn Runner, folder: &Path, args: &[&str]) -> crate::runner::Finished {
-    runner.run(&Command::new("git", args.iter().copied()).cwd(folder.to_path_buf()))
 }
 
 fn resolve_backup(install: &Install, named: &str) -> (String, PathBuf, bool) {
@@ -62,6 +73,110 @@ fn resolve_backup(install: &Install, named: &str) -> (String, PathBuf, bool) {
         .unwrap_or_else(|| named.to_string());
     let found = fs::metadata(&where_path).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
     (name, where_path, found)
+}
+
+/// Whether nothing is in the way of going back from `current` to `target`;
+/// `false`, once it has said what is. `restores`: a backup that `target` made
+/// takes the database's place, so the migrations since go with it.
+fn can_go_back(
+    install: &Install,
+    context: &Context<'_>,
+    current: SemVer,
+    target: ReleaseAt<'_>,
+    restores: bool,
+    console: &mut Console<'_>,
+) -> bool {
+    let (runner, folder) = (context.runner, install.folder.as_path());
+    let (to, tag) = (target.version, target.git_ref);
+    let has = |file: &str| {
+        git(
+            runner,
+            folder,
+            &["cat-file", "-e", &format!("{tag}:{file}")],
+        )
+    };
+    if !has(OLDEST_FILE_NEEDED).succeeded() {
+        console.say(&format!("  {STOP} {to} is older than the releases oneuptime rollback can go back to, so nothing was changed. How to go back to it: {ROLLING_BACK_URL}"));
+        return false;
+    }
+    if let Some(refusal) = postgres_refusal(runner, folder, install.env.config(), target) {
+        console.say(&format!("  {STOP} {refusal}"));
+        console.say(&format!("    Stay on {current}, or go back to a release from after POSTGRES_VERSION came. How to roll back: {ROLLING_BACK_URL}"));
+        return false;
+    }
+    if !restores {
+        // An earlier rollback that restored nothing left a newer release's migrations there too.
+        let newest = read_previous_version(folder)
+            .and_then(|before| parse_version(&before))
+            .filter(|before| *before > current)
+            .unwrap_or(current)
+            .to_string();
+        let checked_out = fs::read_to_string(folder.join("package.json"))
+            .ok()
+            .and_then(|package| package_version(&package));
+        let newest = ReleaseAt {
+            version: &newest,
+            git_ref: if checked_out.as_deref() == Some(newest.as_str()) {
+                "HEAD"
+            } else {
+                &newest
+            },
+        };
+        if !can_use_the_database(
+            install,
+            runner,
+            &current.to_string(),
+            newest,
+            target,
+            console,
+        ) {
+            return false;
+        }
+        say_waiting_runs(install, runner, &current.to_string(), to, console);
+    }
+    if !can_pull(
+        install,
+        runner,
+        &context.process,
+        "oneuptime rollback",
+        console,
+    ) {
+        return false;
+    }
+
+    let dirty = git(
+        runner,
+        folder,
+        &["status", "--porcelain", "--untracked-files=no"],
+    );
+    if !dirty.succeeded() || !dirty.stdout.trim().is_empty() {
+        console.say(&format!(
+            "  {STOP} Files changed in this folder by hand (git status shows them) could keep git from checking out {to}, so nothing was restored or changed. Put your changes in docker-compose.override.yml or config.env instead, then run oneuptime rollback again."
+        ));
+        return false;
+    }
+    // What git checkout would do, without doing it: files git does not know can be in its way.
+    let tried = git(
+        runner,
+        folder,
+        &[
+            "read-tree",
+            "--dry-run",
+            "-m",
+            "-u",
+            "--exclude-per-directory=.gitignore",
+            "HEAD",
+            tag,
+        ],
+    );
+    if !tried.succeeded() {
+        console.say(&format!(
+            "  {STOP} git cannot check out {to}, so nothing was restored or changed: {} Move what is in the way, then run oneuptime rollback again.",
+            tried.stderr.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
+        return false;
+    }
+    true
 }
 
 /// Runs `oneuptime rollback`; returns exit code (`0` ok, `1` stopped/failed).
@@ -206,15 +321,21 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         return 1;
     }
 
-    let dirty = git(
-        context.runner,
-        &install.folder,
-        &["status", "--porcelain", "--untracked-files=no"],
-    );
-    if !dirty.succeeded() || !dirty.stdout.trim().is_empty() {
-        console.say(&format!(
-            "  {STOP} Files changed in this folder by hand (git status shows them) could keep git from checking out {target}, so nothing was restored or changed. Put your changes in docker-compose.override.yml or config.env instead, then run oneuptime rollback again."
-        ));
+    let target_text = target.to_string();
+    let Some(tag) = release_tag_of(context.runner, &install.folder, &target_text, console) else {
+        return 1;
+    };
+    if !can_go_back(
+        &install,
+        context,
+        current_ver,
+        ReleaseAt {
+            version: &target_text,
+            git_ref: &tag,
+        },
+        backup_info.is_some(),
+        console,
+    ) {
         return 1;
     }
 
@@ -227,6 +348,7 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
     ));
 
     // Optional database restore in --rollback mode
+    let restored = backup_info.as_ref().map(|(name, _)| name.clone());
     if let Some((backup_name, backup_raw)) = backup_info {
         let mut restore_process = context.process.clone();
         if args.yes {
@@ -253,19 +375,30 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         }
     }
 
-    // Checkout target release tag
-    let tag_v = format!("v{target}");
-    let tag_plain = target.to_string();
-    let checked = git(context.runner, &install.folder, &["checkout", &tag_v]);
-    if !checked.succeeded() {
-        let fallback = git(context.runner, &install.folder, &["checkout", &tag_plain]);
-        if !fallback.succeeded() {
-            console.say(&format!(
-                "  {STOP} git checkout {target} failed: {}",
-                fallback.stderr.trim()
-            ));
-            return 1;
+    let current_tag = install.env.or("APP_TAG", "");
+    let pinned_tag = if current_tag.starts_with(ENTERPRISE_TAG_PREFIX) {
+        format!("{ENTERPRISE_TAG_PREFIX}{target}")
+    } else {
+        target.to_string()
+    };
+    // The database is the backup from here on, and OneUptime is stopped.
+    let say_restored = |console: &mut Console<'_>, steps: &str| {
+        if let Some(name) = &restored {
+            console.say(&format!("    The database is the backup {name} now, and OneUptime is stopped. To start {target} on it: {steps}sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d"));
         }
+    };
+
+    let checked = git(context.runner, &install.folder, &["checkout", &tag]);
+    if !checked.succeeded() {
+        console.say(&format!(
+            "  {STOP} git checkout {tag} failed: {}",
+            checked.stderr.trim()
+        ));
+        say_restored(
+            console,
+            &format!("git checkout {tag}, set APP_TAG={pinned_tag} in {CONFIG_FILE}, then "),
+        );
+        return 1;
     }
 
     // Pin APP_TAG in config.env
@@ -273,14 +406,12 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         Ok(raw) => raw,
         Err(err) => {
             console.say(&format!("  {STOP} Could not read {CONFIG_FILE}: {err}"));
+            say_restored(
+                console,
+                &format!("set APP_TAG={pinned_tag} in {CONFIG_FILE}, then "),
+            );
             return 1;
         }
-    };
-    let current_tag = install.env.or("APP_TAG", "");
-    let pinned_tag = if current_tag.starts_with(ENTERPRISE_TAG_PREFIX) {
-        format!("{ENTERPRISE_TAG_PREFIX}{target}")
-    } else {
-        target.to_string()
     };
     let next_config = set_setting(&raw_config, "APP_TAG", &pinned_tag);
     if let Err(err) = rewrite_config(&config_path, &next_config, context.now) {
@@ -288,6 +419,10 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
             "  {STOP} Could not update {CONFIG_FILE}: {}.",
             not_written_reason_of(&err)
         ));
+        say_restored(
+            console,
+            &format!("set APP_TAG={pinned_tag} in {CONFIG_FILE}, then "),
+        );
         return 1;
     }
 
@@ -300,8 +435,10 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
             "  {STOP} docker compose pull for {target} failed (exit {}). Fix the pull issue and run docker compose up -d.",
             pulled.code()
         ));
+        say_restored(console, "");
         return 1;
     }
+    stop_turned_off_services(&reloaded, context.runner, console);
 
     let started = context.runner.run(
         &compose(
@@ -319,11 +456,12 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         return 1;
     }
 
-    let _ = fs::create_dir_all(reloaded.folder.join(".oneuptime"));
-    let _ = fs::write(
-        reloaded.folder.join(".oneuptime/running-version"),
-        format!("{target}\n"),
-    );
+    record_version_files(&reloaded.folder, &current_ver.to_string(), &target_text);
+    console.say(&format!("  {WARN} Not checked here: what {target}'s own npm start checks of this server and {CONFIG_FILE}, such as memory, ports and secrets. Run npm start once: it checks them, and leaves what runs running."));
+    if !is_up(&reloaded, context, console).await {
+        return 1;
+    }
+    stop_turned_off_valkey(&reloaded, context.runner, console);
     console.say(&format!(
         "  {OK} Rolled back OneUptime from {current_ver} to {target}."
     ));

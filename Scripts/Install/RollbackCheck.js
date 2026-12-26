@@ -31,7 +31,10 @@ const {
  * the files of both, so nothing has to run. What the migrations of the
  * releases before 18.8 take away stands in a record beside the list of them
  * (#18703): their server ran on Node.js, and 18.8 and later do not have its
- * files. The server's own migrations are SQL, read with git.
+ * files. The server's own migrations are SQL, read with git. `oneuptime
+ * rollback` asks the same (rust/crates/ou-ops/src/rollback_check.rs), and
+ * two tables hold both: Tests/Ops/Fixtures/MigrationsOfOlderReleases.json
+ * and SqlMigrationsJudged.json.
  *
  * Where git cannot say which migrations a release has, the caller is told
  * why, and says it could not check. A migration that nobody can read stops
@@ -91,8 +94,9 @@ const migrationContract = () => {
 
 /*
  * What the migrations of the releases before 18.8 take away, as this
- * script's own release has it: { listed: the names of the finished list,
- * filesNamedOtherwise, takeAway }. null in a folder without those files.
+ * script's own release has it: { listed: the names of the finished list and
+ * of those it lacks, filesNamedOtherwise, takeAway }. null in a folder
+ * without those files.
  */
 const nodeMigrationsRecord = () => {
   const read = (file) => {
@@ -104,9 +108,11 @@ const nodeMigrationsRecord = () => {
 
     return {
       listed: new Set(
-        nodeMigrationsOf(read(NODE_MIGRATIONS_FILES[0])).map((migration) => {
-          return migration.name;
-        }),
+        nodeMigrationsOf(read(NODE_MIGRATIONS_FILES[0]))
+          .map((migration) => {
+            return migration.name;
+          })
+          .concat(record.alsoRan),
       ),
       filesNamedOtherwise: record.filesNamedOtherwise,
       takeAway: record.takeAway,

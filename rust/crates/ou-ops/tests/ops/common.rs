@@ -97,3 +97,9 @@ pub async fn closed_port() -> Result<u16, std::io::Error> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     Ok(listener.local_addr()?.port())
 }
+
+/// A OneUptime whose every part answers, as ONEUPTIME_HTTP_PORT names it.
+pub async fn oneuptime_that_answers() -> Result<String, std::io::Error> {
+    let everything = axum::Router::new().fallback(|| async { "up" });
+    Ok(serve(everything).await?.to_string())
+}

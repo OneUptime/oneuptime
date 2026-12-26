@@ -1509,7 +1509,11 @@ pub fn ask_are_scheduled_backups_on(install: &Install, runner: &dyn Runner) -> O
         .and_then(Value::as_bool)
 }
 
-fn run_compose_psql(install: &Install, runner: &dyn Runner, sql: &str) -> Result<String, String> {
+pub(crate) fn run_compose_psql(
+    install: &Install,
+    runner: &dyn Runner,
+    sql: &str,
+) -> Result<String, String> {
     let host = install.env.or("DATABASE_HOST", "postgres");
     let port = install.env.or("DATABASE_PORT", "5432");
     let user = install.env.or("DATABASE_USERNAME", "postgres");

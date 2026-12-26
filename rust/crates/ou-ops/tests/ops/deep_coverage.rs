@@ -77,6 +77,8 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener};
 
+use crate::common::oneuptime_that_answers;
+
 type CommandHandler = Box<dyn FnMut(&Command) -> Finished + Send>;
 
 struct QueueRunner {
@@ -704,7 +706,8 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
         return;
     };
     let folder = dir.path();
-    let cfg = "HOST=example.com\nAPP_TAG=enterprise-18.0.0\nIS_ENTERPRISE_EDITION=true\nAIRTABLE_API_KEY=legacy\nDATABASE_NAME=oneuptimedb\nDATABASE_USERNAME=postgres\nDATABASE_PASSWORD=secret\nPOSTGRES_VERSION=15\nPOSTGRES_VOLUME=postgres-data\n";
+    let port = oneuptime_that_answers().await.unwrap_or_default();
+    let cfg = &format!("HOST=example.com\nAPP_TAG=enterprise-18.0.0\nIS_ENTERPRISE_EDITION=true\nAIRTABLE_API_KEY=legacy\nDATABASE_NAME=oneuptimedb\nDATABASE_USERNAME=postgres\nDATABASE_PASSWORD=secret\nPOSTGRES_VERSION=15\nPOSTGRES_VOLUME=postgres-data\nONEUPTIME_HTTP_PORT={port}\nONEUPTIME_SKIP_PREFLIGHT=true\n");
     let _ = fs::write(folder.join("config.env"), cfg);
     let _ = fs::write(
         folder.join("config.example.env"),
@@ -855,7 +858,7 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
     ] {
         let _ = fs::write(
             folder.join("config.env"),
-            "HOST=example.com\nAPP_TAG=18.0.0\n",
+            "HOST=example.com\nAPP_TAG=18.0.0\nONEUPTIME_SKIP_PREFLIGHT=true\n",
         );
         let mode = fail_on.to_string();
         let runner = QueueRunner::new(move |cmd| {
@@ -920,11 +923,12 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
     {
         let runner = QueueRunner::new(|cmd| {
             let joined = cmd.args.join(" ");
-            if cmd.program == "git" && joined.contains("rev-parse") {
-                return fin_ok("true\n", "");
-            }
             if cmd.program == "git" && joined.contains("status") {
                 return fin_ok("", "");
+            }
+            // The release's compose file reads the setting.
+            if cmd.program == "git" {
+                return fin_ok("POSTGRES_VERSION\n", "");
             }
             fin_err(1, "", "restore failed")
         });
@@ -949,11 +953,8 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
     {
         let runner = QueueRunner::new(|cmd| {
             let joined = cmd.args.join(" ");
-            if cmd.program == "git" {
-                if joined.contains("checkout v17.9.0") {
-                    return fin_err(1, "", "no v tag");
-                }
-                return fin_ok("", "");
+            if cmd.program == "git" && joined.starts_with("show") {
+                return fin_ok("POSTGRES_VERSION\n", "");
             }
             if joined.ends_with("pull") {
                 return fin_err(1, "", "pull boom");
@@ -1027,7 +1028,7 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
                     fin_ok("", "")
                 };
             }
-            if joined.contains("up -d postgres") {
+            if joined.contains("up -d --no-deps postgres") {
                 let mut n = match up_calls.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
@@ -1044,7 +1045,10 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
             if joined.contains("pg_isready") {
                 return fin_ok("accepting connections\n", "");
             }
-            if joined.contains("-At -c") {
+            if joined.contains("SHOW server_version") {
+                return fin_ok("15.10\n", "");
+            }
+            if joined.contains("query_to_xml") {
                 let mut c = match count_calls.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
@@ -1091,7 +1095,6 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
         let args = UpgradePostgresArgs {
             folder: folder.to_path_buf(),
             target_version: "16".to_string(),
-            ..UpgradePostgresArgs::default()
         };
         let (mut out, mut err, mut inp) = (Vec::new(), Vec::new(), Cursor::new(Vec::new()));
         let mut c = make_console(&mut out, &mut err, &mut inp);

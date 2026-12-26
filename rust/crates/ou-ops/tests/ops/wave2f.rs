@@ -71,7 +71,7 @@ use ou_ops::upgrade_postgres::{
 use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
 
-use crate::common::{closed_port, serve, FakeRunner, Terminal, TestResult};
+use crate::common::{closed_port, oneuptime_that_answers, serve, FakeRunner, Terminal, TestResult};
 use crate::world::{failed, noon, ok, World};
 
 fn env_of(config: &str, extra: &[(&str, &str)]) -> Environment {
@@ -2185,9 +2185,10 @@ FLUENT_LOGS_CONCURRENCY=4
     // End-to-end offline bundle update via FakeRunner
     let folder = tempfile::tempdir()?;
     let bundle = tempfile::tempdir()?;
+    let port = oneuptime_that_answers().await?;
     fs::write(
         folder.path().join("config.env"),
-        "HOST=prod.example.com\nAPP_TAG=18.6.0\n",
+        format!("HOST=prod.example.com\nAPP_TAG=18.6.0\nONEUPTIME_HTTP_PORT={port}\nONEUPTIME_SKIP_PREFLIGHT=true\n"),
     )?;
     fs::set_permissions(
         folder.path().join("config.env"),
@@ -2276,7 +2277,10 @@ async fn an_update_leaves_what_runs_when_the_new_release_cannot_use_a_datastore(
         let config = folder.path().join("config.env");
         fs::write(
             &config,
-            format!("APP_TAG=18.6.0\nDATABASE_HOST={host}\nDATABASE_PORT=6432\nVALKEY_TLS_ENABLED={tls}\n"),
+            format!(
+                "APP_TAG=18.6.0\nDATABASE_HOST={host}\nDATABASE_PORT=6432\nVALKEY_TLS_ENABLED={tls}\nONEUPTIME_HTTP_PORT={}\nONEUPTIME_SKIP_PREFLIGHT=true\n",
+                oneuptime_that_answers().await?
+            ),
         )?;
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
         fs::write(
@@ -2517,9 +2521,10 @@ VALKEY_HOST=valkey
     // Wire check: `UpdateArgs.keep_old_defaults` prevents rewriting in `run_update`
     let kd_dir = tempfile::tempdir()?;
     let kd_bundle = tempfile::tempdir()?;
+    let port = oneuptime_that_answers().await?;
     fs::write(
         kd_dir.path().join("config.env"),
-        "HOST=prod.example.com\nAPP_TAG=18.6.0\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+        format!("HOST=prod.example.com\nAPP_TAG=18.6.0\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\nONEUPTIME_HTTP_PORT={port}\nONEUPTIME_SKIP_PREFLIGHT=true\n"),
     )?;
     fs::set_permissions(
         kd_dir.path().join("config.env"),
@@ -2625,7 +2630,7 @@ VALKEY_HOST=valkey
     let ee_bundle = tempfile::tempdir()?;
     fs::write(
         ee_dir.path().join("config.env"),
-        "HOST=prod.example.com\nIS_ENTERPRISE_EDITION=true\nAPP_TAG=enterprise-18.6.0\nDATABASE_PASSWORD=pw\n",
+        format!("HOST=prod.example.com\nIS_ENTERPRISE_EDITION=true\nAPP_TAG=enterprise-18.6.0\nDATABASE_PASSWORD=pw\nONEUPTIME_HTTP_PORT={port}\nONEUPTIME_SKIP_PREFLIGHT=true\n"),
     )?;
     fs::set_permissions(
         ee_dir.path().join("config.env"),
@@ -2755,9 +2760,10 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
     );
 
     let folder = tempfile::tempdir()?;
+    let port = oneuptime_that_answers().await?;
     fs::write(
         folder.path().join("config.env"),
-        "DATABASE_HOST=postgres\nPOSTGRES_VERSION=15\nPOSTGRES_VOLUME=postgres\nDATABASE_USERNAME=postgres\nDATABASE_NAME=oneuptimedb\n",
+        format!("DATABASE_HOST=postgres\nPOSTGRES_VERSION=15\nPOSTGRES_VOLUME=postgres\nDATABASE_USERNAME=postgres\nDATABASE_NAME=oneuptimedb\nONEUPTIME_HTTP_PORT={port}\n"),
     )?;
     let compose_json = json!({
         "name": "oneuptime",
@@ -2775,7 +2781,8 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
         ("docker compose up", ok("")),
         ("pg_isready", ok("accepting connections")),
         ("pg_restore", ok("")),
-        ("ANALYZE;", ok("")),
+        ("SHOW server_version", ok("15.10\n")),
+        ("ANALYZE", ok("")),
         ("query_to_xml", ok("public.Project|2\npublic.User|5\n")),
     ]);
     let ctx = make_ctx(&world, &[]);
@@ -2785,7 +2792,6 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
         &UpgradePostgresArgs {
             folder: folder.path().to_path_buf(),
             target_version: "17".to_string(),
-            postgres_tools: None,
         },
         &ctx,
         &mut console,
@@ -2804,7 +2810,6 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
             &UpgradePostgresArgs {
                 folder: folder.path().to_path_buf(),
                 target_version: "17".to_string(),
-                postgres_tools: None,
             },
             &ctx,
             &mut console2,
@@ -2829,7 +2834,8 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
         ("docker compose up", ok("")),
         ("pg_isready", ok("accepting connections")),
         ("pg_restore", ok("")),
-        ("ANALYZE;", ok("")),
+        ("SHOW server_version", ok("15.10\n")),
+        ("ANALYZE", ok("")),
         ("#2 query_to_xml", ok("public.Project|1\n")),
         ("query_to_xml", ok("public.Project|2\n")),
         ("docker volume rm", ok("")),
@@ -2841,15 +2847,18 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
         &UpgradePostgresArgs {
             folder: folder_rb.path().to_path_buf(),
             target_version: "17".to_string(),
-            postgres_tools: None,
         },
         &rb_ctx,
         &mut rb_console,
     )
     .await;
     assert_eq!(rb_code, 1);
-    assert!(rb_term.said().contains("Row counts differ"));
-    assert!(rb_term.said().contains("Rolled back"));
+    assert!(rb_term
+        .said()
+        .contains("PostgreSQL 17 holds other rows than 15 did"));
+    assert!(rb_term
+        .said()
+        .contains("Nothing changed: OneUptime runs on PostgreSQL 15"));
     assert!(
         fs::read_to_string(folder_rb.path().join("config.env"))?.contains("POSTGRES_VERSION=15")
     );
@@ -2859,9 +2868,10 @@ async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
 #[tokio::test]
 async fn rollback_switches_version_and_pins_app_tag() -> TestResult {
     let folder = tempfile::tempdir()?;
+    let port = oneuptime_that_answers().await?;
     fs::write(
         folder.path().join("config.env"),
-        "HOST=prod.example.com\nAPP_TAG=enterprise-18.7.0\n",
+        format!("HOST=prod.example.com\nAPP_TAG=enterprise-18.7.0\nONEUPTIME_HTTP_PORT={port}\n"),
     )?;
     fs::set_permissions(
         folder.path().join("config.env"),
@@ -2886,8 +2896,7 @@ async fn rollback_switches_version_and_pins_app_tag() -> TestResult {
             ),
         ),
         ("git rev-parse", Finished::exited(0, "true\n")),
-        ("git status", Finished::exited(0, "")),
-        ("git checkout", Finished::exited(0, "")),
+        ("git", Finished::exited(0, "")),
         ("docker compose pull", Finished::exited(0, "")),
         ("docker compose up", Finished::exited(0, "")),
     ]);

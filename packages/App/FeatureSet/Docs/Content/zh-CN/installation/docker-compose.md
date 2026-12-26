@@ -286,7 +286,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 首次启动前，请按 [生成随机密钥](#生成随机密钥) 中的说明自己替换占位密钥：只有 `npm start` 会替你完成这一步。
 
-运行 `oneuptime init` 之后，`.env` 是指向 `config.env` 的链接，因此直接运行 `docker compose up --remove-orphans -d` 也会读取 `config.env`。请注意，直接运行 `docker compose` 不会自动加上低内存覆盖配置（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`），并且你的 shell 中已导出的变量优先于 `.env`。因此，如果你依赖其中任何一项，请使用 `npm start` 或 `sh Scripts/Install/WithConfig.sh docker compose ...`。
+直接运行 `docker compose` 时，它读取的是 `.env`，而不是 `config.env`。要在不使用 `WithConfig.sh` 的情况下运行它，请先创建一次链接：`ln -s config.env .env`。它仍然不会添加低内存覆盖配置（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`），并且 shell 导出的变量优先于 `.env` 中的变量。如果您依赖其中任何一项，请使用 `npm start` 或 `sh Scripts/Install/WithConfig.sh docker compose ...`。
 :::
 
 `npm start` 会先检查服务器：Docker、内存、磁盘空间、OneUptime 使用的端口以及 `HOST`。遇到任何会让 OneUptime 无法工作的问题，它都会停下来并说明要改什么。然后它为 `config.env` 中的每个占位密钥生成各自的随机值，启动 OneUptime，并等待每个部分都有响应。首次启动需要几分钟，因为 Docker 要下载镜像，OneUptime 要创建数据库。最后它输出 **OneUptime is up!** 和要打开的地址。

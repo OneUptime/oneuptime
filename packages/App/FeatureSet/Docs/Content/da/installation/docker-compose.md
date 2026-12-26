@@ -286,7 +286,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 Erstat selv pladsholderhemmelighederne før første start, som [Generér tilfældige hemmeligheder](#generér-tilfældige-hemmeligheder) viser: Kun `npm start` gør det for dig.
 
-Efter `oneuptime init` er `.env` et link til `config.env`, så en almindelig `docker compose up --remove-orphans -d` læser `config.env` direkte. Husk, at en almindelig `docker compose` ikke selv tilføjer low-RAM-overlayet (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`), og at variabler, der allerede er eksporteret i din shell, går forud for `.env`. Brug derfor `npm start` eller `sh Scripts/Install/WithConfig.sh docker compose ...`, når du er afhængig af en af delene.
+Et almindeligt `docker compose` læser `.env`, ikke `config.env`. Vil du køre det uden `WithConfig.sh`, så link den ene til den anden én gang: `ln -s config.env .env`. Det tilføjer stadig ikke low-RAM-overlayet (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`), og variabler, som din shell eksporterer, går forud for dem i `.env`. Afhænger du af en af delene, så brug `npm start` eller `sh Scripts/Install/WithConfig.sh docker compose ...`.
 :::
 
 `npm start` tjekker først serveren: Docker, hukommelse, diskplads, de porte, OneUptime bruger, og `HOST`. Den stopper ved alt, der ville forhindre OneUptime i at virke, og siger, hvad du skal ændre. Derefter giver den hver pladsholderhemmelighed i `config.env` sin egen tilfældige værdi, starter OneUptime og venter, til hver del svarer. Første start tager flere minutter, mens Docker henter imagesne, og OneUptime opretter sine databaser. Den slutter med **OneUptime is up!** og den adresse, du skal åbne.

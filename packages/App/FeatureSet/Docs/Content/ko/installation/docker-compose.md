@@ -286,7 +286,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 처음 시작하기 전에 [임의의 비밀 값 생성](#임의의-비밀-값-생성)에 나온 대로 자리 표시자 비밀 값을 직접 바꾸세요. 이 작업을 대신해 주는 것은 `npm start`뿐입니다.
 
-`oneuptime init` 이후 `.env`는 `config.env`에 대한 링크이므로, 그냥 `docker compose up --remove-orphans -d`를 실행해도 `config.env`를 직접 읽습니다. 다만 그냥 실행한 `docker compose`는 저사양 RAM 오버레이(`ONEUPTIME_COMPOSE_OVERLAY=low-ram`)를 자동으로 더하지 않고, 셸에서 이미 내보낸 변수를 `.env`보다 우선합니다. 둘 중 하나에 의존한다면 `npm start`나 `sh Scripts/Install/WithConfig.sh docker compose ...`를 사용하세요.
+그냥 `docker compose`는 `config.env`가 아니라 `.env`를 읽습니다. `WithConfig.sh` 없이 실행하려면 `.env`를 `config.env`에 한 번 링크하세요: `ln -s config.env .env`. 그래도 저사양 RAM 오버레이(`ONEUPTIME_COMPOSE_OVERLAY=low-ram`)는 추가되지 않으며, 셸이 내보낸 변수가 `.env`의 변수보다 우선합니다. 둘 중 하나라도 필요하다면 `npm start`나 `sh Scripts/Install/WithConfig.sh docker compose ...`를 사용하세요.
 :::
 
 `npm start`는 먼저 서버를 확인합니다. Docker, 메모리, 디스크 공간, OneUptime이 쓰는 포트, 그리고 `HOST`입니다. OneUptime이 동작하지 못하게 할 문제가 있으면 멈추고 무엇을 바꿔야 하는지 알려 줍니다. 그다음 `config.env`의 자리 표시자 비밀 값마다 고유한 임의 값을 넣고, OneUptime을 시작한 뒤 모든 부분이 응답할 때까지 기다립니다. 첫 시작에는 몇 분이 걸립니다. Docker가 이미지를 내려받고 OneUptime이 데이터베이스를 만들기 때문입니다. 마지막에 열 주소와 함께 다음을 출력합니다: **OneUptime is up!**
