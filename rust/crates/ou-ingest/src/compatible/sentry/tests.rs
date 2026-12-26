@@ -8,6 +8,7 @@ use ou_telemetry::exception::{
     compute_occurrence_fingerprints, parse_stack_trace, ExceptionContent,
 };
 use ou_telemetry::otlp_codec::{KeyValue, OtlpSpan};
+use ou_telemetry::stack_trace_parser::mobile_app_fault_event_names;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -220,6 +221,85 @@ fn a_long_stack_trace_is_cut_as_node_cut_it() -> TestResult {
         let stack_trace = text(&span.events[0].attributes, "exception.stacktrace");
         assert_eq!(stack_trace.lines().last(), Some(last));
         assert_eq!(hex::encode(Sha256::digest(&stack_trace)), sha256, "{last}");
+    }
+    Ok(())
+}
+
+/// What ended a mobile app is named as OpenTelemetry names it, by which an Exceptions monitor
+/// counts it when it arrives. Its time is that of the crash.
+#[test]
+fn what_ended_a_mobile_app_is_named_as_its_crash() -> TestResult {
+    let not_handled = json!(false);
+    for (system, level, mechanism, handled, named) in [
+        (
+            "Android",
+            "fatal",
+            "UncaughtExceptionHandler",
+            &not_handled,
+            "app.crash",
+        ),
+        (
+            "Android",
+            "fatal",
+            "signalhandler",
+            &not_handled,
+            "app.crash",
+        ),
+        ("iOS", "fatal", "nsexception", &not_handled, "app.crash"),
+        ("iPadOS", "fatal", "mach", &not_handled, "app.crash"),
+        ("watchOS", "fatal", "signal", &not_handled, "app.crash"),
+        (
+            "ios",
+            "fatal",
+            "watchdog_termination",
+            &Value::Null,
+            "app.crash",
+        ),
+        // The SDK for Android leaves out of an ANR whether it was handled.
+        (
+            "Android",
+            "fatal",
+            "AppExitInfo",
+            &Value::Null,
+            "device.anr",
+        ),
+        // The app goes on, so these are sent as they happen.
+        ("Android", "error", "ANR", &Value::Null, ""),
+        ("Android", "error", "generic", &json!(true), ""),
+        ("iOS", "fatal", "generic", &json!(true), ""),
+        ("iOS", "error", "onunhandledrejection", &not_handled, ""),
+        // A server's, and one that says no system.
+        (
+            "Linux",
+            "fatal",
+            "UncaughtExceptionHandler",
+            &not_handled,
+            "",
+        ),
+        ("", "fatal", "excepthook", &not_handled, ""),
+    ] {
+        let event = json!({
+            "event_id": "fc6d8c0c43fc4630ad850ee518f1b9d0",
+            "timestamp": 1_766_500_000,
+            "level": level,
+            "contexts": { "os": { "name": system, "version": "17" } },
+            "exception": { "values": [{
+                "type": "IllegalStateException",
+                "value": "the printer is not connected",
+                "mechanism": { "type": mechanism, "handled": handled },
+            }] },
+        });
+        let telemetry = read_event(event.to_string().as_bytes(), now())?;
+        let span = spans_of(&telemetry).next().ok_or("no span")?;
+        let exception = &span.events[0];
+        let told = (system, level, mechanism);
+        let name = text(&exception.attributes, "event.name");
+        assert_eq!(name, named, "{told:?}");
+        let is_known = mobile_app_fault_event_names().any(|known| known == name);
+        assert_eq!(is_known, !named.is_empty(), "{told:?}");
+        assert_eq!(exception.time_unix_nano, 1_766_500_000_000_000_000);
+        // The span says no more than it did.
+        assert_eq!(text(&span.attributes, "event.name"), "", "{told:?}");
     }
     Ok(())
 }
