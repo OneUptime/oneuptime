@@ -1,7 +1,8 @@
 //! What an AI step of a runbook sends, and to which LLM provider: to the one it pins or to nobody
 //! (#16986), and only what its switches say (#16987). What its tools tell it, everyone who may
 //! open the runbook's runs may read (#17974). What it says when its provider refuses it (#17045).
-//! How far it goes with its tools, and where its calls are logged (#19216).
+//! How far it goes with its tools, and where its calls are logged (#19216). What it is told of the
+//! project's MCP servers (#19218).
 
 use super::tests::ai_step;
 use super::*;
@@ -448,6 +449,42 @@ async fn a_step_keeps_to_the_projects_limits_per_run() -> TestResult {
         let asked = model.times_asked.load(Ordering::SeqCst);
         assert_eq!(asked, times_asked, "{limit:?}");
     }
+    Ok(())
+}
+
+/// A step is told which of the project's MCP servers it may read with, and which are turned off,
+/// so that what it writes can say so.
+#[tokio::test]
+async fn a_step_is_told_of_the_projects_mcp_servers() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let run = Run::new(pool).await?;
+    let (pool, project) = (&run.pool, run.project);
+    a_provider(pool, "the project's", Some(project), true).await?;
+    let sent = async || -> TestResult<String> {
+        let result = run.step(json!({ "prompt": "What tools are there?" })).await;
+        assert!(result.success, "{result:?}");
+        let (_, sent) = run.providers.take()?.pop().ok_or("nothing was sent")?;
+        Ok(sent)
+    };
+    let without_servers = sent().await?;
+    assert!(!without_servers.contains("MCP"), "{without_servers}");
+
+    let off = "(Let OneUptime AI use this server is off on its page): grafana.";
+    an_mcp_server(pool, project, "grafana", false).await?;
+    let with_none_on = sent().await?;
+    let asked = "\nYou cannot use them: when the step's instructions ask about one,";
+    assert!(
+        with_none_on.contains(&format!("{off}{asked}")),
+        "{with_none_on}"
+    );
+
+    an_mcp_server(pool, project, "kagent", true).await?;
+    let with_one_on = sent().await?;
+    let reads = "you can read with their tools during this runbook step:\n- kagent\n";
+    assert!(
+        with_one_on.contains(reads) && with_one_on.contains(off),
+        "{with_one_on}"
+    );
     Ok(())
 }
 

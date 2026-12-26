@@ -193,6 +193,11 @@ pub trait ExternalMcpServerStore: Send + Sync + fmt::Debug {
         Ok(Vec::new())
     }
 
+    /// The names of the servers of `project_id` that are turned off for OneUptime AI.
+    async fn servers_turned_off(&self, _project_id: Uuid) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
     /// Whether Enable AI is on for `project_id`: a project that is gone has it off.
     async fn is_ai_on(&self, _project_id: Uuid) -> Result<bool, String> {
         Ok(true)
@@ -397,6 +402,20 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(database_failure)
+    }
+
+    async fn servers_turned_off(&self, project_id: Uuid) -> Result<Vec<String>, String> {
+        sqlx::query_scalar(
+            r#"SELECT "name" FROM "ExternalMcpServer"
+                WHERE "projectId" = $1 AND "isEnabled" = FALSE AND "deletedAt" IS NULL
+                ORDER BY lower("name") ASC, "_id" ASC
+                LIMIT $2"#,
+        )
+        .bind(project_id)
+        .bind(super::limits::MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_failure)
     }
 
     async fn is_ai_on(&self, project_id: Uuid) -> Result<bool, String> {
