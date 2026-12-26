@@ -6,20 +6,23 @@ use crate::pg_scim::{
     pg_gate_and_auth, scim_base_url, PgScimApiState, PgScimConnection, PgScimStore,
 };
 use crate::scim::{
-    is_bulk_of_deletes_only, paginate_scim_list, parse_scim_filter, parse_scim_json_body,
-    read_bulk_request, scim_json_response, unanswered_group_filter, unanswered_user_filter,
-    BulkAction, BulkDone, BulkOperation, ScimFailure, ScimFilterTerm, SCIM_BULK_RESPONSE_SCHEMA,
+    is_bulk_of_deletes_only, parse_scim_filter, parse_scim_json_body, read_bulk_request,
+    scim_json_response, unanswered_group_filter, unanswered_user_filter, BulkAction, BulkDone,
+    BulkOperation, ScimFailure, ScimFilterTerm, ScimPage, SCIM_BULK_RESPONSE_SCHEMA,
 };
 use crate::scim_log::ScimLogEntry;
 use crate::scim_people::{ScimPerson, ScimTeam};
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use serde::{Deserialize, Serialize};
+use ou_config::js;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::convert::Infallible;
 use std::sync::Arc;
 
 type Scim = State<Arc<PgScimApiState>>;
@@ -66,7 +69,7 @@ pub(crate) fn routes() -> Router<Arc<PgScimApiState>> {
 }
 
 /// What a list is asked with.
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Serialize)]
 struct ListQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     filter: Option<String>,
@@ -80,9 +83,34 @@ struct ListQuery {
     excluded_attributes: Option<String>,
 }
 
+impl<S: Send + Sync> FromRequestParts<S> for ListQuery {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        Ok(Self::of(parts.uri.query().unwrap_or_default()))
+    }
+}
+
 impl ListQuery {
+    /// Reads what follows the question mark of an address. A number that cannot be read is one
+    /// that was not sent (`parseSCIMQueryParams`).
+    fn of(query: &str) -> Self {
+        let mut asked = Self::default();
+        for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            match &*name {
+                "filter" => asked.filter = Some(value.into_owned()),
+                "startIndex" => asked.start_index = js::parse_int_i64(&value),
+                "count" => asked.count = js::parse_int_i64(&value),
+                "attributes" => asked.attributes = Some(value.into_owned()),
+                "excludedAttributes" => asked.excluded_attributes = Some(value.into_owned()),
+                _ => {}
+            }
+        }
+        asked
+    }
+
     /// The equalities the filter asks for, each one `unanswered` says this list answers: any
-    /// other filter is refused, never taken as none.
+    /// other filter is refused with the reason, never taken as none.
     fn terms(
         &self,
         unanswered: impl Fn(&[ScimFilterTerm]) -> Option<&'static str>,
@@ -90,18 +118,20 @@ impl ListQuery {
         let Some(filter) = self.filter.as_deref().filter(|filter| !filter.is_empty()) else {
             return Ok(Vec::new());
         };
-        let terms = parse_scim_filter(filter).unwrap_or_default();
-        let refusal = match terms.as_slice() {
-            [] => Some("Invalid SCIM filter expression"),
-            terms => unanswered(terms),
+        let refused = |why: &str| ScimFailure {
+            scim_type: Some("invalidFilter"),
+            ..ScimFailure::bad_request(why)
         };
-        match refusal {
-            Some(detail) => Err(ScimFailure {
-                scim_type: Some("invalidFilter"),
-                ..ScimFailure::bad_request(detail)
-            }),
+        let terms = parse_scim_filter(filter).map_err(|why| refused(&why.to_string()))?;
+        match unanswered(&terms) {
+            Some(why) => Err(refused(why)),
             None => Ok(terms),
         }
+    }
+
+    /// The page of `all` it asks for.
+    fn page<T>(&self, all: Vec<T>) -> ScimPage<T> {
+        ScimPage::of(all, self.start_index, self.count)
     }
 
     /// Whether the request leaves a group's members out: `excludedAttributes` names them, or
@@ -373,7 +403,7 @@ fn users<'a>(scim_id: &'a str, id: Option<&'a str>, is_status_page: bool) -> Tar
 async fn list_project_users(
     State(state): Scim,
     Path(scim_id): Path<String>,
-    Query(query): Query<ListQuery>,
+    query: ListQuery,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, None, false);
@@ -381,10 +411,9 @@ async fn list_project_users(
     let call = call.asked(&query);
     let outcome = async {
         let terms = query.terms(|terms| unanswered_user_filter(terms, false))?;
-        let people = call.store().list_project_users(&call.conn, &terms).await?;
-        let people = people.iter().map(|person| person.render(&call.base));
-        let page = paginate_scim_list(people.collect(), query.start_index, query.count);
-        Ok(Done::ok("Users listed", page))
+        let page = query.page(call.store().list_project_users(&call.conn, &terms).await?);
+        let people = page.items.iter().map(|person| person.render(&call.base));
+        Ok(Done::ok("Users listed", page.answer(people.collect())))
     }
     .await;
     Ok(call.answer(outcome).await)
@@ -489,7 +518,7 @@ fn groups<'a>(scim_id: &'a str, id: Option<&'a str>) -> Target<'a> {
 async fn list_groups(
     State(state): Scim,
     Path(scim_id): Path<String>,
-    Query(query): Query<ListQuery>,
+    query: ListQuery,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let target = groups(&scim_id, None);
@@ -497,13 +526,12 @@ async fn list_groups(
     let call = call.asked(&query);
     let outcome = async {
         let terms = query.terms(unanswered_group_filter)?;
-        let teams = call.store().list_project_groups(&call.conn, &terms).await?;
-        let listed = call
+        let page = query.page(call.store().list_project_groups(&call.conn, &terms).await?);
+        let groups = call
             .store()
-            .render_groups(&call.conn, &call.base, &teams, query.shows_members())
+            .render_groups(&call.conn, &call.base, &page.items, query.shows_members())
             .await?;
-        let page = paginate_scim_list(listed, query.start_index, query.count);
-        Ok(Done::ok("Groups listed", page))
+        Ok(Done::ok("Groups listed", page.answer(groups)))
     }
     .await;
     Ok(call.answer(outcome).await)
@@ -536,7 +564,7 @@ async fn create_group(
 async fn get_group(
     State(state): Scim,
     Path((scim_id, id)): Path<(String, String)>,
-    Query(query): Query<ListQuery>,
+    query: ListQuery,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let target = groups(&scim_id, Some(&id));
@@ -624,7 +652,7 @@ async fn delete_group(
 async fn list_page_users(
     State(state): Scim,
     Path(scim_id): Path<String>,
-    Query(query): Query<ListQuery>,
+    query: ListQuery,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, None, true);
@@ -632,15 +660,11 @@ async fn list_page_users(
     let call = call.asked(&query);
     let outcome = async {
         let terms = query.terms(|terms| unanswered_user_filter(terms, true))?;
-        let readers = call
-            .store()
-            .list_status_page_users(&call.conn, &terms)
-            .await?;
-        let readers = readers
-            .iter()
-            .map(|reader| PgScimStore::render_user_view(&call.base, reader));
-        let page = paginate_scim_list(readers.collect(), query.start_index, query.count);
-        Ok(Done::ok("Users listed", page))
+        let store = call.store();
+        let page = query.page(store.list_status_page_users(&call.conn, &terms).await?);
+        let readers = page.items.iter();
+        let readers = readers.map(|reader| PgScimStore::render_user_view(&call.base, reader));
+        Ok(Done::ok("Users listed", page.answer(readers.collect())))
     }
     .await;
     Ok(call.answer(outcome).await)
@@ -923,6 +947,9 @@ async fn run_bulk_operation(
             store.delete_project_group(conn, id).await?;
             Ok(done("204", id, None))
         }
+        ("Groups", _, true) => Err(ScimFailure::bad_request(
+            "Groups are not supported for Status Page SCIM. Only Users are available.",
+        )),
         (resource_type, _, _) => Err(ScimFailure::bad_request(&format!(
             "Unknown resource type: {resource_type}"
         ))),

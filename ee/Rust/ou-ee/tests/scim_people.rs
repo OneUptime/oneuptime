@@ -1538,6 +1538,308 @@ async fn a_lookup_that_finds_nobody_is_no_error() -> TestResult {
     Ok(())
 }
 
+/// Whoever set up the identity provider reads why a filter is refused, in the answer and in the
+/// connection's log. The filter itself, which names people, is not repeated.
+#[tokio::test]
+async fn a_filter_is_refused_with_the_reason() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (_, connection) = scene.status_page().await?;
+    let own = format!("/scim/v2/{}", scene.connection);
+    let long = format!(r#"userName eq "{}""#, "a".repeat(4096));
+    let no_attribute =
+        r#"A filter starts with an attribute, as in userName eq "someone@example.com"."#;
+    let only_equalities = r#"OneUptime answers filters of equalities (eq) joined by "and"; other operators, "or", "not" and parentheses are not supported."#;
+    let no_value = "A filter compares with a quoted string, true, false, null or a number.";
+    for (refused, why) in [
+        (
+            long.as_str(),
+            "A filter may be at most 4096 characters long.",
+        ),
+        (" ", "The filter is empty."),
+        (r#""ada""#, no_attribute),
+        (
+            r#"urn:ietf:params:scim:schemas:core:2.0:User: eq "ada""#,
+            no_attribute,
+        ),
+        (r#"userName eq "ada" and "#, no_attribute),
+        (r#"(userName eq "ada")"#, only_equalities),
+        (r#"not (userName eq "ada")"#, only_equalities),
+        ("userName pr", only_equalities),
+        (r#"userName sw "ada""#, only_equalities),
+        (r#"userName eq "ada" or userName eq "bob""#, only_equalities),
+        (r#"userName eq "ada")"#, only_equalities),
+        ("userName", r#"Expected "eq" in the filter."#),
+        (
+            r#"userName eq "ada" "bob""#,
+            r#"Expected "and" in the filter."#,
+        ),
+        (
+            "members[]",
+            r#"A value path names a part of its attribute, as in members[value eq "..."]."#,
+        ),
+        (
+            r#"members[value eq "ada""#,
+            r#"Expected "]" in the filter."#,
+        ),
+        ("userName eq ada", no_value),
+        ("userName eq", no_value),
+        (r#"userName eq "ada"#, "A filter string is not closed."),
+        (
+            r#"userName eq "ada\q""#,
+            "A filter string has an escape or a character that JSON does not allow.",
+        ),
+    ] {
+        for (log, uri) in [
+            ("ProjectSCIMLog", format!("{own}/Users")),
+            ("ProjectSCIMLog", format!("{own}/Groups")),
+            ("StatusPageSCIMLog", format!("{connection}/Users")),
+        ] {
+            let uri = format!("{uri}{}", filter(refused));
+            let (status, answer) = scene.ask_at(Method::GET, &uri, None).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+            assert_eq!(answer["scimType"], "invalidFilter", "{refused}");
+            assert_eq!(answer["detail"], why, "{refused}");
+            assert_eq!(scene.logged(log).await?.1, why, "{refused}");
+        }
+    }
+    Ok(())
+}
+
+/// What a filter compares with is read as JSON has it, `true`, `false` and `null` in any case.
+/// Nobody is without a userName, so that asking for `null` finds nobody, as it does for the id of
+/// the identity provider.
+#[tokio::test]
+async fn a_filter_compares_with_numbers_and_null() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (page, connection) = scene.status_page().await?;
+    scene.reader(page, "null").await?;
+    scene.team("null", false).await?;
+    for (address, external) in [
+        ("ada@acme.test", "4.5"),
+        ("bob@acme.test", "4711"),
+        ("eve@acme.test", "true"),
+        ("mallory@acme.test", "null"),
+    ] {
+        let person = json!({ "userName": address, "externalId": external });
+        scene.created(person).await?;
+    }
+    let own = format!("/scim/v2/{}", scene.connection);
+    for (uri, asked, expected) in [
+        (format!("{own}/Users"), "externalId eq 4.50", 1),
+        (format!("{own}/Users"), "externalId eq 4711", 1),
+        (format!("{own}/Users"), "externalId eq TRUE", 1),
+        (format!("{own}/Users"), r#"externalId eq "null""#, 1),
+        (format!("{own}/Users"), "externalId eq null", 0),
+        (format!("{own}/Users"), "userName eq Null", 0),
+        (format!("{own}/Users"), "id eq null", 0),
+        (format!("{own}/Groups"), r#"displayName eq "null""#, 1),
+        (format!("{own}/Groups"), "displayName eq null", 0),
+        (format!("{connection}/Users"), r#"userName eq "null""#, 1),
+        (format!("{connection}/Users"), "userName eq null", 0),
+    ] {
+        let uri = format!("{uri}{}", filter(asked));
+        let (status, answer) = scene.ask_at(Method::GET, &uri, None).await?;
+        assert_eq!(status, StatusCode::OK, "{asked} {answer}");
+        assert_eq!(answer["totalResults"], expected, "{asked}");
+    }
+    Ok(())
+}
+
+/// A list says how many there are and gives them in pages: 100 when the request does not say, 200
+/// at most, as the connection says of itself. The pages together have everybody once.
+#[tokio::test]
+async fn a_list_comes_in_pages() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (page, connection) = scene.status_page().await?;
+    let staff = scene.team("Staff", false).await?;
+    for sql in [
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           SELECT md5('user' || n)::uuid, 1, 'Person', 'person' || n || '@acme.test', 'person' || n
+             FROM generate_series(1, 230) n"#,
+        r#"INSERT INTO "TeamMember"
+             (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           SELECT gen_random_uuid(), 1, $1, $2, md5('user' || n)::uuid, true
+             FROM generate_series(1, 230) n WHERE $3::uuid IS NOT NULL"#,
+        r#"INSERT INTO "StatusPagePrivateUser" (_id, version, "projectId", "statusPageId", email)
+           SELECT gen_random_uuid(), 1, $1, $3, 'reader' || n || '@acme.test'
+             FROM generate_series(1, 230) n WHERE $2::uuid IS NOT NULL"#,
+    ] {
+        let insert = sqlx::query(sql);
+        let insert = match sql.contains("$1") {
+            true => insert.bind(scene.project).bind(staff).bind(page),
+            false => insert,
+        };
+        insert.execute(&scene.pool).await?;
+    }
+    for base in [format!("/scim/v2/{}", scene.connection), connection] {
+        for (asked, start, given) in [
+            ("", 1, 100),
+            ("?count=5", 1, 5),
+            ("?count=1000", 1, 200),
+            ("?startIndex=201&count=200", 201, 30),
+            ("?startIndex=231", 231, 0),
+            ("?startIndex=0&count=0", 1, 0),
+            ("?startIndex=-3&count=-1", 1, 0),
+            ("?startIndex=&count=many", 1, 100),
+        ] {
+            let uri = format!("{base}/Users{asked}");
+            let (status, list) = scene.ask_at(Method::GET, &uri, None).await?;
+            assert_eq!(status, StatusCode::OK, "{uri} {list}");
+            let resources = list["Resources"].as_array().map(Vec::len);
+            assert_eq!(resources, Some(given), "{uri}");
+            let said = (&list["totalResults"], &list["startIndex"]);
+            assert_eq!(said, (&json!(230), &json!(start)), "{uri}");
+            assert_eq!(list["itemsPerPage"], given, "{uri}");
+        }
+        let mut seen = BTreeSet::new();
+        for start in [1, 101, 201] {
+            let uri = format!("{base}/Users?startIndex={start}");
+            let (_, list) = scene.ask_at(Method::GET, &uri, None).await?;
+            let people = list["Resources"].as_array().into_iter().flatten();
+            seen.extend(people.map(|person| person["userName"].to_string()));
+        }
+        assert_eq!(seen.len(), 230);
+        let uri = format!("{base}/ServiceProviderConfig");
+        let (_, says) = scene.ask_at(Method::GET, &uri, None).await?;
+        assert_eq!(says["filter"]["maxResults"], 200);
+    }
+    Ok(())
+}
+
+/// An identity provider reads how to sign in, and which attributes a person and a group have,
+/// with the parts of a name, an address and a member.
+#[tokio::test]
+async fn a_connection_says_what_it_takes() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (_, connection) = scene.status_page().await?;
+    let person = json!([
+        "userName",
+        ["name", "formatted", "familyName", "givenName"],
+        "displayName",
+        ["emails", "value", "type", "primary"],
+        "active",
+    ]);
+    let mut project_person = person.clone();
+    let numbers = json!(["phoneNumbers", "value", "type", "primary"]);
+    project_person
+        .as_array_mut()
+        .ok_or("no list")?
+        .push(numbers);
+    let group = json!(["displayName", ["members", "value", "$ref", "display"]]);
+    let own = format!("/scim/v2/{}", scene.connection);
+    for (base, expected, endpoints) in [
+        (
+            &own,
+            vec![project_person, group],
+            json!(["/Users", "/Groups"]),
+        ),
+        (&connection, vec![person], json!(["/Users"])),
+    ] {
+        let ask = async |what: &str| {
+            let uri = format!("{base}/{what}");
+            let (status, answer) = scene.ask_at(Method::GET, &uri, None).await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            Ok::<_, Box<dyn std::error::Error>>(answer)
+        };
+        let says = ask("ServiceProviderConfig").await?;
+        let ways = says["authenticationSchemes"].as_array().ok_or("no ways")?;
+        let kinds: Vec<_> = ways
+            .iter()
+            .map(|way| (&way["type"], &way["primary"]))
+            .collect();
+        let (token, oauth) = (json!("httpbearer"), json!("oauthbearertoken"));
+        assert_eq!(
+            kinds,
+            [(&token, &json!(true)), (&oauth, &Value::Null)],
+            "{says}"
+        );
+        let guide = "https://oneuptime.com/docs/identity/scim";
+        assert_eq!(says["documentationUri"], guide);
+
+        let schemas = ask("Schemas").await?;
+        let schemas = schemas["Resources"].as_array().ok_or("no schemas")?;
+        let names = schemas.iter().map(|schema| named(&schema["attributes"]));
+        assert_eq!(names.collect::<Option<Vec<Value>>>(), Some(expected));
+
+        let kinds = ask("ResourceTypes").await?;
+        let kinds = kinds["Resources"].as_array().ok_or("no kinds")?;
+        let found: Value = kinds.iter().map(|kind| kind["endpoint"].clone()).collect();
+        assert_eq!(found, endpoints);
+        assert!(kinds
+            .iter()
+            .all(|kind| kind["schemaExtensions"] == json!([])));
+    }
+    Ok(())
+}
+
+/// The names of attributes, one with parts as a list of its name and theirs. `None` when one of
+/// them is not described.
+fn named(attributes: &Value) -> Option<Value> {
+    let attributes = attributes.as_array()?.iter();
+    let names = attributes.map(|attribute| {
+        attribute["description"].as_str()?;
+        let name = attribute["name"].clone();
+        if attribute["type"] != "complex" {
+            return Some(name);
+        }
+        let mut parts = named(&attribute["subAttributes"])?;
+        parts.as_array_mut()?.insert(0, name);
+        Some(parts)
+    });
+    names.collect()
+}
+
+/// An address another user of the page has is taken, which an identity provider reads as a clash
+/// and not as a request it wrote wrongly. Of groups, and of somebody who is not there, it is told
+/// that they are not the status page's.
+#[tokio::test]
+async fn a_status_pages_connection_refuses_in_its_own_words() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (page, connection) = scene.status_page().await?;
+    let reader = scene.reader(page, "ada@acme.test").await?;
+    scene.reader(page, "Bob@acme.test").await?;
+    let path = format!("{connection}/Users/{reader}");
+    let taken = json!({ "userName": "bob@ACME.test" });
+    let (status, answer) = scene.ask_at(Method::PUT, &path, Some(taken)).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    let said = (&answer["scimType"], &answer["detail"]);
+    let expected = r#"Another user of this status page has the userName "bob@acme.test"."#;
+    assert_eq!(said, (&json!("uniqueness"), &json!(expected)));
+    let has = scene.address_of_reader(reader).await?;
+    assert_eq!(has.as_deref(), Some("ada@acme.test"));
+
+    let nobody = format!("{connection}/Users/{}", Uuid::new_v4());
+    let (status, answer) = scene.ask_at(Method::GET, &nobody, None).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let expected = "User not found or not part of this status page";
+    assert_eq!(answer["detail"], expected);
+
+    let bulk = json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+        "Operations": [{
+            "method": "POST", "path": "/Groups", "bulkId": "one",
+            "data": { "displayName": "Readers" },
+        }],
+    });
+    let uri = format!("{connection}/Bulk");
+    let (_, answer) = scene.ask_at(Method::POST, &uri, Some(bulk)).await?;
+    assert_eq!(
+        answer["Operations"][0]["response"]["detail"],
+        "Groups are not supported for Status Page SCIM. Only Users are available."
+    );
+    Ok(())
+}
+
 /// A connection whose client secret expired gets no access token, and provisioning stops. Its log
 /// says why, and has every token that was given; the client is told one sentence for every secret
 /// that is not good, and one of no connection leaves no entry.
@@ -1933,14 +2235,15 @@ async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult 
     };
     let rename = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "other@acme.test" }] });
     assert_eq!(ask(rename).await?, StatusCode::PAYMENT_REQUIRED);
-    // On the plan, an address another reader of the page has is refused as the page refuses it.
+    // On the plan, an address another reader of the page has is refused as one that is not free
+    // (RFC 7644, section 3.12).
     sqlx::query(r#"UPDATE "Project" SET "planName" = 'Scale' WHERE _id = $1"#)
         .bind(scene.project)
         .execute(&scene.pool)
         .await?;
     scene.reader(page, "taken@acme.test").await?;
     let taken = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "taken@acme.test" }] });
-    assert_eq!(ask(taken).await?, StatusCode::BAD_REQUEST);
+    assert_eq!(ask(taken).await?, StatusCode::CONFLICT);
     // The address the reader has, in another case, is no change.
     let same = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "Reader@ACME.test" }] });
     assert_eq!(ask(same).await?, StatusCode::OK);

@@ -12,6 +12,7 @@ use base64::Engine;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_auth::crypto_tokens::{generate_opaque_token, JsonWebToken, TokenSigningKey};
 use ou_auth::AuthError;
+use ou_config::js;
 use ou_crypto::legacy_hash_bare;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -22,14 +23,18 @@ use uuid::Uuid;
 pub use crate::pg_scim::*;
 
 mod bulk;
+mod describes;
 mod person;
 pub use bulk::*;
+pub(crate) use describes::{
+    scim_resource_types_json, scim_schemas_json, scim_service_provider_config_json,
+};
 pub(crate) use person::{
     extract_scim_account_email, extract_scim_account_name, extract_scim_phone_number,
     merge_scim_user_attributes, status_page_reader_address,
 };
 
-/// Hard length limit for SCIM `filter` query parameters (bytes).
+/// The longest `filter` that is read, in characters.
 pub const MAX_SCIM_FILTER_LENGTH: usize = 4096;
 
 /// Required SaaS billing plan for SCIM provisioning (`PlanCutoffCredentials.ts`).
@@ -231,14 +236,18 @@ pub(crate) fn revoke_previous_secret_response(client_id: Uuid) -> Response {
         .into_response()
 }
 
-/// Errors from SCIM filter parsing.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ScimFilterError {
-    /// Filter exceeds `MAX_SCIM_FILTER_LENGTH`, has invalid syntax, or uses unsupported operators.
-    /// NEVER echoes raw filter text (prevents leaking emails/PII into logs or error responses).
-    #[error("Invalid SCIM filter expression")]
-    InvalidFilter,
-}
+/// Why a filter is refused. It never repeats the filter: the sentence stands in the connection's
+/// log, and a filter names people's addresses.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[error("{0}")]
+pub struct ScimFilterError(&'static str);
+
+const NO_ATTRIBUTE: &str =
+    r#"A filter starts with an attribute, as in userName eq "someone@example.com"."#;
+
+const ONLY_EQUALITIES: ScimFilterError = ScimFilterError(
+    r#"OneUptime answers filters of equalities (eq) joined by "and"; other operators, "or", "not" and parentheses are not supported."#,
+);
 
 /// One parsed `eq` predicate inside a SCIM filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,17 +256,31 @@ pub struct ScimFilterTerm {
     pub attribute: String,
     /// Optional value-path sub-attribute (e.g. `emails[value eq "a@b.com"]` -> `Some("value")`).
     pub sub_attribute: Option<String>,
-    /// Parsed JSON literal value (string, bool, or number).
+    /// What it compares with: text, `true`, `false`, a number, or `null`.
     pub value: serde_json::Value,
 }
 
-/// Hand-written linear-time scanner for SCIM `filter` expressions (zero regex backtracking).
-/// Supports `attrPath eq <json_val>` and `attrPath[subAttr eq <json_val>]` joined by `and`;
-/// strips `urn:ietf:params:scim:schemas:core:2.0:{user,group}:` prefixes; case-insensitive
-/// attributes; rejects `or`/`not`/other ops/parentheses without echoing filter text.
+impl ScimFilterTerm {
+    /// The text it compares with, a number or a boolean as JSON writes it, and nothing for `null`,
+    /// which no one meets (`getScimFilterText`).
+    pub(crate) fn text(&self) -> Option<String> {
+        match &self.value {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(text) => Some(text.clone()),
+            value => Some(value.to_string()),
+        }
+    }
+}
+
+/// Reads a `filter`: equalities joined by `and`, each on an attribute (`userName eq "..."`) or on
+/// a part of one (`members[value eq "..."]`), in any case and with or without the schema's URN in
+/// front. Anything else is refused with the reason, never taken as no filter: everybody would be
+/// listed, and the identity provider would match the wrong one. It is read once from start to end.
 pub fn parse_scim_filter(raw: &str) -> Result<Vec<ScimFilterTerm>, ScimFilterError> {
-    if raw.len() > MAX_SCIM_FILTER_LENGTH {
-        return Err(ScimFilterError::InvalidFilter);
+    if raw.chars().count() > MAX_SCIM_FILTER_LENGTH {
+        return Err(ScimFilterError(
+            "A filter may be at most 4096 characters long.",
+        ));
     }
     let bytes = raw.as_bytes();
     let mut pos = 0usize;
@@ -265,18 +288,20 @@ pub fn parse_scim_filter(raw: &str) -> Result<Vec<ScimFilterTerm>, ScimFilterErr
 
     skip_ws(bytes, &mut pos);
     if pos == bytes.len() {
-        return Ok(terms);
+        return Err(ScimFilterError("The filter is empty."));
     }
 
     loop {
-        if bytes.get(pos) == Some(&b'(') || bytes.get(pos) == Some(&b')') {
-            return Err(ScimFilterError::InvalidFilter);
+        if matches!(bytes.get(pos), Some(b'(' | b')')) {
+            return Err(ONLY_EQUALITIES);
         }
-        let attr_raw = scan_identifier(bytes, &mut pos)?;
+        let attr_raw = scan_identifier(bytes, &mut pos, NO_ATTRIBUTE)?;
         let attr_lower = strip_core_urn_prefix(&attr_raw.to_ascii_lowercase());
-        if attr_lower.is_empty() || attr_lower == "not" || attr_lower == "or" || attr_lower == "and"
-        {
-            return Err(ScimFilterError::InvalidFilter);
+        if attr_lower.is_empty() {
+            return Err(ScimFilterError(NO_ATTRIBUTE));
+        }
+        if ["not", "or", "and"].contains(&attr_lower.as_str()) {
+            return Err(ONLY_EQUALITIES);
         }
 
         skip_ws(bytes, &mut pos);
@@ -284,15 +309,16 @@ pub fn parse_scim_filter(raw: &str) -> Result<Vec<ScimFilterTerm>, ScimFilterErr
             // Value-path: attr[subAttr eq <json>]
             pos += 1;
             skip_ws(bytes, &mut pos);
-            // Never empty: scan_identifier refuses an empty name.
-            let sub_lower = scan_identifier(bytes, &mut pos)?.to_ascii_lowercase();
+            let part =
+                "A value path names a part of its attribute, as in members[value eq \"...\"].";
+            let sub_lower = scan_identifier(bytes, &mut pos, part)?.to_ascii_lowercase();
             skip_ws(bytes, &mut pos);
             expect_eq_op(bytes, &mut pos)?;
             skip_ws(bytes, &mut pos);
             let val = scan_json_scalar(raw, &mut pos)?;
             skip_ws(bytes, &mut pos);
             if bytes.get(pos) != Some(&b']') {
-                return Err(ScimFilterError::InvalidFilter);
+                return Err(ScimFilterError(r#"Expected "]" in the filter."#));
             }
             pos += 1;
             ScimFilterTerm {
@@ -316,14 +342,8 @@ pub fn parse_scim_filter(raw: &str) -> Result<Vec<ScimFilterTerm>, ScimFilterErr
         if pos == bytes.len() {
             break;
         }
-        let conj = scan_word(bytes, &mut pos)?;
-        if !conj.eq_ignore_ascii_case("and") {
-            return Err(ScimFilterError::InvalidFilter);
-        }
+        expect_word(bytes, &mut pos, "and", r#"Expected "and" in the filter."#)?;
         skip_ws(bytes, &mut pos);
-        if pos == bytes.len() {
-            return Err(ScimFilterError::InvalidFilter);
-        }
     }
 
     Ok(terms)
@@ -347,51 +367,55 @@ fn skip_ws(bytes: &[u8], pos: &mut usize) {
     }
 }
 
-fn scan_identifier(bytes: &[u8], pos: &mut usize) -> Result<String, ScimFilterError> {
-    let start = *pos;
-    while *pos < bytes.len() {
-        let b = bytes[*pos];
-        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':') {
-            *pos += 1;
-        } else {
-            break;
-        }
-    }
-    if *pos == start {
-        return Err(ScimFilterError::InvalidFilter);
-    }
-    std::str::from_utf8(&bytes[start..*pos])
-        .map(ToString::to_string)
-        .map_err(|_| ScimFilterError::InvalidFilter)
+/// The name of an attribute. `missing` is why there has to be one.
+fn scan_identifier(
+    bytes: &[u8],
+    pos: &mut usize,
+    missing: &'static str,
+) -> Result<String, ScimFilterError> {
+    let name = scan_while(bytes, pos, |b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'$')
+    });
+    (!name.is_empty())
+        .then_some(name)
+        .ok_or(ScimFilterError(missing))
 }
 
-fn scan_word(bytes: &[u8], pos: &mut usize) -> Result<String, ScimFilterError> {
-    let start = *pos;
-    while *pos < bytes.len() && bytes[*pos].is_ascii_alphabetic() {
-        *pos += 1;
+/// The ASCII characters from `pos` on that `is_part` takes.
+fn scan_while(bytes: &[u8], pos: &mut usize, is_part: impl Fn(u8) -> bool) -> String {
+    let taken = bytes[*pos..].iter().take_while(|b| is_part(**b));
+    let taken: String = taken.map(|b| char::from(*b)).collect();
+    *pos += taken.len();
+    taken
+}
+
+/// Reads `word`, in any case. Another word in its place is an operator OneUptime does not answer.
+fn expect_word(
+    bytes: &[u8],
+    pos: &mut usize,
+    word: &str,
+    missing: &'static str,
+) -> Result<(), ScimFilterError> {
+    let found = scan_while(bytes, pos, |b| b.is_ascii_alphabetic());
+    if found.eq_ignore_ascii_case(word) {
+        return Ok(());
     }
-    if *pos == start {
-        return Err(ScimFilterError::InvalidFilter);
-    }
-    std::str::from_utf8(&bytes[start..*pos])
-        .map(ToString::to_string)
-        .map_err(|_| ScimFilterError::InvalidFilter)
+    let is_operator = !found.is_empty() || matches!(bytes.get(*pos), Some(b'(' | b')'));
+    Err(if is_operator {
+        ONLY_EQUALITIES
+    } else {
+        ScimFilterError(missing)
+    })
 }
 
 fn expect_eq_op(bytes: &[u8], pos: &mut usize) -> Result<(), ScimFilterError> {
-    let op = scan_word(bytes, pos)?;
-    if !op.eq_ignore_ascii_case("eq") {
-        return Err(ScimFilterError::InvalidFilter);
-    }
-    Ok(())
+    expect_word(bytes, pos, "eq", r#"Expected "eq" in the filter."#)
 }
 
+/// What an equality compares with.
 fn scan_json_scalar(raw: &str, pos: &mut usize) -> Result<serde_json::Value, ScimFilterError> {
     let bytes = raw.as_bytes();
-    if *pos >= bytes.len() {
-        return Err(ScimFilterError::InvalidFilter);
-    }
-    if bytes[*pos] == b'"' {
+    if bytes.get(*pos) == Some(&b'"') {
         let start = *pos;
         *pos += 1;
         let mut escaped = false;
@@ -406,11 +430,14 @@ fn scan_json_scalar(raw: &str, pos: &mut usize) -> Result<serde_json::Value, Sci
                 escaped = true;
             } else if b == b'"' {
                 // Both ends are ASCII quotes, so the slice is whole characters.
-                return serde_json::from_str(&raw[start..*pos])
-                    .map_err(|_| ScimFilterError::InvalidFilter);
+                return serde_json::from_str(&raw[start..*pos]).map_err(|_| {
+                    ScimFilterError(
+                        "A filter string has an escape or a character that JSON does not allow.",
+                    )
+                });
             }
         }
-        return Err(ScimFilterError::InvalidFilter);
+        return Err(ScimFilterError("A filter string is not closed."));
     }
     let start = *pos;
     while *pos < bytes.len()
@@ -421,14 +448,24 @@ fn scan_json_scalar(raw: &str, pos: &mut usize) -> Result<serde_json::Value, Sci
         *pos += 1;
     }
     // It starts after ASCII and ends at ASCII or the end: whole characters.
-    match &raw[start..*pos] {
-        "true" => Ok(serde_json::Value::Bool(true)),
-        "false" => Ok(serde_json::Value::Bool(false)),
-        token => token
-            .parse::<i64>()
-            .map(|n| serde_json::Value::Number(n.into()))
-            .map_err(|_| ScimFilterError::InvalidFilter),
+    let word = &raw[start..*pos];
+    let constants = [
+        ("true", serde_json::Value::Bool(true)),
+        ("false", serde_json::Value::Bool(false)),
+        ("null", serde_json::Value::Null),
+    ];
+    for (name, value) in constants {
+        if word.eq_ignore_ascii_case(name) {
+            return Ok(value);
+        }
     }
+    let number = js::number(word);
+    if word.is_empty() || !number.is_finite() {
+        return Err(ScimFilterError(
+            "A filter compares with a quoted string, true, false, null or a number.",
+        ));
+    }
+    Ok(js::json_number(number))
 }
 
 // ============================================================================

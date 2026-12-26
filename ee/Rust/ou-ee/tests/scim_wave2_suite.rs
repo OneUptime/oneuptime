@@ -439,6 +439,35 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
             .await?;
     assert!(is_stored_bearer_hash(&sp_stored));
 
+    // A token that is empty, or nothing but spaces, leaves the one there is; a new connection
+    // gets one of its own instead.
+    for blank in [
+        json!(""),
+        json!({ "_type": "HashedString", "value": "   " }),
+    ] {
+        let written = Map::from_iter([("bearerToken".to_string(), blank)]);
+        service
+            .update_one_by_id(sp_scim_table, sp_scim_id, written, None, &root)
+            .await?;
+        let stays: String =
+            sqlx::query_scalar(r#"SELECT "bearerToken" FROM "StatusPageSCIM" WHERE _id = $1"#)
+                .bind(sp_scim_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(stays, sp_stored);
+    }
+    let blank = Map::from_iter([
+        ("projectId".to_string(), json!(project_id.to_string())),
+        ("name".to_string(), json!("Blank")),
+        ("bearerToken".to_string(), json!("   ")),
+    ]);
+    let made = service
+        .create(proj_scim_table, blank, &root, Vec::new())
+        .await?;
+    assert!(made.record["bearerToken"]
+        .as_str()
+        .is_some_and(is_64_lower_hex));
+
     // Also test creating a row with an already-hashed sha256$<hex> token and empty-secret fallback hook.
     let mut prehashed_data = Map::new();
     prehashed_data.insert("projectId".into(), json!(project_id.to_string()));
@@ -783,7 +812,7 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(sp_deact["active"], json!(false));
+    assert_eq!(sp_deact["active"], json!(true));
     let sp_alive: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "StatusPagePrivateUser" WHERE _id = $1 AND "deletedAt" IS NULL"#,
     )
@@ -1127,7 +1156,7 @@ async fn pg_a_scim_connection_is_saved_only_by_someone_who_may_hand_on_every_per
 #[test]
 fn scim_filter_below_plan_group_patch_and_secret_edge_cases() -> TestResult {
     // parse_scim_filter edge cases (in rlib so they merge with route-level filter tests).
-    assert!(parse_scim_filter("   ")?.is_empty());
+    assert!(parse_scim_filter("   ").is_err());
     assert!(parse_scim_filter(&"a".repeat(MAX_SCIM_FILTER_LENGTH + 1)).is_err());
     assert!(parse_scim_filter("(userName eq \"a\")").is_err());
     assert!(parse_scim_filter("not eq \"a\"").is_err());

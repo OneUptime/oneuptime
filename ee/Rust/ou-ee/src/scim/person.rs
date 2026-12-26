@@ -216,13 +216,13 @@ impl Place {
         let (filter, rest) = match rest.trim_start().strip_prefix('[') {
             Some(rest) => {
                 let (filter, rest) = rest.rsplit_once(']')?;
-                let filter = parse_scim_filter(filter).ok();
-                (filter.filter(|terms| !terms.is_empty())?, rest)
+                (parse_scim_filter(filter).ok()?, rest)
             }
             None => (Vec::new(), rest),
         };
         let is_kept = |term: &ScimFilterTerm| {
             term.sub_attribute.is_none()
+                && !term.value.is_null()
                 && ["value", "type", "primary"].contains(&term.attribute.as_str())
         };
         let rest = rest.trim().to_ascii_lowercase();
