@@ -87,6 +87,9 @@ use ou_db_pg::{
 };
 use ou_notifications::public_note_approval::PublicNoteKind;
 use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
+use ou_workers::executors::status_page_subscribers::{
+    why_a_public_note_tells_nobody, PublicNoteOn,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

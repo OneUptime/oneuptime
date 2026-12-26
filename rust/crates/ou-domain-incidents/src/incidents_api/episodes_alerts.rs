@@ -117,31 +117,13 @@ pub(super) async fn get_episode_public_note_reach(
         return Err(DomainError::NotFound("Episode not found.".to_string()));
     }
 
-    let pages = state.incidents_store.list_status_pages(&project_id).await?;
-    let mut visible_pages = 0usize;
-    let mut notified = 0usize;
-    if episode.is_visible_on_status_page {
-        for sp in pages {
-            if episode
-                .status_page_ids
-                .iter()
-                .any(|id| id.eq_ignore_ascii_case(&sp.id))
-            {
-                visible_pages += 1;
-                if sp.enable_notifications {
-                    notified += sp.email_subscriber_count
-                        + sp.sms_subscriber_count
-                        + sp.webhook_subscriber_count;
-                }
-            }
-        }
-    }
-
-    Ok(json_no_cache(&json!({
-        "isVisibleOnStatusPage": episode.is_visible_on_status_page && visible_pages > 0,
-        "statusPageCount": visible_pages,
-        "notifiedSubscriberCount": notified,
-    })))
+    public_note_reach(
+        &state,
+        &project_id,
+        &episode_id,
+        PublicNoteOn::IncidentEpisode,
+    )
+    .await
 }
 
 pub(super) async fn add_incidents_to_episode(

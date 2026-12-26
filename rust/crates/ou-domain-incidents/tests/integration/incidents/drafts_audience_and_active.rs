@@ -570,61 +570,6 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
     Ok(())
 }
 
-/// Where an event's public notes show: the status pages it is on, when it is shown on status
-/// pages at all, and the subscribers of those that send notifications.
-async fn public_note_reach_counts_the_events_pages() -> TestResult {
-    let w = World::new().await?;
-    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
-        .await?;
-    w.put_status_page(status_page(SP_2, PROJ, (7, 7, 7)))
-        .await?;
-    let mut quiet = status_page(SP_3, PROJ, (4, 0, 0));
-    quiet.enable_notifications = false;
-    w.put_status_page(quiet).await?;
-    let pages = vec![SP_1.to_string(), SP_3.to_string()];
-    let mut shown = incident(INC_1);
-    shown.status_page_ids = pages.clone();
-    w.store.upsert_incident(shown).await?;
-    let mut hidden = incident(INC_2);
-    hidden.status_page_ids = pages.clone();
-    hidden.is_visible_on_status_page = false;
-    w.store.upsert_incident(hidden).await?;
-    let mut shown_episode = episode(EP_1, EpisodeKind::Incident);
-    shown_episode.status_page_ids = pages.clone();
-    shown_episode.is_visible_on_status_page = true;
-    w.store.upsert_episode(shown_episode).await?;
-    let mut hidden_episode = episode(EP_2, EpisodeKind::Incident);
-    hidden_episode.status_page_ids = pages;
-    hidden_episode.is_visible_on_status_page = false;
-    w.store.upsert_episode(hidden_episode).await?;
-    w.hold(EP_1, INC_1).await?;
-    w.hold(EP_2, INC_2).await?;
-    let owner = w.owner()?;
-
-    let reach = |visible: bool, count: usize, notified: usize| {
-        (
-            StatusCode::OK,
-            json!({ "isVisibleOnStatusPage": visible, "statusPageCount": count, "notifiedSubscriberCount": notified }),
-        )
-    };
-    for (uri, shown_id, hidden_id) in [
-        ("/incident/public-note-reach", INC_1, INC_2),
-        ("/incident-episode/public-note-reach", EP_1, EP_2),
-    ] {
-        assert_eq!(
-            w.post(uri, &owner, json!({ "eventId": shown_id })).await?,
-            reach(true, 2, 6),
-            "{uri}"
-        );
-        assert_eq!(
-            w.post(uri, &owner, json!({ "eventId": hidden_id })).await?,
-            reach(false, 0, 0),
-            "{uri}"
-        );
-    }
-    Ok(())
-}
-
 /// `ActiveIncidentsQuery.narrowToActive`: an incident is active in one of the states its
 /// project counts as not resolved (`ResolvedStateUtil.getUnresolvedStateIds`) - not in the
 /// resolved state or one after it, and not in a state that is none of the project's.
@@ -843,7 +788,6 @@ ou_domain_incidents::twin_tests!(
     ai_drafts_ask_what_saving_the_draft_asks,
     subscriber_audience_reads_ids_as_node_does,
     subscriber_audience_counts_who_the_pages_tell,
-    public_note_reach_counts_the_events_pages,
     active_incidents_are_those_in_a_state_not_resolved,
     active_incident_pages_are_read_as_node_reads_them,
     active_incidents_across_projects_read_each_project_the_caller_belongs_to,

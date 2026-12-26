@@ -664,6 +664,11 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
     let (resolver, owner_jwt) = build_wave3_auth()?;
     let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
         ou_domain_incidents::testing::bundle(resolver, "enc-secret");
+    // What a public note reaches is read from PostgreSQL alone.
+    let reach_status = match ou_domain_incidents::testing::pool() {
+        Some(_) => StatusCode::OK,
+        None => StatusCode::SERVICE_UNAVAILABLE,
+    };
     let owner = Some(owner_jwt.as_str());
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
@@ -956,7 +961,7 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
         Some(json!({ "eventId": INC_1 })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, reach_status);
 
     let (st, active_list) = req_json(
         &app,
@@ -1162,7 +1167,7 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
         Some(json!({ "eventId": EP_1 })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, reach_status);
 
     let (st, _) = req_json(
         &app,

@@ -1,12 +1,14 @@
 //! What the subscribers of a status page are told of public notes, over Node's tables: the edit
 //! of a note once it is approved (`PublicNoteApprovalWrites`), and a state change and the note
-//! that comes with it in one message (`StateChangeSubscriberNotification`). Notes and changes are
+//! that comes with it in one message (`StateChangeSubscriberNotification`). What the composer of a
+//! note says beforehand is held against it (`PublicNoteReachBuilder`). Notes and changes are
 //! written through the service every write of the Dashboard and the API runs through, the
 //! worker's own jobs send what waits, and a subscriber's webhook keeps each message.
 
 use super::public_note_approvers_pg::{object, TestResult, World, ANA, BOB, INCIDENT, PROJ};
 use super::public_notes_pg::{reject, Notes, Place, APPROVE, EVENT, EVERY_KIND, PLACES};
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
@@ -289,6 +291,30 @@ impl Subscribed {
         Ok(id.ok_or("no id")?.parse()?)
     }
 
+    /// The record of `notes`, a row of `table`, becomes private, and Ana owns it.
+    async fn make_private(&self, notes: Notes, table: &str) -> TestResult {
+        self.world
+            .execute(format!(
+                r#"UPDATE "{table}" SET "isPrivate" = TRUE WHERE "_id" = '{}';
+                   INSERT INTO "{table}OwnerUser" ("version", "projectId", "{}", "userId")
+                   VALUES (1, '{PROJ}', '{}', '{ANA}');"#,
+                notes.record, notes.record_column, notes.record
+            ))
+            .await
+    }
+
+    /// What the composer is told of a note Ana would post now.
+    async fn reach(&self, notes: Notes) -> TestResult<Value> {
+        let path = match notes.kind {
+            PublicNoteKind::IncidentEpisode => "/incident-episode/public-note-reach",
+            _ => "/incident/public-note-reach",
+        };
+        let event = json!({ "eventId": notes.record });
+        let (status, answer) = self.world.post_to(ANA, path, event).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    }
+
     /// How the change's row says subscribers were told of it.
     async fn settled(
         &self,
@@ -486,14 +512,7 @@ async fn a_change_with_a_note_is_refused_on_a_private_record() -> TestResult {
         (EVERY_KIND[1], "IncidentEpisode", "episode"),
     ] {
         let notes = page.new_record(kind, true).await?;
-        page.world
-            .execute(format!(
-                r#"UPDATE "{record}" SET "isPrivate" = TRUE WHERE "_id" = '{}';
-                   INSERT INTO "{record}OwnerUser" ("version", "projectId", "{}", "userId")
-                   VALUES (1, '{PROJ}', '{}', '{ANA}');"#,
-                notes.record, notes.record_column, notes.record
-            ))
-            .await?;
+        page.make_private(notes, record).await?;
         let refusal = page.move_on(notes, "Fixed.", true).await.err();
         assert_eq!(
             refusal.ok_or("the change was saved")?.to_string(),
@@ -510,6 +529,103 @@ async fn a_change_with_a_note_is_refused_on_a_private_record() -> TestResult {
         .await?;
         assert_eq!(changes, 0);
         assert!(page.note_of(notes).await.is_err());
+    }
+    Ok(())
+}
+
+/// The incident is on the page's monitor again, and both show it.
+fn as_it_was() -> String {
+    format!(
+        r#"DELETE FROM "IncidentMonitor" WHERE "incidentId" = '{INCIDENT}';
+           INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{INCIDENT}', '{MONITOR}');
+           DELETE FROM "IncidentStatusPage";
+           UPDATE "Incident" SET "isVisibleOnStatusPage" = TRUE, "isScopedToStatusPages" = FALSE;
+           UPDATE "IncidentEpisode" SET "isVisibleOnStatusPage" = TRUE;
+           UPDATE "StatusPageResource" SET "deletedAt" = NULL;
+           UPDATE "StatusPage" SET "showIncidentsOnStatusPage" = TRUE, "showEpisodesOnStatusPage" = TRUE,
+               "sendSubscriberNotifications" = TRUE, "onlyShowScopedIncidents" = FALSE, "isArchived" = FALSE;
+           UPDATE "Project" SET "isBlocked" = FALSE;"#
+    )
+}
+
+/// Whoever writes a public note reads beforehand whether subscribers will be told of it, or why
+/// not. The note is then posted: it goes to them where they were promised it, and nowhere else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_reaches_whom_its_writer_was_told_it_would() -> TestResult {
+    let page = ou_testkit::or_skip!(Subscribed::new().await?);
+    page.needs_approval(false).await?;
+    let hide = r#"UPDATE "Incident" SET "isVisibleOnStatusPage" = FALSE;
+                  UPDATE "IncidentEpisode" SET "isVisibleOnStatusPage" = FALSE;"#;
+    let on_no_monitor = r#"DELETE FROM "IncidentMonitor";"#;
+    let limit = r#"UPDATE "Incident" SET "isScopedToStatusPages" = TRUE;"#;
+    let to_this_page = format!(
+        r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ('{INCIDENT}', '{STATUS_PAGE}');"#
+    );
+    let cases = [
+        (String::new(), None),
+        (on_no_monitor.to_string(), Some("NoMonitors")),
+        (format!("{on_no_monitor} {hide}"), Some("NoMonitors")),
+        (hide.to_string(), Some("HiddenFromStatusPages")),
+        (
+            r#"UPDATE "StatusPageResource" SET "deletedAt" = now()"#.to_string(),
+            Some("NoStatusPages"),
+        ),
+        (format!("{limit} {to_this_page}"), None),
+        // The page it was limited to is gone.
+        (limit.to_string(), Some("NoStatusPages")),
+        (
+            r#"UPDATE "StatusPage" SET "onlyShowScopedIncidents" = TRUE"#.to_string(),
+            Some("NoStatusPages"),
+        ),
+        (
+            r#"UPDATE "StatusPage" SET "showIncidentsOnStatusPage" = FALSE, "showEpisodesOnStatusPage" = FALSE"#
+                .to_string(),
+            Some("NoStatusPages"),
+        ),
+        (
+            r#"UPDATE "StatusPage" SET "isArchived" = TRUE"#.to_string(),
+            Some("NoStatusPages"),
+        ),
+        (
+            r#"UPDATE "Project" SET "isBlocked" = TRUE"#.to_string(),
+            Some("NoStatusPages"),
+        ),
+        (
+            r#"UPDATE "StatusPage" SET "sendSubscriberNotifications" = FALSE"#.to_string(),
+            Some("NotificationsOff"),
+        ),
+    ];
+    let kinds = [
+        (EVERY_KIND[0], "Incident"),
+        (EVERY_KIND[1], "IncidentEpisode"),
+    ];
+    for (change, reason) in cases {
+        page.world.execute(as_it_was() + &change).await?;
+        for (notes, _) in kinds {
+            let what = format!("{notes:?}: {change}");
+            assert_eq!(
+                page.reach(notes).await?,
+                json!({ "nothingSentReason": reason }),
+                "{what}"
+            );
+            let note = json!({ "note": "It is slow." });
+            page.world.write(notes, note).await?;
+            let told = reason
+                .is_none()
+                .then(|| message(notes, "NoteCreated", Some("It is slow."), None));
+            assert_eq!(page.told().await?, Vec::from_iter(told), "{what}");
+        }
+    }
+
+    page.world.execute(as_it_was()).await?;
+    for (notes, table) in kinds {
+        page.make_private(notes, table).await?;
+        assert_eq!(
+            page.reach(notes).await?,
+            json!({ "nothingSentReason": "HiddenFromStatusPages" })
+        );
+        let note = json!({ "note": "It is slow." });
+        assert!(page.world.write(notes, note).await.is_err());
     }
     Ok(())
 }

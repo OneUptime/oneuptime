@@ -627,7 +627,7 @@ pub struct MonitorSummary {
     pub monitor_steps: Option<Value>,
 }
 
-/// Status page subscriber summary (for `subscriber-audience` and `public-note-reach`).
+/// Status page subscriber summary (for `subscriber-audience`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusPageSummary {
