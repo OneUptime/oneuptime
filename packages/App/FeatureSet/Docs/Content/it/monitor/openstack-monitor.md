@@ -308,7 +308,10 @@ Un incidente aperto da un template indica cosa eseguire per la parte che nomina,
 | Un router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Una rete | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Un progetto | `openstack limits show --absolute --project <project>` |
-| Un nodo bare metal | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` una volta terminato |
+| Un cluster Kubernetes | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Un nodo bare metal | `openstack baremetal node show <node>` |
+
+Quando il lavoro su un nodo è finito, `openstack baremetal node maintenance unset <node>` lo toglie dalla manutenzione. Questo comando modifica il nodo, quindi nessun incidente lo suggerisce.
 
 ## Metriche raccolte
 

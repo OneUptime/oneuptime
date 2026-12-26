@@ -308,7 +308,10 @@ Exporter 以連線位址稱呼機器，Neutron 則以主機名稱稱呼，因此
 | 路由器 | `openstack router show <router>`、`openstack network agent list --router <router> --long` |
 | 網路 | `openstack ip availability show <network>`、`openstack floating ip list --network <network> --long` |
 | 專案 | `openstack limits show --absolute --project <project>` |
-| 裸機節點 | `openstack baremetal node show <node>`，處理完畢後再執行 `openstack baremetal node maintenance unset <node>` |
+| Kubernetes 叢集 | `openstack coe cluster show <cluster>`、`openstack coe service list` |
+| 裸機節點 | `openstack baremetal node show <node>` |
+
+節點上的工作完成後，用 `openstack baremetal node maintenance unset <node>` 讓它結束維護。這個指令會變更節點，因此事件不會建議它。
 
 ## 收集的指標
 

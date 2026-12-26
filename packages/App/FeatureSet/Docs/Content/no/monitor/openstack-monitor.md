@@ -308,7 +308,10 @@ En hendelse en mal åpner, sier hva du bør kjøre for delen den navngir, alltid
 | En ruter | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Et nettverk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Et prosjekt | `openstack limits show --absolute --project <project>` |
-| En bare metal-node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` når du er ferdig med den |
+| En Kubernetes-klynge | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| En bare metal-node | `openstack baremetal node show <node>` |
+
+Når arbeidet på en node er ferdig, tar `openstack baremetal node maintenance unset <node>` den ut av vedlikehold. Det endrer noden, så ingen hendelse foreslår det.
 
 ## Innsamlede målinger
 

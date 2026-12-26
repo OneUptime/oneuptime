@@ -5,7 +5,7 @@
 //! full, with the first commands to run about it. What the template says already is not said
 //! again: a label is looked for by its value, which a placeholder may have placed there.
 
-use super::first_commands::first_commands;
+use super::first_commands::{first_commands, MetricRead};
 use super::MAX_RECORD_TITLE_LENGTH;
 use ou_config::js;
 use ou_markdown::escape::WORD_JOINER;
@@ -116,18 +116,20 @@ fn is_named(label: &DisplaySeriesLabel, text: &str) -> bool {
     })
 }
 
-/// The metrics a check read, each once (`getMetricNamesReadBy`).
-fn metrics_read(check: &Value) -> Vec<&str> {
+/// What a check read, in the order of its queries (`SeriesDebugHints.getMetricsReadBy`).
+fn metrics_read(check: &Value) -> Vec<MetricRead<'_>> {
     let queries = check.pointer("/metricViewConfig/queryConfigs");
-    let mut metrics = Vec::new();
-    for query in queries.and_then(Value::as_array).into_iter().flatten() {
-        let metric = query.pointer("/metricQueryData/filterData/metricName");
-        let metric = metric
-            .and_then(Value::as_str)
-            .filter(|metric| !metric.is_empty());
-        metrics.extend(metric.filter(|metric| !metrics.contains(metric)));
-    }
-    metrics
+    let queries = queries.and_then(Value::as_array).into_iter().flatten();
+    let asked = queries.filter_map(|query| query.pointer("/metricQueryData/filterData"));
+    asked
+        .filter_map(|asked| {
+            let metric = asked.get("metricName")?.as_str()?;
+            (!metric.is_empty()).then(|| MetricRead {
+                metric,
+                attributes: asked.get("attributes").and_then(Value::as_object),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

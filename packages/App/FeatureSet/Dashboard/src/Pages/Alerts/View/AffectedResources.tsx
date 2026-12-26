@@ -12,15 +12,14 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import SeriesLabelsViewer from "Common/UI/Components/Monitor/SeriesLabelsViewer";
 import SeriesDebugCommandsViewer from "Common/UI/Components/Monitor/SeriesDebugCommandsViewer";
-import SeriesDebugHints from "Common/Types/Monitor/SeriesContext/SeriesDebugHints";
+import SeriesDebugHints, {
+  SeriesMetricRead,
+} from "Common/Types/Monitor/SeriesContext/SeriesDebugHints";
 import SeriesLabelDisplay from "Common/Types/Monitor/SeriesContext/SeriesLabelDisplay";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { JSONObject } from "Common/Types/JSON";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import {
-  MONITOR_THROUGH_RELATION_SELECT,
-  readMetricNamesOfMonitor,
-} from "../../../Components/Monitor/ReadMonitorSteps";
+import { MONITOR_THROUGH_RELATION_SELECT } from "../../../Components/Monitor/ReadMonitorSteps";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -73,12 +72,13 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
     undefined,
   );
   /*
-   * The metrics the monitor's steps read: a managed device's commands are
-   * those of the reading its monitor alerts on (#10209). Read with the type.
+   * What the check that opened this read: a managed device's commands are
+   * those of that reading (#10209), and a part of a cloud is told by it
+   * (#18689). Read with the type.
    */
-  const [metricNames, setMetricNames] = useState<Array<string> | undefined>(
-    undefined,
-  );
+  const [metricsRead, setMetricsRead] = useState<
+    Array<SeriesMetricRead> | undefined
+  >(undefined);
 
   const seriesLabels: JSONObject | undefined = hasSeriesLabelsFromPage
     ? normalizeSeriesLabels(props.seriesLabels)
@@ -110,12 +110,10 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
   /*
    * A request of its own, apart from the labels above: the monitor's type
    * only decides which suggested commands to show, and a read that fails
-   * leaves the Affected Resource table without them. Which monitor it is
-   * and what kind are read through the alert, as every reader of the alert
-   * may; the metrics a Metrics monitor's steps read, which only its
-   * commands name, on the monitor itself by the reader's own read: no
-   * relation reads a monitor's steps (#10309). A reader who may not read
-   * the monitor is offered every command of the resource instead.
+   * leaves the Affected Resource table without them. What kind of monitor it
+   * is is read through the alert, and what its check read is kept on the alert
+   * itself, so every reader of it is offered the same commands as its
+   * description names.
    */
   const fetchMonitorType: PromiseVoidFunction = async (): Promise<void> => {
     try {
@@ -124,18 +122,19 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
         id: props.alertId,
         select: {
           monitor: MONITOR_THROUGH_RELATION_SELECT,
+          telemetryQuery: true,
         },
       });
 
-      // Read first, so the commands are drawn once, for what the monitor reads.
-      const metricNames: Array<string> | undefined =
-        await readMetricNamesOfMonitor(alert?.monitor);
-
       setMonitorType(alert?.monitor?.monitorType);
-      setMetricNames(metricNames);
+      setMetricsRead(
+        SeriesDebugHints.getMetricsReadBy(
+          alert?.telemetryQuery?.metricViewData,
+        ),
+      );
     } catch {
       setMonitorType(undefined);
-      setMetricNames(undefined);
+      setMetricsRead(undefined);
     }
   };
 
@@ -159,7 +158,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     if (!hasSeriesLabels) {
       setMonitorType(undefined);
-      setMetricNames(undefined);
+      setMetricsRead(undefined);
       return;
     }
 
@@ -182,7 +181,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
     SeriesDebugHints.getDebugCommands({
       monitorType: monitorType,
       seriesLabels: seriesLabels,
-      metricNames: metricNames,
+      metricsRead: metricsRead,
     }).length > 0;
 
   if (props.hideCard) {
@@ -231,7 +230,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
                 <SeriesDebugCommandsViewer
                   monitorType={monitorType}
                   seriesLabels={seriesLabels}
-                  metricNames={metricNames}
+                  metricsRead={metricsRead}
                 />
               </div>
             ) : (
@@ -267,7 +266,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
           <SeriesDebugCommandsViewer
             monitorType={monitorType}
             seriesLabels={seriesLabels}
-            metricNames={metricNames}
+            metricsRead={metricsRead}
           />
         </Card>
       ) : (

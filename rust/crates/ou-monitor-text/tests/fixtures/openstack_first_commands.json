@@ -1,0 +1,3678 @@
+[
+ {
+  "name": "openstack-identity-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "identity"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_identity_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "scrape_samples_scraped",
+    "attributes": {
+     "openstack_service": "identity"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+ },
+ {
+  "name": "openstack-compute-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "compute"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "scrape_samples_scraped",
+    "attributes": {
+     "openstack_service": "compute"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Nova's API answers, and the state of its workers:\n  ```\n  openstack --os-region-name RegionOne compute service list --long\n  ```"
+ },
+ {
+  "name": "openstack-network-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "network"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "network"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Neutron's API answers, and which agents are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --long\n  ```\n- Each router's status:\n  ```\n  openstack --os-region-name RegionOne router list --long\n  ```\n- Each floating IP's status, and what it is attached to:\n  ```\n  openstack --os-region-name RegionOne floating ip list --long\n  ```"
+ },
+ {
+  "name": "openstack-block-storage-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "volume"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "volume"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Cinder's API answers, and the state of its services:\n  ```\n  openstack --os-region-name RegionOne volume service list --long\n  ```"
+ },
+ {
+  "name": "openstack-image-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "image"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_glance_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "image"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Glance's API answers:\n  ```\n  openstack --os-region-name RegionOne image list --limit 1\n  ```"
+ },
+ {
+  "name": "openstack-placement-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "placement"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "placement"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list --service placement\n  ```"
+ },
+ {
+  "name": "openstack-token-issue-failing",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_token_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+ },
+ {
+  "name": "openstack-service-api-check-failing",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "service_type": "a-service-type"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_api_success",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_check_token_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The public address the check reached this service at:\n  ```\n  openstack --os-region-name RegionOne endpoint list --service a-service-type --interface public\n  ```"
+ },
+ {
+  "name": "openstack-public-certificate-expiring-30-days",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "host": "a-host",
+   "port": "a-port"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_certificate_expiry_days",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_check_token_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The certificate that is served there, and when it expires:\n  ```\n  openssl s_client -connect a-host:a-port -servername a-host </dev/null | openssl x509 -noout -subject -issuer -enddate\n  ```\n- The public addresses of this region's APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list --interface public\n  ```"
+ },
+ {
+  "name": "openstack-public-certificate-expiring-7-days",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "host": "a-host",
+   "port": "a-port"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_certificate_expiry_days",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_check_token_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The certificate that is served there, and when it expires:\n  ```\n  openssl s_client -connect a-host:a-port -servername a-host </dev/null | openssl x509 -noout -subject -issuer -enddate\n  ```\n- The public addresses of this region's APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list --interface public\n  ```"
+ },
+ {
+  "name": "openstack-instance-boot-failing",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_lifecycle_phase_success",
+    "attributes": {
+     "phase": "boot"
+    }
+   },
+   {
+    "metricName": "openstack_check_lifecycle_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Nova's API answers, and the state of its workers:\n  ```\n  openstack --os-region-name RegionOne compute service list --long\n  ```"
+ },
+ {
+  "name": "openstack-instance-boot-slow",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_lifecycle_step_duration_seconds",
+    "attributes": {
+     "step": "server_active"
+    }
+   },
+   {
+    "metricName": "openstack_check_lifecycle_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Nova's API answers, and the state of its workers:\n  ```\n  openstack --os-region-name RegionOne compute service list --long\n  ```"
+ },
+ {
+  "name": "openstack-volume-attach-failing",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_lifecycle_phase_success",
+    "attributes": {
+     "phase": "volume"
+    }
+   },
+   {
+    "metricName": "openstack_check_lifecycle_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Cinder's API answers, and the state of its services:\n  ```\n  openstack --os-region-name RegionOne volume service list --long\n  ```"
+ },
+ {
+  "name": "openstack-floating-ip-unreachable",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_lifecycle_phase_success",
+    "attributes": {
+     "phase": "floating_ip"
+    }
+   },
+   {
+    "metricName": "openstack_check_lifecycle_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Neutron's API answers, and which agents are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --long\n  ```"
+ },
+ {
+  "name": "openstack-orchestration-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "orchestration"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_heat_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "orchestration"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Every Heat engine, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne orchestration service list\n  ```"
+ },
+ {
+  "name": "openstack-container-infra-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "container-infra"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_container_infra_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "container-infra"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Every Magnum conductor, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne coe service list\n  ```"
+ },
+ {
+  "name": "openstack-rating-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "rating"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cloudkitty_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "rating"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Where this region publishes CloudKitty's API:\n  ```\n  openstack --os-region-name RegionOne catalog show rating\n  ```"
+ },
+ {
+  "name": "openstack-compute-service-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "nova-compute"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_agent_state",
+    "attributes": {
+     "service": "nova-compute",
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne compute service list --host a-hostname --service nova-compute --long\n  ```\n- The instances Nova has on this host:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --host a-hostname\n  ```\n- This host's hypervisor, and whether Nova can reach it:\n  ```\n  openstack --os-region-name RegionOne hypervisor list --matching a-hostname --long\n  ```"
+ },
+ {
+  "name": "openstack-compute-service-disabled",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "nova-compute",
+   "disabledReason": "a-disabledReason"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_agent_state",
+    "attributes": {
+     "service": "nova-compute",
+     "adminState": "disabled"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne compute service list --host a-hostname --service nova-compute --long\n  ```\n- The instances Nova has on this host:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --host a-hostname\n  ```\n- This host's hypervisor, and whether Nova can reach it:\n  ```\n  openstack --os-region-name RegionOne hypervisor list --matching a-hostname --long\n  ```"
+ },
+ {
+  "name": "openstack-scheduler-or-conductor-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "nova-scheduler"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_agent_state",
+    "attributes": {
+     "service": "nova-scheduler",
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_nova_agent_state",
+    "attributes": {
+     "service": "nova-conductor",
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne compute service list --host a-hostname --service nova-scheduler --long\n  ```"
+ },
+ {
+  "name": "openstack-every-scheduler-or-conductor-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "service": "nova-scheduler"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_agent_state",
+    "attributes": {
+     "service": "nova-scheduler",
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_nova_agent_state",
+    "attributes": {
+     "service": "nova-conductor",
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne compute service list --service nova-scheduler --long\n  ```"
+ },
+ {
+  "name": "openstack-network-agent-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "neutron-openvswitch-agent"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_agent_state",
+    "attributes": {
+     "adminState": "up"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The agents on this host, and which of them are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --host a-hostname --long\n  ```"
+ },
+ {
+  "name": "openstack-block-storage-service-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "cinder-volume"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_agent_state",
+    "attributes": {
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The service's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne volume service list --host a-hostname --service cinder-volume --long\n  ```\n- How full the storage pools behind it are:\n  ```\n  openstack --os-region-name RegionOne volume backend pool list --long\n  ```"
+ },
+ {
+  "name": "openstack-orchestration-engine-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "heat-engine"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_heat_agent_state",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_heat_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Every Heat engine, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne orchestration service list\n  ```"
+ },
+ {
+  "name": "openstack-container-infra-conductor-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "magnum-conductor"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_container_infra_agent_state",
+    "attributes": {
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Every Magnum conductor, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne coe service list\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-down",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "rabbitmq"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which nodes RabbitMQ has, and which of them run:\n  ```\n  rabbitmqctl cluster_status\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-node-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "rabbitmq"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which nodes RabbitMQ has, and which of them run:\n  ```\n  rabbitmqctl cluster_status\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-partition-detected",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "erlang_vm_dist_node_state",
+    "attributes": {
+     "openstack_dependency": "rabbitmq"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "rabbitmq"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which nodes RabbitMQ has, and which of them run:\n  ```\n  rabbitmqctl cluster_status\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-memory-alarm",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "rabbitmq_alarms_memory_used_watermark",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What holds the node's memory, on that machine:\n  ```\n  rabbitmq-diagnostics memory_breakdown\n  ```\n- Which queues hold messages, and how much memory each takes:\n  ```\n  rabbitmqctl list_queues name messages memory\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-disk-alarm",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "rabbitmq_alarms_free_disk_space_watermark",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What fills the disk, on that machine:\n  ```\n  df -h\n  ```\n- The node's alarms, limits and what it uses, on that machine:\n  ```\n  rabbitmq-diagnostics status\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-file-descriptors-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "rabbitmq_process_open_fds",
+    "attributes": {}
+   },
+   {
+    "metricName": "rabbitmq_process_max_fds",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Who holds the node's connections:\n  ```\n  rabbitmqctl list_connections\n  ```\n- The node's alarms, limits and what it uses, on that machine:\n  ```\n  rabbitmq-diagnostics status\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-messages-unacknowledged",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "rabbitmq_queue_messages_unacked",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which queues hold what was not acknowledged, and who reads them:\n  ```\n  rabbitmqctl list_queues name messages_unacknowledged consumers\n  ```"
+ },
+ {
+  "name": "openstack-rabbitmq-queue-without-consumers",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "vhost": "a-vhost",
+   "queue": "a-queue"
+  },
+  "reads": [
+   {
+    "metricName": "rabbitmq_detailed_queue_consumers",
+    "attributes": {
+     "openstack_dependency": "rabbitmq-queues"
+    }
+   },
+   {
+    "metricName": "rabbitmq_detailed_queue_messages_ready",
+    "attributes": {
+     "openstack_dependency": "rabbitmq-queues"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which queues hold messages, and who reads them:\n  ```\n  rabbitmqctl list_queues --vhost a-vhost name messages consumers\n  ```"
+ },
+ {
+  "name": "openstack-mariadb-cluster-down",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "mariadb"
+    }
+   },
+   {
+    "metricName": "mysql_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_status_wsrep_cluster_status",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_variables_wsrep_on",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the cluster says of itself, on each MariaDB node:\n  ```\n  mariadb -u root -p -e \"SHOW STATUS LIKE 'wsrep%'\"\n  ```"
+ },
+ {
+  "name": "openstack-galera-cluster-size-dropped",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "mariadb"
+    }
+   },
+   {
+    "metricName": "mysql_global_status_wsrep_cluster_size",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_status_wsrep_ready",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the cluster says of itself, on each MariaDB node:\n  ```\n  mariadb -u root -p -e \"SHOW STATUS LIKE 'wsrep%'\"\n  ```"
+ },
+ {
+  "name": "openstack-galera-node-not-ready",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "mysql_global_status_wsrep_ready",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_variables_wsrep_on",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the cluster says of itself, on each MariaDB node:\n  ```\n  mariadb -u root -p -e \"SHOW STATUS LIKE 'wsrep%'\"\n  ```"
+ },
+ {
+  "name": "openstack-galera-node-out-of-sync",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "mysql_global_status_wsrep_local_state",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_status_wsrep_ready",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_variables_wsrep_desync",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the cluster says of itself, on each MariaDB node:\n  ```\n  mariadb -u root -p -e \"SHOW STATUS LIKE 'wsrep%'\"\n  ```"
+ },
+ {
+  "name": "openstack-mariadb-too-many-connections",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "mysql_global_status_threads_connected",
+    "attributes": {}
+   },
+   {
+    "metricName": "mysql_global_variables_max_connections",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Who is connected, and what each is running:\n  ```\n  mariadb -u root -p -e \"SHOW PROCESSLIST\"\n  ```"
+ },
+ {
+  "name": "openstack-mariadb-slow-queries",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "mysql_slow_queries_increase",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Who is connected, and what each is running:\n  ```\n  mariadb -u root -p -e \"SHOW PROCESSLIST\"\n  ```"
+ },
+ {
+  "name": "openstack-memcached-cluster-down",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "memcached"
+    }
+   },
+   {
+    "metricName": "memcached_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Memcached runs, on that machine:\n  ```\n  systemctl status memcached\n  ```\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+ },
+ {
+  "name": "openstack-memcached-no-connections",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "memcached_current_connections",
+    "attributes": {}
+   },
+   {
+    "metricName": "memcached_commands_increase",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```\n- Its memory, what it threw out and who is connected, on that machine:\n  ```\n  echo stats | nc localhost 11211\n  ```"
+ },
+ {
+  "name": "openstack-memcached-evictions-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "memcached_items_evicted_increase",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Its memory, what it threw out and who is connected, on that machine:\n  ```\n  echo stats | nc localhost 11211\n  ```"
+ },
+ {
+  "name": "openstack-haproxy-down",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "haproxy"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether HAProxy runs, on that machine:\n  ```\n  systemctl status haproxy\n  ```\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+ },
+ {
+  "name": "openstack-haproxy-backend-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "proxy": "a-proxy"
+  },
+  "reads": [
+   {
+    "metricName": "haproxy_backend_status",
+    "attributes": {
+     "state": "DOWN"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which API the backend stands in front of:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```"
+ },
+ {
+  "name": "openstack-haproxy-server-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "proxy": "a-proxy"
+  },
+  "reads": [
+   {
+    "metricName": "haproxy_server_status",
+    "attributes": {
+     "state": "DOWN"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_status",
+    "attributes": {
+     "state": "DOWN"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which API the backend stands in front of:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```"
+ },
+ {
+  "name": "openstack-haproxy-api-5xx-rate-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "proxy": "a-proxy"
+  },
+  "reads": [
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "2xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "3xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "4xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "5xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_active_servers",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which API the backend stands in front of:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+ },
+ {
+  "name": "openstack-haproxy-api-4xx-rate-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "proxy": "a-proxy"
+  },
+  "reads": [
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "2xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "3xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "4xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_http_responses_increase",
+    "attributes": {
+     "code": "5xx"
+    }
+   },
+   {
+    "metricName": "haproxy_backend_active_servers",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which API the backend stands in front of:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+ },
+ {
+  "name": "openstack-ovn-controller-not-running",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "ovnc_encap_ip",
+    "attributes": {}
+   },
+   {
+    "metricName": "ovnc_rconn_queued",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether ovn-controller runs, on that machine:\n  ```\n  systemctl status ovn-controller\n  ```\n- Whether Neutron's API answers, and which agents are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --long\n  ```"
+ },
+ {
+  "name": "openstack-ovn-database-without-leader, OVN_Southbound",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "database": "OVN_Southbound"
+  },
+  "reads": [
+   {
+    "metricName": "ovn_raft_cluster_leader",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Who leads this database, on each of its members:\n  ```\n  ovn-appctl -t /var/run/ovn/ovnsb_db.ctl cluster/status OVN_Southbound\n  ```"
+ },
+ {
+  "name": "openstack-ovn-database-without-leader, OVN_Northbound",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "database": "OVN_Northbound"
+  },
+  "reads": [
+   {
+    "metricName": "ovn_raft_cluster_leader",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Who leads this database, on each of its members:\n  ```\n  ovn-appctl -t /var/run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound\n  ```"
+ },
+ {
+  "name": "openstack-ovn-northd-not-active",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "ovn_northd_status",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether this ovn-northd is the active one, on each of them:\n  ```\n  ovn-appctl -t ovn-northd status\n  ```"
+ },
+ {
+  "name": "openstack-geneve-transmit-errors",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "ovs_interface_tx_errors_increase",
+    "attributes": {
+     "type": "geneve"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Open vSwitch's interfaces and their errors, on that machine:\n  ```\n  ovs-vsctl list interface\n  ```\n- The machine's own interfaces, their errors and drops:\n  ```\n  ip -s link\n  ```"
+ },
+ {
+  "name": "openstack-ovs-service-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "ovs_memory_rules_total",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "network"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Open vSwitch runs and when it started, on that machine:\n  ```\n  systemctl status openvswitch-switch\n  ```\n- What Open vSwitch has set up, on that machine:\n  ```\n  ovs-vsctl show\n  ```"
+ },
+ {
+  "name": "openstack-ovs-database-not-read",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "ovs_build_info",
+    "attributes": {}
+   },
+   {
+    "metricName": "ovs_memory_rules_total",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Open vSwitch runs and when it started, on that machine:\n  ```\n  systemctl status openvswitch-switch\n  ```\n- What Open vSwitch has set up, on that machine:\n  ```\n  ovs-vsctl show\n  ```"
+ },
+ {
+  "name": "openstack-network-exporter-target-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "network"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether the exporter answers, from the agent's machine (1981 is its usual port):\n  ```\n  curl -sS http://a-openstack-exporter-host:1981/metrics\n  ```"
+ },
+ {
+  "name": "openstack-libvirt-service-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "libvirt_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether libvirt runs, on that machine:\n  ```\n  systemctl status libvirtd\n  ```\n- The same on Kolla-Ansible, where it is a container:\n  ```\n  docker ps --all --filter name=nova_libvirt\n  ```\n- Whether Nova's API answers, and the state of its workers:\n  ```\n  openstack --os-region-name RegionOne compute service list --long\n  ```"
+ },
+ {
+  "name": "openstack-libvirt-exporter-target-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_exporter_host": "a-openstack-exporter-host"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "libvirt"
+    }
+   },
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether the exporter answers, from the agent's machine (9177 is its usual port):\n  ```\n  curl -sS http://a-openstack-exporter-host:9177/metrics\n  ```"
+ },
+ {
+  "name": "openstack-vcpu-allocation-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_placement_resource_usage",
+    "attributes": {
+     "resourcetype": "VCPU"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_total",
+    "attributes": {
+     "resourcetype": "VCPU"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_reserved",
+    "attributes": {
+     "resourcetype": "VCPU"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_allocation_ratio",
+    "attributes": {
+     "resourcetype": "VCPU"
+    }
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack --os-region-name RegionOne hypervisor show a-hostname\n  ```"
+ },
+ {
+  "name": "openstack-memory-allocation-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_placement_resource_usage",
+    "attributes": {
+     "resourcetype": "MEMORY_MB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_total",
+    "attributes": {
+     "resourcetype": "MEMORY_MB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_reserved",
+    "attributes": {
+     "resourcetype": "MEMORY_MB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_allocation_ratio",
+    "attributes": {
+     "resourcetype": "MEMORY_MB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack --os-region-name RegionOne hypervisor show a-hostname\n  ```"
+ },
+ {
+  "name": "openstack-local-disk-allocation-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_placement_resource_usage",
+    "attributes": {
+     "resourcetype": "DISK_GB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_total",
+    "attributes": {
+     "resourcetype": "DISK_GB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_reserved",
+    "attributes": {
+     "resourcetype": "DISK_GB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_resource_allocation_ratio",
+    "attributes": {
+     "resourcetype": "DISK_GB"
+    }
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack --os-region-name RegionOne hypervisor show a-hostname\n  ```"
+ },
+ {
+  "name": "openstack-hypervisor-cpu-saturated",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.hypervisor.instances.cpu.utilization",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances Nova has on this host:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --host a-hostname --long\n  ```\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack --os-region-name RegionOne hypervisor show a-hostname\n  ```"
+ },
+ {
+  "name": "openstack-hypervisor-memory-pressure",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.hypervisor.instances.memory.utilization",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances Nova has on this host:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --host a-hostname --long\n  ```\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack --os-region-name RegionOne hypervisor show a-hostname\n  ```"
+ },
+ {
+  "name": "openstack-instance-cpu-saturated",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack.instance.id": "a-openstack-instance-id"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.instance.cpu.utilization",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show a-openstack-instance-id\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list a-openstack-instance-id --long\n  ```"
+ },
+ {
+  "name": "openstack-instance-disk-latency-high",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack.instance.id": "a-openstack-instance-id",
+   "device": "a-device"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.instance.disk.read.latency",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack.instance.disk.write.latency",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show a-openstack-instance-id\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list a-openstack-instance-id --long\n  ```"
+ },
+ {
+  "name": "openstack-instances-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "status": "ERROR"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "ERROR"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances in this status, across every project:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --status ERROR --long\n  ```"
+ },
+ {
+  "name": "openstack-instance-stuck-building",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "uuid": "a-uuid",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "BUILD"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "BUILD(spawning)"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show a-uuid\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list a-uuid --long\n  ```\n- Its moves between hosts, and how each of them ended:\n  ```\n  openstack --os-region-name RegionOne server migration list --server a-uuid\n  ```"
+ },
+ {
+  "name": "openstack-instance-stuck-transitioning",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "uuid": "a-uuid",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "REBUILD"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "RESIZE"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "REVERT_RESIZE"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "MIGRATING"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "REBOOT"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "HARD_REBOOT"
+    }
+   },
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "PASSWORD"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show a-uuid\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list a-uuid --long\n  ```\n- Its moves between hosts, and how each of them ended:\n  ```\n  openstack --os-region-name RegionOne server migration list --server a-uuid\n  ```"
+ },
+ {
+  "name": "openstack-instance-stuck-in-verify-resize",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "uuid": "a-uuid",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {
+     "status": "VERIFY_RESIZE"
+    }
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show a-uuid\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list a-uuid --long\n  ```\n- Its moves between hosts, and how each of them ended:\n  ```\n  openstack --os-region-name RegionOne server migration list --server a-uuid\n  ```"
+ },
+ {
+  "name": "openstack-router-not-active",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "network"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_routers_not_active",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Each router's status:\n  ```\n  openstack --os-region-name RegionOne router list --long\n  ```\n- Whether Neutron's API answers, and which agents are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --long\n  ```"
+ },
+ {
+  "name": "openstack-floating-ip-not-active",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "network"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_floating_ips_associated_not_active",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Each floating IP's status, and what it is attached to:\n  ```\n  openstack --os-region-name RegionOne floating ip list --long\n  ```\n- Whether Neutron's API answers, and which agents are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --long\n  ```"
+ },
+ {
+  "name": "openstack-external-ip-pool-nearly-full",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "network_id": "a-network-id",
+   "network_name": "a-network-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_network_ip_availabilities_used",
+    "attributes": {
+     "ip_version": "4"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_network_ip_availabilities_total",
+    "attributes": {
+     "ip_version": "4"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_network",
+    "attributes": {
+     "is_external": "true"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack --os-region-name RegionOne ip availability show a-network-id\n  ```\n- The floating IPs taken from it, and the spare ones to release:\n  ```\n  openstack --os-region-name RegionOne floating ip list --network a-network-id --long\n  ```"
+ },
+ {
+  "name": "openstack-network-out-of-ips",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "network_id": "a-network-id",
+   "network_name": "a-network-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_network_ip_availabilities_used",
+    "attributes": {
+     "ip_version": "4"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_network_ip_availabilities_total",
+    "attributes": {
+     "ip_version": "4"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_network",
+    "attributes": {
+     "is_external": "true"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack --os-region-name RegionOne ip availability show a-network-id\n  ```\n- The floating IPs taken from it, and the spare ones to release:\n  ```\n  openstack --os-region-name RegionOne floating ip list --network a-network-id --long\n  ```"
+ },
+ {
+  "name": "openstack-router-without-active-agent",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "router_id": "a-router-id"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_l3_agent_of_router",
+    "attributes": {
+     "agent_admin_up": "true"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The router's status and its external gateway:\n  ```\n  openstack --os-region-name RegionOne router show a-router-id\n  ```\n- Which L3 agents hold the router, and which is active:\n  ```\n  openstack --os-region-name RegionOne network agent list --router a-router-id --long\n  ```"
+ },
+ {
+  "name": "openstack-router-with-two-active-agents",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "router_id": "a-router-id"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_l3_agent_of_router",
+    "attributes": {
+     "ha_state": "active",
+     "agent_alive": "true",
+     "agent_admin_up": "true"
+    }
+   },
+   {
+    "metricName": "openstack_neutron_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The router's status and its external gateway:\n  ```\n  openstack --os-region-name RegionOne router show a-router-id\n  ```\n- Which L3 agents hold the router, and which is active:\n  ```\n  openstack --os-region-name RegionOne network agent list --router a-router-id --long\n  ```"
+ },
+ {
+  "name": "openstack-storage-pool-warning",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "name": "a-name",
+   "volume_backend_name": "a-volume-backend-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_pool_capacity_total_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_cinder_pool_capacity_free_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_cinder_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How full each storage pool is, and what its backend reports:\n  ```\n  openstack --os-region-name RegionOne volume backend pool list --long\n  ```\n- Whether the cinder-volume behind the pool is up:\n  ```\n  openstack --os-region-name RegionOne volume service list --service cinder-volume --long\n  ```"
+ },
+ {
+  "name": "openstack-storage-pool-critical",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "name": "a-name",
+   "volume_backend_name": "a-volume-backend-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_pool_capacity_total_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_cinder_pool_capacity_free_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_cinder_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How full each storage pool is, and what its backend reports:\n  ```\n  openstack --os-region-name RegionOne volume backend pool list --long\n  ```\n- Whether the cinder-volume behind the pool is up:\n  ```\n  openstack --os-region-name RegionOne volume service list --service cinder-volume --long\n  ```"
+ },
+ {
+  "name": "openstack-volumes-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "status": "error"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {
+     "status": "error"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {
+     "status": "error_deleting"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {
+     "status": "error_backing-up"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {
+     "status": "error_restoring"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {
+     "status": "error_extending"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {
+     "status": "error_managing"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The volumes in this status, across every project:\n  ```\n  openstack --os-region-name RegionOne volume list --all-projects --status error --long\n  ```"
+ },
+ {
+  "name": "openstack-volume-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name",
+   "volume_type": "a-volume-type"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "creating"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "attaching"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "detaching"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "deleting"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "extending"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "downloading"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "uploading"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "retyping"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "backing-up"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "restoring-backup"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "maintenance"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "reserved"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_volume_gb",
+    "attributes": {
+     "status": "awaiting-transfer"
+    }
+   },
+   {
+    "metricName": "openstack_cinder_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The volume's status, and what it is attached to:\n  ```\n  openstack --os-region-name RegionOne volume show a-id\n  ```"
+ },
+ {
+  "name": "openstack-image-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_glance_image_created_at",
+    "attributes": {
+     "status": "queued"
+    }
+   },
+   {
+    "metricName": "openstack_glance_image_created_at",
+    "attributes": {
+     "status": "saving"
+    }
+   },
+   {
+    "metricName": "openstack_glance_image_created_at",
+    "attributes": {
+     "status": "uploading"
+    }
+   },
+   {
+    "metricName": "openstack_glance_image_created_at",
+    "attributes": {
+     "status": "importing"
+    }
+   },
+   {
+    "metricName": "openstack_glance_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The image's status, and its size:\n  ```\n  openstack --os-region-name RegionOne image show a-id\n  ```"
+ },
+ {
+  "name": "openstack-stack-failed",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "INIT_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "CREATE_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "DELETE_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "UPDATE_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "ROLLBACK_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "SUSPEND_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "RESUME_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "ADOPT_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "SNAPSHOT_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "CHECK_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_heat_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The stack's status, and why it has it:\n  ```\n  openstack --os-region-name RegionOne stack show a-id\n  ```\n- Which of its resources failed, and with what error:\n  ```\n  openstack --os-region-name RegionOne stack failures list a-id\n  ```\n- What was done to the stack, step by step:\n  ```\n  openstack --os-region-name RegionOne stack event list a-id\n  ```\n- Every Heat engine, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne orchestration service list\n  ```"
+ },
+ {
+  "name": "openstack-stack-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "CREATE_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "DELETE_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "UPDATE_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "ROLLBACK_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "SUSPEND_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "RESUME_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "ADOPT_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "SNAPSHOT_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_stack_status",
+    "attributes": {
+     "status": "CHECK_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_heat_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The stack's status, and why it has it:\n  ```\n  openstack --os-region-name RegionOne stack show a-id\n  ```\n- Which of its resources failed, and with what error:\n  ```\n  openstack --os-region-name RegionOne stack failures list a-id\n  ```\n- What was done to the stack, step by step:\n  ```\n  openstack --os-region-name RegionOne stack event list a-id\n  ```\n- Every Heat engine, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne orchestration service list\n  ```"
+ },
+ {
+  "name": "openstack-container-cluster-failed",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "uuid": "a-uuid",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "CREATE_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "UPDATE_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "DELETE_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "RESUME_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "ROLLBACK_FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The cluster's status and health, and why it has them:\n  ```\n  openstack --os-region-name RegionOne coe cluster show a-uuid\n  ```\n- Every Magnum conductor, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne coe service list\n  ```"
+ },
+ {
+  "name": "openstack-container-cluster-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "uuid": "a-uuid",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "CREATE_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "UPDATE_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "DELETE_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {
+     "status": "ROLLBACK_IN_PROGRESS"
+    }
+   },
+   {
+    "metricName": "openstack_container_infra_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The cluster's status and health, and why it has them:\n  ```\n  openstack --os-region-name RegionOne coe cluster show a-uuid\n  ```\n- Every Magnum conductor, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne coe service list\n  ```"
+ },
+ {
+  "name": "openstack-bare-metal-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "baremetal"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_ironic_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Ironic's API answers, and each node's state:\n  ```\n  openstack --os-region-name RegionOne baremetal node list\n  ```"
+ },
+ {
+  "name": "openstack-bare-metal-conductor-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "ironic-conductor"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_ironic_agent_state",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_ironic_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Every Ironic conductor, and which of them are alive:\n  ```\n  openstack --os-region-name RegionOne baremetal conductor list\n  ```"
+ },
+ {
+  "name": "openstack-shared-file-systems-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "sharev2"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_sharev2_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "sharev2"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Manila's API answers with this project's shares:\n  ```\n  openstack --os-region-name RegionOne share list\n  ```"
+ },
+ {
+  "name": "openstack-share-service-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "hostname": "a-hostname",
+   "service": "manila-share"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_sharev2_agent_state",
+    "attributes": {
+     "adminState": "enabled"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Every Manila service, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne share service list\n  ```"
+ },
+ {
+  "name": "openstack-share-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "error_deleting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "extending_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "shrinking_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "shrinking_possible_data_loss_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "manage_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "unmanage_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "migration_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "reverting_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "backup_restoring_error"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The share's status, and the host it is on:\n  ```\n  openstack --os-region-name RegionOne share show a-id\n  ```\n- What Manila told the share's owner went wrong:\n  ```\n  openstack --os-region-name RegionOne share message list --resource-id a-id\n  ```\n- Every Manila service, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne share service list\n  ```"
+ },
+ {
+  "name": "openstack-share-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "creating"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "creating_from_snapshot"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "deleting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "deferred_deleting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "soft_deleting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "extending"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "shrinking"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "managing"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "manage_starting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "unmanaging"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "unmanage_starting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "reverting"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "reverting_to_snapshot"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "restoring"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "updating"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "replication_change"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_share_gb",
+    "attributes": {
+     "status": "ensuring"
+    }
+   },
+   {
+    "metricName": "openstack_sharev2_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The share's status, and the host it is on:\n  ```\n  openstack --os-region-name RegionOne share show a-id\n  ```\n- What Manila told the share's owner went wrong:\n  ```\n  openstack --os-region-name RegionOne share message list --resource-id a-id\n  ```\n- Every Manila service, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne share service list\n  ```"
+ },
+ {
+  "name": "openstack-load-balancer-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "load-balancer"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_loadbalancer_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Octavia's API answers, and each load balancer's status:\n  ```\n  openstack --os-region-name RegionOne loadbalancer list\n  ```"
+ },
+ {
+  "name": "openstack-load-balancer-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_loadbalancer_loadbalancer_status",
+    "attributes": {
+     "provisioning_status": "ERROR"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The load balancer's status, and what it is made of:\n  ```\n  openstack --os-region-name RegionOne loadbalancer show a-id\n  ```\n- The amphorae behind it, and which one is the master:\n  ```\n  openstack --os-region-name RegionOne loadbalancer amphora list --loadbalancer a-id\n  ```"
+ },
+ {
+  "name": "openstack-load-balancer-stuck-pending",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_loadbalancer_loadbalancer_status",
+    "attributes": {
+     "provisioning_status": "PENDING_CREATE"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_loadbalancer_status",
+    "attributes": {
+     "provisioning_status": "PENDING_UPDATE"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_loadbalancer_status",
+    "attributes": {
+     "provisioning_status": "PENDING_DELETE"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The load balancer's status, and what it is made of:\n  ```\n  openstack --os-region-name RegionOne loadbalancer show a-id\n  ```\n- The amphorae behind it, and which one is the master:\n  ```\n  openstack --os-region-name RegionOne loadbalancer amphora list --loadbalancer a-id\n  ```"
+ },
+ {
+  "name": "openstack-load-balancer-with-two-masters",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "loadbalancer_id": "a-loadbalancer-id"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_loadbalancer_amphora_status",
+    "attributes": {
+     "role": "MASTER",
+     "status": "ALLOCATED"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The load balancer's status, and what it is made of:\n  ```\n  openstack --os-region-name RegionOne loadbalancer show a-loadbalancer-id\n  ```\n- The amphorae behind it, and which one is the master:\n  ```\n  openstack --os-region-name RegionOne loadbalancer amphora list --loadbalancer a-loadbalancer-id\n  ```"
+ },
+ {
+  "name": "openstack-amphora-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "loadbalancer_id": "a-loadbalancer-id"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_loadbalancer_amphora_status",
+    "attributes": {
+     "status": "ERROR"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The amphora's status, its role and its instance:\n  ```\n  openstack --os-region-name RegionOne loadbalancer amphora show a-id\n  ```\n- The load balancer's status, and what it is made of:\n  ```\n  openstack --os-region-name RegionOne loadbalancer show a-loadbalancer-id\n  ```\n- The amphorae behind it, and which one is the master:\n  ```\n  openstack --os-region-name RegionOne loadbalancer amphora list --loadbalancer a-loadbalancer-id\n  ```"
+ },
+ {
+  "name": "openstack-pool-without-healthy-members",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_loadbalancer_pool_status",
+    "attributes": {
+     "operating_status": "ERROR"
+    }
+   },
+   {
+    "metricName": "openstack_loadbalancer_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The pool's members, and which of them answer:\n  ```\n  openstack --os-region-name RegionOne loadbalancer member list a-id\n  ```\n- The pool's status, and its health monitor:\n  ```\n  openstack --os-region-name RegionOne loadbalancer pool show a-id\n  ```"
+ },
+ {
+  "name": "openstack-database-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "database"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_trove_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "database"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Trove's API answers, and each database's status:\n  ```\n  openstack --os-region-name RegionOne database instance list --all-projects\n  ```"
+ },
+ {
+  "name": "openstack-key-manager-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_barbican_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Barbican answers with this project's secrets:\n  ```\n  openstack --os-region-name RegionOne secret list\n  ```"
+ },
+ {
+  "name": "openstack-object-store-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "object-store"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_object_store_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "object-store"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether the object store answers, and what this project has in it:\n  ```\n  openstack --os-region-name RegionOne object store account show\n  ```"
+ },
+ {
+  "name": "openstack-object-container-growth",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "tenant_id": "a-tenant-id",
+   "container_name": "a-container-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_object_store_bytes",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_object_store_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How much the container holds, and in how many objects:\n  ```\n  openstack --os-region-name RegionOne container show a-container-name\n  ```\n- Whether the object store answers, and what this project has in it:\n  ```\n  openstack --os-region-name RegionOne object store account show\n  ```"
+ },
+ {
+  "name": "openstack-swift-storage-server-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "address": "a-address"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_object_store_recon_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_object_store_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether the object store answers, and what this project has in it:\n  ```\n  openstack --os-region-name RegionOne object store account show\n  ```"
+ },
+ {
+  "name": "openstack-swift-rings-differ",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "ring": "a-ring"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_object_store_recon_rings_differ",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_object_store_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Which storage servers have another ring, on the proxy:\n  ```\n  swift-recon --md5\n  ```\n- Whether the object store answers, and what this project has in it:\n  ```\n  openstack --os-region-name RegionOne object store account show\n  ```"
+ },
+ {
+  "name": "openstack-swift-replication-stale",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "address": "a-address",
+   "ring": "a-ring"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_object_store_recon_replication_age_seconds",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_object_store_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- When each storage server last finished replicating, on the proxy:\n  ```\n  swift-recon --replication\n  ```\n- Whether the object store answers, and what this project has in it:\n  ```\n  openstack --os-region-name RegionOne object store account show\n  ```"
+ },
+ {
+  "name": "openstack-metric-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "gnocchi"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_gnocchi_up",
+    "attributes": {}
+   },
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_service": "gnocchi"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Gnocchi answers, and what waits to be processed:\n  ```\n  openstack --os-region-name RegionOne metric status\n  ```"
+ },
+ {
+  "name": "openstack-metric-no-processors",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_gnocchi_status_metricd_processors",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_gnocchi_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Gnocchi answers, and what waits to be processed:\n  ```\n  openstack --os-region-name RegionOne metric status\n  ```"
+ },
+ {
+  "name": "openstack-metric-backlog-growing",
+  "labels": {
+   "openstack.region.name": "RegionOne"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_gnocchi_status_measures_to_process",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_gnocchi_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Gnocchi answers, and what waits to be processed:\n  ```\n  openstack --os-region-name RegionOne metric status\n  ```"
+ },
+ {
+  "name": "openstack-database-instance-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "ERROR"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "FAILED"
+    }
+   },
+   {
+    "metricName": "openstack_trove_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The database's status, its volume and any fault:\n  ```\n  openstack --os-region-name RegionOne database instance show a-id\n  ```"
+ },
+ {
+  "name": "openstack-database-instance-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "BUILD"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "REBOOT"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "HARD_REBOOT"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "RESIZE"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "UPGRADE"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "PROMOTE"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "EJECT"
+    }
+   },
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {
+     "status": "DETACH"
+    }
+   },
+   {
+    "metricName": "openstack_trove_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The database's status, its volume and any fault:\n  ```\n  openstack --os-region-name RegionOne database instance show a-id\n  ```"
+ },
+ {
+  "name": "openstack-database-volume-nearly-full",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_trove_instance_volume_used_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_trove_instance_volume_size_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_trove_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The database's status, its volume and any fault:\n  ```\n  openstack --os-region-name RegionOne database instance show a-id\n  ```"
+ },
+ {
+  "name": "openstack-dns-api-down",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "openstack_service": "dns"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_designate_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Designate's API answers with this project's zones:\n  ```\n  openstack --os-region-name RegionOne zone list\n  ```"
+ },
+ {
+  "name": "openstack-dns-zone-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_designate_zone_status",
+    "attributes": {
+     "status": "ERROR"
+    }
+   },
+   {
+    "metricName": "openstack_designate_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The zone's status, and the serial its servers should have:\n  ```\n  openstack --os-region-name RegionOne zone show a-id --all-projects\n  ```\n- Every Designate service, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne dns service list\n  ```"
+ },
+ {
+  "name": "openstack-dns-zone-stuck-pending",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_designate_zone_status",
+    "attributes": {
+     "status": "PENDING"
+    }
+   },
+   {
+    "metricName": "openstack_designate_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The zone's status, and the serial its servers should have:\n  ```\n  openstack --os-region-name RegionOne zone show a-id --all-projects\n  ```\n- Every Designate service, and which of them are up:\n  ```\n  openstack --os-region-name RegionOne dns service list\n  ```"
+ },
+ {
+  "name": "openstack-dns-recordset-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "zone_id": "a-zone-id",
+   "zone_name": "a-zone-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "A"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "AAAA"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "CNAME"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "MX"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "TXT"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "SRV"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "PTR"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "SPF"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "SSHFP"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "CAA"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "NAPTR"
+    }
+   },
+   {
+    "metricName": "openstack_designate_recordsets_status",
+    "attributes": {
+     "status": "ERROR",
+     "type": "CERT"
+    }
+   },
+   {
+    "metricName": "openstack_designate_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The zone's recordsets, and the status of each:\n  ```\n  openstack --os-region-name RegionOne recordset list a-zone-id --all-projects\n  ```\n- The zone's status, and the serial its servers should have:\n  ```\n  openstack --os-region-name RegionOne zone show a-zone-id --all-projects\n  ```"
+ },
+ {
+  "name": "openstack-bare-metal-node-in-error",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "deploy failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "clean failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "inspect failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "adopt failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "rescue failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "unrescue failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "service failed"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "error"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The node's state, its last error and why it is held back:\n  ```\n  openstack --os-region-name RegionOne baremetal node show a-id\n  ```"
+ },
+ {
+  "name": "openstack-bare-metal-node-stuck",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "verifying",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "inspecting",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "inspect wait",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "cleaning",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "clean wait",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "deploying",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "wait call-back",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "deleting",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "adopting",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "rescuing",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "rescue wait",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "unrescuing",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "servicing",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "service wait",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The node's state, its last error and why it is held back:\n  ```\n  openstack --os-region-name RegionOne baremetal node show a-id\n  ```"
+ },
+ {
+  "name": "openstack-bare-metal-node-maintenance-too-long",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "maintenance": "true"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The node's state, its last error and why it is held back:\n  ```\n  openstack --os-region-name RegionOne baremetal node show a-id\n  ```"
+ },
+ {
+  "name": "openstack-bare-metal-power-state-unexpected",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "id": "a-id",
+   "name": "a-name"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_ironic_node",
+    "attributes": {
+     "provision_state": "active",
+     "power_state": "power off",
+     "maintenance": "false"
+    }
+   },
+   {
+    "metricName": "openstack_ironic_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The node's state, its last error and why it is held back:\n  ```\n  openstack --os-region-name RegionOne baremetal node show a-id\n  ```"
+ },
+ {
+  "name": "openstack-project-quota-nearly-reached",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "tenant_id": "a-tenant-id",
+   "tenant": "a-tenant"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_limits_vcpus_used",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_limits_vcpus_max",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_limits_memory_used",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_limits_memory_max",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_limits_instances_used",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_limits_instances_max",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_cinder_limits_volume_used_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_cinder_limits_volume_max_gb",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_nova_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the project has used of each quota:\n  ```\n  openstack --os-region-name RegionOne limits show --absolute --project a-tenant-id\n  ```\n- The project's quotas:\n  ```\n  openstack --os-region-name RegionOne quota show a-tenant-id\n  ```"
+ },
+ {
+  "name": "openstack-flavor-cannot-be-placed",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "flavor_id": "a-flavor-id",
+   "flavor": "a-flavor"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_capacity_flavor_fits",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What the flavor asks for:\n  ```\n  openstack --os-region-name RegionOne flavor show a-flavor-id\n  ```\n- What each hypervisor has, and what is used of it:\n  ```\n  openstack --os-region-name RegionOne hypervisor list --long\n  ```"
+ },
+ {
+  "name": "openstack-capacity-forecast-under-days, zone",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "capacity_scope": "zone",
+   "capacity_name": "a-capacity-name",
+   "resourcetype": "a-resourcetype"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_capacity_days_until_full",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What each hypervisor has, and what is used of it:\n  ```\n  openstack --os-region-name RegionOne hypervisor list --long\n  ```\n- What runs there, across every project:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --long\n  ```"
+ },
+ {
+  "name": "openstack-capacity-forecast-under-days, external-ip-pool",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "capacity_scope": "external-ip-pool",
+   "capacity_name": "a-capacity-name",
+   "resourcetype": "a-resourcetype"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_capacity_days_until_full",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack --os-region-name RegionOne ip availability show a-capacity-name\n  ```\n- The floating IPs taken from it, and the spare ones to release:\n  ```\n  openstack --os-region-name RegionOne floating ip list --network a-capacity-name --long\n  ```"
+ },
+ {
+  "name": "openstack-capacity-forecast-under-days, storage-pool",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "capacity_scope": "storage-pool",
+   "capacity_name": "a-capacity-name",
+   "resourcetype": "a-resourcetype"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_capacity_days_until_full",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- How full each storage pool is, and what its backend reports:\n  ```\n  openstack --os-region-name RegionOne volume backend pool list --long\n  ```\n- The volumes on it, across every project:\n  ```\n  openstack --os-region-name RegionOne volume list --all-projects --long\n  ```"
+ },
+ {
+  "name": "openstack-reserved-headroom-gone",
+  "labels": {
+   "openstack.region.name": "RegionOne",
+   "availability_zone": "a-availability-zone"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_capacity_can_lose_a_host",
+    "attributes": {}
+   },
+   {
+    "metricName": "openstack_placement_up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- What each hypervisor has, and what is used of it:\n  ```\n  openstack --os-region-name RegionOne hypervisor list --long\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "uuid": "6a0f1c2e"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "openstack_nova_server_status",
+  "labels": {
+   "uuid": "6a0f1c2e"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_nova_server_status",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack server show 6a0f1c2e\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack server event list 6a0f1c2e --long\n  ```\n- Its moves between hosts, and how each of them ended:\n  ```\n  openstack server migration list --server 6a0f1c2e\n  ```"
+ },
+ {
+  "name": "openstack_neutron_port",
+  "labels": {
+   "uuid": "6a0f1c2e"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_port",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The port's status, and what it is plugged into:\n  ```\n  openstack port show 6a0f1c2e\n  ```"
+ },
+ {
+  "name": "my_own_metric",
+  "labels": {
+   "uuid": "6a0f1c2e"
+  },
+  "reads": [
+   {
+    "metricName": "my_own_metric",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "openstack_container_infra_cluster_status",
+  "labels": {
+   "uuid": "6a0f1c2e",
+   "stack_id": "s-1"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_container_infra_cluster_status",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The cluster's status and health, and why it has them:\n  ```\n  openstack coe cluster show 6a0f1c2e\n  ```\n- Which resources of its stack failed, and with what error:\n  ```\n  openstack stack failures list s-1\n  ```\n- Every Magnum conductor, and which of them are up:\n  ```\n  openstack coe service list\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "status": "ERROR"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "status": "in-use"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "openstack_cinder_volume_status_counter",
+  "labels": {
+   "status": "in-use"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_cinder_volume_status_counter",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The volumes in this status, across every project:\n  ```\n  openstack volume list --all-projects --status in-use --long\n  ```"
+ },
+ {
+  "name": "openstack_trove_instance_status",
+  "labels": {
+   "status": "ERROR"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_trove_instance_status",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Whether Trove's API answers, and each database's status:\n  ```\n  openstack database instance list --all-projects\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "volume_type": "ssd",
+   "id": "",
+   "status": "error"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "volume_type": "",
+   "id": "v-1"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- The volume's status, and what it is attached to:\n  ```\n  openstack volume show v-1\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "resource.volume_type": "ssd",
+   "id": "v-1"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- The volume's status, and what it is attached to:\n  ```\n  openstack volume show v-1\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "volume_backend_name": "ceph"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- How full each storage pool is, and what its backend reports:\n  ```\n  openstack volume backend pool list --long\n  ```\n- Whether the cinder-volume behind the pool is up:\n  ```\n  openstack volume service list --service cinder-volume --long\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "openstack_service": "object-store"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Whether the object store answers, and what this project has in it:\n  ```\n  openstack object store account show\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "service": "heat-engine",
+   "hostname": "ctl-01"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Every Heat engine, and which of them are up:\n  ```\n  openstack orchestration service list\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "service": "manila-share",
+   "hostname": "ctl-01"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Every Manila service, and which of them are up:\n  ```\n  openstack share service list\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "service": "ovn-controller",
+   "hostname": "c1"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- The agents on this host, and which of them are alive:\n  ```\n  openstack network agent list --host c1 --long\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "service": "my-worker",
+   "hostname": "c1"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "labels alone",
+  "labels": {
+   "status": "ERROR",
+   "uuid": "6a0f1c2e",
+   "hostname": "c1",
+   "service": "nova-compute",
+   "network_id": "n-1"
+  },
+  "reads": [],
+  "commands": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack compute service list --host c1 --service nova-compute --long\n  ```\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host c1\n  ```\n- This host's hypervisor, and whether Nova can reach it:\n  ```\n  openstack hypervisor list --matching c1 --long\n  ```\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack ip availability show n-1\n  ```\n- The floating IPs taken from it, and the spare ones to release:\n  ```\n  openstack floating ip list --network n-1 --long\n  ```"
+ },
+ {
+  "name": "openstack.hypervisor.instances.cpu.utilization",
+  "labels": {
+   "resource.hostname": "compute-01.example.com"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.hypervisor.instances.cpu.utilization",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host compute-01 --long\n  ```\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack hypervisor show compute-01.example.com\n  ```"
+ },
+ {
+  "name": "openstack.hypervisor.instances.cpu.usage",
+  "labels": {
+   "hostname": "10.0.0.21"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.hypervisor.instances.cpu.usage",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host 10.0.0.21 --long\n  ```\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack hypervisor show 10.0.0.21\n  ```"
+ },
+ {
+  "name": "openstack.hypervisor.instances.cpu.usage",
+  "labels": {
+   "hostname": "fd00::21"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.hypervisor.instances.cpu.usage",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host fd00::21 --long\n  ```\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack hypervisor show fd00::21\n  ```"
+ },
+ {
+  "name": "openstack.hypervisor.instances.cpu.usage",
+  "labels": {
+   "hostname": ".odd"
+  },
+  "reads": [
+   {
+    "metricName": "openstack.hypervisor.instances.cpu.usage",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host .odd --long\n  ```\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack hypervisor show .odd\n  ```"
+ },
+ {
+  "name": "openstack_check_api_success",
+  "labels": {
+   "service_type": ""
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_api_success",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The public address the check reached this service at:\n  ```\n  openstack endpoint list --interface public\n  ```"
+ },
+ {
+  "name": "up",
+  "labels": {
+   "openstack_exporter_host": "[fd00::21]"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {
+     "openstack_dependency": "network"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether the exporter answers, from the agent's machine (1981 is its usual port):\n  ```\n  curl -sS http://'[fd00::21]':1981/metrics\n  ```"
+ },
+ {
+  "name": "up",
+  "labels": {
+   "openstack_exporter_host": "10.0.0.21"
+  },
+  "reads": [
+   {
+    "metricName": "up",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+ },
+ {
+  "name": "openstack_check_lifecycle_step_success",
+  "labels": {
+   "step": "volume_attach"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_check_lifecycle_step_success",
+    "attributes": {
+     "step": "server_active"
+    }
+   }
+  ],
+  "commands": "**Start here**\n- Whether Cinder's API answers, and the state of its services:\n  ```\n  openstack volume service list --long\n  ```"
+ },
+ {
+  "name": "openstack_neutron_l3_agent_of_router",
+  "labels": {
+   "router_id": "{network_id} [x]; reboot",
+   "network_id": "n'1"
+  },
+  "reads": [
+   {
+    "metricName": "openstack_neutron_l3_agent_of_router",
+    "attributes": {}
+   }
+  ],
+  "commands": "**Start here**\n- The router's status and its external gateway:\n  ```\n  openstack router show '{network_id} [x]; reboot'\n  ```\n- Which L3 agents hold the router, and which is active:\n  ```\n  openstack network agent list --router '{network_id} [x]; reboot' --long\n  ```"
+ }
+]

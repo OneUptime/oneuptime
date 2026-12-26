@@ -308,7 +308,10 @@ Ein Vorfall, den eine Vorlage öffnet, nennt, was für den benannten Teil auszuf
 | Einen Router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Ein Netzwerk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Ein Projekt | `openstack limits show --absolute --project <project>` |
-| Einen Bare-Metal-Node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>`, sobald er fertig ist |
+| Einen Kubernetes-Cluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Einen Bare-Metal-Node | `openstack baremetal node show <node>` |
+
+Wenn die Arbeit an einem Node beendet ist, nimmt `openstack baremetal node maintenance unset <node>` ihn aus der Wartung. Das ändert den Node, deshalb schlägt es kein Vorfall vor.
 
 ## Erfasste Metriken
 

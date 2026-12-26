@@ -498,14 +498,6 @@
    "monitorType": "OpenStack",
    "labels": {
     "resource.openstack.region.name": "RegionOne",
-    "uuid": "6a0f1c2e"
-   },
-   "node": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show 6a0f1c2e\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list 6a0f1c2e --long\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
-    "resource.openstack.region.name": "RegionOne",
     "router_id": "r-1"
    },
    "node": "**Start here**\n- The router's status and its external gateway:\n  ```\n  openstack --os-region-name RegionOne router show r-1\n  ```\n- Which L3 agents hold the router, and which is active:\n  ```\n  openstack --os-region-name RegionOne network agent list --router r-1 --long\n  ```"
@@ -530,23 +522,6 @@
   {
    "monitorType": "OpenStack",
    "labels": {
-    "volume_type": "ssd",
-    "id": "",
-    "status": "error"
-   },
-   "node": "**Start here**\n- The volumes in this status, across every project:\n  ```\n  openstack volume list --all-projects --status error --long\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
-    "resource.volume_type": "ssd",
-    "id": "v-1"
-   },
-   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
     "resource.openstack.region.name": "RegionOne",
     "name": "ctl@lvm#pool",
     "volume_backend_name": "lvm"
@@ -560,33 +535,6 @@
     "tenant_id": "t-1"
    },
    "node": "**Start here**\n- What the project has used of each quota:\n  ```\n  openstack limits show --absolute --project t-1\n  ```\n- The project's quotas:\n  ```\n  openstack quota show t-1\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
-    "resource.openstack.region.name": "RegionOne",
-    "status": "ERROR"
-   },
-   "node": "**Start here**\n- The instances in this status, across every project:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --status ERROR --long\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
-    "resource.openstack.region.name": "RegionOne",
-    "status": "in-use"
-   },
-   "node": "**Start here**\n- The volumes in this status, across every project:\n  ```\n  openstack --os-region-name RegionOne volume list --all-projects --status in-use --long\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
-    "status": "ERROR",
-    "uuid": "6a0f1c2e",
-    "hostname": "c1",
-    "service": "nova-compute",
-    "network_id": "n-1"
-   },
-   "node": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack compute service list --host c1 --service nova-compute --long\n  ```\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host c1\n  ```\n- This host's hypervisor, and whether Nova can reach it:\n  ```\n  openstack hypervisor list --matching c1 --long\n  ```\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack server show 6a0f1c2e\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack server event list 6a0f1c2e --long\n  ```\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack ip availability show n-1\n  ```"
   },
   {
    "monitorType": "OpenStack",
@@ -635,14 +583,6 @@
     "resource.openstack.region.name": "RegionOne"
    },
    "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list --service placement\n  ```"
-  },
-  {
-   "monitorType": "OpenStack",
-   "labels": {
-    "openstack_service": "object-store",
-    "resource.openstack.region.name": "RegionOne"
-   },
-   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```"
   },
   {
    "monitorType": "OpenStack",

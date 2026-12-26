@@ -308,7 +308,10 @@ OneUptime поставляется со 120 шаблонами для типич
 | Маршрутизатор | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Сеть | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Проект | `openstack limits show --absolute --project <project>` |
-| Узел bare metal | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>`, когда с ним закончено |
+| Кластер Kubernetes | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Узел bare metal | `openstack baremetal node show <node>` |
+
+Когда работа с узлом закончена, `openstack baremetal node maintenance unset <node>` снимает его с обслуживания. Эта команда меняет узел, поэтому ни один инцидент её не предлагает.
 
 ## Собираемые метрики
 

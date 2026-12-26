@@ -10,7 +10,6 @@ import {
   MONITOR_THROUGH_RELATION_SELECT,
   MonitorStepsOfMonitor,
   mayReadMonitorSteps,
-  readMetricNamesOfMonitor,
   readMonitorId,
   readMonitorSteps,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/ReadMonitorSteps";
@@ -29,8 +28,8 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 
 /*
  * A MONITOR'S STEPS ARE READ ON THE MONITOR, BY THE MONITOR'S OWN READ
- * (#10309): what the Root Cause card and an Affected Resource's commands
- * read now that no relation reads them (Monitor.monitorSteps).
+ * (#10309): what the Root Cause card reads now that no relation reads them
+ * (Monitor.monitorSteps).
  *
  *   - which monitor an incident or an alert is on is read through it by its
  *     id and kind (MONITOR_THROUGH_RELATION_SELECT);
@@ -262,83 +261,5 @@ describe("the monitor's own read", () => {
         return monitor._id;
       }),
     ).toEqual([MONITOR_B]);
-  });
-});
-
-describe("the metrics an Affected Resource's commands name, read on a Metrics monitor", () => {
-  beforeEach(() => {
-    readerHolds([Permission.Viewer]);
-  });
-
-  test("a Metrics monitor's steps name its readings", async () => {
-    getListSpy.mockResolvedValue({
-      data: [
-        monitorRow(
-          MONITOR_A,
-          MonitorType.Metrics,
-          metricsSteps(["esper.device.check_in", "esper.device.battery"]),
-        ),
-      ],
-      count: 1,
-      skip: 0,
-      limit: 1,
-    } as never);
-
-    expect(
-      await readMetricNamesOfMonitor({
-        _id: MONITOR_A,
-        monitorType: MonitorType.Metrics,
-      }),
-    ).toEqual(["esper.device.check_in", "esper.device.battery"]);
-  });
-
-  test("any other kind of monitor is never read: its commands name no metric", async () => {
-    for (const monitorType of [
-      MonitorType.API,
-      MonitorType.Website,
-      MonitorType.Host,
-      MonitorType.Logs,
-    ]) {
-      expect(
-        await readMetricNamesOfMonitor({
-          _id: MONITOR_A,
-          monitorType: monitorType,
-        }),
-      ).toBeUndefined();
-    }
-
-    expect(await readMetricNamesOfMonitor(undefined)).toBeUndefined();
-    expect(
-      await readMetricNamesOfMonitor({ monitorType: MonitorType.Metrics }),
-    ).toBeUndefined();
-    expect(getListSpy).not.toHaveBeenCalled();
-  });
-
-  test("a reader who may not read the monitor names none: every command of the device is offered", async () => {
-    readerHolds([Permission.IncidentMember]);
-
-    expect(
-      await readMetricNamesOfMonitor({
-        _id: MONITOR_A,
-        monitorType: MonitorType.Metrics,
-      }),
-    ).toBeUndefined();
-    expect(getListSpy).not.toHaveBeenCalled();
-  });
-
-  test("a monitor the read did not answer names none", async () => {
-    getListSpy.mockResolvedValue({
-      data: [],
-      count: 0,
-      skip: 0,
-      limit: 1,
-    } as never);
-
-    expect(
-      await readMetricNamesOfMonitor({
-        _id: MONITOR_A,
-        monitorType: MonitorType.Metrics,
-      }),
-    ).toBeUndefined();
   });
 });
