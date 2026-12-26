@@ -30,6 +30,7 @@ pub(super) use ou_db_pg::{
     PgService, UpdateBy,
 };
 pub(super) use ou_schema_ir::PgTableDescriptor;
+use ou_security::telemetry_signals::SecurityTelemetrySourceKind;
 pub(super) use rand::RngCore;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sha2::{Digest, Sha256};
@@ -1011,11 +1012,13 @@ pub(super) async fn seed_network_device_roles(
 
 /// Seeds the default `SecurityLogSource` and `SecurityTelemetrySource` rows,
 /// matching `ProjectService.addDefaultSecuritySources` &
-/// `SecuritySourceDefaultValues.addDefaultSecuritySources`. Idempotent.
+/// `SecuritySourceDefaultValues.addDefaultSecuritySources`: a source of each
+/// kind, the audit log's only where the edition records one. Idempotent.
 pub(super) async fn seed_security_sources(
     service: &PgService,
     project_id: &str,
     reseller_id: Option<&str>,
+    is_enterprise_edition: bool,
 ) -> Result<(), DbError> {
     if let (Some(rid), Some(reseller_table)) = (reseller_id, find_table("Reseller")) {
         if let Ok(reseller_uuid) = Uuid::parse_str(rid.trim()) {
@@ -1087,9 +1090,10 @@ pub(super) async fn seed_security_sources(
             .into_iter()
             .filter_map(|r| r.get("kind").and_then(Value::as_str).map(str::to_string))
             .collect();
-        let default_kinds = ["traces", "network-flows", "rum-sessions", "cloud-audit"];
-        for kind in default_kinds {
-            if !existing_kinds.contains(kind) {
+        for kind in SecurityTelemetrySourceKind::ALL {
+            let has_data = kind != SecurityTelemetrySourceKind::AuditLog || is_enterprise_edition;
+            let kind = kind.as_str();
+            if has_data && !existing_kinds.contains(kind) {
                 create_row(
                     service,
                     "SecurityTelemetrySource",
@@ -1223,18 +1227,26 @@ pub async fn seed_project_defaults(
     creator_user_id: Option<&str>,
     permissions: &PermissionRefreshRelay,
 ) -> Result<(), DbError> {
-    seed_project_defaults_with_reseller(service, project_id, creator_user_id, None, permissions)
-        .await
+    seed_project_defaults_with_reseller(
+        service,
+        project_id,
+        creator_user_id,
+        None,
+        false,
+        permissions,
+    )
+    .await
 }
 
 /// Seeds all default project lookup rows including network site types, device
-/// roles, security sources (respecting `reseller_id`), teams, permissions, and
-/// creator membership (`ProjectService.onCreateSuccess`).
+/// roles, security sources (respecting `reseller_id` and the edition), teams,
+/// permissions, and creator membership (`ProjectService.onCreateSuccess`).
 pub async fn seed_project_defaults_with_reseller(
     service: &PgService,
     project_id: &str,
     creator_user_id: Option<&str>,
     reseller_id: Option<&str>,
+    is_enterprise_edition: bool,
     permissions: &PermissionRefreshRelay,
 ) -> Result<(), DbError> {
     // Run independent table seeders concurrently just like Node's `Promise.all`.
@@ -1251,7 +1263,7 @@ pub async fn seed_project_defaults_with_reseller(
         seed_security_case_statuses(service, project_id),
         seed_network_site_types(service, project_id),
         seed_network_device_roles(service, project_id),
-        seed_security_sources(service, project_id, reseller_id),
+        seed_security_sources(service, project_id, reseller_id, is_enterprise_edition),
         seed_default_teams(service, project_id, creator_user_id, permissions),
     );
     r1?;
@@ -1329,6 +1341,7 @@ mod coverage_push_tests {
             &pid_reseller.to_string(),
             None,
             Some(&reseller_id.to_string()),
+            true,
             &relay,
         )
         .await?;

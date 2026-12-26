@@ -12,6 +12,7 @@ use crate::schema_migrations::{
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SendFuture, SqlMigration,
 };
 use crate::{PgError, SCHEMA_MIGRATION_ADVISORY_LOCK_ID};
+use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeSet;
 
@@ -227,13 +228,32 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
     ]
 }
 
+/// Whether the database keeps which of this server's own migrations it has.
+async fn has_rust_migrations(conn: &mut PgConnection) -> Result<bool, PgError> {
+    Ok(
+        sqlx::query_scalar("SELECT to_regclass('public.ou_schema_migrations') IS NOT NULL")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// Since when this server, and no longer Node's, has written to the database: when the first of
+/// its own migrations was applied. None where none was.
+pub async fn first_rust_migration_at(pool: &PgPool) -> Result<Option<DateTime<Utc>>, PgError> {
+    let mut conn = pool.acquire().await?;
+    if !has_rust_migrations(&mut conn).await? {
+        return Ok(None);
+    }
+    Ok(
+        sqlx::query_scalar(r#"SELECT min("appliedAt") FROM public.ou_schema_migrations"#)
+            .fetch_one(&mut *conn)
+            .await?,
+    )
+}
+
 /// The names of this release's own migrations the database has.
 pub async fn applied_rust_migrations(conn: &mut PgConnection) -> Result<BTreeSet<String>, PgError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.ou_schema_migrations') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
-    if !exists {
+    if !has_rust_migrations(conn).await? {
         return Ok(BTreeSet::new());
     }
     let names: Vec<String> =

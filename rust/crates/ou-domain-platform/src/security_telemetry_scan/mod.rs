@@ -19,6 +19,7 @@
 //!
 //! Cloud audit logs are read as a cloud account's logs are collected, not by this scan.
 
+mod missing_audit_log;
 pub mod probes;
 pub mod rows;
 pub mod statements;
@@ -931,6 +932,11 @@ pub async fn scan_telemetry_for_security_events(
         .clickhouse
         .as_ref()
         .ok_or("ClickHouse is not reachable; the telemetry cannot be scanned.")?;
+    let given =
+        missing_audit_log::give_source_once(&deps.pool, deps.is_enterprise_edition, Utc::now());
+    if let Err(error) = given.await {
+        tracing::error!(error = %error, "SecurityTelemetryScanner: the projects made without the audit log among their sources could not be given it; the next scan tries again");
+    }
     let turns = PIPELINE
         .run_round(deps, budget, |project_id, until| {
             scan_project(deps, clickhouse, project_id, until)

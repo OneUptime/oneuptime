@@ -16,6 +16,7 @@ pub struct ProjectHooks {
     pub(super) permissions: PermissionRefreshRelay,
     pub(super) access_changes: AccessChangeRelay,
     pub(super) operator_slack: OperatorSlackWebhooks,
+    pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
 }
 
 impl std::fmt::Debug for ProjectHooks {
@@ -68,7 +69,18 @@ impl ProjectHooks {
             permissions: PermissionRefreshRelay::new(),
             access_changes: AccessChangeRelay::new(),
             operator_slack: config.operator_slack,
+            enterprise_features: None,
         }
+    }
+
+    /// Says which edition the server runs: a new project's sources of security events are those
+    /// it has data for. A server that does not say is the Community Edition.
+    pub fn with_enterprise_features(
+        mut self,
+        features: Option<Arc<dyn EnterpriseFeatures>>,
+    ) -> Self {
+        self.enterprise_features = features;
+        self
     }
 
     /// Wires operator Slack webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT`,
@@ -768,6 +780,9 @@ impl ModelHooks for ProjectHooks {
                 project_id,
                 creator_id.as_deref(),
                 reseller_id.as_deref(),
+                self.enterprise_features
+                    .as_ref()
+                    .is_some_and(|features| features.is_enterprise_edition()),
                 &self.permissions,
             )
             .await?;
