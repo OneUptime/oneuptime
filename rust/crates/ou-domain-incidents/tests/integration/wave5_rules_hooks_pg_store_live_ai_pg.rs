@@ -1214,11 +1214,6 @@ async fn wave5_pg_store_who_told_affected_resources_and_subscriber_audience_pg()
             kind: "Service".to_string(),
             name: "Checkout Service".to_string(),
             subtitle: Some("Core payments".to_string()),
-            detail: None,
-            search_text: None,
-            label_ids: Vec::new(),
-            owner_user_ids: Vec::new(),
-            owner_team_ids: Vec::new(),
         })
         .await?;
     let resources = pg_store
