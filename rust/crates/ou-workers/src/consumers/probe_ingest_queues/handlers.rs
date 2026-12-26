@@ -32,6 +32,33 @@ struct XcpNgCollectionContext<'a> {
 }
 
 impl ProbeIngestQueueConsumer {
+    /// What a probe found in a test of an XCP-ng connection. A test that uses the saved API token
+    /// is made with the time at which that one expires (`fill_saved_secrets` of `ou-domain-core`).
+    pub(super) async fn handle_xcp_ng_test(
+        &self,
+        probe_id: Uuid,
+        body: &Value,
+        target: ConnectionTestTarget,
+    ) -> Result<(), HandlerError> {
+        let mut result = body.get("result").unwrap_or(body).clone();
+        let test_id = parse_uuid_field(&result, target.id_field);
+        if let (Some(test_id), Some(summary)) = (test_id, result.get_mut("summary")) {
+            let made_with: Option<Option<Value>> = sqlx::query_scalar(
+                r#"SELECT "summary" FROM "XcpNgConnectionTest"
+                   WHERE "_id" = $1 AND "probeId" = $2"#,
+            )
+            .bind(test_id)
+            .bind(probe_id)
+            .fetch_optional(&self.deps.pool)
+            .await
+            .map_err(db_err)?;
+            let made_with = json!({ "summary": made_with.flatten() });
+            let expires_at = extract_xcp_ng_token_expires_at(&made_with);
+            *summary = with_an_expired_token_named(summary.take(), expires_at);
+        }
+        self.handle_connection_test(probe_id, &result, target).await
+    }
+
     pub(super) async fn handle_connection_test(
         &self,
         probe_id: Uuid,

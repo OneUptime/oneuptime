@@ -3,8 +3,14 @@
 //! the saved secrets used only where they were entered for, none handed back, and the probe told.
 
 use crate::api::{id_of, ok, Api, Res};
+use chrono::{TimeDelta, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::or_skip;
+use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Res<()>;
@@ -105,6 +111,60 @@ async fn an_xcp_ng_test_is_checked_as_what_it_reads_and_uses_saved_secrets_where
 }
 
 const CONNECTIONS: &str = "xcp-ng-connection";
+
+/// Xen Orchestra refuses an expired token like a wrong one. When the saved one expires is known, so
+/// a test that uses it says which it is. A token typed into the form is another one.
+#[tokio::test]
+async fn an_xcp_ng_test_with_the_saved_api_token_says_that_it_expired() -> TestResult {
+    let (api, _) = or_skip!(Api::start_infra().await?);
+    let probe = api.own_probe().await?;
+    let connection = json!({
+        "name": "Lab XO", "connectionType": "XenOrchestra", "address": "https://xo.example.com",
+        "openMetricsSecret": "saved-secret", "apiToken": "saved-token", "collectionProbeId": probe,
+    });
+    let connection = id_of(&ok(api.create(CONNECTIONS, connection).await?));
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(api.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let deps = ExecutorDeps::new(api.pool.clone(), Arc::new(service), cache);
+    let ingest = ProbeIngestQueueConsumer::new(deps, ProbeIngestQueueKind::XcpNgTest);
+
+    for (expires_in_days, typed, code) in [
+        (-1, Value::Null, "TokenExpired"),
+        (-1, json!("typed-token"), "TokenRejected"),
+        (1, Value::Null, "TokenRejected"),
+    ] {
+        sqlx::query(r#"UPDATE "XcpNgConnection" SET "apiTokenExpiresAt" = $1"#)
+            .bind(Utc::now() + TimeDelta::days(expires_in_days))
+            .execute(&api.pool)
+            .await?;
+        let test = json!({
+            "connectionType": "XenOrchestra", "address": "xo.example.com", "apiToken": typed,
+            "probeId": probe, "xcpNgConnectionId": connection,
+        });
+        let test = id_of(&ok(api.create("xcp-ng-connection-test", test).await?));
+        let result = json!({
+            "xcpNgConnectionTestId": test, "status": "Succeeded",
+            "summary": {
+                "warnings": [],
+                "apiToken": { "errorCode": "TokenRejected", "errorMessage": "Refused." },
+            },
+        });
+        ingest
+            .process_payload(&json!({ "probeId": probe, "result": result }))
+            .await?;
+        let row = api.saved("XcpNgConnectionTest", &test).await?;
+        assert_eq!(row["status"], "Succeeded");
+        assert_eq!(row["summary"]["warnings"], json!([]));
+        let token = &row["summary"]["apiToken"];
+        assert_eq!(token["errorCode"], code, "{expires_in_days}, {typed}");
+        let is_as_found = token["errorMessage"] == "Refused.";
+        assert_eq!(is_as_found, code == "TokenRejected", "{token}");
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn an_xcp_ng_connection_takes_the_secrets_of_what_it_reads() -> TestResult {

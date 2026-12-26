@@ -28,7 +28,6 @@ use super::moves::{
     RetiredCloudMetric, RetiredCloudMetricOutcome, RetiredCloudMetricQuery,
 };
 use super::project_reads::{self, NAMES_RETIRED_COSMOS_METRIC, NAMES_RETIRED_PUBSUB_METRIC};
-use super::ISSUE;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable, GRAY_500, YELLOW_500};
@@ -615,7 +614,7 @@ pub async fn move_off_retired_cloud_metrics(
     );
     if !failures.is_empty() {
         return Err(HandlerError::Failed(format!(
-            "{} ({ISSUE}). {summary}",
+            "{}. {summary}",
             failures.join("; ")
         )));
     }
