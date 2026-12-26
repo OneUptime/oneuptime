@@ -387,6 +387,33 @@ async fn where_the_project_does_not_let_ai_open_fix_pull_requests_it_stays_propo
     Ok(())
 }
 
+/// The fix on the cluster is no single rule's: a repository that the rule which let it start keeps
+/// out is not proposed either (#20548).
+#[tokio::test]
+async fn a_repository_that_the_matching_rule_keeps_out_is_not_proposed() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.monitor_down().await?;
+    let (services, repositories) = connected(&world, &["shop-deploy", "web"]).await?;
+    let rule = world.ai_rule("Incident", "Fix checkout").await?;
+    sqlx::query(
+        r#"WITH rule AS (
+               UPDATE "AutoRemediationRule" SET "openCodeFixPullRequests" = FALSE
+                WHERE "_id" = $1 RETURNING "_id")
+           INSERT INTO "AutoRemediationRuleCodeRepository"
+                  ("autoRemediationRuleId", "codeRepositoryId")
+           SELECT "_id", $2 FROM rule"#,
+    )
+    .bind(rule)
+    .bind(id_of(&repositories, "web")?)
+    .execute(&world.pool)
+    .await?;
+
+    let (_, fix_id) = scaled(&world, &services).await?;
+    assert_eq!(step(&world, fix_id).await?["gitOpsLastingFix"], Value::Null);
+    assert_eq!(lasting_notes(&world).await?, Vec::<String>::new());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_fix_that_was_rolled_back_has_its_proposal_withdrawn_once() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);

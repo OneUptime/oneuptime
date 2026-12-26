@@ -53,7 +53,7 @@ Cliquez sur **Enregistrer les modifications**. La carte montre les notes, leur l
 Une règle IA peut avoir ses propres notes sur les incidents ou les alertes qu'elle cible : les services d'un produit, leurs responsables, l'emplacement de leurs logs. Écrivez-les dans le champ **Contexte IA** de la règle, sous **Plus de champs**, après **Fournisseur LLM**. Une règle qui se contente d'exécuter ses runbooks à chaque fois ne demande rien à OneUptime AI, elle n'a donc pas de contexte IA à écrire.
 
 - Une investigation lit les notes du projet, puis celles de chaque règle IA activée qui investigue et correspond à l'incident ou à l'alerte, dans l'ordre des noms des règles.
-- Une correction lit les notes du projet, puis celles de sa propre règle.
+- Une correction lit les notes du projet, puis celles de sa propre règle. Une correction par l'agent IA sur un cluster ou un hôte lit celles de chaque règle correspondante qui corrige avec OneUptime AI, dans l'ordre des noms des règles.
 - La conversation sur un incident ou une alerte lit les mêmes notes que son investigation.
 
 ## Ce qui le lit

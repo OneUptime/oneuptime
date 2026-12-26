@@ -133,7 +133,7 @@ Hver AI-regel kan nævne de MCP-servere, OneUptime AI må bruge til det, den mat
 - **Ingen valgt** – alle projektets servere, der er slået til.
 - **Nogle valgt** – kun dem. På en AI-regel, der retter uden at spørge, er det også det at nævne dens servere, der lader OneUptime AI foretage deres ændringer uden at spørge.
 
-Når flere regler, der undersøger, matcher, må OneUptime AI bruge hver server, som en af dem tillader; kan reglerne ikke læses, bruger undersøgelsen slet ingen MCP-server. En undersøgelse, som nogen starter på en hændelse eller advarsel, som ingen regel matcher, må bruge dem alle. Hver matchende regel, der retter, udarbejder sin egen rettelse via sine servere, og de regler, der ikke nævner nogen, deler én rettelse via dem alle.
+Når flere regler, der undersøger, matcher, må OneUptime AI bruge hver server, som en af dem tillader; kan reglerne ikke læses, bruger undersøgelsen slet ingen MCP-server. En undersøgelse, som nogen starter på en hændelse eller advarsel, som ingen regel matcher, må bruge dem alle. Hver matchende regel, der retter, udarbejder sin egen rettelse via sine servere, og de regler, der ikke nævner nogen, deler én rettelse via dem alle. En rettelse gennem AI-agenten på et cluster eller en vært må læse via hver server, som en matchende regel, der retter med OneUptime AI, tillader.
 
 ## Sikkerhed
 

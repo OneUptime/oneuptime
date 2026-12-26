@@ -133,7 +133,7 @@ Elke AI-regel kan de MCP-servers noemen die OneUptime AI mag gebruiken voor wat 
 - **Geen gekozen** – alle ingeschakelde servers van het project.
 - **Een paar gekozen** – alleen die. Bij een AI-regel die herstelt zonder te vragen, is het noemen van zijn servers ook wat OneUptime AI hun wijzigingen laat maken zonder te vragen.
 
-Als meerdere regels die onderzoeken matchen, mag OneUptime AI elke server gebruiken die een van hen toestaat; als de regels niet kunnen worden gelezen, gebruikt het onderzoek helemaal geen MCP-server. Een onderzoek dat iemand start op een incident of waarschuwing waarop geen regel matcht, mag ze allemaal gebruiken. Elke overeenkomende regel die herstelt, werkt zijn eigen herstel uit via zijn servers, en de regels die er geen noemen, delen één herstel via alle servers.
+Als meerdere regels die onderzoeken matchen, mag OneUptime AI elke server gebruiken die een van hen toestaat; als de regels niet kunnen worden gelezen, gebruikt het onderzoek helemaal geen MCP-server. Een onderzoek dat iemand start op een incident of waarschuwing waarop geen regel matcht, mag ze allemaal gebruiken. Elke overeenkomende regel die herstelt, werkt zijn eigen herstel uit via zijn servers, en de regels die er geen noemen, delen één herstel via alle servers. Een fix via de AI-agent op een cluster of host mag lezen via elke server die een overeenkomende regel die met OneUptime AI herstelt, toestaat.
 
 ## Veiligheid
 

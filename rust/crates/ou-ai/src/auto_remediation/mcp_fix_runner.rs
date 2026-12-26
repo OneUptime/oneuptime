@@ -37,6 +37,7 @@ use crate::external_mcp_tools::{
     external_mcp_tool_read_only_status, read_external_mcp_server_tools,
     ExternalMcpToolReadOnlyStatus,
 };
+use crate::fix_rules::FixAllowance;
 use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::investigation::{Attempt, ExecutedInvestigationResult, QueuedRunServices};
 use crate::investigation_engine::RunTool;
@@ -49,12 +50,11 @@ use crate::redaction::ToolResultSerializer;
 use super::breakers::{get_rule_breaker_state, RoundReference};
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
-use super::lasting_fix::repositories_of_rule;
 use super::mcp_changes::{capped, persist, policy_target};
 use super::mcp_plan::{change_count, McpCallPlan, MAX_STORED_MCP_RESULT_CHARS};
 use super::plan_runner::{
-    complete_quietly, end_as_error, executed, is_over_by_now, read_fix, retry, rule_ai_context,
-    signal_brief, PlanningFix,
+    complete_quietly, end_as_error, executed, is_over_by_now, read_fix, retry, signal_brief,
+    PlanningFix,
 };
 use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_FIX_RULE};
@@ -336,6 +336,7 @@ async fn execute_mcp_fix(
         calls: Mutex::new(Vec::new()),
     });
     let toolkit = toolkit.with_change_handler(Arc::clone(&changes) as Arc<dyn McpChangeHandler>);
+    let allowance = FixAllowance::of(pool, &fix).await;
     let run = FixRun {
         run_id,
         project_id,
@@ -346,7 +347,7 @@ async fn execute_mcp_fix(
         question: question(target.mode).to_string(),
         brief,
         additional_instructions: vec![toolkit.addendum()],
-        ai_context_rules: rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await,
+        ai_context_rules: allowance.ai_context_rules,
         // Why the fix ends without a change, for the Remediation step.
         run_tools: vec![Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>],
         reach: CommandReach::default(),
@@ -354,8 +355,7 @@ async fn execute_mcp_fix(
         mcp_call_tool: Some(toolkit.fix_call_tool()),
         mcp: Some(toolkit),
         preferred_provider,
-        code_repositories: repositories_of_rule(pool, project_id, fix.auto_remediation_rule_id)
-            .await,
+        code_repositories: allowance.code_repositories,
     };
     let settling = remediation.clone();
     let ended = run_fix(services, run, attempt, move |analysis: String| async move {
@@ -410,7 +410,7 @@ struct FixTarget {
 
 /// The servers a rule names (`readExternalMcpServerIds(rule.externalMcpServers)`): none for one
 /// that leaves them to OneUptime AI, which may use all of them. `None` when the rule is gone.
-pub(crate) async fn rule_mcp_servers(
+async fn rule_mcp_servers(
     pool: &PgPool,
     project_id: Uuid,
     rule_id: Uuid,

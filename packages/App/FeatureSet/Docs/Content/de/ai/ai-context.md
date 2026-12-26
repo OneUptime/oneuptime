@@ -53,7 +53,7 @@ Schreiben Sie auf, was Sie jemandem erzählen würden, der neu im Team ist:
 Eine KI-Regel kann eigene Notizen zu den Vorfällen oder Warnungen haben, die sie erfasst: die Dienste eines Produkts, wem sie gehören, wo ihre Logs liegen. Schreiben Sie sie in das Feld **KI-Kontext** der Regel, unter **Weitere Felder**, nach **LLM-Anbieter**. Eine Regel, die jedes Mal nur ihre Runbooks ausführt, fragt OneUptime AI nichts und hat daher keinen KI-Kontext.
 
 - Eine Untersuchung liest die Notizen des Projekts, dann die jeder aktivierten KI-Regel, die untersucht und zum Vorfall oder zur Warnung passt, in der Reihenfolge der Regelnamen.
-- Eine Behebung liest die Notizen des Projekts, dann die ihrer eigenen Regel.
+- Eine Behebung liest die Notizen des Projekts, dann die ihrer eigenen Regel. Eine Behebung über den KI-Agenten auf einem Cluster oder Host liest die jeder passenden Regel, die mit OneUptime AI behebt, in der Reihenfolge der Regelnamen.
 - Das Gespräch zu einem Vorfall oder einer Warnung liest dieselben Notizen wie dessen Untersuchung.
 
 ## Was ihn liest

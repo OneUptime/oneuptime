@@ -133,7 +133,7 @@ Ogni regola IA può indicare i server MCP che OneUptime AI può usare per ciò c
 - **Nessuno scelto** — tutti i server attivi del progetto.
 - **Alcuni scelti** — solo quelli. Su una regola IA che corregge senza chiedere, indicare i suoi server è anche ciò che consente a OneUptime AI di farne le modifiche senza chiedere.
 
-Quando corrispondono più regole che indagano, OneUptime AI può usare ogni server che una di esse consente; se le regole non si possono leggere, l'indagine non usa alcun server MCP. Un'indagine che qualcuno avvia su un incidente o un avviso a cui non corrisponde nessuna regola può usarli tutti. Ogni regola corrispondente che corregge elabora la propria correzione tramite i suoi server, e le regole che non ne indicano nessuno condividono una correzione tramite tutti.
+Quando corrispondono più regole che indagano, OneUptime AI può usare ogni server che una di esse consente; se le regole non si possono leggere, l'indagine non usa alcun server MCP. Un'indagine che qualcuno avvia su un incidente o un avviso a cui non corrisponde nessuna regola può usarli tutti. Ogni regola corrispondente che corregge elabora la propria correzione tramite i suoi server, e le regole che non ne indicano nessuno condividono una correzione tramite tutti. Una correzione tramite l'agente IA su un cluster o un host può leggere tramite ogni server consentito da una regola corrispondente che corregge con OneUptime AI.
 
 ## Sicurezza
 

@@ -133,7 +133,7 @@ Cada regla de IA puede nombrar los servidores MCP que OneUptime AI puede usar pa
 - **Ninguno elegido**: todos los servidores activados del proyecto.
 - **Algunos elegidos**: solo esos. En una regla de IA que corrige sin preguntar, nombrar sus servidores es también lo que permite a OneUptime AI hacer sus cambios sin preguntar.
 
-Cuando coinciden varias reglas que investigan, OneUptime AI puede usar cada servidor que permita cualquiera de ellas; si las reglas no se pueden leer, la investigación no usa ningún servidor MCP. Una investigación que alguien inicia en un incidente o una alerta que no coincide con ninguna regla puede usarlos todos. Cada regla que corrige y coincide prepara su propia corrección mediante sus servidores, y las reglas que no nombran ninguno comparten una corrección mediante todos.
+Cuando coinciden varias reglas que investigan, OneUptime AI puede usar cada servidor que permita cualquiera de ellas; si las reglas no se pueden leer, la investigación no usa ningún servidor MCP. Una investigación que alguien inicia en un incidente o una alerta que no coincide con ninguna regla puede usarlos todos. Cada regla que corrige y coincide prepara su propia corrección mediante sus servidores, y las reglas que no nombran ninguno comparten una corrección mediante todos. Una corrección mediante el agente de IA en un clúster o un host puede leer mediante cada servidor que permita alguna regla coincidente que corrige con OneUptime AI.
 
 ## Seguridad
 

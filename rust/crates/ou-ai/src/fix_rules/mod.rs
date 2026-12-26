@@ -22,11 +22,13 @@
 mod decide_again;
 mod decision;
 mod hourly_starts;
+mod matched;
 mod remediation_lanes;
 mod rounds;
 mod try_again;
 
 pub use decide_again::{decide_again_after_linking, decide_fixes_again};
+pub(crate) use matched::FixAllowance;
 pub use try_again::{
     get_try_again_refusal, remediation_retry_lock_key, try_again_for_subject,
     RemediationTryAgainOutcome, RemediationTryAgainRefusal, IN_FLIGHT_SUGGESTION_STATUSES,
@@ -44,7 +46,8 @@ use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
-use crate::ai_rules::{RuleConditions, RuleEntity, RuleSubject};
+use crate::ai_context::read_ai_context;
+use crate::ai_rules::{RuleConditions, RuleEntity, RuleSubject, NAMED_CODE_REPOSITORIES};
 use crate::auto_remediation::breakers::{
     MAX_CLUSTER_REMEDIATION_ROUNDS, MAX_RESOURCE_REMEDIATION_ROUNDS,
 };
@@ -70,6 +73,7 @@ use crate::remediation::{
 };
 use decision::{entry, Reason};
 use hourly_starts::StartsLeft;
+use matched::MatchedRules;
 use rounds::Target;
 
 /// Why a follow-up round asks first when the fix before it could not be undone.
@@ -226,6 +230,7 @@ pub(super) struct Lanes {
 pub(super) struct Rule {
     pub(super) id: Uuid,
     pub(super) name: String,
+    is_on: bool,
     pub(super) is_unattended: bool,
     pub(super) fixes: bool,
     /// How it fixes what it matches.
@@ -236,8 +241,12 @@ pub(super) struct Rule {
     pub(super) command_allowlist: Vec<String>,
     /// The LLM provider it picks.
     pub(super) llm_provider_id: Option<Uuid>,
+    /// Its notes for OneUptime AI, when it has any.
+    ai_context: Option<String>,
     /// The MCP servers it names; none leaves all of the project's to OneUptime AI.
     pub(super) mcp_servers: Vec<Uuid>,
+    /// The code repositories it names, as lower-case ids; none leaves every connected one to it.
+    code_repository_ids: Vec<String>,
     pub(super) verification_window_minutes: i64,
     pub(super) resolves_on_recovery: bool,
     pub(super) runbooks: Vec<(Uuid, String)>,
@@ -733,18 +742,9 @@ impl Subject<'_> {
             ai_available: Vec::new(),
         };
 
-        let rules = self.rules().await?;
-        let checked = rules.len();
-        let (mut matching, mut left_out) = (Vec::new(), Vec::new());
-        if !rules.is_empty() {
-            let evaluation = RuleEvaluation::of("AutoRemediationRule", Some(self.project_id));
-            for rule in rules {
-                match rule.matches(&evaluation, self.pool, matched_on).await {
-                    Some(true) => matching.push(rule),
-                    Some(false) => {}
-                    None => left_out.push(rule),
-                }
-            }
+        let rules = MatchedRules::of(self.pool, matched_on).await?;
+        let (checked, matching) = (rules.checked, &rules.matching);
+        if checked > 0 {
             if matching.is_empty() {
                 let mut nothing = entry(Reason::NotMatchedByAnyRule);
                 nothing.insert("rulesChecked".to_string(), json!(checked));
@@ -760,20 +760,14 @@ impl Subject<'_> {
         }
 
         let fixing: Vec<&Rule> = matching.iter().filter(|rule| rule.fixes).collect();
-        let ai_fix_rules: Vec<&&Rule> = fixing
-            .iter()
-            .filter(|rule| rule.kind == FixKind::OneUptimeAi)
-            .collect();
+        let ai_fix_rules: Vec<&Rule> = rules.ai_fix_rules().collect();
         let is_ai_fix_on = checked == 0 || !ai_fix_rules.is_empty();
         if checked > 0 && ai_fix_rules.is_empty() {
             self.decided(entry(Reason::NoAiFixRuleMatched));
         }
         // Of several matching OneUptime AI rules, one that asks before fixing makes the others'
         // fixes ask too (including cluster and resource rounds), and so does one that may match.
-        let asking_rule = matching
-            .iter()
-            .chain(&left_out)
-            .find(|rule| rule.fixes && rule.kind == FixKind::OneUptimeAi && !rule.is_unattended);
+        let asking_rule = rules.asking_rule();
         lanes.another_rule_asks_first = asking_rule.is_some();
         let asking_rule = asking_rule.map(|rule| rule.name.as_str());
         let rounds_llm_provider_id = ai_fix_rules.iter().find_map(|rule| rule.llm_provider_id);
@@ -900,28 +894,6 @@ impl Subject<'_> {
             Reason::AiRunbookPickNotStarted
         }));
         Ok(true)
-    }
-
-    /// The project's enabled rules for this kind of record, by name.
-    pub(super) async fn rules(&self) -> Result<Vec<Rule>, String> {
-        let failed = |error: sqlx::Error| format!("could not read the AI rules: {error}");
-        let sql = format!(
-            r#"SELECT {RULE_COLUMNS}
-                 FROM "AutoRemediationRule" r
-                WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
-                  AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
-                ORDER BY r."name", r."_id""#
-        );
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(self.project_id)
-            .bind(self.entity.name())
-            .fetch_all(self.pool)
-            .await
-            .map_err(failed)?;
-        rows.iter()
-            .map(Rule::of_row)
-            .collect::<Result<_, sqlx::Error>>()
-            .map_err(failed)
     }
 
     /// One matching rule that fixes; `acted` are the rules that acted on the record before.
@@ -1274,11 +1246,12 @@ impl Subject<'_> {
     }
 }
 
-/// What a rule is read with, as `r`.
-pub(super) const RULE_COLUMNS: &str = r#"r."_id", r."name", r."fixes", r."executionMode", r."remediationAction",
+/// What a rule is read with, as `r`, beside [`NAMED_CODE_REPOSITORIES`].
+const RULE_COLUMNS: &str = r#"r."_id", r."name", r."fixes", r."executionMode", r."remediationAction",
        COALESCE(r."isEnabled", TRUE) AS "isEnabled",
        r."aiComposesCommands", r."aiSelectsRunbook", r."runnerId", r."commandAllowlist",
-       r."llmProviderId", r."verificationWindowMinutes", r."autoResolveOnVerifiedRecovery",
+       r."llmProviderId", r."aiContext", r."verificationWindowMinutes",
+       r."autoResolveOnVerifiedRecovery",
        ARRAY(SELECT b."_id" FROM "AutoRemediationRuleRunbook" j
                JOIN "Runbook" b ON b."_id" = j."runbookId"
               WHERE j."autoRemediationRuleId" = r."_id" AND b."projectId" = r."projectId"
@@ -1296,8 +1269,34 @@ pub(super) const RULE_COLUMNS: &str = r#"r."_id", r."name", r."fixes", r."execut
               ORDER BY j."externalMcpServerId") AS "mcpServerIds""#;
 
 impl Rule {
+    /// The project's enabled rules for records of `entity`, by name.
+    async fn of_project(
+        pool: &PgPool,
+        project_id: Uuid,
+        entity: RuleEntity,
+    ) -> Result<Vec<Self>, String> {
+        let failed = |error: sqlx::Error| format!("could not read the AI rules: {error}");
+        let sql = format!(
+            r#"SELECT {RULE_COLUMNS}, {NAMED_CODE_REPOSITORIES}
+                 FROM "AutoRemediationRule" r
+                WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
+                  AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
+                ORDER BY r."name", r."_id""#
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(entity.name())
+            .fetch_all(pool)
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(Self::of_row)
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(failed)
+    }
+
     /// The rule `row` holds, read with [`RULE_COLUMNS`].
-    pub(super) fn of_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+    fn of_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let text = |name: &str| row.try_get::<Option<String>, _>(name);
         let flag = |name: &str| row.try_get::<Option<bool>, _>(name);
         let ids: Vec<Uuid> = row.try_get("runbookIds")?;
@@ -1314,6 +1313,7 @@ impl Rule {
         Ok(Self {
             id: row.try_get("_id")?,
             name: text("name")?.unwrap_or_default(),
+            is_on: row.try_get("isEnabled")?,
             is_unattended: text("executionMode")?.as_deref() == Some("FullAuto"),
             fixes: flag("fixes")? != Some(false),
             kind: FixKind::of(
@@ -1324,7 +1324,13 @@ impl Rule {
             runner_id: row.try_get("runnerId")?,
             command_allowlist,
             llm_provider_id: row.try_get("llmProviderId")?,
+            ai_context: read_ai_context(text("aiContext")?.as_deref()).map(str::to_string),
             mcp_servers: row.try_get("mcpServerIds")?,
+            code_repository_ids: row
+                .try_get::<Vec<Uuid>, _>("codeRepositoryIds")?
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             verification_window_minutes: row
                 .try_get::<Option<i32>, _>("verificationWindowMinutes")?
                 .map(i64::from)
@@ -1335,14 +1341,10 @@ impl Rule {
         })
     }
 
-    /// The project's rule `id`, when it is on and fixes what it matches.
-    pub(super) async fn that_fixes(
-        pool: &PgPool,
-        project_id: Uuid,
-        id: Uuid,
-    ) -> Result<Option<Self>, sqlx::Error> {
+    /// The project's rule `id`, on or off; none once it is deleted.
+    async fn load(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         let sql = format!(
-            r#"SELECT {RULE_COLUMNS} FROM "AutoRemediationRule" r
+            r#"SELECT {RULE_COLUMNS}, {NAMED_CODE_REPOSITORIES} FROM "AutoRemediationRule" r
                 WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
         );
         let row = sqlx::query(AssertSqlSafe(sql))
@@ -1350,12 +1352,17 @@ impl Rule {
             .bind(project_id)
             .fetch_optional(pool)
             .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let is_on: bool = row.try_get("isEnabled")?;
-        let rule = Self::of_row(&row)?;
-        Ok((is_on && rule.fixes).then_some(rule))
+        row.as_ref().map(Self::of_row).transpose()
+    }
+
+    /// The project's rule `id`, when it is on and fixes what it matches.
+    pub(super) async fn that_fixes(
+        pool: &PgPool,
+        project_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let rule = Self::load(pool, project_id, id).await?;
+        Ok(rule.filter(|rule| rule.is_on && rule.fixes))
     }
 
     /// Whether the rule matches the record; `None` when it may, as its patterns gave no answer. A

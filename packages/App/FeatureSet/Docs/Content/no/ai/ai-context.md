@@ -53,7 +53,7 @@ Skriv det du ville fortalt noen som akkurat har begynt i teamet:
 En AI-regel kan ha egne notater om hendelsene eller varslene den samsvarer med: tjenestene til ett produkt, hvem som eier dem, hvor loggene deres ligger. Skriv dem i regelens **AI-kontekst** under **Flere felt**, etter **LLM-leverandør**. En regel som bare kjører runbookene sine hver gang, spør ikke OneUptime AI om noe, og har derfor ingen AI-kontekst å skrive.
 
 - En undersøkelse leser prosjektets notater, deretter notatene fra hver aktiverte AI-regel som undersøker og samsvarer med hendelsen eller varselet, i rekkefølgen til reglenes navn.
-- En retting leser prosjektets notater, deretter notatene fra sin egen regel.
+- En retting leser prosjektets notater, deretter notatene fra sin egen regel. En retting gjennom AI-agenten på en klynge eller vert leser notatene fra hver samsvarende regel som retter med OneUptime AI, i rekkefølgen til reglenes navn.
 - Samtalen om en hendelse eller et varsel leser de samme notatene som undersøkelsen av den.
 
 ## Hva som leser den

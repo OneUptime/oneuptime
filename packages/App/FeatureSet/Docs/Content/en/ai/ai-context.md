@@ -53,7 +53,7 @@ Write what you would tell a new engineer on the team:
 An AI rule can carry notes of its own about the incidents or alerts it matches: one product's services, its owners, where its logs are. Write them in the rule's **AI context**, under **More fields**, after **LLM Provider**. A rule that only runs its runbooks every time asks OneUptime AI nothing, so it has no AI context to write.
 
 - An investigation reads the project's notes, then the notes of every enabled AI rule that investigates and matches the incident or alert, in the order of the rules' names.
-- A fix reads the project's notes, then its own rule's.
+- A fix reads the project's notes, then its own rule's. A fix through the AI agent on a cluster or host reads those of every matching rule that fixes with OneUptime AI, in the order of the rules' names.
 - The conversation on an incident or an alert reads the same notes as its investigation.
 
 ## What reads it

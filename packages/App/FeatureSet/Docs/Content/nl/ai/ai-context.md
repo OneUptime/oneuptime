@@ -53,7 +53,7 @@ Schrijf op wat je zou vertellen aan iemand die net in het team begint:
 Een AI-regel kan eigen notities hebben over de incidenten of waarschuwingen waarop hij van toepassing is: de diensten van één product, wie ze beheert, waar hun logs staan. Schrijf ze in het veld **AI-context** van de regel, onder **Meer velden**, na **LLM-provider**. Een regel die alleen elke keer zijn runbooks uitvoert, vraagt OneUptime AI niets en heeft dus geen AI-context om te schrijven.
 
 - Een onderzoek leest de notities van het project, dan die van elke ingeschakelde AI-regel die onderzoekt en van toepassing is op het incident of de waarschuwing, in de volgorde van de namen van de regels.
-- Een fix leest de notities van het project, dan die van zijn eigen regel.
+- Een fix leest de notities van het project, dan die van zijn eigen regel. Een fix via de AI-agent op een cluster of host leest die van elke passende regel die met OneUptime AI herstelt, in de volgorde van de namen van de regels.
 - Het gesprek over een incident of een waarschuwing leest dezelfde notities als het onderzoek ervan.
 
 ## Wat hem leest

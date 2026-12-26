@@ -1,7 +1,7 @@
 //! A round of OneUptime AI on a cluster or another resource, from its start to what its fix came
 //! to: one that nobody was asked about resolves its incident or alert once the fix helped, one
 //! that somebody approved leaves that to them. The round after a fix that did not help asks
-//! first, except under Bypass approval.
+//! first, except under Bypass approval. Each keeps to the AI rules that let the first one start.
 
 use std::sync::Arc;
 
@@ -12,7 +12,9 @@ use ou_ai::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::code_repositories::REPOSITORIES;
 use crate::command_rounds::{seed_cluster, seed_docker_host, seed_second_incident, FakeAgent};
+use crate::mcp_round::FakeServer;
 use crate::plan::{Answer, ScriptedModel};
 use crate::support::{TestResult, World};
 
@@ -543,6 +545,104 @@ async fn the_second_round_goes_to_the_llm_provider_of_the_first() -> TestResult 
         .fetch_all(&world.pool)
         .await?;
         assert_eq!(providers, [Some(picked), Some(picked)], "{on:?}");
+    }
+    Ok(())
+}
+
+const SERVERS: [&str; 2] = ["kagent", "ledger"];
+const NOTES: &str = "Checkout runs in the namespace shop.";
+
+/// What a round is given beside OneUptime's own data: the code repositories and the MCP servers
+/// that it is told of, and the AI rules whose notes it reads.
+type Given = (Vec<&'static str>, Vec<&'static str>, Vec<String>);
+
+impl Site {
+    /// Works the round `fix`, whose model asks for the code repositories and makes a safe change:
+    /// what it was given.
+    async fn given_to(&self, fix: Uuid) -> TestResult<Given> {
+        let model = ScriptedModel::answering(vec![
+            Answer::Tool("list_code_repositories", json!({})),
+            Answer::Tool(EXECUTE, self.step(self.on.changes().0, None)),
+            Answer::Text("The service was restarted.".to_string()),
+        ]);
+        let (world, run) = (&self.world, self.world.run_of(fix).await?);
+        world
+            .work_reaching(run, &model, Some(world.mcp_access()))
+            .await?;
+        let (instructions, _) = model.first_prompt();
+        let listed = model.tool_answers().into_iter().next().unwrap_or_default();
+        // The run's activity keeps the notes it read, word for word.
+        let read: Vec<Value> = sqlx::query_scalar(
+            r#"SELECT part FROM "AIRunEvent",
+                      jsonb_array_elements("resultSummary"::jsonb->'aiContext'->'parts') part
+                WHERE "aiRunId" = $1"#,
+        )
+        .bind(run)
+        .fetch_all(&world.pool)
+        .await?;
+        let mut rules = Vec::new();
+        for part in read {
+            let [rule, text] =
+                ["ruleName", "text"].map(|key| part[key].as_str().unwrap_or_default());
+            assert!(instructions.contains(text), "no {text:?} in {instructions}");
+            rules.push(rule.to_string());
+        }
+        let is_offered = |server: &&str| instructions.contains(&format!("\n- {server}\n"));
+        Ok((
+            REPOSITORIES
+                .into_iter()
+                .filter(|name| listed.contains(name))
+                .collect(),
+            SERVERS.into_iter().filter(is_offered).collect(),
+            rules,
+        ))
+    }
+}
+
+/// A round is no single rule's: it uses what the rules name together that let it start, and so
+/// does the round after it (#20548). Where no rule is set up, it may use everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_round_uses_only_what_the_rules_that_let_it_start_name() -> TestResult {
+    for on in BOTH {
+        let site = ou_testkit::or_skip!(Site::new(on, "BypassApproval").await?);
+        let world = &site.world;
+        let fake = FakeServer::start().await?;
+        let mut servers = Vec::new();
+        // The second one keeps the name each is made with, which a project has only once.
+        for name in SERVERS.into_iter().rev() {
+            let server = world.mcp_server(&fake).await?;
+            // No tool of theirs may change anything, so no fix goes through them.
+            sqlx::query(
+                r#"UPDATE "ExternalMcpServer" SET name = $2, tools = '[]' WHERE "_id" = $1"#,
+            )
+            .bind(server)
+            .bind(name)
+            .execute(&world.pool)
+            .await?;
+            servers.push(server);
+        }
+        let rule = world.mcp_rule("FullAuto", &servers[1..]).await?;
+        sqlx::query(r#"UPDATE "AutoRemediationRule" SET "aiContext" = $2 WHERE "_id" = $1"#)
+            .bind(rule)
+            .bind(NOTES)
+            .execute(&world.pool)
+            .await?;
+        world.code_repositories(Some(rule)).await?;
+
+        let named = (
+            REPOSITORIES[..1].to_vec(),
+            SERVERS[..1].to_vec(),
+            vec!["Fix checkout".to_string()],
+        );
+        let first = site.round_for_the_incident().await?;
+        assert_eq!(site.given_to(first).await?, named, "{on:?}");
+        let second = site.round_after_the_first_failed().await?;
+        assert_eq!(site.given_to(second).await?, named, "{on:?}, round 2");
+
+        // The rule is about incidents.
+        let of_the_alert = site.round_for_the_alert().await?;
+        let everything = (REPOSITORIES.to_vec(), SERVERS.to_vec(), Vec::new());
+        assert_eq!(site.given_to(of_the_alert).await?, everything, "{on:?}");
     }
     Ok(())
 }

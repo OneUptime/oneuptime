@@ -133,7 +133,7 @@ Jede KI-Regel kann die MCP-Server nennen, die OneUptime AI für das nutzen darf,
 - **Keiner ausgewählt** – alle eingeschalteten Server des Projekts.
 - **Einige ausgewählt** – nur diese. Bei einer KI-Regel, die ohne Nachfrage behebt, ist das Nennen ihrer Server auch das, was OneUptime AI deren Änderungen ohne Nachfrage vornehmen lässt.
 
-Passen mehrere Regeln, die untersuchen, darf OneUptime AI jeden Server nutzen, den eine von ihnen erlaubt; können die Regeln nicht gelesen werden, nutzt die Untersuchung gar keinen MCP-Server. Eine Untersuchung, die jemand für einen Vorfall oder eine Warnung startet, auf die keine Regel passt, darf alle nutzen. Jede passende Regel, die behebt, arbeitet ihre eigene Behebung über ihre Server aus, und die Regeln, die keinen nennen, teilen sich eine Behebung über alle.
+Passen mehrere Regeln, die untersuchen, darf OneUptime AI jeden Server nutzen, den eine von ihnen erlaubt; können die Regeln nicht gelesen werden, nutzt die Untersuchung gar keinen MCP-Server. Eine Untersuchung, die jemand für einen Vorfall oder eine Warnung startet, auf die keine Regel passt, darf alle nutzen. Jede passende Regel, die behebt, arbeitet ihre eigene Behebung über ihre Server aus, und die Regeln, die keinen nennen, teilen sich eine Behebung über alle. Eine Behebung über den KI-Agenten auf einem Cluster oder Host darf über jeden Server lesen, den eine passende Regel erlaubt, die mit OneUptime AI behebt.
 
 ## Sicherheit
 
