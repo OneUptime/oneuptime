@@ -1597,6 +1597,162 @@ async fn doctor_skips_admin_health_that_redirects_to_another_server(
     Ok(())
 }
 
+/// Answers every request with a success and `body`; returns its base URL.
+async fn serve_everywhere(
+    content_type: &'static str,
+    body: &'static str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let answer = move || async move { ([("content-type", content_type)], body) };
+    let app = Router::new().fallback(answer);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok(base_url)
+}
+
+/// No command takes an answer for OneUptime's that is not: neither a web page, which another
+/// web site and a proxy that asks for a sign-in answer every request with, nor JSON without
+/// what the command needs. It fails as for a server that cannot be reached, prints nothing as
+/// if it were a record, and saves nothing.
+#[tokio::test]
+async fn an_answer_that_is_not_oneuptimes_fails_every_command(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const RECORD: &str = "6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11";
+    let dir = tempdir()?;
+    let path_of = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let (manifest, checks, export) = (
+        path_of("manifest.json"),
+        path_of("checks.yaml"),
+        path_of("focus.csv"),
+    );
+    fs::write(&manifest, "{}")?;
+    fs::write(&checks, "checks: []")?;
+    let binary = dsym_binary(dir.path())?;
+
+    // Each command, and what an answer of `{}` lacks: OneUptime itself answers an update and a
+    // delete so, and a file is any text.
+    let (id, list) = (Some("the record's ID"), Some("a list of records"));
+    let commands: [(&[&str], Option<&str>); 21] = [
+        (&["login", "test-key-123456"], list),
+        (&["whoami", "--check"], list),
+        (&["incident", "create", "--title", "Checkout down"], id),
+        (&["incident", "get", RECORD], id),
+        (&["incident", "update", RECORD, "--title", "Down"], None),
+        (&["incident", "delete", RECORD, "--force"], None),
+        (&["incident", "list"], list),
+        (&["incident", "list", "--all"], list),
+        (&["incident", "count"], Some("a count")),
+        (
+            &["monitor", "count-by-group", "--group-by", "monitorType"],
+            Some("the groups"),
+        ),
+        (&["incident", "acknowledge", RECORD], list),
+        (&["incident", "add-note", RECORD, "--note", "Seen"], id),
+        (&["incident", "add-note", "#5", "--note", "Seen"], list),
+        (&["logs"], list),
+        (&["logs", "--follow"], list),
+        (
+            &["dbt", "upload", "--manifest", &manifest],
+            Some("the dbt project"),
+        ),
+        (&["dsym", "upload", &binary], Some("the dSYMs it stored")),
+        (&["data-checks", "apply", &checks], Some("what it applied")),
+        (&["cloud-cost", "breakdown"], Some("the costs")),
+        (&["cloud-cost", "breakdown", "--csv"], None),
+        (&["cloud-cost", "export", "--file", &export], None),
+    ];
+    let page = serve_everywhere("text/html", "<!doctype html><title>Sign in</title>").await?;
+    let empty = serve_everywhere("application/json", "{}").await?;
+    for (tokens, lacks) in commands {
+        for (base_url, answered) in [
+            (&page, Some("with a web page".to_string())),
+            (&empty, lacks.map(|lacks| format!("without {lacks}"))),
+        ] {
+            let Some(answered) = answered else { continue };
+            let rt = env_runtime(dir.path(), base_url)?;
+            assert_fails(
+                &rt,
+                tokens,
+                CliExitCode::GeneralError,
+                &format!(
+                    "Error: {base_url} answered {answered}, not as OneUptime does.\n\
+                     Check the address: it is the one you open OneUptime at, such as https://oneuptime.com. If a proxy in front of it asks for a sign-in, let the CLI's requests through without one."
+                ),
+            )
+            .await;
+        }
+    }
+    // The login saved no address and no key, and the export wrote no file.
+    let runtime = env_runtime(dir.path(), &page)?;
+    assert!(!runtime.config.path().exists());
+    assert!(!std::path::Path::new(&export).exists());
+    Ok(())
+}
+
+/// The doctor says that the address is another server's, and what to do about it. Its exit code
+/// is the one for a server that cannot be reached, though the key was not taken either.
+#[tokio::test]
+async fn doctor_fails_at_an_address_that_does_not_answer_as_oneuptime(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let what_to_do = "Check the address: it is the one you open OneUptime at, such as https://oneuptime.com. If a proxy in front of it asks for a sign-in, let the CLI's requests through without one.";
+    let base_url = serve_everywhere("text/html", "<!doctype html><title>Sign in</title>").await?;
+    let out = run_cli(
+        &args(&["oneuptime", "doctor"]),
+        &env_runtime(dir.path(), &base_url)?,
+    )
+    .await;
+    assert_eq!(out.exit_code, CliExitCode::GeneralError);
+    let answered = format!("{base_url} answered with a web page, not as OneUptime does.");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "[PASS] credentials: Using {base_url} (key test****3456)\n\
+             [FAIL] reachability: {answered} {what_to_do}\n\
+             [FAIL] authentication: {answered}\n\
+             [SKIP] server-health: Skipped /api/admin/health/doctor: {answered}"
+        )
+    );
+
+    // A proxy may let the version through and nothing else.
+    let (base_url, _fake) = spawn_doctor_fake(
+        Reply::ok(json!({ "version": "18.7.0" })),
+        Reply::text("<!doctype html><title>Sign in</title>"),
+        None,
+    )
+    .await?;
+    let out = run_cli(
+        &args(&["oneuptime", "doctor"]),
+        &env_runtime(dir.path(), &base_url)?,
+    )
+    .await;
+    assert_eq!(out.exit_code, CliExitCode::GeneralError);
+    assert!(
+        out.stdout.contains(&format!(
+            "[FAIL] authentication: {base_url} answered with a web page, not as OneUptime does."
+        )),
+        "{}",
+        out.stdout
+    );
+
+    // JSON that says no version is not OneUptime's either.
+    let base_url = serve_everywhere("application/json", "{}").await?;
+    let out = run_cli(
+        &args(&["oneuptime", "doctor"]),
+        &env_runtime(dir.path(), &base_url)?,
+    )
+    .await;
+    assert_eq!(out.exit_code, CliExitCode::GeneralError);
+    assert!(
+        out.stdout.contains(&format!(
+            "[FAIL] reachability: {base_url} answered without its version, not as OneUptime does. {what_to_do}"
+        )),
+        "{}",
+        out.stdout
+    );
+    Ok(())
+}
+
 /// The answer of a server from before #14622, `totalBilledCost` and `items`, is still
 /// read for its total. OneUptime answers `total` and `shares` now, so only a stand-in gives
 /// the older answer; the breakdown against a real server is in
@@ -1859,14 +2015,14 @@ fn stored_app() -> Value {
     json!({ "debugId": APP_UUID, "architecture": "arm64", "binaryName": "MyApp" })
 }
 
-/// Stand-in: OneUptime always lists the dSYMs it stored; `{}` is another server's answer.
+/// Stand-in: OneUptime stores the binary this test sends.
 #[tokio::test]
 async fn dsym_upload_counts_only_what_the_server_stored() -> Result<(), Box<dyn std::error::Error>>
 {
     let (base_url, fake) = spawn_fake(vec![(
         Method::POST,
         "/dsyms/v1/upload",
-        vec![Reply::ok(json!({}))],
+        vec![Reply::ok(json!({ "dsyms": [] }))],
     )])
     .await?;
     let dir = tempdir()?;
@@ -2284,7 +2440,7 @@ async fn friendly_ids_are_read_from_each_answer_node_read_them_from(
                 Reply::ok(json!([{ "_id": { "_type": "ObjectID", "value": "w1" } }])),
                 Reply::ok(json!({ "data": [{ "_id": { "_id": "w2" } }] })),
                 Reply::ok(json!({ "data": [{ "_id": 5 }] })),
-                Reply::ok(json!({ "data": {} })),
+                Reply::ok(json!({ "data": [] })),
             ],
         ),
         (
@@ -2909,7 +3065,7 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
     assert_eq!(cc_export.exit_code, CliExitCode::Success);
     assert!(cc_export.stdout.contains("col1,col2"));
 
-    // 4. count-by-group missing `groups` error + `hasMore: true` warning + flat value fallback
+    // 4. count-by-group's answer without `groups` + `hasMore: true` warning + flat value fallback
     let cbg_bad = run_cli(
         &args(&[
             "oneuptime",
@@ -2924,7 +3080,13 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
     )
     .await;
     assert_eq!(cbg_bad.exit_code, CliExitCode::GeneralError);
-    assert!(cbg_bad.stderr.contains("held no groups"));
+    assert!(
+        cbg_bad
+            .stderr
+            .contains(" answered without the groups, not as OneUptime does."),
+        "{}",
+        cbg_bad.stderr
+    );
 
     let cbg_more = run_cli(
         &args(&[

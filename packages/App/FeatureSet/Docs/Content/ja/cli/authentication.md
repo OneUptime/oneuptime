@@ -224,6 +224,10 @@ OneUptime Cloud でプロジェクトが **Growth** プラン未満になって�
 `Error: Request failed to https://...` は、CLI がそのアドレスで OneUptime に到達できなかったことを意味します。`oneuptime whoami` で URL を確認してください。OneUptime を開くときのアドレスに `https://` を付けたもの(`https://oneuptime.com` など)です。
 :::
 
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::
+
 :::details サーバーの証明書が受け入れられない
 `Error: Request failed to https://... The server's certificate was not accepted` は、サーバーが示した証明書を CLI が信頼していないことを意味します。多くは、会社独自の認証局が署名した証明書か、TLS を検査するプロキシが示す証明書です。認証局の証明書を PEM ファイルに入れ、`NODE_EXTRA_CA_CERTS` にそのパスを設定してください。CLI はシステムの証明書に加えてそれを信頼します。`NODE_TLS_REJECT_UNAUTHORIZED=0` は検証を無効にします。これは何かを試すときだけにしてください。
 :::
