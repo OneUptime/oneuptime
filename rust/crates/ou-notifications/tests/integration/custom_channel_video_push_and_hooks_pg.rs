@@ -26,12 +26,12 @@ use ou_model_hooks::DashboardUrl;
 use ou_notifications::another_try::AnotherTry;
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_custom_channel_page_payload,
-    build_custom_channel_test_payload, build_personal_webhook_payload, next_custom_channel_health,
-    record_custom_channel_health, render_mqtt_topic_template, sanitize_mqtt_topic_segment,
-    send_custom_channel, webhook_ssrf_policy_from_process_env, CustomChannelActionLinks,
-    CustomChannelConfig, CustomChannelFailure, CustomChannelNotificationInput,
-    CustomChannelPageInput, CustomChannelPerson, CustomChannelRecord, CustomChannelReference,
-    CustomChannelTestInput, PersonalWebhookRecord, MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
+    build_custom_channel_test_payload, next_custom_channel_health, record_custom_channel_health,
+    render_mqtt_topic_template, sanitize_mqtt_topic_segment, send_custom_channel,
+    webhook_ssrf_policy_from_process_env, CustomChannelActionLinks, CustomChannelConfig,
+    CustomChannelFailure, CustomChannelNotificationInput, CustomChannelPageInput,
+    CustomChannelPerson, CustomChannelRecord, CustomChannelReference, CustomChannelTestInput,
+    MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -108,7 +108,7 @@ async fn custom_channel_payloads_http_and_health_pg() -> TestResult {
 
     let _ = webhook_ssrf_policy_from_process_env();
 
-    // 1. Payloads, fit_texts_to_budget truncation, PersonalWebhookRecord variants, topic rendering.
+    // 1. Payloads, fit_texts_to_budget truncation, topic rendering.
     let now = Utc::now();
     let huge_desc = "x".repeat(MAX_CUSTOM_CHANNEL_TEXT_LENGTH + 500);
     let page = build_custom_channel_page_payload(&CustomChannelPageInput {
@@ -208,50 +208,6 @@ async fn custom_channel_payloads_http_and_health_pg() -> TestResult {
     assert!(notif_p["message"]
         .as_str()
         .is_some_and(|s| s.ends_with("...")));
-
-    for rec in [
-        Some(PersonalWebhookRecord::Alert {
-            id: "a1".into(),
-            title: "T".into(),
-            description: "D".into(),
-            number: Some(1),
-            number_with_prefix: Some("ALT-1".into()),
-            severity: Some("High".into()),
-            state: Some("Open".into()),
-        }),
-        Some(PersonalWebhookRecord::IncidentEpisode {
-            id: "ie1".into(),
-            title: "T".into(),
-            description: "D".into(),
-            number: Some(2),
-            number_with_prefix: Some("EP-2".into()),
-            severity: Some("High".into()),
-            state: Some("Open".into()),
-        }),
-        Some(PersonalWebhookRecord::AlertEpisode {
-            id: "ae1".into(),
-            title: "T".into(),
-            description: "D".into(),
-            number: Some(3),
-            number_with_prefix: Some("AEP-3".into()),
-            severity: Some("High".into()),
-            state: Some("Open".into()),
-        }),
-        None,
-    ] {
-        let p = build_personal_webhook_payload(
-            "evt",
-            now,
-            "proj",
-            "usr",
-            rec.as_ref(),
-            None,
-            None,
-            Some("Subj"),
-            Some("Msg"),
-        );
-        assert_eq!(p["eventType"], "evt");
-    }
 
     assert_eq!(sanitize_mqtt_topic_segment(Some(" \x07 "), "fb"), "fb");
     assert!(render_mqtt_topic_template("", &page).is_ok());

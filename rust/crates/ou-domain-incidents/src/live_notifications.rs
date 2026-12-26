@@ -12,6 +12,7 @@ mod on_its_way;
 mod page_facts;
 mod undelivered;
 mod waiting;
+mod webhook_page;
 mod without_rule;
 
 pub use calendar::{
@@ -1470,11 +1471,15 @@ impl LoadedPageRow {
     }
 }
 
+#[derive(Debug, Clone, Default)]
 struct PageContent {
     project_name: String,
     user_language: String,
     call_voice: Option<String>,
     record_number: String,
+    /// The record's number on its own, and with the project's prefix.
+    number: Option<i32>,
+    number_with_prefix: Option<String>,
     record_title: String,
     record_description: String,
     root_cause: String,

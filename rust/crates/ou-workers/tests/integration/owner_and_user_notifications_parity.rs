@@ -53,7 +53,7 @@ use ou_workers::user_notifications::{
 };
 use ou_workers::{register_executors, WorkerRuntime};
 use parking_lot::Mutex;
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1534,6 +1534,147 @@ async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_
         dispatcher.decrypt_secret(Some(stored)).as_deref(),
         Some(address)
     );
+    Ok(())
+}
+
+/// What a person's own webhook receives of a notification that is no page: what happened, in
+/// short, and the ID of the record it is about, for each kind of record.
+#[tokio::test]
+async fn a_persons_own_webhook_is_told_in_short_what_is_no_page() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, person, _team_id) =
+        seed_project_and_owner_member(&pool, "Acme", "ana@acme.test", "Ana Owner", None, None)
+            .await?;
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, "{}").await?;
+    // One ID for them all: each is in a table of its own.
+    let id = Uuid::new_v4();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "UserWebhook" (version, "projectId", "userId", name, "webhookUrl")
+            VALUES (1, '{project}', '{person}', 'Phone bridge', '{receiver}');
+            INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order")
+            VALUES ('{id}', 1, '{project}', 'Acknowledged', 'acknowledged', '#f59e0b', 2);
+            INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order")
+            VALUES ('{id}', 1, '{project}', 'Critical', 'critical', '#dc2626', 1);
+            INSERT INTO "AlertState" ("_id", version, "projectId", name, color, "order")
+            VALUES ('{id}', 1, '{project}', 'Acknowledged', '#f59e0b', 2);
+            INSERT INTO "AlertSeverity" ("_id", version, "projectId", name, slug, color, "order")
+            VALUES ('{id}', 1, '{project}', 'High', 'high', '#dc2626', 1);
+            INSERT INTO "MonitorStatus" ("_id", version, "projectId", name, slug, color, priority)
+            VALUES ('{id}', 1, '{project}', 'Offline', 'offline', '#dc2626', 2);
+            INSERT INTO "ScheduledMaintenanceState" ("_id", version, "projectId", name, slug, color, "order")
+            VALUES ('{id}', 1, '{project}', 'Ongoing', 'ongoing', '#f59e0b', 2);
+            INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
+            VALUES ('{id}', 1, '{project}', 'Checkout is down', 'checkout', '{id}', '{id}');
+            INSERT INTO "Alert" ("_id", version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+            VALUES ('{id}', 1, '{project}', 'CPU above 90%', '{id}', '{id}');
+            INSERT INTO "IncidentEpisode" ("_id", version, "projectId", title, "currentIncidentStateId")
+            VALUES ('{id}', 1, '{project}', 'Payments fail', '{id}');
+            INSERT INTO "AlertEpisode" ("_id", version, "projectId", title, "currentAlertStateId")
+            VALUES ('{id}', 1, '{project}', 'Slow queries', '{id}');
+            INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+            VALUES ('{id}', 1, '{project}', 'Checkout', 'checkout', 'Website', '{id}');
+            INSERT INTO "ScheduledMaintenance" ("_id", version, "projectId", title, slug, "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+            VALUES ('{id}', 1, '{project}', 'New switches', 'switches', '{id}', NOW(), NOW() + INTERVAL '1 hour');
+            INSERT INTO "StatusPage" ("_id", version, "projectId", name, slug)
+            VALUES ('{id}', 1, '{project}', 'Acme status', 'acme');"##
+    )))
+    .execute(&pool)
+    .await?;
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "http://localhost",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let notifications = UserNotificationService::new(dispatcher);
+
+    for (event, record) in [
+        (EVENT_INCIDENT_STATE_CHANGED, "incidentId"),
+        (EVENT_ALERT_STATE_CHANGED, "alertId"),
+        (EVENT_INCIDENT_EPISODE_CREATED, "incidentEpisodeId"),
+        (EVENT_ALERT_EPISODE_CREATED, "alertEpisodeId"),
+        (EVENT_MONITOR_STATUS_CHANGED, "monitorId"),
+        (
+            EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED,
+            "scheduledMaintenanceId",
+        ),
+        (EVENT_STATUS_PAGE_CREATED, "statusPageId"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting"
+               (version, "projectId", "userId", "eventType", "alertByEmail", "alertByWebhook")
+               VALUES (1, $1, $2, $3, FALSE, TRUE)"#,
+        )
+        .bind(project)
+        .bind(person)
+        .bind(event)
+        .execute(&pool)
+        .await?;
+        let subject = format!("[Acme] {record}");
+        let message = format!("OneUptime: something happened to {record}.");
+        let of = |wanted: &str| (record == wanted).then_some(id);
+        let summary = notifications
+            .send_user_notification(&SendUserNotificationRequest {
+                project_id: project,
+                user_id: person,
+                event_type: event.to_owned(),
+                channels: NotificationChannelsScope::All,
+                email_envelope: EmailEnvelope {
+                    subject: subject.clone(),
+                    is_subject_literal: true,
+                    template_type: Some("SimpleMessage.hbs".to_owned()),
+                    vars: Map::new(),
+                    body: None,
+                    language: None,
+                },
+                sms_message: message.clone(),
+                call_message: message.clone(),
+                push_title: subject.clone(),
+                push_body: message.clone(),
+                push_url: None,
+                whatsapp: None,
+                telegram_html: None,
+                workspace_markdown: None,
+                about: NotificationAbout {
+                    project_id: Some(project),
+                    user_id: Some(person),
+                    incident_id: of("incidentId"),
+                    alert_id: of("alertId"),
+                    incident_episode_id: of("incidentEpisodeId"),
+                    alert_episode_id: of("alertEpisodeId"),
+                    monitor_id: of("monitorId"),
+                    scheduled_maintenance_id: of("scheduledMaintenanceId"),
+                    status_page_id: of("statusPageId"),
+                    ..NotificationAbout::default()
+                },
+            })
+            .await?;
+        assert_eq!((summary.succeeded, summary.failed), (1, 0), "{record}");
+        let posts = std::mem::take(&mut *received.lock());
+        let [(_, body)] = posts.as_slice() else {
+            return Err(format!("{record}: {posts:?}").into());
+        };
+        let mut body: Map<String, Value> = serde_json::from_str(body)?;
+        let sent_at = body.remove("timestamp").ok_or("no time")?;
+        let sent_at: chrono::DateTime<Utc> = sent_at.as_str().ok_or("no time")?.parse()?;
+        assert!((Utc::now() - sent_at).num_minutes() < 1);
+        assert_eq!(
+            Value::Object(body),
+            json!({
+                "eventType": event,
+                "projectId": project,
+                "userId": person,
+                "subject": subject,
+                "message": message,
+                record: id,
+            })
+        );
+    }
     Ok(())
 }
 
