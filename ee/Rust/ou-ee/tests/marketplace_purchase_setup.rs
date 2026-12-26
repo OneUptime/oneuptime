@@ -321,6 +321,64 @@ impl World {
         self.claim(CloudMarketplaceKind::Aws, purchase).await
     }
 
+    /// Has the purchase `id` on `marketplace` pay for the buyer's project, since forty days ago.
+    async fn paid_by(&self, marketplace: CloudMarketplaceKind, id: &str) -> TestResult {
+        self.claim(marketplace, ResolvedMarketplacePurchase::new(id))
+            .await?;
+        sqlx::query(
+            r#"UPDATE "MarketplaceSubscription"
+               SET "projectId" = $3, "linkedAt" = NOW() - INTERVAL '40 days'
+               WHERE "marketplace" = $1 AND "externalSubscriptionId" = $2"#,
+        )
+        .bind(marketplace.as_db_str())
+        .bind(id)
+        .bind(self.project_id)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "Project" SET "billingMarketplace" = $2,
+                   "paymentProviderSubscriptionId" = NULL,
+                   "paymentProviderMeteredSubscriptionId" = NULL WHERE _id = $1"#,
+        )
+        .bind(self.project_id)
+        .bind(marketplace.as_db_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Has `marketplace` say, `days_ago`, that the purchase `id` of the buyer's project is `status`.
+    async fn is_now(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        id: &str,
+        status: PurchaseStatus,
+        days_ago: i32,
+    ) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "MarketplaceSubscription"
+               SET "status" = $3, "updatedAt" = NOW() - $4 * INTERVAL '1 day'
+               WHERE "marketplace" = $1 AND "externalSubscriptionId" = $2"#,
+        )
+        .bind(marketplace.as_db_str())
+        .bind(id)
+        .bind(status.as_str())
+        .bind(days_ago)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = $2,
+                   "paymentProviderMeteredSubscriptionStatus" = $2 WHERE _id = $1"#,
+        )
+        .bind(self.project_id)
+        .bind(status.project_subscription_status())
+        .execute(&self.pool)
+        .await?;
+        let project = self.project_id.to_string();
+        self.access.0.forget_current_plan(&project).await;
+        Ok(())
+    }
+
     async fn complete(&self, cookie: Header, choice: Value) -> TestResult<(StatusCode, Value)> {
         let (status, _, body) = self
             .send(
@@ -486,6 +544,12 @@ fn cookie_of(headers: &HeaderMap) -> Option<Header> {
     let raw = headers.get(header::SET_COOKIE)?.to_str().ok()?;
     let (name, value) = raw.split(';').next()?.split_once('=')?;
     (name == MARKETPLACE_CLAIM_COOKIE).then(|| cookie(value))
+}
+
+/// The refusal of a project that another purchase pays for.
+fn already_billed() -> (StatusCode, Value) {
+    let words = "This project is already billed through a cloud marketplace purchase.";
+    (StatusCode::BAD_REQUEST, json!({ "error": words }))
 }
 
 fn near_now(moment: Option<DateTime<Utc>>) -> bool {
@@ -1208,6 +1272,167 @@ async fn an_aws_purchase_moves_its_project_over_and_it_is_served_again() -> Test
         world.project_id
     );
     assert_eq!(world.fakes.slack.slack_texts(1).await, [told]);
+    Ok(())
+}
+
+/// Whoever stopped a purchase and buys again, on the same marketplace or on another one, sets the
+/// new purchase up for the project they have: it is served again at once, and billed from then on,
+/// by the new purchase alone. The one that ended lets go of the project, and what that one had not
+/// billed is charged to nobody. What its marketplace still says of it changes nothing (#18285).
+#[tokio::test]
+async fn a_new_purchase_pays_for_a_project_whose_purchase_has_ended() -> TestResult {
+    let Some((_db, world)) = spawn().await? else {
+        return Ok(());
+    };
+    let project_id = world.project_id;
+    let (azure, aws) = (CloudMarketplaceKind::Azure, CloudMarketplaceKind::Aws);
+    let ended = PurchaseStatus::Cancelled;
+    world.paid_by(azure, "az-sub-1").await?;
+    world.is_now(azure, "az-sub-1", ended, 3).await?;
+    // Telemetry is billed from the first whole day after a moment that is kept: today where the
+    // purchase had ended before, and tomorrow where it was in force today.
+    for (old, agreement, days_before) in [
+        ((azure, "az-sub-1"), "agmt-1", 1),
+        ((aws, "license-of-agmt-1"), "agmt-2", 0),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling" (_id, version, "projectId", "primaryEntityId",
+                   day, "productType", "dataIngestedInGB", "isReportedToBillingProvider",
+                   "totalCostInUSD")
+               VALUES ($1, 1, $2, $1, 'Dec 14, 2026', 'Logs', 1.5, false, 0.5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&world.pool)
+        .await?;
+        assert!(world.access.are_unpaid(project_id).await?);
+        let claim = world.bought_on_aws(agreement).await?;
+        let (_, details) = world.details(claim).await?;
+        let offered = json!([{
+            "id": project_id.to_string(),
+            "name": "Acme Production",
+            "isEligible": true,
+        }]);
+        assert_eq!(details["projects"], offered);
+
+        let choice = json!({ "projectId": project_id.to_string() });
+        let (status, answer) = world.complete(claim, choice).await?;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(!world.access.are_unpaid(project_id).await?);
+        let linked = world
+            .purchase("AWS", &format!("license-of-{agreement}"))
+            .await?;
+        assert_eq!(linked.project_id, Some(project_id));
+        assert!(near_now(linked.usage_reported_until));
+        let left = world.purchase(old.0.as_db_str(), old.1).await?;
+        assert_eq!((left.status.as_str(), left.project_id), ("Cancelled", None));
+        let (starts_at, unbilled): (Option<DateTime<Utc>>, f64) = sqlx::query_as(
+            r#"SELECT p."meteredBillingStartsAt", SUM(u."totalCostInUSD")::float8
+               FROM "Project" p JOIN "TelemetryUsageBilling" u ON u."projectId" = p._id
+               GROUP BY p._id"#,
+        )
+        .fetch_one(&world.pool)
+        .await?;
+        let starts_at = starts_at.map(|at| at + ChronoDuration::days(days_before));
+        assert!(near_now(starts_at), "{agreement}: {starts_at:?}");
+        assert_eq!(unbilled, 0.0);
+        // Then this one is stopped too.
+        if agreement == "agmt-1" {
+            world.is_now(aws, "license-of-agmt-1", ended, 0).await?;
+        }
+    }
+    assert!(world.subscriptions_to_end().await?.is_empty());
+
+    let billing = world.billing_of(project_id).await?;
+    let active = Some("active".to_string());
+    assert_eq!(
+        billing,
+        (Some("AWS".to_string()), None, None, active.clone(), active)
+    );
+    for status in ["Unsubscribed", "Suspended", "Subscribed"] {
+        let token = json!({ "access_token": "landing-token" });
+        world.fakes.entra.answer_json(200, token);
+        world.fakes.azure.answer_json(200, resolved(status));
+        let landing = "/marketplace/azure/landing?token=t";
+        let (arrived, ..) = world.send("GET", landing, &[world.buyer], None).await?;
+        assert_eq!(arrived, StatusCode::SEE_OTHER);
+        assert_eq!(world.billing_of(project_id).await?, billing, "{status}");
+    }
+    Ok(())
+}
+
+/// A purchase pays for its project until it has ended, also while its marketplace has it suspended,
+/// as for a payment that is late. No other one takes the project over, and the marketplace of the
+/// other is not asked to start it (#18285).
+#[tokio::test]
+async fn a_project_whose_purchase_has_not_ended_takes_no_other() -> TestResult {
+    let Some((_db, world)) = spawn().await? else {
+        return Ok(());
+    };
+    let azure = CloudMarketplaceKind::Azure;
+    world.paid_by(azure, "az-sub-1").await?;
+    let claim = world.bought_on_aws("agmt-1").await?;
+    let project = world.project_id.to_string();
+    for status in [PurchaseStatus::Active, PurchaseStatus::Suspended] {
+        world.is_now(azure, "az-sub-1", status, 0).await?;
+        let billing = world.billing_of(world.project_id).await?;
+        let (_, details) = world.details(claim).await?;
+        let listed = json!([{
+            "id": project,
+            "name": "Acme Production",
+            "isEligible": false,
+            "refusal": "already_billed_by_marketplace",
+        }]);
+        assert_eq!(details["projects"], listed);
+        let completed = world.complete(claim, json!({ "projectId": project }));
+        assert_eq!(completed.await?, already_billed());
+        assert_eq!(world.billing_of(world.project_id).await?, billing);
+        let paying = world.purchase("Azure", "az-sub-1").await?;
+        assert_eq!(paying.project_id, Some(world.project_id));
+    }
+    assert!(world.fakes.aws.seen().is_empty());
+    Ok(())
+}
+
+/// Two purchases are set up for the same project at the same moment, as by two of its owners. One
+/// pays for it. The marketplace of the other is asked nothing, so nothing is billed there, and that
+/// purchase can still pay for another project (#18285).
+#[tokio::test]
+async fn of_two_purchases_set_up_for_a_project_at_once_one_pays_for_it() -> TestResult {
+    let Some((_db, world)) = spawn().await? else {
+        return Ok(());
+    };
+    let azure = CloudMarketplaceKind::Azure;
+    world.paid_by(azure, "az-sub-1").await?;
+    world
+        .is_now(azure, "az-sub-1", PurchaseStatus::Cancelled, 3)
+        .await?;
+    let claims = [
+        world.bought_on_aws("agmt-1").await?,
+        world.bought_on_aws("agmt-2").await?,
+    ];
+    let choice = json!({ "projectId": world.project_id.to_string() });
+    let [first, second] = claims.map(|claim| world.complete(claim, choice.clone()));
+    let (first, second) = tokio::try_join!(first, second)?;
+
+    let refused = [first, second].map(|answer| answer == already_billed());
+    let left = match refused {
+        [true, false] => claims[0],
+        [false, true] => claims[1],
+        both => return Err(format!("one was to be refused: {both:?}").into()),
+    };
+    assert_eq!(world.fakes.aws.seen().len(), 1);
+    let paying: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "status" FROM "MarketplaceSubscription" WHERE "projectId" = $1"#,
+    )
+    .bind(world.project_id)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(paying, ["Active"]);
+    let another = json!({ "projectName": "Acme Shop", "planId": "plan_growth" });
+    let (status, answer) = world.complete(left, another).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
     Ok(())
 }
 

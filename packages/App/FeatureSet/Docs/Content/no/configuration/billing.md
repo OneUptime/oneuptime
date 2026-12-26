@@ -193,6 +193,13 @@ Et prosjekt på Free-abonnementet må ha en betalingsmetode før det oppretter a
 Et prosjekt med ubetalte fakturaer blir inaktivt og slettes hvis de forblir ubetalte. Åpne **Fakturaer**, og klikk på **Betal faktura** på hver som fortsatt er ubetalt.
 :::
 
+:::details Et rødt banner sier at kjøpet på en markedsplass er avsluttet
+Kjøpet på AWS Marketplace, Microsoft Marketplace eller Google Cloud Marketplace som betalte for prosjektet, er sagt opp. Prosjektet er inaktivt: ingenting i det overvåkes, og alt i det beholdes. En Prosjekteier eller noen med **Manage Billing** kan fortsette med det på to måter. Det virker igjen med en gang, og det prosjektet har brukt tidligere, faktureres ikke på nytt.
+
+- **Betal med kort.** Legg til en betalingsmåte på siden **Fakturering**, klikk på **Betal med kort** på kortet **Gjeldende abonnement**, velg et abonnement, og klikk på **Lagre endringer**. Abonnementet belastes kortet fra da av.
+- **Kjøp OneUptime på nytt** på en av disse markedsplassene, og velg dette prosjektet når du setter opp kjøpet.
+:::
+
 :::details Endre abonnement åpner Add a Payment Method
 Prosjektet har ingen betalingsmetode ennå. Legg til en, og endre deretter abonnementet.
 :::

@@ -193,6 +193,13 @@ Een project met het Free-abonnement heeft een betaalmethode nodig voordat het ac
 Een project met onbetaalde facturen wordt inactief, en wordt verwijderd als ze onbetaald blijven. Open **Facturen** en klik bij elke factuur die nog openstaat op **Factuur betalen**.
 :::
 
+:::details Een rode banner meldt dat de aankoop op een marketplace is beëindigd
+De aankoop op AWS Marketplace, Microsoft Marketplace of Google Cloud Marketplace waarmee het project werd betaald, is opgezegd. Het project is inactief: niets erin wordt bewaakt, en alles erin blijft bewaard. Een Projecteigenaar of iemand met **Manage Billing** kan er op twee manieren mee verder. Het werkt meteen weer, en wat het eerder heeft gebruikt, wordt niet opnieuw gefactureerd.
+
+- **Betalen met kaart.** Voeg op de pagina **Facturering** een betaalmethode toe, klik op de kaart **Huidig abonnement** op **Betalen met kaart**, kies een abonnement en klik op **Wijzigingen opslaan**. Het abonnement wordt vanaf dan via de kaart gefactureerd.
+- **OneUptime opnieuw kopen** op een van deze marketplaces, en dit project kiezen wanneer u de aankoop instelt.
+:::
+
 :::details Abonnement wijzigen opent Add a Payment Method
 Het project heeft nog geen betaalmethode. Voeg er een toe en wijzig daarna het abonnement.
 :::

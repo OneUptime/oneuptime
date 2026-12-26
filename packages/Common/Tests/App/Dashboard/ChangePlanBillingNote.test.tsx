@@ -7,6 +7,7 @@ import {
   CHANGE_PLAN_BILLING_NOTE_TEST_ID,
   ChangePlanBillingCopy,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Billing/ChangePlanBilling";
+import { MarketplacePurchaseEndedCopy } from "../../../../App/FeatureSet/Dashboard/src/Components/Billing/MarketplacePurchaseEnded";
 import OneUptimeDate from "../../../Types/Date";
 
 /*
@@ -57,6 +58,31 @@ describe("a project with no running trial", () => {
     expect(
       screen.getByTestId(CHANGE_PLAN_BILLING_NOTE_TEST_ID).className,
     ).toContain("amber");
+  });
+});
+
+describe("a project paid by card again after a marketplace purchase", () => {
+  it("says what its card is charged, whether or not the plan changes", () => {
+    render(<ChangePlanBillingNote trialEndsAt={null} isPaidByCardAgain />);
+
+    expect(noteText()).toContain(
+      MarketplacePurchaseEndedCopy.billedToCardTitle,
+    );
+    expect(noteText()).toContain(
+      MarketplacePurchaseEndedCopy.billedToCardDescription,
+    );
+    expect(noteText()).not.toContain(ChangePlanBillingCopy.noTrialTitle);
+  });
+
+  it("keeps a trial that is not over", () => {
+    render(
+      <ChangePlanBillingNote trialEndsAt={daysFromNow(4)} isPaidByCardAgain />,
+    );
+
+    expect(noteText()).toContain(ChangePlanBillingCopy.trialTitle);
+    expect(noteText()).not.toContain(
+      MarketplacePurchaseEndedCopy.billedToCardTitle,
+    );
   });
 });
 
