@@ -15,7 +15,7 @@ pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_db_pg::workspace_messaging::WorkspaceMention;
 pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use ou_markdown::{
-    is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
+    is_teams_inline_image_supported, with_addresses_in_place, ChatInlineImages, ChatMarkdownPiece,
     MicrosoftTeamsMessageSize, MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES,
     MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES, TEAMS_MAX_IMAGES_PER_CARD,
     TEAMS_MAX_IMAGE_BYTES_PER_CARD,

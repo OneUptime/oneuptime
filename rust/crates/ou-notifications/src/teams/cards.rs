@@ -26,6 +26,7 @@ pub fn build_adaptive_card_v15(
     budget_bytes: usize,
     include_images: bool,
 ) -> Value {
+    let markdown = &with_addresses_in_place(markdown);
     let mut body: Vec<Value> = Vec::new();
     if !title.trim().is_empty() {
         body.push(json!({
@@ -716,7 +717,7 @@ pub(super) fn build_message_card_from_fitted_parts(
 /// `MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES` (`24 KiB`, `max(utf16, utf8)`),
 /// matching Node's `MicrosoftTeamsUtil.buildMessageCardFromMarkdown`.
 pub fn build_incoming_webhook_message_card_from_markdown(markdown: &str) -> Value {
-    let text_no_data = ChatInlineImages::to_text(markdown);
+    let text_no_data = ChatInlineImages::to_text(&with_addresses_in_place(markdown));
     let fitted_text = MicrosoftTeamsMessageSize::fit_markdown_text(
         &text_no_data,
         |candidate| {
@@ -738,7 +739,7 @@ pub fn build_incoming_webhook_message_card_from_markdown(markdown: &str) -> Valu
 /// `buildMessageCardFromMarkdown`.
 pub fn build_incoming_webhook_message_card(title: &str, markdown: &str) -> Value {
     let explicit_title = (!title.trim().is_empty()).then_some(title);
-    let text_no_data = ChatInlineImages::to_text(markdown);
+    let text_no_data = ChatInlineImages::to_text(&with_addresses_in_place(markdown));
     let fitted_text = MicrosoftTeamsMessageSize::fit_markdown_text(
         &text_no_data,
         |candidate| {

@@ -4,8 +4,8 @@
 
 use ou_db_pg::workspace_messaging::WorkspaceMention;
 use ou_markdown::{
-    fit_text_to_length, safe_html_escape, utf16_len, ChatInlineImages, MarkdownText,
-    TRUNCATED_TEXT_NOTE, WORD_JOINER_STR,
+    fit_text_to_length, safe_html_escape, utf16_len, with_addresses_in_place, ChatInlineImages,
+    MarkdownText, TRUNCATED_TEXT_NOTE, WORD_JOINER_STR,
 };
 use serde_json::{json, Value};
 
@@ -255,7 +255,8 @@ pub(crate) fn matrix_content(
                 html.push_str("<hr/>");
             }
             MatrixPiece::Markdown(text) => {
-                let text = fit(&neutralize_room_mentions(&ChatInlineImages::to_text(text)));
+                let text = ChatInlineImages::to_text(&with_addresses_in_place(text));
+                let text = fit(&neutralize_room_mentions(&text));
                 let said = plain_of(&text).trim().to_string();
                 if !said.is_empty() {
                     plain.push(said);
