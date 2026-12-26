@@ -608,11 +608,11 @@ to three quarters of the memory limit, 256 to 8096 MB).
     mostly the medium profile's, generous since they are new to every install
     that upgrades: app 4Gi (the Node.js app it replaced used 782 MiB at rest
     and 849 MiB with 100 monitors, measured in Docker Compose, which runs the
-    same all-in-one app), probe 4Gi (two synthetic checks of up to 1.5 GiB at
-    a time, #12132). nginx gets 2Gi, not the profile's 1Gi: without a CPU
-    limit it starts a worker per core of its node (304 MiB measured on 4
-    cores, about 510 MiB on 32), so 1Gi would hold a node of about 100 cores,
-    and 2Gi one of about 240.
+    same all-in-one app), probe 4Gi, and its browser runner 4Gi of its own
+    (two synthetic checks of up to 1.5 GiB at a time, #12132). nginx gets
+    2Gi, not the profile's 1Gi: without a CPU limit it starts a worker per
+    core of its node (304 MiB measured on 4 cores, about 510 MiB on 32), so
+    1Gi would hold a node of about 100 cores, and 2Gi one of about 240.
   - PostgreSQL and ClickHouse get requests only. A memory limit new to a
     running database is an outage when it is too low: a killed Postgres
     backend restarts every connection, and ClickHouse would cap itself at 80%
@@ -681,7 +681,7 @@ browserRunner:
     cpu: 100m
     memory: 256Mi
   limits:
-    memory: 2Gi
+    memory: 4Gi
 globalRunner:
   requests:
     cpu: 100m
@@ -5200,8 +5200,9 @@ Autopilot), so NOTES.txt only warns about these instead of leaving the HPA
 out, which would end autoscaling that works on such clusters.
 
 Pass the same Values, Override and DisableAutoscaler as the service's
-oneuptime.autoscaler include, and the effective resources of the pod's only
-container as Resources.
+oneuptime.autoscaler include, and the effective resources of the pod's
+container as Resources. A probe's pod has two, each asked about by itself: an
+HPA cannot use a target that one of a pod's containers does not request.
 */}}
 {{- define "oneuptime.autoscalerUnmeasurable" -}}
 {{- $o := .Override | default dict -}}
@@ -5264,6 +5265,9 @@ checks it.
 {{- range $key, $val := $V.probes -}}
 {{- if or (not (hasKey $val "enabled")) $val.enabled -}}
 {{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" (dict "Probe" $val) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s.browserRunner" $key) "Resources" (include "oneuptime.probe.browserRunner.resources" (dict "Probe" $val "Root" (dict "Values" $V)) | fromYaml)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -5313,6 +5317,9 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- range $key, $val := $V.probes -}}
 {{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
 {{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" (dict "Probe" $val) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s.browserRunner" $key) "Override" $val.autoscaling "Resources" (include "oneuptime.probe.browserRunner.resources" (dict "Probe" $val "Root" (dict "Values" $V)) | fromYaml)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* templates/ingest.yaml: KEDA replaces the HPA when it scales ingest */ -}}

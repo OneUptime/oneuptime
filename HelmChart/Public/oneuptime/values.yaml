@@ -3270,12 +3270,12 @@ probes:
     sendRecentLogs:
     syntheticMonitorScriptTimeoutInMs: 60000
     # How many synthetic checks this probe runs at once, each in its own
-    # browser worker; more wait in a bounded FIFO queue. Unset, the probe
-    # fits it to its memory limit (resources.limits.memory, or the scale
-    # profile's): as many checks at once as fit after the 384 MiB it keeps
-    # for itself, each at syntheticMonitorMaxProcessTreeRssBytes, up to 4,
-    # and at least 1. Without a memory limit, 4. Set, it is kept, and the
-    # probe warns at startup when it does not fit the memory limit.
+    # browser worker; more wait in a bounded FIFO queue. Unset, the browser
+    # runner fits it to its own memory limit (browserRunner.resources): as
+    # many checks at once as fit after the 384 MiB it keeps for itself, each
+    # at syntheticMonitorMaxProcessTreeRssBytes, up to 4, and at least 1.
+    # Without a memory limit, 4. Set, it is kept, and the browser runner
+    # warns at startup when it does not fit the memory limit.
     syntheticMonitorMaxConcurrency:
     # Memory ceiling, in bytes, for each synthetic check: its worker and all
     # of its browser's processes together. A check is held to the memory its
@@ -3283,9 +3283,9 @@ probes:
     # the pages the browser's processes share -- its code, and the buffers a
     # renderer shares with the GPU process -- once rather than once per
     # process. A check usually takes 600 to 900 MiB. Unset, 1610612736 (1.5
-    # GiB), or less where the memory limit leaves less after the probe's 384
-    # MiB: the checks that run at once then share what it leaves. A probe
-    # needs 2Gi of memory to run one check at a time at 1.5 GiB.
+    # GiB), or less where the browser runner's memory limit leaves less after
+    # its own 384 MiB: the checks that run at once then share what it leaves.
+    # It needs 2Gi of memory to run one check at a time at 1.5 GiB.
     syntheticMonitorMaxProcessTreeRssBytes:
     # Maximum writable disk space for each short-lived synthetic execution,
     # including browser profiles, caches, downloads, IndexedDB, and OPFS.
@@ -3320,11 +3320,12 @@ probes:
     browserRunner:
       enabled: true
       port: 4100
-      # Checks it runs before it restarts itself with fresh browsers. Unset
-      # uses the runner's own default (50).
-      maxRunsBeforeRecycle:
-      # Its requests and limits; its browsers use the memory a synthetic
-      # check takes (600 to 900 MiB each).
+      # Its requests and limits. Its memory limit decides how many synthetic
+      # checks run at once: one in 2Gi, two in 4Gi, four from 7Gi. Empty:
+      # requests 100m CPU and 256Mi memory, and a 4Gi memory limit, or the
+      # scale profile's. A memory limit in the probe's own resources, below,
+      # that is higher then counts here too: up to 18.7.6 the browsers ran in
+      # the probe's container, within that limit.
       resources:
       # Laid over containerSecurityContext (or platform.preset's).
       containerSecurityContext:
@@ -3402,9 +3403,10 @@ probes:
       fallback:
         failureThreshold: 3
         replicas: 1
-    # Empty: requests 100m CPU and 256Mi memory, and a 4Gi memory limit, room
-    # for two synthetic checks at once, or the scale profile's (see
-    # app.resources). The probe runs Rust: a thread per whole CPU of
+    # The probe's own: the browsers of its synthetic checks have
+    # browserRunner.resources. Empty: requests 100m CPU and 256Mi memory, and
+    # a 4Gi memory limit, or the scale profile's (see app.resources). The
+    # probe runs Rust: a thread per whole CPU of
     # resources.limits.cpu, at least one, or per CPU of the node without a
     # limit. A TOKIO_WORKER_THREADS in extraEnv wins: see
     # docs/configuration.md, "Example: libuv's threadpool".

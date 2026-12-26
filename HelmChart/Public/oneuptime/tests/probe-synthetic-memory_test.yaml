@@ -1,18 +1,19 @@
 # How many synthetic checks a probe runs at once, and how much memory each
-# may hold, are fitted by the probe to its own memory limit unless they are
-# set (#12132): it keeps 384 MiB for itself, a check may take the rest up to
-# 1.5 GiB, and as many run at once as fit, up to 4. So the chart passes them
-# only when set, and gives the probe of every scale profile room for at least
-# one check of 1.5 GiB: 2Gi. Tests/Ops/HelmProbeSyntheticMemory.test.js
-# renders every profile and holds what the probe would run to its limit.
-suite: probe synthetic checks fitted to the probe's memory
+# may hold, are fitted by its browser runner, the pod's second container, to
+# that container's memory limit unless they are set (#12132): it keeps 384 MiB
+# for itself, a check may take the rest up to 1.5 GiB, and as many run at once
+# as fit, up to 4. So the chart passes them only when set, and gives the
+# browser runner of every scale profile room for at least one check of 1.5
+# GiB: 2Gi. Tests/Ops/ProbeSyntheticMemory.test.js renders every profile and
+# holds what the browser runner would run to its limit.
+suite: probe synthetic checks fitted to the browser runner's memory
 templates:
   - templates/probe.yaml
 release:
   name: oneuptime
   namespace: oneuptime
 tests:
-  - it: leaves both to the probe when unset
+  - it: leaves both to the browser runner when unset
     documentSelector:
       path: kind
       value: Deployment
@@ -71,7 +72,7 @@ tests:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
           any: true
 
-  - it: gives the small profile's probe 2Gi, one check at a time of 1.5 GiB
+  - it: gives the small profile's browser runner 2Gi, one check at a time of 1.5 GiB
     documentSelector:
       path: kind
       value: Deployment
@@ -79,18 +80,24 @@ tests:
       scale: small
     asserts:
       - equal:
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+      - equal:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 2Gi
-      - equal:
-          path: spec.template.spec.containers[0].resources.requests.memory
-          value: 256Mi
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
           any: true
 
-  - it: gives the medium profile's probe 4Gi, two checks at a time of 1.5 GiB
+  - it: gives the medium profile's browser runner 4Gi, two checks at a time of 1.5 GiB
     documentSelector:
       path: kind
       value: Deployment
@@ -98,18 +105,26 @@ tests:
       scale: medium
     asserts:
       - equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 4Gi
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 150m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 4Gi
       - equal:
-          path: spec.template.spec.containers[0].resources.requests.memory
-          value: 512Mi
+          path: spec.template.spec.containers[0].resources.requests
+          value:
+            cpu: 100m
+            memory: 256Mi
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
           any: true
 
-  - it: keeps the large and petabyte profiles' probes at 8Gi and 10Gi, four checks at a time
+  - it: gives the large profile's browser runner 8Gi, four checks at a time, and requests no more for the pod than a probe with its browsers did
     documentSelector:
       path: kind
       value: Deployment
@@ -117,15 +132,30 @@ tests:
       scale: large
     asserts:
       - equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 8Gi
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 750m
+              memory: 3584Mi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 4Gi
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
           any: true
 
-  - it: keeps the petabyte profile's probe at 10Gi
+  - it: gives the petabyte profile's browser runner 8Gi, four checks at a time
     documentSelector:
       path: kind
       value: Deployment
@@ -133,22 +163,96 @@ tests:
       scale: petabyte
     asserts:
       - equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 10Gi
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 1500m
+              memory: 5Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
 
-  - it: keeps a memory limit set for the probe, which the probe then fits its checks to
+  # Up to 18.7.6 the browsers ran in the probe's container, so its limit was
+  # what somebody raised to run more checks at once.
+  - it: gives the browser runner a memory limit set for the probe that is higher than its own, with a profile
     documentSelector:
       path: kind
       value: Deployment
     set:
       scale: small
-      probes.one.resources.limits.memory: 3Gi
+      probes.one.resources.limits.memory: 7Gi
     asserts:
       - equal:
           path: spec.template.spec.containers[0].resources.limits.memory
-          value: 3Gi
+          value: 7Gi
+      - equal:
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 7Gi
       - notContains:
           path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
           any: true
+
+  - it: gives it to the browser runner without a profile too, and requests no more for it
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.resources:
+        requests:
+          cpu: "1"
+          memory: 6Gi
+        limits:
+          memory: 8Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 8Gi
+
+  - it: leaves the browser runner its own memory limit when the probe's is lower
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.resources.limits.memory: 512Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 512Mi
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 4Gi
+
+  - it: keeps what is set for the browser runner, whatever the probe's limit is
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.resources.limits.memory: 8Gi
+      probes.one.browserRunner.resources:
+        requests:
+          cpu: 200m
+          memory: 512Mi
+        limits:
+          memory: 2Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].resources
+          value:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 2Gi

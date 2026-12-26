@@ -96,7 +96,7 @@ OneUptime のバックグラウンドジョブのキューも PostgreSQL にあ�
 
 ## アプリケーションのコンピュート
 
-データストアのほかに、ステートレスなワークロードもサイジングします。`resources` を自分で設定するまでは、いずれも **小さなリクエストとメモリのリミット** で動きます。アプリと各プローブは 4 Gi、ワーカーとテレメトリライターは 3 Gi、イングレスゲートウェイは 2 Gi で、CPU のリミットはありません。ワークロードの `resources` に設定した内容はこれらすべてを置き換えるので、リクエストとリミットは一緒に設定してください。レプリカは 1 つですが、テレメトリライターだけは 2 つです。
+データストアのほかに、ステートレスなワークロードもサイジングします。`resources` を自分で設定するまでは、いずれも **小さなリクエストとメモリのリミット** で動きます。アプリ、各プローブとその `browser-runner` は 4 Gi、ワーカーとテレメトリライターは 3 Gi、イングレスゲートウェイは 2 Gi で、CPU のリミットはありません。ワークロードの `resources` に設定した内容はこれらすべてを置き換えるので、リクエストとリミットは一緒に設定してください。レプリカは 1 つですが、テレメトリライターだけは 2 つです。
 
 | ワークロード | values のキー | 増える要因 |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 7 GB まで | 15 日 | `small` | 50Gi (プロファイルの値) | 25Gi (プロファイルの値) | 2.0 CPU、4.1 GiB | `docker-compose.yml` |
 | 7 GB まで | 30 日 | `small` | 100Gi | 25Gi (プロファイルの値) | 2.0 CPU、4.1 GiB | `docker-compose.yml` |
-| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 10.2 CPU、20.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 44.5 CPU、132.0 GiB | なし |
-| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 44.5 CPU、132.0 GiB | なし |
-| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 119.4 CPU、349.0 GiB | なし |
+| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 9.9 CPU、19.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 9.9 CPU、19.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 9.9 CPU、19.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 44.3 CPU、131.3 GiB | なし |
+| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 44.3 CPU、131.3 GiB | なし |
+| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 119.0 CPU、348.0 GiB | なし |
 
 ClickHouse のボリュームは、測定したインストールではなく [ストレージの計算式](#ストレージの計算式) から出したものです。 [決める前に測定する](#決める前に測定する) のとおり、自分のディスクを見て調整してください。`large` と `petabyte` の行は、新しいインストールで `highAvailability: true` が必要です。これにより ClickHouse は Altinity オペレーター上で、プロファイルのシャード数と、各シャード二つのレプリカで動きます。これらのボリュームは各レプリカのもので、`clickhouseOperator.altinity.persistence.size` で設定し、PostgreSQL のものは `postgresOperator.cnpg.persistence.size` で設定します。
 

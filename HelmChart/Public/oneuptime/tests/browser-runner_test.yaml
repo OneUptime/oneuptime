@@ -94,14 +94,13 @@ tests:
             name: browser-runner-key
           any: true
 
-  - it: honours custom port, maxRunsBeforeRecycle, resources, and image override
+  - it: honours custom port, resources, and image override
     documentSelector:
       path: kind
       value: Deployment
     set:
       image.overrides.browser-runner: registry.example.com/oneuptime/browser-runner:18.9.0
       probes.one.browserRunner.port: 4200
-      probes.one.browserRunner.maxRunsBeforeRecycle: 25
       probes.one.browserRunner.resources:
         requests:
           cpu: 200m
@@ -122,11 +121,6 @@ tests:
           content:
             name: PORT
             value: "4200"
-      - contains:
-          path: spec.template.spec.containers[1].env
-          content:
-            name: MAX_RUNS_BEFORE_RECYCLE
-            value: "25"
       - equal:
           path: spec.template.spec.containers[1].resources.limits.memory
           value: 2Gi

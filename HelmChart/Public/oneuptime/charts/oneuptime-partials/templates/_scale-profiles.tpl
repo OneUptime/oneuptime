@@ -139,15 +139,23 @@ resources:
     limits:
       cpu: 500m
       memory: 512Mi
-  # A synthetic check's browser usually takes 600 to 900 MiB beside the
-  # probe's own process, so 1Gi could not hold one. The probe fits its
-  # checks to this limit (#12132): in 2Gi, one at a time of up to 1.5 GiB.
   probe:
     requests:
       cpu: 100m
       memory: 256Mi
     limits:
       cpu: 500m
+      memory: 2Gi
+  # The browsers of a probe's synthetic checks, in a container beside it. It
+  # fits the checks that run at once to its memory limit (#12132): in 2Gi,
+  # one at a time of up to 1.5 GiB. A browser usually takes 600 to 900 MiB,
+  # so 1Gi could not hold one. A CPU for each check at once.
+  browserRunner:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
       memory: 2Gi
   globalRunner:
     requests:
@@ -287,14 +295,21 @@ resources:
     limits:
       cpu: 500m
       memory: 512Mi
-  # Two synthetic checks at a time of up to 1.5 GiB each, which the probe
-  # fits to this limit (#12132); 2Gi held one.
   probe:
     requests:
-      cpu: 250m
-      memory: 512Mi
+      cpu: 100m
+      memory: 256Mi
     limits:
       cpu: "1"
+      memory: 4Gi
+  # Two synthetic checks at a time of up to 1.5 GiB each, which it fits to
+  # its memory limit (#12132); 2Gi held one.
+  browserRunner:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: "2"
       memory: 4Gi
   globalRunner:
     requests:
@@ -436,8 +451,17 @@ resources:
       memory: 1Gi
   probe:
     requests:
-      cpu: "1"
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "4"
       memory: 4Gi
+  # Four synthetic checks at a time of up to 1.5 GiB each, the most it runs
+  # (#12132).
+  browserRunner:
+    requests:
+      cpu: 750m
+      memory: 3584Mi
     limits:
       cpu: "4"
       memory: 8Gi
@@ -581,11 +605,20 @@ resources:
       memory: 2Gi
   probe:
     requests:
-      cpu: "2"
-      memory: 6Gi
+      cpu: 500m
+      memory: 1Gi
     limits:
       cpu: "4"
-      memory: 10Gi
+      memory: 4Gi
+  # Four synthetic checks at a time of up to 1.5 GiB each, the most it runs
+  # (#12132).
+  browserRunner:
+    requests:
+      cpu: 1500m
+      memory: 5Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
   globalRunner:
     requests:
       cpu: "1"
@@ -634,7 +667,7 @@ resources:
 # the CPU and memory that the nodes OneUptime can run on have to allocate,
 # added up (templates/_scale.tpl). Below every one, small. Nodes of 16 vCPUs
 # and 32 GiB between them have about this to allocate, after what Kubernetes
-# keeps for itself. medium's pods request about 10 CPUs and 21 GiB at their
+# keeps for itself. medium's pods request about 10 CPUs and 20 GiB at their
 # fewest, which leaves its autoscalers room to add pods.
 medium:
   cpu: "15"

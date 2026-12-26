@@ -96,7 +96,7 @@ De cachelaag draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van 
 
 ## Rekenkracht van de applicatie
 
-Dimensioneer naast de gegevensopslagen ook de stateless workloads. Totdat u hun `resources` instelt, draait elk met **kleine requests en een geheugenlimiet**: 4 Gi voor de app en elke sonde, 3 Gi voor de workers en de telemetry writer, en 2 Gi voor de ingress-gateway, zonder CPU-limiet. Wat u in de `resources` van een workload instelt, vervangt dit allemaal, dus stel de requests en de limiet samen in. Elk draait met één replica, behalve de telemetry writer, die er twee heeft.
+Dimensioneer naast de gegevensopslagen ook de stateless workloads. Totdat u hun `resources` instelt, draait elk met **kleine requests en een geheugenlimiet**: 4 Gi voor de app, elke sonde en haar `browser-runner`, 3 Gi voor de workers en de telemetry writer, en 2 Gi voor de ingress-gateway, zonder CPU-limiet. Wat u in de `resources` van een workload instelt, vervangt dit allemaal, dus stel de requests en de limiet samen in. Elk draait met één replica, behalve de telemetry writer, die er twee heeft.
 
 | Workload | Values-sleutel | Groeit met |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ Zoek op hoeveel telemetrie u per dag verstuurt en hoe lang u die bewaart, en ste
 | --- | --- | --- | --- | --- | --- | --- |
 | Tot 7 GB | 15 dagen | `small` | 50Gi, van het profiel | 25Gi, van het profiel | 2,0 CPU's, 4,1 GiB | `docker-compose.yml` |
 | Tot 7 GB | 30 dagen | `small` | 100Gi | 25Gi, van het profiel | 2,0 CPU's, 4,1 GiB | `docker-compose.yml` |
-| Tot 30 GB | 15 dagen | `medium` | 200Gi, van het profiel | 100Gi, van het profiel | 10,2 CPU's, 20,3 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
-| Tot 30 GB | 30 dagen | `medium` | 400Gi | 100Gi, van het profiel | 10,2 CPU's, 20,3 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
-| Tot 30 GB | 90 dagen | `medium` | 1200Gi | 100Gi, van het profiel | 10,2 CPU's, 20,3 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
-| Tot 100 GB | 30 dagen | `large` | 1Ti op elk van 2 shards, van het profiel | 500Gi, van het profiel | 44,5 CPU's, 132,0 GiB | Geen |
-| Tot 100 GB | 90 dagen | `large` | 2Ti op elk van 2 shards | 500Gi, van het profiel | 44,5 CPU's, 132,0 GiB | Geen |
-| Tot 400 GB | 90 dagen | `petabyte` | 4Ti op elk van 4 shards, van het profiel | 2Ti, van het profiel | 119,4 CPU's, 349,0 GiB | Geen |
+| Tot 30 GB | 15 dagen | `medium` | 200Gi, van het profiel | 100Gi, van het profiel | 9,9 CPU's, 19,8 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
+| Tot 30 GB | 30 dagen | `medium` | 400Gi | 100Gi, van het profiel | 9,9 CPU's, 19,8 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
+| Tot 30 GB | 90 dagen | `medium` | 1200Gi | 100Gi, van het profiel | 9,9 CPU's, 19,8 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
+| Tot 100 GB | 30 dagen | `large` | 1Ti op elk van 2 shards, van het profiel | 500Gi, van het profiel | 44,3 CPU's, 131,3 GiB | Geen |
+| Tot 100 GB | 90 dagen | `large` | 2Ti op elk van 2 shards | 500Gi, van het profiel | 44,3 CPU's, 131,3 GiB | Geen |
+| Tot 400 GB | 90 dagen | `petabyte` | 4Ti op elk van 4 shards, van het profiel | 2Ti, van het profiel | 119,0 CPU's, 348,0 GiB | Geen |
 
 De ClickHouse-volumes komen uit de [opslagformule](#opslagformule), niet uit een gemeten installatie: houd uw eigen schijf in de gaten en stel bij, zoals [Meet voordat u zich vastlegt](#meet-voordat-u-zich-vastlegt) zegt. De rijen `large` en `petabyte` hebben op een nieuwe installatie `highAvailability: true` nodig: dat draait ClickHouse op de Altinity-operator, met de shards van het profiel en twee replica's van elk. Hun volumes zijn die van elke replica, ingesteld als `clickhouseOperator.altinity.persistence.size`, en die van PostgreSQL als `postgresOperator.cnpg.persistence.size`.
 

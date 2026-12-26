@@ -1,23 +1,23 @@
 /*
- * A PROBE'S SYNTHETIC CHECKS FIT ITS MEMORY LIMIT, WHEREVER ONEUPTIME SETS
- * ONE (#12132).
+ * A PROBE'S SYNTHETIC CHECKS FIT THE MEMORY LIMIT OF ITS BROWSER RUNNER,
+ * WHEREVER ONEUPTIME SETS ONE (#12132).
  *
- * A synthetic check runs a browser beside the probe's own process, and the
- * probe stops a check whose processes hold more than
- * PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES. Up to
+ * A synthetic check runs a browser in the browser runner, the container
+ * beside the probe, and the runner stops a check whose processes hold more
+ * than PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES. Up to
  * PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY run at once. Where the two come
- * to more than the probe's memory limit leaves them, the kernel kills the
- * probe's processes before the probe stops a check: on Kubernetes the whole
- * container. So the probe fits whichever of the two is not set to its limit
- * (packages/Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts):
+ * to more than the runner's memory limit leaves them, the kernel kills its
+ * processes before it stops a check: on Kubernetes the whole container. So
+ * the runner fits whichever of the two is not set to its limit
+ * (packages/BrowserRunner/src/SyntheticRuntime/SyntheticMemoryBudget.ts):
  * it keeps PROBE_OWN_MEMORY_BYTES for itself, and a check may take the rest,
  * 1.5 GiB at most, as many at once as fit.
  *
- * These tests hold every memory limit the repository gives a probe to that:
+ * These tests hold every memory limit the repository gives one to that:
  * docker-compose.low-ram.yml's, the GLOBAL_PROBE_1_MEMORY_LIMIT npm start
  * writes into config.env on a server under 16 GB (#12514), and each Helm
- * scale profile's and shipped profile file's. Each leaves both settings to
- * the probe, or sets ones that fit, and gives a check at least
+ * scale profile's. Each leaves both settings to the runner, or sets ones
+ * that fit, and gives a check at least
  * ORDINARY_CHECK_BYTES (1 GiB), below which the probe warns at startup: a
  * browser usually takes 600 to 900 MiB, and a check held to less fails on
  * most sites.
@@ -455,8 +455,8 @@ if (HELM_MISSING && !process.env.CI) {
 const describeWithHelm =
   HELM_MISSING && !process.env.CI ? describe.skip : describe;
 
-// The probe Deployments of the chart rendered with these values.
-function renderProbes({ set = {} }) {
+// The browser runner of each probe of the chart rendered with these values.
+function renderBrowserRunners({ set = {} }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "probe-synthetic-"));
   const file = path.join(dir, "values.json");
 
@@ -490,13 +490,14 @@ function renderProbes({ set = {} }) {
         return document && document.kind === "Deployment";
       })
       .map((document) => {
-        const containers = document.spec.template.spec.containers || [];
-        const container = containers[0];
+        const container = document.spec.template.spec.containers.find(
+          (candidate) => {
+            return candidate.name === "browser-runner";
+          },
+        );
         const env = Object.fromEntries(
-          containers.flatMap((entryContainer) => {
-            return (entryContainer.env || []).map((entry) => {
-              return [entry.name, entry.value];
-            });
+          container.env.map((entry) => {
+            return [entry.name, entry.value];
           }),
         );
 
@@ -518,18 +519,19 @@ function renderProbes({ set = {} }) {
 
 describeWithHelm("the Helm chart", () => {
   test.each([
+    ["no profile", {}, 4096, 2],
     ["scale: small", { set: { scale: "small" } }, 2048, 1],
     ["scale: medium", { set: { scale: "medium" } }, 4096, 2],
     ["scale: large", { set: { scale: "large" } }, 8192, 4],
-    ["scale: petabyte", { set: { scale: "petabyte" } }, 10240, 4],
+    ["scale: petabyte", { set: { scale: "petabyte" } }, 8192, 4],
   ])(
-    "%s gives each probe %s MiB, %s checks at a time of 1.5 GiB",
+    "%s gives each probe's browser runner %s MiB, %s checks at a time of 1.5 GiB",
     (_name, values, limitMb, atOnce) => {
-      const probes = renderProbes(values);
+      const runners = renderBrowserRunners(values);
 
-      expect(probes.length).toBeGreaterThan(0);
+      expect(runners.length).toBeGreaterThan(0);
 
-      for (const probe of probes) {
+      for (const probe of runners) {
         expect(probe).toEqual({
           where: probe.where,
           limitBytes: limitMb * MIB,
@@ -550,8 +552,8 @@ describeWithHelm("the Helm chart", () => {
     },
   );
 
-  test("a probe given settings that do not fit its limit is found by the same check", () => {
-    const [probe] = renderProbes({
+  test("a browser runner given settings that do not fit its limit is found by the same check", () => {
+    const [probe] = renderBrowserRunners({
       set: {
         scale: "medium",
         probes: {

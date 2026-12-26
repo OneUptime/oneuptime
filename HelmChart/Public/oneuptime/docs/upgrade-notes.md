@@ -92,6 +92,18 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   against the container's memory limit instead. If you imported the chart's
   Grafana dashboard by hand, import it again. The chart's own rules and the
   other metrics are as they were.
+- **Unreleased (after 18.7.0)** — **A probe's synthetic monitors run in a
+  container of their own.** Each pod of a probe has a second container,
+  `browser-runner`, for their browsers. Its memory limit decides how many
+  synthetic checks run at once, no longer the probe's: 4Gi for two at once
+  where you set nothing, or what your `scale` profile gives it. **If you raised
+  the memory limit in `probes.<key>.resources` to run more of them**, it counts
+  for both containers and as many run as before; set
+  `probes.<key>.browserRunner.resources` to give each its own. With `scale:
+  medium` and up the two together request what the probe did before. Without a
+  profile, and with `small`, each pod requests 100m CPU and 256Mi memory more.
+  A `ResourceQuota` on limits has to hold the limits of both. See
+  [Resources](configuration.md#resources).
 - **Unreleased (after 18.7.0)** — **A probe runs as user `65532`, no longer as
   root.** It still reads the files you give it from a Secret or a ConfigMap, a
   Kerberos ticket with `defaultMode: 0400` too: the chart sets the `fsGroup` of

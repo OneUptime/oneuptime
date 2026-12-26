@@ -48,7 +48,7 @@ tests:
             limits:
               memory: 2Gi
 
-  - it: gives the probe 4Gi, two synthetic checks of up to 1.5 GiB at a time (#12132)
+  - it: gives the probe 4Gi, and its browser runner 4Gi, two synthetic checks of up to 1.5 GiB at a time (#12132)
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -56,6 +56,14 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 4Gi
+      - equal:
+          path: spec.template.spec.containers[1].resources
           value:
             requests:
               cpu: 100m
@@ -419,6 +427,30 @@ tests:
           pattern: "\\nWARNING: some services run without a memory limit:\\n  - app: set app\\.resources\\.limits\\.memory\\n  - probes\\.one: set probes\\.one\\.resources\\.limits\\.memory\\n"
       - notMatchRegexRaw:
           pattern: "  - nginx: set nginx\\.resources\\.limits\\.memory"
+
+  - it: names a probe's browser runner whose resources were set without a memory limit
+    template: templates/NOTES.txt
+    set:
+      probes.one.browserRunner.resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+    asserts:
+      - matchRegexRaw:
+          pattern: "\\nWARNING: some services run without a memory limit:\\n  - probes\\.one\\.browserRunner: set probes\\.one\\.browserRunner\\.resources\\.limits\\.memory\\n"
+
+  - it: says nothing of a browser runner that is turned off
+    template: templates/NOTES.txt
+    set:
+      probes.one.browserRunner:
+        enabled: false
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "run without a memory limit"
 
   - it: says nothing of a service that is not running
     template: templates/NOTES.txt

@@ -96,7 +96,7 @@ La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 so
 
 ## Calcul de l'application
 
-Au-delà des bases de données, dimensionnez les charges de travail sans état. Tant que vous ne définissez pas leurs `resources`, chacune s'exécute avec **de petites requêtes et une limite de mémoire** : 4 Gi pour l'app et chaque sonde, 3 Gi pour les workers et le telemetry writer, et 2 Gi pour la passerelle d'entrée, sans limite de CPU. Ce que vous définissez dans les `resources` d'une charge de travail remplace tout cela : définissez donc ses requêtes et sa limite ensemble. Chacune s'exécute avec un réplica, sauf le telemetry writer, qui en a deux.
+Au-delà des bases de données, dimensionnez les charges de travail sans état. Tant que vous ne définissez pas leurs `resources`, chacune s'exécute avec **de petites requêtes et une limite de mémoire** : 4 Gi pour l'app, chaque sonde et son `browser-runner`, 3 Gi pour les workers et le telemetry writer, et 2 Gi pour la passerelle d'entrée, sans limite de CPU. Ce que vous définissez dans les `resources` d'une charge de travail remplace tout cela : définissez donc ses requêtes et sa limite ensemble. Chacune s'exécute avec un réplica, sauf le telemetry writer, qui en a deux.
 
 | Charge de travail | Clé des valeurs | Croît avec |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ Trouvez la quantité de télémétrie que vous envoyez par jour et la durée pen
 | --- | --- | --- | --- | --- | --- | --- |
 | Jusqu'à 7 Go | 15 jours | `small` | 50Gi, celui du profil | 25Gi, celui du profil | 2,0 CPU, 4,1 GiB | `docker-compose.yml` |
 | Jusqu'à 7 Go | 30 jours | `small` | 100Gi | 25Gi, celui du profil | 2,0 CPU, 4,1 GiB | `docker-compose.yml` |
-| Jusqu'à 30 Go | 15 jours | `medium` | 200Gi, celui du profil | 100Gi, celui du profil | 10,2 CPU, 20,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
-| Jusqu'à 30 Go | 30 jours | `medium` | 400Gi | 100Gi, celui du profil | 10,2 CPU, 20,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
-| Jusqu'à 30 Go | 90 jours | `medium` | 1200Gi | 100Gi, celui du profil | 10,2 CPU, 20,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
-| Jusqu'à 100 Go | 30 jours | `large` | 1Ti sur chacun des 2 shards, celui du profil | 500Gi, celui du profil | 44,5 CPU, 132,0 GiB | Aucun |
-| Jusqu'à 100 Go | 90 jours | `large` | 2Ti sur chacun des 2 shards | 500Gi, celui du profil | 44,5 CPU, 132,0 GiB | Aucun |
-| Jusqu'à 400 Go | 90 jours | `petabyte` | 4Ti sur chacun des 4 shards, celui du profil | 2Ti, celui du profil | 119,4 CPU, 349,0 GiB | Aucun |
+| Jusqu'à 30 Go | 15 jours | `medium` | 200Gi, celui du profil | 100Gi, celui du profil | 9,9 CPU, 19,8 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
+| Jusqu'à 30 Go | 30 jours | `medium` | 400Gi | 100Gi, celui du profil | 9,9 CPU, 19,8 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
+| Jusqu'à 30 Go | 90 jours | `medium` | 1200Gi | 100Gi, celui du profil | 9,9 CPU, 19,8 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
+| Jusqu'à 100 Go | 30 jours | `large` | 1Ti sur chacun des 2 shards, celui du profil | 500Gi, celui du profil | 44,3 CPU, 131,3 GiB | Aucun |
+| Jusqu'à 100 Go | 90 jours | `large` | 2Ti sur chacun des 2 shards | 500Gi, celui du profil | 44,3 CPU, 131,3 GiB | Aucun |
+| Jusqu'à 400 Go | 90 jours | `petabyte` | 4Ti sur chacun des 4 shards, celui du profil | 2Ti, celui du profil | 119,0 CPU, 348,0 GiB | Aucun |
 
 Les volumes de ClickHouse viennent de la [formule de stockage](#formule-de-stockage), pas d'une installation mesurée : surveillez votre propre disque et ajustez, comme le dit [Mesurer avant de s'engager](#mesurer-avant-de-sengager). Les lignes `large` et `petabyte` exigent `highAvailability: true` sur une nouvelle installation : ClickHouse s'exécute alors sur l'opérateur Altinity, avec les shards du profil et deux réplicas de chacun. Leurs volumes sont ceux de chaque réplica, définis avec `clickhouseOperator.altinity.persistence.size`, et ceux de PostgreSQL avec `postgresOperator.cnpg.persistence.size`.
 

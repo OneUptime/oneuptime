@@ -30,9 +30,8 @@ probes.<name>.browserRunner:
   enabled               false runs no runner: the probe's synthetic checks
                         then fail, saying no browser runner is configured.
   port                  where it listens, on 127.0.0.1 (4100).
-  maxRunsBeforeRecycle  checks it runs before it restarts itself with fresh
-                        browsers (the runner's own default, 50, when unset).
-  resources             the container's requests and limits.
+  resources             the container's requests and limits
+                        (oneuptime.probe.browserRunner.resources).
   containerSecurityContext
                         its securityContext, laid over the chart-wide
                         containerSecurityContext (or platform.preset's).
@@ -41,6 +40,28 @@ probes.<name>.browserRunner:
 {{- define "oneuptime.probe.browserRunner.enabled" -}}
 {{- $runner := default dict .Probe.browserRunner -}}
 {{- if or (not (hasKey $runner "enabled")) $runner.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+oneuptime.probe.browserRunner.resources: its requests and limits: what
+browserRunner.resources sets, or the scale profile's, or the stock ones. Its
+memory limit decides how many synthetic checks run at once. Up to 18.7.6 the
+browsers ran in the probe's own container, so whoever wanted more of them
+raised the limit in probes.<name>.resources: where browserRunner.resources is
+empty, a limit there that is higher counts here too.
+*/}}
+{{- define "oneuptime.probe.browserRunner.resources" -}}
+{{- $configured := (default dict .Probe.browserRunner).resources -}}
+{{- $resources := include "oneuptime.effectiveResources" (dict "Service" "browserRunner" "Configured" $configured "Values" .Root.Values) | fromYaml -}}
+{{- $probeLimit := ((.Probe.resources).limits).memory -}}
+{{- if and (not $configured) $probeLimit -}}
+{{- if gt (include "oneuptime.memoryToBytes" $probeLimit | int64) (include "oneuptime.memoryToBytes" $resources.limits.memory | int64) -}}
+{{- $_ := set $resources.limits "memory" $probeLimit -}}
+{{- end -}}
+{{- end -}}
+{{- if $resources -}}
+{{- toYaml $resources -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "oneuptime.probe.browserRunner.port" -}}
@@ -120,10 +141,6 @@ probe that sets none of its own (#12973).
       value: {{ include "oneuptime.probe.browserRunner.port" . | quote }}
     - name: PROBE_BROWSER_RUNNER_KEY_FILE
       value: "/run/oneuptime-browser-runner/key"
-    {{- if $runner.maxRunsBeforeRecycle }}
-    - name: MAX_RUNS_BEFORE_RECYCLE
-      value: {{ $runner.maxRunsBeforeRecycle | quote }}
-    {{- end }}
     # The probe runs as many checks at once as both of them take.
     {{- if $val.syntheticMonitorMaxConcurrency }}
     - name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
@@ -164,7 +181,7 @@ probe that sets none of its own (#12973).
     - name: browser-runner-key
       mountPath: /run/oneuptime-browser-runner
     {{- with include "oneuptime.trustedCa.entries" (dict "Root" $root "Kind" "volumeMount") }}{{ . | trim | nindent 4 }}{{- end }}
-  {{- $browserRunnerResources := include "oneuptime.effectiveResources" (dict "Service" "browserRunner" "Configured" $runner.resources "Values" $root.Values) | trim }}
+  {{- $browserRunnerResources := include "oneuptime.probe.browserRunner.resources" . | trim }}
   {{- if $browserRunnerResources }}
   resources:
     {{- $browserRunnerResources | nindent 4 }}
