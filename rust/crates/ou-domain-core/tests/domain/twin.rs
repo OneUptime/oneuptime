@@ -30,9 +30,9 @@ use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AccountChange, ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState,
     GlobalConfigStore, InMemoryCoreStore, LegacyChecklistCounts, MemberOnboardingState,
-    PasswordRehash, ProjectPlanLimits, ProjectRecord, ProjectStore, ProjectWelcomeChecklistRow,
-    ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord, UserStore,
-    UserTotpAuthenticator, WelcomeChecklistMutation,
+    PasswordRehash, ProfilePicture, ProjectPlanLimits, ProjectRecord, ProjectStore,
+    ProjectWelcomeChecklistRow, ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord,
+    UserStore, UserTotpAuthenticator, WelcomeChecklistMutation,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -1508,6 +1508,13 @@ impl UserStore for TwinStore {
             return self.memory.get_user(user_id).await;
         };
         Ok(pg.get_user(user_id).await?.map(|u| self.overlay_user(u)))
+    }
+
+    async fn profile_picture(&self, user_id: &str) -> Result<Option<ProfilePicture>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.profile_picture(user_id).await,
+            None => self.memory.profile_picture(user_id).await,
+        }
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {

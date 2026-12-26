@@ -113,7 +113,7 @@ pub use reauthentication::{
 pub use server_config::ServerSettings;
 
 pub use state::CloudEndpointName;
-pub use state::{AccountChange, BackupCodeSet};
+pub use state::{AccountChange, BackupCodeSet, ProfilePicture};
 pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, AutoImportRuleRecord,
     ChannelStore, CloudConnectionClient, CloudConnectionRecord, CloudEndpointSuggestion,
