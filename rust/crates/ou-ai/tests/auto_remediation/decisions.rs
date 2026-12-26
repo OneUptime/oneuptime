@@ -1,6 +1,6 @@
 //! What a person decided about a fix stands on the feed of its incident or alert, with who it was
 //! and in which chat, and the record's channels hear of it: an approval, the first of two, and
-//! the dismissal of a fix that ran in part.
+//! the dismissal of a fix that ran in part. The feed also says who let a fix be tried again.
 
 use std::sync::Arc;
 
@@ -215,6 +215,61 @@ impl<'a> Desk<'a> {
         .bind(runbook.map(|_| "Restart checkout"))
         .bind(commands)
         .bind(changes)
+        .fetch_one(&self.world.pool)
+        .await?)
+    }
+
+    /// A fix of `kind` whose run stopped before it did anything, for the rule or the round `name`,
+    /// on `cluster` or on a resource of the type `resource` when it is theirs.
+    async fn stopped_fix(
+        &self,
+        kind: &str,
+        name: Option<&str>,
+        cluster: Option<Uuid>,
+        resource: Option<&str>,
+        of_alert: bool,
+    ) -> TestResult<Uuid> {
+        Ok(sqlx::query_scalar(
+            r#"WITH run AS (
+                   INSERT INTO "AIRun" (version, "projectId", "runType", status, "attemptCount",
+                       "handedBackCount", "codeFixRecommendation", "triggeredByIncidentId",
+                       "triggeredByAlertId")
+                   VALUES (1, $1, CASE $4 WHEN 'Runbook' THEN 'RemediationPlan'
+                       ELSE 'RemediationExecution' END, 'Error', 1, 0, 'NotRecommended', $2, $3)
+                   RETURNING "_id"
+               )
+               INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId",
+                   "alertId", status, "executionMode", "suggestionType", "aiRunId",
+                   "ruleNameSnapshot", "kubernetesClusterId", "resourceType", "resourceId")
+               SELECT 1, $1, $2, $3, 'NoneApplicable', 'Suggest', $4, "_id", $5, $6, $7, $8
+                 FROM run
+               RETURNING "_id""#,
+        )
+        .bind(self.world.project_id)
+        .bind((!of_alert).then_some(self.world.incident_id))
+        .bind(of_alert.then_some(self.world.alert_id))
+        .bind(kind)
+        .bind(name)
+        .bind(cluster)
+        .bind(resource)
+        .bind(resource.map(|_| Uuid::new_v4()))
+        .fetch_one(&self.world.pool)
+        .await?)
+    }
+
+    /// `who` presses Try again on `fix`: how its new run stands.
+    async fn try_again(&self, fix: Uuid, who: &Somebody) -> TestResult<String> {
+        let path = "/api/auto-remediation/round-try-again";
+        let body = json!({ "suggestionId": fix });
+        let (status, _, answer) = self.server.post(path, body, &who.member).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let run = Uuid::parse_str(answer["runId"].as_str().unwrap_or_default())?;
+        Ok(sqlx::query_scalar(
+            r#"SELECT status FROM "AIRun"
+                WHERE "_id" = $1 AND "triggeredByAutoRemediationSuggestionId" = $2"#,
+        )
+        .bind(run)
+        .bind(fix)
         .fetch_one(&self.world.pool)
         .await?)
     }
@@ -545,6 +600,90 @@ async fn a_dismissal_says_who_dismissed_which_fix_and_from_where() -> TestResult
     );
     let heard = desk.hear(Place::Card, Dismiss, fix, &maya).await?;
     assert_eq!(heard, (vec![line.clone()], vec![line]));
+    Ok(())
+}
+
+/// Once somebody let a fix be tried again, the feed says who, which fix, and what it had not found
+/// before it stopped. The channels hear nothing of it, and it is tried again also when the feed
+/// takes no entry.
+#[tokio::test]
+async fn the_feed_says_who_let_which_fix_be_tried_again() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let desk = Desk::new(&world).await?;
+    let maya = desk.somebody("Maya Chen").await?;
+    let on_cluster = "AI remediation for cluster \"production\"";
+    let on_host = "AI remediation for Docker host \"web-1\" (round 2)";
+    for (kind, name, cluster, resource, source, found) in [
+        (
+            "CommandPlan",
+            Some("Restart *checkout*"),
+            None,
+            None,
+            "AI rule \"Restart \\*checkout\\*\"",
+            "found a fix",
+        ),
+        (
+            "McpToolCalls",
+            None,
+            None,
+            None,
+            "AI rule \"AI rule\"",
+            "found a fix",
+        ),
+        (
+            "Runbook",
+            Some("Checkout runbooks"),
+            None,
+            None,
+            "AI rule \"Checkout runbooks\"",
+            "picked a runbook",
+        ),
+        (
+            "CommandPlan",
+            Some(on_cluster),
+            Some(desk.cluster),
+            None,
+            on_cluster,
+            "found a fix",
+        ),
+        (
+            "CommandPlan",
+            Some(on_host),
+            None,
+            Some("DockerHost"),
+            on_host,
+            "found a fix",
+        ),
+    ] {
+        for of_alert in [false, true] {
+            let fix = desk
+                .stopped_fix(kind, name, cluster, resource, of_alert)
+                .await?;
+            let (entries, messages) = desk.said().await?;
+            assert_eq!(desk.try_again(fix, &maya).await?, "Queued");
+            let words = format!(
+                "⚡ Asked OneUptime AI to try **{source}** again: it stopped before it {found}."
+            );
+            let line = (desk.record(of_alert), words, Some(maya.member.id));
+            let (now, told) = desk.said().await?;
+            assert_eq!(now[entries.len()..], [line]);
+            assert_eq!(told, messages);
+            assert_eq!(desk.status(fix).await?, json!("Planning"));
+        }
+    }
+
+    sqlx::query(
+        r#"ALTER TABLE "IncidentFeed" ADD CONSTRAINT "takes_no_entry" CHECK (FALSE) NOT VALID"#,
+    )
+    .execute(&world.pool)
+    .await?;
+    let fix = desk
+        .stopped_fix("CommandPlan", Some("Restart checkout"), None, None, false)
+        .await?;
+    let said = desk.said().await?;
+    assert_eq!(desk.try_again(fix, &maya).await?, "Queued");
+    assert_eq!(desk.said().await?, said);
+    assert_eq!(desk.status(fix).await?, json!("Planning"));
     Ok(())
 }
 
