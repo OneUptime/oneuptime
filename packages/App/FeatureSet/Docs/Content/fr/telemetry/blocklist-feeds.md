@@ -61,10 +61,10 @@ La page du flux s'ouvre sur son secret, affiché une seule fois : OneUptime n'en
 L'URL d'un flux est `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, et la page du flux l'affiche remplie pour votre pare-feu. Avec `?comments=1`, la liste se présente ainsi :
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Un flux fournit les blocages actifs dont l'action est **Bloquer**. Il ne fournit jamais de défi, qu'un pare-feu ne sait pas faire, et un flux qui ne fournit que l'IPv4 ou que l'IPv6 laisse de côté les autres adresses. Le fichier nftables omet une adresse qu'une plage de la liste contient déjà, car nftables refuse les entrées qui se chevauchent dans un ensemble.

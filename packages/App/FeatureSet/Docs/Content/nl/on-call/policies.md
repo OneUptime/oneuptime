@@ -152,7 +152,7 @@ flowchart TB
 | **Wordt uitgevoerd** | De uitvoering roept op. OneUptime brengt haar elke minuut een stap verder. Een stap die even mislukt, bijvoorbeeld omdat de database niet bereikbaar was, wordt een minuut later opnieuw geprobeerd, daarna na 2 en 4 minuten, en daarna elke 5 minuten. |
 | **Uitvoering voltooid** | Iemand heeft bevestigd, het incident of de waarschuwing is opgelost, elke regel en herhaling is gebruikt, of het beleid is gearchiveerd. |
 | **Uitvoering voltooid - niemand gemeld** | De uitvoering is door elke regel gegaan zonder iemand op te roepen: meestal een schema waarin niemand dienst heeft, of een niveau zonder ontvangers. |
-| **Fout** | De uitvoering is mislukt: een stap mislukte op een manier die een nieuwe poging niet kan herstellen, zoals een verwijderde escalatieregel, of mislukte 10 pogingen achter elkaar, in ongeveer 37 minuten. **Statusbericht bekijken** zegt waarom. |
+| **Fout** | De uitvoering is mislukt: een stap mislukte 10 pogingen achter elkaar, in ongeveer 37 minuten, wat de reden ook was. **Statusbericht bekijken** zegt waarom. Een verwijderde escalatieregel beëindigt de uitvoering niet: de volgende regel roept op. |
 
 Uitvoeringslogboeken vind je op drie plekken:
 

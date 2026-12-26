@@ -69,6 +69,9 @@ Nooit vertraagd en nooit meegeteld:
 | Gezondheid van de instantie | Waarschuwingen over Postgres, Valkey en ClickHouse aan beheerders van de instantie |
 | Abonnees van statuspagina's | Elke e-mail die je statuspagina naar je eigen abonnees stuurt |
 | SLA-schendingen | Een incident waarvan u eigenaar bent dat de SLA-deadline voor reactie of oplossing niet haalt |
+| Beveiligingszaken | Een zaak met Kritiek, een stap die op uw goedkeuring wacht, een reactiedoel dat bijna wordt gemist, of is gemist |
+| Goedkeuring van openbare notities | Een openbare notitie die op uw goedkeuring wacht |
+| Cloudkostenrapporten | Elk rapport dat naar u of naar een team waar u in zit wordt gestuurd, met het bestand |
 
 Alleen e-mail is betrokken. Sms, telefoongesprekken, pushmeldingen, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost en webhooks worden meteen bezorgd, precies zoals voorheen — ook voor de meldingen waarvan de e-mail werd tegengehouden.
 

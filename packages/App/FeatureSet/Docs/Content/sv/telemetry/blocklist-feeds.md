@@ -61,10 +61,10 @@ Flödets sida öppnas med dess hemlighet, som visas bara en gång: OneUptime spa
 Ett flödes URL är `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, och flödets sida visar den ifylld för din brandvägg. Med `?comments=1` ser listan ut så här:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Ett flöde levererar de aktiva blockeringar vars åtgärd är **Blockera**. Det levererar aldrig en utmaning, som en brandvägg inte kan utföra, och ett flöde som levererar endast IPv4 eller endast IPv6 utelämnar de andra adresserna. Filen för nftables utelämnar en adress som ett intervall i listan redan täcker, eftersom nftables avvisar överlappande poster i ett set.

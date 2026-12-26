@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Hva det får med seg"]
         direction LR
-        label["Etikettregler"] --> oncall["Vaktregler"]
+        label["Etikettregler"] --> oncall["Vaktregler"] --> grouping["Grupperingsregler"]
     end
     subgraph page["Hva det starter"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Etterpå"]
         direction LR
-        grouping["Grupperingsregler"] --> reminder["Påminnelsesregler"]
+        reminder["Påminnelsesregler"]
     end
     shape --> more
     more --> page

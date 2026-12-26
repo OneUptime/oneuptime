@@ -180,7 +180,7 @@ Une alerte non envoyée indique pourquoi dans les **Journaux d'astreinte** de la
 
 Les Propriétaires du projet en sont informés une fois par e-mail, jusqu'à ce que le solde soit rechargé ou que le canal soit réactivé.
 
-Une alerte qui n'a pas pu atteindre le service de notification de OneUptime indique `Could not reach the Notification service to send this (ECONNREFUSED).`, avec le code de l'erreur réseau entre les parenthèses. Une alerte dont l'envoi ne s'est jamais terminé, par exemple parce qu'un serveur a redémarré pendant l'envoi, indique `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si l'envoi se termine finalement, son résultat remplace ce message.
+Une alerte dont l'envoi ne s'est jamais terminé, par exemple parce qu'un serveur a redémarré pendant l'envoi, indique `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si l'envoi se termine finalement, son résultat remplace ce message.
 
 Sur OneUptime Cloud, chaque SMS, appel, message WhatsApp et Telegram est payé sur le solde du projet dans **Paramètres du projet > Notifications > Canaux de notification** : son coût exact est débité du solde lorsque le fournisseur l'accepte, quel que soit le nombre de messages envoyés en même temps.
 

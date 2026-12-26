@@ -152,7 +152,7 @@ flowchart TB
 | **Wird ausgeführt** | Der Lauf alarmiert. OneUptime bringt ihn jede Minute einen Schritt weiter. Ein Schritt, der kurz fehlschlägt, etwa weil die Datenbank nicht erreichbar war, wird eine Minute später erneut versucht, dann nach 2 und 4 Minuten, danach alle 5 Minuten. |
 | **Ausführung abgeschlossen** | Jemand hat bestätigt, der Vorfall oder die Warnung wurde behoben, jede Regel und Wiederholung wurde genutzt, oder die Richtlinie wurde archiviert. |
 | **Ausführung abgeschlossen - niemand benachrichtigt** | Der Lauf ist durch jede Regel gegangen und hat niemanden alarmiert: meist ein Plan, in dem niemand Bereitschaft hat, oder eine Stufe ohne Empfänger. |
-| **Fehler** | Der Lauf ist fehlgeschlagen: Ein Schritt schlug so fehl, dass ein neuer Versuch es nicht beheben kann, etwa eine gelöschte Eskalationsregel, oder schlug 10 Versuche hintereinander fehl, über etwa 37 Minuten. **Statusmeldung anzeigen** sagt, warum. |
+| **Fehler** | Der Lauf ist fehlgeschlagen: Ein Schritt schlug 10 Versuche hintereinander fehl, über etwa 37 Minuten, gleich aus welchem Grund. **Statusmeldung anzeigen** sagt, warum. Eine gelöschte Eskalationsregel beendet den Lauf nicht: Die nächste Regel alarmiert. |
 
 Ausführungsprotokolle finden Sie an drei Stellen:
 

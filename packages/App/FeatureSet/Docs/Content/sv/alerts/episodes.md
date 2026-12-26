@@ -135,18 +135,18 @@ En episod går igenom dina larmtillstånd, samma lista som larm använder, och h
 
 ## Vem en episod larmar
 
-Ett larms egna jourpolicyer körs när det skapas, före grupperingen, oavsett om det ansluter till en episod eller inte. En episod lägger till sina egna:
+Ett nytt larm grupperas först. Dess egna jourpolicyer körs direkt därefter, oavsett om det ansluter till en episod eller inte. En episod lägger till sina egna:
 
 ```mermaid title="Ett larm som öppnar en episod larmar två gånger; ett som ansluter larmar en gång"
 flowchart TB
-    alert["Nytt larm"] --> own["Larmets egna<br/>policyer körs"]
-    own --> grouped{"Gruppering"}
-    grouped -->|"Öppnar en episod"| ep["Episodens policyer<br/>körs också"]
-    grouped -->|"Ansluter till en episod"| none["Inget mer körs"]
+    alert["Nytt larm"] --> grouped{"Gruppering"}
+    grouped -->|"Öppnar en episod"| ep["Episodens<br/>policyer körs"]
+    grouped -->|"Ansluter till en episod"| own["Larmets egna<br/>policyer körs"]
+    ep --> own
 ```
 
 - **En ny episod** kör regelns **Jourpolicyer**, plus de från varje matchande regel på fliken **Episodregler** under **Larm → Regler → Jourregler**.
-- **Ett larm som ansluter till en öppen episod** kör bara sina egna policyer. Episodens körs inte igen.
+- **Ett larm som ansluter till en öppen episod** kör bara sina egna policyer. Episodens körs inte igen. Med **Avisera om episoden i stället för varje larm** påslaget kör varken det eller larmet som öppnade episoden sina egna policyer: bara episoden larmar.
 - **Ett larm som väntar på fler larm** kör också bara sina egna policyer. När **Vänta på fler larm** är påslaget och regelns policyer är de enda som larmar, larmar ett ensamt larm ingen förrän tillräckligt många av dem pågår.
 - **Att svara på en episods larmanrop** bekräftar episoden, och därmed varje larm i den.
 

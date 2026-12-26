@@ -61,10 +61,10 @@ flowchart TB
 피드의 URL은 `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>` 이며, 피드 페이지에는 여러분의 방화벽에 맞게 채워진 URL이 표시됩니다. `?comments=1` 을 붙이면 목록은 다음과 같습니다.
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 피드는 작업이 **차단** 인 활성 차단을 제공합니다. 방화벽은 챌린지를 할 수 없으므로 챌린지는 절대 제공하지 않으며, IPv4만 또는 IPv6만 제공하는 피드는 다른 쪽 주소를 빼고 제공합니다. nftables는 한 세트에 겹치는 항목을 거부하므로, nftables 파일은 목록의 다른 범위에 이미 포함된 주소를 뺍니다.

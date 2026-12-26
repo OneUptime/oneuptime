@@ -61,10 +61,10 @@ De pagina van de feed opent met het geheim, dat één keer wordt getoond: OneUpt
 De URL van een feed is `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, en de pagina van de feed toont die ingevuld voor je firewall. Met `?comments=1` ziet de lijst er zo uit:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Een feed levert de actieve blokkeringen waarvan de actie **Blokkeren** is. Een challenge levert hij nooit, want dat kan een firewall niet, en een feed die alleen IPv4 of alleen IPv6 levert, laat de andere adressen weg. Het nftables-bestand laat een adres weg dat al in een bereik van de lijst valt, omdat nftables overlappende items in een set weigert.

@@ -69,6 +69,9 @@ flowchart TB
 | 執行個體健康狀態 | 寄給執行個體管理員的 Postgres、Valkey 與 ClickHouse 警告 |
 | 狀態頁面訂閱者 | 你的狀態頁面寄給你自己的訂閱者的每一封郵件 |
 | SLA 違約 | 您擁有的事件錯過了 SLA 回應或解決期限 |
+| 安全案件 | Critical 案件、等待您核准的步驟、即將錯過或已錯過的回應目標 |
+| 公開備註核准 | 等待您核准的公開備註 |
+| 雲端成本報告 | 傳送給您或您所在團隊的每份報告及其檔案 |
 
 只有郵件受影響。簡訊、電話、推播通知、WhatsApp、Telegram、Slack、Microsoft Teams、Mattermost 與 Webhook 都會立即送達，和以往完全相同，即使是郵件被暫緩的那些通知也一樣。
 

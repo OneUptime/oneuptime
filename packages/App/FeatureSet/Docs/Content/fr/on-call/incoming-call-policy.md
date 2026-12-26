@@ -31,7 +31,7 @@ flowchart TB
 | L'offre **Growth**, sur OneUptime Cloud | Un projet en a besoin pour sa propre configuration Twilio. |
 | Un serveur OneUptime que Twilio peut joindre, si vous l'hébergez vous-même | Twilio envoie chaque appel à `https://<your host>/notification/incoming-call/voice`, l'issue de chaque sonnerie à `https://<your host>/notification/incoming-call/dial-status/...`, et la fin d'un appel à `https://<your host>/notification/incoming-call/ended`. |
 | Les **SMS** activés dans le projet | Le numéro de chaque personne est vérifié par un code envoyé par SMS. |
-| Un numéro vérifié pour chaque personne | Une règle ne fait sonner que les personnes qui ont ajouté et vérifié un numéro pour les appels entrants dans le projet. |
+| Un numéro vérifié pour chaque personne | Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans le projet ou, à défaut, sur celui qu'elle a vérifié pour les appels d'astreinte. Elle ignore quiconque n'a ni l'un ni l'autre. |
 
 ## Configurer une politique
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Met l'appelant<br/>en relation
 ```
 
-Une règle est ignorée, sans rien faire sonner, quand personne ne peut être appelé pour elle à ce moment : son planning n'a personne d'astreinte, la personne n'a pas de numéro vérifié pour les appels entrants dans ce projet, ou elle n'est plus membre du projet. Quand aucune règle n'a quelqu'un à faire sonner, l'appelant entend le **Message lorsque personne n'est disponible**. Avec **Répondre aux appels** désactivé, une politique répond à chaque appel par « Sorry, this service is currently disabled. » et raccroche.
+Une règle est ignorée, sans rien faire sonner, quand personne ne peut être appelé pour elle à ce moment : son planning n'a personne d'astreinte, la personne n'a pas de numéro vérifié dans ce projet, ni pour les appels entrants ni pour les appels d'astreinte, ou elle n'est plus membre du projet. Quand aucune règle n'a quelqu'un à faire sonner, l'appelant entend le **Message lorsque personne n'est disponible**. Avec **Répondre aux appels** désactivé, une politique répond à chaque appel par « Sorry, this service is currently disabled. » et raccroche.
 
 OneUptime vérifie la signature de Twilio sur chaque requête avec l'Auth Token de la configuration Twilio, et refuse une requête qu'il ne peut pas vérifier.
 
@@ -151,7 +151,7 @@ Pour libérer un numéro, cliquez sur **Libérer le numéro** à côté de lui e
 
 ## Numéros des personnes d'astreinte
 
-Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans ce projet, et ignore quiconque n'en a pas. Chaque personne ajoute le sien :
+Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans ce projet. Une personne qui n'en a pas est appelée sur le numéro qu'elle a vérifié pour les appels d'astreinte, sous **Numéros de téléphone pour les notifications par appel**. Une personne qui n'a ni l'un ni l'autre est ignorée. Chaque personne ajoute le sien :
 
 :::steps
 1. Ouvrez **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**. **Alertes d'astreinte et appels** est une section du menu latéral qui commence repliée.
@@ -198,7 +198,7 @@ Chaque appel figure sur la page **Journaux d'appels** de la politique, sous **Ba
 | **Achevé** | Quelqu'un a décroché, et l'appelant a été mis en relation. |
 | **Pas de réponse** | Toutes les règles d'escalade ont été essayées et personne n'a décroché. L'appelant a entendu votre **Message en cas de non-réponse**. |
 | **L'appelant a raccroché** | L'appelant a raccroché avant que quelqu'un ne réponde. |
-| **Échec** | Personne n'a pu sonner : aucune règle d'escalade n'avait une personne d'astreinte avec un numéro vérifié pour les appels entrants (l'appelant a entendu votre **Message lorsque personne n'est disponible**), ou **Répondre aux appels** est désactivé. |
+| **Échec** | Personne n'a pu sonner : aucune règle d'escalade n'avait une personne d'astreinte avec un numéro vérifié pour les appels entrants ou les appels d'astreinte (l'appelant a entendu votre **Message lorsque personne n'est disponible**), ou **Répondre aux appels** est désactivé. |
 
 ## Appels manqués
 
@@ -269,7 +269,7 @@ Les messages d'une politique sont ses `greetingMessage`, `noAnswerMessage` et `n
 :::
 
 :::details L'appel est pris, mais personne ne sonne
-Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**, dans ce projet. Les règles ne font sonner que des membres du projet.
+Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants** ou, pour les appels d'astreinte, sous **Paramètres utilisateur** > **Méthodes de notification**, dans ce projet. Les règles ne font sonner que des membres du projet.
 :::
 
 :::details Un appelant a raccroché, et le journal d'appels ne le dit qu'un jour plus tard

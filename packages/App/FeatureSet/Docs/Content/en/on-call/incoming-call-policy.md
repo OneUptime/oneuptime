@@ -31,7 +31,7 @@ flowchart TB
 | The **Growth** plan, on OneUptime Cloud | A project needs it for its own Twilio configuration. |
 | A OneUptime server that Twilio can reach, if you host it yourself | Twilio sends every call to `https://<your host>/notification/incoming-call/voice`, how each ring ended to `https://<your host>/notification/incoming-call/dial-status/...`, and that a call is over to `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** on in the project | Each engineer's number is verified with a code sent by SMS. |
-| A verified number for each engineer | A rule rings only people who added and verified a number for incoming calls in the project. |
+| A verified number for each engineer | A rule rings a person on the number they verified for incoming calls in the project, or else on the one they verified for on-call calls. It skips anyone who has neither. |
 
 ## Set up a policy
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Puts the<br/>caller through
 ```
 
-A rule is skipped, without ringing anyone, when nobody can be rung for it right now: its schedule has nobody on call, the person has no verified number for incoming calls in this project, or they are no longer a member of the project. When no rule has anyone to ring, the caller hears the **No One Available Message**. A policy with **Answer Calls** off answers every call with "Sorry, this service is currently disabled." and hangs up.
+A rule is skipped, without ringing anyone, when nobody can be rung for it right now: its schedule has nobody on call, the person has no verified number in this project, neither for incoming calls nor for on-call calls, or they are no longer a member of the project. When no rule has anyone to ring, the caller hears the **No One Available Message**. A policy with **Answer Calls** off answers every call with "Sorry, this service is currently disabled." and hangs up.
 
 OneUptime checks Twilio's signature on every request with the Twilio config's Auth Token, and refuses a request it cannot verify.
 
@@ -151,7 +151,7 @@ To release a number, click **Release Number** next to it and confirm with **Rele
 
 ## Engineers' phone numbers
 
-A rule rings a person on the number they verified for incoming calls in this project, and skips anyone who has none. Each person adds their own:
+A rule rings a person on the number they verified for incoming calls in this project. Somebody who has none is rung on the number they verified for on-call calls, under **Phone Numbers for Call Notifications**. Somebody with neither is skipped. Each person adds their own:
 
 :::steps
 1. Open **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**. **Paging & Calls** is a section of the side menu that starts folded.
@@ -198,7 +198,7 @@ Every call is listed on the policy's **Call Logs** page, under **Basic** in its 
 | **Completed** | Somebody answered, and the caller was put through. |
 | **No Answer** | Every escalation rule was tried and nobody answered. The caller heard your **No Answer Message**. |
 | **Caller Hung Up** | The caller hung up before anybody answered. |
-| **Failed** | Nobody could be rung: no escalation rule had an on-call user with a verified incoming call number (the caller heard your **No One Available Message**), or the policy's **Answer Calls** is off. |
+| **Failed** | Nobody could be rung: no escalation rule had an on-call user with a verified number, for incoming calls or for on-call calls (the caller heard your **No One Available Message**), or the policy's **Answer Calls** is off. |
 
 ## Missed calls
 
@@ -269,7 +269,7 @@ A policy's messages are its `greetingMessage`, `noAnswerMessage` and `noOneAvail
 :::
 
 :::details The call is answered, but nobody is rung
-The call log says **Failed**. Check that the policy's **Answer Calls** is on, under **Settings**, that each rule's on-call schedule has somebody on call right now, and that the people the rules ring have a verified number under **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**, in this project. Rules ring members of the project only.
+The call log says **Failed**. Check that the policy's **Answer Calls** is on, under **Settings**, that each rule's on-call schedule has somebody on call right now, and that the people the rules ring have a verified number under **User Settings** > **Paging & Calls** > **Incoming Phone Numbers** or, for on-call calls, under **User Settings** > **Notification Methods**, in this project. Rules ring members of the project only.
 :::
 
 :::details A caller hung up, and the call log says so a day later

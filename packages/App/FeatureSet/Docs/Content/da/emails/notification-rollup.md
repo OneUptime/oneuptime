@@ -69,6 +69,9 @@ Aldrig forsinket og aldrig talt med:
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-mail, din statusside sender til dine egne abonnenter |
 | SLA-brud | En hændelse, du ejer, der overskrider sin SLA-frist for svar eller løsning |
+| Sikkerhedssager | En sag med Kritisk, et trin, der venter på din godkendelse, et responsmål, der er ved at blive overskredet eller er overskredet |
+| Godkendelse af offentlige noter | En offentlig note, der venter på din godkendelse |
+| Cloudomkostningsrapporter | Hver rapport, der sendes til dig eller til et team, du er med i, med dens fil |
 
 Kun e-mail er berørt. SMS, opkald, pushnotifikationer, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost og webhooks leveres med det samme, præcis som før — også for de notifikationer, hvis e-mail blev holdt tilbage.
 

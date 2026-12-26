@@ -69,6 +69,9 @@ Never delayed, and never counted:
 | Instance health                           | Postgres, Valkey and ClickHouse warnings to instance admins                                          |
 | Status page subscribers                   | Every email your status page sends to your own subscribers                                           |
 | SLA breaches                              | An incident you own missing its SLA response or resolution deadline                                  |
+| Security cases                            | A Critical case, a step waiting for your approval, a response target about to be missed or missed    |
+| Public note approval                      | A public note waiting for your approval                                                              |
+| Cloud cost reports                        | Each report sent to you or to a team you are on, with its file                                       |
 
 Only email is affected. SMS, phone calls, push notifications, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost and webhooks are delivered immediately, exactly as before, including for the notifications whose email was held back.
 

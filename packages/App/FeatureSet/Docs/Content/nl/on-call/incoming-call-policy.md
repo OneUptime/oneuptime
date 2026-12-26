@@ -31,7 +31,7 @@ flowchart TB
 | Het abonnement **Growth**, op OneUptime Cloud | Een project heeft het nodig voor een eigen Twilio-configuratie. |
 | Een OneUptime-server die Twilio kan bereiken, als u die zelf host | Twilio stuurt elk gesprek naar `https://<your host>/notification/incoming-call/voice`, hoe elke belpoging afliep naar `https://<your host>/notification/incoming-call/dial-status/...`, en dat een gesprek voorbij is naar `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** aan in het project | Het nummer van elke engineer wordt geverifieerd met een code die per sms wordt verstuurd. |
-| Een geverifieerd nummer voor elke engineer | Een regel laat alleen mensen overgaan die in het project een nummer voor inkomende oproepen hebben toegevoegd en geverifieerd. |
+| Een geverifieerd nummer voor elke engineer | Een regel laat een persoon overgaan op het nummer dat die persoon in het project voor inkomende oproepen heeft geverifieerd, of anders op het nummer dat die persoon voor bereikbaarheidsoproepen heeft geverifieerd. Wie geen van beide heeft, wordt overgeslagen. |
 
 ## Een beleid instellen
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Verbindt de<br/>beller door
 ```
 
-Een regel wordt overgeslagen, zonder iemand te laten overgaan, wanneer er op dit moment niemand voor kan worden gebeld: het schema ervan heeft niemand van dienst, de persoon heeft in dit project geen geverifieerd nummer voor inkomende oproepen, of is geen lid van het project meer. Heeft geen enkele regel iemand om te laten overgaan, dan hoort de beller het **Bericht bij niemand beschikbaar**. Staat **Gesprekken aannemen** uit, dan beantwoordt een beleid elk gesprek met "Sorry, this service is currently disabled." en hangt op.
+Een regel wordt overgeslagen, zonder iemand te laten overgaan, wanneer er op dit moment niemand voor kan worden gebeld: het schema ervan heeft niemand van dienst, de persoon heeft in dit project geen geverifieerd nummer, niet voor inkomende oproepen en ook niet voor bereikbaarheidsoproepen, of is geen lid van het project meer. Heeft geen enkele regel iemand om te laten overgaan, dan hoort de beller het **Bericht bij niemand beschikbaar**. Staat **Gesprekken aannemen** uit, dan beantwoordt een beleid elk gesprek met "Sorry, this service is currently disabled." en hangt op.
 
 OneUptime controleert de handtekening van Twilio bij elk verzoek met het Auth Token van de Twilio-configuratie, en weigert een verzoek dat het niet kan verifiëren.
 
@@ -151,7 +151,7 @@ Om een nummer vrij te geven, klikt u op **Nummer vrijgeven** ernaast en bevestig
 
 ## Telefoonnummers van engineers
 
-Een regel laat een persoon overgaan op het nummer dat die persoon in dit project voor inkomende oproepen heeft geverifieerd, en slaat iedereen over die er geen heeft. Iedereen voegt zijn eigen nummer toe:
+Een regel laat een persoon overgaan op het nummer dat die persoon in dit project voor inkomende oproepen heeft geverifieerd. Wie er geen heeft, wordt gebeld op het nummer dat voor bereikbaarheidsoproepen is geverifieerd, onder **Telefoonnummers voor oproepmeldingen**. Wie geen van beide heeft, wordt overgeslagen. Iedereen voegt zijn eigen nummer toe:
 
 :::steps
 1. Open **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**. **Oproepen en gesprekken** is een sectie van het zijmenu die ingeklapt begint.
@@ -198,7 +198,7 @@ Elk gesprek staat op de pagina **Belogboeken** van het beleid, onder **Basis** i
 | **Voltooid** | Iemand nam op, en de beller werd doorverbonden. |
 | **Geen antwoord** | Elke escalatieregel is geprobeerd en niemand nam op. De beller hoorde uw **Bericht bij geen antwoord**. |
 | **Beller heeft opgehangen** | De beller hing op voordat iemand opnam. |
-| **Mislukt** | Niemand kon worden gebeld: geen enkele escalatieregel had een dienstdoende gebruiker met een geverifieerd nummer voor inkomende oproepen (de beller hoorde uw **Bericht bij niemand beschikbaar**), of **Gesprekken aannemen** staat uit. |
+| **Mislukt** | Niemand kon worden gebeld: geen enkele escalatieregel had een dienstdoende gebruiker met een geverifieerd nummer voor inkomende oproepen of bereikbaarheidsoproepen (de beller hoorde uw **Bericht bij niemand beschikbaar**), of **Gesprekken aannemen** staat uit. |
 
 ## Gemiste oproepen
 
@@ -269,7 +269,7 @@ De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` 
 :::
 
 :::details Het gesprek wordt aangenomen, maar niemand wordt gebeld
-Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**, in dit project. Regels bellen alleen leden van het project.
+Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers** of, voor bereikbaarheidsoproepen, onder **Gebruikersinstellingen** > **Meldingsmethoden**, in dit project. Regels bellen alleen leden van het project.
 :::
 
 :::details Een beller hing op, en het belogboek zegt dat pas een dag later

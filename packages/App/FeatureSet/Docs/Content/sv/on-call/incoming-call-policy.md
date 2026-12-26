@@ -31,7 +31,7 @@ flowchart TB
 | Planen **Growth**, på OneUptime Cloud | Ett projekt behöver den för en egen Twilio-konfiguration. |
 | En OneUptime-server som Twilio kan nå, om du kör den själv | Twilio skickar varje samtal till `https://<your host>/notification/incoming-call/voice`, hur varje uppringning slutade till `https://<your host>/notification/incoming-call/dial-status/...`, och att ett samtal är över till `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** påslaget i projektet | Varje teknikers nummer verifieras med en kod som skickas via SMS. |
-| Ett verifierat nummer för varje tekniker | En regel ringer bara personer som har lagt till och verifierat ett nummer för inkommande samtal i projektet. |
+| Ett verifierat nummer för varje tekniker | En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i projektet, eller annars på det som personen har verifierat för joursamtal. Den hoppar över alla som inte har något av dem. |
 
 ## Ställ in en policy
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Kopplar fram<br/>uppringaren
 ```
 
-En regel hoppas över, utan att någon ringes upp, när ingen kan ringas för den just nu: dess schema har ingen med jour, personen har inget verifierat nummer för inkommande samtal i det här projektet, eller personen är inte längre medlem i projektet. När ingen regel har någon att ringa hör uppringaren **Meddelande om att ingen är tillgänglig**. Med **Besvara samtal** avstängt besvarar en policy varje samtal med "Sorry, this service is currently disabled." och lägger på.
+En regel hoppas över, utan att någon ringes upp, när ingen kan ringas för den just nu: dess schema har ingen med jour, personen har inget verifierat nummer i det här projektet, varken för inkommande samtal eller för joursamtal, eller personen är inte längre medlem i projektet. När ingen regel har någon att ringa hör uppringaren **Meddelande om att ingen är tillgänglig**. Med **Besvara samtal** avstängt besvarar en policy varje samtal med "Sorry, this service is currently disabled." och lägger på.
 
 OneUptime kontrollerar Twilios signatur på varje förfrågan med Twilio-konfigurationens Auth Token och avvisar en förfrågan som den inte kan verifiera.
 
@@ -151,7 +151,7 @@ För att frigöra ett nummer klickar du på **Frigör nummer** bredvid det och b
 
 ## Teknikernas telefonnummer
 
-En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i det här projektet, och hoppar över alla som inte har något. Varje person lägger till sitt eget:
+En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i det här projektet. Den som inte har något rings upp på det nummer som personen har verifierat för joursamtal, under **Telefonnummer för samtalsaviseringar**. Den som inte har något av dem hoppas över. Varje person lägger till sitt eget:
 
 :::steps
 1. Öppna **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**. **Jourlarm och samtal** är ett avsnitt i sidomenyn som börjar hopfällt.
@@ -198,7 +198,7 @@ Varje samtal visas på policyns sida **Samtalsloggar**, under **Grundläggande**
 | **Slutförd** | Någon svarade, och uppringaren kopplades fram. |
 | **Inget svar** | Alla eskaleringsregler provades och ingen svarade. Uppringaren hörde ditt **Meddelande vid inget svar**. |
 | **Den som ringde lade på** | Uppringaren lade på innan någon svarade. |
-| **Misslyckades** | Ingen kunde ringas upp: ingen eskaleringsregel hade en användare med jour och ett verifierat nummer för inkommande samtal (uppringaren hörde ditt **Meddelande om att ingen är tillgänglig**), eller så är **Besvara samtal** avstängt. |
+| **Misslyckades** | Ingen kunde ringas upp: ingen eskaleringsregel hade en användare med jour och ett verifierat nummer för inkommande samtal eller joursamtal (uppringaren hörde ditt **Meddelande om att ingen är tillgänglig**), eller så är **Besvara samtal** avstängt. |
 
 ## Missade samtal
 
@@ -269,7 +269,7 @@ En policys meddelanden är dess `greetingMessage`, `noAnswerMessage` och `noOneA
 :::
 
 :::details Samtalet besvaras, men ingen ringes upp
-Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**, i det här projektet. Regler ringer bara medlemmar i projektet.
+Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer** eller, för joursamtal, under **Användarinställningar** > **Aviseringsmetoder**, i det här projektet. Regler ringer bara medlemmar i projektet.
 :::
 
 :::details En uppringare lade på, och samtalsloggen säger det först en dag senare

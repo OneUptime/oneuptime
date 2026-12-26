@@ -31,7 +31,7 @@ flowchart TB
 | O plano **Growth**, no OneUptime Cloud | Um projeto precisa dele para ter uma configuração do Twilio própria. |
 | Um servidor do OneUptime que o Twilio consiga alcançar, se você o hospeda | O Twilio envia cada chamada para `https://<your host>/notification/incoming-call/voice`, o resultado de cada toque para `https://<your host>/notification/incoming-call/dial-status/...`, e o fim de uma chamada para `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** ligado no projeto | O número de cada pessoa é verificado com um código enviado por SMS. |
-| Um número verificado para cada pessoa | Uma regra só faz tocar quem adicionou e verificou um número para chamadas recebidas no projeto. |
+| Um número verificado para cada pessoa | Uma regra faz tocar uma pessoa no número que ela verificou para chamadas recebidas no projeto ou, se não tiver nenhum, no que ela verificou para chamadas de plantão. Ela pula quem não tem nenhum dos dois. |
 
 ## Configure uma política
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Transfere<br/>a chamada
 ```
 
-Uma regra é pulada, sem tocar para ninguém, quando agora não há ninguém para chamar por ela: o agendamento dela não tem ninguém de plantão, a pessoa não tem um número verificado para chamadas recebidas neste projeto ou não é mais membro do projeto. Quando nenhuma regra tem alguém para tocar, quem liga ouve a **Mensagem de Ninguém Disponível**. Com **Atender chamadas** desligado, uma política responde a toda chamada com "Sorry, this service is currently disabled." e desliga.
+Uma regra é pulada, sem tocar para ninguém, quando agora não há ninguém para chamar por ela: o agendamento dela não tem ninguém de plantão, a pessoa não tem um número verificado neste projeto, nem para chamadas recebidas nem para chamadas de plantão, ou não é mais membro do projeto. Quando nenhuma regra tem alguém para tocar, quem liga ouve a **Mensagem de Ninguém Disponível**. Com **Atender chamadas** desligado, uma política responde a toda chamada com "Sorry, this service is currently disabled." e desliga.
 
 O OneUptime confere a assinatura do Twilio em cada requisição com o Auth Token da configuração do Twilio, e recusa uma requisição que não consegue verificar.
 
@@ -151,7 +151,7 @@ Para liberar um número, clique em **Liberar número** ao lado dele e confirme c
 
 ## Números das pessoas de plantão
 
-Uma regra faz tocar uma pessoa no número que ela verificou para chamadas recebidas neste projeto, e pula quem não tem nenhum. Cada pessoa adiciona o seu:
+Uma regra faz tocar uma pessoa no número que ela verificou para chamadas recebidas neste projeto. Quem não tem nenhum é chamado no número que verificou para chamadas de plantão, em **Números de telefone para notificações por chamada**. Quem não tem nenhum dos dois é pulado. Cada pessoa adiciona o seu:
 
 :::steps
 1. Abra **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos**. **Acionamentos e chamadas** é uma seção do menu lateral que começa recolhida.
@@ -198,7 +198,7 @@ Toda chamada aparece na página **Registros de chamadas** da política, em **Bá
 | **Concluído** | Alguém atendeu, e a chamada foi transferida. |
 | **Sem Resposta** | Todas as regras de escalonamento foram tentadas e ninguém atendeu. Quem ligou ouviu a sua **Mensagem de Sem Resposta**. |
 | **Quem ligou desligou** | Quem ligou desligou antes que alguém atendesse. |
-| **Falhou** | Não foi possível tocar para ninguém: nenhuma regra de escalonamento tinha uma pessoa de plantão com um número verificado para chamadas recebidas (quem ligou ouviu a sua **Mensagem de Ninguém Disponível**), ou **Atender chamadas** está desligado. |
+| **Falhou** | Não foi possível tocar para ninguém: nenhuma regra de escalonamento tinha uma pessoa de plantão com um número verificado para chamadas recebidas ou de plantão (quem ligou ouviu a sua **Mensagem de Ninguém Disponível**), ou **Atender chamadas** está desligado. |
 
 ## Chamadas perdidas
 
@@ -269,7 +269,7 @@ As mensagens de uma política são os campos `greetingMessage`, `noAnswerMessage
 :::
 
 :::details A chamada é atendida, mas ninguém toca
-O registro de chamadas mostra **Falhou**. Confira se **Atender chamadas** está ligado nas **Configurações** da política, se o agendamento de plantão de cada regra tem alguém de plantão agora e se as pessoas que as regras fazem tocar têm um número verificado em **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos**, neste projeto. As regras só fazem tocar membros do projeto.
+O registro de chamadas mostra **Falhou**. Confira se **Atender chamadas** está ligado nas **Configurações** da política, se o agendamento de plantão de cada regra tem alguém de plantão agora e se as pessoas que as regras fazem tocar têm um número verificado em **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos** ou, para chamadas de plantão, em **Configurações do usuário** > **Métodos de notificação**, neste projeto. As regras só fazem tocar membros do projeto.
 :::
 
 :::details Quem ligou desligou, e o registro de chamadas só mostra isso um dia depois

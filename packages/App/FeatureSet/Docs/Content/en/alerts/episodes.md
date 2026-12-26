@@ -135,18 +135,18 @@ An episode moves through your alert states, the same list alerts use, and has it
 
 ## Who an episode pages
 
-An alert's own on-call policies run when it is created, before grouping, whether or not it joins an episode. An episode adds its own:
+A new alert is grouped first. Its own on-call policies run right after, whether or not it joins an episode. An episode adds its own:
 
 ```mermaid title="An alert that opens an episode pages twice; one that joins pages once"
 flowchart TB
-    alert["New alert"] --> own["The alert's own<br/>policies run"]
-    own --> grouped{"Grouping"}
-    grouped -->|"Opens an episode"| ep["The episode's<br/>policies run too"]
-    grouped -->|"Joins an episode"| none["Nothing more runs"]
+    alert["New alert"] --> grouped{"Grouping"}
+    grouped -->|"Opens an episode"| ep["The episode's<br/>policies run"]
+    grouped -->|"Joins an episode"| own["The alert's own<br/>policies run"]
+    ep --> own
 ```
 
 - **A new episode** runs the rule's **On-Call Policies**, plus those of any matching rule on the **Episode Rules** tab of **Alerts → Rules → On-Call Rules**.
-- **An alert joining an open episode** runs only its own policies. The episode's do not run again.
+- **An alert joining an open episode** runs only its own policies. The episode's do not run again. With **Notify on episode instead of each alert** on, neither it nor the alert that opened the episode runs its own policies: only the episode pages.
 - **An alert waiting for more alerts** runs only its own policies too. When **Wait for more alerts** is on and the rule's policies are the only ones that page, a lone alert pages nobody until enough of them are ongoing.
 - **Answering an episode's page** acknowledges the episode, and with it every alert in it.
 

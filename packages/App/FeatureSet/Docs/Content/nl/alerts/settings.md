@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Wat ze meekrijgt"]
         direction LR
-        label["Labelregels"] --> oncall["Bereikbaarheidsregels"]
+        label["Labelregels"] --> oncall["Bereikbaarheidsregels"] --> grouping["Groeperingsregels"]
     end
     subgraph page["Wat ze start"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Daarna"]
         direction LR
-        grouping["Groeperingsregels"] --> reminder["Herinneringsregels"]
+        reminder["Herinneringsregels"]
     end
     shape --> more
     more --> page
