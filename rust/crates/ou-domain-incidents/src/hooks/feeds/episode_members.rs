@@ -596,26 +596,23 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let (ep_col, rec_col, member_table, limit_col, owners_notified_col, noun) =
-            if self.is_incident {
-                (
-                    "incidentEpisodeId",
-                    "incidentId",
-                    "IncidentEpisodeMember",
-                    "limitIncidentsToOneEpisode",
-                    "isOwnerNotifiedOfIncidentAdded",
-                    "incident",
-                )
-            } else {
-                (
-                    "alertEpisodeId",
-                    "alertId",
-                    "AlertEpisodeMember",
-                    "limitAlertsToOneEpisode",
-                    "isOwnerNotifiedOfAlertAdded",
-                    "alert",
-                )
-            };
+        let (ep_col, rec_col, member_table, limit_col, noun) = if self.is_incident {
+            (
+                "incidentEpisodeId",
+                "incidentId",
+                "IncidentEpisodeMember",
+                "limitIncidentsToOneEpisode",
+                "incident",
+            )
+        } else {
+            (
+                "alertEpisodeId",
+                "alertId",
+                "AlertEpisodeMember",
+                "limitAlertsToOneEpisode",
+                "alert",
+            )
+        };
 
         if !is_set(&create_by.data, "addedAt") {
             create_by
@@ -692,23 +689,6 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                 create_by
                     .data
                     .insert("isFirstMembership".to_string(), Value::Bool(!in_other));
-            }
-            if !is_set(&create_by.data, owners_notified_col) {
-                let any_member: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    r#"SELECT EXISTS(
-                           SELECT 1 FROM "{member_table}"
-                           WHERE "{ep_col}" = $1 AND "deletedAt" IS NULL
-                       )"#
-                )))
-                .bind(ep_uuid)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-                if !any_member {
-                    create_by
-                        .data
-                        .insert(owners_notified_col.to_string(), Value::Bool(true));
-                }
             }
         }
 
