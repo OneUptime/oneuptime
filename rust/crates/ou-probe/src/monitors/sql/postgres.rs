@@ -158,7 +158,7 @@ impl PgSession {
             let query = sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false);
             let mut stream = connection.fetch(query);
             while let Some(row) = stream.try_next().await? {
-                if let Err(refused) = rows.push(|| pg_row(&row)) {
+                if let Err(refused) = rows.push(row.len(), || pg_row(&row)) {
                     return Ok::<_, sqlx::Error>(Err(refused));
                 }
             }
