@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | Ontvangt al het verkeer op poort 80 en 443 en stuurt het door naar de app. Levert HTTPS als OneUptime het certificaat beheert. |
 | `app` | `oneuptime/app` | Het dashboard, de API, statuspagina's, de opname van telemetrie en de achtergrondworkers. |
 | `probe-1` | `oneuptime/probe` | Een globale sonde die de controles van uw monitors uitvoert. Hij gebruikt het netwerk van de host. |
-| `browser-runner` | `oneuptime/browser-runner` | De browsers waarin `probe-1` synthetische monitors uitvoert: Chromium en Firefox. Alleen `probe-1` kan erbij. Een sonde die u zelf draait, heeft een eigen exemplaar nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | De browsers waarin `probe-1` synthetische monitors uitvoert: Chromium en Firefox. Alleen `probe-1` kan erbij. Een sonde die u zelf draait, heeft een eigen exemplaar nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren). |
 | `global-runner` | `oneuptime/runner` | De meegeleverde globale Runner, die de JavaScript-stappen van runbooks en de codecorrecties van OneUptime AI voor elk project uitvoert. |
 | `postgres` | `postgres:17` | Configuratie en status: monitors, incidenten, gebruikers. Opgeslagen in het volume `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetrie: logs, metrics, traces en exceptions. Opgeslagen in het volume `clickhouse`. |

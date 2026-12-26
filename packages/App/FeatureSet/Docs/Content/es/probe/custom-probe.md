@@ -375,7 +375,7 @@ Cuando una sonda se queda una versión principal o más por detrás de OneUptime
 
 Cada solicitud que envía la sonda lleva su ID y su clave, la versión que ejecuta y lo que sabe hacer, y una vez por minuto se comunica, enviando las direcciones por las que se conoce a sí misma y lo que ha fallado en ella desde su última comunicación. No se envía nada más sobre su red, aparte de los resultados de sus comprobaciones y lo que dicen sus advertencias y errores.
 
-Cada solicitud nombra además la sonda y su versión en la cabecera `User-Agent`, por ejemplo `OneUptime-Probe/19.0.0`. Un firewall delante de un OneUptime autoalojado puede dejar pasar las sondas por ese nombre: consulte [Deja pasar las sondas, los agentes y la CLI por un firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Cada solicitud nombra además la sonda y su versión en la cabecera `User-Agent`, por ejemplo `OneUptime-Probe/19.0.0`. Un firewall delante de un OneUptime autoalojado puede dejar pasar las sondas por ese nombre: consulte [Deja pasar las sondas, los agentes y la CLI por un firewall](/docs/installation/docker-compose#deja-pasar-las-sondas-los-agentes-y-la-cli-por-un-firewall).
 
 | Campo | Se envía | Qué hace OneUptime con él |
 | --- | --- | --- |

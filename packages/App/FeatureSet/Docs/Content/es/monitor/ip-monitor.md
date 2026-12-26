@@ -145,7 +145,7 @@ La dirección, o un cortafuegos delante de ella, no responde a las solicitudes d
 :::
 
 :::details Ninguna sonda puede comprobar este monitor
-Ninguna de sus sondas puede enviar pings, y la dirección tampoco responde en el puerto TCP `80`, así que nada dice si está en línea. El estado del monitor sigue siendo el último registrado, y a los 15 minutos se avisa a sus propietarios. La página de la sonda dice, en **Autocomprobaciones**, por qué no puede enviar pings. Ejecute el monitor en una sonda que pueda, o devuélvale a esta sus pings: vea [qué necesita una sonda para enviar pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Ninguna de sus sondas puede enviar pings, y la dirección tampoco responde en el puerto TCP `80`, así que nada dice si está en línea. El estado del monitor sigue siendo el último registrado, y a los 15 minutos se avisa a sus propietarios. La página de la sonda dice, en **Autocomprobaciones**, por qué no puede enviar pings. Ejecute el monitor en una sonda que pueda, o devuélvale a esta sus pings: vea [qué necesita una sonda para enviar pings](/docs/probe/custom-probe#qué-necesita-una-sonda-para-hacer-ping).
 :::
 
 :::details Una dirección IPv6 siempre falla

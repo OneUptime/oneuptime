@@ -187,7 +187,7 @@ Sécurité des données échantillonne les bases de données PostgreSQL, MySQL e
 - **Depuis les workers de OneUptime.** Dans les **Paramètres** du magasin de données, réglez **Chaîne de connexion** sur une chaîne qui ne peut que lire, comme `postgresql://reader:password@db.internal:5432/app`, ou `https://reader:password@search.internal:9200` pour un cluster de recherche. Elle est chiffrée au repos et jamais renvoyée par l'API. Donnez-lui un utilisateur qui peut lire et rien d'autre. Sur OneUptime Cloud, les workers n'atteignent que des adresses sur Internet.
 - **Depuis une sonde dans votre réseau.** Choisissez la sonde sous **Analyser depuis la sonde**, et saisissez dans **Variable de connexion de la sonde** le nom de la variable d'environnement de cette sonde qui contient la chaîne de connexion. La sonde lit le magasin de données depuis votre réseau et ne renvoie que ce qu'elle a trouvé : la chaîne de connexion n'atteint jamais OneUptime. Voir [Sondes personnalisées](/docs/probe/custom-probe) pour exécuter une sonde. Une sonde d'une version antérieure ne reçoit que des bases de données : mettez-la à jour pour qu'elle analyse un cluster de recherche.
 
-Une chaîne de connexion PostgreSQL ou MySQL demande TLS et dit ce qui est vérifié, comme pour Observabilité des données : voir [TLS vers PostgreSQL, Redshift et MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+Une chaîne de connexion PostgreSQL ou MySQL demande TLS et dit ce qui est vérifié, comme pour Observabilité des données : voir [TLS vers PostgreSQL, Redshift et MySQL](/docs/data-observability/connect#tls-vers-postgresql-redshift-et-mysql).
 
 ### La chaîne de connexion d'un cluster de recherche
 

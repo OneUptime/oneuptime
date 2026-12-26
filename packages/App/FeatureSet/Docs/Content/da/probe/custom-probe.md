@@ -375,7 +375,7 @@ Når en sonde kommer en hovedversion eller mere bagud for OneUptime, får dens e
 
 Hver forespørgsel, sonden sender, har dens ID og nøgle, den udgivelse, den kører, og hvad den kan, og én gang i minuttet melder den sig med de adresser, den kender sig selv ved, og hvad der er gået galt på den, siden den sidst meldte sig. Intet andet om dit netværk sendes ud over resultaterne af dens tjek, og hvad dens advarsler og fejl siger.
 
-Hver anmodning nævner også sonden og dens udgivelse i headeren `User-Agent`, såsom `OneUptime-Probe/19.0.0`. En firewall foran en selvhostet OneUptime kan lade sonder komme igennem på det navn: se [Lad sonder, agenter og CLI'en komme gennem en firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Hver anmodning nævner også sonden og dens udgivelse i headeren `User-Agent`, såsom `OneUptime-Probe/19.0.0`. En firewall foran en selvhostet OneUptime kan lade sonder komme igennem på det navn: se [Lad sonder, agenter og CLI'en komme gennem en firewall](/docs/installation/docker-compose#lad-sonder-agenter-og-clien-komme-gennem-en-firewall).
 
 | Felt | Sendes | Hvad OneUptime gør med det |
 | --- | --- | --- |

@@ -145,7 +145,7 @@ Die Adresse oder eine Firewall davor beantwortet keine ICMP-Echo-Anfragen der So
 :::
 
 :::details Keine Sonde kann diesen Monitor prüfen
-Keine seiner Sonden kann Pings senden, und die Adresse antwortet auch auf TCP-Port `80` nicht, daher sagt nichts, ob sie erreichbar ist. Der Status des Monitors bleibt der zuletzt aufgezeichnete, und nach 15 Minuten werden seine Eigentümer benachrichtigt. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum sie nicht pingen kann. Führen Sie den Monitor auf einer Sonde aus, die es kann, oder geben Sie dieser ihre Pings zurück: siehe [was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Keine seiner Sonden kann Pings senden, und die Adresse antwortet auch auf TCP-Port `80` nicht, daher sagt nichts, ob sie erreichbar ist. Der Status des Monitors bleibt der zuletzt aufgezeichnete, und nach 15 Minuten werden seine Eigentümer benachrichtigt. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum sie nicht pingen kann. Führen Sie den Monitor auf einer Sonde aus, die es kann, oder geben Sie dieser ihre Pings zurück: siehe [was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#was-eine-sonde-zum-pingen-braucht).
 :::
 
 :::details Eine IPv6-Adresse schlägt immer fehl

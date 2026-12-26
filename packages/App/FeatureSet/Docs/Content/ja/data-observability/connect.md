@@ -173,7 +173,7 @@ OneUptime が TLS を使うかどうか、何を確認するかは、接続文�
 | `sslmode=disable` | `ssl-mode=DISABLED` | TLS なしで接続します。 |
 | どれも指定しない | どれも指定しない | データベースが TLS に対応していれば、どの証明書でも TLS を使い、対応していなければ TLS なしで接続します。 |
 
-公的な認証局が署名した証明書は信頼されます。自分の認証局が署名した証明書の場合は、プローブ経由で接続し、認証局の証明書が入ったファイルをプローブ上のパスで指定します。PostgreSQL や Redshift の文字列には `sslrootcert=/path/to/ca.pem` を、MySQL の文字列には `ssl-ca=/path/to/ca.pem` を加えます。OneUptime を自分で運用している場合は、代わりにすべての接続についてまとめて[独自の認証局を信頼する](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority)こともできます。
+公的な認証局が署名した証明書は信頼されます。自分の認証局が署名した証明書の場合は、プローブ経由で接続し、認証局の証明書が入ったファイルをプローブ上のパスで指定します。PostgreSQL や Redshift の文字列には `sslrootcert=/path/to/ca.pem` を、MySQL の文字列には `ssl-ca=/path/to/ca.pem` を加えます。OneUptime を自分で運用している場合は、代わりにすべての接続についてまとめて[独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する)こともできます。
 
 ## 読み取る内容と頻度
 
