@@ -11,6 +11,7 @@ use ou_app::AppServer;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
+use ou_probe::agentless::AgentlessCoordinator;
 use ou_probe::client::ProbeApiClient;
 use ou_probe::config::ProbeConfig;
 use ou_probe::host::otlp::{build_host_otlp_metrics, HostLoadAverageSnapshot, HostMetricsSnapshot};
@@ -24,9 +25,12 @@ use ou_probe::openstack::otlp::{
 };
 use ou_probe::openstack::types::{
     OpenStackApiCheckResult, OpenStackApiServiceResult, OpenStackApiTokenResult,
-    OpenStackCheckFault, OpenStackCheckReport, OpenStackCollectionReport, OpenStackLifecycleRun,
+    OpenStackCheckFault, OpenStackCheckReport, OpenStackCollectionReport,
+    OpenStackConnectionTestReport, OpenStackConnectionTestSummary, OpenStackLifecycleRun,
     OpenStackLifecycleStepResult, OpenStackServiceType,
 };
+use ou_probe::pending_work::ProbePendingWorkGate;
+use ou_probe::server_busy::ServerBusyTracker;
 use ou_probe::storage_array::otlp::StorageArrayOtlpResource;
 use ou_probe::storage_array::types::StorageArrayCollectionReport;
 use ou_probe::vmware::inventory::{
@@ -61,6 +65,7 @@ struct Site {
     project: Uuid,
     probe_id: Uuid,
     probe: ProbeApiClient,
+    of_the_probe: ProbeConfig,
     monitors: AlertingMonitors,
     worker: Composition,
     _serving: JoinHandle<()>,
@@ -115,11 +120,13 @@ impl Site {
             ("PROBE_ID", probe_id.to_string()),
             ("PROBE_KEY", key),
         ]);
+        let of_the_probe = ProbeConfig::from_env(&of_the_probe, None)?;
         Ok(Some(Self {
             clickhouse,
             project,
             probe_id,
-            probe: ProbeApiClient::new(&ProbeConfig::from_env(&of_the_probe, None)?)?,
+            probe: ProbeApiClient::new(&of_the_probe)?,
+            of_the_probe,
             monitors: AlertingMonitors::of(&pool, project).await?,
             worker: composition(&services, &settings).await?,
             pool,
@@ -137,7 +144,11 @@ impl Site {
             "collectionProbeId": self.probe_id,
             "collectionSettingsVersion": SETTINGS,
         });
-        let columns = with(columns, collected);
+        self.insert(table, with(columns, collected)).await
+    }
+
+    /// A record of the project's.
+    async fn insert(&self, table: &str, columns: Value) -> TestResult<Uuid> {
         let names = columns.as_object().into_iter().flat_map(Map::keys);
         let names: Vec<String> = names.map(|name| format!(r#""{name}""#)).collect();
         let names = names.join(", ");
@@ -724,5 +735,125 @@ fn what_a_clouds_checks_find_is_on_its_page_in_its_charts_and_with_its_monitors(
             assert_eq!(site.alerts_of(monitor).await?, [name]);
         }
         Ok(())
+    })
+}
+
+/// A test of a connection ends with what the probe found, whatever kind of record it is for
+/// (#18021).
+#[test]
+fn a_connection_test_ends_with_what_the_probe_found() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(site) = Site::open().await? else {
+            return Ok(());
+        };
+        // The probe never connects to its own machine, and says so of each of them.
+        let its_own = "https://127.0.0.1:1";
+        let secret = ou_crypto::encrypt("a-secret", ENCRYPTION_SECRET);
+        let cloud = json!({
+            "authUrl": its_own,
+            "credentialKind": "applicationCredential",
+            "applicationCredentialId": "reader",
+            "credentialSecret": secret,
+            "probeId": site.probe_id,
+        });
+        let tests = [
+            (
+                "HostConnectionTest",
+                "ProtocolError",
+                json!({
+                    "protocol": "SSH", "address": "127.0.0.1", "port": 1,
+                    "authMethod": "Password", "username": "reader", "password": secret,
+                }),
+            ),
+            (
+                "VMwareVCenterConnectionTest",
+                "InvalidAddress",
+                json!({
+                    "vcenterUrl": its_own, "vcenterUsername": "reader", "vcenterPassword": secret,
+                }),
+            ),
+            (
+                "XcpNgConnectionTest",
+                "InvalidAddress",
+                json!({
+                    "connectionType": "XenOrchestra", "address": its_own, "openMetricsSecret": secret,
+                }),
+            ),
+            (
+                "StorageArrayConnectionTest",
+                "InvalidAddress",
+                json!({ "address": its_own, "username": "reader", "password": secret }),
+            ),
+            (
+                "OpenStackCloudConnectionTest",
+                "InvalidAddress",
+                cloud.clone(),
+            ),
+        ];
+        for (table, _, columns) in &tests {
+            let of_the_probe = json!({ "probeId": site.probe_id });
+            site.insert(table, with(columns.clone(), of_the_probe))
+                .await?;
+        }
+
+        let probe = AgentlessCoordinator::new(
+            site.of_the_probe.clone(),
+            site.probe.clone(),
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+        let now = u64::try_from(Utc::now().timestamp_millis())?;
+        assert_eq!(probe.poll_host_work_once(now).await?, 1);
+        assert_eq!(probe.poll_vmware_work_once(now).await?, 1);
+        assert_eq!(probe.poll_xcp_ng_work_once(now).await?, 1);
+        assert_eq!(probe.poll_storage_array_work_once(now).await?, 1);
+        assert_eq!(probe.poll_openstack_work_once(now).await?, 1);
+        for (table, code, _) in tests {
+            let ended = format!(
+                r#"SELECT '{table}' AS "test", "status", "errorCode",
+                          "completedAt" IS NOT NULL AS "hasEnded"
+                   FROM "{table}" WHERE "projectId" = $1"#
+            );
+            let failed =
+                json!([{ "test": table, "status": "Failed", "errorCode": code, "hasEnded": true }]);
+            site.holds(&ended, failed).await?;
+        }
+
+        let test = site.insert("OpenStackCloudConnectionTest", cloud).await?;
+        let handed_out = site.probe.fetch_openstack_work(&[]).await?;
+        assert_eq!(
+            handed_out["tests"][0]["openStackCloudConnectionTestId"],
+            test.to_string(),
+            "{handed_out}"
+        );
+        let found = OpenStackConnectionTestSummary {
+            credential_kind: "applicationCredential".to_string(),
+            project_name: Some("operations".to_string()),
+            role_names: vec!["reader".to_string()],
+            has_access_rules: false,
+            is_unrestricted: false,
+            can_probably_write: false,
+            regions_in_catalog: vec!["RegionOne".to_string()],
+            services_by_region: BTreeMap::new(),
+            access_level: "Project".to_string(),
+            reads: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let report = OpenStackConnectionTestReport {
+            open_stack_cloud_connection_test_id: test.to_string(),
+            status: "Succeeded".to_string(),
+            error_code: None,
+            error_message: None,
+            presented_certificate: None,
+            summary: Some(found),
+            duration_in_ms: 900,
+        };
+        let report = serde_json::to_value(report)?;
+        site.probe.ingest_openstack_test(report).await?;
+        let succeeded = r#"SELECT "summary" -> 'regionsInCatalog' AS "regions", "errorCode"
+            FROM "OpenStackCloudConnectionTest"
+            WHERE "projectId" = $1 AND "status" = 'Succeeded'"#;
+        let regions = json!([{ "regions": ["RegionOne"], "errorCode": null }]);
+        site.holds(succeeded, regions).await
     })
 }

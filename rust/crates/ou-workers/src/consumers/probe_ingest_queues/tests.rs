@@ -590,7 +590,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         .process_payload(&json!({ "probeId": probe_id, "result": { "storageArrayConnectionTestId": san_test_id, "succeeded": true } }))
         .await?;
     ProbeIngestQueueConsumer::new(deps.clone(), ProbeIngestQueueKind::OpenStackTest)
-        .process_payload(&json!({ "probeId": probe_id, "result": { "openStackConnectionTestId": os_test_id, "succeeded": true } }))
+        .process_payload(&json!({ "probeId": probe_id, "result": { "openStackCloudConnectionTestId": os_test_id, "succeeded": true } }))
         .await?;
 
     let wiped_secret: Option<String> =

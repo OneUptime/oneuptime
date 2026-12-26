@@ -270,7 +270,7 @@ impl ProbeIngestQueueConsumer {
                     body,
                     ConnectionTestTarget {
                         table: "OpenStackCloudConnectionTest",
-                        id_field: "openStackConnectionTestId",
+                        id_field: "openStackCloudConnectionTestId",
                         id_field_alias: None,
                         identity_col: Some("presentedCertificate"),
                         identity_field: Some("presentedCertificate"),
