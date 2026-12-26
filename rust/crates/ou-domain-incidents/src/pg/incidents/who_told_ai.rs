@@ -4,10 +4,9 @@ use super::rows::*;
 use super::*;
 
 impl PgIncidentsStore {
-    /// Lists affected resources across Node's 18 resource tables (`AffectedResourceSearch`),
-    /// including each table's searchable text fields, `NetworkDevice.hostname` detail, labels,
-    /// and user/team owners so `POST /api/affected-resources/search` enforces label and owned
-    /// scopes accurately (#14084).
+    /// Lists the project's resources across Node's 18 resource tables, as the server: for the
+    /// names of what an answer has already been found to be about. What a person may pick is read
+    /// with their permissions (`incidents_api::affected_resources`).
     pub(super) async fn list_affected_resources_impl(
         &self,
         project_id: &str,
@@ -31,37 +30,9 @@ impl PgIncidentsStore {
                 } else {
                     r#"NULLIF(btrim(COALESCE(r."description", '')), '')"#
                 };
-                let detail_expr = if spec.table == "NetworkDevice" {
-                    r#"CASE WHEN btrim(COALESCE(r."hostname", '')) <> ''
-                            AND lower(btrim(r."hostname")) <> lower(btrim(r."name"))
-                        THEN btrim(r."hostname")
-                        ELSE NULL END"#
-                } else {
-                    "NULL::text"
-                };
-                let search_text_expr = match spec.table {
-                    "Host" => {
-                        r#"NULLIF(btrim(concat_ws(' ', r."name", r."hostIdentifier", r."hostIpAddresses"::text, r."description")), '')"#
-                    }
-                    "NetworkDevice" => {
-                        r#"NULLIF(btrim(concat_ws(' ', r."name", r."hostname", r."dnsName", r."description")), '')"#
-                    }
-                    _ => r#"NULLIF(btrim(concat_ws(' ', r."name", r."description")), '')"#,
-                };
-                let fk_col = format!("{}Id", spec.canonical_kind);
                 format!(
                     r#"SELECT r."_id", r."projectId", '{kind}'::text AS kind, r."name",
-                           {subtitle_expr} AS subtitle,
-                           {detail_expr} AS detail,
-                           {search_text_expr} AS search_text,
-                           COALESCE((SELECT jsonb_agg(l."labelId")
-                               FROM "{table}Label" l WHERE l."{fk_col}" = r."_id"), '[]'::jsonb) AS label_ids,
-                           COALESCE((SELECT jsonb_agg(ou."userId")
-                               FROM "{table}OwnerUser" ou
-                               WHERE ou."{fk_col}" = r."_id" AND ou."deletedAt" IS NULL), '[]'::jsonb) AS owner_user_ids,
-                           COALESCE((SELECT jsonb_agg(ot."teamId")
-                               FROM "{table}OwnerTeam" ot
-                               WHERE ot."{fk_col}" = r."_id" AND ot."deletedAt" IS NULL), '[]'::jsonb) AS owner_team_ids
+                           {subtitle_expr} AS subtitle
                        FROM "{table}" r
                        WHERE r."projectId" = $1 AND r."deletedAt" IS NULL{archived_filter}"#,
                     kind = spec.canonical_kind,
@@ -75,12 +46,7 @@ impl PgIncidentsStore {
                    'projectId', q."projectId",
                    'kind', q.kind,
                    'name', q."name",
-                   'subtitle', q.subtitle,
-                   'detail', q.detail,
-                   'searchText', q.search_text,
-                   'labelIds', q.label_ids,
-                   'ownerUserIds', q.owner_user_ids,
-                   'ownerTeamIds', q.owner_team_ids
+                   'subtitle', q.subtitle
                )
                FROM ({}) q
                ORDER BY q.kind, q."name", q."_id""#,

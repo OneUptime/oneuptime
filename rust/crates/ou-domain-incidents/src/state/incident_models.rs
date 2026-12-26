@@ -568,7 +568,8 @@ pub struct IncidentVideoCallRecord {
     pub undeletable_channel_names: Vec<String>,
 }
 
-/// Affected resource catalog entry for `POST /affected-resources/search`.
+/// A resource of a project, of a kind that an incident, an alert or a maintenance event can be
+/// about.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AffectedResourceEntry {
@@ -583,22 +584,6 @@ pub struct AffectedResourceEntry {
     pub name: String,
     /// Optional subtitle/description.
     pub subtitle: Option<String>,
-    /// Optional disambiguating detail shown on the picker match (e.g. `NetworkDevice.hostname`).
-    #[serde(default)]
-    pub detail: Option<String>,
-    /// Optional concatenated extra searchable fields (`hostIdentifier`, `hostIpAddresses`,
-    /// `hostname`, `dnsName`, `description`).
-    #[serde(default)]
-    pub search_text: Option<String>,
-    /// Label UUIDs attached to this resource (for label-scoped read access).
-    #[serde(default)]
-    pub label_ids: Vec<String>,
-    /// User owner UUIDs (for owned-scoped read access).
-    #[serde(default)]
-    pub owner_user_ids: Vec<String>,
-    /// Team owner UUIDs (for owned-scoped read access).
-    #[serde(default)]
-    pub owner_team_ids: Vec<String>,
 }
 
 /// Monitor definition (subset needed by `WhoIsTold`, `SubscriberAudience`, and `FireDrill`).

@@ -1,11 +1,10 @@
 use super::*;
 use crate::state::{
-    AffectedResourceEntry, AlertRecord, EscalationRuleRecord, InMemoryIncidentsStore,
-    InMemoryOnCallStore, IncidentRecord, IncidentsDomainState, IncidentsSharedParts,
-    IncidentsStore, ManualClock, MonitorSummary, OnCallPolicyRecord, OnCallStore, PrivacyScope,
-    ProjectRecord, ReadinessCoverageCellRecord, ReadinessMethodRecord,
-    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StateDefinition, StateTimelineRecordKind, UserReadinessProfile,
+    AlertRecord, EscalationRuleRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord,
+    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary,
+    OnCallPolicyRecord, OnCallStore, PrivacyScope, ProjectRecord, ReadinessCoverageCellRecord,
+    ReadinessMethodRecord, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind, UserReadinessProfile,
 };
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -141,32 +140,6 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
             monitor_steps: None,
         })
         .await;
-    for (kind, name, sub, detail) in [
-        ("Monitor", "Checkout API", Some("Website"), None),
-        ("Host", "prod-web-01", Some("Linux"), Some("10.0.0.1")),
-        (
-            "NetworkDevice",
-            "core-sw-01",
-            Some("Switch"),
-            Some("sw01.internal"),
-        ),
-        ("Service", "billing-svc", Some("Service"), None),
-    ] {
-        let _ = inc_store
-            .upsert_affected_resource(AffectedResourceEntry {
-                id: Uuid::new_v4().to_string(),
-                project_id: proj.clone(),
-                kind: kind.to_string(),
-                name: name.to_string(),
-                subtitle: sub.map(str::to_string),
-                detail: detail.map(str::to_string),
-                search_text: Some(format!("{name} {kind}")),
-                label_ids: Vec::new(),
-                owner_user_ids: vec![owner.clone()],
-                owner_team_ids: Vec::new(),
-            })
-            .await;
-    }
     let _ = oncall_store
         .upsert_policy(OnCallPolicyRecord {
             id: pol_id.clone(),
@@ -388,22 +361,17 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
     .await;
     assert_eq!(st, StatusCode::OK, "who-is-told monitor-group={v}");
 
-    let (st, v) = send(
-        Method::POST,
-        "/affected-resources/search".to_string(),
-        owner_tok.clone(),
-        Some(json!({"query": "prod", "kinds": ["Host", "Monitor", "NetworkDevice", "Service"]})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "affected search={v}");
-    let (st, v2) = send(
-        Method::POST,
-        "/affected-resources/search".to_string(),
-        viewer_tok,
-        Some(json!({"query": "Checkout", "kinds": ["Monitor", "Host"]})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "viewer search={v2}");
+    // The search reads the records themselves, which the in-memory stores have none of.
+    for token in [owner_tok.clone(), viewer_tok] {
+        let (st, v) = send(
+            Method::POST,
+            "/affected-resources/search".to_string(),
+            token,
+            Some(json!({"search": "prod", "kinds": ["Host", "Monitor"]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "affected search={v}");
+    }
 
     // 3. AI note generation for Alert & ScheduledMaintenance + map_pg_db_error branches!
     let (st, v) = send(
@@ -777,21 +745,6 @@ async fn wave10_incidents_api_active_list_search_and_who_is_told_edges() {
             .await;
     }
 
-    let _ = inc_store
-        .upsert_affected_resource(AffectedResourceEntry {
-            id: Uuid::new_v4().to_string(),
-            project_id: proj.clone(),
-            kind: "monitor".to_string(),
-            name: "Private Team Monitor".to_string(),
-            subtitle: None,
-            detail: None,
-            search_text: Some("private team monitor".to_string()),
-            label_ids: Vec::new(),
-            owner_user_ids: Vec::new(),
-            owner_team_ids: vec![team_id.clone()],
-        })
-        .await;
-
     let resolver = Arc::new(InMemoryAuthResolver::new(
         "secret-0123456789abcdef0123456789",
     ));
@@ -926,7 +879,8 @@ async fn wave10_incidents_api_active_list_search_and_who_is_told_edges() {
         true,
     )
     .await;
-    assert_eq!(st_str_lim, StatusCode::OK);
+    // The request is a good one; the in-memory stores have no records to search.
+    assert_eq!(st_str_lim, StatusCode::SERVICE_UNAVAILABLE);
 
     // 4. who-is-told/draft where criteria opens an incident with NO policies -> NobodyPaged / MonitorCriteria!
     let (st_nobody, v_nobody) = post_json(
