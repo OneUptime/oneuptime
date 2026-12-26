@@ -540,16 +540,15 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(0)
     }
 
-    /// Acknowledges the underlying Incident/Alert/IncidentEpisode/AlertEpisode when a real
-    /// responder acknowledges an on-call page (`#14415` Finding 6), creating the acknowledged
-    /// state timeline row and starting the policy's acknowledgement timeout clock (`#14414` Finding 6).
+    /// Acknowledges the incident, alert or episode a page is about once `user_id` answered the
+    /// page, as the Dashboard's Acknowledge does and credited to them. `false` when it was
+    /// acknowledged, moved on or resolved already.
     async fn acknowledge_triggered_record(
         &self,
         _project_id: &str,
         _record_kind: crate::escalation::TriggeredRecordKind,
         _record_id: &str,
         _user_id: &str,
-        _at: DateTime<Utc>,
     ) -> Result<bool, DomainError> {
         Ok(false)
     }
@@ -618,8 +617,8 @@ pub struct UserProfileSummary {
     pub profile_picture_id: Option<String>,
 }
 
-type AcknowledgedRecordMap =
-    HashMap<(crate::escalation::TriggeredRecordKind, String), (String, DateTime<Utc>)>;
+/// Who acknowledged each record by answering a page about it.
+type AcknowledgedRecordMap = HashMap<(crate::escalation::TriggeredRecordKind, String), String>;
 
 /// Thread-safe in-memory test implementation of `OnCallStore` (production servers use
 /// PostgreSQL stores).
@@ -708,12 +707,12 @@ impl InMemoryOnCallStore {
             .copied()
     }
 
-    /// Returns `(user_id, acknowledged_at)` if `(kind, record_id)` was acknowledged via a page.
+    /// Who acknowledged `(kind, record_id)` by answering a page, if anybody did.
     pub fn get_acknowledged_record(
         &self,
         kind: crate::escalation::TriggeredRecordKind,
         record_id: &str,
-    ) -> Option<(String, DateTime<Utc>)> {
+    ) -> Option<String> {
         self.acknowledged_records
             .read()
             .get(&(kind, record_id.to_lowercase()))
@@ -1623,14 +1622,13 @@ impl OnCallStore for InMemoryOnCallStore {
         record_kind: crate::escalation::TriggeredRecordKind,
         record_id: &str,
         user_id: &str,
-        at: DateTime<Utc>,
     ) -> Result<bool, DomainError> {
         let mut acked = self.acknowledged_records.write();
         let key = (record_kind, record_id.to_lowercase());
         if acked.contains_key(&key) {
             return Ok(false);
         }
-        acked.insert(key, (user_id.to_lowercase(), at));
+        acked.insert(key, user_id.to_lowercase());
         Ok(true)
     }
 

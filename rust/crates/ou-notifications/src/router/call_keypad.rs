@@ -11,9 +11,8 @@
 //! - Tracks consumed tokens via [`KeypadReplayGuard`] so a token already used for a
 //!   terminal action (`1` acknowledge or `2` escalate) is refused with `403 Forbidden`.
 //! - Supports pluggable [`CallKeypadHandler`] delegation (e.g., to
-//!   `ou_domain_incidents::call_keypad::answer_keypad_press`) as well as a built-in
-//!   PostgreSQL implementation [`PgCallKeypadHandler`] that mutates
-//!   `UserOnCallLogTimeline`, `UserOnCallLog`, and `OnCallDutyPolicyExecutionLog`.
+//!   `ou_domain_incidents::call_keypad::answer_keypad_press`); [`PgCallKeypadHandler`] reads the
+//!   notification from PostgreSQL and has the incidents domain answer the page.
 
 use async_trait::async_trait;
 use aws_lc_rs::hmac::{self, HMAC_SHA256};
@@ -23,7 +22,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
-use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -92,9 +90,6 @@ const ACKNOWLEDGEMENT_MOVES_ON_FROM: [&str; 8] = [
 
 /// Status message written to `UserOnCallLogTimeline` on keypad acknowledgement.
 pub const KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE: &str = "Notification acknowledged by user.";
-
-/// Status message written to `UserOnCallLogTimeline` on keypad escalation (`2`).
-pub const KEYPAD_PASSED_ON_STATUS_MESSAGE: &str = "Passed on to the next level from the call.";
 
 /// The keypad prompt stored inside an [`OnCallKeypadToken`] for wrong-key re-prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,16 +628,14 @@ pub trait CallKeypadHandler: Send + Sync + fmt::Debug {
     async fn handle_keypad_press(&self, request: KeypadPressRequest) -> KeypadPressResponse;
 }
 
-/// PostgreSQL-backed [`CallKeypadHandler`] mutating `UserOnCallLogTimeline`,
-/// `UserOnCallLog`, and `OnCallDutyPolicyExecutionLog` on keypad `1` (acknowledge)
-/// and `2` (pass on / escalate).
+/// PostgreSQL-backed [`CallKeypadHandler`]: reads the notification the call is about, and has the
+/// incidents domain answer its page on `1` (acknowledge) and `2` (escalate).
 #[derive(Clone)]
 pub struct PgCallKeypadHandler {
     pool: PgPool,
     data_store: Arc<dyn NotificationDataStore>,
     replay_guard: Arc<dyn KeypadReplayGuard>,
     keypad_answers: OnCallKeypadAnswersRelay,
-    run_feed: OnCallRunFeedRelay,
 }
 
 impl fmt::Debug for PgCallKeypadHandler {
@@ -663,24 +656,15 @@ impl PgCallKeypadHandler {
             data_store,
             replay_guard,
             keypad_answers: OnCallKeypadAnswersRelay::default(),
-            run_feed: OnCallRunFeedRelay::default(),
         }
     }
 
-    /// The same, answering a key through `answers` once the server fills it - the incidents
-    /// domain, as a key pressed on the call of its own keypad route is answered - rather than
-    /// writing the page's rows itself.
+    /// The same, answering a key through `answers` once the server fills it: the incidents
+    /// domain, as a key pressed on the call of its own keypad route is answered. Until then no
+    /// key answers a page, and the call says so.
     #[must_use]
     pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
         self.keypad_answers = answers;
-        self
-    }
-
-    /// Relays on-call run endings written directly by this handler into `ou-domain-incidents`'
-    /// record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
-    #[must_use]
-    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
-        self.run_feed = run_feed;
         self
     }
 
@@ -690,10 +674,8 @@ impl PgCallKeypadHandler {
         };
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "userId", "status", "userNotificationLogId",
-                   "onCallDutyPolicyExecutionLogId", "triggeredByIncidentId",
-                   "triggeredByAlertId", "triggeredByIncidentEpisodeId",
-                   "triggeredByAlertEpisodeId"
+            SELECT "_id", "projectId", "triggeredByIncidentId", "triggeredByAlertId",
+                   "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId"
             FROM "UserOnCallLogTimeline"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -704,17 +686,14 @@ impl PgCallKeypadHandler {
         .map_err(|e| DbError::Database(e.to_string()))?;
 
         Ok(row.map(|r| {
-            let incident_id = r.get::<Option<Uuid>, _>("triggeredByIncidentId");
-            let alert_id = r.get::<Option<Uuid>, _>("triggeredByAlertId");
-            let incident_episode_id = r.get::<Option<Uuid>, _>("triggeredByIncidentEpisodeId");
-            let alert_episode_id = r.get::<Option<Uuid>, _>("triggeredByAlertEpisodeId");
-            let record_noun = if incident_id.is_some() {
+            let is_about = |column: &str| r.get::<Option<Uuid>, _>(column).is_some();
+            let record_noun = if is_about("triggeredByIncidentId") {
                 "incident"
-            } else if alert_id.is_some() {
+            } else if is_about("triggeredByAlertId") {
                 "alert"
-            } else if incident_episode_id.is_some() {
+            } else if is_about("triggeredByIncidentEpisodeId") {
                 "incident episode"
-            } else if alert_episode_id.is_some() {
+            } else if is_about("triggeredByAlertEpisodeId") {
                 "alert episode"
             } else {
                 "page"
@@ -722,369 +701,9 @@ impl PgCallKeypadHandler {
             TimelineRow {
                 id: r.get::<Uuid, _>("_id"),
                 project_id: r.get::<Option<Uuid>, _>("projectId"),
-                user_id: r.get::<Option<Uuid>, _>("userId"),
-                status: r.get::<Option<String>, _>("status").unwrap_or_default(),
-                user_notification_log_id: r.get::<Option<Uuid>, _>("userNotificationLogId"),
-                execution_log_id: r.get::<Option<Uuid>, _>("onCallDutyPolicyExecutionLogId"),
-                incident_id,
-                alert_id,
-                incident_episode_id,
-                alert_episode_id,
                 record_noun,
             }
         }))
-    }
-
-    async fn acknowledge_in_pg(&self, item: &TimelineRow) -> Result<bool, DbError> {
-        if !ACKNOWLEDGEMENT_MOVES_ON_FROM.contains(&item.status.as_str()) {
-            return Ok(false);
-        }
-        let now = Utc::now();
-        let res = sqlx::query(
-            r#"
-            UPDATE "UserOnCallLogTimeline"
-            SET "status" = 'Acknowledged',
-                "isAcknowledged" = TRUE,
-                "acknowledgedAt" = $2,
-                "statusMessage" = $3,
-                "updatedAt" = $2
-            WHERE "_id" = $1
-              AND "deletedAt" IS NULL
-              AND "status" = ANY($4)
-            "#,
-        )
-        .bind(item.id)
-        .bind(now)
-        .bind(KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE)
-        .bind(&ACKNOWLEDGEMENT_MOVES_ON_FROM[..])
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        if res.rows_affected() == 0 {
-            return Ok(false);
-        }
-
-        // Canonical Node `UserNotificationExecutionStatus::Completed` with `acknowledgedAt` set (#14415).
-        if let Some(log_id) = item.user_notification_log_id {
-            sqlx::query(
-                r#"
-                UPDATE "UserOnCallLog"
-                SET "status" = 'Completed',
-                    "acknowledgedAt" = COALESCE("acknowledgedAt", $2),
-                    "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", $3),
-                    "statusMessage" = $4,
-                    "updatedAt" = $2
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(log_id)
-            .bind(now)
-            .bind(item.user_id)
-            .bind(KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        }
-
-        // Canonical Node `OnCallDutyPolicyStatus::Completed` = `'Execution Completed'` (#14415).
-        // Also arm `acknowledgementTimeoutStartedAt` if the policy configures an ack timeout.
-        let mut ended_exec_id: Option<Uuid> = None;
-        if let Some(exec_id) = item.execution_log_id {
-            let ended = sqlx::query(
-                r#"
-                UPDATE "OnCallDutyPolicyExecutionLog" AS log
-                SET "status" = 'Execution Completed',
-                    "acknowledgedAt" = COALESCE(log."acknowledgedAt", $2),
-                    "acknowledgedByUserId" = COALESCE(log."acknowledgedByUserId", $3),
-                    "acknowledgementTimeoutStartedAt" = COALESCE(
-                        log."acknowledgementTimeoutStartedAt",
-                        CASE
-                            WHEN EXISTS (
-                                SELECT 1 FROM "OnCallDutyPolicy" p
-                                WHERE p."_id" = log."onCallDutyPolicyId"
-                                  AND p."deletedAt" IS NULL
-                                  AND COALESCE(p."acknowledgementTimeoutInMinutes", 0) > 0
-                            ) THEN $2
-                            ELSE NULL
-                        END
-                    ),
-                    "statusMessage" = $4,
-                    "updatedAt" = $2
-                WHERE log."_id" = $1
-                  AND log."deletedAt" IS NULL
-                  AND log."acknowledgedAt" IS NULL
-                  AND COALESCE(log."status", '') NOT IN (
-                      'Execution Completed',
-                      'Execution Completed - No One Notified',
-                      'Error'
-                  )
-                "#,
-            )
-            .bind(exec_id)
-            .bind(now)
-            .bind(item.user_id)
-            .bind(KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if ended.rows_affected() > 0 {
-                ended_exec_id = Some(exec_id);
-            }
-        }
-
-        // Acknowledge the underlying Incident / Alert / IncidentEpisode / AlertEpisode (#14415 Finding 6).
-        if let Some(project_id) = item.project_id {
-            if let Err(err) = self
-                .acknowledge_triggered_record_in_pg(project_id, item, now)
-                .await
-            {
-                tracing::error!(
-                    %project_id,
-                    timeline_id = %item.id,
-                    error = %err,
-                    "Failed to acknowledge triggered record after on-call call keypad ack"
-                );
-            }
-        }
-
-        if let Some(exec_id) = ended_exec_id {
-            self.run_feed
-                .tell_run(exec_id, OnCallRunFeedNews::StatusWritten)
-                .await;
-        }
-
-        Ok(true)
-    }
-
-    async fn acknowledge_triggered_record_in_pg(
-        &self,
-        project_id: Uuid,
-        item: &TimelineRow,
-        now: DateTime<Utc>,
-    ) -> Result<(), DbError> {
-        let (record_id, state_tbl, state_col, timeline_tbl, record_tbl, fk_col, tl_state_col) =
-            if let Some(id) = item.incident_id {
-                (
-                    id,
-                    "IncidentState",
-                    "currentIncidentStateId",
-                    "IncidentStateTimeline",
-                    "Incident",
-                    "incidentId",
-                    "incidentStateId",
-                )
-            } else if let Some(id) = item.alert_id {
-                (
-                    id,
-                    "AlertState",
-                    "currentAlertStateId",
-                    "AlertStateTimeline",
-                    "Alert",
-                    "alertId",
-                    "alertStateId",
-                )
-            } else if let Some(id) = item.incident_episode_id {
-                (
-                    id,
-                    "IncidentState",
-                    "currentIncidentStateId",
-                    "IncidentEpisodeStateTimeline",
-                    "IncidentEpisode",
-                    "incidentEpisodeId",
-                    "incidentStateId",
-                )
-            } else if let Some(id) = item.alert_episode_id {
-                (
-                    id,
-                    "AlertState",
-                    "currentAlertStateId",
-                    "AlertEpisodeStateTimeline",
-                    "AlertEpisode",
-                    "alertEpisodeId",
-                    "alertStateId",
-                )
-            } else {
-                return Ok(());
-            };
-
-        let ack_state: Option<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id", COALESCE("order", 0)
-               FROM "{state_tbl}"
-               WHERE "projectId" = $1 AND "isAcknowledgedState" = TRUE AND "deletedAt" IS NULL
-               ORDER BY "order" ASC LIMIT 1"#
-        )))
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        let Some((ack_state_id, ack_order)) = ack_state else {
-            return Ok(());
-        };
-
-        let current_order: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COALESCE(s."order", 0)
-               FROM "{record_tbl}" r
-               LEFT JOIN "{state_tbl}" s ON s."_id" = r."{state_col}" AND s."deletedAt" IS NULL
-               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
-        )))
-        .bind(record_id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        let Some(cur_ord) = current_order else {
-            return Ok(());
-        };
-        if cur_ord >= ack_order {
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{timeline_tbl}"
-               SET "endsAt" = $2, "updatedAt" = $2
-               WHERE "{fk_col}" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#
-        )))
-        .bind(record_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "{timeline_tbl}" (
-                   "_id", "version", "projectId", "{fk_col}", "{tl_state_col}",
-                   "startsAt", "createdByUserId", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, 1, $2, $3, $4, $5, $6, 'User', $5, $5)"#
-        )))
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(record_id)
-        .bind(ack_state_id)
-        .bind(now)
-        .bind(item.user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{record_tbl}"
-               SET "{state_col}" = $3, "updatedAt" = $4
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
-        )))
-        .bind(record_id)
-        .bind(project_id)
-        .bind(ack_state_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        tx.commit()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn pass_on_in_pg(&self, item: &TimelineRow) -> Result<PassOnOutcome, DbError> {
-        let now = Utc::now();
-        if let Some(exec_id) = item.execution_log_id {
-            let exec_row: Option<(Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
-                r#"
-                SELECT "status", "acknowledgedAt"
-                FROM "OnCallDutyPolicyExecutionLog"
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(exec_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-
-            if let Some((status, ack_at)) = exec_row {
-                if ack_at.is_some()
-                    || matches!(
-                        status.as_deref(),
-                        Some("Execution Completed" | "Execution Completed - No One Notified")
-                    )
-                {
-                    return Ok(PassOnOutcome::AlreadyAcknowledged);
-                }
-            }
-        }
-
-        if item.status == "Acknowledged" {
-            return Ok(PassOnOutcome::AlreadyAcknowledged);
-        }
-
-        sqlx::query(
-            r#"
-            UPDATE "UserOnCallLogTimeline"
-            SET "status" = 'Passed On',
-                "statusMessage" = $2,
-                "updatedAt" = $3
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(item.id)
-        .bind(KEYPAD_PASSED_ON_STATUS_MESSAGE)
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        if let Some(log_id) = item.user_notification_log_id {
-            sqlx::query(
-                r#"
-                UPDATE "UserOnCallLog"
-                SET "status" = 'Passed On',
-                    "statusMessage" = $2,
-                    "updatedAt" = $3
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                  AND "acknowledgedAt" IS NULL
-                "#,
-            )
-            .bind(log_id)
-            .bind(KEYPAD_PASSED_ON_STATUS_MESSAGE)
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        }
-
-        // Keep canonical `OnCallDutyPolicyStatus::Executing` (NEVER invalid `'Escalated'`),
-        // and set `executeNextEscalationRuleInMinutes = 0` so the worker advances immediately (#14415).
-        if let Some(exec_id) = item.execution_log_id {
-            sqlx::query(
-                r#"
-                UPDATE "OnCallDutyPolicyExecutionLog"
-                SET "status" = 'Executing',
-                    "executeNextEscalationRuleInMinutes" = 0,
-                    "statusMessage" = $2,
-                    "updatedAt" = $3
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                  AND "acknowledgedAt" IS NULL
-                  AND COALESCE("status", '') NOT IN (
-                      'Execution Completed',
-                      'Execution Completed - No One Notified',
-                      'Error'
-                  )
-                "#,
-            )
-            .bind(exec_id)
-            .bind(KEYPAD_PASSED_ON_STATUS_MESSAGE)
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        }
-
-        Ok(PassOnOutcome::Escalated)
     }
 }
 
@@ -1092,23 +711,7 @@ impl PgCallKeypadHandler {
 struct TimelineRow {
     id: Uuid,
     project_id: Option<Uuid>,
-    user_id: Option<Uuid>,
-    status: String,
-    user_notification_log_id: Option<Uuid>,
-    execution_log_id: Option<Uuid>,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    incident_episode_id: Option<Uuid>,
-    alert_episode_id: Option<Uuid>,
     record_noun: &'static str,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PassOnOutcome {
-    Escalated,
-    AlreadyAcknowledged,
-    /// The incidents domain passed nothing on: the page was answered, passed on or over.
-    NotEscalated,
 }
 
 /// Verifies `X-Twilio-Signature` against any candidate auth token.
@@ -1212,8 +815,8 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                     Ok(true) => {}
                     Ok(false) | Err(_) => return KeypadPressResponse::forbidden(),
                 }
-                let acknowledged = match self.keypad_answers.get() {
-                    Some(answers) => {
+                let acknowledged = match self.keypad_answers.answers() {
+                    Ok(answers) => {
                         answers
                             .acknowledge(
                                 item.id,
@@ -1222,7 +825,7 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                             )
                             .await
                     }
-                    None => self.acknowledge_in_pg(&item).await,
+                    Err(error) => Err(error),
                 };
                 let acked = match acknowledged {
                     Ok(acked) => acked,
@@ -1246,18 +849,12 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                     Ok(true) => {}
                     Ok(false) | Err(_) => return KeypadPressResponse::forbidden(),
                 }
-                let passed_on = match self.keypad_answers.get() {
-                    Some(answers) => answers.pass_on(item.id).await.map(|passed_on| {
-                        if passed_on {
-                            PassOnOutcome::Escalated
-                        } else {
-                            PassOnOutcome::NotEscalated
-                        }
-                    }),
-                    None => self.pass_on_in_pg(&item).await,
+                let passed_on = match self.keypad_answers.answers() {
+                    Ok(answers) => answers.pass_on(item.id).await,
+                    Err(error) => Err(error),
                 };
                 let sentence = match passed_on {
-                    Ok(PassOnOutcome::Escalated) => {
+                    Ok(true) => {
                         let from_token = keypad_answer_text(&verified.answers, Some("2"));
                         if from_token.is_empty()
                             || from_token == keypad_answer_text(&verified.answers, None)
@@ -1270,11 +867,7 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                             from_token.to_owned()
                         }
                     }
-                    Ok(PassOnOutcome::AlreadyAcknowledged) => format!(
-                        "This {} is already acknowledged, so there is nothing to escalate. Good bye.",
-                        item.record_noun
-                    ),
-                    Ok(PassOnOutcome::NotEscalated) => format!(
+                    Ok(false) => format!(
                         "Nothing was escalated: this {} is acknowledged or escalated already, or its policy stopped paging. Good bye.",
                         item.record_noun
                     ),
@@ -1529,7 +1122,7 @@ mod call_keypad_unit_tests {
         // StandaloneCallKeypadHandler::default()
         let _standalone = StandaloneCallKeypadHandler::default();
 
-        // PgCallKeypadHandler Debug + missing ack state / already-ack pass-on on live PG
+        // PgCallKeypadHandler Debug
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -1544,97 +1137,6 @@ mod call_keypad_unit_tests {
         let handler = PgCallKeypadHandler::new(pool.clone(), data_store, replay);
         let hdbg = format!("{handler:?}");
         assert!(hdbg.contains("PgCallKeypadHandler"));
-
-        // Seed Project + Incident with NO acknowledged IncidentState -> acknowledge_triggered_record_in_pg returns Ok(()) gracefully
-        let project_id = Uuid::new_v4();
-        let user_id = Uuid::new_v4();
-        let state_id = Uuid::new_v4();
-        let sev_id = Uuid::new_v4();
-        let inc_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'KP Proj', $2, NOW(), NOW(), 1)"#,
-        )
-        .bind(project_id)
-        .bind(format!("kp-{}", project_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'KP User', 'kp@example.test', $2, NOW(), NOW(), 1)"#,
-        )
-        .bind(user_id)
-        .bind(format!("kpu-{}", user_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "isArchived", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Created', $3, '#ff0000', 1, TRUE, FALSE, FALSE, FALSE, NOW(), NOW(), 1)"#,
-        )
-        .bind(state_id)
-        .bind(project_id)
-        .bind(format!("ks-{}", state_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Sev1', $3, '#ff0000', 1, NOW(), NOW(), 1)"#,
-        )
-        .bind(sev_id)
-        .bind(project_id)
-        .bind(format!("ksev-{}", sev_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "Incident"
-               ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt",
-                "isOwnerNotifiedOfResourceCreation", "isScopedToStatusPages", "linkedAlertCount", "pauseMonitoring",
-                "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'KP Inc', $3, $4, $5, NOW(), FALSE, FALSE, 0, FALSE, NOW(), NOW(), 1)"#,
-        )
-        .bind(inc_id)
-        .bind(project_id)
-        .bind(format!("kinc-{}", inc_id.simple()))
-        .bind(state_id)
-        .bind(sev_id)
-        .execute(&pool)
-        .await?;
-
-        let item = TimelineRow {
-            id: Uuid::new_v4(),
-            project_id: Some(project_id),
-            user_id: Some(user_id),
-            status: "Sent".to_owned(),
-            user_notification_log_id: None,
-            execution_log_id: None,
-            incident_id: Some(inc_id),
-            alert_id: None,
-            incident_episode_id: None,
-            alert_episode_id: None,
-            record_noun: "incident",
-        };
-        handler
-            .acknowledge_triggered_record_in_pg(project_id, &item, Utc::now())
-            .await?;
-
-        // Now add an acknowledged state AND try acknowledging a nonexistent incident_id -> hits current_order None branch
-        let ack_state_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "isArchived", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Acked', $3, '#00ff00', 2, FALSE, TRUE, FALSE, FALSE, NOW(), NOW(), 1)"#,
-        )
-        .bind(ack_state_id)
-        .bind(project_id)
-        .bind(format!("kack-{}", ack_state_id.simple()))
-        .execute(&pool)
-        .await?;
-        let missing_item = TimelineRow {
-            incident_id: Some(Uuid::new_v4()),
-            ..item
-        };
-        handler
-            .acknowledge_triggered_record_in_pg(project_id, &missing_item, Utc::now())
-            .await?;
 
         Ok(())
     }

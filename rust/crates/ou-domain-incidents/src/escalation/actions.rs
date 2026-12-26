@@ -2,27 +2,113 @@ use super::*;
 use ou_cache::CacheBackend;
 
 impl EscalationEngine {
-    /// Acknowledges an active page/execution by `user_id`, transitioning the execution log
-    /// to `ExecutionCompleted` and updating the user's active `UserOnCallLog` rows.
+    /// Answers `user_id`'s page in a run, whichever way they answered it: a link, a call's key, a
+    /// push, a custom channel, a chat or the Dashboard (`acknowledgePage`). Their pages about the
+    /// record that were merged into this one are answered with it, so each of those runs says who
+    /// acknowledged it too. Then the record is acknowledged, credited to them, unless somebody was
+    /// quicker. An observer's answer only says that they have seen it, and nothing else moves.
     pub async fn acknowledge_execution(
         &self,
         execution_log_id: &str,
         user_id: &str,
     ) -> Result<ExecutionLogRecord, DomainError> {
-        let now = self.clock.now();
-        let mut log = self
+        let not_found = || DomainError::NotFound("Execution log not found.".to_string());
+        let run = self
             .oncall_store
             .get_execution_log(execution_log_id)
             .await?
-            .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
+            .ok_or_else(not_found)?;
+        let user_id = user_id.to_lowercase();
+        if run.is_observer_page {
+            self.mark_observer_seen(&run.project_id, run.record_kind, &run.record_id, &user_id)
+                .await?;
+            return self
+                .oncall_store
+                .get_execution_log(&run.id)
+                .await?
+                .ok_or_else(not_found);
+        }
+        let now = self.clock.now();
+        let pages: Vec<UserOnCallLogRecord> = self
+            .oncall_store
+            .list_user_on_call_logs(&run.project_id)
+            .await?
+            .into_iter()
+            .filter(|page| page.user_id.eq_ignore_ascii_case(&user_id))
+            .collect();
+        let merged = self.runs_answered_with(&run, &pages).await?;
+        let run = self.answer_run(run, &pages, &user_id, now).await?;
+        let mut answered = vec![run.id.clone()];
+        for other in merged {
+            answered.push(self.answer_run(other, &pages, &user_id, now).await?.id);
+        }
+        if run.is_test_page {
+            return Ok(run);
+        }
+        // The runs above are over, and say who acknowledged them, before the record is: what
+        // follows its acknowledgement ends every other run about it.
+        self.oncall_store
+            .acknowledge_triggered_record(
+                &run.project_id,
+                run.record_kind,
+                &run.record_id,
+                &user_id,
+            )
+            .await?;
+        for run_id in &answered {
+            let started = self
+                .oncall_store
+                .start_ack_timeout_on_page_acknowledged(run_id, now)
+                .await;
+            if let Err(error) = started {
+                tracing::error!(%run_id, %error, "Could not start the acknowledgement timeout of an answered run");
+            }
+        }
+        Ok(run)
+    }
 
+    /// The other runs about `run`'s record that an answer to it answers too: those whose page of
+    /// the person was merged into an open one (`findMergedPagesToAnswer`). `pages` are the
+    /// person's.
+    async fn runs_answered_with(
+        &self,
+        run: &ExecutionLogRecord,
+        pages: &[UserOnCallLogRecord],
+    ) -> Result<Vec<ExecutionLogRecord>, DomainError> {
+        let mut runs: Vec<ExecutionLogRecord> = Vec::new();
+        for page in pages {
+            let is_merged = !run.is_test_page
+                && page.status == UserNotificationExecutionStatus::AlreadyPaged
+                && page.record_kind == run.record_kind
+                && page.record_id.eq_ignore_ascii_case(&run.record_id);
+            let is_known = std::iter::once(run)
+                .chain(&runs)
+                .any(|known| known.id.eq_ignore_ascii_case(&page.execution_log_id));
+            if is_merged && !is_known {
+                let other = self
+                    .oncall_store
+                    .get_execution_log(&page.execution_log_id)
+                    .await?;
+                runs.extend(other.filter(|other| !other.is_observer_page));
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Answers every page `user_id` has in the run and ends the run, acknowledged by them.
+    async fn answer_run(
+        &self,
+        mut log: ExecutionLogRecord,
+        pages: &[UserOnCallLogRecord],
+        user_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ExecutionLogRecord, DomainError> {
         let should_complete_run = !log.status.is_terminal()
             || (log.status == OnCallDutyPolicyStatus::ExecutionCompleted
                 && log.acknowledged_at.is_none());
-        let uid_lower = user_id.to_lowercase();
 
         // 1. Write the person's acknowledgement line first so the record's feed tells who
-        //    acknowledged the page before saying the policy stopped paging, matching Node — and
+        //    acknowledged the page before saying the policy stopped paging, matching Node, and
         //    before `UserOnCallLogTimeline` is marked Acknowledged so web acknowledgements do not
         //    falsely claim a notification channel (while keypad calls already marked their call
         //    timeline Acknowledged before calling here).
@@ -35,7 +121,7 @@ impl EscalationEngine {
                     on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
                     escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                     escalation_rule_order: Some(log.last_executed_escalation_rule_order),
-                    alerted_user_id: Some(uid_lower.clone()),
+                    alerted_user_id: Some(user_id.to_string()),
                     team_id: None,
                     schedule_id: None,
                     is_next_in_rotation: false,
@@ -49,25 +135,19 @@ impl EscalationEngine {
         }
 
         // 2. Mark the user's open pages and notification timelines as completed/acknowledged.
-        let user_logs = self
-            .oncall_store
-            .list_user_on_call_logs(&log.project_id)
-            .await?;
-        for mut ul in user_logs {
-            let same_run = ul.execution_log_id.eq_ignore_ascii_case(&log.id);
-            let merged_same_record = !log.is_test_page
-                && ul.status == UserNotificationExecutionStatus::AlreadyPaged
-                && ul.record_kind == log.record_kind
-                && ul.record_id.eq_ignore_ascii_case(&log.record_id);
-            if (same_run || merged_same_record) && ul.user_id.eq_ignore_ascii_case(user_id) {
-                ul.status = UserNotificationExecutionStatus::Completed;
-                ul.status_message = None;
-                ul.acknowledged_at = Some(now);
-                ul.updated_at = now;
-                self.oncall_store.upsert_user_on_call_log(ul).await?;
+        for page in pages {
+            if page.execution_log_id.eq_ignore_ascii_case(&log.id) {
+                self.oncall_store
+                    .upsert_user_on_call_log(UserOnCallLogRecord {
+                        status: UserNotificationExecutionStatus::Completed,
+                        status_message: None,
+                        acknowledged_at: Some(now),
+                        updated_at: now,
+                        ..page.clone()
+                    })
+                    .await?;
             }
         }
-
         let timelines = self
             .oncall_store
             .list_user_on_call_log_timelines(&log.project_id)
@@ -105,44 +185,21 @@ impl EscalationEngine {
                 None => {
                     let display_name = self
                         .oncall_store
-                        .resolve_user_display_names(
-                            &log.project_id,
-                            std::slice::from_ref(&uid_lower),
-                        )
+                        .resolve_user_display_names(&log.project_id, &[user_id.to_string()])
                         .await
                         .ok()
-                        .and_then(|mut map| map.remove(&uid_lower))
+                        .and_then(|mut map| map.remove(user_id))
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| uid_lower.clone());
+                        .unwrap_or_else(|| user_id.to_string());
                     format!("Acknowledged by {display_name}.")
                 }
             };
             log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
-            log.acknowledged_by_user_id = Some(uid_lower);
+            log.acknowledged_by_user_id = Some(user_id.to_string());
             log.acknowledged_at = Some(now);
             log.status_message = status_message;
             self.oncall_store.upsert_execution_log(log.clone()).await?;
         }
-
-        // Acknowledge the underlying Incident/Alert/Episode (`#14415` Finding 6) AND arm the
-        // acknowledgement timeout clock (`#14414` Finding 6) for non-test, non-observer runs.
-        if !log.is_test_page && !log.is_observer_page {
-            let _ = self
-                .oncall_store
-                .acknowledge_triggered_record(
-                    &log.project_id,
-                    log.record_kind,
-                    &log.record_id,
-                    user_id,
-                    now,
-                )
-                .await;
-            let _ = self
-                .oncall_store
-                .start_ack_timeout_on_page_acknowledged(&log.id, now)
-                .await;
-        }
-
         Ok(log)
     }
 

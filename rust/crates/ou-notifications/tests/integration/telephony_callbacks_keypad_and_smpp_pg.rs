@@ -33,6 +33,7 @@ use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::TelegramClient;
+use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::{
     apply_smpp_delivery_receipt, project_call_sms_config_to_alternative_config,
     AltProviderCallbackSecrets, SinchVoiceAppSecret, StoreSmppReceipts,
@@ -74,7 +75,8 @@ use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 use crate::router_support::{
-    post_json, post_json_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
+    post_json, post_json_with_headers, router, send, FakeProvider, RecordedAnswers,
+    TestAuthFixture, TestResult,
 };
 use crate::telephony_support::project_config;
 
@@ -1326,7 +1328,14 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
     ));
     let cache = Arc::new(LocalCacheBackend::new(1024));
     let replay_guard = Arc::new(CacheKeypadReplayGuard::new(cache, "kp-test:"));
-    let keypad = PgCallKeypadHandler::new(pool.clone(), Arc::clone(&data_store), replay_guard);
+    let domain = Arc::new(RecordedAnswers {
+        acknowledges: true,
+        ..RecordedAnswers::default()
+    });
+    let relay = OnCallKeypadAnswersRelay::default();
+    assert!(relay.fill(Arc::clone(&domain) as Arc<dyn OnCallKeypadAnswers>));
+    let keypad = PgCallKeypadHandler::new(pool.clone(), Arc::clone(&data_store), replay_guard)
+        .with_keypad_answers(relay);
 
     let make_timeline = |col: &'static str, rec_id: Uuid| {
         let pool = pool.clone();
@@ -1390,6 +1399,7 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
         json!({ "sayMessage": "Incident acknowledged." }),
     );
     keypad_answers.insert("2".to_owned(), json!({ "sayMessage": "Alert escalated." }));
+    let mut asked = Vec::new();
     for (col, rec_id) in [
         ("triggeredByIncidentId", incident_id),
         ("triggeredByAlertId", alert_id),
@@ -1408,24 +1418,12 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
         .ok_or("failed to sign keypad token")?;
         let resp = keypad.handle_keypad_press(send_kp(tl_id, "1", &tok)).await;
         assert_eq!(resp.status, StatusCode::OK, "body={}", resp.body);
+        assert!(resp.body.contains("acknowledged"), "{}", resp.body);
+        asked.push(("acknowledge", tl_id));
         // Replay rejected with 403
         let replay = keypad.handle_keypad_press(send_kp(tl_id, "1", &tok)).await;
         assert_eq!(replay.status, StatusCode::FORBIDDEN);
     }
-
-    // Verify Incident & Alert actually transitioned to Acknowledged state!
-    let inc_st: Uuid =
-        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
-            .bind(incident_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(inc_st, inc_a);
-    let al_st: Uuid =
-        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
-            .bind(alert_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(al_st, alert_a);
 
     // DTMF "2" pass-on & wrong digit retry
     let tl_pass = make_timeline("triggeredByIncidentId", incident_id).await?;
@@ -1452,6 +1450,9 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
         .await;
     assert_eq!(pass_r.status, StatusCode::OK);
     assert!(pass_r.body.contains("escalated"), "{}", pass_r.body);
+    asked.push(("pass on", tl_pass));
+    // The incidents domain was asked once for each page a key answered, and for nothing else.
+    assert_eq!(*domain.asked.lock(), asked);
 
     // 2) Incoming Call Policy webhook + dial-status (escalation -> repeat -> completed + missed-call owner email + query variant)
     let team_id = Uuid::new_v4();

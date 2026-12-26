@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::router_support::{keyed_router, TestResult};
+use crate::router_support::{keyed_router, RecordedAnswers, TestResult};
 use crate::telephony_support::{call_status, page_status, seed_page};
 use axum::Router;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -211,6 +211,7 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
         }
         .with_pg_stores(pool.clone(), Arc::clone(&service), None),
     );
+    let domain = RecordedAnswers::acknowledging(&state.keypad_answers);
     let app = Router::new().nest("/notification", keyed_router(Arc::clone(&state)));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let app_url = format!("http://{}", listener.local_addr()?);
@@ -290,14 +291,15 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let message = loop {
         let (call, message) = call_status(&pool, call_log_id).await?;
-        let page = page_status(&pool, timeline).await?;
-        if call.as_deref() == Some("Success") && page.as_deref() == Some("Acknowledged") {
+        let asked = domain.asked.lock().clone();
+        if call.as_deref() == Some("Success") && asked == [("acknowledge", timeline)] {
             break message.unwrap_or_default();
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(
-                format!("the outcome never reached the app: call {call:?}, page {page:?}").into(),
-            );
+            return Err(format!(
+                "the outcome never reached the app: call {call:?}, page {asked:?}"
+            )
+            .into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };

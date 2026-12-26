@@ -3,6 +3,7 @@
 //! calendars, and the runs of a policy (`OnCallDutyPolicyExecutionLog`), their timelines,
 //! and each person's page (`UserOnCallLog`) and its notifications (`UserOnCallLogTimeline`).
 
+mod acknowledge_record;
 mod execution_logs;
 mod paging_ladder;
 mod policies_schedules;
@@ -1140,9 +1141,8 @@ impl OnCallStore for PgOnCallStore {
         record_kind: TriggeredRecordKind,
         record_id: &str,
         user_id: &str,
-        at: DateTime<Utc>,
     ) -> Result<bool, DomainError> {
-        self.acknowledge_triggered_record_impl(project_id, record_kind, record_id, user_id, at)
+        self.acknowledge_triggered_record_impl(project_id, record_kind, record_id, user_id)
             .await
     }
 

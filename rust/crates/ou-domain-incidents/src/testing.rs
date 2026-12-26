@@ -13,16 +13,18 @@
 //! the test writes it itself. A project gets a monitor status and severities, as Node gives
 //! every new project: a monitor starts in the status, a person's rules are per severity.
 
+use crate::paging_feed::PagingFeed;
 use crate::pg::{PgIncidentsStore, PgOnCallStore};
 use crate::state::{
-    DomainError, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState,
-    IncidentsSharedParts, IncidentsStore, ManualClock, OnCallStore,
+    DomainError, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord, IncidentsDomainState,
+    IncidentsSharedParts, IncidentsStore, ManualClock, OnCallStore, PrivacyScope,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StatusPageSummary,
+    StateDefinition, StateTimelineRecordKind, StatusPageSummary,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::AuthResolver;
-use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_model_hooks::DashboardUrl;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -99,6 +101,69 @@ pub async fn add_subscribers(page: &StatusPageSummary) -> Result<(), sqlx::Error
     .execute(&pool)
     .await
     .map(drop)
+}
+
+/// Writes the incident `id`, called `title`, as an open one of `project_id`, and the states its
+/// project moves it through. Nobody is paged about an incident that only a run names: the test's
+/// database makes that one deleted.
+pub async fn open_incident(
+    store: &dyn IncidentsStore,
+    (project_id, id): (&str, &str),
+    title: &str,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let state_id = |order: i32| format!("a5a5a5a5-0000-4000-8000-{order:012}");
+    for (order, name) in [(1, "Identified"), (2, "Acknowledged"), (3, "Resolved")] {
+        let state = StateDefinition {
+            id: state_id(order),
+            project_id: project_id.to_string(),
+            name: name.to_string(),
+            order: Some(order),
+            is_created_state: order == 1,
+            is_acknowledged_state: order == 2,
+            is_resolved_state: order == 3,
+        };
+        store
+            .upsert_state(StateTimelineRecordKind::Incident, state)
+            .await?;
+    }
+    let (severities, _) = store.list_project_severities(project_id).await?;
+    store
+        .upsert_incident(IncidentRecord {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            title: title.to_string(),
+            description: String::new(),
+            current_incident_state_id: state_id(1),
+            incident_severity_id: severities.into_iter().next().map(|(id, _)| id),
+            incident_number: 1,
+            incident_number_with_prefix: "INC-1".to_string(),
+            declared_at: Some(at),
+            created_at: at,
+            root_cause: None,
+            postmortem_note: String::new(),
+            postmortem_attachment_ids: Vec::new(),
+            monitor_ids: Vec::new(),
+            label_ids: Vec::new(),
+            service_ids: Vec::new(),
+            status_page_ids: Vec::new(),
+            status_pages_notified_on_creation: Vec::new(),
+            privacy: PrivacyScope::default(),
+            is_visible_on_status_page: false,
+        })
+        .await
+}
+
+/// What an acknowledged page writes its record's next state through. It has no hooks: what
+/// follows from that state is tested over the server's own service, and is not what these tests
+/// compare the stores by.
+fn records_service(pool: &PgPool) -> PagingFeed {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::without_key(),
+    );
+    let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
+    PagingFeed::new(pool.clone(), Arc::new(service), dashboard)
 }
 
 /// Makes `name::in_memory` and `name::postgres` of each test `name`: the test run over each
@@ -241,11 +306,10 @@ pub fn bundle(
         match pool() {
             Some(pool) => (
                 Arc::new(PgIncidentsStore::new(pool.clone())),
-                Arc::new(PgOnCallStore::new(
-                    pool.clone(),
-                    encryption_secret.clone(),
-                    None,
-                )),
+                Arc::new(
+                    PgOnCallStore::new(pool.clone(), encryption_secret.clone(), None)
+                        .with_paging_feed(records_service(&pool)),
+                ),
                 ProjectMembers::Postgres(pool),
             ),
             None => {

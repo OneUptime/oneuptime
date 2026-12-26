@@ -351,7 +351,7 @@ pub struct PagedCall {
     pub shared: Arc<dyn CacheBackend>,
     pub log: Uuid,
     pub page: Uuid,
-    /// Empty until a test fills it: then the router answers a page by itself.
+    /// Empty until a test fills it: until then no key answers a page.
     pub keypad_answers: OnCallKeypadAnswersRelay,
     dispatcher: Arc<AlternativeTelephonyDispatcher>,
     account: ProjectCallSmsConfigRecord,

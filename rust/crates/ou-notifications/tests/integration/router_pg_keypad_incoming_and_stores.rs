@@ -10,7 +10,8 @@
 //!   against live Postgres tables.
 use crate::router_support::{
     assert_unexplained, counted_fields, failed_projects, post_json, post_json_with_headers, router,
-    send, FakeProvider, OwnLedger, RecordingMailTransport, TestAuthFixture, TestResult,
+    send, FakeProvider, OwnLedger, RecordedAnswers, RecordingMailTransport, TestAuthFixture,
+    TestResult,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -18,8 +19,8 @@ use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -29,9 +30,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::on_call_answers::{
-    AfterKey, KeyPress, OnCallKeypadAnswers, OnCallKeypadAnswersRelay,
-};
+use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::{
     sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState, TwilioStatusCallback,
     TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
@@ -279,9 +278,16 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
         .await?;
     }
 
+    let domain = Arc::new(RecordedAnswers {
+        acknowledges: true,
+        ..RecordedAnswers::default()
+    });
+    let relay = OnCallKeypadAnswersRelay::default();
+    assert!(relay.fill(Arc::clone(&domain) as Arc<dyn OnCallKeypadAnswers>));
     let state = NotificationRouterState {
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
         keypad_signing_secret: KEYPAD_SECRET.to_owned(),
+        keypad_answers: relay,
         ..NotificationRouterState::default()
     }
     .with_pg_stores(pool.clone(), svc, None);
@@ -358,7 +364,7 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
     .await?;
     assert_eq!(forged_reply.status, StatusCode::FORBIDDEN);
 
-    // 3. Wrong digit "9" -> 200 TwiML re-prompt (`wrongKeys=1`), DB still 'Sent', token still usable!
+    // 3. Wrong digit "9" -> 200 TwiML re-prompt (`wrongKeys=1`), nothing asked, token still usable!
     let d9 = BTreeMap::from([("Digits".to_owned(), vec!["9".to_owned()])]);
     let wrong_key_reply = send(
         &app,
@@ -374,7 +380,9 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
         "expected voice preserved: {wrong_xml}"
     );
 
-    // 4. Digit "1" (Acknowledge) -> 200 TwiML & mutates Postgres timeline + user log + execution log!
+    assert!(domain.asked.lock().is_empty());
+
+    // 4. Digit "1" (Acknowledge) -> 200 TwiML, and the incidents domain acknowledges the page.
     let ack_reply = send(
         &app,
         signed_twilio_form_request(&path_ack, &public_ack, project_twilio_token, &d1)?,
@@ -383,38 +391,7 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
     assert_eq!(ack_reply.status, StatusCode::OK);
     assert!(ack_reply.text().contains("acknowledged this incident"));
 
-    let tl_row = sqlx::query(
-        r#"SELECT "status", "isAcknowledged", "acknowledgedAt" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
-    )
-    .bind(tl_ack_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(tl_row.get::<String, _>("status"), "Acknowledged");
-    assert_eq!(tl_row.get::<Option<bool>, _>("isAcknowledged"), Some(true));
-    assert!(tl_row
-        .get::<Option<chrono::DateTime<Utc>>, _>("acknowledgedAt")
-        .is_some());
-
-    let user_log_row =
-        sqlx::query(r#"SELECT "status", "acknowledgedAt" FROM "UserOnCallLog" WHERE "_id" = $1"#)
-            .bind(user_log_ack_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(user_log_row.get::<String, _>("status"), "Completed");
-    assert!(user_log_row
-        .get::<Option<chrono::DateTime<Utc>>, _>("acknowledgedAt")
-        .is_some());
-
-    let exec_row = sqlx::query(
-        r#"SELECT "status", "acknowledgedAt" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
-    )
-    .bind(exec_ack_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(exec_row.get::<String, _>("status"), "Execution Completed");
-    assert!(exec_row
-        .get::<Option<chrono::DateTime<Utc>>, _>("acknowledgedAt")
-        .is_some());
+    assert_eq!(*domain.asked.lock(), [("acknowledge", tl_ack_id)]);
 
     // 5. Reusing the exact same token after acknowledgement -> 403 Forbidden (replay refused!)
     let replay_reply = send(
@@ -424,7 +401,7 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
     .await?;
     assert_eq!(replay_reply.status, StatusCode::FORBIDDEN);
 
-    // 6. Digit "2" (Pass On / Escalate) -> 200 TwiML & keeps canonical 'Executing' on run + 'Passed On' on timeline!
+    // 6. Digit "2" (Pass On / Escalate) -> 200 TwiML, and the incidents domain passes the page on.
     let path_esc = format!("/api/notification/call/gather-input/{tl_esc_id}?token={tok_esc}");
     let public_esc =
         format!("{PUBLIC_BASE}/notification/call/gather-input/{tl_esc_id}?token={tok_esc}");
@@ -437,23 +414,9 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
     assert_eq!(esc_reply.status, StatusCode::OK);
     assert!(esc_reply.text().contains("escalated this incident"));
 
-    let esc_tl_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
-            .bind(tl_esc_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(esc_tl_status, "Passed On");
-
-    let esc_exec_row = sqlx::query(
-        r#"SELECT "status", "executeNextEscalationRuleInMinutes" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
-    )
-    .bind(exec_esc_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(esc_exec_row.get::<String, _>("status"), "Executing");
     assert_eq!(
-        esc_exec_row.get::<Option<i32>, _>("executeNextEscalationRuleInMinutes"),
-        Some(0)
+        *domain.asked.lock(),
+        [("acknowledge", tl_ack_id), ("pass on", tl_esc_id)]
     );
 
     // 7. Replaying escalation token -> 403 Forbidden!
@@ -1340,35 +1303,6 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         .await;
 
     Ok(())
-}
-
-/// What the incidents domain was asked to answer, and answers: the page passes on, but is
-/// never acknowledged by this fake.
-#[derive(Debug, Default)]
-struct RecordedAnswers {
-    asked: parking_lot::Mutex<Vec<(&'static str, Uuid)>>,
-}
-
-#[async_trait]
-impl OnCallKeypadAnswers for RecordedAnswers {
-    async fn acknowledge(&self, timeline_id: Uuid, _: &[&str], _: &str) -> Result<bool, DbError> {
-        self.asked.lock().push(("acknowledge", timeline_id));
-        Ok(false)
-    }
-
-    async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
-        self.asked.lock().push(("pass on", timeline_id));
-        Ok(true)
-    }
-
-    async fn resolve(&self, timeline_id: Uuid) -> Result<Option<String>, DbError> {
-        self.asked.lock().push(("resolve", timeline_id));
-        Ok(None)
-    }
-
-    async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
-        Ok(None)
-    }
 }
 
 /// Once the server has handed the notification router the incidents domain's answers, a key

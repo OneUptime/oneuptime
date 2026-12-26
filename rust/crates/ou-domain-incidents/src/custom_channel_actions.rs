@@ -319,7 +319,7 @@ async fn acknowledge(
         .ok_or_else(|| {
             DomainError::NotAuthorized(CUSTOM_CHANNEL_INVALID_LINK_MESSAGE.to_string())
         })?;
-    if record_acknowledgement(state, &item).await? {
+    if record_acknowledgement(state, &item).await?.is_some() {
         return Ok(CustomChannelActionAnswer::new(
             action,
             CustomChannelActionResult::Acknowledged,
