@@ -205,10 +205,11 @@ impl PgGovernanceStore {
     }
 
     /// Writes validated white-label branding columns to zero `"GlobalConfig"` row, which show on
-    /// this server at once.
+    /// this server at once. A server that is still being set up has no such row yet:
+    /// [`sqlx::Error::RowNotFound`], and nothing new is shown.
     pub async fn save_branding(&self, settings: &BrandingSettings) -> Result<(), sqlx::Error> {
         let updated_at = settings.updated_at.unwrap_or_else(Utc::now);
-        sqlx::query(
+        let saved = sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "brandingProductName" = $2,
                    "brandingWebsiteUrl" = $3,
@@ -217,7 +218,7 @@ impl PgGovernanceStore {
                    "brandingFavicon" = $6,
                    "brandingUpdatedAt" = $7,
                    "updatedAt" = NOW()
-               WHERE _id = $1"#,
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::nil())
         .bind(&settings.product_name)
@@ -228,6 +229,9 @@ impl PgGovernanceStore {
         .bind(updated_at)
         .execute(&self.pool)
         .await?;
+        if saved.rows_affected() == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
         let mut shown = ShownBranding::of(settings);
         shown.updated_at = Some(updated_at);
         self.branding_cache
@@ -283,20 +287,24 @@ impl PgGovernanceStore {
         .map(Option::flatten)
     }
 
-    /// Saves `"GlobalConfig"."helpAndSupport"` jsonb, which shows on this server at once.
+    /// Saves `"GlobalConfig"."helpAndSupport"` jsonb, which shows on this server at once, or
+    /// answers [`sqlx::Error::RowNotFound`] as [`Self::save_branding`] does.
     pub async fn save_help_and_support(
         &self,
         settings: &serde_json::Value,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        let saved = sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "helpAndSupport" = $2, "updatedAt" = NOW()
-               WHERE _id = $1"#,
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::nil())
         .bind(settings)
         .execute(&self.pool)
         .await?;
+        if saved.rows_affected() == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
         self.help_cache
             .write()
             .keep_saved(Some(settings.clone()), Utc::now().timestamp_millis());

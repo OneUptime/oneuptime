@@ -193,6 +193,18 @@ pub(crate) fn gov_db_error(err: impl fmt::Display) -> Response {
     )
 }
 
+/// The answer to settings that could not be saved. The row they are kept in is made when the
+/// server is first set up, so for a moment there is none.
+fn settings_not_saved(error: sqlx::Error) -> Response {
+    if matches!(error, sqlx::Error::RowNotFound) {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "The settings could not be saved because this installation is still being set up. Try again in a minute.",
+        );
+    }
+    gov_db_error(error)
+}
+
 async fn pg_stealth_branding_allowed(state: &PgGovernanceApiState) -> bool {
     state
         .license
@@ -230,7 +242,7 @@ async fn pg_branding_put_settings(
         .store
         .save_branding(&validated)
         .await
-        .map_err(gov_db_error)?;
+        .map_err(settings_not_saved)?;
     Ok((
         StatusCode::OK,
         Json(to_white_label_settings_response(&validated)),
@@ -758,7 +770,7 @@ async fn pg_help_and_support_post(
         .store
         .save_help_and_support(&merged)
         .await
-        .map_err(gov_db_error)?;
+        .map_err(settings_not_saved)?;
     let is_renamed = pg_is_product_renamed(&state).await;
     let answer = state
         .store
