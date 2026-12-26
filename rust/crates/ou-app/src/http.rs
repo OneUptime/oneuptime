@@ -6,6 +6,7 @@
 //! route, the answer to a request none of them takes (`addDefaultRoutes`).
 
 use std::borrow::Cow;
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -25,6 +26,10 @@ use ou_ingest::wire::ReplacedRequestId;
 use ou_security::http_guards::{
     is_ingest_request_path, request_body_limit_for_path, request_body_too_large_response,
     CorsConfig, GzipRequestBody, RequestBodyLimit,
+};
+use ou_telemetry::decode_budget::{
+    TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
 };
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Value};
@@ -124,18 +129,64 @@ pub fn is_never_pinned(hostname: &str) -> bool {
     address.parse::<std::net::IpAddr>().is_ok()
 }
 
+/// A request that takes no more memory than this once it is read waits for no other: a heartbeat,
+/// an alert of another tool, the report of a usual server.
+const READ_AT_ONCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// How soon a request that there is no memory for may come again, in seconds.
+const NO_ROOM_RETRY_AFTER_SECONDS: u64 = 5;
+
+/// What request bodies are held to.
+struct BodyLimits {
+    /// Each of them, on a route that has no limit of its own.
+    ordinary: RequestBodyLimit,
+    /// The larger ones that are read at the same time, together. Reports ([`is_report_path`])
+    /// wait for no other request, and telemetry has a budget of its own
+    /// (`ou_telemetry::decode_budget::global`).
+    reports: TelemetryDecodeByteBudget,
+    others: TelemetryDecodeByteBudget,
+}
+
+impl BodyLimits {
+    fn new(settings: &HttpSettings) -> Self {
+        let budget = || TelemetryDecodeByteBudget::new(DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES);
+        Self {
+            ordinary: settings.ordinary_body_limit(),
+            reports: budget(),
+            others: budget(),
+        }
+    }
+}
+
+/// Where what OneUptime watches reports to it: heartbeats and alerts of other tools, servers,
+/// probes and emails.
+const REPORTS_GO_TO: [&str; 8] = [
+    "incoming-request-ingest",
+    "incoming-request",
+    "server-monitor-ingest",
+    "server-monitor",
+    "probe-ingest",
+    "ingestor",
+    "probe",
+    "incoming-email",
+];
+
+fn is_report_path(path: &str) -> bool {
+    let first = path.split('/').find(|segment| !segment.is_empty());
+    first.is_some_and(|first| REPORTS_GO_TO.contains(&first))
+}
+
 /// `router` behind Node's middleware (pre-routing Express path normalization,
 /// request id, CORS, the HTTP metrics, security headers, `/api` `no-store`, and
 /// per-route request body limits with bounded gzip inflation and Node's JSON `413`
 /// responses). As in Node's `StartServer`, each request is counted in the HTTP
 /// metrics right after CORS, so a body refused as too large is counted too.
+/// Large bodies that come at the same time wait for each other ([`BodyLimits`]).
 pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
+    let bodies = Arc::new(BodyLimits::new(settings));
     let settings = Arc::new(settings.clone());
     let inner = router
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&settings),
-            request_body_limit,
-        ))
+        .layer(middleware::from_fn_with_state(bodies, request_body_limit))
         .layer(middleware::from_fn(no_store_by_default))
         .layer(middleware::from_fn_with_state(settings, default_headers))
         .layer(middleware::from_fn(ou_runtime::http_metrics_middleware))
@@ -886,15 +937,23 @@ fn is_json_response(response: &Response) -> bool {
 /// inflation for non-ingest routes (including Runner and AI agent ingest
 /// `Content-Encoding: gzip` bodies > 1 KiB, `#14471`), and Node's JSON `413`
 /// refusal instead of Axum's plain-text rejection.
+///
+/// A large body is unpacked and read once there is memory for what it takes. It has that until
+/// its request is answered.
 async fn request_body_limit(
-    State(settings): State<Arc<HttpSettings>>,
+    State(bodies): State<Arc<BodyLimits>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let (limit, is_ingest) = {
+    let (limit, is_ingest, budget) = {
         let path = request.uri().path();
-        let limit = request_body_limit_for_path(path, settings.ordinary_body_limit());
-        (limit, is_ingest_request_path(path))
+        let limit = request_body_limit_for_path(path, bodies.ordinary);
+        let budget = if is_report_path(path) {
+            &bodies.reports
+        } else {
+            &bodies.others
+        };
+        (limit, is_ingest_request_path(path), budget)
     };
 
     // Apply this route's byte cap to Axum extractors (`Bytes`, `Json`, `Form`, `String`).
@@ -915,13 +974,44 @@ async fn request_body_limit(
         return request_body_too_large_response(limit.bytes);
     }
 
-    let response = GzipRequestBody::new(limit).handle(request, next).await;
+    let guard = GzipRequestBody::new(limit);
+    let (request, memory) = match guard.receive(request).await {
+        Ok(received) => received,
+        Err(refusal) => return refusal,
+    };
+    let answering = guard.handle(request, next);
+    let response = if memory <= READ_AT_ONCE_BYTES {
+        answering.await
+    } else {
+        with_memory(budget, memory, answering).await
+    };
 
     if response.status() == StatusCode::PAYLOAD_TOO_LARGE && !is_json_response(&response) {
         return request_body_too_large_response(limit.bytes);
     }
 
     response
+}
+
+/// Reads and answers a request once there are `bytes` of memory for it, or says that it is to come
+/// again.
+async fn with_memory(
+    budget: &TelemetryDecodeByteBudget,
+    bytes: usize,
+    answering: impl Future<Output = Response>,
+) -> Response {
+    match budget
+        .acquire(bytes, Some(DEFAULT_DECODE_BUDGET_TIMEOUT))
+        .await
+    {
+        Ok(_held) => answering.await,
+        Err(no_room) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(RETRY_AFTER, HeaderValue::from(NO_ROOM_RETRY_AFTER_SECONDS))],
+            Json(json!({"error": no_room.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 /// Keeps a well-formed `X-Request-Id`, or makes one, and answers with it.

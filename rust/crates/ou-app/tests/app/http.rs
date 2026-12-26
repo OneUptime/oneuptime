@@ -1,13 +1,16 @@
 //! What Node's StartServer puts in front of every route.
 
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode, Uri};
 use axum::response::IntoResponse;
-use axum::routing::get as route_get;
+use axum::routing::{get as route_get, post as route_post};
 use axum::Router;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use futures::channel::mpsc;
 use futures::SinkExt as _;
 use http_body_util::BodyExt as _;
@@ -17,6 +20,10 @@ use ou_app::http::{
 };
 use ou_config::EnvSource;
 use ou_notifications::router::{notification_router, NotificationRouterState};
+use parking_lot::Mutex;
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
+use tower::ServiceExt as _;
 
 use crate::support::{config, get, request, send, Answer, TestResult, LIMIT};
 
@@ -343,5 +350,135 @@ async fn a_webhooks_body_is_read_no_further_than_node_read_it() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// A server whose large requests are at work until they are let go.
+struct Working {
+    router: Router,
+    /// The paths of the requests that are at work, or were.
+    at_work: Arc<Mutex<Vec<String>>>,
+    go: Arc<Semaphore>,
+}
+
+impl Working {
+    fn new() -> TestResult<Self> {
+        let at_work: Arc<Mutex<Vec<String>>> = Arc::default();
+        let go = Arc::new(Semaphore::new(0));
+        let (paths, may_go) = (Arc::clone(&at_work), Arc::clone(&go));
+        let work = move |uri: Uri, body: Bytes| {
+            let (paths, may_go) = (Arc::clone(&paths), Arc::clone(&may_go));
+            async move {
+                paths.lock().push(uri.path().to_string());
+                let _go = may_go.acquire().await;
+                body.len().to_string()
+            }
+        };
+        let routes = Router::new()
+            .route("/incoming-request/{key}", route_post(work.clone()))
+            .route("/api/notification/{action}", route_post(work))
+            .route("/probe/alive", route_post(|| async { "alive" }));
+        let env = EnvSource::from_pairs([("HOST", "localhost")]);
+        let router = wrap(routes, &HttpSettings::new(&config(&env)?, &env));
+        Ok(Self {
+            router,
+            at_work,
+            go,
+        })
+    }
+
+    /// Sends JSON that is short and takes about `megabytes` once it is read.
+    fn send(
+        &self,
+        path: &str,
+        megabytes: usize,
+        is_packed: bool,
+    ) -> TestResult<JoinHandle<TestResult<Answer>>> {
+        let texts = vec!["\"\""; megabytes * 1024 * 1024 / 256];
+        let mut body = format!("[{}]", texts.join(",")).into_bytes();
+        let mut request = Request::post(path).header("content-type", "application/json");
+        if is_packed {
+            let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+            packed.write_all(&body)?;
+            body = packed.finish()?;
+            request = request.header("content-encoding", "gzip");
+        }
+        let answering = self.router.clone().oneshot(request.body(Body::from(body))?);
+        Ok(tokio::spawn(async move {
+            let answer = answering.await?;
+            let (status, headers) = (answer.status(), answer.headers().clone());
+            let body = answer.into_body().collect().await?.to_bytes();
+            let body = String::from_utf8_lossy(&body).into_owned();
+            Ok(Answer {
+                status,
+                headers,
+                body,
+            })
+        }))
+    }
+
+    async fn until_at_work(&self, requests: usize) -> TestResult {
+        let all = async {
+            while self.at_work.lock().len() < requests {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(LIMIT, all)
+            .await
+            .map_err(|_| format!("at work: {:?}", self.at_work.lock()).into())
+    }
+}
+
+/// Two of the large ones have room beside each other. The third waits as it was sent, and what is
+/// small or no report does not wait for it.
+#[tokio::test]
+async fn large_requests_are_read_as_far_as_there_is_memory_for_them() -> TestResult {
+    for is_packed in [false, true] {
+        let server = Working::new()?;
+        let report = || server.send("/incoming-request/key", 100, is_packed);
+        let mut answers = vec![report()?, report()?];
+        server.until_at_work(2).await?;
+        answers.push(report()?);
+        let small = Request::post("/probe/alive").body(Body::from("{}"))?;
+        assert_eq!(send(&server.router, small).await?.body, "alive");
+        answers.push(server.send("/api/notification/send", 100, is_packed)?);
+        server.until_at_work(3).await?;
+        assert_eq!(
+            *server.at_work.lock(),
+            [
+                "/incoming-request/key",
+                "/incoming-request/key",
+                "/api/notification/send"
+            ]
+        );
+
+        server.go.add_permits(4);
+        // Its route gets the whole body, unpacked.
+        let whole = (100 * 1024 * 1024 / 256 * 3 + 1).to_string();
+        for answer in answers {
+            let answer = answer.await??;
+            assert_eq!((answer.status, &answer.body), (StatusCode::OK, &whole));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_request_that_finds_no_memory_in_time_is_to_come_again() -> TestResult {
+    let server = Working::new()?;
+    let first = server.send("/incoming-request/key", 200, false)?;
+    server.until_at_work(1).await?;
+    let second = server.send("/incoming-request/key", 100, false)?.await??;
+    assert_eq!(second.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(second.header("retry-after"), "5");
+    assert_eq!(
+        second.json()?["error"],
+        "OneUptime is reading as many requests as it has memory for. Send this one again in a few seconds."
+    );
+
+    server.go.add_permits(1);
+    assert_eq!(first.await??.status, StatusCode::OK);
+    let again = server.send("/incoming-request/key", 100, false)?.await??;
+    assert_eq!(again.status, StatusCode::OK);
     Ok(())
 }
