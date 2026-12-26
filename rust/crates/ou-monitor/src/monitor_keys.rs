@@ -19,6 +19,8 @@ use ou_crypto::{
     decrypt_with_rotation, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
 use ou_db_pg::encrypted_json::{encrypted_fields, map_encrypted_texts};
+use ou_telemetry::scrub_built_in_patterns::BuiltInFinder;
+use ou_telemetry::{canonicalize_ip, scrub_hash_token};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::Sha256;
@@ -140,6 +142,32 @@ impl KeySecrets {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// A text as the Hash scrub rules of a project store it, with a token for each IP address in
+    /// it (`HashedAddressTokens.hashedFormOf`): under the current secret, and under the previous
+    /// one for what was stored before it changed. Nothing for a text without an address.
+    pub(crate) fn with_addresses_hashed(&self, project_id: Uuid, text: &str) -> Vec<String> {
+        let addresses = BuiltInFinder::IpAddress.find(text, false);
+        if addresses.is_empty() {
+            return Vec::new();
+        }
+        let project = project_id.to_string();
+        let secrets = [&self.encryption_secret];
+        let secrets = secrets.into_iter().chain(&self.previous_encryption_secret);
+        let hashed_under = |secret: &String| {
+            let mut stored = String::with_capacity(text.len());
+            let mut end = 0;
+            for &(from, to) in &addresses {
+                stored.push_str(&text[end..from]);
+                let address = canonicalize_ip(&text[from..to]);
+                stored.push_str(&scrub_hash_token(secret, &project, &address));
+                end = to;
+            }
+            stored.push_str(&text[end..]);
+            stored
+        };
+        secrets.map(hashed_under).collect()
     }
 }
 
