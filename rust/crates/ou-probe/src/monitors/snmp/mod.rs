@@ -14,6 +14,7 @@
 mod codec;
 #[cfg(test)]
 mod coverage_tests;
+mod engine_ids;
 mod fibre_channel;
 mod hardware_identity;
 mod inventory_and_walk;
