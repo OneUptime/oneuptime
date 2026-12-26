@@ -87,6 +87,7 @@ impl PgRunbookStore {
         &self,
         agent: &RegisteredKubernetesAiAgent,
         plaintext_key: &str,
+        ingestion_key_id: Option<Uuid>,
     ) -> Result<Uuid, PgRunbookStoreError> {
         let cluster_id = self
             .ensure_kubernetes_cluster(agent.project_id, &agent.cluster_identifier)
@@ -99,9 +100,10 @@ impl PgRunbookStore {
             INSERT INTO "KubernetesAiAgent" (
                 "_id", "createdAt", "updatedAt", "version", "projectId",
                 "kubernetesClusterId", "keyHash", "agentVersion",
-                "lastAliveAt", "connectionStatus", "lastRegisteredAt"
+                "lastAliveAt", "connectionStatus", "lastRegisteredAt",
+                "registeredWithIngestionKeyId"
             )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $6)
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $6, $8)
             ON CONFLICT ("_id") DO UPDATE SET
                 "updatedAt" = NOW(),
                 "version" = "KubernetesAiAgent"."version" + 1,
@@ -109,7 +111,8 @@ impl PgRunbookStore {
                 "agentVersion" = COALESCE(EXCLUDED."agentVersion", "KubernetesAiAgent"."agentVersion"),
                 "lastAliveAt" = EXCLUDED."lastAliveAt",
                 "connectionStatus" = EXCLUDED."connectionStatus",
-                "lastRegisteredAt" = EXCLUDED."lastRegisteredAt"
+                "lastRegisteredAt" = EXCLUDED."lastRegisteredAt",
+                "registeredWithIngestionKeyId" = EXCLUDED."registeredWithIngestionKeyId"
             "#,
         )
         .bind(agent.id)
@@ -119,6 +122,7 @@ impl PgRunbookStore {
         .bind(agent.version.as_deref())
         .bind(now)
         .bind(connection_status_to_str(agent.connection_status))
+        .bind(ingestion_key_id)
         .execute(&self.pool)
         .await?;
         Ok(cluster_id)
@@ -320,6 +324,7 @@ impl PgRunbookStore {
         agent: &RegisteredResourceAiAgent,
         plaintext_key: &str,
         explicit_resource_id: Option<Uuid>,
+        ingestion_key_id: Option<Uuid>,
     ) -> Result<Uuid, PgRunbookStoreError> {
         let resource_id = match explicit_resource_id {
             Some(rid) => rid,
@@ -340,7 +345,7 @@ impl PgRunbookStore {
             ..agent.clone()
         };
         let mut conn = self.pool.acquire().await?;
-        save_resource_ai_agent(&mut conn, &agent, resource_id).await?;
+        save_resource_ai_agent(&mut conn, &agent, resource_id, ingestion_key_id).await?;
         Ok(resource_id)
     }
 
@@ -1356,11 +1361,13 @@ impl PgRunbookStore {
     }
 }
 
-/// Writes the row of a registered agent of the resource `resource_id`, with the hash of its key.
+/// Writes the row of a registered agent of the resource `resource_id`, with the hash of its key
+/// and the ingestion key it came with: none when it came with a key of its own.
 pub(super) async fn save_resource_ai_agent(
     conn: &mut PgConnection,
     agent: &RegisteredResourceAiAgent,
     resource_id: Uuid,
+    ingestion_key_id: Option<Uuid>,
 ) -> Result<(), PgRunbookStoreError> {
     let now = agent.last_alive.unwrap_or_else(Utc::now);
     sqlx::query(
@@ -1368,9 +1375,10 @@ pub(super) async fn save_resource_ai_agent(
         INSERT INTO "ResourceAiAgent" (
             "_id", "createdAt", "updatedAt", "version", "projectId",
             "resourceType", "resourceId", "resourceIdentifier", "keyHash",
-            "agentVersion", "lastAliveAt", "connectionStatus", "lastRegisteredAt"
+            "agentVersion", "lastAliveAt", "connectionStatus", "lastRegisteredAt",
+            "registeredWithIngestionKeyId"
         )
-        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, $8)
+        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $10)
         ON CONFLICT ("_id") DO UPDATE SET
             "updatedAt" = NOW(),
             "version" = "ResourceAiAgent"."version" + 1,
@@ -1380,7 +1388,8 @@ pub(super) async fn save_resource_ai_agent(
             "agentVersion" = COALESCE(EXCLUDED."agentVersion", "ResourceAiAgent"."agentVersion"),
             "lastAliveAt" = EXCLUDED."lastAliveAt",
             "connectionStatus" = EXCLUDED."connectionStatus",
-            "lastRegisteredAt" = EXCLUDED."lastRegisteredAt"
+            "lastRegisteredAt" = EXCLUDED."lastRegisteredAt",
+            "registeredWithIngestionKeyId" = EXCLUDED."registeredWithIngestionKeyId"
         "#,
     )
     .bind(agent.id)
@@ -1392,6 +1401,7 @@ pub(super) async fn save_resource_ai_agent(
     .bind(agent.version.as_deref())
     .bind(now)
     .bind(connection_status_to_str(agent.connection_status))
+    .bind(ingestion_key_id)
     .execute(conn)
     .await?;
     Ok(())
