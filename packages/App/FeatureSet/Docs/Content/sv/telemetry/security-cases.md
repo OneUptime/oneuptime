@@ -56,6 +56,8 @@ Var och en av dessa behörigheter kan också ges för sig, från att skapa ett �
 
 Alla källor öppnar ärenden som standard, utom entitetsrisk i projekt som skapades innan den fanns: slå först på **Riskärenden** där ([Entitetsrisk](/docs/telemetry/security-entity-risk)). En anslutning öppnar ärenden för **Hög och högre** om du inte väljer en annan nivå; larmen under den nivån importeras ändå som händelser. **Dina loggar** gör detsamma för hoten i dina loggar.
 
+När fler hot kommer på en gång än som kan öppna ärenden direkt öppnar de allvarligaste sina först, och de andra väntar. OneUptime går igenom dem minut för minut, och **Anslutningar** visar hur många som fortfarande väntar och sedan när, under en produkts **Hälsa** eller på **Dina loggar**. Högst 10 000 väntar för en anslutning eller för **Dina loggar**: de minst allvarliga därutöver öppnar inget ärende och sparas bara som händelser. Av de larm som en produkt redan hade när du anslöt den öppnar bara de 200 allvarligaste ärenden.
+
 ### Så grupperas detektioner
 
 En detektion handlar om en entitet: värdet som dess regel grupperar efter, till exempel IP-adressen för en brute force-regel, eller indikatorn som en träff i hotunderrättelserna nämner. En detektion utan entitet står för sig själv.

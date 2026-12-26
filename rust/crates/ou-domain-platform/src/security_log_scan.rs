@@ -32,11 +32,9 @@ use crate::security_arrivals::{
     iso, push_after_arrival_place, push_arrival_order, read_ch_date, read_iso, read_page_end,
     ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
 };
-use crate::security_case_ingest::{
-    record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
-};
+use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
 use crate::security_data_arrivals::{Pipeline, LOGS};
-use crate::security_entity_risk::recorder::EntityRisk;
+use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_entity_risk::score::Observation;
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, insert_security_event_rows_sync,
@@ -50,9 +48,11 @@ use crate::security_signals::entities::{
     entities_from_observables, merge_security_entities, SecurityEntity, ENTITY_HOST,
     ENTITY_IP_ADDRESS, ENTITY_USER,
 };
-use crate::security_signals::imported_alerts::{product_alert_risk, risk_of_alerts};
+use crate::security_signals::imported_alerts::{
+    case_minimum_severity, is_at_least_severity, product_alert_risk, risk_of_alerts,
+};
 use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
-use crate::security_signals::ocsf_severity_id;
+use crate::security_threats_waiting::{ThreatLine, ThreatSource, WAITING_FOR_CASE_KEY};
 use crate::security_trusted_proxies::trusted_proxies_of;
 use crate::security_vault_lookups;
 use chrono::{DateTime, Duration, Utc};
@@ -92,8 +92,6 @@ pub const LOG_SCAN_MAX_LINES_PER_RUN: usize = 50_000;
 pub const LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES: i64 = 60;
 /// The most of a log's body the scan reads (`SECURITY_LOG_SCAN_MAX_BODY_LENGTH`).
 pub const SECURITY_LOG_SCAN_MAX_BODY_LENGTH: i64 = 256 * 1024;
-/// The threats of one scan the case queue takes (`LOG_THREATS_PER_SCAN_LIMIT`).
-pub const LOG_THREATS_PER_SCAN_LIMIT: usize = 200;
 
 /// The formats a security device writes: the threats among their events open cases
 /// (`SECURITY_DEVICE_LOG_FORMATS`).
@@ -383,33 +381,6 @@ fn imported_alert_group_value(event: &NormalizedEvent) -> Option<String> {
     .cloned()
 }
 
-/// Open Cases From Severity, read (`readCaseMinimumSeverity`): `None` turns cases off.
-fn case_minimum_severity(value: Option<&str>) -> Option<&'static str> {
-    let text = value.map(str::trim).unwrap_or("");
-    if text.is_empty() {
-        return None;
-    }
-    let lower = text.to_lowercase();
-    Some(match lower.as_str() {
-        "informational" | "info" => "Informational",
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "critical" => "Critical",
-        "fatal" => "Fatal",
-        _ => return None,
-    })
-}
-
-fn is_at_least_severity(severity: &str, minimum: &str) -> bool {
-    let rank = if severity == "Other" {
-        0
-    } else {
-        ocsf_severity_id(severity).unwrap_or(0)
-    };
-    rank >= ocsf_severity_id(minimum).unwrap_or(0)
-}
-
 /// A threat as a case signal (`logThreatSignal`).
 fn threat_signal(
     project_id: Uuid,
@@ -477,46 +448,67 @@ fn threat_risk(event: &NormalizedEvent) -> Option<Observation> {
     })
 }
 
-/// The threats security products wrote in the logs open cases as a connected product's alerts
-/// do: those at or above `case_minimum`, `limit` at most. Every one of them, whatever its
-/// severity, adds to the risk of who it names (`SecurityLogCases.recordThreats`). Returns the
-/// cases opened and the detections recorded.
-async fn record_threats(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    case_minimum: Option<&str>,
-    events: &[NormalizedEvent],
-    rows: &[Value],
-    limit: usize,
-) -> (u64, usize) {
-    let threats: Vec<&NormalizedEvent> = events
-        .iter()
-        .filter(|event| is_security_device_threat(event))
-        .collect();
-    if threats.is_empty() {
-        return (0, 0);
-    }
-    let mut stored: BTreeMap<String, &Value> = BTreeMap::new();
-    for row in rows {
-        if let Some(uid) = row.get("eventUid").and_then(Value::as_str) {
-            stored.entry(uid.to_string()).or_insert(row);
+/// The threats that security products wrote in the logs of a source, as a scan finds them: those
+/// at or above its Open Cases From open cases as a connected product's alerts do, the most severe
+/// of the scan first. Every one of them, whatever its severity, adds to the risk of who it names
+/// (`SecurityLogCases.recordThreats`).
+struct FoundThreats<'a> {
+    deps: &'a ExecutorDeps,
+    source: &'a LogSource,
+    line: ThreatLine<'a>,
+    /// What those of each page add to the risk.
+    risks: Vec<Vec<RiskFinding>>,
+}
+
+impl<'a> FoundThreats<'a> {
+    fn of(deps: &'a ExecutorDeps, source: &'a LogSource) -> Self {
+        Self {
+            deps,
+            source,
+            line: ThreatLine::of(deps, source.project_id, ThreatSource::Logs(source.id)),
+            risks: Vec::new(),
         }
     }
-    let signals: Vec<SecurityDetectionSignal> = threats
-        .iter()
-        .filter(|event| {
-            case_minimum_severity(case_minimum)
-                .is_some_and(|minimum| is_at_least_severity(&event.severity_name, minimum))
-        })
-        .take(limit)
-        .map(|event| threat_signal(project_id, event, stored.get(&event.event_uid).copied()))
-        .collect();
-    let detections = signals.len();
-    let ingested = record_detections(deps, signals).await;
-    // After the cases, so a risk that reaches the threshold joins theirs.
-    let risk = risk_of_alerts(project_id, threats, threat_risk);
-    EntityRisk::new(deps.clone()).record(risk).await;
-    (ingested.cases_opened, detections)
+
+    /// Takes in the threats among the `events` of a page, stored as `rows`.
+    async fn add(&mut self, events: &[NormalizedEvent], rows: &[Value]) {
+        let project_id = self.source.project_id;
+        let threats: Vec<&NormalizedEvent> = events
+            .iter()
+            .filter(|event| is_security_device_threat(event))
+            .collect();
+        if threats.is_empty() {
+            return;
+        }
+        let mut stored: BTreeMap<String, &Value> = BTreeMap::new();
+        for row in rows {
+            if let Some(uid) = row.get("eventUid").and_then(Value::as_str) {
+                stored.entry(uid.to_string()).or_insert(row);
+            }
+        }
+        let minimum = case_minimum_severity(self.source.case_minimum_severity.as_deref());
+        let signals = threats
+            .iter()
+            .filter(|event| {
+                minimum.is_some_and(|minimum| is_at_least_severity(&event.severity_name, minimum))
+            })
+            .map(|event| threat_signal(project_id, event, stored.get(&event.event_uid).copied()))
+            .collect();
+        self.line.add(signals).await;
+        self.risks
+            .push(risk_of_alerts(project_id, threats, threat_risk));
+    }
+
+    /// Opens the cases of the most severe, until `until`, and records the risk. Returns how many
+    /// cases it opened.
+    async fn open_cases(&mut self, until: Instant) -> u64 {
+        let opened = self.line.open_cases(until).await;
+        // After the cases, so a risk that reaches the threshold joins theirs.
+        for risk in std::mem::take(&mut self.risks) {
+            EntityRisk::new(self.deps.clone()).record(risk).await;
+        }
+        opened
+    }
 }
 
 /// The projects that turned "Your logs" on.
@@ -594,7 +586,9 @@ async fn scan_project(
             break;
         }
         done.sources_scanned += 1;
-        match scan_source(deps, clickhouse, prefilter, source, until, Utc::now()).await {
+        let mut found = FoundThreats::of(deps, source);
+        let now = Utc::now();
+        match scan_source(deps, clickhouse, prefilter, source, until, now, &mut found).await {
             Ok(scan) => {
                 done.logs_read += scan.logs_read;
                 done.events_found += scan.events_found;
@@ -603,6 +597,8 @@ async fn scan_project(
             }
             Err(error) => {
                 done.sources_failed += 1;
+                // The events of the pages before are stored.
+                done.cases_opened += found.open_cases(until).await;
                 record_failure(deps, source, &error).await;
             }
         }
@@ -771,6 +767,7 @@ async fn scan_source(
     source: &LogSource,
     deadline: Instant,
     now: DateTime<Utc>,
+    found: &mut FoundThreats<'_>,
 ) -> Result<SourceScanCounts, String> {
     let until = now - Duration::seconds(LOG_SCAN_SETTLE_IN_SECONDS);
     let mut cursor = source
@@ -806,7 +803,6 @@ async fn scan_source(
     let mut partial = PartialWindow::default();
     let mut service: Option<TelemetryServiceMetadata> = None;
     let mut last_event_found_at: Option<DateTime<Utc>> = None;
-    let mut threats_left = LOG_THREATS_PER_SCAN_LIMIT;
     let cluster = deps
         .env
         .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
@@ -888,17 +884,7 @@ async fn scan_source(
                 counts.events_found += stored_events.len() as u64;
                 if !stored_events.is_empty() {
                     last_event_found_at = Some(now);
-                    let (opened, detections) = record_threats(
-                        deps,
-                        source.project_id,
-                        source.case_minimum_severity.as_deref(),
-                        &stored_events,
-                        &stored_rows,
-                        threats_left,
-                    )
-                    .await;
-                    threats_left = threats_left.saturating_sub(detections);
-                    counts.cases_opened += opened;
+                    found.add(&stored_events, &stored_rows).await;
                 }
             }
             processed += rows.len() as u64;
@@ -923,6 +909,7 @@ async fn scan_source(
         );
     }
     sites.save().await;
+    counts.cases_opened = found.open_cases(deadline).await;
     let mut result = Map::new();
     for (key, value) in [
         ("logsRead", json!(counts.logs_read)),
@@ -957,7 +944,9 @@ async fn scan_source(
     );
     sqlx::query(
         r#"UPDATE "SecurityLogSource"
-           SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = NULL, "lastScanResult" = $4,
+           SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = NULL,
+               "lastScanResult" = $4 || jsonb_strip_nulls(jsonb_build_object(
+                   $6::text, "lastScanResult"->$6)),
                "lastEventFoundAt" = COALESCE($5, "lastEventFoundAt"), "updatedAt" = $3
            WHERE "_id" = $1"#,
     )
@@ -966,24 +955,10 @@ async fn scan_source(
     .bind(now)
     .bind(Value::Object(result))
     .bind(last_event_found_at)
+    // How many threats wait for their cases is written with the cases.
+    .bind(WAITING_FOR_CASE_KEY)
     .execute(&deps.pool)
     .await
     .map_err(|e| format!("Where the scan got to could not be written: {e}"))?;
     Ok(counts)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn open_cases_from_severity_is_read_as_an_ocsf_severity() {
-        assert_eq!(case_minimum_severity(Some("High")), Some("High"));
-        assert_eq!(case_minimum_severity(Some(" critical ")), Some("Critical"));
-        assert_eq!(case_minimum_severity(Some("")), None);
-        assert_eq!(case_minimum_severity(None), None);
-        assert!(is_at_least_severity("Critical", "High"));
-        assert!(!is_at_least_severity("Medium", "High"));
-        assert!(!is_at_least_severity("Other", "Low"));
-    }
 }

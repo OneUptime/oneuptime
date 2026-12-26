@@ -56,6 +56,8 @@ Elk van deze rechten kan ook afzonderlijk worden toegekend, van het aanmaken van
 
 Elke bron opent standaard zaken, behalve entiteitrisico in projecten die zijn aangemaakt voordat het bestond: zet daar eerst **Risicozaken** aan ([Entiteitrisico](/docs/telemetry/security-entity-risk)). Een verbinding opent zaken voor **Hoog en hoger**, tenzij je een ander niveau kiest; de waarschuwingen daaronder worden nog steeds als gebeurtenissen geïmporteerd. **Uw logboeken** doet hetzelfde voor de bedreigingen in je logs.
 
+Komen er meer bedreigingen tegelijk binnen dan er meteen zaken kunnen openen, dan openen de ernstigste die van hen eerst en wachten de andere. OneUptime werkt ze minuut na minuut af, en **Verbindingen** toont hoeveel er nog wachten en sinds wanneer, onder de **Gezondheid** van een product of bij **Uw logboeken**. Er wachten er hoogstens 10.000 voor één verbinding of voor **Uw logboeken**: de minst ernstige daarboven openen geen zaak en blijven alleen als gebeurtenissen bewaard. Van de waarschuwingen die een product al had toen je het verbond, openen alleen de 200 ernstigste zaken.
+
 ### Hoe detecties worden gegroepeerd
 
 Een detectie gaat over een entiteit: de waarde waarop haar regel groepeert, zoals het IP-adres bij een brute-forceregel, of de indicator die een threat-intelmatch noemt. Een detectie zonder entiteit staat op zichzelf.

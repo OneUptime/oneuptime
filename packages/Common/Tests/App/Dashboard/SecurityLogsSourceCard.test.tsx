@@ -35,6 +35,7 @@ import {
   getYourLogsCaseSeverityOptions,
   getYourLogsCaseSeverityWrite,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityLogsCaseSeverity";
+import { THREATS_WAITING_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/ThreatsWaiting/ThreatsWaitingLine";
 import SecurityLogSource from "../../../Models/DatabaseModels/SecurityLogSource";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import OneUptimeDate from "../../../Types/Date";
@@ -528,6 +529,48 @@ describe("Your logs", () => {
     await renderCard();
 
     expect(screen.queryByTestId("security-logs-source-skipped")).toBeNull();
+  });
+
+  // More threats came at once than one check opens cases for (#17771).
+  test("threats that wait to open their cases are told, how many and since when", async () => {
+    stored = [
+      source({
+        lastScannedAt: new Date(NOW.getTime() - 60_000),
+        lastScanResult: {
+          logsRead: 40,
+          eventsFound: 0,
+          byFormat: {},
+          waitingForCase: {
+            count: 42,
+            since: "2026-10-19T11:55:00.000Z",
+            leftOut: 0,
+          },
+        },
+      }),
+    ];
+    await renderCard();
+
+    expect(screen.getByTestId(THREATS_WAITING_TEST_ID)).toHaveTextContent(
+      /^42 threats wait to open their cases\. The first came 5 minutes ago\. OneUptime opens them minute by minute, the most severe first\.$/,
+    );
+
+    // Turned off, nothing is read, and the card says nothing of its last check.
+    await flip();
+
+    expect(theSwitch()).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByTestId(THREATS_WAITING_TEST_ID)).toBeNull();
+  });
+
+  test("no threat waits: nothing is said of any", async () => {
+    stored = [
+      source({
+        lastScannedAt: new Date(NOW.getTime() - 60_000),
+        lastScanResult: { logsRead: 40, eventsFound: 3, byFormat: { sudo: 3 } },
+      }),
+    ];
+    await renderCard();
+
+    expect(screen.queryByTestId(THREATS_WAITING_TEST_ID)).toBeNull();
   });
 
   test("a check that failed says so, with the reason", async () => {

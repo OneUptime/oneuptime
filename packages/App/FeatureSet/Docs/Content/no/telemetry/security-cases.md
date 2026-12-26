@@ -56,6 +56,8 @@ Hver av disse rettighetene kan også gis for seg, fra å opprette en sak til å 
 
 Alle kilder åpner saker som standard, unntatt entitetsrisiko i prosjekter som ble opprettet før det fantes: slå først på **Risikosaker** der ([Entitetsrisiko](/docs/telemetry/security-entity-risk)). En tilkobling åpner saker for **Høy og høyere** med mindre du velger et annet nivå; varslene under det nivået importeres fortsatt som hendelser. **Loggene dine** gjør det samme for truslene i loggene dine.
 
+Når det kommer flere trusler på én gang enn det straks kan åpnes saker for, åpner de mest alvorlige sine først, og de andre venter. OneUptime går gjennom dem minutt for minutt, og **Tilkoblinger** viser hvor mange som fortsatt venter og siden når, under **Helse** for et produkt eller på **Loggene dine**. Høyst 10 000 venter for én tilkobling eller for **Loggene dine**: de minst alvorlige utover det åpner ingen sak og beholdes bare som hendelser. Av varslene et produkt allerede hadde da du koblet det til, åpner bare de 200 mest alvorlige saker.
+
 ### Slik grupperes deteksjoner
 
 En deteksjon gjelder en entitet: verdien regelen grupperer etter, for eksempel IP-adressen i en brute force-regel, eller indikatoren som et treff fra trusseletterretning nevner. En deteksjon uten entitet står alene.

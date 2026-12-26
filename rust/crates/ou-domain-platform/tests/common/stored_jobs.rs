@@ -92,7 +92,9 @@ impl StoredJobs {
     ) -> TestResult<Self> {
         let runtime = worker(&deps.pool).await?;
         let ended = Arc::new(Mutex::new(None));
-        for spec in core_job_catalog() {
+        let mut specs: Vec<&'static JobSpec> = core_job_catalog().iter().collect();
+        specs.extend(executors.extra_jobs());
+        for spec in specs {
             if executors.runs(spec) {
                 let executor = executors.resolve(spec);
                 let ended = Arc::clone(&ended);
