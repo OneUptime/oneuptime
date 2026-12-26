@@ -1500,7 +1500,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
     sqlx::query(
         r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
                "pullRequestId", "pullRequestNumber", "pullRequestState", "title")
-           VALUES ($1, 1, $2, $3, 2001, 2001, 'Open', 'Open PR')"#,
+           VALUES ($1, 1, $2, $3, 2001, 2001, 'open', 'Open PR')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)

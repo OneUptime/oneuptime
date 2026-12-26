@@ -27,6 +27,7 @@ use crate::data_security::telemetry::leak_types::{
 };
 use chrono::{DateTime, Utc};
 use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::{AiPipelineStore as _, PgAiPipelinesStore};
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow};
@@ -36,6 +37,7 @@ use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The most services one run proposes for (`MAX_TELEMETRY_FIX_SERVICES_PER_RUN`).
@@ -276,42 +278,34 @@ pub fn is_under_open_pr_cap(configured_limit: Option<i32>, open_count: i64) -> b
     }
 }
 
+/// Whether the project's repository takes one more AI pull request, besides the
+/// `opened_this_run` that this run asked for; none when there is no such repository.
 async fn open_pr_cap_allows(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     project_id: Uuid,
     repository_id: Uuid,
     opened_this_run: i64,
-) -> bool {
-    let limit: Option<Option<i32>> = match sqlx::query_scalar(
+) -> Result<Option<bool>, DbError> {
+    let limit: Option<Option<i32>> = sqlx::query_scalar(
         r#"SELECT "maxOpenFixPullRequests" FROM "CodeRepository"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(repository_id)
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_optional(&deps.pool)
     .await
-    {
-        Ok(v) => v,
-        Err(_) => return false,
+    .map_err(|error| DbError::Database(error.to_string()))?;
+    let Some(limit) = limit else {
+        return Ok(None);
     };
-    let Some(configured_limit) = limit else {
-        return false;
-    };
-    let Some(cap) = configured_limit else {
-        return true;
-    };
-    if cap <= 0 {
-        return false;
-    }
-    let open_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest"
-           WHERE "codeRepositoryId" = $1 AND "pullRequestState" = 'Open' AND "deletedAt" IS NULL"#,
-    )
-    .bind(repository_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(i64::MAX);
-    is_under_open_pr_cap(Some(cap), open_count + opened_this_run)
+    let open_count = PgAiPipelinesStore::with_service(deps.pool.clone(), Arc::clone(&deps.service))
+        .count_open_pull_requests_for_code_repository(&repository_id.to_string())
+        .await?;
+    let open_count = i64::try_from(open_count).unwrap_or(i64::MAX);
+    Ok(Some(is_under_open_pr_cap(
+        limit,
+        open_count.saturating_add(opened_this_run),
+    )))
 }
 
 #[derive(Debug, Clone)]
@@ -667,10 +661,22 @@ pub async fn propose_telemetry_fixes_for_project(
                     }
                     Some(repo) => {
                         let opened = opened_this_run.get(&repo.id).copied().unwrap_or(0);
-                        if !open_pr_cap_allows(pool, project_id, repo.id, opened).await {
+                        let allows = match open_pr_cap_allows(deps, project_id, repo.id, opened)
+                            .await
+                        {
+                            Ok(allows) => allows,
+                            Err(error) => {
+                                tracing::error!(
+                                    "DataSecurity AI: could not count the open pull requests of repository {}: {error}",
+                                    repo.id
+                                );
+                                continue;
+                            }
+                        };
+                        if allows != Some(true) {
                             verdict = WithoutAskingVerdict {
                                 run_without_asking: false,
-                                ask_reason: Some(AskReason::AtPullRequestCap),
+                                ask_reason: allows.map(|_| AskReason::AtPullRequestCap),
                             };
                         }
                     }

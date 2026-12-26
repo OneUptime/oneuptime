@@ -59,6 +59,7 @@ use crate::code_fix::automatic_pull_requests::{
     decide, describe, AutomaticFixPullRequest, AutomaticFixPullRequestDecision,
 };
 use crate::code_fix::fix_from_incident::project_switches;
+use crate::code_fix::telemetry_ai_routing::pull_request_cap;
 use crate::code_task::{CodeTaskApiState, DECLARED_CODE_ROLLED_BACK_MESSAGE};
 
 /// The lock a fix's lasting pull request is decided under (`LOCK_NAMESPACE`).
@@ -635,7 +636,7 @@ async fn decide_under_lock(
     {
         blocker = code.blocker_as_oneuptime(project_id, &repository).await;
         if blocker.is_none() {
-            is_under_cap = is_under_open_pull_request_cap(pool, project_id, repository_id).await?;
+            is_under_cap = pull_request_cap(pool, repository_id).await?.unwrap_or(true);
         }
     }
     let eligibility = eligibility(
@@ -1021,37 +1022,6 @@ async fn private_record_fail_closed(
             Some(word)
         }
     }
-}
-
-/// `OpenPullRequestCap.checkForRepository`: whether the repository may have another AI fix pull
-/// request open - no cap set, or fewer open than it (0 pauses them).
-async fn is_under_open_pull_request_cap(
-    pool: &PgPool,
-    project_id: Uuid,
-    repository_id: Uuid,
-) -> Result<bool, sqlx::Error> {
-    let limit: Option<Option<i32>> = sqlx::query_scalar(
-        r#"SELECT "maxOpenFixPullRequests" FROM "CodeRepository"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(repository_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(limit) = limit.flatten() else {
-        return Ok(true);
-    };
-    if limit <= 0 {
-        return Ok(false);
-    }
-    let open: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest"
-           WHERE "codeRepositoryId" = $1 AND "pullRequestState" = 'Open' AND "deletedAt" IS NULL"#,
-    )
-    .bind(repository_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(open < i64::from(limit))
 }
 
 #[cfg(test)]
