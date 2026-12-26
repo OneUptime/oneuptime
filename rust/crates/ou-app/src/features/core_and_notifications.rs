@@ -1033,7 +1033,7 @@ const OTLP_ROUTER: &str = "ou_telemetry::build_production_otlp_router (/otlp/v1/
 const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT; /telemetry/metrics/queue-size) on PgDsymStore, dedup store and PgSecondaryFeedStore";
 
 /// The source maps upload routes' name in the report.
-const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore and ou-blob";
+const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore";
 
 /// The workflow router's name in the report.
 const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /api/huntress/webhook) on PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore, ApprovalStorage, LiveIntegrationBackend, PgOAuth2TokenRefresher and PgAuthResolver";

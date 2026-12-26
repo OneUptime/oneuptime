@@ -1130,9 +1130,9 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
     let (replay_state, ..) = SessionReplayState::in_memory(
         tel_store.clone(),
-        SessionReplayChunkStorage::new(blob.clone(), tel_buf, false),
+        SessionReplayChunkStorage::new(blob, tel_buf, false),
     );
-    let sm_state = SourceMapState::new(tel_store, blob);
+    let sm_state = SourceMapState::new(tel_store);
     let (probe_state, _, _) = ProbeIngestState::in_memory();
     let (mon_state, _) = MonitorIngestState::in_memory();
 

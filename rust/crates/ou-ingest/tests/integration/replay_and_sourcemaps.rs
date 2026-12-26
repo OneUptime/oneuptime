@@ -19,7 +19,7 @@ use ou_ingest::source_maps::{
     self, clean_source_path, decode_vlq_segment, match_score, normalize_path, parse_stack_trace,
     resolve_frames, symbolicate_stack_trace, validate_source_map_content, MinifiedStackFrame,
     ReplaceSourceMapInput, SourceMapBundle, SourceMapIndex, SourceMapState, SourceMapStoreError,
-    SourceMapsStore, StoredSourceMapMeta, StoredSourceMapRecord,
+    SourceMapsStore, StoredSourceMapRecord,
 };
 use ou_telemetry::pipelines::{
     InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
@@ -373,8 +373,8 @@ async fn session_replay_chunks_offload_to_ou_blob_with_legacy_fallback() -> Test
 }
 
 #[tokio::test]
-async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_blob_upload(
-) -> TestResult {
+async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_upload() -> TestResult
+{
     // 1. Path utilities parity with SourceMapResolver.test.ts
     assert_eq!(
         normalize_path("https://app.example.com/assets/main.js?v=123#top"),
@@ -515,7 +515,7 @@ async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_bl
     assert!(validate_source_map_content(r#"{"version":2,"mappings":""}"#).is_err());
     assert!(validate_source_map_content(r#"{"version":3}"#).is_err());
 
-    // 4. HTTP upload endpoint + ou-blob storage + legacy DB fallback
+    // 4. HTTP upload endpoint
     let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
     key_store.upsert_key(TelemetryKeyPolicy::server(
         "k-srv",
@@ -527,8 +527,7 @@ async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_bl
         "proj-1",
         "sm-browser-key",
     ));
-    let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let mut sm_state = SourceMapState::new(key_store, blob_store);
+    let mut sm_state = SourceMapState::new(key_store);
     sm_state.max_maps_per_release = 2;
     let app = source_maps::router(sm_state.clone());
 
@@ -552,7 +551,7 @@ async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_bl
     .await?;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // Server key via Authorization: Bearer succeeds & persists to ou-blob
+    // Server key via Authorization: Bearer succeeds
     let (st, _, b) = send(
         &app,
         Request::builder()
@@ -570,21 +569,17 @@ async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_bl
     assert_eq!(body_json["serviceVersion"], "1.0.0");
     assert_eq!(body_json["sourceMaps"][0]["bundlePath"], "main.abc123.js");
 
-    // Insert a legacy DB-backed source map (no blob object) and verify transparent fallback load
-    sm_state.insert_legacy_map(StoredSourceMapMeta {
-        project_id: "proj-1".to_string(),
-        service_id: svc_id.to_string(),
-        service_name: "web".to_string(),
-        service_version: "1.0.0".to_string(),
-        bundle_path: "legacy.js".to_string(),
-        blob_key: "source-maps/proj-1/missing-legacy.map".to_string(),
-        size_bytes: 10,
-        legacy_db_content: Some(golden_fixture_map()),
-    });
+    // What was uploaded is what the release has.
     let loaded = sm_state
         .load_release_bundles("proj-1", svc_id, "1.0.0")
         .await?;
-    assert_eq!(loaded.len(), 2);
+    assert_eq!(
+        loaded,
+        [SourceMapBundle {
+            bundle_path: "main.abc123.js".to_string(),
+            content: golden_fixture_map(),
+        }]
+    );
 
     // Over-length serviceName (> 100 chars) -> 400
     let long_svc = "a".repeat(101);
@@ -609,11 +604,12 @@ async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_bl
         StatusCode::BAD_REQUEST
     );
 
-    // Release cap exceeded (2 already stored, adding 3rd fails)
+    // Release cap exceeded (1 of 2 already stored, adding a 2nd and a 3rd fails)
     let mp_third = format!(
         "--b1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nweb\r\n\
          --b1\r\nContent-Disposition: form-data; name=\"serviceVersion\"\r\n\r\n1.0.0\r\n\
-         --b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"third.js.map\"\r\n\r\n{}\r\n--b1--\r\n",
+         --b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"second.js.map\"\r\n\r\n{0}\r\n\
+         --b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"third.js.map\"\r\n\r\n{0}\r\n--b1--\r\n",
         golden_fixture_map()
     );
     assert_eq!(
@@ -878,8 +874,7 @@ async fn source_maps_upload_validation_vlq_edge_cases_and_stack_formats() -> Tes
         "proj-sm-edge",
         "sm-edge-srv",
     ));
-    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let mut sm_state = SourceMapState::new(keys, blob);
+    let mut sm_state = SourceMapState::new(keys);
     sm_state.max_files_per_request = 1;
     sm_state.max_file_size_bytes = 2048;
     sm_state.max_maps_per_release = 5;
@@ -941,8 +936,7 @@ async fn source_maps_upload_validation_vlq_edge_cases_and_stack_formats() -> Tes
     );
 
     // Increase max_files_per_request to test multi-file edge cases (explicit bundlePath + duplicate path)
-    let mut sm_state2 =
-        SourceMapState::new(sm_state.key_store.clone(), sm_state.blob_store.clone());
+    let mut sm_state2 = SourceMapState::new(sm_state.key_store.clone());
     sm_state2.max_files_per_request = 5;
     sm_state2.max_file_size_bytes = 1024;
     let app2 = source_maps::router(sm_state2);
@@ -1136,22 +1130,6 @@ async fn source_maps_upload_validation_vlq_edge_cases_and_stack_formats() -> Tes
         StatusCode::OK
     );
 
-    // Load release bundles where a stored record has missing blob and no legacy content -> skipped gracefully
-    sm_state.insert_legacy_map(StoredSourceMapMeta {
-        project_id: "proj-sm-edge".to_string(),
-        service_id: "svc-missing".to_string(),
-        service_name: "missing".to_string(),
-        service_version: "1.0".to_string(),
-        bundle_path: "ghost.js".to_string(),
-        blob_key: "source-maps/proj-sm-edge/nonexistent".to_string(),
-        legacy_db_content: None,
-        size_bytes: 0,
-    });
-    assert!(sm_state
-        .load_release_bundles("proj-sm-edge", "svc-missing", "1.0")
-        .await?
-        .is_empty());
-
     Ok(())
 }
 
@@ -1299,10 +1277,7 @@ async fn upload(
 async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResult {
     let keys = Arc::new(InMemoryTelemetryKeyStore::new());
     keys.upsert_key(TelemetryKeyPolicy::server("k-sm", "proj-sm", "sm-key"));
-    let mut state = SourceMapState::new(
-        keys.clone(),
-        BlobStore::from_config(&BlobBackendConfig::Memory)?,
-    );
+    let mut state = SourceMapState::new(keys.clone());
     state.max_file_size_bytes = 2048;
     state.max_maps_per_release = 2;
     state.max_files_per_request = 5;
@@ -1394,36 +1369,22 @@ async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResul
         "This release already has 1 source maps and this upload would take it past the limit of 2 per release. Delete unused maps, use a new serviceVersion, or raise SOURCE_MAP_MAX_MAPS_PER_RELEASE."
     );
 
-    // A blob store that fails: uploads are answered 503, and loading a
-    // release's maps fails rather than skipping them.
-    let dir = tempfile::tempdir()?;
-    let root = dir.path().join("maps");
-    let failing = SourceMapState::new(
+    // A store that fails: the upload is answered 503, and its own error is not told to the
+    // uploader.
+    let failing = SourceMapState::with_store(
         keys,
-        BlobStore::from_config(&BlobBackendConfig::LocalFs {
-            root_dir: root.clone(),
-        })?,
+        Arc::new(ScriptedSourceMapsStore {
+            fail_service: false,
+            fail_list: false,
+            existing_paths: vec![],
+            fail_replace: true,
+        }),
     );
-    let failing_app = source_maps::router(failing.clone());
     let (status, answer) = upload(
-        &failing_app,
-        source_map_upload(&service, &[("a.js.map", map)]),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let failing_id = answer["serviceId"].as_str().ok_or("serviceId")?.to_string();
-    std::fs::remove_dir_all(&root)?;
-    std::fs::write(&root, b"not a directory")?;
-    assert!(failing
-        .load_release_bundles("proj-sm", &failing_id, "1")
-        .await
-        .is_err());
-    let (status, answer) = upload(
-        &failing_app,
+        &source_maps::router(failing),
         source_map_upload(&service, &[("b.js.map", map)]),
     )
     .await?;
-    // The store's own error (a path, here) is not told to the uploader.
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         answer,
@@ -1981,10 +1942,7 @@ async fn source_map_uploads_are_held_to_the_source_map_settings() -> TestResult 
         "sm-server-key",
     ));
     // Unset: config.example.env's 50 files, 50 MiB and 1000 maps a release.
-    let state = SourceMapState::new(
-        key_store.clone(),
-        BlobStore::from_config(&BlobBackendConfig::Memory)?,
-    );
+    let state = SourceMapState::new(key_store.clone());
     assert_eq!(
         (
             state.max_files_per_request,
@@ -2063,8 +2021,7 @@ async fn a_source_map_upload_is_read_only_once_its_key_is_accepted() -> TestResu
     let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
     off.enabled = false;
     keys.upsert_key(off);
-    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let app = source_maps::router(SourceMapState::new(keys, blob));
+    let app = source_maps::router(SourceMapState::new(keys));
     let oversized = bytes::Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
     for path in ["/source-maps/v1/upload", "/telemetry/source-maps/v1/upload"] {
         for (key, status, message) in [
@@ -2654,9 +2611,8 @@ async fn source_map_upload_handles_store_errors_and_release_limit() -> TestResul
         golden_fixture_map()
     );
 
-    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
     let post_map = |store: Arc<dyn SourceMapsStore>, max_maps: usize| {
-        let mut state = SourceMapState::with_store(keys.clone(), blob.clone(), store);
+        let mut state = SourceMapState::with_store(keys.clone(), store);
         state.max_maps_per_release = max_maps;
         let app = source_maps::router(state);
         let body = valid_payload.clone();
