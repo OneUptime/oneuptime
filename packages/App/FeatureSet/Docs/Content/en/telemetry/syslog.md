@@ -86,7 +86,7 @@ curl \
   -H "x-oneuptime-service-name: production-web" \
   -d '{
     "messages": [
-      "<34>1 2025-03-02T14:48:05.003Z web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
+      "<34>1 - web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
     ]
   }'
 ```
@@ -197,6 +197,7 @@ OneUptime automatically adds the following attributes to each log entry:
 | `syslog.structured.raw` | The RFC 5424 structured data, as sent | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Each structured-data parameter, flattened | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | The original message, for traceability | the whole line |
+| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
 
 These attributes become searchable inside the **Products → Logs** explorer — for example `@syslog.severity.name:error` or `@syslog.hostname:web-01`. See [Search Syntax](/docs/telemetry/search-syntax).
 
@@ -214,6 +215,8 @@ The message itself stays in the log body. A message in a network vendor's format
 | No priority in the message | — | `Unspecified` |
 
 A message without a timestamp is stored with the time OneUptime received it.
+
+An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
 
 ### Service
 

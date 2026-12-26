@@ -89,6 +89,7 @@ pub(super) use ou_monitor::probe_flow_syslog::{
     map_syslog_severity, syslog_facility_label, syslog_message_to_log_item_v3_row,
     syslog_severity_label, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
+pub(super) use ou_monitor::probe_syslog_message::resolve_posted_log_time;
 pub(super) use ou_monitor::syslog_device_matcher::{
     find_syslog_device_in_project, SyslogDeviceAttribution,
 };
