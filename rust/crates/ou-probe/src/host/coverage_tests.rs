@@ -3,7 +3,9 @@ use crate::host::redfish::{
     build_redfish_host_snapshot, map_redfish_health_code, map_redfish_power_state,
     RedfishCollectedData,
 };
-use crate::host::snmp::{infer_os_from_sys_descr, LiveSnmpHostClient, SnmpHostClient};
+use crate::host::snmp::{
+    classify_snmp_error, infer_os_from_sys_descr, LiveSnmpHostClient, SnmpHostClient,
+};
 use crate::host::ssh::{
     build_ssh_read_only_command, compute_cpu_utilization_from_counters,
     extract_ssh_host_key_identity, parse_proc_stat, parse_ssh_probe_output, split_sections,
@@ -623,6 +625,37 @@ impl SnmpHostClient for MockSnmpHost {
             }
             _ => vec![],
         })
+    }
+}
+
+#[test]
+fn the_name_of_a_host_does_not_say_why_snmp_failed() {
+    use HostCollectionErrorCode::{AuthenticationFailed, Timeout, Unreachable};
+    for (message, is_timeout, expected) in [
+        (
+            "Could not resolve SNMP host 'authentication.example.com': no such name",
+            false,
+            Unreachable,
+        ),
+        (
+            "Could not resolve SNMP host 'timeout.example.com'",
+            false,
+            Unreachable,
+        ),
+        (
+            "Timed out resolving SNMP host 'usm.example.com'",
+            true,
+            Timeout,
+        ),
+        (
+            "SNMPv3 Report PDU: usmStatsWrongDigests",
+            false,
+            AuthenticationFailed,
+        ),
+        ("SNMP request to 192.0.2.1:161 timed out", false, Timeout),
+    ] {
+        let (code, _) = classify_snmp_error(message, is_timeout);
+        assert_eq!(code, expected, "{message}");
     }
 }
 

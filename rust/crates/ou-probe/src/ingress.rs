@@ -15,6 +15,7 @@ use axum::{
     Json, Router,
 };
 use ou_runtime::{build_runtime_router, RuntimeState};
+use ou_security::request_body::read_webhook_body;
 use ou_security::{GzipRequestBody, RequestBodyLimit};
 use reqwest::{Client, Url};
 use serde_json::json;
@@ -226,7 +227,8 @@ pub fn build_forward_headers(incoming: &HeaderMap, probe_id: Option<&str>) -> He
 /// `GET/POST /incoming-request/{secretkey}` and `GET/POST /heartbeat/{secretkey}`.
 ///
 /// A body is read as OneUptime reads one that is sent there: unpacked where it came as gzip or
-/// deflate, and refused in the same words where it is too large or does not unpack.
+/// deflate, and refused in the same words where it is too large, does not unpack, or is not the
+/// JSON or the form it says it is.
 pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
     let body = GzipRequestBody::new(RequestBodyLimit {
         bytes: state.max_body_bytes,
@@ -266,6 +268,18 @@ async fn ingress_forward_handler(
     if !UNPACKED_BY_ONEUPTIME.contains(&encoding.to_ascii_lowercase().as_str()) {
         let error = format!("unsupported content encoding: {encoding}");
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
+    }
+    // OneUptime refuses a body that is not the JSON or the form its `Content-Type` says it is. Its
+    // sender hears of that here or not at all: the answer does not wait for OneUptime's.
+    let is_unpacked = encoding.is_empty() || encoding.eq_ignore_ascii_case("identity");
+    if method == Method::POST && is_unpacked {
+        let limit = RequestBodyLimit {
+            bytes: state.max_body_bytes,
+            ..RequestBodyLimit::large()
+        };
+        if let Err(refusal) = read_webhook_body(&headers, &body, limit) {
+            return refusal.into_response();
+        }
     }
     let more_places = u32::try_from(body.len() / BODY_BYTES_PER_PLACE).unwrap_or(u32::MAX);
     let places = more_places.saturating_add(1);
@@ -1082,6 +1096,69 @@ mod tests {
             assert!(answer.1.contains(words), "{encoding}: {}", answer.1);
         }
         assert_eq!(up.received_bodies.lock().len(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_not_the_json_it_says_it_is_is_refused_and_not_passed_on() -> TestResult
+    {
+        let up = UpstreamState::default();
+        let listener = listener_to(&up, INGRESS_MAX_BODY_BYTES).await?;
+        let not_json = "The request body is not valid JSON";
+        let character_set = "The request body is in a character set OneUptime does not read";
+        for (content_type, encoding, body, status, words) in [
+            (
+                "application/json",
+                "identity",
+                r#"{"status": "down""#,
+                StatusCode::BAD_REQUEST,
+                not_json,
+            ),
+            (
+                "application/json; charset=utf-8",
+                "gzip",
+                "status=down",
+                StatusCode::BAD_REQUEST,
+                not_json,
+            ),
+            (
+                "application/json",
+                "deflate",
+                r#""down""#,
+                StatusCode::BAD_REQUEST,
+                not_json,
+            ),
+            (
+                "application/json; charset=no-such-set",
+                "identity",
+                "{}",
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                character_set,
+            ),
+        ] {
+            let headers = [
+                ("content-type", content_type),
+                ("content-encoding", encoding),
+            ];
+            let answer = answer_to(&listener, &headers, packed(encoding, body.as_bytes())?).await?;
+            assert_eq!(answer.0, status, "{body}: {}", answer.1);
+            assert!(answer.1.contains(words), "{body}: {}", answer.1);
+        }
+        assert_eq!(up.received_bodies.lock().len(), 0);
+
+        // What OneUptime takes goes on: a text that is no JSON, bytes, and a request without a body.
+        for (content_type, body) in [
+            ("text/plain", r#"{"status": "#),
+            ("application/octet-stream", "\u{1}\u{2}"),
+            ("application/json", ""),
+        ] {
+            up.received_bodies.lock().clear();
+            let headers = [("content-type", content_type)];
+            let answer = answer_to(&listener, &headers, body.as_bytes().to_vec()).await?;
+            assert_eq!(answer, (StatusCode::OK, "{}".to_owned()), "{content_type}");
+            wait_until(&|| !up.received_bodies.lock().is_empty()).await?;
+            assert_eq!(*up.received_bodies.lock(), [body.as_bytes()]);
+        }
         Ok(())
     }
 

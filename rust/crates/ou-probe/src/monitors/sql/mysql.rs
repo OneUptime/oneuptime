@@ -3,8 +3,8 @@
 //! every cell arrives as text and is read as mysql2's `typeCast` read it.
 
 use crate::monitors::sql::{
-    connect_tcp, js_iso_string, js_number_value, json_cell, socket_error_message,
-    tls_error_message, validator::runnable_query, DbError, JsRow, RowsRead, SqlConnectionConfig,
+    connect_tcp, js_iso_string, js_number_value, json_cell, socket_error, tls_error_message,
+    validator::runnable_query, DbError, JsRow, RowsRead, SqlConnectionConfig,
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
@@ -70,7 +70,7 @@ async fn open(
 ) -> Result<MySqlConnection, DbError> {
     let host = config.tls_server_name();
     let failed = |error| mysql_error(error, host, port);
-    let server = connect_tcp(config, port).await.map_err(DbError::new)?;
+    let server = connect_tcp(config, port).await?;
     let _ = server.set_nodelay(true);
     let behind = behind_a_port(server, size.clone())
         .await
@@ -86,7 +86,7 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
     let size = AnswerSize::of_a_row();
     let connection = tokio::time::timeout(config.connection_timeout(), open(config, port, &size))
         .await
-        .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))??;
+        .map_err(|_| DbError::timed_out("connect ETIMEDOUT"))??;
     Ok(MySqlSession {
         connection: Some(connection),
         size,
@@ -122,7 +122,7 @@ impl MySqlSession {
             Ok(Err(error)) => Err(mysql_error(error, &self.host, self.port)),
             Err(_) => {
                 self.connection = None;
-                Err(DbError::new("SQL query timed out."))
+                Err(DbError::timed_out("SQL query timed out."))
             }
         }
     }
@@ -176,7 +176,7 @@ impl MySqlSession {
             }),
             Err(_) => {
                 self.connection = None;
-                Err(DbError::new("SQL query timed out."))
+                Err(DbError::timed_out("SQL query timed out."))
             }
         }
     }
@@ -252,7 +252,7 @@ fn mysql_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
                 ..DbError::default()
             }
         }
-        sqlx::Error::Io(error) => DbError::new(socket_error_message(&error, host, port)),
+        sqlx::Error::Io(error) => socket_error(&error, host, port),
         sqlx::Error::Tls(error) if error.to_string() == "server does not support TLS" => {
             DbError::coded(
                 "Server does not support secure connection",
@@ -554,7 +554,7 @@ mod tests {
         let error = run_query(&config_for(server.addr), "select sleep(60)", 10)
             .await
             .err();
-        assert_eq!(error, Some(DbError::new("SQL query timed out.")));
+        assert_eq!(error, Some(DbError::timed_out("SQL query timed out.")));
         // Nothing more was sent on the destroyed connection.
         assert_eq!(
             server.statements().last().map(String::as_str),
@@ -570,7 +570,7 @@ mod tests {
                 Duration::from_millis(100),
             )
             .await;
-        assert_eq!(error, Err(DbError::new("SQL query timed out.")));
+        assert_eq!(error, Err(DbError::timed_out("SQL query timed out.")));
         assert_eq!(
             session.execute("SELECT 1", Duration::from_secs(1)).await,
             Err(closed())

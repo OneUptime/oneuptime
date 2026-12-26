@@ -350,7 +350,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
         // What the TS probe stores of a monitor: the thrown error's name and its message.
         let failure = match check.monitor_id {
             Some(_) => format!("Error: {error}"),
-            None => error.clone(),
+            None => error,
         };
         let message = format!("Pinging host {monitor_id} {host} error: {failure}");
         tracing::debug!("{message}");
@@ -365,8 +365,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
             failure_cause: Some(failure.clone()),
         });
         // A probe that cannot ping at all, or cannot send to this address, does not retry.
-        let fails_fast = is_permanent || is_permanent_infra_error(&error, target.is_ipv6);
-        if !fails_fast && can_retry(attempt_number, check.retries) {
+        if !is_permanent && can_retry(attempt_number, check.retries) {
             attempt_number += 1;
             tokio::time::sleep(RETRY_PAUSE).await;
             continue;
@@ -380,18 +379,11 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                 return None;
             }
         }
-        let failure_cause = if failure.contains("AggregateError") {
-            format!(
-                "Request failed with AggregateError (all connection attempts failed). {failure}"
-            )
-        } else {
-            failure
-        };
         return Some(PingOutcome {
             is_online: false,
             is_timeout,
             response_time_in_ms: None,
-            failure_cause,
+            failure_cause: failure,
             probe_attempts: attempts,
             ping_response: None,
             resolved_address: last_resolved_address,
@@ -720,8 +712,8 @@ impl From<Unreadable> for DeadHost {
 fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
     let host = target.address.as_str();
     let output = output.trim_matches(is_js_space);
-    let lower = output.to_lowercase();
-    let has_marker = |markers: &[&str]| markers.iter().any(|marker| lower.contains(marker));
+    let told = without_host(output, host).to_lowercase();
+    let has_marker = |markers: &[&str]| markers.iter().any(|marker| told.contains(marker));
     let failure = SendFailure::in_output(output);
     if let Some(failure) = failure.as_ref().filter(|_| target.is_ipv6) {
         return DeadHost {
@@ -769,6 +761,18 @@ fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
     }
 }
 
+/// `output` without the words that name `host`: "ping: websocket: Name or service not known" is
+/// not about a socket.
+fn without_host(output: &str, host: &str) -> String {
+    let bare = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.to_lowercase()
+    };
+    let host = bare(host);
+    let words = output.split_whitespace().filter(|word| bare(word) != host);
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// Whether ping, which printed `output` and no reply, tells of no failure of its own. A warning,
 /// such as "ping: warning: got ICMP 3 (Destination Unreachable)", is none.
 fn could_send(output: &str) -> bool {
@@ -779,17 +783,6 @@ fn could_send(output: &str) -> bool {
             .filter_map(|name| line.strip_prefix(name))
             .any(|failure| !failure.starts_with("warning: "))
     })
-}
-
-/// Whether a failed ping's message shows a failure retrying will not change
-/// (`isPermanentInfraError`): pinging itself broken, or the probe certainly unable to send
-/// (any send failure, for an IPv6 address).
-fn is_permanent_infra_error(message: &str, is_ipv6: bool) -> bool {
-    let lower = message.to_lowercase();
-    PING_INFRA_FAILURE_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
-        || SendFailure::in_output(message).is_some_and(|failure| is_ipv6 || failure.is_certain())
 }
 
 /// What kept ping or traceroute from sending, as its output says (`ProbeNetworkFailureKind`).
@@ -1380,7 +1373,17 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
         assert!(!res.is_timeout);
         assert_eq!(
             res.failure_cause,
-            "Request failed with AggregateError (all connection attempts failed). Error: Unable to reach host AggregateError.example. No ICMP echo reply from AggregateError.example (5 sent) Monitor ID: mon-1"
+            "Error: Unable to reach host AggregateError.example. No ICMP echo reply from AggregateError.example (5 sent) Monitor ID: mon-1"
+        );
+
+        // A name that ends like the "socket:" of a probe that may not ping: it is tried again.
+        let unknown = "ping: websocket: Name or service not known";
+        fake_ping(dir.path(), "ping", unknown, 2)?;
+        let res = bounded(ping(&target("websocket")?, check(&program, 1))).await?;
+        assert_eq!(res.probe_attempts.len(), 2);
+        assert_eq!(
+            res.failure_cause,
+            format!("Error: Unable to reach host websocket. This probe could not resolve websocket: {unknown} Monitor ID: mon-1")
         );
         Ok(())
     }
@@ -1564,21 +1567,29 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
     }
 
     #[test]
-    fn a_failure_is_permanent_when_retrying_cannot_change_it() {
-        assert!(is_permanent_infra_error(
-            "ping: socket: Permission denied",
-            false
-        ));
-        assert!(is_permanent_infra_error(
-            "connect: Network is unreachable",
-            false
-        ));
-        assert!(!is_permanent_infra_error(
-            "connect: No route to host",
-            false
-        ));
-        assert!(is_permanent_infra_error("connect: No route to host", true));
-        assert!(!is_permanent_infra_error(PING_DID_NOT_RUN, false));
+    fn a_failure_is_permanent_when_retrying_cannot_change_it() -> TestResult {
+        for (host, output, is_permanent) in [
+            ("10.0.0.1", "ping: socket: Permission denied", true),
+            ("10.0.0.1", "connect: Network is unreachable", true),
+            ("10.0.0.1", "connect: No route to host", false),
+            ("2001:db8::1", "connect: No route to host", true),
+            // Whatever the host is called.
+            ("socket", "ping: socket: Operation not permitted", true),
+            (
+                "socket",
+                "ping: socket: Temporary failure in name resolution",
+                false,
+            ),
+            (
+                "enoent.example",
+                "PING enoent.example (192.0.2.1) 56(84) bytes of data.",
+                false,
+            ),
+        ] {
+            let dead = describe_dead_host(&target(host)?, output);
+            assert_eq!(dead.is_permanent, is_permanent, "{host}: {output}");
+        }
+        Ok(())
     }
 
     #[test]

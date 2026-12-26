@@ -1517,33 +1517,29 @@ fn classify_ssh_io_error(err: &std::io::Error) -> (HostCollectionErrorCode, Stri
 }
 
 fn classify_russh_error(err: &russh::Error) -> (HostCollectionErrorCode, String) {
-    let msg = err.to_string();
-    let lower = msg.to_ascii_lowercase();
-    if matches!(err, russh::Error::NotAuthenticated)
-        || lower.contains("authentication")
-        || lower.contains("authenticated")
-        || lower.contains("passphrase")
-        || lower.contains("key")
-    {
-        return (
+    match err {
+        // The login, or the key for it, which could not be read.
+        russh::Error::NotAuthenticated
+        | russh::Error::NoAuthMethod
+        | russh::Error::UnsupportedAuthMethod
+        | russh::Error::CouldNotReadKey
+        | russh::Error::Keys(_)
+        | russh::Error::SshKey(_) => (
             HostCollectionErrorCode::AuthenticationFailed,
             "SSH authentication was rejected by the host. Check the username, SSH key, or password and click Try again."
                 .to_string(),
-        );
-    }
-    if lower.contains("timed out") || lower.contains("timeout") {
-        return (
+        ),
+        russh::Error::ConnectionTimeout
+        | russh::Error::KeepaliveTimeout
+        | russh::Error::InactivityTimeout
+        | russh::Error::Elapsed(_) => (
             HostCollectionErrorCode::Timeout,
-            format!("SSH connection timed out: {msg}"),
-        );
+            format!("SSH connection timed out: {err}"),
+        ),
+        russh::Error::IO(err) => classify_ssh_io_error(err),
+        // Such as two sides without a key exchange in common, which it names.
+        _ => (HostCollectionErrorCode::ProtocolError, err.to_string()),
     }
-    if lower.contains("refused") || lower.contains("reset") || lower.contains("unreachable") {
-        return (
-            HostCollectionErrorCode::Unreachable,
-            format!("Could not reach SSH host: {msg}"),
-        );
-    }
-    (HostCollectionErrorCode::ProtocolError, msg)
 }
 
 /// Runs a full read-only SSH host collection (`SshHostCollector.collect`).
@@ -1872,6 +1868,17 @@ cron.service loaded failed failed Regular background program
         assert_eq!(r_ref.0, HostCollectionErrorCode::Unreachable);
         let r_proto = classify_russh_error(&russh::Error::Disconnect);
         assert_eq!(r_proto.0, HostCollectionErrorCode::ProtocolError);
+        // Two sides without a key exchange in common: the login was never tried.
+        for (error, words) in [
+            (russh::Error::Kex, "Key exchange failed"),
+            (russh::Error::KexInit, "Key exchange init failed"),
+            (russh::Error::PacketAuth, "Wrong packet authentication code"),
+        ] {
+            let expected = (HostCollectionErrorCode::ProtocolError, words.to_string());
+            assert_eq!(classify_russh_error(&error), expected);
+        }
+        let r_silent = classify_russh_error(&russh::Error::KeepaliveTimeout);
+        assert_eq!(r_silent.0, HostCollectionErrorCode::Timeout);
 
         let mapped = transport_error_to_ssh_result(HostTransportError::Timeout("slow".into()));
         assert_eq!(mapped.error_code, Some(HostCollectionErrorCode::Timeout));
