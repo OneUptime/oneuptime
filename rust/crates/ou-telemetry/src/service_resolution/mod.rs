@@ -215,6 +215,24 @@ impl TelemetryPillar {
             Self::SecurityEvents => "securityEvents",
         }
     }
+
+    /// The severities or statuses that can have days of their own: what
+    /// [`log_severity_retention_bucket`] and [`span_status_retention_bucket`] answer.
+    pub fn retention_buckets(self) -> &'static [&'static str] {
+        match self {
+            Self::Logs => &[
+                "Fatal",
+                "Error",
+                "Warning",
+                "Information",
+                "Debug",
+                "Trace",
+                "Unspecified",
+            ],
+            Self::Traces => &["0", "1", "2"],
+            Self::Metrics | Self::Profiles | Self::SecurityEvents => &[],
+        }
+    }
 }
 
 fn pick_positive_days(val: Option<&Value>) -> Option<i64> {

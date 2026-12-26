@@ -65,6 +65,8 @@ Klicken Sie auf **Änderungen speichern**. Ein kostenpflichtiger Tarif wird ab d
 
 API-Schlüssel funktionieren erst ab dem Growth-Tarif, und unterhalb des Scale-Tarifs entfernen SCIM-Verbindungen nur noch Personen. Ein Tarif, der sie stoppt, sagt vor der Wahl, wie viele es betrifft, und die Seite **Abrechnung** zeigt **In diesem Tarif nicht enthalten**, solange sie gestoppt sind. Nichts wird gelöscht: In einem Tarif, der sie enthält, funktionieren sie wieder.
 
+Aufbewahrungs-Überschreibungen, die noch gesetzt sind, gelten unterhalb des Scale-Tarifs weiter, und Telemetrie wird für die Tage abgerechnet, die sie festlegen. Sie können sie in jedem Tarif [entfernen](/docs/telemetry/data-retention#wenn-plan-oder-lizenz-keine-überschreibungen-mehr-umfassen).
+
 > [!NOTE]
 > Haben Sie OneUptime über einen Wiederverkäufer oder einen Cloud-Marketplace gekauft (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace oder Vercel Marketplace)? Die Seite **Abrechnung** sagt es. Ein Wiederverkäufer ändert Ihren Tarif für Sie, und ein Marketplace rechnet Tarif und Nutzung des Projekts über Ihre Cloud-Rechnung ab.
 
@@ -113,7 +115,7 @@ Wenn Ihre Bank eine Zahlung noch verarbeitet, sagt OneUptime das: Manche Banken 
 | **Tag** | Der Tag, an dem sie gesendet wurde. |
 | **Dienst** | Der Dienst, oder der Host, Cluster oder die andere Ressource, die sie gesendet hat. |
 | **Aufgenommene Daten (in GB)** | Wie viel ankam. |
-| **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird: der Durchschnitt, wenn ein Teil davon länger aufbewahrt wird als der Rest. |
+| **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird: der Durchschnitt, wenn ein Teil davon länger aufbewahrt wird als der Rest. Jeder Datensatz wird für die Tage abgerechnet, die er aufbewahrt wird. |
 | **Gesamtkosten** | Was sie gekostet hat, in US-Dollar. |
 
 Die Nutzung eines Tages erscheint, sobald der Tag vorbei ist, bis etwa 08:00 UTC am nächsten Tag. Filtern Sie nach **Produkt**, **Tag** oder **Dienst**, um zu finden, was gewachsen ist.

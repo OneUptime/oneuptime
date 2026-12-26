@@ -65,6 +65,8 @@ Click **Save Changes**. A paid plan is billed from the moment you change to it, 
 
 API keys need the Growth plan or a higher one, and below the Scale plan SCIM connections only remove people. A plan that stops them says how many before you pick it, and the **Billing** page shows **Not included in this plan** while they are stopped. Nothing is deleted: they work again on a plan that includes them.
 
+Retention overrides that are still set keep applying below the Scale plan, and telemetry is billed for the days they set. You can [remove them](/docs/telemetry/data-retention#when-the-plan-or-license-no-longer-includes-overrides) on every plan.
+
 > [!NOTE]
 > Bought OneUptime through a reseller or a cloud marketplace (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace or Vercel Marketplace)? The **Billing** page says so. A reseller changes your plan for you, and a marketplace bills the project's plan and usage on your cloud bill.
 
@@ -113,7 +115,7 @@ When your bank is still processing a payment, OneUptime says so: some banks take
 | **Day** | The day it was sent. |
 | **Service** | The service, or the host, cluster or other resource, that sent it. |
 | **Data Ingested (in GB)** | How much arrived. |
-| **Data Retention (in Days)** | How long it is kept: the average, where some of it is kept longer than the rest. |
+| **Data Retention (in Days)** | How long it is kept: the average, where some of it is kept longer than the rest. Each record is billed for the days it is kept. |
 | **Total Cost** | What it cost, in US dollars. |
 
 A day's usage shows up once the day is over, by about 08:00 UTC the next day. Filter by **Product**, **Day** or **Service** to find what grew.

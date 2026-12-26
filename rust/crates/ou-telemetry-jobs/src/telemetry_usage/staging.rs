@@ -20,8 +20,9 @@
 //!   stamped when it arrived: by its resource's retention (Service, Host,
 //!   Kubernetes cluster and the rest, held to the project's maximum), else
 //!   the project's default, or by a setting for its type, its severity or
-//!   its status ([`billed_days`]). Session replay for its application's
-//!   replay retention.
+//!   its status; what OneUptime itself keeps longer costs no more for it
+//!   ([`billed_days`]). Session replay for its application's replay
+//!   retention.
 //! - The day's rows are written in one transaction holding the project's
 //!   staging lock for the product, skipping each resource the day has a row
 //!   for: two stagers of a day never count a resource twice
@@ -30,16 +31,18 @@
 //!   still stage; the first failure is answered once they have.
 
 use crate::telemetry_usage::billed::{
-    billed_days, is_billing_excluded_entity_type, AttributeFilter, UsageProduct, UsageTable,
-    EXCEPTION_TABLE, LOG_TABLE, METRIC_TABLE, PROFILE_SAMPLE_TABLE, PROFILE_TABLE,
-    RUM_SESSION_TABLE, SECURITY_EVENT_TABLE, SPAN_TABLE, TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
-    TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
+    billed_days, is_billing_excluded_entity_type, is_kept_by_own_rule, AttributeFilter, KeptFor,
+    SetRetention, UsageProduct, UsageTable, EXCEPTION_TABLE, LOG_TABLE, METRIC_TABLE,
+    PROFILE_SAMPLE_TABLE, PROFILE_TABLE, RUM_SESSION_TABLE, SECURITY_EVENT_TABLE, SPAN_TABLE,
+    TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES, TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
 };
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
     Statement,
 };
+use ou_telemetry::project_retention::ProjectRetention;
+use ou_telemetry::service_resolution::TelemetryPillar;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -50,10 +53,6 @@ use uuid::Uuid;
 /// (`TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS`): a day a run did not reach -
 /// a deploy mid-run, a scan over its time cap - is staged by the next.
 pub const TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS: i64 = 7;
-
-/// The retention a usage row records when nothing says otherwise
-/// (`TelemetryUsageBilling.DEFAULT_RETENTION_IN_DAYS`).
-pub const DEFAULT_RETENTION_IN_DAYS: i64 = 15;
 
 /// The days a session replay is kept when its application says nothing
 /// (`DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS`).
@@ -74,27 +73,27 @@ pub const USAGE_SCAN_MAX_EXECUTION_TIME_SECONDS: u32 = 120;
 /// The rows one INSERT writes at most.
 const INSERT_CHUNK_SIZE: usize = 500;
 
-/// The resource tables that keep a telemetry retention of their own
-/// (`buildTelemetryRetentionMap`), in Node's order. Databases are mostly
-/// discovered, so only those with an override are read.
-const RESOURCE_RETENTION_TABLES: [(&str, bool); 13] = [
-    ("Service", false),
-    ("Host", false),
-    ("DockerHost", false),
-    ("PodmanHost", false),
-    ("KubernetesCluster", false),
-    ("ProxmoxCluster", false),
-    ("OpenStackCloud", false),
-    ("VMwareVCenter", false),
-    ("XcpNgPool", false),
-    ("CephCluster", false),
-    ("StorageArray", false),
-    ("DatabaseServer", true),
-    ("IoTFleet", false),
+/// The tables of the services and resources that can have a telemetry
+/// retention of their own (`buildTelemetryRetentionMap`).
+const RESOURCE_RETENTION_TABLES: [&str; 17] = [
+    "Service",
+    "Host",
+    "DockerHost",
+    "PodmanHost",
+    "DockerSwarmCluster",
+    "KubernetesCluster",
+    "ProxmoxCluster",
+    "OpenStackCloud",
+    "VMwareVCenter",
+    "XcpNgPool",
+    "CephCluster",
+    "StorageArray",
+    "DatabaseServer",
+    "IoTFleet",
+    "ServerlessFunction",
+    "CloudResource",
+    "RumApplication",
 ];
-
-/// The one `GlobalConfig` row (`ObjectID.getZeroObjectID()`).
-const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
 /// The days of a project's product with usage rows (`findBy({ day: QueryHelper.any(...) })`).
 const STAGED_DAYS_SQL: &str = r#"SELECT DISTINCT "day" FROM "TelemetryUsageBilling" WHERE "projectId" = $1 AND "productType" = $2 AND "day" = ANY($3) AND "deletedAt" IS NULL"#;
@@ -112,10 +111,6 @@ const LOCK_SQL: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 const INSERT_ROWS_SQL: &str = r#"INSERT INTO "TelemetryUsageBilling" ("_id", "version", "projectId", "productType", "day", "createdAt", "updatedAt", "primaryEntityId", "primaryEntityType", "dataIngestedInGB", "exceptionDataIngestedInGB", "retainTelemetryDataForDays", "totalCostInUSD", "isReportedToBillingProvider")
 SELECT u."id", 1, $1, $2, $3, $4, now(), u."entityId", u."entityType", u."gb"::numeric, u."exceptionGb"::numeric, u."retention", u."cost"::numeric, false
 FROM UNNEST($5::uuid[], $6::uuid[], $7::text[], $8::text[], $9::text[], $10::int4[], $11::text[]) AS u("id", "entityId", "entityType", "gb", "exceptionGb", "retention", "cost")"#;
-
-const SERVER_RETENTION_LIMIT_SQL: &str = r#"SELECT "maxTelemetryRetentionInDays" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#;
-
-const PROJECT_RETENTION_SQL: &str = r#"SELECT "defaultTelemetryRetentionInDays", "maxTelemetryRetentionInDays" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#;
 
 const SESSION_REPLAY_RETENTION_SQL: &str = r#"SELECT "_id", "sessionReplayRetentionInDays" FROM "RumApplication" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#;
 
@@ -205,32 +200,31 @@ pub struct ResourceUsage {
     /// For Traces and Logs, how many of those bytes were exception rows:
     /// inside `bytes`, never added to it.
     pub exception_bytes: Option<f64>,
-    /// `bytes` by the days they are kept, [`DAYS_NOT_SAID`] for those whose
+    /// `bytes` by how long they are kept, for [`DAYS_NOT_SAID`] those whose
     /// rows do not say.
-    pub bytes_by_days: BTreeMap<i64, f64>,
+    pub bytes_by_days: BTreeMap<KeptFor, f64>,
 }
 
 impl ResourceUsage {
     /// The days its bytes are kept, on average, and what they cost with
-    /// `cost`, where its telemetry is kept for `general_in_days`. The average
+    /// `cost`, where its telemetry is `set` to be kept so long. The average
     /// is what its size on disk follows, and its cost beside its GB.
     fn retention_and_cost(
         &self,
         product: UsageProduct,
         cost: UsageCost,
-        general_in_days: i64,
+        set: SetRetention,
     ) -> (i64, f64) {
         let mut byte_days = 0.0;
         let mut cost_in_usd = 0.0;
-        for (days, bytes) in &self.bytes_by_days {
-            let kept_in_days = match *days {
-                DAYS_NOT_SAID => general_in_days,
-                days => days,
-            };
-            byte_days += bytes * kept_in_days as f64;
+        for (kept, bytes) in &self.bytes_by_days {
+            let mut kept = *kept;
+            if kept.days == DAYS_NOT_SAID {
+                kept.days = set.general_in_days;
+            }
+            byte_days += bytes * kept.days as f64;
             if cost == UsageCost::Billed {
-                let billed_for = billed_days(kept_in_days, general_in_days);
-                cost_in_usd += product.cost_in_usd(bytes_to_gb(*bytes), billed_for);
+                cost_in_usd += product.cost_in_usd(bytes_to_gb(*bytes), billed_days(kept, set));
             }
         }
         ((byte_days / self.bytes).round() as i64, cost_in_usd)
@@ -674,7 +668,7 @@ impl UsageStaging<'_> {
             primary_entity_type: Option<String>,
             bytes: f64,
             exception_bytes: f64,
-            bytes_by_days: BTreeMap<i64, f64>,
+            bytes_by_days: BTreeMap<KeptFor, f64>,
         }
 
         let row_bytes = fallback_row_bytes(product);
@@ -689,9 +683,14 @@ impl UsageStaging<'_> {
                 } else {
                     group.row_count * fallback_row_bytes
                 };
+                let kept = KeptFor {
+                    days: group.kept_in_days,
+                    by_own_rule: is_exceptions
+                        || is_kept_by_own_rule(group.primary_entity_type.as_deref()),
+                };
                 let entry = totals.entry(group.primary_entity_id).or_default();
                 entry.bytes += bytes;
-                *entry.bytes_by_days.entry(group.kept_in_days).or_default() += bytes;
+                *entry.bytes_by_days.entry(kept).or_default() += bytes;
                 if is_exceptions {
                     entry.exception_bytes += bytes;
                 }
@@ -807,20 +806,7 @@ impl UsageStaging<'_> {
             return Ok(0);
         }
 
-        let (retention_by_resource, default_retention) = if product == UsageProduct::SessionReplay {
-            (
-                self.session_replay_retention_map(project_id).await?,
-                session_replay_retention_in_days(None),
-            )
-        } else {
-            let limits = self.project_retention_limits(project_id).await?;
-            (
-                self.telemetry_retention_map(project_id, limits.effective_max)
-                    .await?,
-                limits.default_retention(),
-            )
-        };
-
+        let (of_resources, of_others) = self.set_retentions(project_id, product).await?;
         let mut rows = Vec::with_capacity(usage.len());
         for (resource_id, resource) in usage {
             let gb = bytes_to_gb(resource.bytes);
@@ -829,12 +815,9 @@ impl UsageStaging<'_> {
             }
             let entity_id = Uuid::parse_str(&resource_id)
                 .map_err(|_| StagingError::BadResource(resource_id.clone()))?;
-            let general_retention = retention_by_resource
-                .get(&entity_id)
-                .copied()
-                .unwrap_or(default_retention);
+            let set = of_resources.get(&entity_id).copied().unwrap_or(of_others);
             let (retention_in_days, total_cost_in_usd) =
-                resource.retention_and_cost(product, cost, general_retention);
+                resource.retention_and_cost(product, cost, set);
             let exception_gb = resource
                 .exception_bytes
                 .map(bytes_to_gb)
@@ -930,78 +913,46 @@ impl UsageStaging<'_> {
         Ok(written)
     }
 
-    /// The project's retention default and maximum
-    /// (`getProjectDefaultRetentionInDays`, `TelemetryRetentionLimits.getEffectiveProjectMax`).
-    async fn project_retention_limits(
+    /// How long the project has set `product` to be kept: of each service and
+    /// resource with a setting of its own (`buildTelemetryRetentionMap`,
+    /// `buildSessionReplayRetentionMap`), and of all others.
+    async fn set_retentions(
         &self,
         project_id: Uuid,
-    ) -> Result<ProjectRetentionLimits, StagingError> {
-        let server_max: Option<i64> =
-            sqlx::query_scalar::<_, Option<i32>>(SERVER_RETENTION_LIMIT_SQL)
-                .bind(GLOBAL_CONFIG_ID)
-                .fetch_optional(self.pool)
-                .await?
-                .flatten()
-                .map(i64::from)
-                .filter(|days| *days >= 1);
-        let project: Option<(Option<i32>, Option<i32>)> = sqlx::query_as(PROJECT_RETENTION_SQL)
-            .bind(project_id)
-            .fetch_optional(self.pool)
-            .await?;
-        let (default_days, project_max) = project.unwrap_or((None, None));
-        Ok(ProjectRetentionLimits {
-            default_in_days: default_days.map(i64::from),
-            effective_max: effective_retention_max(
-                server_max,
-                project_max.map(i64::from).filter(|days| *days >= 0),
-            ),
-        })
-    }
+        product: UsageProduct,
+    ) -> Result<(HashMap<Uuid, SetRetention>, SetRetention), StagingError> {
+        let mut of_resources = HashMap::new();
+        let Some(pillar) = product.pillar() else {
+            let applications: Vec<(Uuid, Option<i32>)> =
+                sqlx::query_as(SESSION_REPLAY_RETENTION_SQL)
+                    .bind(project_id)
+                    .fetch_all(self.pool)
+                    .await?;
+            for (id, days) in applications {
+                of_resources.insert(id, replay_retention(days));
+            }
+            return Ok((of_resources, replay_retention(None)));
+        };
 
-    /// Each resource of the project with a telemetry retention of its own,
-    /// held to the project's maximum (`buildTelemetryRetentionMap`).
-    async fn telemetry_retention_map(
-        &self,
-        project_id: Uuid,
-        effective_max: Option<i64>,
-    ) -> Result<HashMap<Uuid, i64>, StagingError> {
-        let mut retention = HashMap::new();
-        for (table, only_overrides) in RESOURCE_RETENTION_TABLES {
-            let only = if only_overrides {
-                r#" AND "retainTelemetryDataForDays" IS NOT NULL"#
-            } else {
-                ""
-            };
+        let project = ProjectRetention::read(self.pool, project_id).await?;
+        for table in RESOURCE_RETENTION_TABLES {
             let sql = format!(
-                r#"SELECT "_id", "retainTelemetryDataForDays" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL{only}"#
+                r#"SELECT "_id", "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND ("retainTelemetryDataForDays" IS NOT NULL OR "telemetryRetentionConfig" IS NOT NULL)"#
             );
-            let rows: Vec<(Uuid, Option<i32>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(project_id)
-                .fetch_all(self.pool)
-                .await?;
-            for (id, days) in rows {
-                if let Some(days) = days.filter(|days| *days != 0) {
-                    retention.insert(id, clamp_retention(i64::from(days), effective_max));
-                }
+            let rows: Vec<(Uuid, Option<i32>, Option<Value>)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(project_id)
+                    .fetch_all(self.pool)
+                    .await?;
+            for (id, days, config) in rows {
+                let set = telemetry_retention(&project, pillar, days, config.as_ref());
+                of_resources.insert(id, set);
             }
         }
-        Ok(retention)
-    }
-
-    /// Each RUM application of the project and the days its replays are
-    /// kept (`buildSessionReplayRetentionMap`).
-    async fn session_replay_retention_map(
-        &self,
-        project_id: Uuid,
-    ) -> Result<HashMap<Uuid, i64>, StagingError> {
-        let rows: Vec<(Uuid, Option<i32>)> = sqlx::query_as(SESSION_REPLAY_RETENTION_SQL)
-            .bind(project_id)
-            .fetch_all(self.pool)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, days)| (id, session_replay_retention_in_days(days.map(i64::from))))
-            .collect())
+        Ok((
+            of_resources,
+            telemetry_retention(&project, pillar, None, None),
+        ))
     }
 }
 
@@ -1016,42 +967,28 @@ struct StagedRow {
     total_cost_in_usd: f64,
 }
 
-/// A project's retention default and the most any of its telemetry is kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ProjectRetentionLimits {
-    default_in_days: Option<i64>,
-    effective_max: Option<i64>,
-}
-
-impl ProjectRetentionLimits {
-    /// The project's default, 15 days when it has none, held to its maximum.
-    fn default_retention(&self) -> i64 {
-        let days = self
-            .default_in_days
-            .filter(|days| *days != 0)
-            .unwrap_or(DEFAULT_RETENTION_IN_DAYS);
-        clamp_retention(days, self.effective_max)
+/// How long the telemetry of `pillar` is set to be kept that a service or
+/// resource of `project` sends, with `own_days` and `own_config` of its own.
+fn telemetry_retention(
+    project: &ProjectRetention,
+    pillar: TelemetryPillar,
+    own_days: Option<i32>,
+    own_config: Option<&Value>,
+) -> SetRetention {
+    let own_days = own_days.map(i64::from).filter(|days| *days > 0);
+    let general = own_days.unwrap_or(project.default_days);
+    SetRetention {
+        general_in_days: project.max_days.map_or(general, |most| general.min(most)),
+        longest_in_days: project.longest_days_of(pillar, own_config, own_days),
     }
 }
 
-/// The most days a project's telemetry is kept: its own override where it
-/// has one (0 for none at all), else the instance's
-/// (`resolveEffectiveTelemetryRetentionMaximum`).
-pub fn effective_retention_max(
-    server_max: Option<i64>,
-    project_override: Option<i64>,
-) -> Option<i64> {
-    match project_override {
-        Some(days) => (days > 0).then_some(days),
-        None => server_max.filter(|days| *days >= 1),
-    }
-}
-
-/// `days`, held to `max` where there is one (`clampTelemetryRetentionDays`).
-pub fn clamp_retention(days: i64, max: Option<i64>) -> i64 {
-    match max {
-        Some(max) if max > 0 => days.min(max),
-        _ => days,
+/// How long the replays of an application are set to be kept, all alike.
+fn replay_retention(application_days: Option<i32>) -> SetRetention {
+    let days = session_replay_retention_in_days(application_days.map(i64::from));
+    SetRetention {
+        general_in_days: days,
+        longest_in_days: days,
     }
 }
 
@@ -1075,6 +1012,7 @@ pub fn session_replay_retention_in_days(application_days: Option<i64>) -> i64 {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -1117,22 +1055,26 @@ mod tests {
 
     #[test]
     fn retention_is_held_to_the_project_maximum() {
-        assert_eq!(effective_retention_max(Some(30), None), Some(30));
-        assert_eq!(effective_retention_max(Some(30), Some(0)), None);
-        assert_eq!(effective_retention_max(Some(30), Some(90)), Some(90));
-        assert_eq!(effective_retention_max(None, None), None);
-        assert_eq!(clamp_retention(60, Some(30)), 30);
-        assert_eq!(clamp_retention(60, None), 60);
-        let limits = ProjectRetentionLimits {
-            default_in_days: None,
-            effective_max: Some(10),
+        let set = |max_days, own_days, own_config: Option<Value>| {
+            let project = ProjectRetention {
+                config: Some(json!({ "logs": { "bySeverity": { "Error": 90 } } })),
+                max_days,
+                ..ProjectRetention::default()
+            };
+            let logs = TelemetryPillar::Logs;
+            let set = telemetry_retention(&project, logs, own_days, own_config.as_ref());
+            (set.general_in_days, set.longest_in_days)
         };
-        assert_eq!(limits.default_retention(), 10);
-        let unlimited = ProjectRetentionLimits {
-            default_in_days: Some(0),
-            effective_max: None,
-        };
-        assert_eq!(unlimited.default_retention(), DEFAULT_RETENTION_IN_DAYS);
+        assert_eq!(set(None, None, None), (15, 90));
+        assert_eq!(set(Some(60), None, None), (15, 60));
+        assert_eq!(set(Some(10), None, None), (10, 10));
+        assert_eq!(set(None, Some(0), None), (15, 90));
+        // A resource's own days take the place of all its project says.
+        assert_eq!(set(None, Some(60), None), (60, 60));
+        assert_eq!(set(Some(30), Some(60), None), (30, 30));
+        let own = Some(json!({ "logs": { "default": 120 } }));
+        assert_eq!(set(None, Some(60), own.clone()), (60, 120));
+        assert_eq!(set(None, None, own), (15, 120));
     }
 
     #[test]

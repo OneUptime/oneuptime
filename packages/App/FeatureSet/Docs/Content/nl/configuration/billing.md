@@ -65,6 +65,8 @@ Klik op **Wijzigingen opslaan**. Een betaald abonnement wordt gefactureerd vanaf
 
 API-sleutels werken alleen met het Growth-abonnement of een hoger abonnement, en onder het Scale-abonnement verwijderen SCIM-koppelingen alleen nog mensen. Een abonnement dat ze stopt, zegt hoeveel het er betreft voordat u het kiest, en de pagina **Facturering** toont **Niet inbegrepen in dit abonnement** zolang ze gestopt zijn. Er wordt niets verwijderd: met een abonnement dat ze omvat, werken ze weer.
 
+Bewaringsuitzonderingen die nog zijn ingesteld, blijven gelden onder het Scale-abonnement, en telemetrie wordt gefactureerd voor de dagen die ze instellen. U kunt [ze verwijderen](/docs/telemetry/data-retention#als-het-abonnement-of-de-licentie-geen-overschrijvingen-meer-omvat) met elk abonnement.
+
 > [!NOTE]
 > OneUptime gekocht via een wederverkoper of een cloudmarketplace (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace of Vercel Marketplace)? De pagina **Facturering** zegt dat. Een wederverkoper wijzigt uw abonnement voor u, en een marketplace factureert het abonnement en het gebruik van het project via uw cloudrekening.
 
@@ -113,7 +115,7 @@ Als uw bank een betaling nog verwerkt, meldt OneUptime dat: sommige banken doen 
 | **Dag** | De dag waarop die is verstuurd. |
 | **Service** | De service, of de host, het cluster of de andere resource, die het heeft verstuurd. |
 | **Geïngesteerde gegevens (in GB)** | Hoeveel er aankwam. |
-| **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard: het gemiddelde, als een deel ervan langer wordt bewaard dan de rest. |
+| **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard: het gemiddelde, als een deel ervan langer wordt bewaard dan de rest. Elk record wordt gefactureerd voor de dagen dat het wordt bewaard. |
 | **Totale kosten** | Wat het kostte, in Amerikaanse dollars. |
 
 Het gebruik van een dag verschijnt zodra de dag voorbij is, uiterlijk rond 08:00 UTC de volgende dag. Filter op **Product**, **Dag** of **Service** om te vinden wat is gegroeid.

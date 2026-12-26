@@ -65,6 +65,8 @@ Fai clic su **Salva modifiche**. Un piano a pagamento viene fatturato dal moment
 
 Le chiavi API funzionano solo dal piano Growth in su, e sotto il piano Scale le connessioni SCIM si limitano a rimuovere persone. Un piano che le ferma dice quante prima che tu lo scelga, e la pagina **Fatturazione** mostra **Non incluso in questo piano** finché sono ferme. Non si elimina nulla: tornano a funzionare con un piano che le include.
 
+Gli override della conservazione ancora impostati continuano ad applicarsi sotto il piano Scale, e la telemetria si paga per i giorni che fissano. Puoi [rimuoverli](/docs/telemetry/data-retention#quando-il-piano-o-la-licenza-non-include-più-le-sostituzioni) su ogni piano.
+
 > [!NOTE]
 > Hai acquistato OneUptime tramite un rivenditore o un marketplace cloud (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace o Vercel Marketplace)? La pagina **Fatturazione** lo dice. Un rivenditore cambia il piano per te, e un marketplace addebita il piano e l'utilizzo del progetto sulla tua fattura cloud.
 
@@ -113,7 +115,7 @@ Quando la tua banca sta ancora elaborando un pagamento, OneUptime lo segnala: al
 | **Giorno** | Il giorno dell'invio. |
 | **Servizio** | Il servizio, oppure l'host, il cluster o l'altra risorsa, che l'ha inviata. |
 | **Dati acquisiti (in GB)** | Quanto è arrivato. |
-| **Conservazione dei dati (in giorni)** | Per quanto tempo viene conservata: la media, quando una parte viene conservata più a lungo del resto. |
+| **Conservazione dei dati (in giorni)** | Per quanto tempo viene conservata: la media, quando una parte viene conservata più a lungo del resto. Ogni record si paga per i giorni in cui viene conservato. |
 | **Costo totale** | Quanto è costata, in dollari statunitensi. |
 
 L'utilizzo di un giorno compare quando il giorno è finito, entro le 08:00 UTC circa del giorno dopo. Filtra per **Prodotto**, **Giorno** o **Servizio** per trovare che cosa è cresciuto.

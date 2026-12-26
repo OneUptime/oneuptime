@@ -575,119 +575,208 @@ async fn with_billing_on_the_billing_report_stages_each_product_at_its_price(
     Ok(())
 }
 
-/// A type, a severity or a status that is kept shorter than the rest is billed for the days it is
-/// kept, none for less than 7. What is kept longer costs what the rest does. A row of usage says how
-/// long its bytes are kept, on average (#17989).
-async fn what_is_kept_shorter_is_billed_for_the_days_it_is_kept(
-    ch: &ClickHouseClient,
-) -> TestResult {
+/// Telemetry is billed for the days it is kept, none for less than 7: a type, a severity or a status
+/// that is kept shorter than the rest, and one that is kept longer. What OneUptime keeps longer by
+/// itself costs what the rest does. A row of usage says how long its bytes are kept, on average, and
+/// a day that is counted keeps its price (#17989).
+async fn telemetry_is_billed_for_the_days_it_is_kept(ch: &ClickHouseClient) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool, 30).await?;
     let api = seed_service(&pool, project_id, None).await?;
     let web = seed_service(&pool, project_id, Some(10)).await?;
+    let counted = seed_service(&pool, project_id, None).await?;
+    let app = seed_rum_application(&pool, project_id, 7).await?;
+    let device = Uuid::new_v4();
+    let days_by_type = json!({
+        "logs": { "default": 14, "bySeverity": { "Error": 90 } },
+        "traces": { "byStatus": { "1": 3, "2": 60 } },
+        "metrics": { "default": 60 },
+    });
+    for change in [
+        format!(
+            r#"UPDATE "Project" SET "telemetryRetentionConfig" = '{days_by_type}' WHERE "_id" = '{project_id}'"#
+        ),
+        format!(
+            r#"UPDATE "Service" SET "telemetryRetentionConfig" = '{{"logs": {{"bySeverity": {{"Fatal": 120}}}}}}' WHERE "_id" = '{web}'"#
+        ),
+        format!(
+            r#"UPDATE "RumApplication" SET "retainTelemetryDataForDays" = 45 WHERE "_id" = '{app}'"#
+        ),
+    ] {
+        write_unchecked(&pool, &change).await?;
+    }
     // As ingest stamps what it stores, in a year whose rows are not deleted yet.
     let arrived = at(2098, 1, 1, 10, 0)?;
-    let of = |service: Uuid, kept_days: i64, minute: i64| {
+    let of = |sender: Uuid, kept_days: i64, minute: i64, more: Value| {
         let time = ch_time(at(2026, 10, 22, 0, 0)?, minute);
-        Ok::<_, AnyError>(json!({
-            "projectId": project_id, "primaryEntityId": service, "primaryEntityType": "OpenTelemetry",
+        let mut row = json!({
+            "projectId": project_id, "primaryEntityId": sender, "primaryEntityType": "OpenTelemetry",
             "time": time, "startTime": time, "endTime": time,
             "createdAt": arrived.format("%Y-%m-%d %H:%M:%S").to_string(),
             "retentionDate": (arrived + Duration::days(kept_days)).format("%Y-%m-%d %H:%M:%S").to_string(),
-        }))
-    };
-    let with = |mut row: Value, more: Value| {
+        });
         if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
             row.extend(more.clone());
         }
-        row
+        Ok::<_, AnyError>(row)
     };
-    // Logs are kept for 14 days, errors among them for 90.
-    let error = json!({ "severityText": "Error", "body": "x".repeat(300) });
+    let log = |severity: &str, length: usize| json!({ "severityText": severity, "body": "x".repeat(length) });
+    let of_app = json!({ "primaryEntityType": "RealUserMonitor", "body": "x" });
     let logs = [
-        with(
-            of(api, 14, 1)?,
-            json!({ "severityText": "Information", "body": "x".repeat(700) }),
-        ),
-        with(
-            of(api, 14, 2)?,
-            json!({ "severityText": "Debug", "body": "x".repeat(900) }),
-        ),
-        with(of(api, 90, 3)?, error),
-        // A service of its own days, and a row that does not say when it arrived.
-        of(web, 10, 4)?,
-        with(
-            of(web, 20, 5)?,
-            json!({ "createdAt": "1970-01-01 00:00:00" }),
-        ),
+        // The project keeps logs for 14 days, errors among them for 90.
+        of(api, 14, 1, log("Information", 700))?,
+        of(api, 14, 2, log("Debug", 900))?,
+        of(api, 90, 3, log("Error", 300))?,
+        // A service of its own days, a row of it that does not say when it arrived, and its fatal
+        // logs, which it keeps longer.
+        of(web, 10, 4, json!({}))?,
+        of(web, 20, 5, json!({ "createdAt": "1970-01-01 00:00:00" }))?,
+        of(web, 120, 6, log("Fatal", 200))?,
+        // An application of its own days, and a row that is kept longer than anybody has set.
+        of(app, 45, 7, of_app.clone())?,
+        of(app, 400, 8, of_app)?,
+        // A log of the day before, whose logs are counted already.
+        of(counted, 90, -600, log("Error", 400))?,
     ];
     insert(ch, "LogItemV3", &logs).await?;
-    // Spans that ended well for 3 days, the others as long as everything else.
+    // Exceptions are kept as long as the log and the span they were found in.
+    let found_in = |source: &str| json!({ "message": "no such order", "stackTrace": "at order()", "attributes": { "exception.source": source } });
+    let exceptions = [
+        of(api, 90, 9, found_in("log"))?,
+        of(api, 60, 10, found_in("span"))?,
+    ];
+    insert(ch, "ExceptionItemV3", &exceptions).await?;
+    // Spans that ended well are kept for 3 days, those that failed for 60.
     let spans = [
-        with(
-            of(api, 3, 6)?,
+        of(
+            api,
+            3,
+            11,
             json!({ "traceId": "t-1", "spanId": "s-1", "statusCode": 1 }),
-        ),
-        with(
-            of(api, 30, 7)?,
+        )?,
+        of(
+            api,
+            60,
+            12,
             json!({ "traceId": "t-2", "spanId": "s-2", "statusCode": 2 }),
-        ),
+        )?,
+        of(
+            api,
+            30,
+            13,
+            json!({ "traceId": "t-3", "spanId": "s-3", "statusCode": 0 }),
+        )?,
     ];
     insert(ch, "SpanItemV3", &spans).await?;
+    // Metrics are kept for 60 days, and a network device's as long as those of monitors.
+    let of_device =
+        json!({ "primaryEntityType": "NetworkDevice", "name": "device.online", "value": 1.0 });
+    let metrics = [
+        of(
+            api,
+            60,
+            14,
+            json!({ "name": "http.server.duration", "value": 12.5 }),
+        )?,
+        of(device, 50, 15, of_device)?,
+    ];
+    insert(ch, "MetricItemV3", &metrics).await?;
+    let counted_day = day(2026, 10, 21)?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryUsageBilling" (version, "projectId", day, "productType", "dataIngestedInGB", "totalCostInUSD", "retainTelemetryDataForDays", "primaryEntityId", "createdAt")
+           VALUES (1, $1, $2, 'Logs', 2, 0.4, 90, $3, '2026-10-21T00:00:00Z')"#,
+    )
+    .bind(project_id)
+    .bind(usage_day_string(counted_day))
+    .bind(counted)
+    .execute(&pool)
+    .await?;
 
     let staging = UsageStaging {
         pool: &pool,
         clickhouse: ch,
     };
-    for product in [UsageProduct::Logs, UsageProduct::Traces] {
+    for product in [
+        UsageProduct::Logs,
+        UsageProduct::Traces,
+        UsageProduct::Metrics,
+    ] {
         staging
             .stage_unstaged_days(project_id, product, None, UsageCost::Billed, now()?)
             .await?;
     }
     let rows = usage_rows(&pool, project_id).await?;
-    let held = async |table: &str, service: Uuid, kept_days: i64| {
+    let row_of = |product: &str, sender: Uuid| the_row(&rows, product, "Oct 22, 2026", sender);
+    let held = async |table: &str, sender: Uuid, kept_days: i64| {
         let until = (arrived + Duration::days(kept_days)).format("%Y-%m-%d %H:%M:%S");
-        let rows = format!("primaryEntityId = '{service}' AND retentionDate = '{until}'");
-        bytes_of(ch, table, &rows).await
+        let rows = format!("primaryEntityId = '{sender}' AND retentionDate = '{until}'");
+        Ok::<_, AnyError>(gb(bytes_of(ch, table, &rows).await?))
     };
-    let price = |bytes: f64, days: f64| gb(bytes) * days * 0.1 / 15.0;
+    let price = |gb: f64, days: f64| gb * days * 0.1 / 15.0;
 
-    let (most, errors) = (
-        held("LogItemV3", api, 14).await?,
-        held("LogItemV3", api, 90).await?,
-    );
-    let row = the_row(&rows, "Logs", "Oct 22, 2026", api)?;
-    assert_close(row.gb, gb(most + errors), "the service's logs");
+    let row = row_of("Logs", api)?;
+    let most = held("LogItemV3", api, 14).await?;
+    let errors = held("LogItemV3", api, 90).await?;
+    let exception = held("ExceptionItemV3", api, 90).await?;
+    let all = most + errors + exception;
+    assert_close(row.gb, all, "the service's logs");
     assert_close(
         row.cost,
-        price(most, 14.0) + price(errors, 30.0),
+        price(most, 14.0) + price(errors, 90.0) + price(exception, 30.0),
         "their cost",
     );
-    let average = (most * 14.0 + errors * 90.0) / (most + errors);
+    let average = (most * 14.0 + (errors + exception) * 90.0) / all;
     assert_eq!(row.retention, Some(average.round() as i32));
-    assert!(
-        (15..90).contains(&row.retention.unwrap_or_default()),
-        "{row:?}"
-    );
 
-    let (well, failed) = (
-        held("SpanItemV3", api, 3).await?,
-        held("SpanItemV3", api, 30).await?,
-    );
-    let row = the_row(&rows, "Traces", "Oct 22, 2026", api)?;
+    let row = row_of("Traces", api)?;
+    let well = held("SpanItemV3", api, 3).await?;
+    let failed = held("SpanItemV3", api, 60).await?;
+    let others = held("SpanItemV3", api, 30).await?;
+    let exception = held("ExceptionItemV3", api, 60).await?;
     assert_close(
         row.cost,
-        price(well, 7.0) + price(failed, 30.0),
+        price(well, 7.0) + price(failed, 60.0) + price(others + exception, 30.0),
         "the spans' cost",
     );
 
-    let row = the_row(&rows, "Logs", "Oct 22, 2026", web)?;
+    let row = row_of("Logs", web)?;
+    let most = held("LogItemV3", web, 10).await? + held("LogItemV3", web, 20).await?;
+    let fatal = held("LogItemV3", web, 120).await?;
     assert_close(
         row.cost,
-        price(row.gb * 1024.0 * 1024.0 * 1024.0, 10.0),
-        "the other service's",
+        price(most, 10.0) + price(fatal, 120.0),
+        "the other service's cost",
     );
-    assert_eq!(row.retention, Some(10));
+    let average = (most * 10.0 + fatal * 120.0) / (most + fatal);
+    assert_eq!(row.retention, Some(average.round() as i32));
+
+    for (product, sender, days) in [
+        ("Logs", app, 45.0),
+        ("Metrics", api, 60.0),
+        ("Metrics", device, 30.0),
+    ] {
+        let row = row_of(product, sender)?;
+        assert_close(row.cost, price(row.gb, days), product);
+    }
+    assert_eq!(row_of("Metrics", device)?.retention, Some(50));
+
+    // The day that was counted before costs what it did, also when its rows are read again.
+    let row = the_row(&rows, "Logs", "Oct 21, 2026", counted)?;
+    assert_eq!((row.gb, row.cost), (2.0, 0.4));
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"UPDATE "Project" SET "telemetryRetentionConfig" = NULL WHERE "_id" = '{project_id}'"#
+        ),
+    )
+    .await?;
+    for usage_day in [counted_day, day(2026, 10, 22)?] {
+        let written = staging
+            .stage_usage_of_day(project_id, UsageProduct::Logs, usage_day, UsageCost::Billed)
+            .await?;
+        assert_eq!(written, 0, "{usage_day}");
+    }
+    assert_eq!(usage_rows(&pool, project_id).await?, rows);
     Ok(())
 }
 
@@ -797,7 +886,7 @@ async fn staging_catches_up_bills_at_each_price_and_takes_turns() -> TestResult 
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(TELEMETRY_TABLES).await?);
     a_day_with_usage_rows_is_never_staged_again_and_a_missed_day_is(&ch).await?;
     with_billing_on_the_billing_report_stages_each_product_at_its_price(&ch).await?;
-    what_is_kept_shorter_is_billed_for_the_days_it_is_kept(&ch).await?;
+    telemetry_is_billed_for_the_days_it_is_kept(&ch).await?;
     a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(&ch).await?;
     a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_not_staged(&ch).await?;
     Ok(())
