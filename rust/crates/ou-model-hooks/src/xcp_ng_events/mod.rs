@@ -6,7 +6,7 @@
 //! metrics, pool columns, inventory backup/patch updates, and pool feed items).
 
 pub mod catalog;
-pub mod metrics;
+pub mod pool_assignment;
 pub mod processing;
 pub mod records;
 pub mod schedule;
@@ -18,10 +18,9 @@ pub use catalog::{
     message_severity_number, object_type_from_class, read_alarm_body, XcpNgAlarmReading,
     XcpNgMessageAlert, XcpNgMessageDefinition, XcpNgMessageObjectType,
 };
-pub use metrics::{
-    decide_pool_assignment, is_pool_kept, is_stale_marker, prepare_probe_metrics,
-    prepare_stale_markers, read_reported_pool_ids, read_reported_pools, read_resource_pool_id,
-    ReportedXcpNgPool, XcpNgPoolAssignmentDecision, XcpNgPoolReadBy, XcpNgProbeMetricsPayload,
+pub use pool_assignment::{
+    decide_pool_assignment, is_pool_kept, ReportedXcpNgPool, XcpNgPoolAssignmentDecision,
+    XcpNgPoolReadBy,
 };
 pub use processing::{
     process_pool_events, resolve_event_object, summarize_run_for_pool, ColumnPatch, XcpNgFeedLine,
@@ -375,61 +374,6 @@ mod tests {
             assert!(!is_vm_backup_overdue(Some(86_400), Some(now), None, ok_at));
             assert!(is_vm_backup_overdue(Some(86_400), Some(now), None, late_at));
         }
-    }
-
-    #[test]
-    fn probe_metrics_and_stale_markers_strip_reserved_attrs_and_values() {
-        let kept: HashSet<String> = [PROD_UUID.to_string()].into_iter().collect();
-        let raw = vec![
-            json!({
-                "resource": {
-                    "attributes": [
-                        { "key": "xcp_ng.pool.id", "value": { "stringValue": PROD_UUID.to_uppercase() } },
-                        { "key": "xcp_ng.pool.name", "value": { "stringValue": "Production" } },
-                        { "key": "xen_orchestra.name", "value": { "stringValue": "spoofed" } },
-                        { "key": "oneuptime.agent.version", "value": { "stringValue": "1.0" } },
-                        { "key": "service.name", "value": { "stringValue": "phantom" } }
-                    ]
-                },
-                "scopeMetrics": [{
-                    "metrics": [{
-                        "name": "xcp_host_status",
-                        "gauge": {
-                            "dataPoints": [
-                                { "timeUnixNano": "1", "asDouble": 1.0, "flags": 0 },
-                                { "timeUnixNano": "2", "flags": 1 }
-                            ]
-                        }
-                    }]
-                }]
-            }),
-            json!({
-                "resource": {
-                    "attributes": [
-                        { "key": "xcp_ng.pool.id", "value": { "stringValue": LAB_UUID } }
-                    ]
-                },
-                "scopeMetrics": []
-            }),
-        ];
-
-        let prepared = prepare_probe_metrics(Some(&raw), Some("xo-paris"), &kept);
-        assert_eq!(prepared.resource_count, 1);
-        assert_eq!(prepared.datapoint_count, 2);
-        assert_eq!(prepared.dropped_pool_ids, vec![LAB_UUID.to_string()]);
-        let attrs = prepared.resource_metrics[0]["resource"]["attributes"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert!(attrs.iter().any(|a| {
-            a["key"] == "xen_orchestra.name" && a["value"]["stringValue"] == "xo-paris"
-        }));
-        assert!(!attrs.iter().any(|a| a["key"] == "oneuptime.agent.version"));
-        assert!(!attrs.iter().any(|a| a["key"] == "service.name"));
-
-        let stale = prepare_stale_markers(Some(&raw), Some("xo-paris"), &kept);
-        assert_eq!(stale.resource_count, 1);
-        assert_eq!(stale.datapoint_count, 1);
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@
 //! `Common/Server/Services/XcpNgResourceService.ts`, and
 //! `Common/Server/Services/XcpNgPoolService.ts` at `9d77202ce4e`).
 
-use crate::xcp_ng_events::metrics::{
+use crate::xcp_ng_events::pool_assignment::{
     decide_pool_assignment, is_pool_kept, ReportedXcpNgPool, XcpNgPoolAssignmentDecision,
     XcpNgPoolReadBy,
 };
