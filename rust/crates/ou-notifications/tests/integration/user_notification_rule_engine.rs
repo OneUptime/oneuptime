@@ -579,3 +579,86 @@ fn choose_fallback_methods_table_driven_node_parity_matrix() {
         vec!["m-webhook"]
     );
 }
+
+/// A page without a rule goes to all that costs nothing: each device, address and chat account,
+/// in the order of the channels and then of when they were added. Of what costs something it goes
+/// to one alone, on the first channel that is on: the number added last, which a number that
+/// nobody verified does not replace.
+#[test]
+fn the_fallback_is_every_free_method_or_else_one_paid_one() {
+    use NotificationChannel::{
+        Call, Email, Mattermost, MicrosoftTeams, Push, Slack, Sms, Telegram, Webhook, WhatsApp,
+    };
+    let nobodys = |id: &str, channel| UserNotificationMethod {
+        is_verified: false,
+        ..method(id, channel)
+    };
+    let another = UserNotificationMethod {
+        user_id: "somebody-else".to_string(),
+        ..method("their-phone", Push)
+    };
+    let paid = vec![
+        method("old-number", Sms),
+        method("number", Sms),
+        nobodys("new-number", Sms),
+        method("call", Call),
+        method("whatsapp", WhatsApp),
+        method("telegram", Telegram),
+        method("webhook", Webhook),
+    ];
+    let mut methods = vec![
+        method("old-address", Email),
+        method("old-phone", Push),
+        method("slack", Slack),
+        method("teams", MicrosoftTeams),
+        method("mattermost", Mattermost),
+        another,
+        method("phone", Push),
+        nobodys("new-phone", Push),
+        method("browser", Push),
+        method("address", Email),
+        method("second-slack", Slack),
+    ];
+    methods.extend(paid.clone());
+    let chosen = |methods: &[UserNotificationMethod], policy: &FallbackChannelPolicy| {
+        let may_use = UserRuleEvaluationPolicy::default();
+        choose_fallback_methods(PROJECT, USER, methods, may_use, policy)
+            .into_iter()
+            .map(|method| method.id)
+            .collect::<Vec<_>>()
+    };
+    let mut policy = FallbackChannelPolicy::default();
+    assert_eq!(
+        chosen(&methods, &policy),
+        [
+            "old-phone",
+            "phone",
+            "browser",
+            "old-address",
+            "address",
+            "slack",
+            "second-slack",
+            "teams",
+            "mattermost"
+        ]
+    );
+    policy.push_notifications_turned_off = true;
+    policy
+        .not_working_workspaces
+        .extend([WorkspacePlatform::Slack, WorkspacePlatform::Mattermost]);
+    assert_eq!(
+        chosen(&methods, &policy),
+        ["old-address", "address", "teams"]
+    );
+
+    assert_eq!(chosen(&paid, &policy), ["number"]);
+    policy.enable_sms_notifications = false;
+    assert_eq!(chosen(&paid, &policy), ["call"]);
+    policy.enable_call_notifications = false;
+    assert_eq!(chosen(&paid, &policy), ["whatsapp"]);
+    policy.enable_whatsapp_notifications = false;
+    assert_eq!(chosen(&paid, &policy), ["telegram"]);
+    policy.enable_telegram_notifications = false;
+    assert_eq!(chosen(&paid, &policy), ["webhook"]);
+    assert!(chosen(&[], &policy).is_empty());
+}
