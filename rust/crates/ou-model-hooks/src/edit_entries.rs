@@ -10,12 +10,12 @@
 use crate::created_entries::{
     affected_lines, date, moment as moment_of, moment_text, select_affected,
 };
+use crate::custom_fields::dates::{calendar_day, moment};
 use crate::feed::{color_of, columns, text_of, BLUE_500, GRAY_500, YELLOW_500};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::js;
 use crate::record_entries::{RecordEntry, RecordFeeds, RecordName};
 use crate::report_schedule::{read_stored_recurring, IntervalType, Recurring};
-use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -726,33 +726,12 @@ pub fn value_text(value: &Value) -> String {
     }
 }
 
-fn moment(value: &Value) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value.as_str()?.trim())
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
-}
-
-/// The day a date field holds (`formatCustomFieldCalendarDate`): the one written, or of the moment
-/// a browser wrote for the start of one in its own time zone.
-pub fn calendar_day(value: &Value) -> String {
-    let text = value.as_str().map(str::trim).unwrap_or_default();
-    if let Some(at) = moment(value) {
-        return (at + Duration::hours(13)).format("%Y-%m-%d").to_string();
-    }
-    let day = text.get(..10).unwrap_or(text);
-    if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok() {
-        day.to_string()
-    } else {
-        value_text(value)
-    }
-}
-
 /// A custom field's value as its entry shows it, on one line (`toReadableValue`).
 fn readable(field_type: Option<&str>, value: &Value) -> String {
     let text = match field_type {
         Some("Boolean") if matches!(value, Value::Bool(true)) => "Yes".to_string(),
         Some("Boolean") => if value == &json!("true") { "Yes" } else { "No" }.to_string(),
-        Some("Date") => calendar_day(value),
+        Some("Date") => calendar_day(value).unwrap_or_else(|| value_text(value)),
         Some("DateTime") => moment(value).map_or_else(|| value_text(value), moment_text),
         _ => value_text(value),
     };

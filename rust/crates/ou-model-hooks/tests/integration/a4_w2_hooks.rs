@@ -1420,6 +1420,13 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
     .await?;
     create_row(
         &svc,
+        "IncidentCustomField",
+        json!({ "projectId": project_id, "name": "Called", "customFieldType": "DateTime" }),
+        &owner,
+    )
+    .await?;
+    create_row(
+        &svc,
         "AlertCustomField",
         json!({
             "projectId": project_id,
@@ -1479,7 +1486,9 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
         "Non-root Incident create with invalid customFields must fail"
     );
 
-    // 2. Incident create linked to monitor inherits PriorityTier="gold".
+    // 2. Incident create linked to monitor inherits PriorityTier="gold". A date is taken as Jira
+    // writes one, and kept as it was sent.
+    let called = "2026-10-01T14:30:00.000+0200";
     let inc = create_row(
         &svc,
         "Incident",
@@ -1489,13 +1498,14 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
             "currentIncidentStateId": inc_state_id.to_string(),
             "incidentSeverityId": inc_sev_id.to_string(),
             "monitors": [monitor_id],
-            "customFields": { "Count": 42, "Env": "prod" },
+            "customFields": { "Count": 42, "Env": "prod", "Called": called },
         }),
         &owner,
     )
     .await?;
     let inc_uuid = Uuid::parse_str(&id_of(&inc)?)?;
     assert_eq!(inc["customFields"]["PriorityTier"], json!("gold"));
+    assert_eq!(inc["customFields"]["Called"], json!(called));
 
     // 3. Updating Incident.customFields as non-root validates changed keys AND preserves mapped values.
     let incident_table = find_table("Incident").ok_or("missing Incident table")?;
@@ -1514,15 +1524,21 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
         .await;
     assert!(matches!(bad_upd, Err(DbError::BadData(msg)) if msg.contains("\"Count\"")));
 
-    // Trying to overwrite mapped PriorityTier keeps monitor's "gold" value.
+    // Trying to overwrite mapped PriorityTier keeps monitor's "gold" value. A moment written as
+    // the API answers one is kept as its text.
     svc.update_by(
         incident_table,
         UpdateBy::by_id(
             inc_uuid,
-            json!({ "customFields": { "Count": 42, "Env": "staging", "PriorityTier": "manual" } })
-                .as_object()
-                .cloned()
-                .ok_or("map")?,
+            json!({ "customFields": {
+                "Count": 42,
+                "Env": "staging",
+                "PriorityTier": "manual",
+                "Called": { "_type": "DateTime", "value": "2026-10-01T12:30:00.000Z" },
+            } })
+            .as_object()
+            .cloned()
+            .ok_or("map")?,
             owner.clone(),
         ),
     )
@@ -1534,6 +1550,10 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
             .await?;
     assert_eq!(inc_cf_after_upd["PriorityTier"], json!("gold"));
     assert_eq!(inc_cf_after_upd["Env"], json!("staging"));
+    assert_eq!(
+        inc_cf_after_upd["Called"],
+        json!("2026-10-01T12:30:00.000Z")
+    );
 
     // 4. Alert create linked to monitor inherits AlertTier="gold".
     let alert = create_row(

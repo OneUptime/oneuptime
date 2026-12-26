@@ -8,6 +8,7 @@
 //! field is the text of an option, which changes with the option in the same way
 //! ([`option_renames`]).
 
+pub mod dates;
 pub mod dropdown_options;
 mod option_renames;
 mod rename;
