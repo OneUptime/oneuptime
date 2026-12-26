@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use chrono::Duration;
 use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
 use ou_ai::setup_actions::words::{list, term, text as said, Sentence};
+use ou_db_pg::page_addresses::{CustomDomain, PageAddresses};
 use ou_db_pg::PgRow;
 use serde_json::{json, Map, Value};
 
@@ -31,51 +32,29 @@ const MAX_BEHIND: u32 = 10_000;
 
 /// Where an installation serves its status pages: what a page's address is worked out from.
 #[derive(Debug, Clone)]
-pub struct StatusPageAddresses {
-    /// The installation's own address, without a slash at its end.
-    installation: String,
-    /// Whether the server orders the certificates of custom domains itself.
-    orders_certificates: bool,
-}
+pub struct StatusPageAddresses(PageAddresses);
 
 impl StatusPageAddresses {
     /// The addresses of the installation at `installation`, such as
     /// `https://oneuptime.example.com`. A server that `orders_certificates` for custom domains
     /// names a page by its domain only once the domain has one.
     pub fn new(installation: &str, orders_certificates: bool) -> Self {
-        Self {
-            installation: installation.trim_end_matches('/').to_owned(),
-            orders_certificates,
-        }
+        Self(PageAddresses::new(installation, orders_certificates))
     }
 
-    /// The address visitors reach the page `id` at (`StatusPageService.getStatusPageURL`): one of
-    /// its own `domains` that is served, over HTTPS when it has a certificate, or the
-    /// installation's.
+    /// The address the page `id` is named by, as in the messages to its subscribers: the first of
+    /// its own `domains` that is live, or the installation's.
     fn address_of(&self, id: &str, domains: &[&PgRow]) -> String {
-        let has_certificate = |domain: &PgRow| {
-            is_set(domain, "isSslProvisioned") || is_set(domain, "isCustomCertificate")
-        };
-        let first = |is_served: &dyn Fn(&PgRow) -> bool| {
-            domains.iter().copied().find(|domain| is_served(domain))
-        };
-        let own = first(&|domain| is_set(domain, "isSslProvisioned"))
-            .or_else(|| {
-                first(&|domain| has_certificate(domain) && is_set(domain, "isCnameVerified"))
+        let domains: Vec<CustomDomain> = domains
+            .iter()
+            .map(|domain| CustomDomain {
+                full_domain: text(domain, "fullDomain").unwrap_or_default(),
+                is_ssl_provisioned: is_set(domain, "isSslProvisioned"),
+                is_custom_certificate: is_set(domain, "isCustomCertificate"),
+                is_cname_verified: is_set(domain, "isCnameVerified"),
             })
-            .or_else(|| match self.orders_certificates {
-                true => None,
-                false => first(&|domain| is_set(domain, "isCnameVerified")),
-            });
-        match own.and_then(|domain| Some((domain, text(domain, "fullDomain")?))) {
-            Some((domain, name))
-                if has_certificate(domain) || self.installation.starts_with("https://") =>
-            {
-                format!("https://{name}")
-            }
-            Some((_, name)) => format!("http://{name}"),
-            None => format!("{}/status-page/{id}", self.installation),
-        }
+            .collect();
+        self.0.address_of(&domains, &format!("/status-page/{id}"))
     }
 }
 
@@ -93,7 +72,7 @@ async fn addresses_of(read: Reader<'_>, ids: &[String]) -> Result<Vec<String>, T
                 "statusPageId": true, "fullDomain": true, "isSslProvisioned": true,
                 "isCustomCertificate": true, "isCnameVerified": true,
             }),
-            json!({ "createdAt": "ASC" }),
+            json!({ "createdAt": "DESC" }),
             Page::first(MAX_BEHIND),
         )
         .await?;
