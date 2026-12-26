@@ -343,6 +343,8 @@ Een functie van uw eigen code wordt vastgelegd als de dienst in het afgelopen uu
 - de functie in het afgelopen uur minstens 10% van de CPU-tijd of de wandkloktijd van de dienst kost, of
 - haar aandeel sinds hetzelfde uur een dag eerder met 5 punten of meer groeide, tot minstens 5%.
 
+Elk uur leest OneUptime tot tien diensten grondig en legt per dienst hoogstens twee functies vast. Stuurden meer diensten genoeg samples, dan gaan de volgende uren verder met de diensten die het langst geleden zijn gelezen, en een dienst die nog niet is gelezen komt eerst.
+
 ### Inschakelen
 
 **Producten → Profielen → AI → Instellingen** bevat twee schakelaars: **Trage code vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Trage code oplossen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan wordt trage code nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.

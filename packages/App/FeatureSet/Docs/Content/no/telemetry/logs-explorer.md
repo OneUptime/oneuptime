@@ -147,6 +147,8 @@ OneUptime registrerer tre typer funn:
 | **Manglende logging** | Minst 20 av en operasjons spans feilet i timen, 5 % eller flere av dem, mens minst 100 av tjenestens logger har en sporings-ID, og ingen av operasjonens 20 siste feilede forespørsler skrev en logglinje. Eller en tjeneste sendte 500 logger eller flere og 100 spans eller flere i timen, og under 1 % av loggene har en sporings-ID. | Logger feilen der den skjer, eller får tjenestens logger til å ha sporings-ID-en. |
 | **Støyende logg** | Én melding logget under Error utgjør 25 % eller mer av en tjenestes linjer i timen, rundt 10 000 linjer eller flere. | Logger linjen mindre: med Debug, én gang per bunt, eller ikke i det hele tatt. |
 
+Hver time leser OneUptime opptil tre tjenester grundig for hver type problem: tre med feillogger, tre med feilede forespørsler, tre der loggene ikke har en sporings-ID, og tre med mange logger. I hver ser den på de to hyppigste feilene og de to operasjonene som feiler mest. Har flere tjenester et problem, fortsetter de neste timene med dem det er lengst siden ble lest, og en tjeneste som ennå ikke er lest, kommer først.
+
 Et funn tar vare på en melding som mønsteret dens: delene som endrer seg fra linje til linje, for eksempel tall og ID-er, maskeres. Pull-forespørselen bestilles med det mønsteret, aldri med en linje slik den ble logget, og OneUptime AI får beskjed om aldri å logge hemmeligheter eller personopplysninger, eller kopiere logglinjer inn i pull-forespørselen.
 
 OneUptime AI åpner bare selv pull-forespørselen for en feillogg når den finner koden som har skylden. En feil som kommer fra et annet sted, for eksempel en avhengighet som er nede, får ingen pull-forespørsel med mindre noen ber om en med **Fiks med AI**.

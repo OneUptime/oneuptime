@@ -11,8 +11,10 @@
 //! regression's performance fix, while "Open a fix pull request when an insight points at your
 //! code" is on and the product the finding belongs to does not fix its own.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{Duration, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::exception_fix::ExceptionFixes;
 use ou_ai::code_fix::insight_fix_routing::{route_new_latency_fix, start_waiting_code_fault_fixes};
@@ -21,10 +23,13 @@ use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::insight_scan::turns::{PastGate, StillFound, Turns};
 use ou_ai::store::pg::PgAiStore;
+use ou_ai::telemetry_ai::lanes::TelemetryAiLane;
 use ou_ai::usage::AiUsage;
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -450,9 +455,18 @@ impl Harness {
 
     /// A look that is stopped at once, unless it `has_time`.
     async fn sweep_with_time(&self, has_time: bool) -> Result<FixSweep, Failure> {
+        self.sweep_after(&StillFound::default(), has_time).await
+    }
+
+    /// After looks that left `still_found`.
+    async fn sweep_after(
+        &self,
+        still_found: &StillFound,
+        has_time: bool,
+    ) -> Result<FixSweep, Failure> {
         let project = Uuid::parse_str(PROJ)?;
         // Every product's look is due.
-        Ok(start_waiting_fixes(&self.code, project, &|_| true, &|| !has_time).await?)
+        Ok(start_waiting_fixes(&self.code, project, still_found, &|_| true, &|| !has_time).await?)
     }
 
     /// `count` failing operations more, worse than all the seed has, that wait for their verdict.
@@ -491,6 +505,45 @@ async fn a_problem_that_gets_no_pull_request_now_stands_in_front_of_no_other() -
     let sweep = h.sweep().await?;
     assert_eq!(sweep.waiting_for_verdict, 121, "{sweep:?}");
     assert_eq!(sweep.fixes_started, 5, "{sweep:?}");
+    assert!(h.fix_of(SLOW).await?.is_some_and(|fix| fix.linked));
+    Ok(())
+}
+
+/// What was found five hours ago is taken for gone, but not where the looks since then left the
+/// service waiting for its turn.
+#[tokio::test]
+async fn a_problem_in_a_service_that_waits_for_its_turn_gets_its_pull_request() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"UPDATE "AIInsight" SET "lastSeenAt" = now() - interval '5 hours'"#)
+        .execute(&h.pool)
+        .await?;
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep, FixSweep::default());
+
+    let gates = [PastGate {
+        services: vec![SERVICE.to_string(), "another".to_string()],
+        reads: 1,
+    }];
+    let mut turns = Turns::new(TelemetryAiLane::Trace);
+    let mut read = HashMap::from([(SERVICE.to_string(), true)]);
+    for hours_ago in (1..=5).rev() {
+        turns.note(
+            Utc::now() - Duration::hours(hours_ago),
+            &gates,
+            &read,
+            false,
+        );
+        read = HashMap::from([("another".to_string(), true)]);
+    }
+    let cache = LocalCacheBackend::new(10);
+    let project = Uuid::parse_str(PROJ)?;
+    turns.keep(&cache, project).await;
+    let still_found = StillFound::load(&cache, project).await;
+    // Of the traces' problems: the slow operation has its pull request, and the failing one
+    // waits for its verdict.
+    let sweep = h.sweep_after(&still_found, true).await?;
+    assert_eq!(sweep.fixes_started, 1, "{sweep:?}");
+    assert_eq!(sweep.waiting_for_verdict, 1, "{sweep:?}");
     assert!(h.fix_of(SLOW).await?.is_some_and(|fix| fix.linked));
     Ok(())
 }

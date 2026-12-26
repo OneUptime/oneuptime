@@ -343,6 +343,8 @@ En funksjon i din egen kode registreres når tjenesten har sendt minst 500 sampl
 - den bruker minst 10 % av tjenestens CPU-tid eller veggklokketid den siste timen, eller
 - andelen har økt med 5 poeng eller mer siden samme time dagen før, til minst 5 %.
 
+Hver time leser OneUptime opptil ti tjenester grundig og registrerer høyst to funksjoner fra hver. Har flere tjenester sendt nok samples, fortsetter de neste timene med dem det er lengst siden ble lest, og en tjeneste som ennå ikke er lest, kommer først.
+
 ### Slå det på
 
 **Produkter → Profiler → KI → Innstillinger** har to brytere: **Finn treg kode**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Rett treg kode med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir treg kode fortsatt funnet, men OneUptime AI gjør ingenting med den. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.

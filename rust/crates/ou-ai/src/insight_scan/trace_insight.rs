@@ -243,13 +243,13 @@ fn larger_first(a: f64, b: f64) -> std::cmp::Ordering {
     b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal)
 }
 
-/// Ties fall to volume, then to the id: the same order every look (`byWeightThenId`).
+/// Every service `keep` keeps. Ties fall to volume, then to the id: the same order every look
+/// (`byWeightThenId`). Which of them a look reads is [`super::turns`]'s to say.
 fn pick_services(
     readings: &[TraceServiceReading],
     excluded: &HashSet<String>,
     keep: impl Fn(&TraceServiceReading) -> bool,
     weight: impl Fn(&TraceServiceReading) -> f64,
-    max: usize,
 ) -> Vec<String> {
     let mut picked: Vec<&TraceServiceReading> = readings
         .iter()
@@ -266,7 +266,6 @@ fn pick_services(
     });
     picked
         .into_iter()
-        .take(max)
         .map(|reading| read_id(&reading.service_id))
         .collect()
 }
@@ -285,7 +284,6 @@ pub fn pick_slow_services(
                 && reading.p99_ms >= TRACE_INSIGHT_SLOW_P99_MS
         },
         |reading| reading.p99_ms,
-        TRACE_INSIGHT_MAX_SLOW_SERVICES,
     )
 }
 
@@ -303,7 +301,6 @@ pub fn pick_failing_services(
                 && reading.failed_span_count >= TRACE_INSIGHT_MIN_FAILED_SPANS
         },
         |reading| reading.failed_span_count,
-        TRACE_INSIGHT_MAX_FAILING_SERVICES,
     )
 }
 
@@ -321,7 +318,6 @@ pub fn pick_no_child_span_services(
                 && reading.root_span_count >= reading.span_count
         },
         |reading| reading.span_count,
-        TRACE_INSIGHT_MAX_NO_CHILD_SPAN_SERVICES,
     )
 }
 

@@ -3,11 +3,12 @@
 //! share of its time over the last hour, or whose share grew well beyond what it took in the
 //! same hour the day before. The Profiles product's AI files it.
 //!
-//! - Once an hour (the lane's look), for the ten busiest profiled services: one read of the
-//!   small profile table for which services were profiled, then each service's function list in
-//!   both windows (own-code time, as the Profiler's "Your code" ranks it), then, for the few
-//!   functions that pass the gates on the lists, the function's own reading - the one the
-//!   Profiler's "Fix with AI" is decided on - which decides. No LLM.
+//! - Once an hour (the lane's look), for ten profiled services, the busiest first and then each
+//!   in its turn ([`super::turns`]): one read of the small profile table for which services were
+//!   profiled, then each service's function list in both windows (own-code time, as the
+//!   Profiler's "Your code" ranks it), then, for the few functions that pass the gates on the
+//!   lists, the function's own reading - the one the Profiler's "Fix with AI" is decided on -
+//!   which decides. No LLM.
 //! - Never filed beyond what the Profiler's own Fix with AI would offer, held to more: the
 //!   application's own code, in a profile of time (CPU, or wall time where a service has no CPU
 //!   profile); at least 10% of the hour ("Hot"), or a growth of 5 points to at least 5% over the
@@ -33,6 +34,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::exception_text::{join_lines, line, plain};
+use super::turns::{services_past, PastGate, Turns};
 use super::{
     clickhouse_time, restricted_service_ids, DetectorContext, InsightCandidate, InsightDetector,
     PROFILE_HOTSPOT, SEVERITY_HIGH, SEVERITY_MEDIUM,
@@ -42,6 +44,7 @@ use crate::code_fix::profile_evidence::{
     ProfileFunctionAsk, ProfileFunctionEvidence, ProfileKind, ProfileWindow,
 };
 use crate::code_fix::profile_fix::{profile_fix_reason, ProfileFixReason, ProfileHotspotEvidence};
+use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// The window each look reads: the last hour (`PROFILE_INSIGHT_WINDOW_MINUTES`).
 pub const PROFILE_INSIGHT_WINDOW_MINUTES: i64 = 60;
@@ -63,7 +66,7 @@ pub const PROFILE_INSIGHT_MIN_BASELINE_SAMPLES: f64 = 500.0;
 pub const PROFILE_INSIGHT_HIGH_SHARE_PERCENT: f64 = 25.0;
 /// A growth this large is High.
 pub const PROFILE_INSIGHT_HIGH_GROWTH_POINTS: f64 = 10.0;
-/// The busiest services read on each look.
+/// The services read on each look.
 pub const PROFILE_INSIGHT_MAX_SERVICES_PER_SCAN: usize = 10;
 /// The findings kept of each.
 pub const PROFILE_INSIGHT_MAX_FINDINGS_PER_SERVICE: usize = 2;
@@ -402,9 +405,9 @@ pub struct ServiceActivity {
     pub sample_count: f64,
 }
 
-/// The services to read, busiest first (`pickServices`): services - not hosts or clusters,
+/// The services worth reading, busiest first (`pickServices`): services - not hosts or clusters,
 /// whose eBPF profiles hold every process on them - with enough samples, not a company AI
-/// tool's.
+/// tool's. Which of them a look reads is [`super::turns`]'s to say.
 pub fn pick_services(activity: &[ServiceActivity], excluded: &HashSet<String>) -> Vec<String> {
     let mut picked: Vec<&ServiceActivity> = activity
         .iter()
@@ -423,7 +426,6 @@ pub fn pick_services(activity: &[ServiceActivity], excluded: &HashSet<String>) -
     });
     picked
         .into_iter()
-        .take(PROFILE_INSIGHT_MAX_SERVICES_PER_SCAN)
         .map(|item| item.primary_entity_id.to_lowercase())
         .collect()
 }
@@ -768,16 +770,16 @@ impl InsightDetector for ProfileHotspotDetector {
         let (window, baseline) = insight_windows(ctx.now);
         let excluded = restricted_service_ids(ctx.pool, ctx.project_id).await?;
         let activity = service_activity(ctx, window, &excluded).await?;
-        let service_ids = pick_services(&activity, &excluded);
-        if service_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ids: Vec<Uuid> = service_ids
+        let mut gates = [PastGate {
+            services: pick_services(&activity, &excluded),
+            reads: PROFILE_INSIGHT_MAX_SERVICES_PER_SCAN,
+        }];
+        let ids: Vec<Uuid> = services_past(&gates)
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect();
-        // Only ids that are the project's services: a host's id is none.
-        let names: HashMap<Uuid, String> = sqlx::query(
+        // Only ids that are the project's services: a host's id is none, and takes no turn.
+        let names: HashMap<String, String> = sqlx::query(
             r#"SELECT "_id", "name" FROM "Service"
                 WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
         )
@@ -790,13 +792,18 @@ impl InsightDetector for ProfileHotspotDetector {
         .filter_map(|row| {
             let id: Uuid = row.try_get("_id").ok()?;
             let name: Option<String> = row.try_get("name").ok()?;
-            Some((id, name.unwrap_or_default()))
+            Some((id.to_string(), name.unwrap_or_default()))
         })
         .collect();
+        for gate in &mut gates {
+            gate.services.retain(|id| names.contains_key(id));
+        }
+        let mut turns = Turns::load(ctx, TelemetryAiLane::Profile).await?;
+        let mut read: HashMap<String, bool> = HashMap::new();
         let props = InteractionProps::root();
         let mut candidates = Vec::new();
-        for service_id in ids {
-            let Some(name) = names.get(&service_id) else {
+        for id in turns.whose_turn(&gates) {
+            let (Some(name), Ok(service_id)) = (names.get(&id), Uuid::parse_str(&id)) else {
                 continue;
             };
             let service_name = if name.is_empty() {
@@ -804,7 +811,7 @@ impl InsightDetector for ProfileHotspotDetector {
             } else {
                 name.as_str()
             };
-            match detect_in_service(
+            let found = detect_in_service(
                 telemetry,
                 &props,
                 ctx.project_id,
@@ -813,8 +820,9 @@ impl InsightDetector for ProfileHotspotDetector {
                 window,
                 baseline,
             )
-            .await
-            {
+            .await;
+            read.insert(id, found.is_ok());
+            match found {
                 Ok(found) => candidates.extend(found),
                 Err(error) => tracing::error!(
                     project_id = %ctx.project_id,
@@ -823,6 +831,10 @@ impl InsightDetector for ProfileHotspotDetector {
                     "ProfileHotspotDetector: a service could not be read; continuing with the others"
                 ),
             }
+        }
+        turns.note(ctx.now, &gates, &read, false);
+        if let Some(cache) = ctx.kept {
+            turns.keep(cache, ctx.project_id).await;
         }
         Ok(candidates)
     }

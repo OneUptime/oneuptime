@@ -127,6 +127,8 @@ Een bewerking zijn de spans met dezelfde naam in een service, zoals `GET /orders
 | **Falende bewerking** | Minstens 20 spans van de bewerking zijn mislukt, 5% of meer ervan, en de meest recente fouten zeggen waarom, met een exceptie of een foutmelding. | Lost op waarom ze mislukt. |
 | **Ontbrekende tracing** | De traces zeggen niet waarom: elk van de 500 of meer spans van een service was de wortel van zijn trace, zonder span van de service eronder, een traag verzoek bracht 60% of meer van zijn tijd (en 500 ms of meer) door in één span waaronder niets is getraceerd, of de fouten van een bewerking legden geen foutmelding en geen exceptie vast. | Voegt de ontbrekende tracing toe. |
 
+Elk uur leest OneUptime voor elk soort probleem tot drie services grondig: drie met trage bewerkingen, drie met falende bewerkingen en drie zonder spans binnen hun verzoeken. In elk daarvan bekijkt het de twee traagste bewerkingen en de twee die het vaakst falen. Hebben meer services een probleem, dan gaan de volgende uren verder met de services die het langst geleden zijn gelezen, en een service die nog niet is gelezen komt eerst.
+
 OneUptime AI opent de pull request voor een falende bewerking pas zelf als het de schuldige code vindt. Een fout die van elders komt, zoals een afhankelijkheid die plat ligt, krijgt geen pull request, tenzij iemand er een vraagt met **Oplossen met AI**.
 
 ### Inschakelen

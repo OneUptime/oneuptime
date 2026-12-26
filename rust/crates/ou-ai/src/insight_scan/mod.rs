@@ -22,6 +22,8 @@
 //! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
 //! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
 //! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`).
+//! An hourly look at profiles, traces or logs reads a few services closely, which take turns
+//! ([`turns`]).
 //! Each detector runs as people's verdicts on what it filed tuned it
 //! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
 //! findings, not at all while they dismiss nearly all, and never again for a finding they dismissed
@@ -71,6 +73,7 @@ pub mod stack_traces;
 pub mod store;
 pub mod trace_insight;
 pub mod traces;
+pub mod turns;
 
 use std::collections::HashSet;
 
@@ -219,6 +222,9 @@ pub struct DetectorContext<'a> {
     /// The scan's cache, for what a detector keeps between scans (a change already checked);
     /// without one, a detector reads it all again.
     pub cache: Option<&'a (dyn ou_cache::AtomicCacheBackend + 'static)>,
+    /// The same cache, for what the hourly looks remember of the services they read ([`turns`]);
+    /// without one, a look knows of none before it.
+    pub kept: Option<&'a (dyn ou_cache::CacheBackend + 'static)>,
     /// What the detector's thresholds are multiplied by (`sensitivityMultiplier`): raised for a
     /// detector whose findings people keep dismissing ([`crate::adaptive_autonomy::detectors`]),
     /// 1 for one nobody judged.

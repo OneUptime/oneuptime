@@ -147,6 +147,8 @@ O OneUptime registra três tipos de constatação:
 | **Logs ausentes** | Pelo menos 20 spans de uma operação falharam na hora, 5% ou mais deles, enquanto pelo menos 100 logs do serviço trazem um ID de traço, e nenhuma das 20 requisições com falha mais recentes da operação escreveu uma linha de log. Ou um serviço enviou 500 logs ou mais e 100 spans ou mais na hora, e menos de 1% dos seus logs trazem um ID de traço. | Registra a falha onde ela acontece, ou faz os logs do serviço trazerem o ID de traço. |
 | **Log ruidoso** | Uma mensagem registrada abaixo de Error é 25% ou mais das linhas de um serviço na hora, cerca de 10.000 linhas ou mais. | Registra a linha menos: em Debug, uma vez por lote ou nunca. |
 
+A cada hora, o OneUptime lê a fundo até três serviços para cada tipo de problema: três com logs de erro, três com falhas, três cujos logs não trazem um ID de traço e três com muitos logs. Em cada um, ele olha os dois erros mais frequentes e as duas operações que mais falham. Quando mais serviços têm um problema, as horas seguintes continuam com os que foram lidos há mais tempo, e um serviço que ainda não foi lido vem primeiro.
+
 Uma constatação guarda uma mensagem como o seu padrão: as partes que mudam de uma linha para outra, como números e IDs, são mascaradas. O pull request é pedido com esse padrão, nunca com uma linha como foi registrada, e o OneUptime AI é instruído a nunca registrar segredos ou dados pessoais, nem copiar linhas de log para o pull request.
 
 O OneUptime AI abre por conta própria o pull request de um log de erro só quando encontra o código culpado. Um erro que vem de outro lugar, como uma dependência fora do ar, não recebe pull request, a menos que alguém peça um com **Corrigir com IA**.

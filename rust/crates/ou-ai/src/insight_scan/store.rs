@@ -82,6 +82,8 @@ pub struct UpsertCandidatesResult {
     pub dropped_by_cap: u64,
     /// Findings that could not be written.
     pub failed: u64,
+    /// The kind and the service of each finding past the cap.
+    pub past_cap: Vec<(&'static str, Uuid)>,
     /// Multi-finding correlated episodes discovered this tick.
     pub correlated_episodes: Vec<InsightEpisode>,
 }
@@ -579,6 +581,9 @@ pub async fn upsert_candidates_with_options(
             }
             Ok(UpsertOutcome::DroppedByCap(fp)) => {
                 dropped.push(fp);
+                if let Some(service) = candidate.telemetry_service_id {
+                    result.past_cap.push((candidate.insight_type, service));
+                }
             }
             Err(error) => {
                 if is_unopened_primary {

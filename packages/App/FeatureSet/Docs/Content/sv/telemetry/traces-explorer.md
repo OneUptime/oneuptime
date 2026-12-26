@@ -127,6 +127,8 @@ En operation är en tjänsts spans med samma namn, till exempel `GET /orders`. O
 | **Felande operation** | Minst 20 av operationens spans misslyckades, 5 % eller fler av dem, och de senaste felen säger varför, med ett undantag eller ett felmeddelande. | Åtgärdar orsaken till att den misslyckas. |
 | **Saknad spårning** | Spåren kan inte visa varför: var och en av en tjänsts 500 eller fler spans var roten i sitt spår, utan något span från tjänsten under sig, en långsam förfrågan tillbringade 60 % eller mer av sin tid (och 500 ms eller mer) i ett span utan något spårat under sig, eller en operations fel registrerade varken ett felmeddelande eller ett undantag. | Lägger till den spårning som saknas. |
 
+Varje timme läser OneUptime upp till tre tjänster noggrant för varje sorts problem: tre med långsamma operationer, tre med felande operationer och tre utan spans inuti sina förfrågningar. I varje tittar den på de två långsammaste operationerna och de två som misslyckas mest. Har fler tjänster ett problem fortsätter de följande timmarna med dem som lästes för längst sedan, och en tjänst som ännu inte har lästs kommer först.
+
 OneUptime AI öppnar bara själv pull requesten för en felande operation när den hittar den skyldiga koden. Ett fel som kommer från något annat håll, till exempel ett beroende som ligger nere, får ingen pull request om inte någon ber om en med **Åtgärda med AI**.
 
 ### Slå på det

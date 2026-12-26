@@ -7,10 +7,11 @@
 //!
 //! 1. every service's span counts and p99 over the hour, from the span table's two per-minute
 //!    aggregates - served by projections, cheap whatever the project sends;
-//! 2. for the few services that pass the gates - the three with the most failures, the three
-//!    slowest, three whose spans are all roots - their operations over the hour (one table read
-//!    of one service), then, for at most two operations each, their most recent failed spans or
-//!    their slowest request's trace (500 spans at most).
+//! 2. for a few of the services that pass the gates - three with failures, three slow ones, three
+//!    whose spans are all roots - their operations over the hour (one table read of one service),
+//!    then, for at most two operations each, their most recent failed spans or their slowest
+//!    request's trace (500 spans at most). They take turns ([`super::turns`]), so that every
+//!    service past a gate is read.
 //!
 //! Deterministic: no LLM anywhere here. Read as OneUptime with the project pinned, as every
 //! detector: the services whose telemetry holds a company AI tool's private chats are left out,
@@ -39,12 +40,17 @@ use super::trace_insight::{
     trace_insight_title, trace_insight_window, FailedSpanSample, TopOperation, TraceFailureVerdict,
     TraceInsightEvidence, TraceInsightKind, TraceInsightSpan, TraceInsightWindow,
     TraceOperationReading, TraceServiceReading, TraceTracingGap, TRACE_INSIGHT_FAILED_SAMPLE_SIZE,
-    TRACE_INSIGHT_MAX_FINDINGS_PER_SERVICE, TRACE_INSIGHT_OPERATION_ROWS,
+    TRACE_INSIGHT_MAX_FAILING_SERVICES, TRACE_INSIGHT_MAX_FINDINGS_PER_SERVICE,
+    TRACE_INSIGHT_MAX_NO_CHILD_SPAN_SERVICES, TRACE_INSIGHT_MAX_SLOW_SERVICES,
+    TRACE_INSIGHT_MIN_FAILED_PERCENT, TRACE_INSIGHT_MIN_FAILED_SPANS,
+    TRACE_INSIGHT_MIN_OPERATION_SPANS, TRACE_INSIGHT_OPERATION_ROWS,
     TRACE_INSIGHT_STACK_TRACE_LINES, TRACE_INSIGHT_TOP_OPERATIONS,
 };
+use super::turns::{services_past, PastGate, Turns};
 use super::{clickhouse_time, restricted_service_ids, DetectorContext, InsightCandidate};
 use crate::code_fix::fix_performance::{code_locations, MAX_ANALYZED_TRACE_SPANS};
 use crate::code_fix::span_tree::{normalize_span_name, AnalyzableSpan};
+use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// What a failed span's attributes say it answered with, newest names first.
 const STATUS_CODE_ATTRIBUTE_KEYS: [&str; 3] = [
@@ -61,12 +67,13 @@ const LINE_ATTRIBUTE_KEYS: [&str; 2] = ["code.lineno", "code.line.number"];
 const MAX_ERROR_TEXT_LENGTH: usize = 2000;
 const MAX_STACK_LINE_LENGTH: usize = 500;
 
-/// The services the stage-one reads list, busiest first (`MAX_SERVICES_READ`).
-pub const MAX_SERVICES_READ: u32 = 200;
+/// The services the stage-one reads list, busiest first (`MAX_SERVICES_READ`). The project's
+/// hosts and clusters are among them, so there is room for many more than it has services.
+pub const MAX_SERVICES_READ: u32 = 10_000;
 
 /// The most rows the span health read groups: a service's spans fall in at most six (three
 /// statuses, root or not) (`SPAN_HEALTH_MAX_ROWS`).
-const SPAN_HEALTH_MAX_ROWS: u32 = 6000;
+const SPAN_HEALTH_MAX_ROWS: u32 = 6 * MAX_SERVICES_READ;
 
 /// The time limit of the two aggregate reads (`LATENCY_PROFILE_MAX_EXECUTION_SECONDS`), and the
 /// share of it a latency read that may have been cut short is taken for
@@ -128,9 +135,9 @@ pub struct OperationRow {
 /// What a service's operations table is ordered by (`tableSort`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationSort {
-    /// The slowest first.
+    /// The slowest first, of those with spans enough for their p99 to mean something.
     P99,
-    /// The most failures first.
+    /// The most failures first, of those that fail often enough to be filed.
     ErrorCount,
     /// The busiest first.
     Count,
@@ -143,6 +150,18 @@ impl OperationSort {
             Self::P99 => "p99_ms DESC, cnt DESC",
             Self::ErrorCount => "err_cnt DESC, cnt DESC",
             Self::Count => "cnt DESC",
+        }
+    }
+
+    /// Which operations it lists: the table's few rows are none that a gate leaves out anyway.
+    fn having(self) -> String {
+        match self {
+            Self::P99 => format!(" HAVING cnt >= {TRACE_INSIGHT_MIN_OPERATION_SPANS}"),
+            Self::ErrorCount => format!(
+                " HAVING err_cnt >= {TRACE_INSIGHT_MIN_FAILED_SPANS} \
+                 AND err_cnt * 100 >= cnt * {TRACE_INSIGHT_MIN_FAILED_PERCENT}"
+            ),
+            Self::Count => String::new(),
         }
     }
 }
@@ -435,9 +454,10 @@ pub fn build_candidate(
 }
 
 /// The look at a project's traces (Node's `TraceProblemDetector.lookNow`): every finding of the
-/// three kinds, services that cannot be read left out.
+/// three kinds in the services whose turn it is, services that cannot be read left out.
 pub async fn look_at_traces(
     reads: &dyn TraceReads,
+    turns: &mut Turns,
     project_id: Uuid,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<InsightCandidate>, String> {
@@ -465,33 +485,43 @@ pub async fn look_at_traces(
         (!latency.is_partial).then_some(latency.rows.as_slice()),
     );
 
-    let failing = pick_failing_services(&readings, &excluded);
     let no_child_spans = pick_no_child_span_services(&readings, &excluded);
     // A service that records nothing inside its requests: that says it all.
-    let slow: Vec<String> = pick_slow_services(&readings, &excluded)
+    let slow = pick_slow_services(&readings, &excluded)
         .into_iter()
         .filter(|id| !no_child_spans.contains(id))
         .collect();
-
-    let mut service_ids: Vec<String> = Vec::new();
-    for id in failing.iter().chain(&slow).chain(&no_child_spans) {
-        if !service_ids.contains(id) {
-            service_ids.push(id.clone());
-        }
+    let mut gates = [
+        PastGate {
+            services: pick_failing_services(&readings, &excluded),
+            reads: TRACE_INSIGHT_MAX_FAILING_SERVICES,
+        },
+        PastGate {
+            services: slow,
+            reads: TRACE_INSIGHT_MAX_SLOW_SERVICES,
+        },
+        PastGate {
+            services: no_child_spans,
+            reads: TRACE_INSIGHT_MAX_NO_CHILD_SPAN_SERVICES,
+        },
+    ];
+    // Only ids that are the project's services: a host's id is none, and takes no turn.
+    let names = reads
+        .service_names(project_id, &services_past(&gates))
+        .await?;
+    for gate in &mut gates {
+        gate.services.retain(|id| names.contains_key(id));
     }
-    if service_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+    let [failing, slow, no_child_spans] = &gates;
 
-    // Only ids that are the project's services: a host's id is none.
-    let names = reads.service_names(project_id, &service_ids).await?;
     let readings_by_id: HashMap<&str, &TraceServiceReading> = readings
         .iter()
         .map(|reading| (reading.service_id.as_str(), reading))
         .collect();
 
     let mut candidates = Vec::new();
-    for service_id in &service_ids {
+    let mut read: HashMap<String, bool> = HashMap::new();
+    for service_id in &turns.whose_turn(&gates) {
         let Some(name) = names.get(service_id) else {
             continue;
         };
@@ -505,11 +535,13 @@ pub async fn look_at_traces(
             },
             window,
             reading: readings_by_id.get(service_id.as_str()).copied(),
-            is_failing: failing.contains(service_id),
-            is_slow: slow.contains(service_id),
-            has_no_child_spans: no_child_spans.contains(service_id),
+            is_failing: failing.services.contains(service_id),
+            is_slow: slow.services.contains(service_id),
+            has_no_child_spans: no_child_spans.services.contains(service_id),
         };
-        match look_at_service(reads, &look).await {
+        let found = look_at_service(reads, &look).await;
+        read.insert(service_id.clone(), found.is_ok());
+        match found {
             Ok(found) => candidates.extend(found),
             Err(error) => tracing::error!(
                 project_id = %project_id,
@@ -519,6 +551,7 @@ pub async fn look_at_traces(
             ),
         }
     }
+    turns.note(now, &gates, &read, latency.is_partial);
     Ok(candidates)
 }
 
@@ -818,7 +851,12 @@ impl LaneLook for TraceLook {
             pool: ctx.pool,
             clickhouse,
         };
-        look_at_traces(&reads, ctx.project_id, ctx.now).await
+        let mut turns = Turns::load(ctx, TelemetryAiLane::Trace).await?;
+        let found = look_at_traces(&reads, &mut turns, ctx.project_id, ctx.now).await?;
+        if let Some(cache) = ctx.kept {
+            turns.keep(cache, ctx.project_id).await;
+        }
+        Ok(found)
     }
 }
 
@@ -914,7 +952,7 @@ fn span_of(row: &Value) -> SpanRow {
 /// The grouped rows, summed per service - busiest first, then by id - and cut to the limit
 /// (`toServiceSpanHealth`).
 pub fn to_service_span_health(rows: &[Value], limit: usize) -> Vec<ServiceSpanHealth> {
-    let mut by_service: Vec<ServiceSpanHealth> = Vec::new();
+    let mut by_service: HashMap<String, ServiceSpanHealth> = HashMap::new();
     for row in rows {
         let entity_id = text(row, "primaryEntityId").trim().to_lowercase();
         if entity_id.is_empty() {
@@ -924,22 +962,15 @@ pub fn to_service_span_health(rows: &[Value], limit: usize) -> Vec<ServiceSpanHe
         if !count.is_finite() || count <= 0.0 {
             continue;
         }
-        let index = match by_service
-            .iter()
-            .position(|health| health.primary_entity_id == entity_id)
-        {
-            Some(index) => index,
-            None => {
-                by_service.push(ServiceSpanHealth {
-                    primary_entity_id: entity_id,
+        let health =
+            by_service
+                .entry(entity_id)
+                .or_insert_with_key(|entity_id| ServiceSpanHealth {
+                    primary_entity_id: entity_id.clone(),
                     span_count: 0.0,
                     failed_span_count: 0.0,
                     root_span_count: 0.0,
                 });
-                by_service.len() - 1
-            }
-        };
-        let health = &mut by_service[index];
         health.span_count += count;
         if number(row, "statusCode") == 2.0 {
             health.failed_span_count += count;
@@ -948,14 +979,14 @@ pub fn to_service_span_health(rows: &[Value], limit: usize) -> Vec<ServiceSpanHe
             health.root_span_count += count;
         }
     }
-    by_service.sort_by(|a, b| {
+    let mut services: Vec<ServiceSpanHealth> = by_service.into_values().collect();
+    services.sort_by(|a, b| {
         b.span_count
-            .partial_cmp(&a.span_count)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .total_cmp(&a.span_count)
             .then_with(|| a.primary_entity_id.cmp(&b.primary_entity_id))
     });
-    by_service.truncate(limit);
-    by_service
+    services.truncate(limit);
+    services
 }
 
 /// The window's time predicates as the per-minute projections read them: half-open, over
@@ -1104,7 +1135,7 @@ impl TraceReads for ClickHouseTraceReads<'_> {
             .map_err(|error| error.to_string())?;
         Ok(to_service_span_health(
             &rows,
-            usize::try_from(MAX_SERVICES_READ).unwrap_or(200),
+            usize::try_from(MAX_SERVICES_READ).unwrap_or(usize::MAX),
         ))
     }
 
@@ -1173,7 +1204,9 @@ impl TraceReads for ClickHouseTraceReads<'_> {
             .push_param(ChParamType::DateTime64, clickhouse_time(window.end))
             .push_sql(" AND retentionDate >= now() AND primaryEntityId IN (")
             .push_param(ChParamType::String, service_id)
-            .push_sql(") GROUP BY dim_0_name ORDER BY ")
+            .push_sql(") GROUP BY dim_0_name")
+            .push_sql(&sort.having())
+            .push_sql(" ORDER BY ")
             .push_sql(sort.order_by())
             .push_sql(" LIMIT ")
             .push_param(ChParamType::UInt64, limit.to_string());
@@ -1271,7 +1304,7 @@ impl TraceReads for ClickHouseTraceReads<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
+    use chrono::{DateTime, Duration, SecondsFormat, Utc};
     use parking_lot::Mutex;
 
     const PROJECT_ID: Uuid = Uuid::from_u128(0x5229_aaaa_0000_4000_8000_0000_0000_0001);
@@ -1456,6 +1489,8 @@ mod tests {
 
     #[derive(Default)]
     struct FakeReads {
+        /// When the look is.
+        now: DateTime<Utc>,
         restricted: HashSet<String>,
         health: Vec<ServiceSpanHealth>,
         latency: LatencyProfile,
@@ -1471,6 +1506,7 @@ mod tests {
     impl FakeReads {
         fn new() -> Self {
             Self {
+                now: now(),
                 services: [
                     (CHECKOUT, "checkout"),
                     (REPORTING, "reporting"),
@@ -1535,8 +1571,10 @@ mod tests {
             window: TraceInsightWindow,
         ) -> Result<Vec<ServiceSpanHealth>, String> {
             assert_eq!(project_id, PROJECT_ID);
-            assert_eq!(window.start_iso(), "2026-10-24T08:00:04.000Z");
-            assert_eq!(window.end_iso(), "2026-10-24T09:00:04.000Z");
+            // The hour before the look.
+            let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            assert_eq!(window.start_iso(), iso(self.now - Duration::hours(1)));
+            assert_eq!(window.end_iso(), iso(self.now));
             self.read("health".to_string());
             if self.health_fails {
                 return Err("ClickHouse is down".to_string());
@@ -1627,9 +1665,54 @@ mod tests {
     }
 
     async fn look(reads: &FakeReads) -> Vec<InsightCandidate> {
-        look_at_traces(reads, PROJECT_ID, now())
+        let mut turns = Turns::new(TelemetryAiLane::Trace);
+        look_at_traces(reads, &mut turns, PROJECT_ID, reads.now)
             .await
             .unwrap_or_default()
+    }
+
+    /// Ten services and three hosts slower than any of them: the hosts take no service's turn.
+    #[tokio::test]
+    async fn every_slow_service_is_read_in_its_turn_and_no_host() -> Result<(), String> {
+        let ids = |from: u128, count: u128| -> Vec<String> {
+            (from..from + count)
+                .map(|id| Uuid::from_u128(id).to_string())
+                .collect()
+        };
+        let (services, hosts) = (ids(1, 10), ids(100, 3));
+        let mut reads = FakeReads::new();
+        let mut p99 = 2000.0;
+        for id in services.iter().chain(&hosts) {
+            p99 += 100.0;
+            reads.health.push(health(id, 3000.0, 0.0, 400.0));
+            reads.latency.rows.push(latency(id, p99));
+        }
+        reads.services = services
+            .iter()
+            .map(|id| (id.clone(), "a service".to_string()))
+            .collect();
+
+        let mut turns = Turns::new(TelemetryAiLane::Trace);
+        let mut read_after_each = Vec::new();
+        for hour in 0..4 {
+            reads.now = now() + Duration::hours(hour);
+            look_at_traces(&reads, &mut turns, PROJECT_ID, reads.now).await?;
+            let is_read = |id: &&String| reads.reads_of(&format!("table:{id}:P99")) > 0;
+            read_after_each.push(services.iter().filter(is_read).count());
+            assert_eq!(hosts.iter().filter(is_read).count(), 0);
+        }
+        assert_eq!(read_after_each, [3, 6, 9, 10]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_services_operations_are_those_a_gate_may_keep() {
+        assert_eq!(OperationSort::P99.having(), " HAVING cnt >= 20");
+        assert_eq!(
+            OperationSort::ErrorCount.having(),
+            " HAVING err_cnt >= 20 AND err_cnt * 100 >= cnt * 5"
+        );
+        assert_eq!(OperationSort::Count.having(), "");
     }
 
     #[tokio::test]
@@ -1922,7 +2005,10 @@ mod tests {
     async fn a_look_that_fails_says_so() {
         let mut reads = FakeReads::new();
         reads.health_fails = true;
-        assert!(look_at_traces(&reads, PROJECT_ID, now()).await.is_err());
+        let mut turns = Turns::new(TelemetryAiLane::Trace);
+        assert!(look_at_traces(&reads, &mut turns, PROJECT_ID, now())
+            .await
+            .is_err());
     }
 
     #[test]

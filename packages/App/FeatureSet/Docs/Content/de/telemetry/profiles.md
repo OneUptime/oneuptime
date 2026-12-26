@@ -343,6 +343,8 @@ Eine Funktion Ihres eigenen Codes wird angelegt, wenn ihr Dienst in der letzten 
 - sie in der letzten Stunde mindestens 10 % der CPU-Zeit oder der Wall-Zeit des Dienstes beansprucht, oder
 - ihr Anteil seit derselben Stunde am Vortag um 5 Punkte oder mehr auf mindestens 5 % gestiegen ist.
 
+Jede Stunde liest OneUptime bis zu zehn Dienste genau und legt höchstens zwei Funktionen je Dienst an. Haben mehr Dienste genügend Samples gesendet, geht es in den nächsten Stunden mit denen weiter, die am längsten nicht gelesen wurden, und ein noch nicht gelesener Dienst kommt zuerst.
+
 ### Einschalten
 
 **Produkte → Profile → KI → Einstellungen** enthält zwei Schalter: **Langsamen Code finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Langsamen Code mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.

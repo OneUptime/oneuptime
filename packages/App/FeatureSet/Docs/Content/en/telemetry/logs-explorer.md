@@ -147,6 +147,8 @@ OneUptime files three kinds of finding:
 | **Missing Logging** | At least 20 of an operation's spans failed in the hour, 5% or more of them, while at least 100 of the service's logs carry a trace id, and none of the operation's 20 most recent failed requests wrote a log line. Or a service sent 500 or more logs and 100 or more spans in the hour, and fewer than 1% of its logs carry a trace id. | Logs the failure where it happens, or makes the service's logs carry the trace id. |
 | **Noisy Log** | One message logged below Error is 25% or more of a service's lines in the hour, and some 10,000 lines or more. | Logs the line less: at Debug, once for a batch, or not at all. |
 
+Each hour OneUptime reads up to three services closely for each kind of problem: three with error logs, three with failures, three whose logs carry no trace id, and three with many logs. In each, it looks at the two most frequent errors and the two operations that fail the most. When more services have a problem, the next hours go on with the ones read longest ago, and a service that was not read yet comes first.
+
 A finding keeps a message as its pattern: the parts that change from line to line, such as numbers and ids, are masked. The pull request is asked for with that pattern, never with a line as it was logged, and OneUptime AI is told never to log secrets or personal data, or to copy log lines into the pull request.
 
 OneUptime AI opens an error log's pull request on its own only once it finds the code at fault. An error that comes from somewhere else, such as a dependency that is down, gets no pull request unless someone asks for one with **Fix with AI**.

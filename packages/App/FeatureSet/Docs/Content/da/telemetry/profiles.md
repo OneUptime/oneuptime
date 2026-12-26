@@ -343,6 +343,8 @@ En funktion i din egen kode gemmes, når dens tjeneste har sendt mindst 500 samp
 - den bruger mindst 10 % af tjenestens CPU-tid eller vægurstid i den seneste time, eller
 - dens andel er vokset med 5 point eller mere siden samme time dagen før, til mindst 5 %.
 
+Hver time læser OneUptime op til ti tjenester grundigt og gemmer højst to funktioner fra hver. Har flere tjenester sendt nok samples, fortsætter de næste timer med dem, der er læst for længst siden, og en tjeneste, der endnu ikke er læst, kommer først.
+
 ### Slå det til
 
 **Produkter → Profiler → AI → Indstillinger** rummer to kontakter: **Find langsom kode**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Ret langsom kode med pull requests**, der er slået fra, indtil du slår den til. Er **Aktivér AI** slået fra, findes langsom kode stadig, men OneUptime AI gør intet med den. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.

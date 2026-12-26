@@ -343,6 +343,8 @@ Une fonction de votre propre code est enregistrée quand son service a envoyé a
 - elle prend au moins 10 % du temps CPU ou du temps réel du service sur la dernière heure, ou
 - sa part a augmenté de 5 points ou plus depuis la même heure la veille, pour atteindre au moins 5 %.
 
+Chaque heure, OneUptime lit en détail jusqu'à dix services et enregistre au plus deux fonctions de chacun. Quand davantage de services ont envoyé assez d'échantillons, les heures suivantes continuent avec ceux lus il y a le plus longtemps, et un service qui n'a pas encore été lu passe en premier.
+
 ### L'activer
 
 **Produits → Profils → IA → Paramètres** contient deux interrupteurs : **Trouver le code lent**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Corriger le code lent avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Avec **Activer l'IA** désactivé, le code lent est toujours trouvé, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.

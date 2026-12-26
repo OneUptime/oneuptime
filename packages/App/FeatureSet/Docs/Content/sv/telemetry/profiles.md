@@ -343,6 +343,8 @@ En funktion i din egen kod registreras när dess tjänst har skickat minst 500 s
 - den tar minst 10 % av tjänstens CPU-tid eller väggklocktid den senaste timmen, eller
 - dess andel har växt med 5 punkter eller mer sedan samma timme dagen före, till minst 5 %.
 
+Varje timme läser OneUptime upp till tio tjänster noggrant och registrerar högst två funktioner från varje. Har fler tjänster skickat tillräckligt många samples fortsätter de följande timmarna med dem som lästes för längst sedan, och en tjänst som ännu inte har lästs kommer först.
+
 ### Slå på det
 
 **Produkter → Profiler → AI → Inställningar** har två reglage: **Hitta långsam kod**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda långsam kod med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas långsam kod fortfarande, men OneUptime AI gör ingenting med den. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
