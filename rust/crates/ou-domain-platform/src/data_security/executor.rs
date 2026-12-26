@@ -106,9 +106,9 @@ impl DataSecurityExecutor {
     pub fn new(deps: ExecutorDeps) -> Self {
         // The server says at its start what it refuses in its environment.
         let products = ServerProductsSource::from_env(&deps.env, &mut Vec::new());
-        let clouds = Clouds::new(Arc::clone(&deps.env))
-            .map(|clouds| Arc::new(clouds.with_cache(Arc::clone(&deps.cache))))
-            .ok();
+        let clouds = Clouds::new(Arc::clone(&deps.env), Some(Arc::clone(&deps.cache)))
+            .ok()
+            .map(Arc::new);
         Self {
             deps,
             products,
@@ -234,8 +234,9 @@ impl DataSecurityExecutor {
         let clouds = match self.clouds.as_deref() {
             Some(c) => c,
             None => {
-                fallback_clouds =
-                    Clouds::new(Arc::clone(&self.deps.env)).map_err(HandlerError::Failed)?;
+                let cache = Arc::clone(&self.deps.cache);
+                fallback_clouds = Clouds::new(Arc::clone(&self.deps.env), Some(cache))
+                    .map_err(HandlerError::Failed)?;
                 &fallback_clouds
             }
         };

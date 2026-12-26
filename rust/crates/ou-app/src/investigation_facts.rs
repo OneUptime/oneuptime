@@ -40,7 +40,8 @@ pub struct ServerInvestigationFacts {
 
 /// What the changes of the projects' clouds are read with, on `datastores` and set up from `env`.
 pub(crate) fn cloud_changes(env: &EnvSource, datastores: &Datastores) -> Option<LookBackDeps> {
-    let clouds = Clouds::new(Arc::new(env.clone())).inspect_err(|error| {
+    let checks = Some(datastores.cache_backend());
+    let clouds = Clouds::new(Arc::new(env.clone()), checks).inspect_err(|error| {
         tracing::warn!(%error, "An investigation cannot read what was changed in a cloud account");
     });
     Some(LookBackDeps {

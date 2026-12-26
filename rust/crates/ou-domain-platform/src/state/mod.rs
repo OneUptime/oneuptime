@@ -912,9 +912,13 @@ impl PlatformDomainState {
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
-        state.clouds = ou_domain_core::cloud_savings::clouds::Clouds::new(Arc::new(env.clone()))
-            .ok()
-            .map(Arc::new);
+        let shared_cache = Arc::clone(&oauth_states) as Arc<dyn CacheBackend>;
+        state.clouds = ou_domain_core::cloud_savings::clouds::Clouds::new(
+            Arc::new(env.clone()),
+            Some(shared_cache),
+        )
+        .ok()
+        .map(Arc::new);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         // Where the server has Valkey, every process keeps the feeds' bodies there, as Node
         // kept them in Redis; without it, this process is the whole cluster.
@@ -1896,7 +1900,7 @@ mod tests {
         .with_realtime_emitter(emitters2.realtime);
 
         let clouds_env = Arc::new(EnvSource::new());
-        let state = if let Ok(clouds) = Clouds::new(clouds_env) {
+        let state = if let Ok(clouds) = Clouds::new(clouds_env, None) {
             state.with_clouds(Arc::new(clouds))
         } else {
             state

@@ -27,7 +27,7 @@ impl DomainCloudLiveReader {
         Ok(Self {
             deps: LiveReadDeps {
                 pool: datastores.postgres.clone(),
-                clouds: Clouds::new(Arc::new(env.clone())).map_err(|error| error.to_string())?,
+                clouds: Clouds::new(Arc::new(env.clone()), Some(datastores.cache_backend()))?,
                 cache: Some(datastores.atomic_cache()),
                 encryption_secret: keys::encryption_secret(env),
                 previous_encryption_secret: env.previous_encryption_secret(),

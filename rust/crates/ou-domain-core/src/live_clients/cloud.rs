@@ -26,9 +26,9 @@ impl LiveCloudConnectionClient {
         }
     }
 
-    /// Attaches the shared [`Clouds`] handle so AWS role tests use the server's AWS credential
-    /// chain (`CLOUD_CONNECT_AWS_*`, `AWS_SESSION_TOKEN`, IRSA, Pod Identity, ECS, IMDS) and
-    /// share the `#10405` ExternalId verdict cache with cloud reads (`#10424`).
+    /// Attaches the server's [`Clouds`], so that a test of an AWS role signs in with the server's
+    /// AWS credentials (`CLOUD_CONNECT_AWS_*`, `AWS_SESSION_TOKEN`, IRSA, Pod Identity, ECS,
+    /// IMDS), and what it finds of a saved connection's role holds for every read (`#10424`).
     #[must_use]
     pub fn with_clouds(mut self, clouds: Clouds) -> Self {
         self.clouds = Some(clouds);
@@ -242,7 +242,8 @@ fn resolve_test_clouds(
         };
         return Clouds::local_sts_override(url, identity);
     }
-    Clouds::new(env)
+    // The server gives this client the clouds of its own: it is a test that has none.
+    Clouds::new(env, None)
 }
 
 pub(super) async fn test_aws_connection(

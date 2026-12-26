@@ -12,6 +12,10 @@ pub mod service;
 
 use serde::{Deserialize, Serialize};
 
+/// What a store in a cloud is told on a server that has no client for the clouds.
+pub(crate) const NO_CLOUDS_ON_THIS_SERVER: &str =
+    "Cloud connections are not configured on this server.";
+
 /// What a cloud response action changed, or that the store was already closed
 /// (`DataSecurityResponseOutcome` / `DataSecurityResponseResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

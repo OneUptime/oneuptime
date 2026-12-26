@@ -77,7 +77,8 @@ fn clouds_of(state: &PlatformDomainState) -> Result<Arc<Clouds>, PlatformError> 
     if let Some(clouds) = &state.clouds {
         return Ok(Arc::clone(clouds));
     }
-    Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
+    let env = Arc::new(EnvSource::from_process_env().unwrap_or_default());
+    Clouds::new(env, Some(Arc::clone(&state.workspace_cache)))
         .map(Arc::new)
         .map_err(PlatformError::ThrownInternal)
 }

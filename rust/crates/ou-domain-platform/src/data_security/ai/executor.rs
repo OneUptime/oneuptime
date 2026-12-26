@@ -89,7 +89,9 @@ impl DataSecurityAiExecutor {
     pub fn new(deps: ExecutorDeps, llm: Arc<dyn ProjectLlm>) -> Self {
         // The server says at its start what it refuses in its environment.
         let products = ServerProductsSource::from_env(&deps.env, &mut Vec::new());
-        let clouds = Clouds::new(Arc::clone(&deps.env)).ok().map(Arc::new);
+        let clouds = Clouds::new(Arc::clone(&deps.env), Some(Arc::clone(&deps.cache)))
+            .ok()
+            .map(Arc::new);
         Self {
             deps,
             llm,

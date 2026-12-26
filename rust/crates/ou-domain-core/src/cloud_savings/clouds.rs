@@ -1,9 +1,10 @@
 //! The clouds a saving's change is made in, and how each is reached: one HTTP client, the
 //! endpoints (real, or a test's fake cloud), the AWS identity OneUptime signs in to roles
-//! with, and the role checks and sessions this process keeps - and what it keeps of the App
-//! Service reads an app's page asks Azure for (`app_platforms::app_service_activity`).
+//! with, what every server knows of those roles' checks, and the sessions this process keeps -
+//! and what it keeps of the App Service reads an app's page asks Azure for
+//! (`app_platforms::app_service_activity`).
 
-use super::aws::{self, AwsCallerIdentity, AwsKeys, RoleVerdict};
+use super::aws::{self, AwsCallerIdentity, AwsKeys};
 use super::cloud::{http_client, CloudError, ConnectionSettings, Endpoints, StepOutcome};
 use super::target::{is_aws_region, Target, AWS, AZURE, GCP};
 use super::{azure, gcp};
@@ -11,6 +12,7 @@ use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_notifications::aws_role_checks::AwsRoleChecks;
 use ou_notifications::aws_sts::AwsStsClient;
 use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
@@ -87,7 +89,6 @@ impl std::fmt::Debug for AwsIdentity {
     }
 }
 
-type RoleChecks = Arc<Mutex<HashMap<String, (RoleVerdict, Instant)>>>;
 type Sessions = Arc<Mutex<HashMap<String, (AwsKeys, DateTime<Utc>)>>>;
 /// The identity read last (or that none could be), when, and for how long it holds.
 type KeptIdentity = Arc<Mutex<Option<(Option<AwsCallerIdentity>, Instant, Duration)>>>;
@@ -126,11 +127,12 @@ pub struct Clouds {
     pub(crate) attempts: u32,
     /// The first wait before a call is sent again; each wait after it is twice as long.
     retry_base: Duration,
-    pub(crate) aws_role_checks: RoleChecks,
+    /// What the last check of each connection's AWS role found, on any server.
+    pub(crate) aws_role_checks: AwsRoleChecks,
     pub(crate) aws_sessions: Sessions,
-    /// The shared cache where AWS role sign-ins remember their temporary key IDs
-    /// (`OneUptimeAwsSessions`), so calls made in OneUptime's own sessions are recognized in
-    /// CloudTrail.
+    /// The cache that every server shares: AWS role sign-ins remember their temporary key IDs
+    /// there (`OneUptimeAwsSessions`), so calls made in OneUptime's own sessions are recognized
+    /// in CloudTrail.
     pub(crate) cache: Option<Arc<dyn CacheBackend>>,
     /// The Google token and the Entra token, kept until a minute before they end.
     pub(crate) tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
@@ -154,14 +156,22 @@ impl std::fmt::Debug for Clouds {
 }
 
 impl Clouds {
-    /// The real clouds, signing in to AWS roles as this server.
-    pub fn new(env: Arc<EnvSource>) -> Result<Self, String> {
-        Ok(Self::with(
+    /// The real clouds, signing in to AWS roles as this server. What a check of a role found is
+    /// kept in `cache`, the one that every server shares: a test of a connection and every part
+    /// that reads through it go by the same check. Without one, they are held together within
+    /// this server only.
+    pub fn new(env: Arc<EnvSource>, cache: Option<Arc<dyn CacheBackend>>) -> Result<Self, String> {
+        let mut clouds = Self::with(
             http_client()?,
             Endpoints::real(),
             AwsIdentity::Server(env, Arc::new(AwsStsClient::default())),
             Duration::from_secs(1),
-        ))
+        );
+        clouds.aws_role_checks = AwsRoleChecks::of_this_server();
+        Ok(match cache {
+            Some(cache) => clouds.with_cache(cache),
+            None => clouds,
+        })
     }
 
     /// Every cloud answered at `base` (a test's fake cloud), AWS roles signed in to with
@@ -193,7 +203,7 @@ impl Clouds {
             aws_identity,
             attempts: 3,
             retry_base,
-            aws_role_checks: Arc::default(),
+            aws_role_checks: AwsRoleChecks::default(),
             aws_sessions: Arc::default(),
             cache: None,
             tokens: Arc::default(),
@@ -202,10 +212,11 @@ impl Clouds {
         }
     }
 
-    /// Attaches the shared cache where AWS role sign-ins remember their temporary key IDs
-    /// (`OneUptimeAwsSessions`).
+    /// The same, with the cache that every server shares: what a check of an AWS role found is
+    /// kept there, and the key IDs of the sessions (`OneUptimeAwsSessions`).
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.aws_role_checks = self.aws_role_checks.with_cache(Arc::clone(&cache));
         self.cache = Some(cache);
         self
     }
@@ -512,6 +523,7 @@ mod tests {
     use axum::routing::any;
     use axum::Router;
     use base64::Engine as _;
+    use ou_notifications::aws_role_checks::AwsRoleCheckVerdict;
     use serde_json::json;
     use tokio::net::TcpListener;
     use uuid::Uuid;
@@ -748,13 +760,24 @@ mod tests {
         assert!(gcp_val["items"].is_array());
 
         // Clouds::new with EnvSource (no AWS credentials) fails gracefully
-        let real_clouds = Clouds::new(Arc::new(EnvSource::new()))?;
+        let real_clouds = Clouds::new(Arc::new(EnvSource::new()), None)?;
         assert!(!real_clouds.is_local());
         assert!(format!("{real_clouds:?}").contains("AwsIdentity::Server"));
         let mut env_keys = EnvSource::new();
         env_keys.set("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIAENV");
         env_keys.set("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "SECRETENV");
-        let env_clouds = Clouds::new(Arc::new(env_keys))?;
+        let env_clouds = Clouds::new(Arc::new(env_keys), None)?;
+        // Made apart, the clouds of one server go by the same checks of AWS roles.
+        let (role, refused) = ("a role", AwsRoleCheckVerdict::TakesAnyExternalId);
+        let now_ms = Utc::now().timestamp_millis();
+        real_clouds
+            .aws_role_checks
+            .keep(role, refused, now_ms)
+            .await;
+        assert_eq!(
+            env_clouds.aws_role_checks.verdict(role).await,
+            Some(refused)
+        );
         let env_resolved = env_clouds.aws_server_keys("us-east-1").await?;
         assert_eq!(env_resolved.access_key_id, "AKIAENV");
 

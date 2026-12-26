@@ -112,9 +112,9 @@ impl SecurityCaseStepCheckRunner {
         let user_agent = outbound_user_agent(&deps.env.app_version());
         let transport: Arc<dyn ConnectorTransport> =
             Arc::new(GuardedTransport::new(block_private, user_agent));
-        let clouds = Clouds::new(Arc::clone(&deps.env))
+        let clouds = Clouds::new(Arc::clone(&deps.env), Some(Arc::clone(&deps.cache)))
             .ok()
-            .map(|c| Arc::new(c.with_cache(Arc::clone(&deps.cache))));
+            .map(Arc::new);
         let encryption_secret = deps.service.encryption_secret();
         let encryption_secret =
             (!encryption_secret.is_empty()).then(|| encryption_secret.to_string());

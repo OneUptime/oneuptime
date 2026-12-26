@@ -18,6 +18,7 @@ use super::setup::{scan_setup, ScanSetup};
 use crate::data_observability::collection::{
     database_connection_approval, ApprovedHosts, DatabaseHostGuard,
 };
+use crate::data_security::response::NO_CLOUDS_ON_THIS_SERVER;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::EnvSource;
 use ou_data_classifier::ner_model::BudgetScope;
@@ -27,7 +28,6 @@ use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::sync::Arc;
 use uuid::Uuid;
 
 /// What a store with no way to read it is recorded as.
@@ -46,7 +46,7 @@ pub struct ScanContext<'a> {
     pub secrets: (&'a str, Option<&'a str>),
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
     pub trial_gate: &'a dyn TrialFeatureGate,
-    /// Cloud HTTP client and endpoint configuration (falls back to real clouds when `None`).
+    /// The clouds a cloud's own store is read in: a server without them reads none.
     pub clouds: Option<&'a Clouds>,
     /// Whether this server is OneUptime Cloud (`IsBillingEnabled`), which sets Search posture
     /// `readFrom` to `"Internet"` vs `"Network"`.
@@ -191,17 +191,6 @@ enum Sampled {
     },
 }
 
-fn resolve_clouds(ctx: &ScanContext<'_>) -> Result<Clouds, String> {
-    if let Some(clouds) = ctx.clouds {
-        return Ok(clouds.clone());
-    }
-    let env = match ctx.env {
-        Some(env) => Arc::new(env.clone()),
-        None => Arc::new(EnvSource::from_process_env().unwrap_or_default()),
-    };
-    Clouds::new(env)
-}
-
 async fn sample_store(
     ctx: &ScanContext<'_>,
     project_id: Uuid,
@@ -283,9 +272,8 @@ async fn sample_store(
     if !store.has_cloud_content {
         return not(SKIPPED, NO_WAY_IN.to_string(), true);
     }
-    let clouds = match resolve_clouds(ctx) {
-        Ok(clouds) => clouds,
-        Err(err) => return not(FAILED, err, false),
+    let Some(clouds) = ctx.clouds.cloned() else {
+        return not(FAILED, NO_CLOUDS_ON_THIS_SERVER.to_string(), false);
     };
     let (secret, previous) = ctx.secrets;
     let settings = match ConnectionSettings::from_row(
