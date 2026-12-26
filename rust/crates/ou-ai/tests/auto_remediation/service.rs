@@ -154,12 +154,26 @@ impl World {
 
     /// The states the incident went through: each state's name, and why.
     pub async fn incident_states(&self) -> TestResult<Vec<(String, Option<String>)>> {
-        Ok(sqlx::query_as(
-            r#"SELECT s.name, t."rootCause" FROM "IncidentStateTimeline" t
-               INNER JOIN "IncidentState" s ON s."_id" = t."incidentStateId"
-               WHERE t."incidentId" = $1 ORDER BY t."startsAt""#,
-        )
-        .bind(self.incident_id)
+        self.states("Incident", "incident", self.incident_id).await
+    }
+
+    /// The states the alert went through.
+    pub async fn alert_states(&self) -> TestResult<Vec<(String, Option<String>)>> {
+        self.states("Alert", "alert", self.alert_id).await
+    }
+
+    async fn states(
+        &self,
+        table: &str,
+        column: &str,
+        id: Uuid,
+    ) -> TestResult<Vec<(String, Option<String>)>> {
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT s.name, t."rootCause" FROM "{table}StateTimeline" t
+               INNER JOIN "{table}State" s ON s."_id" = t."{column}StateId"
+               WHERE t."{column}Id" = $1 ORDER BY t."startsAt""#
+        )))
+        .bind(id)
         .fetch_all(&self.pool)
         .await?)
     }

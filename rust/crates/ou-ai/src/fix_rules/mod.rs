@@ -20,6 +20,7 @@
 //! (`AutoRemediationDecision`), and the record's AI card words it.
 
 mod remediation_lanes;
+mod rounds;
 mod try_again;
 
 pub use try_again::{
@@ -60,6 +61,11 @@ use crate::remediation::{
     post_remediation_feed, start_runbook_execution_in_pg, DEFAULT_VERIFICATION_WINDOW_MINUTES,
     MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT,
 };
+use rounds::Target;
+
+/// Why a follow-up round asks first when the fix before it could not be undone.
+const UNDO_DID_NOT_COMPLETE: &str =
+    "the previous fix's rollback did not complete, so its change may still be applied";
 
 /// What the rules decided about one incident or alert.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,9 +431,9 @@ pub(super) async fn follow_up_mcp_fix(
 /// Starts a follow-up cluster remediation round after a previous cluster fix failed verification
 /// and its rollback settled (`startFollowUpClusterRemediation`).
 ///
-/// Capped at [`MAX_CLUSTER_REMEDIATION_ROUNDS`] rounds per cluster per subject. When
-/// `force_suggest` is true (e.g. rollback did not complete), the follow-up always asks for human
-/// approval rather than running unattended.
+/// Capped at [`MAX_CLUSTER_REMEDIATION_ROUNDS`] rounds per cluster per subject. It runs on its own
+/// only under Bypass approval, and asks there too when `force_suggest` is true (e.g. rollback did
+/// not complete). It uses the LLM provider of the round before it.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_follow_up_cluster_remediation(
     pool: &PgPool,
@@ -517,14 +523,11 @@ pub(super) async fn follow_up_cluster_remediation(
         execution_ids: Vec::new(),
         budget: MAX_SUGGESTIONS_PER_SUBJECT,
     };
+    let target = Target::from(&status);
+    let llm_provider_id = subject.last_rounds_llm_provider(target).await?;
+    let asks_first = force_suggest.then_some(force_suggest_reason.unwrap_or(UNDO_DID_NOT_COMPLETE));
     let (started, _reason) = subject
-        .start_cluster_command_run(
-            &status,
-            next_round,
-            force_suggest,
-            force_suggest_reason,
-            None,
-        )
+        .start_round(target, next_round, asks_first, llm_provider_id)
         .await?;
     Ok(started)
 }
@@ -532,8 +535,9 @@ pub(super) async fn follow_up_cluster_remediation(
 /// Starts a follow-up resource remediation round after a previous resource fix failed verification
 /// and its rollback settled (`startFollowUpResourceRemediation`).
 ///
-/// Capped at [`MAX_RESOURCE_REMEDIATION_ROUNDS`] rounds per resource per subject. When
-/// `force_suggest` is true, the follow-up always asks for human approval.
+/// Capped at [`MAX_RESOURCE_REMEDIATION_ROUNDS`] rounds per resource per subject. It runs on its
+/// own only under Bypass approval, and asks there too when `force_suggest` is true. It uses the
+/// LLM provider of the round before it.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_follow_up_resource_remediation(
     pool: &PgPool,
@@ -631,14 +635,11 @@ pub(super) async fn follow_up_resource_remediation(
         execution_ids: Vec::new(),
         budget: MAX_SUGGESTIONS_PER_SUBJECT,
     };
+    let target = Target::from(&status);
+    let llm_provider_id = subject.last_rounds_llm_provider(target).await?;
+    let asks_first = force_suggest.then_some(force_suggest_reason.unwrap_or(UNDO_DID_NOT_COMPLETE));
     let (started, _reason) = subject
-        .start_resource_command_run(
-            &status,
-            next_round,
-            force_suggest,
-            force_suggest_reason,
-            None,
-        )
+        .start_round(target, next_round, asks_first, llm_provider_id)
         .await?;
     Ok(started)
 }
@@ -758,7 +759,10 @@ impl Subject<'_> {
         }
         // Of several matching OneUptime AI rules, one that asks before fixing makes the others'
         // fixes ask too (including cluster and resource rounds).
-        lanes.another_rule_asks_first = ai_fix_rules.iter().any(|rule| !rule.is_unattended);
+        let asking_rule = ai_fix_rules.iter().find(|rule| !rule.is_unattended);
+        lanes.another_rule_asks_first = asking_rule.is_some();
+        let asks_first =
+            asking_rule.map(|rule| format!("AI rule \"{}\" asks before fixing", rule.name));
         let rounds_llm_provider_id = ai_fix_rules.iter().find_map(|rule| rule.llm_provider_id);
 
         if is_ai_fix_on {
@@ -766,7 +770,7 @@ impl Subject<'_> {
                 .apply_cluster_level_remediation(
                     &existing_cluster_ids,
                     has_existing_resource_round,
-                    lanes.another_rule_asks_first,
+                    asks_first.as_deref(),
                     rounds_llm_provider_id,
                 )
                 .await?;
@@ -785,7 +789,7 @@ impl Subject<'_> {
                 .apply_resource_level_remediation(
                     &existing_resource_keys,
                     has_existing_cluster_round || cluster_rounds > 0,
-                    lanes.another_rule_asks_first,
+                    asks_first.as_deref(),
                     rounds_llm_provider_id,
                 )
                 .await?;

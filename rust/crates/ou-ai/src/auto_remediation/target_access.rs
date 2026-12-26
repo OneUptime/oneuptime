@@ -113,10 +113,15 @@ impl TargetRemediationMode {
         }
     }
 
-    /// Whether this mode starts a round in `FullAuto` (`isUnattended` /
-    /// `doesResourceModeRunRoundUnattended`).
+    /// Whether the first round of an incident or alert runs without a human.
     pub const fn runs_round_unattended(self) -> bool {
         matches!(self, Self::Automatic | Self::BypassApproval)
+    }
+
+    /// Whether the `round`th one does: every one under Bypass approval, only the first under
+    /// Automatic, which asks before a second try (`doesResourceModeRunRoundUnattended`).
+    pub const fn lets_round_run_unattended(self, round: u32) -> bool {
+        self.runs_round_unattended() && (round <= 1 || matches!(self, Self::BypassApproval))
     }
 }
 
@@ -1598,10 +1603,15 @@ mod tests {
             TargetRemediationMode::parse(Some("bogus")),
             TargetRemediationMode::Disabled
         );
-        assert!(!TargetRemediationMode::Disabled.runs_round_unattended());
-        assert!(!TargetRemediationMode::RequireApproval.runs_round_unattended());
-        assert!(TargetRemediationMode::Automatic.runs_round_unattended());
-        assert!(TargetRemediationMode::BypassApproval.runs_round_unattended());
+        for (mode, first, second) in [
+            (TargetRemediationMode::Disabled, false, false),
+            (TargetRemediationMode::RequireApproval, false, false),
+            (TargetRemediationMode::Automatic, true, false),
+            (TargetRemediationMode::BypassApproval, true, true),
+        ] {
+            assert_eq!(mode.lets_round_run_unattended(1), first, "{mode:?}");
+            assert_eq!(mode.lets_round_run_unattended(2), second, "{mode:?}");
+        }
     }
 
     #[test]

@@ -113,41 +113,51 @@ async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_po
         is_remediation_ready: true,
     };
 
+    // Bypass approval is the mode that would run a second round on its own.
+    let bypass_cluster = ClusterAiAccessStatus {
+        remediation_mode: TargetRemediationMode::BypassApproval,
+        ..cluster_status.clone()
+    };
+    let bypass_resource = ResourceAiAccessStatus {
+        ai_remediation_mode: TargetRemediationMode::BypassApproval,
+        ..resource_status.clone()
+    };
+
     let mut subj = make_subject(&pool, project_id, inc_id);
 
     // 1. No linked clusters/resources -> ClusterNoneLinked & ResourceNoneLinked
     assert_eq!(
-        subj.apply_cluster_level_remediation(&HashSet::new(), false, false, None)
+        subj.apply_cluster_level_remediation(&HashSet::new(), false, None, None)
             .await?,
         0
     );
     assert_eq!(
-        subj.apply_resource_level_remediation(&HashSet::new(), false, false, None)
+        subj.apply_resource_level_remediation(&HashSet::new(), false, None, None)
             .await?,
         0
     );
 
-    // 2. start_cluster_command_run & start_resource_command_run: FullAuto (round 1) + force_suggest (round 2)
+    // 2. The first round runs on its own; a second one asks where an AI rule does.
     let (started_c1, code_c1) = subj
-        .start_cluster_command_run(&cluster_status, 1, false, None, None)
+        .start_round((&cluster_status).into(), 1, None, None)
         .await?;
     assert!(started_c1);
     assert_eq!(code_c1, "ClusterRoundStarted");
 
     let (started_c2, code_c2) = subj
-        .start_cluster_command_run(&cluster_status, 2, true, Some("rule asks"), None)
+        .start_round((&bypass_cluster).into(), 2, Some("rule asks"), None)
         .await?;
     assert!(started_c2);
     assert_eq!(code_c2, "ClusterRoundStartedAsks");
 
     let (started_r1, code_r1) = subj
-        .start_resource_command_run(&resource_status, 1, false, None, None)
+        .start_round((&resource_status).into(), 1, None, None)
         .await?;
     assert!(started_r1);
     assert_eq!(code_r1, "ResourceRoundStarted");
 
     let (started_r2, code_r2) = subj
-        .start_resource_command_run(&resource_status, 2, true, Some("rule asks"), None)
+        .start_round((&bypass_resource).into(), 2, Some("rule asks"), None)
         .await?;
     assert!(started_r2);
     assert_eq!(code_r2, "ResourceRoundStartedAsks");
@@ -155,13 +165,13 @@ async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_po
     // 3. Hold by another incident -> downgraded to ClusterRoundStartedByHold & ResourceRoundStartedByHold
     let mut other_subj = make_subject(&pool, project_id, other_inc_id);
     let (started_ch, code_ch) = other_subj
-        .start_cluster_command_run(&cluster_status, 1, false, None, None)
+        .start_round((&cluster_status).into(), 1, None, None)
         .await?;
     assert!(started_ch);
     assert_eq!(code_ch, "ClusterRoundStartedByHold");
 
     let (started_rh, code_rh) = other_subj
-        .start_resource_command_run(&resource_status, 1, false, None, None)
+        .start_round((&resource_status).into(), 1, None, None)
         .await?;
     assert!(started_rh);
     assert_eq!(code_rh, "ResourceRoundStartedByHold");
@@ -196,13 +206,13 @@ async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_po
         .await?;
     }
     let (started_cb, code_cb) = subj
-        .start_cluster_command_run(&cluster_status, 1, false, None, None)
+        .start_round((&cluster_status).into(), 1, None, None)
         .await?;
     assert!(started_cb);
     assert_eq!(code_cb, "ClusterRoundStartedByBreaker");
 
     let (started_rb, code_rb) = subj
-        .start_resource_command_run(&resource_status, 1, false, None, None)
+        .start_round((&resource_status).into(), 1, None, None)
         .await?;
     assert!(started_rb);
     assert_eq!(code_rb, "ResourceRoundStartedByBreaker");
@@ -212,13 +222,13 @@ async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_po
         .execute(&pool)
         .await?;
     let (denied_c, code_dc) = subj
-        .start_cluster_command_run(&cluster_status, 1, false, None, None)
+        .start_round((&cluster_status).into(), 1, None, None)
         .await?;
     assert!(!denied_c);
     assert_eq!(code_dc, "ClusterRoundNotStarted");
 
     let (denied_r, code_dr) = subj
-        .start_resource_command_run(&resource_status, 1, false, None, None)
+        .start_round((&resource_status).into(), 1, None, None)
         .await?;
     assert!(!denied_r);
     assert_eq!(code_dr, "ResourceRoundNotStarted");
