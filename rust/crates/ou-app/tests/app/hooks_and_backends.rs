@@ -2480,8 +2480,8 @@ async fn composition_billing_writer_handoff_notification_and_identity_router_pat
     let comp_env = composition.env.clone();
 
     // Run the full Routes::step via boot::start — mounts EVERY feature set with billing, Expo
-    // push, Teams fallback, Twilio, Slack observer, queue inspector, telemetry writer URL, WAL
-    // handoff URL, say_it_runs(), and receiving::start()!
+    // push, a Teams cloud that is not one, Twilio, Slack observer, queue inspector, telemetry
+    // writer URL, WAL handoff URL, say_it_runs(), and receiving::start()!
     let routes = ou_app::features::Routes::default();
     let _otlp_sub = routes.subscribe_otlp_service();
     let _mqtt_sub = routes.subscribe_mqtt_broker();

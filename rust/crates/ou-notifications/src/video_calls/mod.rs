@@ -26,6 +26,7 @@ pub(super) use uuid::Uuid;
 
 use crate::no_answer::WhyNoAnswer;
 pub(super) use crate::teams::MicrosoftTeamsCloud;
+use crate::teams::TeamsError;
 
 mod connection_settings;
 mod hooks;
@@ -120,6 +121,9 @@ pub struct VideoCallProviderEndpoints {
     pub microsoft_sign_in_origin: String,
     /// Microsoft Graph API origin (Commercial / GCC High / DoD).
     pub microsoft_graph_origin: String,
+    /// Why no call can be started in Microsoft Teams, nor read: `MICROSOFT_TEAMS_CLOUD` names no
+    /// cloud.
+    pub microsoft_cloud_error: Option<String>,
     /// Base delay between Graph onlineMeeting lookup attempts after calendar event creation.
     pub microsoft_teams_lookup_delay: Duration,
     /// Dashboard base URL used for meeting descriptions (`EventVideoCall.getEvent`).
@@ -142,8 +146,8 @@ impl VideoCallProviderEndpoints {
                 .filter(|v| !v.is_empty())
         };
         let raw = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
-        let cloud = MicrosoftTeamsCloud::parse(trimmed("MICROSOFT_TEAMS_CLOUD").as_deref())
-            .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let (cloud, unknown_cloud) =
+            MicrosoftTeamsCloud::of_setting(trimmed("MICROSOFT_TEAMS_CLOUD").as_deref());
         let hosts = cloud.hosts();
         Self {
             zoom_client_id: trimmed("ZOOM_APP_CLIENT_ID"),
@@ -159,6 +163,8 @@ impl VideoCallProviderEndpoints {
             microsoft_tenant_id: trimmed("MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID"),
             microsoft_sign_in_origin: hosts.sign_in_origin.to_owned(),
             microsoft_graph_origin: hosts.graph_origin.to_owned(),
+            microsoft_cloud_error: unknown_cloud
+                .map(|value| TeamsError::InvalidCloud(value).to_string()),
             microsoft_teams_lookup_delay: DEFAULT_MICROSOFT_TEAMS_LOOKUP_DELAY,
             dashboard_url: DashboardUrl::from_env(
                 &EnvSource::from_process_env().unwrap_or_default(),

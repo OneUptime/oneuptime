@@ -1272,9 +1272,9 @@ impl<'a> WorkspaceUserGroupManager<'a> {
     async fn graph_token(&self, connection: &TeamsConnection) -> Result<String, ManagerError> {
         match self.engine.teams().access_token(connection).await {
             Ok(token) => Ok(token),
-            Err(_) => Err(bad_data(Self::connect_error_text(
+            Err(error) => Err(bad_data(Self::connect_error_text(
                 GroupWorkspace::MicrosoftTeams,
-                &UserGroupError::new(Problem::NotConnected),
+                &error,
                 None,
                 None,
                 &self.engine.product_name().await,

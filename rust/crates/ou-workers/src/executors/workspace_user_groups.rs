@@ -13,7 +13,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::PgService;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_notifications::workspace_user_groups::engine::ProductNameSource;
 use ou_notifications::workspace_user_groups::{
     TeamsAppCredentials, WorkspaceUserGroupSync, WORKSPACE_USER_GROUP_SYNC_BATCH_SIZE,
@@ -47,11 +47,9 @@ pub fn workspace_user_groups_with(
     valkey: Option<&ValkeyCacheBackend>,
     branding: Arc<dyn BrandingSource>,
 ) -> WorkspaceUserGroupSync {
-    let cloud = MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-        .unwrap_or(MicrosoftTeamsCloud::Commercial);
     WorkspaceUserGroupSync::new(pool, service)
         .with_teams(
-            MicrosoftTeamsClient::new(cloud, true),
+            MicrosoftTeamsClient::of_setting(env.get("MICROSOFT_TEAMS_CLOUD")),
             TeamsAppCredentials::from_settings(|setting| env.get_non_empty(setting)),
         )
         .with_locks(Semaphore::from_backend(valkey))

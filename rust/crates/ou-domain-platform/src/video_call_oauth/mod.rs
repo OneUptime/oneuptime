@@ -21,6 +21,7 @@ pub use token_store::*;
 use crate::oauth_state::{ConnectProvider, WorkspaceOAuthFlow};
 use ou_config::{js, EnvSource};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::teams::{MicrosoftTeamsCloud, TeamsError};
 use std::time::Duration;
 
 /// Unified refusal message returned by `VideoCallConnectAccess` so callers
@@ -333,39 +334,18 @@ impl VideoCallOAuthConfig {
     }
 }
 
-pub(super) fn resolve_microsoft_cloud_hosts(raw: Option<&str>) -> (String, String, Option<String>) {
-    let trimmed = raw.map(js::trim).unwrap_or("");
-    if trimmed.is_empty() {
-        return (
-            "https://login.microsoftonline.com".to_string(),
-            "https://graph.microsoft.com".to_string(),
-            None,
-        );
-    }
-    match trimmed.to_ascii_lowercase().as_str() {
-        "commercial" | "gcc" => (
-            "https://login.microsoftonline.com".to_string(),
-            "https://graph.microsoft.com".to_string(),
-            None,
-        ),
-        "gcc-high" => (
-            "https://login.microsoftonline.us".to_string(),
-            "https://graph.microsoft.us".to_string(),
-            None,
-        ),
-        "dod" => (
-            "https://login.microsoftonline.us".to_string(),
-            "https://dod-graph.microsoft.us".to_string(),
-            None,
-        ),
-        other => (
-            "https://login.microsoftonline.com".to_string(),
-            "https://graph.microsoft.com".to_string(),
-            Some(format!(
-                "MICROSOFT_TEAMS_CLOUD is \"{other}\", which names no Microsoft cloud. Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud."
-            )),
-        ),
-    }
+/// Where people sign in and Microsoft Graph is, in the cloud that `setting`, the value of
+/// `MICROSOFT_TEAMS_CLOUD`, names; and what is wrong with it, if it names none.
+pub(super) fn resolve_microsoft_cloud_hosts(
+    setting: Option<&str>,
+) -> (String, String, Option<String>) {
+    let (cloud, unknown_cloud) = MicrosoftTeamsCloud::of_setting(setting);
+    let hosts = cloud.hosts();
+    (
+        hosts.sign_in_origin.to_string(),
+        hosts.graph_origin.to_string(),
+        unknown_cloud.map(|value| TeamsError::InvalidCloud(value).to_string()),
+    )
 }
 
 #[cfg(test)]
@@ -432,7 +412,15 @@ mod tests {
             resolve_microsoft_cloud_hosts(Some("dod")).1,
             "https://dod-graph.microsoft.us"
         );
-        assert!(resolve_microsoft_cloud_hosts(Some("mars")).2.is_some());
+        // The bot's names for them are taken here too.
+        assert_eq!(
+            resolve_microsoft_cloud_hosts(Some("GCC_HIGH")).1,
+            "https://graph.microsoft.us"
+        );
+        assert_eq!(
+            resolve_microsoft_cloud_hosts(Some(" mars ")).2.as_deref(),
+            Some("MICROSOFT_TEAMS_CLOUD is \"mars\", which names no Microsoft cloud. Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud.")
+        );
 
         // Env parsing for all three providers + Zoom webhook creds.
         let env = EnvSource::from_pairs([

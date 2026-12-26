@@ -1,7 +1,8 @@
 //! Pages in Microsoft Teams of a server whose Teams app is in a cloud of the US government
 //! (#18620): each asks for the bot's token at that cloud's sign-in and goes to its Bot Framework
 //! service, whether the server or its jobs send it, and so does a test page. Nothing asks the
-//! commercial cloud.
+//! commercial cloud. Where the setting names no cloud, nothing is asked at all, and each page says
+//! which setting to put right (#18621).
 
 use crate::blocked_project_pages_pg::written;
 use crate::failed_starts_pg::open;
@@ -85,10 +86,23 @@ async fn paged(world: &OnCallWorld, (now, later): (Uuid, Uuid)) -> TestResult<Ve
     .await?)
 }
 
+/// A cloud that is not one, and what a page says of it.
+const NO_CLOUD: &str = "gcc-hihg";
+const NO_CLOUD_SENTENCE: &str = "MICROSOFT_TEAMS_CLOUD is \"gcc-hihg\", which names no Microsoft \
+    cloud. Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud.";
+
 /// Pages people in Microsoft Teams behind an outbound proxy that lets nothing through: with the
 /// app's secret, for which Microsoft Entra ID gives a token first, and with the token that the
 /// project's connection has, which goes to Microsoft Teams at once.
 async fn everybody_is_paged() -> TestResult {
+    let is_no_cloud = std::env::var("MICROSOFT_TEAMS_CLOUD").as_deref() == Ok(NO_CLOUD);
+    let says = |words: &'static str| {
+        if is_no_cloud {
+            NO_CLOUD_SENTENCE
+        } else {
+            words
+        }
+    };
     let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
     for (person, minutes) in [(ADA, 0), (BOB, 0), (CAT, 5), (DAN, 5)] {
         reached_in_teams(&world, person, minutes).await?;
@@ -100,7 +114,7 @@ async fn everybody_is_paged() -> TestResult {
     written(&world.pool, "WorkspaceProjectAuthToken", connection).await?;
 
     let said = paged(&world, (ADA, CAT)).await?;
-    let not_signed_in = "Microsoft Entra ID could not be reached: the outbound proxy";
+    let not_signed_in = says("Microsoft Entra ID could not be reached: the outbound proxy");
     assert_eq!(said.len(), 3, "{said:?}");
     assert!(
         said.iter().all(|line| line.contains(not_signed_in)),
@@ -110,7 +124,7 @@ async fn everybody_is_paged() -> TestResult {
     let without_a_tenant = r#"UPDATE "WorkspaceProjectAuthToken" SET "miscData" = '{}'"#;
     run_sql(&world.pool, without_a_tenant.to_string()).await?;
     let said = paged(&world, (BOB, DAN)).await?;
-    let not_delivered = "Microsoft Teams could not be reached: the outbound proxy";
+    let not_delivered = says("Microsoft Teams could not be reached: the outbound proxy");
     assert_eq!(said.len(), 3, "{said:?}");
     assert!(
         said.iter().all(|line| line.contains(not_delivered)),
@@ -140,7 +154,8 @@ async fn pages_in_teams_go_to_the_cloud_that_the_setting_names() -> TestResult {
         return everybody_is_paged().await;
     }
     let _database = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::PG_URL_VAR)?);
-    let (high, dod) = tokio::try_join!(asked_in("gcc-high"), asked_in("dod"))?;
+    let (high, dod, none) =
+        tokio::try_join!(asked_in("gcc-high"), asked_in("dod"), asked_in(NO_CLOUD))?;
     let sign_in = "CONNECT login.microsoftonline.us:443";
     assert_eq!(
         high,
@@ -150,5 +165,6 @@ async fn pages_in_teams_go_to_the_cloud_that_the_setting_names() -> TestResult {
         dod,
         [sign_in, "CONNECT smba.infra.dod.teams.microsoft.us:443"]
     );
+    assert!(none.is_empty(), "{none:?}");
     Ok(())
 }

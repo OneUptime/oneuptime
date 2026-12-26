@@ -77,9 +77,7 @@ pub(super) use crate::slack::{
     trim_trailing_blank_lines_outside_fence, BuiltSlackBlocks, NamedSlackChannel, SlackBlockInput,
     SlackButton, SlackChannelNames, SlackClient, SlackError, SlackReply,
 };
-pub(super) use crate::teams::{
-    validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
-};
+pub(super) use crate::teams::{validate_graph_next_link, MicrosoftTeamsClient, TeamsError};
 use crate::tries::Failure;
 pub(super) use crate::workspace_broken_state::{
     destination_of, record_posts, BrokenNotice, PayloadRule, PostOutcome, Refused,
@@ -1096,15 +1094,13 @@ impl WorkspaceBotPosts {
     /// Posts with the connections of `pool`, read through `service`, which decrypts their
     /// tokens; with the Microsoft Teams cloud and app the process is configured with.
     pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
-        let cloud =
-            MicrosoftTeamsCloud::parse(std::env::var("MICROSOFT_TEAMS_CLOUD").ok().as_deref())
-                .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let teams_cloud = std::env::var("MICROSOFT_TEAMS_CLOUD").ok();
         let env = EnvSource::from_process_env().unwrap_or_default();
         Self {
             pool,
             service,
             slack: SlackClient::default(),
-            teams: MicrosoftTeamsClient::new(cloud, true),
+            teams: MicrosoftTeamsClient::of_setting(teams_cloud.as_deref()),
             teams_app: TeamsAppCredentials::from_settings(|name| {
                 std::env::var(name)
                     .ok()
@@ -1721,6 +1717,7 @@ fn slack_did_not_answer(error: SlackError) -> NotPosted {
 #[cfg(test)]
 mod workspace_bot_posts_unit_tests {
     use super::*;
+    use crate::teams::MicrosoftTeamsCloud;
     use axum::extract::Path;
     use axum::http::StatusCode;
     use axum::routing::any;

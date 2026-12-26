@@ -624,6 +624,7 @@ async fn video_calls_token_store_providers_and_hooks_comprehensive_pg() -> TestR
         microsoft_tenant_id: Some("tenant-1".into()),
         microsoft_sign_in_origin: origin.clone(),
         microsoft_graph_origin: origin.clone(),
+        microsoft_cloud_error: None,
         microsoft_teams_lookup_delay: Duration::from_millis(1),
         dashboard_url: DashboardUrl::new(true, "ou.test"),
     };

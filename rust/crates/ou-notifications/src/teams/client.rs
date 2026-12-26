@@ -1,6 +1,7 @@
 use super::*;
 use crate::no_answer::not_reached;
 use crate::tries::{Failure, Tries, WayOut};
+use reqwest::{RequestBuilder, Response};
 
 /// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
 const MAX_TOKEN_CACHE_ENTRIES: usize = 2_048;
@@ -238,6 +239,9 @@ pub(super) fn teams_channel_messages(
 pub struct MicrosoftTeamsClient {
     /// Configured sovereign cloud.
     pub cloud: MicrosoftTeamsCloud,
+    /// The value of `MICROSOFT_TEAMS_CLOUD` when it names no cloud: what is asked of Microsoft is
+    /// refused with it ([`Self::check_cloud`]).
+    pub unknown_cloud: Option<String>,
     /// Optional Entra ID sign-in origin override for local mock tests.
     pub sign_in_origin_override: Option<String>,
     /// Optional Microsoft Graph origin override for local mock tests: where the
@@ -269,6 +273,7 @@ impl MicrosoftTeamsClient {
         let tries = WayOut::ChatRequest.tries();
         Self {
             cloud,
+            unknown_cloud: None,
             sign_in_origin_override: None,
             graph_origin_override: None,
             enforce_microsoft_hosts,
@@ -281,8 +286,43 @@ impl MicrosoftTeamsClient {
         }
     }
 
+    /// The server's client, in the cloud that `setting`, the value of `MICROSOFT_TEAMS_CLOUD`,
+    /// names. With one that names none Microsoft Teams is off: whatever is asked of Microsoft
+    /// fails with the sentence that names the setting and its values. Only a post to an incoming
+    /// webhook still goes out, for its address says where to.
+    pub fn of_setting(setting: Option<&str>) -> Self {
+        let (cloud, unknown_cloud) = MicrosoftTeamsCloud::of_setting(setting);
+        Self {
+            unknown_cloud,
+            ..Self::new(cloud, true)
+        }
+    }
+
+    /// Refuses while `MICROSOFT_TEAMS_CLOUD` names no cloud.
+    pub fn check_cloud(&self) -> Result<(), TeamsError> {
+        match &self.unknown_cloud {
+            Some(value) => Err(TeamsError::InvalidCloud(value.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// The answer to a `request` to Microsoft that goes out this `way`, sent again while `whom`
+    /// cannot take it. Every request but a sign-in and an incoming webhook goes through here.
+    pub(crate) async fn ask(
+        &self,
+        way: WayOut,
+        whom: &str,
+        request: impl Fn() -> RequestBuilder,
+    ) -> Result<Response, TeamsError> {
+        self.check_cloud()?;
+        self.tries(way)
+            .response(request)
+            .await
+            .map_err(|error| TeamsError::Transport(not_reached(whom, error)))
+    }
+
     /// When a request that goes out this `way` is sent again.
-    pub(crate) fn tries(&self, way: WayOut) -> Tries {
+    fn tries(&self, way: WayOut) -> Tries {
         Tries {
             most: u32::try_from(self.retry_max_attempts)
                 .unwrap_or(u32::MAX)
@@ -314,7 +354,7 @@ impl MicrosoftTeamsClient {
     /// Where a proactive send or a roster read goes for a team: the stored
     /// `serviceUrl` (any URL when host enforcement is off, for local mocks),
     /// else the cloud's default. With enforcement on, a stored URL that is not
-    /// a Teams host is refused.
+    /// a Teams host is refused; while no cloud is named, every one is.
     pub fn service_url_of(&self, stored_url: Option<&str>) -> Result<String, TeamsError> {
         self.resolve_service_url(stored_url)
     }
@@ -386,6 +426,7 @@ impl MicrosoftTeamsClient {
         scope: &str,
         tells_sign_in: bool,
     ) -> Result<String, TeamsError> {
+        self.check_cloud()?;
         let tell = |outcome: MicrosoftTeamsSignInOutcome| {
             if tells_sign_in {
                 let _ = workspace_app_outcomes::microsoft_teams_sign_in(outcome);
@@ -620,10 +661,10 @@ impl MicrosoftTeamsClient {
         bot_token: &str,
     ) -> Result<Value, TeamsError> {
         let response = self
-            .tries(WayOut::ChatRequest)
-            .response(|| self.client.get(url).bearer_auth(bot_token))
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
+            .ask(WayOut::ChatRequest, "Microsoft Teams", || {
+                self.client.get(url).bearer_auth(bot_token)
+            })
+            .await?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -658,10 +699,10 @@ impl MicrosoftTeamsClient {
             encode_uri_segment(activity_id)
         );
         let response = self
-            .tries(WayOut::ChatRequest)
-            .response(|| self.client.delete(&url).bearer_auth(bot_token))
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
+            .ask(WayOut::ChatRequest, "Microsoft Teams", || {
+                self.client.delete(&url).bearer_auth(bot_token)
+            })
+            .await?;
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
@@ -729,8 +770,7 @@ impl MicrosoftTeamsClient {
             map.insert("id".to_owned(), json!(activity_id));
         }
         let response = self
-            .tries(WayOut::ChatRequest)
-            .response(|| {
+            .ask(WayOut::ChatRequest, "Microsoft Teams", || {
                 self.client
                     .put(format!(
                         "{}/v3/conversations/{}/activities/{}",
@@ -741,8 +781,7 @@ impl MicrosoftTeamsClient {
                     .bearer_auth(bot_token)
                     .json(&payload)
             })
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
+            .await?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
@@ -815,13 +854,11 @@ impl MicrosoftTeamsClient {
             encode_uri_segment(conversation_id)
         );
         let resp = self
-            .tries(WayOut::ChatPost)
-            .response(|| {
+            .ask(WayOut::ChatPost, "Microsoft Teams", || {
                 let request = self.client.post(&url).bearer_auth(bot_token);
                 request.json(activity)
             })
-            .await
-            .map_err(|err| TeamsError::Transport(not_reached("Microsoft Teams", err)))?;
+            .await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -851,6 +888,7 @@ impl MicrosoftTeamsClient {
         &self,
         stored_url: Option<&str>,
     ) -> Result<String, TeamsError> {
+        self.check_cloud()?;
         match stored_url.map(str::trim).filter(|s| !s.is_empty()) {
             Some(url) if !self.enforce_microsoft_hosts => Ok(url.to_owned()),
             stored => MicrosoftTeamsServiceUrl::resolve(stored, self.cloud),
@@ -992,10 +1030,10 @@ impl MicrosoftTeamsClient {
             "isGroup": false,
         });
         let resp = self
-            .tries(WayOut::ChatRequest)
-            .response(|| self.client.post(&url).bearer_auth(bot_token).json(&body))
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
+            .ask(WayOut::ChatRequest, "Microsoft Teams", || {
+                self.client.post(&url).bearer_auth(bot_token).json(&body)
+            })
+            .await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1048,8 +1086,7 @@ impl MicrosoftTeamsClient {
             activity["summary"] = json!(summary);
         }
         let response = self
-            .tries(WayOut::ChatRequest)
-            .response(|| {
+            .ask(WayOut::ChatRequest, "Microsoft Teams", || {
                 self.client
                     .put(format!(
                         "{}/v3/conversations/{}/activities/{}",
@@ -1060,8 +1097,7 @@ impl MicrosoftTeamsClient {
                     .bearer_auth(bot_token)
                     .json(&activity)
             })
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
+            .await?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
@@ -1131,10 +1167,10 @@ impl MicrosoftTeamsClient {
             "membershipType": "standard",
         });
         let resp = self
-            .tries(WayOut::ChatPost)
-            .response(|| self.client.post(&url).bearer_auth(graph_token).json(&body))
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
+            .ask(WayOut::ChatPost, "Microsoft Graph", || {
+                self.client.post(&url).bearer_auth(graph_token).json(&body)
+            })
+            .await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1173,10 +1209,10 @@ impl MicrosoftTeamsClient {
             encode_uri_segment(team_id)
         );
         let resp = self
-            .tries(WayOut::ChatRequest)
-            .response(|| self.client.get(&url).bearer_auth(graph_token))
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
+            .ask(WayOut::ChatRequest, "Microsoft Graph", || {
+                self.client.get(&url).bearer_auth(graph_token)
+            })
+            .await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1316,10 +1352,10 @@ impl MicrosoftTeamsClient {
         url: &str,
     ) -> Result<Value, TeamsError> {
         let response = self
-            .tries(WayOut::ChatRequest)
-            .response(|| self.client.get(url).bearer_auth(graph_token))
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
+            .ask(WayOut::ChatRequest, "Microsoft Graph", || {
+                self.client.get(url).bearer_auth(graph_token)
+            })
+            .await?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1405,15 +1441,13 @@ impl MicrosoftTeamsClient {
             encode_uri_segment(channel_id)
         );
         let resp = self
-            .tries(WayOut::ChatRequest)
-            .response(|| {
+            .ask(WayOut::ChatRequest, "Microsoft Graph", || {
                 self.client
                     .post(&url)
                     .bearer_auth(graph_token)
                     .json(&json!({}))
             })
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
+            .await?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
