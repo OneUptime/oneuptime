@@ -7,6 +7,7 @@
 //! On-call policy PolicyX started paging.
 //! Workflow Escalate outages started on-call policy PolicyX.
 //! On-call policy PolicyX is not paging yet. Waiting for working hours. Paging starts Wed 09:00 (UTC).
+//! On-call policy PolicyX found nobody on call: schedule Days is in its off hours. Waiting for on-call hours. Paging starts Wed 09:00 (UTC).
 //! On-call policy PolicyX started paging early. The alert now matches on-call rule "P1 alerts".
 //! On-call policy PolicyX went through every escalation rule and stopped paging.
 //! On-call policy PolicyX stopped paging because the incident is acknowledged or resolved.
@@ -411,6 +412,25 @@ pub fn run_waiting_markdown(input: &RunWaitingFeedTextInput) -> String {
         sentences.push(as_sentence(message));
     }
     join(&sentences, " ").to_string()
+}
+
+/// A run that reached nobody, held until its policy's `schedule` begins its on-call hours
+/// (`OnCallFeedText.getRunHeldForOnCallHoursMarkdown`): that nobody is on call, and the run's
+/// status message, which says until when it waits.
+pub fn run_held_for_on_call_hours_markdown(
+    policy_link: &MarkdownText,
+    schedule: &str,
+    waiting_message: &str,
+) -> String {
+    let found_nobody = md(
+        &[
+            "",
+            " found nobody on call: schedule **",
+            "** is in its off hours.",
+        ],
+        &[m(&policy(policy_link, false)), t(schedule)],
+    );
+    join(&[found_nobody, as_sentence(waiting_message)], " ").to_string()
 }
 
 /// Why a page was not held for OneUptime AI though its on-call rule would have let it respond
