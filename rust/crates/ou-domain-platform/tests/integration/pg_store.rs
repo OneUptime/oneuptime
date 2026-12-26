@@ -1665,7 +1665,7 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
         Some(staff_user.as_str())
     );
 
-    // Removing follower_b soft-deletes it; re-adding the same email under a new ID succeeds.
+    // Removing follower_b takes their row away; the same email is added again under a new ID.
     let detail = store
         .find_form_follow_up_by_id(&rec.form_id, &rec.record_id)
         .await?
@@ -1676,13 +1676,13 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
         .find(|person| person.id == follower_b)
         .ok_or("follower b")?;
     store.remove_follow_up_follower(&detail, bob).await?;
-    let deleted_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "deletedAt" FROM "FormSubmissionFollower" WHERE "_id" = $1::uuid"#,
+    let is_there: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "FormSubmissionFollower" WHERE "_id" = $1::uuid)"#,
     )
     .bind(&follower_b)
     .fetch_one(&pool)
     .await?;
-    assert!(deleted_at.is_some());
+    assert!(!is_there);
 
     let follower_b2 = id();
     let bob_again = FormFollowerRecord {
