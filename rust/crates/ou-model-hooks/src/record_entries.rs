@@ -423,7 +423,7 @@ impl RecordFeeds {
     }
 
     /// [`Self::has_entry`], of the entries written since `since`.
-    pub(crate) async fn has_entry_since(
+    pub async fn has_entry_since(
         &self,
         service: &PgService,
         record: &WorkspaceRecord,

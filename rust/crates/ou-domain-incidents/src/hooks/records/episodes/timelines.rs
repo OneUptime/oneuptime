@@ -182,14 +182,15 @@ impl ModelHooks for EpisodeTimelineHooks {
         let state_before = held.state_before(state_column);
         let has_state_after = held.after.is_some();
         let had_before = held.before.is_some();
-        let mut taken = moved_together::Taken::default();
+        let mut members = lifecycle::MembersAlong::default();
+        let mut is_count_awaited = false;
         let episode_id = id_of(&created, names.record_column);
         let project_id = id_of(&created, "projectId");
         let state_id = id_of(&created, state_column);
         let is_current = !is_set(&created, "endsAt");
 
         held.lock.release().await;
-        let (steps, told) = StateSteps::begin(
+        let (mut steps, told) = StateSteps::begin(
             self.postgres.as_ref(),
             names.timeline_table,
             on_create,
@@ -246,13 +247,8 @@ impl ModelHooks for EpisodeTimelineHooks {
                         state_id: state_uuid,
                         members_up_to: steps.only_up_to(),
                     };
-                    taken = lifecycle::cascade_episode_state_to_members(
-                        ctx,
-                        pool,
-                        episode,
-                        steps.left(),
-                    )
-                    .await;
+                    members = lifecycle::take_members_along(pool, episode, &mut steps).await;
+                    is_count_awaited = steps.members_moved().is_none() && steps.will_go_on();
                 }
             }
         }
@@ -265,31 +261,36 @@ impl ModelHooks for EpisodeTimelineHooks {
             root_cause: created.get("rootCause").and_then(Value::as_str),
             user_id: created.get("createdByUserId").and_then(Value::as_str),
             props: &on_create.create_by.props,
-            members_moved: taken
-                .moved
-                .iter()
-                .filter(|member| member.record.event_type == names.member_type)
-                .count(),
+            members_moved: steps.members_moved().unwrap_or_default(),
         };
-        let posted_as = feeds::tell_state_changed(
-            ctx,
-            &self.feeds,
-            self.postgres.as_ref(),
-            on_create,
-            &id_of(&created, "_id"),
-            &change,
-            &steps,
-        )
-        .await;
+        let posted_as = if is_count_awaited {
+            // Its entry says how many members moved: the job writes it, once it can read them.
+            None
+        } else {
+            feeds::tell_state_changed(
+                ctx,
+                &self.feeds,
+                self.postgres.as_ref(),
+                on_create,
+                &id_of(&created, "_id"),
+                &change,
+                &steps,
+            )
+            .await
+        };
         let by = TakenAlongBy {
             record: change.record,
             posted_as,
         };
-        moved_together::tell(ctx, &self.feeds, by.clone(), taken.moved).await;
-        if let Some(pool) = &self.postgres {
-            lifecycle::follow_incidents(ctx, pool, &self.feeds, taken.incidents, by);
+        match &self.postgres {
+            Some(pool) => {
+                let feeds = &self.feeds;
+                lifecycle::go_on_with_those_along(ctx, pool, feeds, by, steps, members).await;
+            }
+            None => {
+                steps.end().await;
+            }
         }
-        steps.end().await;
         if is_a_step_left(told).await {
             on_create.steps_left.leave();
         }

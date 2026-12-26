@@ -145,6 +145,38 @@ impl RunForFeed {
             && self.is_triggered_by_record()
     }
 
+    /// The records it pages about, each with what its entries are called in that one's feed.
+    fn records(&self) -> impl Iterator<Item = (WorkspaceRecord, &'static str)> + '_ {
+        [
+            (
+                self.incident_id,
+                WorkspaceEventType::Incident,
+                IncidentFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+            (
+                self.alert_id,
+                WorkspaceEventType::Alert,
+                AlertFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+            (
+                self.alert_episode_id,
+                WorkspaceEventType::AlertEpisode,
+                AlertEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+            (
+                self.incident_episode_id,
+                WorkspaceEventType::IncidentEpisode,
+                IncidentEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(record_id, kind, feed_event)| {
+            let record_id = record_id?.to_string();
+            let record = WorkspaceRecord::new(self.project_id.to_string(), kind, record_id);
+            Some((record, feed_event))
+        })
+    }
+
     /// Who started it by hand (`createdByUserId || triggeredByUserId`).
     fn started_by_user_id(&self) -> Option<Uuid> {
         self.created_by_user_id.or(self.triggered_by_user_id)
@@ -173,6 +205,16 @@ impl RunForFeed {
 
 /// The run `run_id`, with its policy's name; none when it cannot be read.
 async fn find_run_for_feed(pool: &PgPool, run_id: Uuid) -> Option<RunForFeed> {
+    read_run_for_feed(pool, run_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("Could not read on-call run {run_id} to tell its feed: {error}");
+            None
+        })
+}
+
+/// [`find_run_for_feed`] for a caller that tries again when the run cannot be read.
+async fn read_run_for_feed(pool: &PgPool, run_id: Uuid) -> Result<Option<RunForFeed>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT e."projectId", e."status", e."statusMessage", e."createdAt", e."pagingStartsAt",
                e."createdByUserId", e."triggeredByUserId", e."triggeredByWorkflowName",
@@ -190,20 +232,18 @@ async fn find_run_for_feed(pool: &PgPool, run_id: Uuid) -> Option<RunForFeed> {
     )
     .bind(run_id)
     .fetch_optional(pool)
-    .await;
-    let row = match row {
-        Ok(Some(row)) => row,
-        Ok(None) => return None,
-        Err(err) => {
-            tracing::error!("Could not read on-call run {run_id} to tell its feed: {err}");
-            return None;
-        }
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
     };
     let uuid = |column: &str| row.try_get::<Option<Uuid>, _>(column).ok().flatten();
     let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
-    Some(RunForFeed {
+    let Some(project_id) = uuid("projectId") else {
+        return Ok(None);
+    };
+    Ok(Some(RunForFeed {
         id: run_id,
-        project_id: uuid("projectId")?,
+        project_id,
         policy: uuid("policyId").map(|id| (id, text("policyName").unwrap_or_default())),
         names_policy: row.try_get("namesPolicy").unwrap_or(false),
         status: text("status"),
@@ -227,7 +267,7 @@ async fn find_run_for_feed(pool: &PgPool, run_id: Uuid) -> Option<RunForFeed> {
         alert_id: uuid("triggeredByAlertId"),
         alert_episode_id: uuid("triggeredByAlertEpisodeId"),
         incident_episode_id: uuid("triggeredByIncidentEpisodeId"),
-    })
+    }))
 }
 
 /// The run's policy as a link to it in the Dashboard (`getPolicyLink`); none when the run names
@@ -270,42 +310,16 @@ fn write_run_entry_checked<'a>(
     // enough for a worker's stack without it.
     Box::pin(async move {
         let feeds = RecordFeeds::default();
-        let project = run.project_id.to_string();
         let user = user_id.map(|id| id.to_string());
-        for (record_id, event_type, feed_event) in [
-            (
-                run.incident_id,
-                WorkspaceEventType::Incident,
-                IncidentFeedEventType::ON_CALL_POLICY.as_str(),
-            ),
-            (
-                run.alert_id,
-                WorkspaceEventType::Alert,
-                AlertFeedEventType::ON_CALL_POLICY.as_str(),
-            ),
-            (
-                run.alert_episode_id,
-                WorkspaceEventType::AlertEpisode,
-                AlertEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
-            ),
-            (
-                run.incident_episode_id,
-                WorkspaceEventType::IncidentEpisode,
-                IncidentEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
-            ),
-        ] {
-            if let Some(record_id) = record_id {
-                let record =
-                    WorkspaceRecord::new(project.clone(), event_type, record_id.to_string());
-                let mut entry = RecordEntry::new(feed_event, markdown).color(color);
-                if let Some(user) = user.as_deref() {
-                    entry = entry.by_user(user);
-                }
-                if let Some(at) = posted_at {
-                    entry = entry.at(at);
-                }
-                feeds.write_checked(deps.service, &record, entry).await?;
+        for (record, feed_event) in run.records() {
+            let mut entry = RecordEntry::new(feed_event, markdown).color(color);
+            if let Some(user) = user.as_deref() {
+                entry = entry.by_user(user);
             }
+            if let Some(at) = posted_at {
+                entry = entry.at(at);
+            }
+            feeds.write_checked(deps.service, &record, entry).await?;
         }
         Ok(())
     })
@@ -871,11 +885,17 @@ async fn direct_pager_of(deps: PagingFeedDeps<'_>, run: &RunForFeed) -> DirectPa
 
 /// The run's status as an entry of its record's feed (`addRunStatusToFeed`): recovers any
 /// pending initial `"started"` / `"waiting"` feed entry first so it appears before the ending,
-/// then writes how the run ended (and why when that adds something).
-async fn tell_status(deps: PagingFeedDeps<'_>, run: &RunForFeed) {
+/// then writes how the run ended (and why when that adds something). Where it `may_be_told`
+/// already, the feed is asked first. Whether that is news: not what the feed says already, nor
+/// what may be told and has no words there.
+async fn tell_status(
+    deps: PagingFeedDeps<'_>,
+    run: &RunForFeed,
+    may_be_told: bool,
+) -> Result<bool, DbError> {
     let status = run.status();
     if !is_run_status_feed_news(Some(status)) {
-        return;
+        return Ok(!may_be_told);
     }
     if let Some(cache) = deps.cache {
         if let Some(pending) = read_started_feed_pending(cache, &run.id.to_string()).await {
@@ -884,7 +904,7 @@ async fn tell_status(deps: PagingFeedDeps<'_>, run: &RunForFeed) {
     }
     let markdown = if run.names_policy {
         let Some(link) = policy_link(deps, run) else {
-            return;
+            return Ok(!may_be_told);
         };
         run_status_markdown(&RunStatusFeedTextInput {
             status: status.to_string(),
@@ -898,7 +918,45 @@ async fn tell_status(deps: PagingFeedDeps<'_>, run: &RunForFeed) {
             status_message: run.status_message.clone(),
         })
     };
-    write_run_entry(deps, run, &markdown, run_status_color(status), None, None).await;
+    if may_be_told && is_said_since_its_start(deps, run, &markdown).await? {
+        return Ok(false);
+    }
+    write_run_entry_checked(deps, run, &markdown, run_status_color(status), None, None).await?;
+    Ok(true)
+}
+
+/// Whether the feed of a run's record holds an entry with the words `markdown` since the run was
+/// created.
+async fn is_said_since_its_start(
+    deps: PagingFeedDeps<'_>,
+    run: &RunForFeed,
+    markdown: &str,
+) -> Result<bool, DbError> {
+    let (Some((record, feed_event)), Some(since)) = (run.records().next(), run.created_at) else {
+        return Ok(false);
+    };
+    let is_the_one = |said: &str| said == markdown;
+    RecordFeeds::default()
+        .has_entry_since(deps.service, &record, feed_event, since, is_the_one)
+        .await
+}
+
+/// Tells the feed of the record the run `run_id` pages about how the run ended, as [`tell_run`]
+/// does, for a caller that tries again when it cannot be told. Where it `may_be_told` already, the
+/// feed is asked first. Whether that is news to anyone.
+pub(crate) async fn tell_run_ended(
+    deps: PagingFeedDeps<'_>,
+    run_id: Uuid,
+    may_be_told: bool,
+) -> Result<bool, DbError> {
+    let run = read_run_for_feed(deps.pool, run_id).await;
+    let run = run.map_err(|error| DbError::Database(error.to_string()))?;
+    let Some(run) = run.filter(RunForFeed::is_triggered_by_record) else {
+        return Ok(!may_be_told);
+    };
+    let is_news = tell_status(deps, &run, may_be_told).await;
+    refresh_run_message(deps, Some(run.id));
+    is_news
 }
 
 /// Retries a pending `"started"` or `"waiting"` feed entry from `OnCallRunStartedFeedPending`
@@ -1123,7 +1181,16 @@ pub async fn tell_run(deps: PagingFeedDeps<'_>, run_id: Uuid, news: RunFeedNews)
         RunFeedNews::HeldForOnCallHours { schedule_name } => {
             tell_held_for_on_call_hours(deps, &run, &schedule_name).await;
         }
-        RunFeedNews::StatusWritten => tell_status(deps, &run).await,
+        RunFeedNews::StatusWritten => {
+            if let Err(error) = tell_status(deps, &run, false).await {
+                tracing::error!(
+                    run_id = %run.id,
+                    project_id = %run.project_id,
+                    %error,
+                    "Could not write how an on-call run ended to record feed; paging continues"
+                );
+            }
+        }
         RunFeedNews::GoesOn { was_resolved } => tell_goes_on(deps, &run, was_resolved).await,
     }
     // Every run lifecycle transition keeps the single live workspace message up to date

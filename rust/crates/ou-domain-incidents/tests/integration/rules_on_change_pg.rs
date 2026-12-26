@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
 use std::io;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -219,6 +220,17 @@ impl Server {
     /// How many statements it sent.
     pub(crate) fn statements(&self) -> usize {
         self.wire.statements.load(Ordering::SeqCst)
+    }
+
+    /// Which of its statements are to end in `failure`, on another server that makes the same change.
+    /// Before the change is saved, a server that stops has changed nothing, and an answer that is
+    /// lost is a statement that is.
+    pub(crate) fn statements_that_fail(&self, failure: Failure) -> RangeInclusive<usize> {
+        let first = match failure {
+            Failure::Lost => 1,
+            Failure::Unanswered | Failure::Stopped => self.wire.saved_at.load(Ordering::SeqCst),
+        };
+        first.max(1)..=self.statements()
     }
 
     pub(crate) async fn update(&self, kind: Kind, record: Uuid, data: Value) -> TestResult {
@@ -489,14 +501,8 @@ async fn pages_once(change: Change, failure: Failure) -> TestResult {
     assert_eq!(people.len(), change.pages().len(), "{people:?}");
     assert_eq!(jobs_about(&w, record).await?, 0, "nothing is left to do");
     let statements = sound.statements();
-    // Before the change is saved, a server that stops has changed nothing, and an answer that is
-    // lost is a statement that is.
-    let first = match failure {
-        Failure::Lost => 1,
-        Failure::Unanswered | Failure::Stopped => sound.wire.saved_at.load(Ordering::SeqCst),
-    };
     let mut cases = Vec::new();
-    for at in first.max(1)..=statements {
+    for at in sound.statements_that_fail(failure) {
         cases.push((change.open(&w).await?, at));
     }
     // What the creates left to do is none of this test's.

@@ -12,6 +12,7 @@ mod data_alert;
 mod declared_from_alerts;
 mod episodes;
 mod helpers;
+mod moves_of_many;
 mod privacy;
 mod record_hooks;
 mod state_moves;
@@ -25,6 +26,7 @@ use declared_from_alerts::apply_carried_incident_alerts;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
+pub(super) use moves_of_many::{announce_moves, move_alone, Moved, MovingRecords, ToMove};
 use privacy::{ask_privacy_rules, is_last_try, is_privacy_open, settle_privacy};
 use state_moves::*;
 use status_page_scope::*;
@@ -39,7 +41,7 @@ use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
 };
 use super::lifecycle::{self, TimelineStateLock};
-use super::moved_together::{self, LeadingIncident, TakenAlongBy};
+use super::moved_together::TakenAlongBy;
 use super::public_notes::is_told_by_its_note;
 use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
