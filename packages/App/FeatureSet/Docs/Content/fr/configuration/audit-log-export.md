@@ -91,6 +91,8 @@ La clé n'a besoin que de `s3:PutObject` sur le dossier :
 }
 ```
 
+Un bucket avec Object Lock et une rétention par défaut convient aussi : avec la seule permission ci-dessus, la clé de OneUptime ne peut ni modifier ni retirer un fichier avant la fin de cette rétention. OneUptime ne supprime jamais ce qu'il a exporté : la durée de conservation des fichiers dépend donc de la rétention et des règles de cycle de vie du bucket.
+
 ### Stockage compatible S3
 
 Les mêmes champs qu'Amazon S3, après un **Point de terminaison** : l'adresse S3 du stockage, comme `https://minio.example.com:9000` ou `https://<account>.r2.cloudflarestorage.com`. Réglez **Région** sur celle qu'attend le stockage : `us-east-1` pour MinIO et la valeur par défaut de Wasabi, `auto` pour Cloudflare R2.

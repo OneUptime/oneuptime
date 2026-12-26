@@ -125,6 +125,8 @@ A key for Amazon S3 or another S3-compatible storage needs `s3:PutObject`, `s3:G
 
 Amazon S3 encrypts every file it stores, and OneUptime asks it to (SSE-S3) for every file it writes.
 
+A bucket with Object Lock and a default retention works too: with the permissions above, OneUptime's key cannot change or remove a file before that retention is over, so your backups are safe even from somebody who takes over this server. **Keep backups for (days)** still takes old backups off the list, but in such a bucket it only hides their files. Amazon S3 keeps them, and charges for them, until the bucket's retention is over and a lifecycle rule of the bucket deletes noncurrent versions. To bring a backup back, remove the delete markers of its files in Amazon S3, then choose **Find backups**.
+
 ### Cloudflare R2
 
 Enter your account's S3 API address as the **Endpoint**, `https://<account-id>.r2.cloudflarestorage.com`, from the bucket's settings in R2. Then enter the **Bucket**, and the **Access key ID** and **Secret access key** of an R2 API token that may read and write objects in it. Reading backups back from R2 costs nothing.

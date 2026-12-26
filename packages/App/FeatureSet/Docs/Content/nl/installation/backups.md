@@ -125,6 +125,8 @@ Een sleutel voor Amazon S3 of andere S3-compatibele opslag heeft `s3:PutObject`,
 
 Amazon S3 versleutelt elk bestand dat het opslaat, en OneUptime vraagt dat (SSE-S3) voor elk bestand dat het schrijft.
 
+Een bucket met Object Lock en een standaardbewaartermijn werkt ook: met de rechten hierboven kan de sleutel van OneUptime een bestand niet wijzigen of verwijderen voordat die termijn voorbij is, dus uw back-ups zijn zelfs veilig voor iemand die deze server overneemt. **Back-ups bewaren (dagen)** haalt oude back-ups nog steeds uit de lijst, maar verbergt in zo'n bucket alleen hun bestanden. Amazon S3 bewaart ze, en rekent ze aan, tot de bewaartermijn van de bucket voorbij is en een levenscyclusregel van de bucket niet-actuele versies verwijdert. Om een back-up terug te halen, verwijdert u in Amazon S3 de verwijdermarkeringen van de bestanden en kiest u daarna **Back-ups zoeken**.
+
 ### Cloudflare R2
 
 Vul bij **Endpoint** het S3 API-adres van uw account in, `https://<account-id>.r2.cloudflarestorage.com`, uit de instellingen van de bucket in R2. Vul daarna de **Bucket** in, en de **Toegangssleutel-ID** en **Geheime toegangssleutel** van een R2-API-token dat er objecten in mag lezen en schrijven. Back-ups teruglezen uit R2 kost niets.

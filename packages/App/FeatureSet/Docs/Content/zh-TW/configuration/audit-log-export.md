@@ -91,6 +91,8 @@ flowchart TB
 }
 ```
 
+啟用了 Object Lock 並設有預設保留期的儲存貯體同樣可用：在保留期結束之前，僅具有上述權限的 OneUptime 金鑰無法變更或刪除任何檔案。OneUptime 從不刪除已匯出的內容，因此檔案保留多久取決於儲存貯體自身的保留期和生命週期規則。
+
 ### S3 相容儲存空間
 
 欄位與 Amazon S3 相同，另外先填寫**端點**：儲存空間的 S3 位址，例如 `https://minio.example.com:9000` 或 `https://<account>.r2.cloudflarestorage.com`。將**地區**設為儲存空間要求的值：MinIO 和 Wasabi 的預設值為 `us-east-1`，Cloudflare R2 為 `auto`。
