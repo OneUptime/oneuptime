@@ -21,6 +21,31 @@ pub async fn refuse_inserts(
     times: u32,
     code: &str,
 ) -> Result<(), sqlx::Error> {
+    refuse(pool, ("INSERT", table), about, times, code).await
+}
+
+/// The same for the next `times` updates of `table` after which a row's text says `about`.
+///
+/// # Errors
+///
+/// When the trigger that does so could not be made.
+pub async fn refuse_updates(
+    pool: &PgPool,
+    table: &str,
+    about: &str,
+    times: u32,
+    code: &str,
+) -> Result<(), sqlx::Error> {
+    refuse(pool, ("UPDATE", table), about, times, code).await
+}
+
+async fn refuse(
+    pool: &PgPool,
+    (write, table): (&str, &str),
+    about: &str,
+    times: u32,
+    code: &str,
+) -> Result<(), sqlx::Error> {
     let sql = format!(
         r#"DROP TRIGGER IF EXISTS "refuse" ON "{table}";
            DROP SEQUENCE IF EXISTS "refused_{table}";
@@ -34,7 +59,7 @@ pub async fn refuse_inserts(
              END IF;
              RETURN NEW;
            END $$;
-           CREATE TRIGGER "refuse" BEFORE INSERT ON "{table}"
+           CREATE TRIGGER "refuse" BEFORE {write} ON "{table}"
            FOR EACH ROW EXECUTE FUNCTION "refuse_{table}"()"#
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))

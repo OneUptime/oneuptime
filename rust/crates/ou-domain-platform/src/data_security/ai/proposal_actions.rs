@@ -70,6 +70,7 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::again::until_it_works;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -396,6 +397,22 @@ async fn transition(
         };
     }
     Ok(query.execute(pool).await.map_err(db)?.rows_affected())
+}
+
+/// [`transition`] from `from` to what came of a change. Nothing but this request knows it, so it is
+/// written again for about a minute while the database does not answer.
+async fn note_outcome(
+    press: &Press<'_>,
+    proposal_id: Uuid,
+    from: &str,
+    set: &[(&str, Value)],
+) -> Result<(), DbError> {
+    let from = [from];
+    until_it_works("saying what came of a change of OneUptime AI's", || {
+        transition(press.pool, proposal_id, &from, None, set)
+    })
+    .await
+    .map(|_| ())
 }
 
 fn iso(at: DateTime<Utc>) -> Value {
@@ -751,11 +768,10 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
         Ok(made) => made,
         Err(DbError::NotAuthorized(refusal)) => {
             // Refused for the person: nothing changed, and it waits again.
-            transition(
-                press.pool,
+            note_outcome(
+                press,
                 proposal.id,
-                &["Approved"],
-                None,
+                "Approved",
                 &[
                     ("status", json!("Proposed")),
                     ("approvedByUserId", Value::Null),
@@ -773,15 +789,14 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
             )));
         }
     };
-    transition(
-        press.pool,
+    note_outcome(
+        press,
         proposal.id,
-        &["Approved"],
-        None,
+        "Approved",
         &[
             ("status", json!("Applied")),
             ("appliedAt", iso(Utc::now())),
-            ("result", made_result.clone()),
+            ("result", made_result),
         ],
     )
     .await?;
@@ -841,11 +856,10 @@ async fn record_failure(
         proposal.id,
         press.project_id
     );
-    if let Err(error) = transition(
-        press.pool,
+    if let Err(error) = note_outcome(
+        press,
         proposal.id,
-        &["Approved"],
-        None,
+        "Approved",
         &[
             ("status", json!("Failed")),
             ("failedAt", iso(Utc::now())),
@@ -1032,11 +1046,10 @@ pub async fn undo(press: &Press<'_>, proposal_id: &Value) -> Result<Value, DbErr
         Ok(summary) => summary,
         Err(error) => {
             // Not undone: the change stands as it was.
-            transition(
-                press.pool,
+            note_outcome(
+                press,
                 proposal.id,
-                &["Undone"],
-                None,
+                "Undone",
                 &[
                     ("status", json!(before)),
                     ("undoneByUserId", Value::Null),
