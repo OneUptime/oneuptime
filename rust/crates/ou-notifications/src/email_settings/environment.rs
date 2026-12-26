@@ -1,6 +1,7 @@
 //! Environment-variable parsing and validation for server email settings.
 
 use super::*;
+use serde_json::json;
 
 // ============================================================================
 // The GLOBAL_EMAIL_ environment variables (ServerEmailEnvironment.ts)
@@ -62,6 +63,18 @@ pub(super) const MAILGUN_DOMAIN: &str = "GLOBAL_EMAIL_MAILGUN_DOMAIN";
 pub(super) const MAILGUN_REGION: &str = "GLOBAL_EMAIL_MAILGUN_REGION";
 pub(super) const POSTMARK_SERVER_TOKEN: &str = "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN";
 pub(super) const RESEND_API_KEY: &str = "GLOBAL_EMAIL_RESEND_API_KEY";
+
+/// The variables that hold a password or a key: nobody is told more of them than whether they
+/// are set (`SERVER_EMAIL_SECRET_VARIABLES`).
+const SECRET_VARIABLES: [&str; 7] = [
+    SMTP_PASSWORD,
+    SMTP_OAUTH_CLIENT_SECRET,
+    SENDGRID_API_KEY,
+    AMAZON_SES_SECRET_ACCESS_KEY,
+    MAILGUN_API_KEY,
+    POSTMARK_SERVER_TOKEN,
+    RESEND_API_KEY,
+];
 
 /// A choice a variable makes: each value as Node keeps it, then as the variable
 /// writes it.
@@ -131,7 +144,7 @@ pub(super) fn comparable(value: &str) -> String {
 }
 
 /// `a, b and c` (`listed`).
-pub(super) fn listed(names: &[&str]) -> String {
+pub(crate) fn listed(names: &[&str]) -> String {
     joined(names, "and")
 }
 
@@ -386,18 +399,101 @@ pub(super) fn read_custom_smtp_environment(
     }
 }
 
+/// The variables the settings are read from, in the order the Admin Dashboard lists them
+/// (`getReadVariables`): the type, its own settings, then who the emails come from.
+fn variables_shown(reading: &ServerEmailEnvironmentReading) -> Vec<&'static str> {
+    if !reading.is_set {
+        return Vec::new();
+    }
+    let mut shown = vec![SERVER_TYPE];
+    let (Some(server_type), Some(settings)) = (reading.server_type, &reading.settings) else {
+        // A type that is not one: only it, beside the problem that says so.
+        return shown;
+    };
+    match server_type {
+        EmailServerType::CustomSmtp => {
+            let is_graph = settings.smtp_transport_type.as_deref() == Some("Microsoft Graph");
+            // Microsoft Graph has no choice of it.
+            let auth_type = settings.smtp_auth_type.as_deref();
+            shown.push(SMTP_TRANSPORT);
+            if !is_graph {
+                shown.extend([SMTP_HOST, SMTP_PORT, SMTP_REQUIRE_TLS, SMTP_AUTH_TYPE]);
+            }
+            if auth_type == Some(SMTP_AUTH_USERNAME_AND_PASSWORD) {
+                shown.extend([SMTP_USERNAME, SMTP_PASSWORD]);
+            } else if auth_type == Some(SMTP_AUTH_OAUTH) {
+                shown.extend([SMTP_USERNAME, SMTP_OAUTH_PROVIDER_TYPE]);
+            }
+            if is_graph || auth_type == Some(SMTP_AUTH_OAUTH) {
+                shown.extend([
+                    SMTP_OAUTH_CLIENT_ID,
+                    SMTP_OAUTH_CLIENT_SECRET,
+                    SMTP_OAUTH_TOKEN_URL,
+                    SMTP_OAUTH_SCOPE,
+                ]);
+            }
+        }
+        EmailServerType::Sendgrid => shown.push(SENDGRID_API_KEY),
+        EmailServerType::AmazonSes => {
+            shown.push(AMAZON_SES_AUTHENTICATION_TYPE);
+            if settings.amazon_ses_authentication_type.as_deref()
+                != Some(AMAZON_SES_SERVER_IAM_ROLE)
+            {
+                shown.extend([AMAZON_SES_ACCESS_KEY_ID, AMAZON_SES_SECRET_ACCESS_KEY]);
+            }
+            shown.push(AMAZON_SES_REGION);
+        }
+        EmailServerType::Mailgun => {
+            shown.extend([MAILGUN_API_KEY, MAILGUN_DOMAIN, MAILGUN_REGION]);
+        }
+        EmailServerType::Postmark => shown.push(POSTMARK_SERVER_TOKEN),
+        EmailServerType::Resend => shown.push(RESEND_API_KEY),
+    }
+    shown.extend([FROM_EMAIL, FROM_NAME]);
+    shown
+}
+
+/// What the Admin Dashboard is told of the variables in `environment`, in place of the saved
+/// settings (`ServerEmailEnvironment.toAnswer`): the ones the settings are read from, with what
+/// they hold - of a password or a key, only whether it is set - and what is wrong with them.
+pub fn server_email_environment_answer(environment: &BTreeMap<String, String>) -> Value {
+    let reading = read_server_email_environment(environment);
+    let fields: Vec<Value> = variables_shown(&reading)
+        .into_iter()
+        .map(|variable| {
+            let text = written(environment, variable);
+            let is_secret = SECRET_VARIABLES.contains(&variable);
+            json!({
+                "variable": variable,
+                "value": (!is_secret && !text.is_empty()).then_some(text),
+                "isSecret": is_secret,
+                "isSet": !text.is_empty(),
+            })
+        })
+        .collect();
+    json!({
+        "isSetByEnvironment": reading.is_set,
+        "serverType": reading.server_type.map(|server_type| server_type.as_str()),
+        "fields": fields,
+        "problems": reading.problems,
+        "ignored": reading.ignored,
+    })
+}
+
+/// What `variable` holds, without the white space around it; nothing when it is not set.
+fn written<'a>(environment: &'a BTreeMap<String, String>, variable: &str) -> &'a str {
+    environment
+        .get(variable)
+        .map_or("", |written| written.trim_matches(is_js_space))
+}
+
 /// The settings the `GLOBAL_EMAIL_` variables in `environment` describe, and what is
 /// wrong with them (`ServerEmailEnvironment.read`): a variable is set when it holds
 /// more than white space.
 pub fn read_server_email_environment(
     environment: &BTreeMap<String, String>,
 ) -> ServerEmailEnvironmentReading {
-    let value = |variable: &str| -> String {
-        environment
-            .get(variable)
-            .map(|written| written.trim_matches(is_js_space).to_string())
-            .unwrap_or_default()
-    };
+    let value = |variable: &str| written(environment, variable).to_string();
     let set_variables: Vec<&'static str> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
         .into_iter()
         .filter(|variable| !value(variable).is_empty())

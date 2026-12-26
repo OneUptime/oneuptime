@@ -6,7 +6,9 @@
 
 use ou_config::EnvSource;
 use ou_db_pg::typed_values::{phone, refused_value};
+use serde_json::{json, Value};
 
+use crate::email_settings::listed;
 use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
 use crate::voice_sms::{ProviderOwner, TwilioAccount};
 
@@ -16,6 +18,20 @@ const USED_FOR: &str = "GLOBAL_TWILIO_USED_FOR";
 const PRIMARY_PHONE_NUMBER: &str = "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER";
 const SECONDARY_PHONE_NUMBERS: &str = "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS";
 const SMS_PHONE_NUMBERS: &str = "GLOBAL_TWILIO_SMS_PHONE_NUMBERS";
+
+/// What the variables say, once `GLOBAL_TWILIO_ACCOUNT_SID` is set.
+struct Variables {
+    account_sid: String,
+    auth_token: Option<String>,
+    /// None for one that is none of the three.
+    used_for: Option<TwilioUse>,
+    /// None for one that is not set, or is no phone number.
+    primary: Option<String>,
+    secondary: Vec<String>,
+    sms: Vec<String>,
+    /// What is wrong with them, each in a sentence.
+    problems: Vec<String>,
+}
 
 /// The numbers `written` in `variable`, each as a phone number is kept.
 fn numbers(variable: &str, written: Option<&str>, problems: &mut Vec<String>) -> Vec<String> {
@@ -33,9 +49,8 @@ fn numbers(variable: &str, written: Option<&str>, problems: &mut Vec<String>) ->
     })
 }
 
-/// The account of the variables, without the voice of its calls: `None` while
-/// `GLOBAL_TWILIO_ACCOUNT_SID` is not set, and what is wrong with them otherwise.
-pub(super) fn read(env: &EnvSource) -> Option<Result<TwilioAccount, String>> {
+/// The variables: `None` while `GLOBAL_TWILIO_ACCOUNT_SID` is not set.
+fn variables(env: &EnvSource) -> Option<Variables> {
     let account_sid = env.get_non_empty(ACCOUNT_SID)?;
     let mut problems = Vec::new();
     let auth_token = env.get_non_empty(AUTH_TOKEN);
@@ -87,21 +102,89 @@ pub(super) fn read(env: &EnvSource) -> Option<Result<TwilioAccount, String>> {
         }
         _ => {}
     }
-    Some(match (auth_token, used_for) {
-        (Some(auth_token), Some(used_for)) if problems.is_empty() => Ok(TwilioAccount {
+    Some(Variables {
+        account_sid,
+        auth_token,
+        used_for,
+        primary,
+        secondary,
+        sms,
+        problems,
+    })
+}
+
+/// The account of the variables, without the voice of its calls: `None` while
+/// `GLOBAL_TWILIO_ACCOUNT_SID` is not set, and what is wrong with them otherwise.
+pub(super) fn read(env: &EnvSource) -> Option<Result<TwilioAccount, String>> {
+    let read = variables(env)?;
+    Some(match (read.auth_token, read.used_for) {
+        (Some(auth_token), Some(used_for)) if read.problems.is_empty() => Ok(TwilioAccount {
             owner: ProviderOwner::Server,
-            account_sid,
+            account_sid: read.account_sid,
             auth_token,
             numbers: TwilioNumbers {
                 used_for,
-                primary,
-                secondary,
-                sms,
+                primary: read.primary,
+                secondary: read.secondary,
+                sms: read.sms,
             },
             call_voice: None,
         }),
-        _ => Err(problems.join(" ")),
+        _ => Err(read.problems.join(" ")),
     })
+}
+
+/// What the Admin Dashboard is told of the variables, in place of the saved account
+/// (`ServerTwilioEnvironment.toAnswer`): the account they set - of its auth token, only whether
+/// there is one - and what is wrong with them.
+pub fn server_twilio_environment_answer(env: &EnvSource) -> Value {
+    let Some(read) = variables(env) else {
+        return json!({
+            "isSetByEnvironment": false,
+            "usedFor": null,
+            "accountSid": null,
+            "hasAuthToken": false,
+            "primaryPhoneNumber": null,
+            "secondaryPhoneNumbers": null,
+            "smsPhoneNumbers": null,
+            "problems": set_but_unread(env).into_iter().collect::<Vec<_>>(),
+        });
+    };
+    json!({
+        "isSetByEnvironment": true,
+        "usedFor": read.used_for.unwrap_or_default().stored(),
+        "accountSid": read.account_sid,
+        "hasAuthToken": read.auth_token.is_some(),
+        "primaryPhoneNumber": read.primary,
+        "secondaryPhoneNumbers": env.get_non_empty(SECONDARY_PHONE_NUMBERS),
+        "smsPhoneNumbers": env.get_non_empty(SMS_PHONE_NUMBERS),
+        "problems": read.problems,
+    })
+}
+
+/// What is said of variables that are set without the one that turns them on; nothing when none
+/// is.
+fn set_but_unread(env: &EnvSource) -> Option<String> {
+    let set: Vec<&str> = [
+        AUTH_TOKEN,
+        USED_FOR,
+        PRIMARY_PHONE_NUMBER,
+        SECONDARY_PHONE_NUMBERS,
+        SMS_PHONE_NUMBERS,
+    ]
+    .into_iter()
+    .filter(|variable| env.get_non_empty(variable).is_some())
+    .collect();
+    let (are, them) = match set.len() {
+        0 => return None,
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    Some(format!(
+        "{} {are} set, but {ACCOUNT_SID} is not, so nothing reads {them}: the Twilio account saved \
+         in the Admin Dashboard is used. Set {ACCOUNT_SID} too, or remove {them}.",
+        listed(&set)
+    ))
 }
 
 #[cfg(test)]
