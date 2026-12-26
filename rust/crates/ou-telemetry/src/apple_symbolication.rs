@@ -22,20 +22,21 @@
 //! it at the same time. Never fails: a read that fails leaves the stack as it was.
 
 use crate::apple_crash_report::{
-    find_apple_image, is_apple_system_binary, parse_apple_crash_report, AppleCrashFrame,
-    AppleCrashReport,
+    is_apple_system_binary, parse_apple_crash_report, AppleCrashFrame, AppleCrashReport,
+    ImagesOfFrames,
 };
 use crate::apple_symbols::{
     decode_apple_symbols, lookup_apple_symbol, normalize_apple_debug_id, AppleSymbolMatch,
     AppleSymbolTable,
 };
+use crate::long_readings::read_now;
 use crate::swift_demangle::to_apple_symbol_display_name;
 use async_trait::async_trait;
 use futures::future::{BoxFuture, FutureExt, Shared};
 use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,10 @@ pub const MISSING_TTL: Duration = Duration::from_secs(2 * 60);
 /// About how much memory the kept tables may take, in bytes.
 pub const CACHE_WEIGHT_LIMIT: usize = 256 * 1024 * 1024;
 
+/// About how many times as long as going over its text it takes to read the frames of a report, or
+/// to name them.
+pub(crate) const TIMES_OF_A_REPORT: usize = 100;
+
 /// A report with its resolved frames written again (Node's `AppleSymbolicationResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleSymbolicationResult {
@@ -55,24 +60,23 @@ pub struct AppleSymbolicationResult {
     pub resolved_frames: usize,
 }
 
-fn frames_of(report: &AppleCrashReport) -> impl Iterator<Item = &AppleCrashFrame> {
-    report
-        .threads
-        .iter()
-        .flat_map(|thread| thread.frames.iter())
-        .chain(report.last_exception_backtrace.iter().flatten())
-}
-
 /// The binary UUIDs a report's frames could be resolved by, each once: the app's own binaries
 /// and frameworks. Apple's are left out - no app's dSYMs hold them - so a crash asks for the few
 /// builds of the app it was in (Node's `getAppleReportDebugIds`).
 pub fn get_apple_report_debug_ids(report: &AppleCrashReport) -> Vec<String> {
+    let images = ImagesOfFrames::new(&report.images);
     let mut debug_ids: Vec<String> = Vec::new();
-    for frame in frames_of(report) {
-        if frame.offset.is_none() {
+    let mut asked: HashSet<usize> = HashSet::new();
+    for frame in report.frames().filter(|frame| frame.offset.is_some()) {
+        let Some(position) = images.position_of(frame) else {
             continue;
-        }
-        let Some(image) = find_apple_image(report, frame) else {
+        };
+        // Looked at once, for the first of its frames.
+        let Some(image) = report
+            .images
+            .get(position)
+            .filter(|_| asked.insert(position))
+        else {
             continue;
         };
         let Some(debug_id) = image.debug_id.as_ref() else {
@@ -149,10 +153,13 @@ pub fn symbolicate_apple_report<T: Borrow<AppleSymbolTable>>(
     tables: &HashMap<String, T>,
     display_name: fn(&str) -> String,
 ) -> AppleSymbolicationResult {
+    let images = ImagesOfFrames::new(&report.images);
     let mut lines = report.lines.clone();
     let mut resolved_frames = 0;
-    for frame in frames_of(report) {
-        let table = find_apple_image(report, frame)
+    for frame in report.frames() {
+        let table = images
+            .position_of(frame)
+            .and_then(|position| report.images.get(position))
             .and_then(|image| image.debug_id.as_ref())
             .and_then(|debug_id| tables.get(debug_id));
         let Some(table) = table else {
@@ -524,7 +531,10 @@ pub async fn symbolicate_stack_trace(
     project_id: &str,
     stack_trace: &str,
 ) -> Option<String> {
-    let report = parse_apple_crash_report(stack_trace)?;
+    let length = stack_trace.len();
+    let report = read_now(TIMES_OF_A_REPORT, length, || {
+        parse_apple_crash_report(stack_trace)
+    })?;
     let debug_ids = get_apple_report_debug_ids(&report);
     if debug_ids.is_empty() {
         return None;
@@ -541,6 +551,8 @@ pub async fn symbolicate_stack_trace(
     if tables.is_empty() {
         return None;
     }
-    let result = symbolicate_apple_report(&report, &tables, to_apple_symbol_display_name);
+    let result = read_now(TIMES_OF_A_REPORT, length, || {
+        symbolicate_apple_report(&report, &tables, to_apple_symbol_display_name)
+    });
     (result.resolved_frames > 0).then_some(result.text)
 }

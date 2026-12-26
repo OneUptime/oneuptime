@@ -37,6 +37,7 @@ const NEXT_BUILD_UUID: &str = "1E3C5A79-2B4D-4F6E-8A1C-3E5B7D9F0A2C";
 /// A build whose dSYM was never uploaded.
 const UNUPLOADED_UUID: &str = "9F8E7D6C-5B4A-4392-8170-6F5E4D3C2B1A";
 const UIKIT_UUID: &str = "77A62F2E-8212-30F3-84C1-E8497440ACF8";
+const KERNEL_UUID: &str = "3C4D5E6F-7081-4293-A4B5-C6D7E8F90A12";
 
 /// Where `MyApp`'s `__TEXT` is loaded in its dSYM, and on the device.
 const TEXT_BASE: u64 = 0x1_0000_0000;
@@ -218,6 +219,35 @@ fn kscrash_report(uuid: &str, moved_by: u64) -> String {
         "EOF".to_string(),
     ]
     .join("\n")
+}
+
+/// The same crash as MetricKit reports it, on the last thread of the app: before it, so many others
+/// that waited.
+fn metrickit_tree(uuid: &str, moved_by: u64, waiting: usize) -> String {
+    let frame = |name: &str, uuid: &str, offset: u64| json!({"binaryName": name, "binaryUUID": uuid, "offsetAddress": offset});
+    let waits = json!({
+        "threadAttributed": false,
+        "callStackFrames": vec![frame("libsystem_kernel.dylib", KERNEL_UUID, 8660); 30],
+    });
+    let mut threads = vec![waits; waiting];
+    threads.push(json!({
+        "threadAttributed": true,
+        "callStackFrames": [
+            frame("MyApp", uuid, 229_796 + moved_by),
+            frame("MyApp", uuid, 188_420 + moved_by),
+            frame("UIKitCore", UIKIT_UUID, 1_361_368),
+            frame("MyApp", uuid, 20320 + moved_by),
+        ],
+    }));
+    json!({"callStackPerThread": true, "callStacks": threads}).to_string()
+}
+
+/// The log record that opentelemetry-swift's MetricKit instrumentation sends it in.
+fn metrickit_record(tree: &str, release: &str) -> Value {
+    let mut record = crash_record(tree, release);
+    record["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"][0]["value"] =
+        json!({"stringValue": "metrickit.diagnostic.crash"});
+    record
 }
 
 /// The crash's log record, as opentelemetry-swift sends it.
@@ -432,6 +462,50 @@ async fn the_same_crash_in_two_builds_is_named_by_their_dsyms_and_is_one_excepti
         Some(exceptions[0].0.as_str()),
         occurrences[0]["fingerprint"].as_str()
     );
+    Ok(())
+}
+
+/// #20421: the binary images, which say whose dSYM names a frame, stand at the end of a report.
+#[tokio::test]
+async fn a_crash_of_an_app_with_many_threads_is_named_and_is_the_same_exception() -> TestResult {
+    let Some(harness) = harness().await? else {
+        return Ok(());
+    };
+    harness.upload_dsym(APP_UUID, 0).await?;
+    harness.upload_dsym(NEXT_BUILD_UUID, MOVED_BY).await?;
+
+    let of_few = metrickit_tree(APP_UUID, 0, 3);
+    let of_many = metrickit_tree(NEXT_BUILD_UUID, MOVED_BY, 60);
+    harness.ingest(&metrickit_record(&of_few, "4.2")).await?;
+    harness.ingest(&metrickit_record(&of_many, "4.3")).await?;
+
+    let occurrences = harness.occurrences().await?;
+    assert_eq!(occurrences.len(), 2);
+    for occurrence in &occurrences {
+        for text in ["stackTrace", "parsedFrames"] {
+            let text = occurrence[text].as_str().unwrap_or_default();
+            assert!(text.contains("CartViewController.checkout()"), "{text}");
+        }
+    }
+    assert_eq!(occurrences[0]["fingerprint"], occurrences[1]["fingerprint"]);
+    let exceptions = harness.exceptions().await?;
+    assert_eq!(exceptions.len(), 1, "{exceptions:?}");
+    assert_eq!(exceptions[0].1, 2);
+
+    // Of the long one, the thread that crashed is kept, then as many of the others as fit, then the
+    // images of the binaries that are left in it.
+    let few = occurrences[0]["stackTrace"].as_str().unwrap_or_default();
+    assert!(!few.contains("left out"), "{few}");
+    let many = occurrences[1]["stackTrace"].as_str().unwrap_or_default();
+    assert!(many.len() <= 64 * 1024, "{}", many.len());
+    assert!(many.starts_with("Thread 60 Crashed:\n"), "{many}");
+    let kept = many.matches("\n\nThread ").count();
+    assert!((25..60).contains(&kept), "{kept} threads of {many}");
+    let end = format!(
+        "\n\nThreads left out: {}\n\nBinary Images:\nMyApp <{NEXT_BUILD_UUID}>\nUIKitCore <{UIKIT_UUID}>\nlibsystem_kernel.dylib <{KERNEL_UUID}>",
+        60 - kept
+    );
+    assert!(many.ends_with(&end), "{many}");
     Ok(())
 }
 

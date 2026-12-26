@@ -13,10 +13,10 @@ use crate::exception::StackFrame;
 use crate::js_pattern::JsPattern;
 use crate::swift_demangle::js_trim;
 use ou_config::js::{is_whitespace, utf16_len, utf16_prefix};
+use ou_config::js_json::{parse_levels, JsValue};
 use regex_automata::meta::Regex;
 use serde::Serialize;
-use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 /// Maximum browser stack-trace line length parsed, in UTF-16 code units as Node counts.
@@ -39,6 +39,9 @@ const MAX_METRICKIT_STACKS: usize = 256;
 const MAX_METRICKIT_FRAMES_PER_STACK: usize = 512;
 /// Maximum MetricKit frame recursion depth.
 const MAX_METRICKIT_DEPTH: usize = 512;
+/// How deep the JSON of such a tree nests at most: in Apple's shape a frame is two levels further in
+/// than the one that it called, and the first one six levels in.
+const MAX_METRICKIT_LEVELS: usize = 2 * MAX_METRICKIT_DEPTH + 6;
 
 /// Default message for Android ANR mobile faults.
 pub const DEFAULT_ANR_MESSAGE: &str =
@@ -354,19 +357,19 @@ struct MetricKitCallStack {
 }
 
 /// A value as Node's `readText` reads it: a string, trimmed; `""` for anything else.
-fn metrickit_text(value: Option<&Value>) -> String {
+fn metrickit_text(value: Option<&JsValue>) -> String {
     value
-        .and_then(Value::as_str)
+        .and_then(JsValue::as_str)
         .map(|text| js_trim(text).to_string())
         .unwrap_or_default()
 }
 
 /// A value as Node's `readNonNegativeInteger` reads it: a number, or a string `Number` reads as
 /// one, finite and not negative, floored.
-fn metrickit_non_negative_integer(value: Option<&Value>) -> Option<u64> {
+fn metrickit_non_negative_integer(value: Option<&JsValue>) -> Option<u64> {
     let parsed = match value? {
-        Value::Number(number) => number.as_f64()?,
-        Value::String(text) => {
+        JsValue::Number(number) => *number,
+        JsValue::String(text) => {
             let trimmed = js_trim(text);
             if trimmed.is_empty() {
                 return None;
@@ -386,7 +389,7 @@ fn metrickit_non_negative_integer(value: Option<&Value>) -> Option<u64> {
 
 /// One frame, its offset under `offset_key`; none without a binary or an offset (Node's
 /// `readFrame`).
-fn read_metrickit_frame(raw: &Value, offset_key: &str) -> Option<MetricKitStackFrame> {
+fn read_metrickit_frame(raw: &JsValue, offset_key: &str) -> Option<MetricKitStackFrame> {
     let raw = raw.as_object()?;
     let binary_name = metrickit_text(raw.get("binaryName"));
     let offset = metrickit_non_negative_integer(raw.get(offset_key))?;
@@ -403,7 +406,7 @@ fn read_metrickit_frame(raw: &Value, offset_key: &str) -> Option<MetricKitStackF
 
 /// Apple's frames, each with its callers in `subFrames`: flattened depth first, a frame before
 /// its subframes, so the innermost frame stays first (Node's `flattenAppleFrames`).
-fn flatten_apple_frames(raw_frames: &[Value], into: &mut Vec<MetricKitStackFrame>, depth: usize) {
+fn flatten_apple_frames(raw_frames: &[JsValue], into: &mut Vec<MetricKitStackFrame>, depth: usize) {
     for raw_frame in raw_frames {
         if into.len() >= MAX_METRICKIT_FRAMES_PER_STACK || depth > MAX_METRICKIT_DEPTH {
             return;
@@ -411,7 +414,7 @@ fn flatten_apple_frames(raw_frames: &[Value], into: &mut Vec<MetricKitStackFrame
         if let Some(frame) = read_metrickit_frame(raw_frame, "offsetIntoBinaryTextSegment") {
             into.push(frame);
         }
-        if let Some(sub_frames) = raw_frame.get("subFrames").and_then(Value::as_array) {
+        if let Some(sub_frames) = raw_frame.get("subFrames").and_then(JsValue::as_array) {
             flatten_apple_frames(sub_frames, into, depth + 1);
         }
     }
@@ -420,10 +423,10 @@ fn flatten_apple_frames(raw_frames: &[Value], into: &mut Vec<MetricKitStackFrame
 /// One call stack, in either shape: opentelemetry-swift's own (2.5.2 and later,
 /// `callStackFrames` with `offsetAddress`, flat) or Apple's (`callStackRootFrames` with
 /// `offsetIntoBinaryTextSegment`, each frame's callers nested). Node's `readCallStack`.
-fn read_metrickit_call_stack(raw: &Value) -> Option<MetricKitCallStack> {
+fn read_metrickit_call_stack(raw: &JsValue) -> Option<MetricKitCallStack> {
     let raw = raw.as_object()?;
     let mut frames = Vec::new();
-    if let Some(raw_frames) = raw.get("callStackFrames").and_then(Value::as_array) {
+    if let Some(raw_frames) = raw.get("callStackFrames").and_then(JsValue::as_array) {
         for raw_frame in raw_frames {
             if frames.len() >= MAX_METRICKIT_FRAMES_PER_STACK {
                 break;
@@ -433,11 +436,11 @@ fn read_metrickit_call_stack(raw: &Value) -> Option<MetricKitCallStack> {
             }
         }
     } else {
-        let raw_frames = raw.get("callStackRootFrames").and_then(Value::as_array)?;
+        let raw_frames = raw.get("callStackRootFrames").and_then(JsValue::as_array)?;
         flatten_apple_frames(raw_frames, &mut frames, 0);
     }
     Some(MetricKitCallStack {
-        thread_attributed: raw.get("threadAttributed") == Some(&Value::Bool(true)),
+        thread_attributed: raw.get("threadAttributed") == Some(&JsValue::Bool(true)),
         frames,
     })
 }
@@ -472,13 +475,14 @@ pub fn to_readable_metrickit_stack_trace(raw: &str, fault: MobileAppFaultKind) -
     {
         return None;
     }
-    let mut parsed: Value = serde_json::from_str(trimmed).ok()?;
-    if parsed.get("callStackTree").is_some_and(Value::is_object) {
-        parsed = parsed.get("callStackTree")?.clone();
-    }
-    let call_stacks: Vec<MetricKitCallStack> = parsed
+    let parsed = parse_levels(trimmed, MAX_METRICKIT_LEVELS)?;
+    let wrapped = parsed.get("callStackTree");
+    let tree = wrapped
+        .filter(|tree| tree.as_object().is_some())
+        .unwrap_or(&parsed);
+    let call_stacks: Vec<MetricKitCallStack> = tree
         .get("callStacks")
-        .and_then(Value::as_array)?
+        .and_then(JsValue::as_array)?
         .iter()
         .take(MAX_METRICKIT_STACKS)
         .filter_map(read_metrickit_call_stack)
@@ -486,13 +490,14 @@ pub fn to_readable_metrickit_stack_trace(raw: &str, fault: MobileAppFaultKind) -
     if call_stacks.iter().all(|stack| stack.frames.is_empty()) {
         return None;
     }
-    let per_thread = parsed.get("callStackPerThread") != Some(&Value::Bool(false));
+    let per_thread = tree.get("callStackPerThread") != Some(&JsValue::Bool(false));
 
     let mut ordered: Vec<(usize, &MetricKitCallStack)> = call_stacks.iter().enumerate().collect();
     ordered.sort_by_key(|(index, stack)| (!stack.thread_attributed, *index));
 
     let mut blocks: Vec<String> = Vec::new();
     let mut images: Vec<(&str, &str)> = Vec::new();
+    let mut with_image: HashSet<&str> = HashSet::new();
     for (index, stack) in ordered {
         if stack.frames.is_empty() {
             continue;
@@ -509,7 +514,7 @@ pub fn to_readable_metrickit_stack_trace(raw: &str, fault: MobileAppFaultKind) -
         let mut lines = vec![heading];
         for (frame_index, frame) in stack.frames.iter().enumerate() {
             lines.push(format_metrickit_frame(frame, frame_index));
-            if !images.iter().any(|(name, _)| *name == frame.binary_name) {
+            if with_image.insert(&frame.binary_name) {
                 images.push((&frame.binary_name, &frame.binary_uuid));
             }
         }
