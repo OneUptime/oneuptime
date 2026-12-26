@@ -1003,14 +1003,16 @@ async fn an_entry_that_the_queue_does_not_take_is_stored_at_once() -> TestResult
     Ok(())
 }
 
-/// The recorder of a server that has neither the queue nor ClickHouse once a change is made.
-struct LosesBoth {
+/// A recorder whose database is altered once a change is made, and again when it is recorded.
+struct Altered {
     recorder: Arc<PgAuditLogRecorder>,
     pool: PgPool,
+    once_made: &'static str,
+    once_recorded: &'static str,
 }
 
 #[async_trait]
-impl AuditEmitter for LosesBoth {
+impl AuditEmitter for Altered {
     async fn emit_audit(&self, event: AuditEvent) {
         self.recorder.emit_audit(event).await;
     }
@@ -1024,11 +1026,11 @@ impl AuditEmitter for LosesBoth {
     }
 
     async fn record(&self, change: ToldChange, owed: Option<JobWithRecord>) {
-        let gone = sqlx::query(r#"ALTER TABLE "ou_jobs" RENAME TO "ou_jobs_away""#);
-        assert!(gone.execute(&self.pool).await.is_ok());
+        let made = sqlx::query(self.once_made).execute(&self.pool).await;
+        assert!(made.is_ok(), "{made:?}");
         self.recorder.record(change, owed).await;
-        let back = sqlx::query(r#"ALTER TABLE "ou_jobs_away" RENAME TO "ou_jobs""#);
-        assert!(back.execute(&self.pool).await.is_ok());
+        let recorded = sqlx::query(self.once_recorded).execute(&self.pool).await;
+        assert!(recorded.is_ok(), "{recorded:?}");
     }
 }
 
@@ -1040,9 +1042,11 @@ async fn a_change_has_its_entry_though_nothing_answers_right_after_it() -> TestR
     let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
     let audited = Audited::new(pool.clone(), clickhouse).await?;
     let nowhere = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
-    let loses_both = LosesBoth {
+    let loses_both = Altered {
         recorder: audited.recorder_on(&nowhere),
         pool: pool.clone(),
+        once_made: r#"ALTER TABLE "ou_jobs" RENAME TO "ou_jobs_away""#,
+        once_recorded: r#"ALTER TABLE "ou_jobs_away" RENAME TO "ou_jobs""#,
     };
     let label = find_table("Label").ok_or("no such table")?;
 
@@ -1097,6 +1101,122 @@ async fn a_change_has_its_entry_though_nothing_answers_right_after_it() -> TestR
         ];
         assert_eq!(told, expected);
     }
+    Ok(())
+}
+
+/// A server that has never read what a project records, and cannot as somebody makes a change
+/// there, makes the change all the same. Its entry is worked out right after it.
+#[tokio::test]
+async fn an_entry_that_could_not_be_foreseen_is_recorded_after_the_change() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool.clone(), clickhouse).await?;
+    let service = audited.service_with(Arc::new(Altered {
+        recorder: audited.recorder(),
+        pool: pool.clone(),
+        once_made: r#"ALTER TABLE "ProjectAway" RENAME TO "Project""#,
+        once_recorded: "SELECT 1",
+    }));
+    sqlx::query(r#"ALTER TABLE "Project" RENAME TO "ProjectAway""#)
+        .execute(&pool)
+        .await?;
+    let label = find_table("Label").ok_or("no such table")?;
+    let row = json!({ "projectId": audited.project_id, "name": "Shop", "color": "#0000ff" });
+    let row = serde_json::from_value(row)?;
+    service.create(label, row, &audited.alice, vec![]).await?;
+    let stored = audited.stored().await?;
+    let names: Vec<Value> = stored.iter().map(|entry| only("name", entry)).collect();
+    let named = json!([{ "field": "name", "newValue": "Shop" }]);
+    assert_eq!(names, [json!({ "action": "Create", "changes": named })]);
+    Ok(())
+}
+
+/// The entry that is queued with a change says in the end what the change came to. One that came
+/// to nothing has none, so nobody reads of a change that was not made; one whose record nobody
+/// could read has one all the same.
+#[tokio::test]
+async fn an_entry_says_what_became_of_its_change() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool.clone(), clickhouse).await?;
+    let recorder = audited.recorder();
+    let (label, project) = (Uuid::new_v4().to_string(), audited.project_id.to_string());
+    let event = |made: &str| {
+        AuditEvent::made_by(&audited.alice, "Label", made, &label, Some(project.clone()))
+    };
+    let named = |name: &str| Map::from_iter([("name".to_string(), json!(name))]);
+    let renamed = |to: &str| {
+        ToldChange::Update(AuditUpdate {
+            event: event("update"),
+            before: named("Shop"),
+            after: named(to),
+            include_columns: Vec::new(),
+        })
+    };
+    let deleted = ToldChange::Made(event("delete"));
+    for (foreseen, came_to) in [
+        (renamed("Store"), renamed("Shop")),
+        (deleted.clone(), deleted),
+    ] {
+        let owed = recorder.owed_entry(&foreseen, None).await;
+        let owed = owed.ok_or("no entry is queued with the change")?;
+        owed.queue_on(&mut *pool.acquire().await?).await?;
+        recorder.record(came_to, Some(owed)).await;
+    }
+    let told = json!({ "action": "Delete", "changes": [] });
+    assert_eq!(audited.stored().await?, [told]);
+    Ok(())
+}
+
+/// The log of a project tells what is done in it. A probe that the server offers every project is
+/// in none, and what is still changed in a project that is deleted is for nobody to read.
+#[tokio::test]
+async fn what_is_done_in_no_project_has_no_entry() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool.clone(), clickhouse).await?;
+    let [probe, label] = [(); 2].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"WITH "global" AS (
+               INSERT INTO "Probe" (_id, version, key, name, slug, "probeVersion", "isGlobalProbe")
+               VALUES ($1, 1, 'key', 'Europe', 'europe', '1.0.0', true)
+           )
+           INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+           VALUES ($2, 1, $3, 'Europe', 'europe', '#0000ff')"#,
+    )
+    .bind(probe)
+    .bind(label)
+    .bind(audited.project_id)
+    .execute(&pool)
+    .await?;
+    let rename = async |table: &str, id: Uuid| {
+        let table = find_table(table).ok_or("no such table")?;
+        let name = Map::from_iter([("name".to_string(), json!("Asia"))]);
+        let renamed = audited
+            .service()
+            .update_one_by_id(table, id, name, None, &audited.alice)
+            .await;
+        renamed.map_err(Problem::from)
+    };
+    rename("Probe", probe).await?;
+    assert_eq!(audited.stored().await?.len(), 0);
+    sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NOW()"#)
+        .execute(&pool)
+        .await?;
+    rename("Label", label).await?;
+    assert_eq!(audited.stored().await?.len(), 0);
+    sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NULL"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "Label" SET name = 'Europe'"#)
+        .execute(&pool)
+        .await?;
+    rename("Label", label).await?;
+    assert_eq!(
+        audited.stored().await?.len(),
+        1,
+        "a project that is there has it"
+    );
     Ok(())
 }
 

@@ -876,6 +876,35 @@ async fn the_log_says_which_configured_help_and_support_values_are_not_used() ->
     Ok(())
 }
 
+/// The help page of a new server says what the server's configuration does: a value that is no
+/// address keeps none of the others from it. What the page was given once stays, whatever the
+/// configuration says at a later start.
+#[tokio::test]
+async fn the_help_page_is_filled_once_from_what_is_configured() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = PgGovernanceStore::new(pool, ch, None);
+    for (email, chat, is_taken_over) in [
+        ("the desk", "https://chat.example.com/help", true),
+        ("desk@example.com", "https://chat.example.com/other", false),
+    ] {
+        let env = EnvSource::from_pairs([
+            ("HELP_AND_SUPPORT_SUPPORT_EMAIL", email),
+            ("HELP_AND_SUPPORT_CHAT", chat),
+        ]);
+        let taken_over = store.seed_help_and_support_from_env(&env).await;
+        assert_eq!(taken_over, is_taken_over, "{email}");
+        let page = store.build_help_and_support_answer(false, false).await?;
+        assert_eq!(
+            page.settings["chat"]["value"],
+            "https://chat.example.com/help"
+        );
+        assert_eq!(page.settings.get("supportEmail"), None, "{email}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
@@ -1458,8 +1487,8 @@ async fn a_limit_is_of_characters_and_not_of_bytes() -> TestResult {
 }
 
 /// The white label and the help settings are kept in a row that is made when the server is first
-/// set up. A save before that says that nothing was saved, and nothing of it shows; the same save
-/// is one as soon as the row is there.
+/// set up. A save before that says that nothing was saved, and nothing of it shows, and neither
+/// does one that the database refuses; the same save is one as soon as the row takes it.
 #[tokio::test]
 async fn settings_are_only_said_to_be_saved_once_they_are() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
@@ -1492,18 +1521,31 @@ async fn settings_are_only_said_to_be_saved_once_they_are() -> TestResult {
         (name, store.load_help_and_support().await)
     };
 
-    for (router, method, path, change) in &saves {
-        let (status, refused) = send(router, method, path, &[admin], Some(change.clone())).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
-        let why = "The settings could not be saved because this installation is still being set up. Try again in a minute.";
-        assert_eq!(refused, json!({ "error": why }), "{path}");
+    // What is answered, and what is done to the row then.
+    let refusals = [
+        (
+            StatusCode::BAD_REQUEST,
+            "The settings could not be saved because this installation is still being set up. Try again in a minute.",
+            r#"INSERT INTO "GlobalConfig" (_id, version)
+               VALUES ('00000000-0000-0000-0000-000000000000', 1);
+               ALTER TABLE "GlobalConfig" ADD CONSTRAINT "not_now" CHECK (false) NOT VALID"#,
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Database error while processing governance request",
+            r#"ALTER TABLE "GlobalConfig" DROP CONSTRAINT "not_now""#,
+        ),
+    ];
+    for (answered, why, then) in refusals {
+        for (router, method, path, change) in &saves {
+            let change = Some(change.clone());
+            let (status, refused) = send(router, method, path, &[admin], change).await?;
+            assert_eq!(status, answered, "{path}: {refused}");
+            assert_eq!(refused, json!({ "error": why }), "{path}");
+        }
+        assert_eq!(shown().await, (None, None));
+        sqlx::raw_sql(then).execute(&pool).await?;
     }
-    assert_eq!(shown().await, (None, None));
-
-    sqlx::query(r#"INSERT INTO "GlobalConfig" (_id, version) VALUES ($1, 1)"#)
-        .bind(Uuid::nil())
-        .execute(&pool)
-        .await?;
     for (router, method, path, change) in &saves {
         let (status, saved) = send(router, method, path, &[admin], Some(change.clone())).await?;
         assert_eq!(status, StatusCode::OK, "{path}: {saved}");
