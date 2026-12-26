@@ -81,6 +81,9 @@ use uuid::Uuid;
 
 /// How far ahead an evaluation schedules the next, in minutes (`SLO_EVALUATION_CADENCE_MINUTES`).
 pub const SLO_EVALUATION_CADENCE_MINUTES: i64 = 5;
+/// How long before it is due an SLO is measured already, in seconds: runs begin a minute apart,
+/// but each a little sooner or later, and the one five minutes on is to find it.
+const SLO_DUE_AHEAD_SECONDS: i64 = 30;
 /// The least time between two status-change notifications of one SLO's owners, in minutes.
 pub(super) const STATUS_NOTIFICATION_MIN_INTERVAL_MINUTES: i64 = 60;
 /// The at-risk threshold of an SLO that has none (`DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE`).
@@ -188,7 +191,8 @@ pub async fn evaluate_due_slos(
 /// Evaluates every SLO that is due at `now`, the longest overdue first,
 /// `SLO_EVALUATION_CONCURRENCY` (default `10`, `#14693`) at a time. The next one starts as soon
 /// as one is ready, so a slow one holds up no other, and none starts once `deadline` has passed:
-/// those not reached are still due, so they lead the next run.
+/// those not reached are still due, so they lead the next run. The others are due with the run that
+/// begins five minutes after this one, wherever they stand in the row.
 pub async fn evaluate_due_slos_until(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
@@ -196,12 +200,13 @@ pub async fn evaluate_due_slos_until(
 ) -> Result<SloEvaluationSummary, String> {
     let started = Instant::now();
     let mut summary = SloEvaluationSummary::default();
-    let due = due_slos(&deps.pool, now).await?;
+    let due = due_slos(&deps.pool, now + Duration::seconds(SLO_DUE_AHEAD_SECONDS)).await?;
     let mut evaluations = stream::iter(due.into_iter().take_while(|_| !deadline.has_passed()))
         .map(|(project_id, slo_id)| async move {
             // A run lasts minutes: each SLO is measured up to its own turn.
-            let now = now + started.elapsed();
-            let outcome = evaluate_single_slo(deps, project_id, slo_id, now).await;
+            let turn = now + started.elapsed();
+            let next = next_evaluation_at(now, turn);
+            let outcome = evaluate_slo(deps, project_id, slo_id, turn, next).await;
             (project_id, slo_id, outcome)
         })
         .buffer_unordered(slo_evaluation_concurrency_from_env(&deps.env));
@@ -224,6 +229,13 @@ pub async fn evaluate_due_slos_until(
         }
     }
     Ok(summary)
+}
+
+/// When an SLO is due again that had its turn at `turn`, in the run that began at `began`: with the
+/// fifth run after the one of that minute. A run may last longer than the minute until the next.
+fn next_evaluation_at(began: DateTime<Utc>, turn: DateTime<Utc>) -> DateTime<Utc> {
+    let minutes = (turn - began).num_minutes();
+    began + Duration::minutes(minutes + SLO_EVALUATION_CADENCE_MINUTES)
 }
 
 /// The project and id of each enabled, unarchived SLO of an active project
@@ -1010,15 +1022,26 @@ async fn evaluate_slo_rules_and_tiers(
     }
 }
 
-/// Evaluates one specific SLO by `(project_id, slo_id)` at instant `now`, as Node's
-/// `evaluateSlo` does: the cadence stamp first, then the measurement - or a guard that
-/// stops it (Misconfigured, Paused, Waiting) and says why - then everything an evaluation
-/// does with what it measured.
+/// Evaluates one specific SLO by `(project_id, slo_id)` at instant `now`. It is due again five
+/// minutes later.
 pub async fn evaluate_single_slo(
     deps: &ExecutorDeps,
     project_id: Uuid,
     slo_id: Uuid,
     now: DateTime<Utc>,
+) -> Result<SloEvaluationSummary, String> {
+    evaluate_slo(deps, project_id, slo_id, now, next_evaluation_at(now, now)).await
+}
+
+/// Evaluates an SLO at instant `now`, as Node's `evaluateSlo` does: the cadence stamp first - it is
+/// due again at `next` - then the measurement - or a guard that stops it (Misconfigured, Paused,
+/// Waiting) and says why - then everything an evaluation does with what it measured.
+async fn evaluate_slo(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    now: DateTime<Utc>,
+    next: DateTime<Utc>,
 ) -> Result<SloEvaluationSummary, String> {
     let mut summary = SloEvaluationSummary::default();
     let Some(slo) = load_active_slo_row(&deps.pool, project_id, slo_id).await? else {
@@ -1026,7 +1049,7 @@ pub async fn evaluate_single_slo(
     };
 
     // The cadence first: an evaluation that fails below is not retried every tick.
-    stamp_cadence(&deps.pool, slo_id, now).await?;
+    stamp_cadence(&deps.pool, slo_id, now, next).await?;
     // The enabled burn rate rules: a request SLO counts back to their longest lookback.
     let rules = load_enabled_burn_rate_rules(&deps.pool, slo_id).await?;
 
@@ -1309,6 +1332,18 @@ mod tests {
             )])),
             DEFAULT_SLO_EVALUATION_CONCURRENCY
         );
+    }
+
+    #[test]
+    fn an_slo_is_due_with_the_fifth_run_after_the_minute_of_its_turn() {
+        let began = Utc::now();
+        for (seconds, minutes) in [(0, 5), (1, 5), (59, 5), (60, 6), (150, 7)] {
+            assert_eq!(
+                next_evaluation_at(began, began + Duration::seconds(seconds)),
+                began + Duration::minutes(minutes),
+                "{seconds} seconds after the run began"
+            );
+        }
     }
 
     #[test]
