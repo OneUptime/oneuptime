@@ -21,7 +21,7 @@ flowchart TB
 - **La chiave viene usata una sola volta.** Viene conservata cifrata mentre OneUptime legge il tuo account ed eliminata appena la lettura finisce, che sia riuscita o no. Non viene mai più mostrata né scritta in un log.
 - **OneUptime si limita a leggere.** Chiama solo l'API di incident.io, `api.incident.io`. Quando incident.io gli chiede di rallentare, attende e riprova.
 - **Non viene creato nulla finché non avvii l'importazione.** L'anteprima mostra, per ogni elemento, se è nuovo, se è già in OneUptime (e viene usato così com'è), se l'ha portato un'importazione precedente o perché non può essere importato.
-- **Rieseguirla non crea mai nulla due volte.** OneUptime ricorda cosa ha portato ogni importazione, in base all'ID di incident.io. Eseguila di nuovo dopo aver aggiunto persone o pianificazioni in incident.io e verranno creati solo i nuovi elementi.
+- **Rieseguirla non crea mai nulla due volte.** OneUptime ricorda cosa ha portato ogni importazione, in base all'ID di incident.io. Eseguila di nuovo dopo aver aggiunto persone o pianificazioni in incident.io e verranno creati solo i nuovi elementi. Ciò che un'importazione precedente non ha potuto completare viene proposto di nuovo, e l'importazione aggiunge ciò che manca.
 
 ## Prima di iniziare
 

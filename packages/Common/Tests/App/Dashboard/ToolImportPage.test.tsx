@@ -70,6 +70,7 @@ const RUN_ID: string = "6c1f8a52-0d43-4e7b-9a55-2f0c3b9d7e10";
 const OTHER_RUN_ID: string = "b7d2e9f4-1a3c-4b6d-8e0f-5a7c9b1d3e2f";
 const MEMBERS_TEAM_ID: string = "1d9e8c7b-6a5f-4e3d-9c2b-0a1f2e3d4c5b";
 const TEAM_RECORD_ID: string = "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d";
+const SCHEDULE_RECORD_ID: string = "9e8d7c6b-5a4f-4b3c-8d2e-1f0a9b8c7d6e";
 const API_KEY: string = "og-5c1e0d7f-key";
 
 const ALICE: ToolImportPlanItem = planItem(
@@ -775,6 +776,63 @@ describe("a run from read to report", () => {
         return route === "/tool-import/runs";
       }).length,
     ).toBeGreaterThan(runListsBefore);
+  }, 40000);
+
+  test("what an earlier import could not finish starts ticked and says so, and a failed item links to what was made of it", async () => {
+    const ready: ToolImportRunView = runView({
+      status: ToolImportRunStatus.ReadyToReview,
+    });
+    server.runs = [ready];
+    answerRun(
+      RUN_ID,
+      details(ready, {
+        plan: {
+          ...PLAN,
+          items: [
+            ALICE,
+            BOB,
+            PLATFORM,
+            { ...PRIMARY, existingRecordId: SCHEDULE_RECORD_ID },
+          ],
+        } as unknown as JSONObject,
+      }),
+    );
+
+    await renderPage();
+
+    const schedule: HTMLElement = await screen.findByTestId(
+      `tool-import-item-${PRIMARY.key}`,
+      {},
+      WAIT,
+    );
+    expect(within(schedule).getByText("Unfinished")).toBeVisible();
+    expect(ticked(PRIMARY)).toBe(true);
+    expect(
+      within(
+        screen.getByTestId(`tool-import-item-${PLATFORM.key}`),
+      ).getByText("New"),
+    ).toBeVisible();
+
+    answerRun(
+      RUN_ID,
+      details(runView({ status: ToolImportRunStatus.Completed }), {
+        report: {
+          items: [
+            reportItem(PRIMARY, ToolImportOutcome.Failed, [SCHEDULE_RECORD_ID]),
+          ],
+        } as unknown as JSONObject,
+      }),
+    );
+    fireEvent.click(screen.getByTestId("tool-import-start"));
+
+    const failed: HTMLElement = await screen.findByTestId(
+      `tool-import-report-item-${PRIMARY.key}`,
+      {},
+      { timeout: TOOL_IMPORT_POLL_INTERVAL_MS + WAIT.timeout },
+    );
+    expect(
+      within(failed).getByRole("link", { name: "Primary rota" }),
+    ).toHaveAttribute("href", expect.stringContaining(SCHEDULE_RECORD_ID));
   }, 40000);
 
   test("a ticked item that uses something left unticked says so, and Tick them too ticks it", async () => {

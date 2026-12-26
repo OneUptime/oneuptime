@@ -21,7 +21,7 @@ flowchart TB
 - **De sleutel wordt één keer gebruikt.** Hij wordt versleuteld bewaard zolang OneUptime uw account uitleest en verwijderd zodra het uitlezen klaar is, of het nu gelukt is of niet. Hij wordt nooit meer getoond en nooit in een log geschreven.
 - **OneUptime leest alleen.** Het roept alleen de API van incident.io aan, `api.incident.io`. Als incident.io vraagt om het rustiger aan te doen, wacht het en probeert het opnieuw.
 - **Er wordt niets aangemaakt voordat u de import start.** Het voorbeeld laat voor elk item zien of het nieuw is, al in OneUptime staat (en wordt gebruikt zoals het is), door een eerdere import is overgenomen, of waarom het niet kan worden overgenomen.
-- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het incident.io-ID. Voer de import opnieuw uit nadat u in incident.io personen of schema's hebt toegevoegd, en alleen de nieuwe worden aangemaakt.
+- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het incident.io-ID. Voer de import opnieuw uit nadat u in incident.io personen of schema's hebt toegevoegd, en alleen de nieuwe worden aangemaakt. Wat een eerdere import niet kon afmaken, wordt opnieuw aangeboden, en de import voegt toe wat ontbreekt.
 
 ## Voordat u begint
 

@@ -46,6 +46,42 @@ impl StepWaits {
     }
 }
 
+/// A wait as an escalation rule has it: whole minutes, at least one.
+pub fn whole_minutes(wait: f64) -> i64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let minutes = wait.round() as i64;
+    minutes.max(1)
+}
+
+/// Whether an import had step `index` wait `minutes`, and nobody has changed
+/// it since, when only some steps have a rule (`steps`: how long each waits in
+/// the tool, and whether it has one). What comes after the last rule was left
+/// out then, or the import stopped before it. The wait of the step alone counts
+/// as well: earlier versions lost what the steps they left out waited.
+pub fn is_wait_of_an_import(
+    steps: &[(f64, bool)],
+    is_repeated: bool,
+    index: usize,
+    minutes: i64,
+) -> bool {
+    let rules_end = (steps.iter())
+        .rposition(|(_, has_rule)| *has_rule)
+        .map_or(0, |last| last + 1);
+    let own = steps.get(index).map(|(wait, _)| *wait);
+    let with_what_was_left_out = (rules_end..=steps.len()).filter_map(|stopped_at| {
+        let steps: Vec<(f64, bool)> = steps
+            .iter()
+            .enumerate()
+            .map(|(step, (wait, has_rule))| (*wait, *has_rule || step >= stopped_at))
+            .collect();
+        let waits = StepWaits::new(&steps, is_repeated).of_steps;
+        waits.get(index).copied().flatten()
+    });
+    own.into_iter()
+        .chain(with_what_was_left_out)
+        .any(|wait| whole_minutes(wait) == minutes)
+}
+
 /// How many minutes the notes say that the first step waits in the tool.
 pub fn noted_first_wait(notes: &[ToolImportNote]) -> f64 {
     notes
@@ -109,6 +145,32 @@ mod tests {
             StepWaits::new(&steps, true).of_steps,
             vec![None, None, Some(3.0), Some(19.0)]
         );
+    }
+
+    #[test]
+    fn a_wait_that_an_import_gave_is_told_from_one_somebody_chose() {
+        let given = |steps: &[(f64, bool)], is_repeated: bool, index: usize| -> Vec<i64> {
+            (1..=60)
+                .filter(|minutes| is_wait_of_an_import(steps, is_repeated, index, *minutes))
+                .collect()
+        };
+        // The step in the middle was left out: its time went to the first, or was lost.
+        let steps = [(5.0, true), (10.0, false), (20.0, true)];
+        assert_eq!(given(&steps, false, 0), vec![5, 15]);
+        assert_eq!(given(&steps, false, 2), vec![20]);
+        // Nothing has a rule after the first: the import stopped there, or left some of it out.
+        let steps = [(5.0, true), (10.0, false), (20.0, false)];
+        assert_eq!(given(&steps, false, 0), vec![5, 15, 35]);
+        // The time of the first steps is waited again before the policy repeats.
+        let steps = [(3.0, false), (5.0, true), (10.0, false)];
+        assert_eq!(given(&steps, true, 1), vec![5, 18]);
+        assert_eq!(given(&steps, true, 0), vec![3]);
+        assert_eq!(given(&[], true, 0), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn a_rule_waits_whole_minutes() {
+        assert_eq!([0.0, 0.4, 2.5, 7.4].map(whole_minutes), [1, 1, 3, 7]);
     }
 
     #[test]
