@@ -273,7 +273,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
 
     // start_runbook_execution_in_pg on missing runbook -> Err
     assert!(start_runbook_execution_in_pg(
-        &pool,
+        (&pool, None),
         project_id,
         Uuid::new_v4(),
         Some(incident_id),

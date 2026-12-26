@@ -5,6 +5,7 @@ use chrono::SecondsFormat;
 use ou_db_pg::{find_table, InteractionProps, RecordChange};
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
+use ou_model_hooks::runbook_execution::record_run_started;
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
 use sqlx::{postgres::PgRow, PgPool};
 use std::time::Duration;
@@ -174,6 +175,8 @@ pub(super) async fn start_scheduled_runbook_execution(
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
+    let by_oneuptime = InteractionProps::root();
+    record_run_started(&deps.service, (exec_id, project_id), &by_oneuptime).await;
 
     if let Err(err) = enqueue_runbook_execution_job(&deps.pool, exec_id, now).await {
         tracing::error!(

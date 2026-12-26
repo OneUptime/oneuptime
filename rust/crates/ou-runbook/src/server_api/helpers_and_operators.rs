@@ -1,7 +1,9 @@
 //! Helper extractors, error mapping, and `/runbook/*` operator/webhook handlers.
 
 use super::*;
-use crate::engine::{EngineError, ManualStepAction, RunbookExecution, StartRunbookRequest};
+use crate::engine::{
+    person_of, EngineError, ManualStepAction, RunbookExecution, StartRunbookRequest,
+};
 use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
     RunbookInputsRefusal, RUNBOOK_INPUTS_MAX_BYTES,
@@ -28,6 +30,7 @@ use ou_model_hooks::runbook_access::{
     RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
     RUNBOOK_RUN_REFUSED_MESSAGE,
 };
+use ou_model_hooks::runbook_execution::run_started_by;
 use ou_security::http_guards::count_json_values;
 use ou_security::request_body::{media_type_of, read_body};
 use ou_security::{RateLimitGranularity, RequestBodyLimit};
@@ -64,7 +67,6 @@ pub(super) const RUNBOOK_EDIT_PERMISSIONS: &[&str] = &[
 ];
 
 pub(super) struct OperatorPrincipal {
-    pub(super) user_id: Uuid,
     /// The person who asks: none for an API key, whose runs and actions name no one, as Node's
     /// (`props.userId`).
     pub(super) person_id: Option<Uuid>,
@@ -74,6 +76,15 @@ pub(super) struct OperatorPrincipal {
     pub(super) can_manage_webhook: bool,
     /// Who they are to the database, when this server read it (`auth_resolver`).
     pub(super) props: Option<InteractionProps>,
+}
+
+impl OperatorPrincipal {
+    /// Whom the audit log names for what OneUptime does to a run because they asked for it
+    /// (Node's `OnBehalfOfProps`).
+    fn on_behalf_of(&self) -> InteractionProps {
+        let props = self.props.as_ref().map(InteractionProps::on_behalf_of);
+        props.unwrap_or_else(|| run_started_by(self.person_id))
+    }
 }
 
 pub(super) fn extract_operator_principal(
@@ -106,7 +117,6 @@ pub(super) fn extract_operator_principal(
         .any(|p| p.trim() == "runbook:manage-webhook");
 
     Ok(OperatorPrincipal {
-        user_id,
         person_id: Some(user_id),
         project_id,
         can_execute,
@@ -131,24 +141,17 @@ pub(super) fn principal_from_interaction_props(
         ));
     }
 
-    let user_id = props
-        .user_id
-        .as_deref()
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .or_else(|| {
-            props
-                .api_key_id
-                .as_deref()
-                .and_then(|s| Uuid::parse_str(s).ok())
-        })
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED_MESSAGE))?;
-
-    // An API key's requests name no person (`props.userId`).
-    let person_id = props
-        .user_id
-        .as_deref()
-        .filter(|_| props.user_type != UserType::Api && props.api_key_id.is_none())
-        .and_then(|s| Uuid::parse_str(s).ok());
+    let is_somebody = [&props.user_id, &props.api_key_id]
+        .into_iter()
+        .flatten()
+        .any(|id| Uuid::parse_str(id).is_ok());
+    if !is_somebody {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            AUTHENTICATION_REQUIRED_MESSAGE,
+        ));
+    }
+    let person_id = person_of(props);
 
     let project_id = props
         .tenant_id
@@ -166,7 +169,6 @@ pub(super) fn principal_from_interaction_props(
     if props.is_root || props.is_master_admin {
         let can_write = !props.is_read_only_credential;
         return Ok(OperatorPrincipal {
-            user_id,
             person_id,
             project_id,
             can_execute: can_write,
@@ -187,7 +189,6 @@ pub(super) fn principal_from_interaction_props(
     let can_manage_webhook = can_execute && holds(RUNBOOK_EDIT_PERMISSIONS);
 
     Ok(OperatorPrincipal {
-        user_id,
         person_id,
         project_id,
         can_execute,
@@ -763,11 +764,11 @@ pub(super) async fn handle_operator_run_runbook(
         }
     }
 
-    // `start_execution` writes the `RunbookExecution` row to PostgreSQL BEFORE
-    // enqueueing the 1-attempt `Runbook:Execute` job (#14460 Finding 7).
+    // The `RunbookExecution` row is written to PostgreSQL BEFORE the 1-attempt
+    // `Runbook:Execute` job is enqueued (#14460 Finding 7).
     match state
         .engine
-        .start_execution(
+        .start_execution_by(
             StartRunbookRequest {
                 runbook_id,
                 project_id: principal.project_id,
@@ -780,6 +781,7 @@ pub(super) async fn handle_operator_run_runbook(
                 scheduled_maintenance_id: linked.scheduled_maintenance,
                 triggered_by_user_id: principal.person_id,
             },
+            &principal.on_behalf_of(),
             Utc::now(),
         )
         .await
@@ -895,7 +897,7 @@ pub(super) async fn handle_manual_step_action(
             &step_id,
             action,
             None,
-            principal.person_id,
+            &principal.on_behalf_of(),
             note,
             Utc::now(),
         )
@@ -941,7 +943,7 @@ pub(super) async fn handle_cancel_execution(
         .cancel_execution(
             execution_id,
             principal.project_id,
-            principal.person_id,
+            &principal.on_behalf_of(),
             Utc::now(),
         )
         .await
@@ -1374,13 +1376,10 @@ pub(super) async fn handle_reset_webhook_secret(
             }
         }
     }
-    match state.engine.set_webhook_secret(
-        rb.id,
-        principal.project_id,
-        new_key,
-        Some(principal.user_id),
-        Utc::now(),
-    ) {
+    let kept = state
+        .engine
+        .set_webhook_secret(rb.id, principal.project_id, new_key);
+    match kept {
         Ok(key) => {
             record_webhook_secret_reset_audit(&state, &principal, &rb, had_secret_before).await;
             no_store_json(json!({ "secretKey": key }))

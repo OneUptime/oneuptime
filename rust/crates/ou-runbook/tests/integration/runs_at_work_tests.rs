@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::InteractionProps;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_runbook::engine::WorkerStepExecutor;
@@ -502,7 +503,7 @@ async fn a_run_cancelled_as_its_step_is_sent_leaves_no_job_to_take() -> TestResu
 
     let engine = server.state.engine();
     let cancelled = engine
-        .cancel_execution(run, project, None, Utc::now())
+        .cancel_execution(run, project, &InteractionProps::root(), Utc::now())
         .await?;
     assert_eq!(cancelled.status, RunbookExecutionStatus::Cancelled);
     sqlx::raw_sql("SELECT pg_advisory_unlock(16939)")

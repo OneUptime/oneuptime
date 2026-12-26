@@ -330,6 +330,7 @@ async fn start(
             trigger_details,
             triggered_by_user_id: None,
             inputs: rollback.inputs.clone().unwrap_or_default(),
+            records: Some(&services.db),
         },
         now,
     )
