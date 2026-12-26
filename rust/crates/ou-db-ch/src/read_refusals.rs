@@ -98,13 +98,14 @@ pub(crate) struct ReadBounds {
 
 impl ReadBounds {
     /// Those `sql` sets itself, which win, else the operator's `ceilings`
-    /// (`CLICKHOUSE_READ_MAX_*`).
+    /// (`CLICKHOUSE_READ_MAX_*`). 0 is no limit.
     pub(crate) fn of(sql: &str, ceilings: &[(&'static str, u64)]) -> Self {
         let bound = |setting: &str| {
-            setting_in(sql, setting).or_else(|| {
+            let limit = setting_in(sql, setting).or_else(|| {
                 let ceiling = ceilings.iter().find(|(name, _)| *name == setting);
                 ceiling.map(|(_, value)| *value)
-            })
+            });
+            limit.filter(|limit| *limit > 0)
         };
         Self {
             seconds: bound("max_execution_time"),
@@ -170,7 +171,7 @@ fn setting_in(sql: &str, setting: &str) -> Option<u64> {
     let digits = value
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(value.len());
-    value[..digits].parse().ok().filter(|limit| *limit > 0)
+    value[..digits].parse().ok()
 }
 
 /// The line that ClickHouse 25 and later write before an error, and after it,
@@ -311,8 +312,12 @@ mod tests {
             let name = HeaderName::from_static("x-clickhouse-summary");
             let headers = HeaderMap::from_iter([(name, value)]);
             assert_eq!(budget.stopped(&headers), has_stopped, "{summary}");
-            // Without a limit there is none to stop at.
-            assert!(!ReadBounds::default().stopped(&headers), "{summary}");
+            // Without a limit there is none to stop at, and a 0 of its own is none.
+            let unlimited = "SELECT 1 SETTINGS max_bytes_to_read = 0, max_rows_to_read = 0";
+            let ceilings = [("max_rows_to_read", 1), ("max_bytes_to_read", 1)];
+            let unlimited = ReadBounds::of(unlimited, &ceilings);
+            assert_eq!(unlimited, ReadBounds::default());
+            assert!(!unlimited.stopped(&headers), "{summary}");
         }
         assert!(!budget.stopped(&HeaderMap::new()));
         Ok(())

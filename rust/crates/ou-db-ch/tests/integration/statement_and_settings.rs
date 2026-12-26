@@ -137,7 +137,8 @@ fn settings_tiers_presets_and_sql_formatting() {
     assert!(exists.contains("max_execution_time = 45"));
     assert!(!exists.contains("max_rows_to_read"));
 
-    // Custom overrides, explicit 0 suppression, additional settings & invalid keys ignored
+    // Custom overrides, additional settings & invalid keys ignored. No limit to what is read is
+    // written as 0, as an operator's holds where a statement names none.
     let mut custom = QuerySettings::interactive()
         .with_projections(false)
         .with_bound_scan_memory(true)
@@ -152,7 +153,7 @@ fn settings_tiers_presets_and_sql_formatting() {
     custom.optimize_aggregation_in_order = Some(false);
     custom.optimize_move_to_prewhere = Some(false);
     let custom_sql = custom.to_sql_clause();
-    assert!(!custom_sql.contains("max_bytes_to_read"));
+    assert!(custom_sql.contains("max_bytes_to_read = 0"));
     assert!(custom_sql.contains("max_rows_to_read = 12345"));
     assert!(!custom_sql.contains("max_result_rows"));
     assert!(custom_sql.contains("max_threads = 8"));
