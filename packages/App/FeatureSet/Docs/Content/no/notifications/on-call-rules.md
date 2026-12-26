@@ -97,7 +97,7 @@ En alvorlighetsgrad som prosjektet ditt har arkivert, kommer etter de andre, mer
 
 ## Reglene du starter med
 
-Hver metode du verifiserer, får en regel på hvert kort på hver fane, sendt så snart du blir tilkalt. Påloggings-e-posten din har dem fra dagen du ble medlem, slik at en tilkalling alltid når deg. Verifiser et telefonnummer for SMS, så sender hver tilkalling deg også en SMS. Når prosjektet ditt har en standardrekkefølge, følger en metode du verifiserer den i stedet: se [Standardrekkefølgen](#standardrekkefølgen).
+Hver metode du verifiserer, får en regel på hvert kort på hver fane, sendt så snart du blir tilkalt. Påloggings-e-posten din har dem fra dagen du ble medlem, slik at en tilkalling alltid når deg. Verifiser et telefonnummer for SMS, så sender hver tilkalling deg også en SMS. En alvorlighetsgrad du har slått av med vilje, forblir slått av. Når prosjektet ditt har en standardrekkefølge, følger en metode du verifiserer den i stedet: se [Standardrekkefølgen](#standardrekkefølgen).
 
 Det er en trygg start, og som regel for mye. Kutt det ned til det hver alvorlighetsgrad fortjener:
 
@@ -167,7 +167,7 @@ En alvorlighetsgrad prosjektet legger til senere, får regler innen noen minutte
 En tilkalling som likevel ikke finner noen regel, sendes til de verifiserte metodene dine uansett, og du får en e-post om det; se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 :::details Slå av en alvorlighetsgrad med vilje
-API-et kan lagre en reservasjonsregel, med `isOptOut` satt og uten metode: da blir du ikke tilkalt i det hele tatt for den typen tilkalling og den alvorlighetsgraden, og ingenting trer inn i stedet. Raden viser **Dempet – varslinger er slått av for denne regelen**, og å slette den slår tilkallingene på igjen. En alvorlighetsgrad som legges til senere, blir også stum når hver regel du har på den fanen, er en reservasjon.
+API-et kan lagre en reservasjonsregel, med `isOptOut` satt og uten metode: da blir du ikke tilkalt i det hele tatt for den typen tilkalling og den alvorlighetsgraden, og ingenting trer inn i stedet. Raden viser **Dempet – varslinger er slått av for denne regelen**, og å slette den slår tilkallingene på igjen. Til du sletter den, får en metode du verifiserer senere, ingen regel der. En alvorlighetsgrad som legges til senere, blir også stum når hver regel du har på den fanen, er en reservasjon.
 :::
 
 :::details Slå av reserveløsningen for et helt prosjekt
