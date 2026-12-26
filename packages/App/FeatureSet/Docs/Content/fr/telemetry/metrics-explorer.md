@@ -121,7 +121,7 @@ L'onglet **Analyses** compte les métriques d'une plage de temps : **Métriques 
 
 Chaque heure, OneUptime parcourt les métriques que vos services ont envoyées dans la dernière heure à la recherche de celles qui enregistrent trop de valeurs, des histogrammes dont les buckets ne conviennent pas et des services chargés qui n'envoient aucune métrique pour leurs requêtes. Il enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
-OneUptime lit de près les 10 métriques pour lesquelles vos services ont envoyé le plus de points de données dans l'heure, chacune avec au moins 1 000 points, et enregistre quatre sortes de constats :
+Chaque heure, OneUptime lit en détail jusqu'à 10 des métriques pour lesquelles vos services ont envoyé au moins 1 000 points de données, et enregistre quatre sortes de constats :
 
 | Constat | Quand OneUptime l'enregistre | La pull request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime lit de près les 10 métriques pour lesquelles vos services ont envoy�
 | **Buckets d'histogramme incorrects** | L'une de ces métriques est un histogramme qui a enregistré 1 000 valeurs ou plus, dont 90 % ou plus sont tombées dans son plus petit bucket ou au-dessus du plus grand, ou il n'a aucun bucket, si bien que ses percentiles ne peuvent pas être distingués. | Donne à l'histogramme des buckets adaptés à ses valeurs, ou corrige son unité. |
 | **Métriques manquantes** | Un service a envoyé 1 000 spans ou plus dans l'heure et n'a jamais envoyé de métrique. | Ajoute en métriques le nombre de requêtes, les erreurs et la durée de ses opérations les plus actives. |
 | **Métriques de requêtes manquantes** | Un service a envoyé 1 000 spans ou plus dans l'heure, et des métriques, mais n'a jamais envoyé de métrique de requêtes pour les requêtes HTTP, les appels RPC ou les messages qu'il traite, comme `http.server.request.duration`. | Ajoute ces métriques de requêtes, avec l'instrumentation OpenTelemetry de son framework. |
+
+Quand davantage de métriques ont autant de points de données, les heures suivantes continuent avec celles lues il y a le plus longtemps, et une métrique qui n'a pas encore été lue passe en premier. Les métriques dont les noms ne diffèrent que par un identifiant sont lues comme une seule. **Métriques manquantes** et **Métriques de requêtes manquantes** sont enregistrées chacune pour trois services au plus par heure, et les heures suivantes continuent avec les autres.
 
 Un constat ne stocke jamais les valeurs d'un attribut : seulement le nom de l'attribut, le nombre de valeurs qu'il a prises et leur forme.
 

@@ -121,7 +121,7 @@ A aba **Insights** conta as métricas de um intervalo de tempo: **Métricas ativ
 
 A cada hora o OneUptime procura, nas métricas que seus serviços enviaram na última hora, as que registram valores demais, histogramas cujos buckets não se ajustam e serviços movimentados que não enviam métricas das suas requisições. Ele registra o que encontra como insights de IA, com as evidências. Em seguida, o OneUptime AI analisa cada um e abre um pull request para corrigi-lo quando a correção está ativada. Nada é mesclado: sua equipe revisa cada pull request.
 
-O OneUptime lê com atenção as 10 métricas para as quais seus serviços enviaram mais pontos de dados na hora, cada uma com pelo menos 1.000 deles, e registra quatro tipos de constatação:
+A cada hora, o OneUptime lê a fundo até 10 das métricas para as quais seus serviços enviaram pelo menos 1.000 pontos de dados, e registra quatro tipos de constatação:
 
 | Constatação | Quando o OneUptime a registra | O pull request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ O OneUptime lê com atenção as 10 métricas para as quais seus serviços envia
 | **Buckets de histograma incorretos** | Uma dessas métricas é um histograma que registrou 1.000 valores ou mais, e 90% ou mais deles caíram no seu menor bucket ou acima do maior, ou ele não tem buckets, então seus percentis não podem ser distinguidos. | Dá ao histograma buckets que se ajustam aos seus valores, ou corrige sua unidade. |
 | **Métricas ausentes** | Um serviço enviou 1.000 spans ou mais na hora e nunca enviou uma métrica. | Adiciona como métricas a contagem de requisições, os erros e a duração das suas operações mais movimentadas. |
 | **Métricas de requisições ausentes** | Um serviço enviou 1.000 spans ou mais na hora, e também métricas, mas nunca enviou uma métrica de requisições para as requisições HTTP, chamadas RPC ou mensagens que atende, como `http.server.request.duration`. | Adiciona essas métricas de requisições, com a instrumentação do OpenTelemetry do seu framework. |
+
+Quando mais métricas têm tantos pontos de dados, as horas seguintes continuam com as que foram lidas há mais tempo, e uma métrica que ainda não foi lida vem primeiro. Métricas cujos nomes diferem apenas em um ID são lidas como uma só. **Métricas ausentes** e **Métricas de requisições ausentes** são registradas, cada uma, para até três serviços por hora, e as horas seguintes continuam com os demais.
 
 Uma constatação nunca armazena os valores de um atributo: só o nome do atributo, quantos valores ele assumiu e como eles são.
 

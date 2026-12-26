@@ -1,5 +1,5 @@
 //! More services have a problem than an hourly look reads closely: they take turns, so that every
-//! one has its finding (#18822).
+//! one has its finding (#18822, #19181).
 
 use std::collections::BTreeSet;
 use std::time::Duration as StdDuration;
@@ -170,6 +170,100 @@ async fn ten_slow_services_have_their_finding_after_four_looks() -> TestResult {
             turns.clone().take(found_after).map(of_service).collect();
         expected.insert("known".to_string());
         assert_eq!(slow_operations(&pool, project_id).await?, expected);
+    }
+    Ok(())
+}
+
+/// Five services send traces and no metrics, and a look files three of them: the next one goes on
+/// with the others. What two hundred hosts send, each more than any service, takes no place of a
+/// service's metric.
+#[tokio::test]
+async fn the_look_at_metrics_comes_to_every_service_in_its_turn() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let hour = hour_of_metrics().await?;
+    let project_id = seed_lane_project(&pool, false, false).await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableMetricInsights" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let shop = seed_service(&pool, project_id, "shop").await?;
+    let mut services = Vec::new();
+    let mut spans = Vec::new();
+    for index in 0..5 {
+        let service_id = seed_service(&pool, project_id, &format!("worker-{index}")).await?;
+        services.push(service_id);
+        for span in 0..1050 - index * 10 {
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id,
+                trace_id: &Uuid::new_v4().simple().to_string(),
+                span_id: format!("root{span}"),
+                parent_span_id: None,
+                name: "run job",
+                kind: "SPAN_KIND_INTERNAL",
+                start: hour + Duration::seconds(60 + span * 3),
+                duration_ms: 20,
+                status_code: 1,
+                status_message: "",
+                events: json!([]),
+                attributes: json!({}),
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+    for (entity, name, attributes, points) in [
+        (
+            "concat('host-', toString(number % 201))".to_string(),
+            "system.cpu.time",
+            "map('cpu', toString(number % 8))",
+            201 * 1_300,
+        ),
+        (
+            format!("'{shop}'"),
+            "cart.items",
+            "map('user.id', toString(100000 + number))",
+            1_200,
+        ),
+    ] {
+        clickhouse
+            .execute(&format!(
+                "INSERT INTO MetricItemV3 (_id, createdAt, projectId, primaryEntityId, \
+                 retentionDate, name, metricPointType, attributes, value, time, timeUnixNano) \
+                 SELECT toString(generateUUIDv4()), now(), '{project_id}', {entity}, \
+                 toDateTime('2099-01-01 00:00:00'), '{name}', 'Gauge', {attributes}, 1, \
+                 toDateTime64({} + number % 3000, 9, 'UTC') AS at, \
+                 toUnixTimestamp64Nano(at) FROM numbers({points})",
+                hour.timestamp()
+            ))
+            .await?;
+    }
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse),
+        products(&pool, ""),
+        Some(Arc::new(LocalCacheBackend::new(100)) as Arc<dyn CacheBackend>),
+    )
+    .with_look_claims(Arc::new(EveryScanLooks));
+    for found_after in [3, 5] {
+        scanner.scan_all_projects(&never_out_of_time).await;
+        let found: Vec<String> =
+            sqlx::query_scalar(r#"SELECT fingerprint FROM "AIInsight" WHERE "projectId" = $1"#)
+                .bind(project_id)
+                .fetch_all(&pool)
+                .await?;
+        let found: BTreeSet<String> = found.into_iter().collect();
+        let mut expected: BTreeSet<String> = services[..found_after]
+            .iter()
+            .map(|id| format!("metric-missing-metrics:{id}"))
+            .collect();
+        expected.insert(format!(
+            "metric-high-cardinality:{shop}:attribute:cart.items"
+        ));
+        assert_eq!(found, expected);
     }
     Ok(())
 }

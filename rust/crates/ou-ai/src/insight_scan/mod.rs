@@ -22,8 +22,8 @@
 //! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
 //! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
 //! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`).
-//! An hourly look at profiles, traces or logs reads a few services closely, which take turns
-//! ([`turns`]).
+//! An hourly look at profiles, traces, logs or metrics reads a few services closely, which take
+//! turns ([`turns`]).
 //! Each detector runs as people's verdicts on what it filed tuned it
 //! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
 //! findings, not at all while they dismiss nearly all, and never again for a finding they dismissed

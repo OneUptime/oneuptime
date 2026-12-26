@@ -121,7 +121,7 @@ La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Mét
 
 Cada hora OneUptime revisa las métricas que sus servicios enviaron en la última hora en busca de las que registran demasiados valores, de histogramas cuyos buckets no encajan y de servicios con mucho tráfico que no envían métricas de sus solicitudes. Registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
-OneUptime lee con detalle las 10 métricas para las que sus servicios enviaron más puntos de datos en la hora, cada una con al menos 1,000 de ellos, y registra cuatro tipos de hallazgo:
+Cada hora, OneUptime lee a fondo hasta 10 de las métricas para las que sus servicios enviaron al menos 1,000 puntos de datos, y registra cuatro tipos de hallazgo:
 
 | Hallazgo | Cuándo lo registra OneUptime | La pull request |
 | --- | --- | --- |
@@ -129,6 +129,8 @@ OneUptime lee con detalle las 10 métricas para las que sus servicios enviaron m
 | **Buckets de histograma incorrectos** | Una de esas métricas es un histograma que registró 1,000 o más valores, y el 90 % o más cayó en su bucket más pequeño o por encima del más grande, o no tiene buckets, así que sus percentiles no se pueden distinguir. | Da al histograma buckets que encajan con sus valores, o corrige su unidad. |
 | **Métricas faltantes** | Un servicio envió 1,000 o más spans en la hora y nunca ha enviado una métrica. | Añade como métricas el número de solicitudes, los errores y la duración de sus operaciones más concurridas. |
 | **Métricas de solicitudes faltantes** | Un servicio envió 1,000 o más spans en la hora, y métricas, pero nunca ha enviado una métrica de solicitudes para las solicitudes HTTP, las llamadas RPC o los mensajes que atiende, como `http.server.request.duration`. | Añade esas métricas de solicitudes, con la instrumentación de OpenTelemetry de su framework. |
+
+Si más métricas tienen tantos puntos de datos, las horas siguientes continúan con las que llevan más tiempo sin leerse, y una métrica que aún no se ha leído va primero. Las métricas cuyos nombres solo se diferencian en un ID se leen como una sola. **Métricas faltantes** y **Métricas de solicitudes faltantes** se registran cada una para hasta tres servicios por hora, y las horas siguientes continúan con los demás.
 
 Un hallazgo nunca guarda los valores de un atributo: solo el nombre del atributo, cuántos valores tomó y cómo son.
 

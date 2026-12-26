@@ -5,13 +5,13 @@
 //!
 //! One look a project an hour, for all four kinds at once, so the same reads serve them:
 //!
-//! 1. every metric of the hour that ended last, from the hourly rollup the metric table keeps
-//!    (`MetricBaselineHourly`): each one's data points by metric and primary entity, and the
-//!    metric names with their ids collapsed - cheap whatever the project sends;
-//! 2. the ten busiest of them that are the project's own services' - not a host's, a cluster's
-//!    or a monitor's - read closely over that hour, by the metric table's own sort key: how many
-//!    values each attribute their code sets took, and what their data points are (a histogram's
-//!    buckets summed);
+//! 1. every metric the project's own services - not its hosts, clusters or monitors - sent in the
+//!    hour that ended last, from the hourly rollup the metric table keeps
+//!    (`MetricBaselineHourly`): each one's data points by metric and service, and the metric names
+//!    with their ids collapsed - cheap whatever the project sends;
+//! 2. ten of those with 1,000 data points or more, read closely over that hour, by the metric
+//!    table's own sort key: how many values each attribute their code sets took, and what their
+//!    data points are (a histogram's buckets summed);
 //! 3. the services that sent 1,000 or more spans in the hour and no data point of their own,
 //!    which the metric catalog (`MetricType`) is asked whether they ever sent a metric - with
 //!    their busiest operations;
@@ -19,7 +19,8 @@
 //!    of them a request metric, which the metric catalog is asked whether they ever sent one, and
 //!    a sample of whose entry spans says what they serve - with their busiest requests.
 //!
-//! The catalog is asked about 20 services a look at most for each of the two, the busiest first.
+//! The metrics and the services of each of the last three take turns ([`super::turns`]), so none
+//! is left out for good. The catalog is asked about 20 services a look at most for each of the two.
 //! Each part is read on its own: one that fails finds nothing, says why in the log, and leaves
 //! the others to find what they find. Missing metrics and missing request metrics are only looked
 //! for when the hour's metrics were read: without them, every service would seem to send none.
@@ -28,6 +29,7 @@
 //! detector: the services whose telemetry holds a company AI tool's private chats are left out.
 //! The lane's four detectors share the look ([`super::lane_look`]).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
@@ -56,23 +58,21 @@ use super::metric_insight::{
     METRIC_INSIGHT_IGNORED_ATTRIBUTE_PREFIXES, METRIC_INSIGHT_MAX_CATALOG_READS,
     METRIC_INSIGHT_MAX_FINDINGS_PER_SERVICE, METRIC_INSIGHT_MAX_MISSING_METRICS_SERVICES,
     METRIC_INSIGHT_MAX_MISSING_REQUEST_METRICS_SERVICES, METRIC_INSIGHT_MAX_NAME_PATTERNS,
-    METRIC_INSIGHT_MAX_SERVED_SPAN_READS, METRIC_INSIGHT_MIN_ATTRIBUTE_VALUES,
-    METRIC_INSIGHT_MIN_DATA_POINTS, METRIC_INSIGHT_MIN_NAME_VARIANTS,
-    METRIC_INSIGHT_MIN_SERVICE_SPANS, METRIC_INSIGHT_SENT_METRIC_NAMES,
-    METRIC_INSIGHT_SERVED_PROTOCOLS, METRIC_INSIGHT_SERVED_SPAN_SAMPLE_SIZE,
-    METRIC_INSIGHT_TOP_OPERATIONS, METRIC_INSIGHT_VALUE_SAMPLE_SIZE, METRIC_NAME_ID_PATTERN,
-    METRIC_NAME_ID_PLACEHOLDER, OTEL_METRIC_OVERFLOW_ATTRIBUTE,
+    METRIC_INSIGHT_MAX_SERVED_SPAN_READS, METRIC_INSIGHT_METRICS_READ,
+    METRIC_INSIGHT_MIN_ATTRIBUTE_VALUES, METRIC_INSIGHT_MIN_NAME_VARIANTS,
+    METRIC_INSIGHT_SENT_METRIC_NAMES, METRIC_INSIGHT_SERVED_PROTOCOLS,
+    METRIC_INSIGHT_SERVED_SPAN_SAMPLE_SIZE, METRIC_INSIGHT_TOP_OPERATIONS,
+    METRIC_INSIGHT_VALUE_SAMPLE_SIZE, METRIC_NAME_ID_PATTERN, METRIC_NAME_ID_PLACEHOLDER,
+    OTEL_METRIC_OVERFLOW_ATTRIBUTE,
 };
 use super::trace_insight::TraceInsightWindow;
 use super::traces::{ClickHouseTraceReads, ServiceSpanHealth, TraceReads};
+use super::turns::{turn_of, PastGate, Turns};
 use super::{clickhouse_time, DetectorContext, InsightCandidate};
+use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// The rows the hour's metrics are read in, busiest first (`METRIC_INSIGHT_MAX_VOLUME_ROWS`).
 pub const METRIC_INSIGHT_MAX_VOLUME_ROWS: usize = 5000;
-
-/// The metrics of the hour whose primary entities are asked whether they are the project's
-/// services: the busiest, enough to fill the close reads (`MAX_METRIC_ENTITIES_ASKED`).
-const MAX_METRIC_ENTITIES_ASKED: usize = 200;
 
 /// The most rows a close read returns (`INSIGHT_MAX_ROWS`).
 const INSIGHT_MAX_ROWS: u32 = 200;
@@ -126,20 +126,22 @@ pub trait MetricReads: Send + Sync {
     /// lower-cased.
     async fn restricted_service_ids(&self, project_id: Uuid) -> Result<HashSet<String>, String>;
 
-    /// Every metric of the hour by its primary entity, busiest first (`getHourlyMetricVolumes`).
+    /// Every metric these services sent in the hour, busiest first (`getHourlyMetricVolumes`).
     async fn hourly_metric_volumes(
         &self,
         project_id: Uuid,
         hour_start: DateTime<Utc>,
+        service_ids: &[String],
         limit: usize,
     ) -> Result<Vec<MetricVolumeReading>, String>;
 
-    /// The hour's metric names with their ids collapsed, by primary entity: the patterns that
-    /// cover enough names, the most names first (`getMetricNamePatterns`).
+    /// The names of the metrics these services sent in the hour, with their ids collapsed: the
+    /// patterns that cover enough names, the most names first (`getMetricNamePatterns`).
     async fn metric_name_patterns(
         &self,
         project_id: Uuid,
         hour_start: DateTime<Utc>,
+        service_ids: &[String],
         min_name_count: f64,
         limit: usize,
     ) -> Result<Vec<MetricNamePatternReading>, String>;
@@ -151,11 +153,10 @@ pub trait MetricReads: Send + Sync {
         window: MetricInsightWindow,
     ) -> Result<Vec<ServiceSpanHealth>, String>;
 
-    /// The services among these ids, by lower-cased id (`readServices`).
+    /// The project's services, by lower-cased id (`readServices`).
     async fn services(
         &self,
         project_id: Uuid,
-        service_ids: &[String],
     ) -> Result<HashMap<String, MetricServiceFacts>, String>;
 
     /// A few metrics over the window, by kind of data point (`getMetricShapes`).
@@ -415,24 +416,43 @@ pub fn to_missing_request_metrics_evidence(
     }
 }
 
-/// The findings of a look, at most two a service (`keep`).
+/// Whose turn a finding was found in: its metric's, or its service's.
+fn turn_of_evidence(evidence: &MetricInsightEvidence) -> String {
+    let name = evidence.metric_name.as_deref();
+    turn_of(
+        &evidence.service_id,
+        name.or(evidence.name_pattern.as_deref()),
+    )
+}
+
+/// The findings of a look, at most two new ones a service (`keep`).
 struct Kept<'a> {
     services: &'a HashMap<String, MetricServiceFacts>,
-    found_by_service: HashMap<String, usize>,
+    turns: &'a Turns,
+    new_by_service: HashMap<String, usize>,
     candidates: Vec<InsightCandidate>,
+    /// What the look read closely, and whether all it asked of it was answered.
+    read: HashMap<String, bool>,
 }
 
 impl Kept<'_> {
+    /// Keeps the finding. One past those a service may have is left for the next look: what it
+    /// was found in was not read, then.
     fn keep(&mut self, evidence: &MetricInsightEvidence) {
         let service_id = read_id(&evidence.service_id);
-        let found = self.found_by_service.get(&service_id).copied().unwrap_or(0);
         let Some(service) = self.services.get(&service_id) else {
             return;
         };
-        if found >= METRIC_INSIGHT_MAX_FINDINGS_PER_SERVICE {
-            return;
+        let turn = turn_of_evidence(evidence);
+        // Those that are known take no place of a new one, and are kept up to date.
+        if !self.turns.has_finding(&turn) {
+            let new = self.new_by_service.entry(service_id.clone()).or_default();
+            if *new >= METRIC_INSIGHT_MAX_FINDINGS_PER_SERVICE {
+                self.read.remove(&turn);
+                return;
+            }
+            *new += 1;
         }
-        self.found_by_service.insert(service_id.clone(), found + 1);
         let name = if service.name.is_empty() {
             "this service"
         } else {
@@ -443,9 +463,62 @@ impl Kept<'_> {
     }
 }
 
-/// `lookNow`: every finding of the four kinds, for the project's metrics now.
+/// The metrics that take turns, by their turn, and the turns in the metrics' order. Of those that
+/// share one, the busiest is read.
+fn metrics_by_turn(
+    metrics: Vec<MetricVolumeReading>,
+) -> (Vec<String>, HashMap<String, MetricVolumeReading>) {
+    let mut order = Vec::new();
+    let mut by_turn = HashMap::new();
+    for metric in metrics {
+        let turn = turn_of(&metric.service_id, Some(&metric.metric_name));
+        if let Entry::Vacant(free) = by_turn.entry(turn) {
+            order.push(free.key().clone());
+            free.insert(metric);
+        }
+    }
+    (order, by_turn)
+}
+
+/// The services that may be missing metrics, and those that may be missing request metrics: none
+/// where the hour's metrics or its spans were not read, as every service would seem to send none.
+fn services_to_ask_about(
+    volumes: Option<&[MetricVolumeReading]>,
+    patterns: Option<&[MetricNamePatternReading]>,
+    traffic: Option<&[ServiceSpanHealth]>,
+    service_ids: &HashSet<String>,
+    excluded: &HashSet<String>,
+) -> (
+    Vec<MetricServiceTraffic>,
+    Vec<MetricRequestMetricsCandidate>,
+) {
+    let (Some(volumes), Some(traffic)) = (volumes, traffic) else {
+        return (Vec::new(), Vec::new());
+    };
+    let traffic: Vec<MetricServiceTraffic> = traffic
+        .iter()
+        .map(|row| MetricServiceTraffic {
+            service_id: row.primary_entity_id.clone(),
+            span_count: row.span_count,
+            failed_span_count: row.failed_span_count,
+        })
+        .collect();
+    let named = patterns.unwrap_or_default();
+    let services_with_metrics: HashSet<String> = volumes
+        .iter()
+        .map(|reading| read_id(&reading.service_id))
+        .chain(named.iter().map(|reading| read_id(&reading.service_id)))
+        .collect();
+    (
+        pick_services_missing_metrics(&traffic, service_ids, &services_with_metrics, excluded),
+        pick_services_missing_request_metrics(&traffic, service_ids, volumes, excluded),
+    )
+}
+
+/// `lookNow`: every finding of the four kinds, in what has its turn of the project's metrics now.
 pub async fn look_at_metrics(
     reads: &dyn MetricReads,
+    turns: &mut Turns,
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Vec<InsightCandidate>, String> {
@@ -456,11 +529,25 @@ pub async fn look_at_metrics(
         .iter()
         .map(|id| read_id(id))
         .collect();
+    // Only the project's services are read: what its hosts send takes no service's place.
+    let mut services = reads.services(project_id).await?;
+    services.retain(|id, _| !excluded.contains(id));
+    if services.is_empty() {
+        return Ok(Vec::new());
+    }
+    let service_ids: HashSet<String> = services.keys().cloned().collect();
+    let mut asked: Vec<String> = service_ids.iter().cloned().collect();
+    asked.sort_unstable();
     let (volumes, patterns, traffic) = tokio::join!(
         read_part(
             project_id,
             "the hour's metrics",
-            reads.hourly_metric_volumes(project_id, window.start, METRIC_INSIGHT_MAX_VOLUME_ROWS)
+            reads.hourly_metric_volumes(
+                project_id,
+                window.start,
+                &asked,
+                METRIC_INSIGHT_MAX_VOLUME_ROWS
+            )
         ),
         read_part(
             project_id,
@@ -468,6 +555,7 @@ pub async fn look_at_metrics(
             reads.metric_name_patterns(
                 project_id,
                 window.start,
+                &asked,
                 METRIC_INSIGHT_MIN_NAME_VARIANTS,
                 METRIC_INSIGHT_MAX_NAME_PATTERNS
             )
@@ -478,113 +566,105 @@ pub async fn look_at_metrics(
             reads.service_span_health(project_id, window)
         ),
     );
+    let (volumes, patterns) = (volumes.as_deref(), patterns.as_deref());
 
-    // Only the project's services: a host's or a monitor's id is none.
-    let mut asked: Vec<String> = Vec::new();
-    let mut ask = |id: String| {
-        if !id.is_empty() && !asked.contains(&id) {
-            asked.push(id);
-        }
-    };
-    for volume in volumes
-        .iter()
-        .flatten()
-        .filter(|reading| reading.data_point_count >= METRIC_INSIGHT_MIN_DATA_POINTS)
-        .take(MAX_METRIC_ENTITIES_ASKED)
-    {
-        ask(read_id(&volume.service_id));
-    }
-    for pattern in patterns.iter().flatten() {
-        ask(read_id(&pattern.service_id));
-    }
-    for row in traffic.iter().flatten() {
-        if row.span_count >= METRIC_INSIGHT_MIN_SERVICE_SPANS {
-            ask(read_id(&row.primary_entity_id));
-        }
-    }
-    if asked.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let services = reads.services(project_id, &asked).await?;
-    let service_ids: HashSet<String> = services.keys().cloned().collect();
-    let mut kept = Kept {
-        services: &services,
-        found_by_service: HashMap::new(),
-        candidates: Vec::new(),
-    };
-
-    // The busiest metrics, read closely: by an attribute, then by buckets.
-    let metrics = pick_metrics_to_read(
-        volumes.as_deref().unwrap_or_default(),
+    // Whose turn it is, of the metrics to read closely and of the services to ask about.
+    let (order, by_turn) = metrics_by_turn(pick_metrics_to_read(
+        volumes.unwrap_or_default(),
+        &service_ids,
+        &excluded,
+    ));
+    let (without_metrics, without_request_metrics) = services_to_ask_about(
+        volumes,
+        patterns,
+        traffic.as_deref(),
         &service_ids,
         &excluded,
     );
-    for evidence in read_metrics(reads, project_id, window, &metrics).await {
+    let gates = [
+        PastGate {
+            services: order,
+            reads: METRIC_INSIGHT_METRICS_READ,
+        },
+        PastGate {
+            services: without_metrics
+                .iter()
+                .map(|traffic| traffic.service_id.clone())
+                .collect(),
+            reads: METRIC_INSIGHT_MAX_CATALOG_READS,
+        },
+        PastGate {
+            services: without_request_metrics
+                .iter()
+                .map(|candidate| candidate.traffic.service_id.clone())
+                .collect(),
+            reads: METRIC_INSIGHT_MAX_CATALOG_READS,
+        },
+    ];
+    let turn = turns.whose_turn(&gates);
+    let mut kept = Kept {
+        services: &services,
+        turns,
+        new_by_service: HashMap::new(),
+        candidates: Vec::new(),
+        read: HashMap::new(),
+    };
+
+    // The metrics read closely: by an attribute, then by buckets.
+    let metrics: Vec<MetricVolumeReading> = turn
+        .iter()
+        .filter_map(|turn| by_turn.get(turn).cloned())
+        .collect();
+    for evidence in read_metrics(reads, project_id, window, &metrics, &mut kept.read).await {
         kept.keep(&evidence);
     }
 
     // Metric names with ids in them.
-    for pattern in pick_exploded_name_patterns(
-        patterns.as_deref().unwrap_or_default(),
-        &service_ids,
-        &excluded,
-    ) {
+    for pattern in
+        pick_exploded_name_patterns(patterns.unwrap_or_default(), &service_ids, &excluded)
+    {
         kept.keep(&to_name_pattern_evidence(&pattern, window));
     }
 
-    // Busy services with no metrics - only once the hour's metrics were read.
-    if let (Some(volumes), Some(traffic)) = (volumes.as_deref(), traffic.as_deref()) {
-        let service_traffic: Vec<MetricServiceTraffic> = traffic
-            .iter()
-            .map(|row| MetricServiceTraffic {
-                service_id: row.primary_entity_id.clone(),
-                span_count: row.span_count,
-                failed_span_count: row.failed_span_count,
-            })
-            .collect();
-        let services_with_metrics: HashSet<String> = volumes
-            .iter()
-            .map(|reading| read_id(&reading.service_id))
-            .chain(
-                patterns
-                    .iter()
-                    .flatten()
-                    .map(|reading| read_id(&reading.service_id)),
-            )
-            .collect();
-        let missing = pick_services_missing_metrics(
-            &service_traffic,
-            &service_ids,
-            &services_with_metrics,
-            &excluded,
-        );
-        for evidence in read_missing_metrics(reads, project_id, window, &services, &missing).await {
-            kept.keep(&evidence);
-        }
-
-        // Busy services whose metrics hold none for the requests they handle.
-        let candidates = pick_services_missing_request_metrics(
-            &service_traffic,
-            &service_ids,
-            volumes,
-            &excluded,
-        );
-        for evidence in read_missing_request_metrics(
-            reads,
-            project_id,
-            window,
-            &services,
-            &candidates,
-            volumes.len() < METRIC_INSIGHT_MAX_VOLUME_ROWS,
-        )
-        .await
-        {
-            kept.keep(&evidence);
-        }
+    // Busy services with no metrics.
+    let asked: Vec<&MetricServiceTraffic> = turn
+        .iter()
+        .filter_map(|id| without_metrics.iter().find(|of| of.service_id == *id))
+        .collect();
+    let found = read_missing_metrics(reads, project_id, window, &services, &asked, &mut kept.read);
+    for evidence in found.await {
+        kept.keep(&evidence);
     }
 
-    Ok(kept.candidates)
+    // Busy services whose metrics hold none for the requests they handle.
+    let asked: Vec<&MetricRequestMetricsCandidate> = turn
+        .iter()
+        .filter_map(|id| {
+            let mut candidates = without_request_metrics.iter();
+            candidates.find(|candidate| candidate.traffic.service_id == *id)
+        })
+        .collect();
+    let is_read_whole =
+        volumes.is_some_and(|volumes| volumes.len() < METRIC_INSIGHT_MAX_VOLUME_ROWS);
+    let found = read_missing_request_metrics(
+        reads,
+        project_id,
+        window,
+        &services,
+        &asked,
+        is_read_whole,
+        &mut kept.read,
+    );
+    for evidence in found.await {
+        kept.keep(&evidence);
+    }
+
+    let Kept {
+        candidates, read, ..
+    } = kept;
+    let missed_a_gate = volumes.is_none() || traffic.is_none();
+    turns.note(now, &gates, &read, missed_a_gate);
+    Ok(candidates)
 }
 
 /// What a metric read closely holds (`readMetrics`'s `found`).
@@ -595,14 +675,15 @@ struct MetricFound<'a> {
     has_overflow: bool,
 }
 
-/// `readMetrics`: the busiest metrics read closely - each at most one finding, its attribute
-/// that took too many values first (it costs the most, and past the SDK's limit its numbers are
-/// wrong), else its buckets.
+/// `readMetrics`: the metrics read closely, noted in `read` - each at most one finding, its
+/// attribute that took too many values first (it costs the most, and past the SDK's limit its
+/// numbers are wrong), else its buckets.
 async fn read_metrics(
     reads: &dyn MetricReads,
     project_id: Uuid,
     window: MetricInsightWindow,
     metrics: &[MetricVolumeReading],
+    read: &mut HashMap<String, bool>,
 ) -> Vec<MetricInsightEvidence> {
     if metrics.is_empty() {
         return Vec::new();
@@ -632,6 +713,11 @@ async fn read_metrics(
             )
         ),
     );
+    let is_answered = shapes.is_some() && attributes.is_some();
+    read.extend(metrics.iter().map(|metric| {
+        let turn = turn_of(&metric.service_id, Some(&metric.metric_name));
+        (turn, is_answered)
+    }));
     let key_of = |key: &MetricSeriesKey| (key.metric_name.clone(), read_id(&key.service_id));
     let mut shapes_by_metric: HashMap<(String, String), Vec<MetricShapeReading>> = HashMap::new();
     for shape in shapes.unwrap_or_default() {
@@ -708,26 +794,27 @@ async fn read_metrics(
         .collect()
 }
 
-/// `readMissingMetrics`: the busy services that never sent a metric, with their busiest
-/// operations. Unknown is not "never": only a catalog that answers "none" files one.
+/// `readMissingMetrics`: the services of `traffic` that never sent a metric, with their busiest
+/// operations. Unknown is not "never": only a catalog that answers "none" files one. Those it
+/// was asked about are noted in `read`.
 async fn read_missing_metrics(
     reads: &dyn MetricReads,
     project_id: Uuid,
     window: MetricInsightWindow,
     services: &HashMap<String, MetricServiceFacts>,
-    traffic: &[MetricServiceTraffic],
+    traffic: &[&MetricServiceTraffic],
+    read: &mut HashMap<String, bool>,
 ) -> Vec<MetricInsightEvidence> {
     let mut found = Vec::new();
-    for (catalog_reads, traffic) in traffic.iter().enumerate() {
-        if found.len() >= METRIC_INSIGHT_MAX_MISSING_METRICS_SERVICES
-            || catalog_reads >= METRIC_INSIGHT_MAX_CATALOG_READS
-        {
+    for traffic in traffic {
+        if found.len() >= METRIC_INSIGHT_MAX_MISSING_METRICS_SERVICES {
             break;
         }
-        match reads
+        let has_sent = reads
             .has_ever_sent_metric(project_id, &traffic.service_id)
-            .await
-        {
+            .await;
+        read.insert(traffic.service_id.clone(), has_sent.is_ok());
+        match has_sent {
             Ok(false) => {}
             Ok(true) => continue,
             Err(error) => {
@@ -760,33 +847,34 @@ async fn read_missing_metrics(
     found
 }
 
-/// `readMissingRequestMetrics`: the busy services that send metrics, but never one for the
+/// `readMissingRequestMetrics`: the services of `candidates` that never sent a metric for the
 /// requests they handle - each asked of the catalog first, then, for the few it says never sent
 /// one, a sample of its entry spans says what it serves and its busiest requests are read. A
 /// service whose entry spans serve nothing the semantic conventions name a request metric for is
-/// passed by.
+/// passed by. Those the look came to are noted in `read`.
 async fn read_missing_request_metrics(
     reads: &dyn MetricReads,
     project_id: Uuid,
     window: MetricInsightWindow,
     services: &HashMap<String, MetricServiceFacts>,
-    candidates: &[MetricRequestMetricsCandidate],
+    candidates: &[&MetricRequestMetricsCandidate],
     is_metrics_read_whole: bool,
+    read: &mut HashMap<String, bool>,
 ) -> Vec<MetricInsightEvidence> {
     let mut found = Vec::new();
     let mut span_reads = 0;
-    for (catalog_reads, candidate) in candidates.iter().enumerate() {
+    for candidate in candidates {
         if found.len() >= METRIC_INSIGHT_MAX_MISSING_REQUEST_METRICS_SERVICES
             || span_reads >= METRIC_INSIGHT_MAX_SERVED_SPAN_READS
-            || catalog_reads >= METRIC_INSIGHT_MAX_CATALOG_READS
         {
             break;
         }
         let service_id = &candidate.traffic.service_id;
-        match reads
+        let has_sent = reads
             .has_ever_sent_request_metric(project_id, service_id)
-            .await
-        {
+            .await;
+        read.insert(service_id.clone(), has_sent.is_ok());
+        match has_sent {
             Ok(false) => {}
             Ok(true) => continue,
             Err(error) => {
@@ -806,6 +894,7 @@ async fn read_missing_request_metrics(
             ),
         )
         .await;
+        read.insert(service_id.clone(), served.is_some());
         let protocols = read_served_protocols(served.as_ref());
         if protocols.is_empty() {
             continue;
@@ -863,7 +952,12 @@ impl LaneLook for MetricLook {
             pool: ctx.pool,
             clickhouse,
         };
-        look_at_metrics(&reads, ctx.project_id, ctx.now).await
+        let mut turns = Turns::load(ctx, TelemetryAiLane::Metric).await?;
+        let found = look_at_metrics(&reads, &mut turns, ctx.project_id, ctx.now).await?;
+        if let Some(cache) = ctx.kept {
+            turns.keep(cache, ctx.project_id).await;
+        }
+        Ok(found)
     }
 }
 
@@ -1157,6 +1251,7 @@ impl MetricReads for ClickHouseMetricReads<'_> {
         &self,
         project_id: Uuid,
         hour_start: DateTime<Utc>,
+        service_ids: &[String],
         limit: usize,
     ) -> Result<Vec<MetricVolumeReading>, String> {
         let mut statement = Statement::new();
@@ -1165,6 +1260,8 @@ impl MetricReads for ClickHouseMetricReads<'_> {
             .push_param(ChParamType::String, project_id.to_string());
         push_hour_cell(&mut statement, hour_start);
         statement
+            .push_sql(" AND primaryEntityId IN ")
+            .push_text_in_list(service_ids, false)
             .push_sql(" GROUP BY name, primaryEntityId ORDER BY points DESC, name ASC, primaryEntityId ASC LIMIT ")
             .push_param(ChParamType::UInt64, limit.to_string());
         Ok(to_metric_volumes(
@@ -1176,6 +1273,7 @@ impl MetricReads for ClickHouseMetricReads<'_> {
         &self,
         project_id: Uuid,
         hour_start: DateTime<Utc>,
+        service_ids: &[String],
         min_name_count: f64,
         limit: usize,
     ) -> Result<Vec<MetricNamePatternReading>, String> {
@@ -1189,6 +1287,8 @@ impl MetricReads for ClickHouseMetricReads<'_> {
             .push_param(ChParamType::String, project_id.to_string());
         push_hour_cell(&mut statement, hour_start);
         statement
+            .push_sql(" AND primaryEntityId IN ")
+            .push_text_in_list(service_ids, false)
             .push_sql(" GROUP BY name, primaryEntityId) WHERE position(namePattern, ")
             .push_text_param(METRIC_NAME_ID_PLACEHOLDER, ParamOptions::plain())
             .push_sql(") > 0 GROUP BY primaryEntityId, namePattern HAVING nameCount >= ")
@@ -1222,25 +1322,12 @@ impl MetricReads for ClickHouseMetricReads<'_> {
     async fn services(
         &self,
         project_id: Uuid,
-        service_ids: &[String],
     ) -> Result<HashMap<String, MetricServiceFacts>, String> {
-        let mut ids: Vec<Uuid> = Vec::new();
-        for id in service_ids {
-            if let Ok(id) = Uuid::parse_str(&read_id(id)) {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-        }
-        if ids.is_empty() {
-            return Ok(HashMap::new());
-        }
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "telemetrySdkLanguage" FROM "Service"
-                WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
-        .bind(&ids)
         .fetch_all(self.pool)
         .await
         .map_err(|error| error.to_string())?;
@@ -1547,6 +1634,8 @@ mod tests {
 
     #[derive(Default)]
     struct Stub {
+        /// Services beside the known ones, by their ids.
+        more_services: Vec<String>,
         volumes: Vec<MetricVolumeReading>,
         patterns: Vec<MetricNamePatternReading>,
         traffic: Vec<ServiceSpanHealth>,
@@ -1580,22 +1669,28 @@ mod tests {
             &self,
             _project_id: Uuid,
             _hour_start: DateTime<Utc>,
+            service_ids: &[String],
             _limit: usize,
         ) -> Result<Vec<MetricVolumeReading>, String> {
             if self.broken_volumes {
                 return Err("too slow".to_string());
             }
-            Ok(self.volumes.clone())
+            let mut volumes = self.volumes.clone();
+            volumes.retain(|volume| service_ids.contains(&volume.service_id));
+            Ok(volumes)
         }
 
         async fn metric_name_patterns(
             &self,
             _project_id: Uuid,
             _hour_start: DateTime<Utc>,
+            service_ids: &[String],
             _min_name_count: f64,
             _limit: usize,
         ) -> Result<Vec<MetricNamePatternReading>, String> {
-            Ok(self.patterns.clone())
+            let mut patterns = self.patterns.clone();
+            patterns.retain(|pattern| service_ids.contains(&pattern.service_id));
+            Ok(patterns)
         }
 
         async fn service_span_health(
@@ -1609,7 +1704,6 @@ mod tests {
         async fn services(
             &self,
             _project_id: Uuid,
-            service_ids: &[String],
         ) -> Result<HashMap<String, MetricServiceFacts>, String> {
             let known = [
                 (CHECKOUT, "checkout", "nodejs"),
@@ -1617,16 +1711,17 @@ mod tests {
                 (EDGE, "edge", "go"),
                 (PRIVATE, "private", ""),
             ];
+            let more = self.more_services.iter().map(|id| (id.as_str(), "", ""));
             Ok(known
-                .iter()
-                .filter(|(id, _, _)| service_ids.iter().any(|asked| asked == id))
+                .into_iter()
+                .chain(more)
                 .map(|(id, name, language)| {
                     (
-                        (*id).to_string(),
+                        id.to_string(),
                         MetricServiceFacts {
-                            id: (*id).to_string(),
-                            name: (*name).to_string(),
-                            sdk_language: (*language).to_string(),
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            sdk_language: language.to_string(),
                         },
                     )
                 })
@@ -1640,18 +1735,22 @@ mod tests {
             metrics: &[MetricSeriesKey],
         ) -> Result<Vec<MetricShapeRow>, String> {
             self.note(format!("shapes:{}", metrics.len()));
-            Ok(self.shapes.clone())
+            let mut shapes = self.shapes.clone();
+            shapes.retain(|shape| metrics.contains(&shape.key));
+            Ok(shapes)
         }
 
         async fn metric_attribute_cardinality(
             &self,
             _project_id: Uuid,
             _window: MetricInsightWindow,
-            _metrics: &[MetricSeriesKey],
+            metrics: &[MetricSeriesKey],
             _min_value_count: f64,
             _sample_size: usize,
         ) -> Result<Vec<MetricAttributeCardinalityRow>, String> {
-            Ok(self.attributes.clone())
+            let mut attributes = self.attributes.clone();
+            attributes.retain(|attribute| metrics.contains(&attribute.key));
+            Ok(attributes)
         }
 
         async fn metric_units(
@@ -1737,6 +1836,42 @@ mod tests {
         "2026-12-18T10:05:00Z"
             .parse::<DateTime<Utc>>()
             .unwrap_or_default()
+    }
+
+    /// One look, of a project no look has come to.
+    async fn first_look(reads: &Stub) -> Result<Vec<InsightCandidate>, String> {
+        let mut turns = Turns::new(TelemetryAiLane::Metric);
+        look_at_metrics(reads, &mut turns, Uuid::nil(), now()).await
+    }
+
+    /// What each of `count` hourly looks files, by fingerprint.
+    async fn looks(reads: &Stub, count: i64) -> Result<Vec<Vec<String>>, String> {
+        let mut turns = Turns::new(TelemetryAiLane::Metric);
+        let mut looks = Vec::new();
+        for hour in 0..count {
+            let at = now() + chrono::Duration::hours(hour);
+            let found = look_at_metrics(reads, &mut turns, Uuid::nil(), at).await?;
+            looks.push(found.into_iter().map(|found| found.fingerprint).collect());
+        }
+        Ok(looks)
+    }
+
+    /// The ids of `count` services.
+    fn services(count: u128) -> Vec<String> {
+        let id = |index: u128| Uuid::from_u128(0x100 + index).to_string();
+        (0..count).map(id).collect()
+    }
+
+    /// An attribute of the metric that takes too many values.
+    fn too_many_values(name: &str, service: &str) -> MetricAttributeCardinalityRow {
+        MetricAttributeCardinalityRow {
+            key: key(name, service),
+            reading: MetricAttributeReading {
+                key: "user.id".to_string(),
+                value_count: 12_000.0,
+                sample_values: vec!["1001".to_string()],
+            },
+        }
     }
 
     fn stub() -> Stub {
@@ -1829,7 +1964,7 @@ mod tests {
     #[tokio::test]
     async fn one_look_files_the_four_kinds_of_the_project_own_services() -> TestResult {
         let reads = stub();
-        let found = look_at_metrics(&reads, Uuid::nil(), now()).await?;
+        let found = first_look(&reads).await?;
         let titles: Vec<(&str, &str)> = found
             .iter()
             .map(|candidate| (candidate.insight_type, candidate.title.as_str()))
@@ -1934,7 +2069,7 @@ mod tests {
             data_point_count: 800.0,
         });
         reads.broken_catalog.insert(EDGE.to_string());
-        let found = look_at_metrics(&reads, Uuid::nil(), now()).await?;
+        let found = first_look(&reads).await?;
         let checkout = found
             .iter()
             .filter(|candidate| candidate.fingerprint.contains(CHECKOUT))
@@ -1951,7 +2086,7 @@ mod tests {
     async fn without_the_hour_s_metrics_no_service_seems_to_send_none() -> TestResult {
         let mut reads = stub();
         reads.broken_volumes = true;
-        let found = look_at_metrics(&reads, Uuid::nil(), now()).await?;
+        let found = first_look(&reads).await?;
         let kinds: Vec<&str> = found
             .iter()
             .map(|candidate| candidate.insight_type)
@@ -1963,6 +2098,124 @@ mod tests {
             .lock()
             .iter()
             .all(|read| !read.starts_with("catalog:")));
+        Ok(())
+    }
+
+    /// A look reads ten metrics closely: the next one goes on with the others, and then with
+    /// those read longest ago.
+    #[tokio::test]
+    async fn every_metric_is_read_in_its_turn() -> TestResult {
+        let ids = services(14);
+        let reads = Stub {
+            volumes: ids
+                .iter()
+                .zip(1..)
+                .map(|(id, place)| volume("requests", id, 90_000.0 - f64::from(place)))
+                .collect(),
+            attributes: ids
+                .iter()
+                .map(|id| too_many_values("requests", id))
+                .collect(),
+            more_services: ids.clone(),
+            ..Stub::default()
+        };
+        let of = |id: &String| format!("metric-high-cardinality:{id}:attribute:requests");
+        let first: Vec<String> = ids[..10].iter().map(of).collect();
+        let second: Vec<String> = ids[10..].iter().chain(&ids[..6]).map(of).collect();
+        assert_eq!(looks(&reads, 2).await?, [first, second]);
+        Ok(())
+    }
+
+    /// A service keeps two new findings a look: a third metric's comes first on the next.
+    #[tokio::test]
+    async fn a_third_metric_of_a_service_comes_first_on_the_next_look() -> TestResult {
+        let names = ["cart.items", "cart.price", "cart.weight"];
+        let reads = Stub {
+            volumes: names
+                .into_iter()
+                .zip(1..)
+                .map(|(name, place)| volume(name, CHECKOUT, 90_000.0 - f64::from(place)))
+                .collect(),
+            attributes: names.map(|name| too_many_values(name, CHECKOUT)).into(),
+            ..Stub::default()
+        };
+        let of = |name: &str| format!("metric-high-cardinality:{CHECKOUT}:attribute:{name}");
+        let [items, price, weight] = names.map(of);
+        assert_eq!(
+            looks(&reads, 2).await?,
+            [vec![items.clone(), price], vec![weight, items]]
+        );
+        Ok(())
+    }
+
+    /// Metrics named for each job, new ones every hour, are one that is read: they take no place
+    /// of the others.
+    #[tokio::test]
+    async fn metrics_named_with_an_id_take_one_turn_together() -> TestResult {
+        let jobs = (0..30).map(|job| volume(&format!("job.{}.size", 1041 + job), PAYMENTS, 9e4));
+        let reads = Stub {
+            volumes: jobs.chain([volume("requests", CHECKOUT, 2e3)]).collect(),
+            attributes: vec![too_many_values("requests", CHECKOUT)],
+            ..Stub::default()
+        };
+        assert_eq!(first_look(&reads).await?.len(), 1);
+        assert_eq!(reads.read.lock().clone(), ["shapes:2"]);
+        Ok(())
+    }
+
+    /// A look files three services without metrics and asks the catalog about twenty: the next
+    /// ones go on with the others.
+    #[tokio::test]
+    async fn every_service_without_metrics_has_its_finding_in_its_turn() -> TestResult {
+        let ids = services(30);
+        // Twenty that sent metrics before, busier than the ten that never did.
+        let (before, never) = ids.split_at(20);
+        let busy = |ids: &[String], spans: f64| -> Vec<ServiceSpanHealth> {
+            ids.iter().map(|id| health(id, spans, 0.0)).collect()
+        };
+        let mut reads = Stub {
+            traffic: busy(before, 9_000.0),
+            sent_metrics: before.iter().cloned().collect(),
+            more_services: ids.clone(),
+            ..Stub::default()
+        };
+        reads.traffic.extend(busy(never, 5_000.0));
+        let of = |ids: &[String]| -> Vec<String> {
+            let of = |id: &String| format!("metric-missing-metrics:{id}");
+            ids.iter().map(of).collect()
+        };
+        let [first, second, third] = [0, 3, 6].map(|from| of(&never[from..from + 3]));
+        let found = looks(&reads, 5).await?;
+        assert_eq!(found, [Vec::new(), first, second, third, of(&never[9..])]);
+        Ok(())
+    }
+
+    /// The entry spans of six services are read a look: those that serve no request a metric is
+    /// named for leave the next look to the others.
+    #[tokio::test]
+    async fn a_service_that_serves_no_requests_hides_no_other() -> TestResult {
+        let ids = services(8);
+        let mut reads = Stub {
+            volumes: ids
+                .iter()
+                .map(|id| volume("queue.depth", id, 100.0))
+                .collect(),
+            traffic: ids
+                .iter()
+                .zip(1..)
+                .map(|(id, place)| health(id, 9_000.0 - f64::from(place), 0.0))
+                .collect(),
+            more_services: ids.clone(),
+            ..Stub::default()
+        };
+        let serves = MetricServedSpansReading {
+            sampled_span_count: 1000.0,
+            http_server_span_count: 600.0,
+            ..MetricServedSpansReading::default()
+        };
+        reads.served.insert(ids[7].clone(), serves);
+        let found = format!("metric-missing-request-metrics:{}", ids[7]);
+        assert_eq!(looks(&reads, 2).await?, [vec![], vec![found]]);
         Ok(())
     }
 
