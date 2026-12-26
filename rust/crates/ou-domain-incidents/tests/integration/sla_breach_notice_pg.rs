@@ -446,6 +446,44 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     Ok(())
 }
 
+/// The versions before this one looked no more at an SLA once its response was late. After an
+/// update such an incident shows the resolution deadline it missed too, and its owner is told of
+/// it only when it passed within the last day.
+#[tokio::test]
+async fn a_resolution_deadline_missed_days_ago_is_shown_and_told_to_nobody() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { incident, .. } = seed(pool, json!({})).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+
+    for (hours_ago, owners_told) in [(24 * 20, 0), (25, 0), (23, 1)] {
+        sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "status" = 'Response Breached', "slaStartedAt" = NOW() - INTERVAL '30 days',
+                   "responseDeadline" = NOW() - INTERVAL '29 days',
+                   "resolutionDeadline" = NOW() - make_interval(hours => $2)
+               WHERE "incidentId" = $1"#,
+        )
+        .bind(incident)
+        .bind(hours_ago)
+        .execute(pool)
+        .await?;
+        run(&deps, JOB).await?;
+        assert_eq!(
+            sla(pool, incident).await?.0,
+            "Resolution Breached",
+            "{hours_ago} hours ago"
+        );
+        let told = tell_owners(&deps).await?;
+        assert_eq!(told, (owners_told, vec![]), "{hours_ago} hours ago");
+        let emails = std::mem::take(&mut *mailbox.sent.lock());
+        assert_eq!(emails.len() as u64, owners_told, "{hours_ago} hours ago");
+    }
+    Ok(())
+}
+
 /// What the notice takes cannot be read for a moment: the incident shows the missed deadline all
 /// the same, and Ana is told of it by the next try, once.
 #[tokio::test]
