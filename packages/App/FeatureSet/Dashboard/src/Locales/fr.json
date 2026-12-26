@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Processeurs de pipeline de journaux",
   "Log Pipelines": "Pipelines de journaux",
   "Log Query": "Requête de journaux",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Règle d'enregistrement de journaux",
+  "Log Recording Rules": "Règles d'enregistrement de journaux",
   "Log Records": "Enregistrements de journal",
   "Log Saved View": "Vue enregistrée de journaux",
   "Log Saved Views": "Vues enregistrées de journaux",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Ports sur lesquels cette sonde ne peut pas écouter",
   "Syslog, TCP port {{port}}": "Syslog, port TCP {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, port UDP {{port}}",
-  "The probe's system gave this reason: {{code}}.": "Le système de la sonde a donné cette raison : {{code}}."
+  "The probe's system gave this reason: {{code}}.": "Le système de la sonde a donné cette raison : {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Une autre règle d'enregistrement de ce projet utilise déjà le nom de métrique de sortie {{metric}}. Donnez-en un autre à cette règle, pour que les valeurs des deux règles ne se mélangent pas.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Plusieurs règles d'enregistrement écrivent {{metric}}, donc leurs valeurs se mélangent dans tous les graphiques : {{rules}}. Donnez à chacune son propre nom de métrique de sortie.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "La {{kind}} \"{{rule}}\" utilise déjà le nom de métrique de sortie {{metric}}. Donnez-en un autre à cette règle, pour que les valeurs des deux règles ne se mélangent pas.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "日誌管道處理器",
   "Log Pipelines": "日誌管道",
   "Log Query": "日誌查詢",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "日誌記錄規則",
+  "Log Recording Rules": "日誌記錄規則",
   "Log Records": "記錄項目",
   "Log Saved View": "日誌已儲存檢視",
   "Log Saved Views": "日誌已儲存檢視",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "此探測器無法接聽的連接埠",
   "Syslog, TCP port {{port}}": "Syslog，TCP 連接埠 {{port}}",
   "Syslog, UDP port {{port}}": "Syslog，UDP 連接埠 {{port}}",
-  "The probe's system gave this reason: {{code}}.": "探測器的系統給出的原因：{{code}}。"
+  "The probe's system gave this reason: {{code}}.": "探測器的系統給出的原因：{{code}}。",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "此專案中的另一條記錄規則已在使用輸出指標名稱 {{metric}}。請為此規則指定另一個輸出指標名稱，以免兩條規則的數值混在一起。",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "多條記錄規則都寫入 {{metric}}，因此它們的數值會在所有圖表中混在一起：{{rules}}。請為每條規則指定各自的輸出指標名稱。",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}}「{{rule}}」已在使用輸出指標名稱 {{metric}}。請為此規則指定另一個輸出指標名稱，以免兩條規則的數值混在一起。",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

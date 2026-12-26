@@ -47,7 +47,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - Metric and trace recording rules: the Output Metric Name is made from
  *     the rule's name the same way on Create - one page, the name and the
  *     definition - and stays an ordinary field on Edit, where a rule's
- *     output can still be renamed.
+ *     output can still be renamed. A name another rule has, which the
+ *     server refuses, is said under it on both (#18721).
  */
 
 configure({ asyncUtilTimeout: 15000 });
@@ -191,7 +192,11 @@ import ScheduledMaintenanceMeasurement from "../../../Models/DatabaseModels/Sche
 import MetricRecordingRule from "../../../Models/DatabaseModels/MetricRecordingRule";
 import TraceRecordingRule from "../../../Models/DatabaseModels/TraceRecordingRule";
 import LogRecordingRule from "../../../Models/DatabaseModels/LogRecordingRule";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import Route from "../../../Types/API/Route";
+import { getRefusalText } from "../../../Types/Exception/RefusalWithValues";
+import { OUTPUT_METRIC_NAME_TAKEN_REFUSAL } from "../../../Types/Metrics/RecordingRuleOutputMetricName";
+import escapeRegExp from "../../../Utils/RegExpEscape";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
 
@@ -474,6 +479,32 @@ const RECORDING_RULE_PAGES: Array<RecordingRulePage> = [
   },
 ];
 
+const TAKEN_NAME: string = "http.server.error_rate";
+
+// What the server answers when another rule of the project has the name.
+const NAME_IS_TAKEN: string = getRefusalText(OUTPUT_METRIC_NAME_TAKEN_REFUSAL, {
+  kind: "log recording rule",
+  rule: "HTTP errors",
+  metric: TAKEN_NAME,
+});
+
+function refuseTheName(): void {
+  createOrUpdateMock.mockImplementation((() => {
+    return Promise.reject(
+      new HTTPErrorResponse(400, { message: NAME_IS_TAKEN }, {}),
+    );
+  }) as never);
+}
+
+// Said once, and by the field: its text box is described by the message, after its own words.
+async function expectSaidUnderTheField(): Promise<void> {
+  expect(await within(form()).findByText(NAME_IS_TAKEN)).toBeInTheDocument();
+  expect(within(form()).getAllByText(NAME_IS_TAKEN)).toHaveLength(1);
+  expect(
+    within(form()).getByRole("textbox", { name: /^Output Metric Name/ }),
+  ).toHaveAccessibleDescription(new RegExp(`${escapeRegExp(NAME_IS_TAKEN)}$`));
+}
+
 describe.each(RECORDING_RULE_PAGES)("$label", (entry: RecordingRulePage) => {
   test("Create makes the output metric name from the rule's name", async () => {
     const user: UserEvent = await renderPage(entry.page, "create");
@@ -538,5 +569,55 @@ describe.each(RECORDING_RULE_PAGES)("$label", (entry: RecordingRulePage) => {
       }),
     ).toHaveValue("http.server.error_rate");
     expect(within(form()).queryByTestId("generated-key-field")).toBeNull();
+  });
+
+  test("Create says under a typed name which rule has it already", async () => {
+    refuseTheName();
+
+    const user: UserEvent = await renderPage(entry.page, "create");
+
+    await user.type(
+      await within(form()).findByRole("textbox", { name: /^Name/ }),
+      "HTTP 5xx error rate",
+    );
+    await user.click(within(form()).getByTestId("generated-key-field-edit"));
+    await user.clear(within(form()).getByTestId("generated-key-field-input"));
+    await user.type(
+      within(form()).getByTestId("generated-key-field-input"),
+      TAKEN_NAME,
+    );
+    await entry.completeDefinition(user);
+    await user.click(within(form()).getByRole("button", { name: "Create" }));
+
+    await expectSaidUnderTheField();
+    expect(savedModel()["outputMetricName"]).toBe(TAKEN_NAME);
+  });
+
+  test("Edit says under a new name which rule has it already", async () => {
+    refuseTheName();
+    getItemMock.mockImplementation((() => {
+      return Promise.resolve(
+        Object.assign(entry.existing(), {
+          _id: RECORD_ID,
+          name: "HTTP 5xx error rate",
+          outputMetricName: "http_5xx_error_rate",
+          isEnabled: true,
+        }),
+      );
+    }) as never);
+
+    const user: UserEvent = await renderPage(entry.page, "edit");
+    const name: HTMLElement = await within(form()).findByRole("textbox", {
+      name: /^Output Metric Name/,
+    });
+
+    await user.clear(name);
+    await user.type(name, TAKEN_NAME);
+    await entry.completeDefinition(user);
+    await user.click(
+      within(form()).getByRole("button", { name: "Save Changes" }),
+    );
+
+    await expectSaidUnderTheField();
   });
 });

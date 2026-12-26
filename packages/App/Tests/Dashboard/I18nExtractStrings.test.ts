@@ -1712,6 +1712,8 @@ describe("the real source roots", () => {
       "keys packages/Common/Types/Team/TeamComplianceFindings.ts",
       // Why a team or a label may not take a name: another one of the project has it (#9674).
       "keys packages/Common/Types/Database/UniqueName.ts",
+      // Why a recording rule may not have an output metric name: another rule has it (#18721).
+      "keys packages/Common/Types/Metrics/RecordingRuleOutputMetricName.ts",
       // What a picker says of records that share a name: a twin's pill and its day (#10064, #10314).
       "keys packages/Common/Types/Database/SharedNameMarks.ts",
       // What escalating a page did, as the Escalate dialog and the page's call say it (#11066).

@@ -10,7 +10,6 @@ use crate::js;
 use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
-use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     relation_id, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -22,7 +21,6 @@ use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -32,9 +30,11 @@ mod custom_field_mapping;
 mod custom_field_value_validator;
 mod incoming_request_secret;
 mod inventory_item;
+mod key_from_name;
 mod measurements;
 mod network_device_role;
 mod on_call_rule;
+mod recording_rule;
 mod user_notification_rule;
 mod validations_and_guards;
 
@@ -57,6 +57,7 @@ use measurements::{MeasurementHooks, MEASUREMENT_SPECS};
 use network_device_role::NetworkDeviceRoleHooks;
 pub use network_device_role::NETWORK_DEVICE_ROLE_ICONS;
 use on_call_rule::{OnCallRuleHooks, OnCallRuleKind};
+use recording_rule::RecordingRuleHooks;
 use user_notification_rule::UserNotificationRuleHooks;
 use validations_and_guards::{
     BlockedEmailDomains, CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks,
@@ -319,26 +320,6 @@ fn generate_random_hex_secret() -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill(&mut bytes);
     hex::encode(bytes)
-}
-
-fn snake_case_metric_name(raw: &str, max_len: usize) -> String {
-    let mut out = String::new();
-    let mut prev_sep = false;
-    for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if !prev_sep && !out.is_empty() {
-            out.push('_');
-            prev_sep = true;
-        }
-    }
-    let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() {
-        format!("metric_{}", &Uuid::new_v4().simple().to_string()[..8])
-    } else {
-        trimmed.chars().take(max_len).collect()
-    }
 }
 
 /// Checks whether `value` is a repository-shipped placeholder key (`ComponentKeyWrite.ts`).
@@ -854,89 +835,6 @@ impl ModelHooks for CustomNotificationChannelHooks {
     }
 }
 
-#[derive(Debug, Default)]
-struct RecordingRuleHooks;
-
-#[async_trait]
-impl ModelHooks for RecordingRuleHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("outputMetricName")) {
-            let name = extract_str(create_by.data.get("name")).unwrap_or_default();
-            let project_id = create_by
-                .data
-                .get("projectId")
-                .and_then(relation_id::read)
-                .or_else(|| create_by.props.normalized_tenant_id());
-            let taken = recording_rule_output_names(ctx, project_id).await?;
-            create_by.data.insert(
-                "outputMetricName".to_string(),
-                Value::String(unused_output_metric_name(&name, &taken)),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-/// `RECORDING_RULE_OUTPUT_METRIC_NAME_MAX_LENGTH`.
-const RECORDING_RULE_OUTPUT_NAME_LENGTH: usize = 64;
-
-/// The metric a rule named `rule_name` writes when it names none (`generateOutputMetricName`):
-/// its name's, or the first of `name_2`, `name_3`... no other rule of the project writes. Two
-/// rules writing one metric would mix their data.
-fn unused_output_metric_name(rule_name: &str, taken: &HashSet<String>) -> String {
-    let made = snake_case_metric_name(rule_name, RECORDING_RULE_OUTPUT_NAME_LENGTH);
-    if !taken.contains(&made) {
-        return made;
-    }
-    let mut number = 2usize;
-    loop {
-        let suffix = format!("_{number}");
-        let start: String = made
-            .chars()
-            .take(RECORDING_RULE_OUTPUT_NAME_LENGTH - suffix.len())
-            .collect();
-        let candidate = format!("{}{suffix}", start.trim_end_matches('_'));
-        if !taken.contains(&candidate) {
-            return candidate;
-        }
-        number += 1;
-    }
-}
-
-/// Every metric the project's metric, log and trace recording rules write
-/// (`getOutputMetricNamesInProject`), read as OneUptime: a made name must not be one of a rule its
-/// creator may not see.
-async fn recording_rule_output_names(
-    ctx: HookContext<'_>,
-    project_id: Option<String>,
-) -> Result<HashSet<String>, DbError> {
-    let mut names = HashSet::new();
-    let Some(project_id) = project_id else {
-        return Ok(names);
-    };
-    let mut root = InteractionProps::root();
-    root.ignore_hooks = true;
-    let select = Map::from_iter([("outputMetricName".to_string(), Value::Bool(true))]);
-    for table in RECORDING_RULE_TABLES.iter().copied().filter_map(find_table) {
-        let query = Map::from_iter([("projectId".to_string(), Value::String(project_id.clone()))]);
-        let found = ctx
-            .service
-            .find_by(table, query, Some(&select), None, 0, 10_000, &root, false)
-            .await?;
-        names.extend(
-            found
-                .rows
-                .iter()
-                .filter_map(|row| extract_str(row.get("outputMetricName"))),
-        );
-    }
-    Ok(names)
-}
-
 // ============================================================================
 // Part B: Custom fields that copy a monitor's field
 // ============================================================================
@@ -1010,6 +908,7 @@ impl ModelHooks for CustomFieldMappingHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::metadata::find_table;
     use serde_json::json;
 
     #[test]
@@ -1280,30 +1179,11 @@ mod tests {
 
         assert_eq!(generate_random_hex_secret().len(), 64);
 
-        assert_eq!(snake_case_metric_name("CPU Usage %", 40), "cpu_usage");
-        assert!(snake_case_metric_name("!!!", 40).starts_with("metric_"));
-
         assert!(is_shipped_secret_value(""));
         assert!(is_shipped_secret_value("secret"));
         assert!(is_shipped_secret_value("changeme"));
         assert!(is_shipped_secret_value("please-change-this-key"));
         assert!(!is_shipped_secret_value("prod-9f2c8b1a7e4d"));
-
-        let mut taken = HashSet::new();
-        assert_eq!(
-            unused_output_metric_name("Errors Rate", &taken),
-            "errors_rate"
-        );
-        taken.insert("errors_rate".to_string());
-        assert_eq!(
-            unused_output_metric_name("Errors Rate", &taken),
-            "errors_rate_2"
-        );
-        taken.insert("errors_rate_2".to_string());
-        assert_eq!(
-            unused_output_metric_name("Errors Rate", &taken),
-            "errors_rate_3"
-        );
 
         // Component key placeholder / blank refusal
         assert!(assert_created_component_key(Some(&json!("secret")), "a probe").is_err());

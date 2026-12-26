@@ -73,6 +73,8 @@ La riga in fondo all'editor dice cosa scriverà la regola, per esempio `avg(late
 
 Una regola può filtrare su al massimo 10 attributi e 100 servizi di telemetria.
 
+Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+
 ### Aggregazioni
 
 | Aggregazione | Il punto di ogni minuto |

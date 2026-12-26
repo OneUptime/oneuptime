@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Журнал Конвейер Процессоры",
   "Log Pipelines": "Журнал Конвейеры",
   "Log Query": "Запрос журналов",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Правило записи журналов",
+  "Log Recording Rules": "Правила записи журналов",
   "Log Records": "Записи журнала",
   "Log Saved View": "Журнал Сохранённое представление",
   "Log Saved Views": "Журнал Сохранённые представления",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Порты, которые этот зонд не может слушать",
   "Syslog, TCP port {{port}}": "Syslog, TCP-порт {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, UDP-порт {{port}}",
-  "The probe's system gave this reason: {{code}}.": "Система зонда назвала такую причину: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "Система зонда назвала такую причину: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Название выходной метрики {{metric}} уже использует другое правило записи этого проекта. Задайте своему правилу другое, чтобы значения двух правил не смешивались.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Несколько правил записи пишут метрику {{metric}}, поэтому их значения смешиваются на всех графиках: {{rules}}. Задайте каждому правилу своё название выходной метрики.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Название выходной метрики {{metric}} уже использует {{kind}} \"{{rule}}\". Задайте своему правилу другое, чтобы значения двух правил не смешивались.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }
