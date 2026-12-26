@@ -496,7 +496,8 @@ pub fn describe_command_heading(command: &PlanCommand) -> MarkdownText {
     )
 }
 
-fn capitalize_first(text: &str) -> String {
+/// `text` with its first letter made a capital: as it begins a sentence.
+pub(super) fn capitalize_first(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
