@@ -255,7 +255,6 @@ pub async fn group_record_in_postgres_with_grouping_options(
                 project_id,
                 record_id,
                 rule,
-                rec_extra: &rec_extra,
                 now,
             },
             candidate,
@@ -266,6 +265,11 @@ pub async fn group_record_in_postgres_with_grouping_options(
         locks.release().await;
         announce_members(service, pool, meta, project_id, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
+        // An episode that could not be raised pages for less than it holds: the record pages for
+        // itself then, and its create goes on until the episode is raised.
+        if !added.is_empty() {
+            raise_to_severity_of(service, pool, meta, (project_id, ep_id), record_id).await?;
+        }
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
             GroupingOutcome::AddedToExistingEpisode {
@@ -299,7 +303,6 @@ pub async fn group_record_in_postgres_with_grouping_options(
                 project_id,
                 record_id,
                 rule,
-                rec_extra: &rec_extra,
                 now,
             },
             candidate,
@@ -331,6 +334,10 @@ pub async fn group_record_in_postgres_with_grouping_options(
         locks.release().await;
         announce_members(service, pool, meta, project_id, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
+        // Before its policies run again: which of them do follows its severity.
+        if !added.is_empty() {
+            raise_to_severity_of(service, pool, meta, (project_id, ep_id), record_id).await?;
+        }
         // An alert whose episode could not be reopened notifies people itself: the episode is
         // resolved, and nobody hears of it.
         return Ok((
@@ -462,8 +469,9 @@ async fn open_episode(
 }
 
 /// What is left of grouping a record that a rule has put in an episode already, when its create
-/// goes on after its server stopped: the episode, when it was resolved before the record joined it
-/// and still is, is reopened. None for a record that no rule has put in one.
+/// goes on after its server stopped: the episode is raised to its severity and, when it was
+/// resolved before the record joined it and still is, reopened. None for a record that no rule has
+/// put in one.
 async fn finish_grouping(
     service: &PgService,
     pool: &PgPool,
@@ -530,6 +538,7 @@ async fn finish_grouping(
             member_count: usize::try_from(member_count).unwrap_or(1),
         }
     } else {
+        raise_to_severity_of(service, pool, meta, (project_id, ep_id), record_id).await?;
         let states = load_state_definitions(pool, meta.state_table, project_id).await?;
         let is_resolved =
             state_id.is_some_and(|state_id| is_resolved_among(&states, &state_id.to_string()));
@@ -567,14 +576,14 @@ async fn finish_grouping(
     Ok(Some((outcome, suppress)))
 }
 
-type EpisodeCandidate = (Uuid, Option<String>, Option<String>, Option<Uuid>);
+/// An episode a record may go in: its id, and the templates of its title and description.
+type EpisodeCandidate = (Uuid, Option<String>, Option<String>);
 
 struct CandidateMemberAttach<'a> {
     kind: EpisodeKind,
     project_id: Uuid,
     record_id: Uuid,
     rule: &'a PgGroupingRule,
-    rec_extra: &'a PgRecordGroupingExtra,
     now: DateTime<Utc>,
 }
 
@@ -584,7 +593,7 @@ async fn attach_candidate_and_eval_flapping_in_tx(
     input: CandidateMemberAttach<'_>,
     candidate: EpisodeCandidate,
 ) -> Result<(AddedMembers, EpisodeFlapping), DomainError> {
-    let (ep_id, title_tpl, desc_tpl, ep_sev) = candidate;
+    let (ep_id, title_tpl, desc_tpl) = candidate;
     let added = attach_members_in_tx(
         tx,
         meta,
@@ -592,8 +601,6 @@ async fn attach_candidate_and_eval_flapping_in_tx(
             project_id: input.project_id,
             episode_id: ep_id,
             record_ids: &[input.record_id],
-            record_severities: &[input.rec_extra.severity_id],
-            current_ep_sev: ep_sev,
             title_template: title_tpl.as_deref(),
             desc_template: desc_tpl.as_deref(),
             now: input.now,
@@ -821,13 +828,12 @@ async fn read_pg_episode_candidates_in_tx(
     let candidates = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", "{state_col}" AS "stateId",
                   COALESCE("{last_col}", "createdAt") AS "lastActivity",
-                  "resolvedAt", "titleTemplate", "descriptionTemplate", "{sev_col}" AS "sevId"
+                  "resolvedAt", "titleTemplate", "descriptionTemplate"
            FROM "{ep_table}"
            WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
            ORDER BY array_position($1, "_id")"#,
         state_col = meta.ep_state_col,
         last_col = meta.ep_last_added_col,
-        sev_col = meta.sev_col,
         ep_table = meta.ep_table,
     )))
     .bind(candidate_ids)
@@ -842,19 +848,18 @@ async fn read_pg_episode_candidates_in_tx(
         let resolved_at: Option<DateTime<Utc>> = row.try_get("resolvedAt").ok().flatten();
         let title_tpl: Option<String> = row.try_get("titleTemplate").ok().flatten();
         let desc_tpl: Option<String> = row.try_get("descriptionTemplate").ok().flatten();
-        let ep_sev: Option<Uuid> = row.try_get("sevId").ok().flatten();
 
         let is_resolved = resolved_at.is_some()
             || ep_state_id.is_some_and(|sid| is_resolved_among(states, &sid.to_string()));
 
         if !is_resolved {
             if active_ep.is_none() {
-                active_ep = Some((ep_id, title_tpl, desc_tpl, ep_sev));
+                active_ep = Some((ep_id, title_tpl, desc_tpl));
             }
         } else if reopen_ep.is_none()
             && reopen_cutoff.is_some_and(|cutoff| resolved_at.unwrap_or(last_activity) >= cutoff)
         {
-            reopen_ep = Some((ep_id, title_tpl, desc_tpl, ep_sev));
+            reopen_ep = Some((ep_id, title_tpl, desc_tpl));
         }
     }
 
@@ -1286,8 +1291,6 @@ async fn create_pg_episode_in_tx(
             project_id,
             episode_id: new_episode_id,
             record_ids: &batch.records,
-            record_severities: &batch.severities,
-            current_ep_sev: highest_sev,
             title_template: title_template.as_deref(),
             desc_template: desc_template.as_deref(),
             now,

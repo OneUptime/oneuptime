@@ -552,8 +552,6 @@ pub(super) struct AttachMembersParams<'a> {
     pub(super) project_id: Uuid,
     pub(super) episode_id: Uuid,
     pub(super) record_ids: &'a [Uuid],
-    pub(super) record_severities: &'a [Option<Uuid>],
-    pub(super) current_ep_sev: Option<Uuid>,
     pub(super) title_template: Option<&'a str>,
     pub(super) desc_template: Option<&'a str>,
     pub(super) now: DateTime<Utc>,
@@ -591,8 +589,6 @@ pub(super) async fn attach_members_in_tx(
         project_id,
         episode_id,
         record_ids,
-        record_severities,
-        current_ep_sev,
         title_template,
         desc_template,
         now,
@@ -680,10 +676,6 @@ pub(super) async fn attach_members_in_tx(
     let count_i32 = i32::try_from(count.max(0)).unwrap_or(i32::MAX);
     let count_usize = usize::try_from(count.max(1)).unwrap_or(1);
 
-    let mut all_sevs: Vec<Option<Uuid>> = record_severities.to_vec();
-    all_sevs.push(current_ep_sev);
-    let best_sev = highest_severity_in_tx(tx, meta.sev_table, &all_sevs).await?;
-
     let rendered_title = title_template
         .filter(|s| !s.trim().is_empty())
         .map(|tpl| {
@@ -700,34 +692,35 @@ pub(super) async fn attach_members_in_tx(
            SET "{count_col}" = $2,
                "{last_col}" = GREATEST(COALESCE(e."{last_col}", $3), $3),
                "{all_res_col}" = NULL,
-               "{sev_col}" = COALESCE($4, e."{sev_col}"),
-               "title" = COALESCE($5, e."title"),
-               "description" = COALESCE($6, e."description"),
+               "title" = COALESCE($4, e."title"),
+               "description" = COALESCE($5, e."description"),
                "updatedAt" = NOW(),
                "version" = e."version" + 1
-           FROM (SELECT "{sev_col}" AS "severity", "{all_res_col}" AS "allResolvedAt"
+           FROM (SELECT "title", "description", "{all_res_col}" AS "allResolvedAt"
                  FROM "{ep_table}" WHERE "_id" = $1) old
            WHERE e."_id" = $1 AND e."deletedAt" IS NULL
-           RETURNING e."{sev_col}" IS DISTINCT FROM old."severity",
+           RETURNING e."title" IS DISTINCT FROM old."title"
+                       OR e."description" IS DISTINCT FROM old."description",
                      old."allResolvedAt" IS NOT NULL"#,
         ep_table = meta.ep_table,
         count_col = meta.ep_count_col,
         last_col = meta.ep_last_added_col,
         all_res_col = meta.all_resolved_col,
-        sev_col = meta.sev_col,
     )))
     .bind(episode_id)
     .bind(count_i32)
     .bind(now)
-    .bind(best_sev)
     .bind(rendered_title)
     .bind(rendered_desc)
     .fetch_optional(&mut **tx)
     .await
     .map_err(pg_err("grouping"))?;
-    let (is_severity_new, was_all_resolved) = is_new.unwrap_or_default();
-    if is_severity_new {
-        added.episode_columns.push(meta.sev_col);
+    let (are_texts_new, was_all_resolved) = is_new.unwrap_or_default();
+    if are_texts_new {
+        let episode = (project_id, episode_id);
+        queue_pages_of_new_texts(tx, meta.kind, episode)
+            .await
+            .map_err(pg_err("grouping"))?;
     }
     if was_all_resolved {
         added.episode_columns.push(meta.all_resolved_col);
@@ -1166,6 +1159,30 @@ pub(super) async fn announce(
 /// The misc prop that tells a member's create its caller writes one entry for all the records it
 /// added at once (`EpisodeMembersBatch`).
 pub const EPISODE_MEMBERS_ADDED_TOGETHER: &str = "episodeMembersAddedTogether";
+
+/// Raises an episode to the severity of a record that its grouping rule put in it, when that is the
+/// more severe (`updateEpisodeSeverity` in Node's grouping engines). An update through `service`,
+/// once the record is in: the episode's feed says so, and a policy of it that waits pages now where
+/// a rule for the new severity lets it.
+pub(super) async fn raise_to_severity_of(
+    service: &PgService,
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    (project_id, episode_id): (Uuid, Uuid),
+    record_id: Uuid,
+) -> Result<(), DomainError> {
+    raise_episode_severity_via_service(
+        pool,
+        service,
+        meta.kind == EpisodeKind::Incident,
+        project_id,
+        episode_id,
+        &[record_id],
+        &InteractionProps::root(),
+    )
+    .await?;
+    Ok(())
+}
 
 /// Announces the members the engine put in an episode as their creates would have, and what that
 /// changed in the records and the episode, then lets the one entry that names them all be written
