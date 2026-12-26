@@ -216,6 +216,7 @@ fn rule(row: &RuleRow, pattern_type: ScrubPatternType, fields: ScrubFieldsTarget
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: fields,
         service_id: row.service_id.clone(),
+        service_name: None,
         attribute_keys: Vec::new(),
         sort_order: row.sort_order,
     }
@@ -823,6 +824,107 @@ async fn the_otlp_routes_scrub_with_the_rules_node_saved() -> TestResult {
     let (status, body) = post(&app, "/otlp/v1/logs", "theirs", logs).await?;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "scrub-rules-unavailable");
+    Ok(())
+}
+
+/// What is stored of a log and a span that `service` sends to a server that reads the scrub rules
+/// from `rules` and knows no service yet.
+async fn stored_of_service(
+    db: &Db,
+    rules: &Arc<PgScrubRuleStore>,
+    service: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let project = [("mine", db.project_id.as_str())];
+    let (app, wal) = otlp(&dir, &db.pool, rules.clone(), &project)?;
+    let resource = json!({ "attributes": [{ "key": "service.name", "value": string(service) }] });
+    let logs = json!({ "resourceLogs": [{
+        "resource": resource,
+        "scopeLogs": [{ "logRecords": [{ "body": string("mail alice@example.com") }] }]
+    }] });
+    let traces = json!({ "resourceSpans": [{
+        "resource": resource,
+        "scopeSpans": [{ "spans": [{
+            "traceId": "11".repeat(16),
+            "spanId": "22".repeat(8),
+            "name": "mail alice@example.com",
+            "startTimeUnixNano": "100",
+            "endTimeUnixNano": "200"
+        }] }]
+    }] });
+    for (uri, body) in [("/otlp/v1/logs", logs), ("/otlp/v1/traces", traces)] {
+        assert_eq!(post(&app, uri, "mine", body).await?.0, StatusCode::OK);
+    }
+    let mut stored = Vec::new();
+    for record in wal.wal().read_pending().await? {
+        if [TABLE_LOG_V3, TABLE_SPAN_V3].contains(&&*record.table) {
+            stored.push(String::from_utf8(record.payload)?);
+        }
+    }
+    assert_eq!(stored.len(), 2);
+    Ok(stored)
+}
+
+/// A service that is deleted while it still sends telemetry is added back. What its scrub rules
+/// hid is hidden as before (#20395): by a server that read the rules before it was deleted, and by
+/// one that reads them once it is back.
+#[tokio::test]
+async fn a_service_that_is_added_back_is_scrubbed_as_before_it_was_deleted() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let deleted: String = sqlx::query_scalar(
+        r#"INSERT INTO "Service" ("projectId", name, slug, version, "telemetryServiceName") VALUES ($1::uuid, 'Checkout API', 'checkout', 1, 'checkout') RETURNING _id::text"#,
+    )
+    .bind(&db.project_id)
+    .fetch_one(&db.pool)
+    .await?;
+    let email = RuleRow {
+        service_id: Some(deleted.clone()),
+        ..RuleRow::of("email", "email")
+    };
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        insert(&db.pool, table, &db.project_id, &email).await?;
+    }
+    let is_as_sent = |stored: &[String]| stored.iter().all(|row| row.contains("alice@example.com"));
+    let is_hidden = |stored: &[String]| stored.iter().all(|row| row.contains("mail [REDACTED]"));
+
+    let (rules, _) = store_on(&db.pool, local(), &ManualClock::new());
+    assert!(is_hidden(
+        &stored_of_service(&db, &rules, "checkout").await?
+    ));
+    assert!(is_as_sent(&stored_of_service(&db, &rules, "web").await?));
+
+    sqlx::query(r#"DELETE FROM "Service" WHERE "_id" = $1::uuid"#)
+        .bind(&deleted)
+        .execute(&db.pool)
+        .await?;
+    assert!(is_as_sent(&stored_of_service(&db, &rules, "web").await?));
+    assert!(is_hidden(
+        &stored_of_service(&db, &rules, "Checkout").await?
+    ));
+    let back: String = sqlx::query_scalar(
+        r#"SELECT _id::text FROM "Service" WHERE "projectId" = $1::uuid AND "telemetryServiceName" = 'Checkout'"#,
+    )
+    .bind(&db.project_id)
+    .fetch_one(&db.pool)
+    .await?;
+    assert_ne!(back, deleted);
+
+    // The rules are the new service's now.
+    let (rules, _) = store_on(&db.pool, local(), &ManualClock::new());
+    let read = [
+        rules.load_log_scrub_rules(&db.project_id).await?,
+        rules.load_trace_scrub_rules(&db.project_id).await?,
+    ];
+    for read in read {
+        let services: Vec<_> = read.iter().map(|rule| rule.service_id.as_deref()).collect();
+        assert_eq!(services, [Some(back.as_str())]);
+    }
+    assert!(is_hidden(
+        &stored_of_service(&db, &rules, "checkout").await?
+    ));
+    assert!(is_as_sent(&stored_of_service(&db, &rules, "web").await?));
     Ok(())
 }
 

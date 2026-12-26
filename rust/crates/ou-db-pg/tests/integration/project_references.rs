@@ -530,6 +530,47 @@ async fn an_update_that_swaps_a_valid_id_for_a_foreign_one_is_refused() -> TestR
     Ok(())
 }
 
+/// An edit form sends every field back. The record a row names may stay once it is gone, by either
+/// name of the reference, and no other that is not there is taken (#20395).
+#[tokio::test]
+async fn the_record_a_row_names_may_stay_once_it_is_gone() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let (rule, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO \"LogScrubRule\" (_id, version, \"projectId\", name, \"patternType\", \"serviceId\") VALUES ($1, 1, $2, 'Emails', 'email', $3)")
+        .bind(rule)
+        .bind(Uuid::parse_str(PROJECT)?)
+        .bind(gone)
+        .execute(&pool)
+        .await?;
+    let rules = table("LogScrubRule")?;
+    let owner = project_owner();
+    for sent in [
+        json!({ "name": "Addresses", "service": { "_id": gone } }),
+        json!({ "name": "Addresses", "serviceId": gone }),
+    ] {
+        let saved = service
+            .update_one_by_id(rules, rule, row(sent), None, &owner)
+            .await?;
+        assert_eq!(saved, 1);
+    }
+    let given = row(json!({ "service": { "_id": NO_RECORD } }));
+    let refusal = service
+        .update_one_by_id(rules, rule, given, None, &owner)
+        .await;
+    assert_refused(
+        refusal,
+        &refused("log scrub rule", &format!("Service \"{NO_RECORD}\"")),
+    )?;
+    let kept: (String, Uuid) =
+        sqlx::query_as("SELECT name, \"serviceId\" FROM \"LogScrubRule\" WHERE _id = $1")
+            .bind(rule)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept, ("Addresses".to_string(), gone));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_status_page_link_names_the_projects_status_page() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(seeded().await?);

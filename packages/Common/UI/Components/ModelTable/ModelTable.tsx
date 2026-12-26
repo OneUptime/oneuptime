@@ -1022,6 +1022,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
                     modalType === ModalType.Edit
                       ? [
                           ...getColumnsLeftOffEditForm(props.formFields),
+                          ...(props.editFormAlsoReads || []),
                           // Why OneUptime switched the rule off, if it did.
                           ...(isRule ? [RULE_EMPTIED_LIMITS_COLUMN] : []),
                         ]

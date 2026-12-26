@@ -304,6 +304,7 @@ async fn a_scrub_rule_of_one_service_hides_what_it_finds_in_that_services_fluent
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::Both,
         service_id: Some("service-checkout".to_string()),
+        service_name: None,
         attribute_keys: Vec::new(),
         sort_order: 1,
     };

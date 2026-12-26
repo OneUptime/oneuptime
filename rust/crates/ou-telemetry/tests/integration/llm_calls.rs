@@ -868,6 +868,7 @@ fn a_question_is_kept_as_the_scrub_rules_left_it() {
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::All,
         service_id: None,
+        service_name: None,
         attribute_keys: Vec::new(),
         sort_order: 0,
     }]);

@@ -524,6 +524,7 @@ async fn a_secret_hidden_in_a_field_of_a_posted_line_is_hidden_in_the_copies_of_
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
+            service_name: None,
             attribute_keys: Vec::new(),
             sort_order: 1,
         }],

@@ -51,6 +51,7 @@ fn a_rule_leaves_of_a_json_text_what_node_left_of_it() -> TestResult {
             scrub_action: case.rule.scrub_action,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
+            service_name: None,
             attribute_keys: Vec::new(),
             sort_order: 0,
         }]);

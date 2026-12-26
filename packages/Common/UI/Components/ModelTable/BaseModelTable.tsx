@@ -858,6 +858,12 @@ export interface BaseTableProps<
   onEditFormItemFetched?:
     | ((item: TBaseModel) => Promise<TBaseModel>)
     | undefined;
+  /*
+   * What the Edit form reads of the record for onEditFormItemFetched beside
+   * its fields, without showing or sending it (ModelForm's
+   * alsoReadColumns).
+   */
+  editFormAlsoReads?: Array<string> | undefined;
   onBeforeDelete?: ((item: TBaseModel) => Promise<TBaseModel>) | undefined;
   /*
    * Rows that can never be deleted - a project's built-in states, say - and

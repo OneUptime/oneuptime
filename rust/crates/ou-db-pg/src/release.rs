@@ -342,6 +342,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
             sql: include_str!("../migrations/1809358530000-KeepItemsPeopleWroteOn.sql").to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_540_000,
+            name: "KeepScrubRulesOfDeletedServices".to_string(),
+            sql: include_str!("../migrations/1809358540000-KeepScrubRulesOfDeletedServices.sql")
+                .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

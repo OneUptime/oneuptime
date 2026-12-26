@@ -106,7 +106,7 @@ Regeln geben neuen Diensten bei ihrer Anlage Beschriftungen und Eigentümer, ent
 Archivieren Sie einen Dienst, den Sie nicht mehr beobachten, dessen Verlauf Sie aber behalten möchten. Ein archivierter Dienst ist in **Alle Dienste** ausgeblendet, sammelt aber weiter Telemetrie. Archivieren Sie ihn auf seiner Seite **Einstellungen** oder wählen Sie mehrere in der Liste aus. Um einen zurückzuholen, öffnen Sie **Dienste → Erweitert → Archiviert**.
 
 > [!WARNING]
-> Wenn Sie einen Dienst löschen, werden auch seine Source Maps sowie die für ihn festgelegten Metrik-Pipeline-Regeln und LLM-Kostenbudgets gelöscht. Empfängt OneUptime weiterhin seine Telemetrie, wird der Dienst wieder angelegt, ohne die Beschriftungen, Eigentümer und Einstellungen, die Sie ihm gegeben haben. Um ihn von der Liste zu nehmen und alles zu behalten, archivieren Sie ihn stattdessen.
+> Wenn Sie einen Dienst löschen, werden auch seine Source Maps sowie die für ihn festgelegten Metrik-Pipeline-Regeln und LLM-Kostenbudgets gelöscht. Empfängt OneUptime weiterhin seine Telemetrie, wird der Dienst wieder angelegt, ohne die Beschriftungen, Eigentümer und Einstellungen, die Sie ihm gegeben haben. Die [Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen) für ihn bleiben und bereinigen diese Telemetrie wie zuvor. Um ihn von der Liste zu nehmen und alles zu behalten, archivieren Sie ihn stattdessen.
 
 ## Fehlerbehebung
 

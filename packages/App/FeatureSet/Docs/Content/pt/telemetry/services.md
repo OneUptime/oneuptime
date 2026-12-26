@@ -106,7 +106,7 @@ As regras dão aos serviços novos seus rótulos e proprietários quando eles s�
 Arquive um serviço que você não acompanha mais, mas cujo histórico quer manter. Um serviço arquivado fica oculto em **Todos os serviços**, mas continua recebendo telemetria. Arquive-o pela página **Configurações** dele, ou selecione vários na lista. Para trazer um de volta, abra **Serviços → Avançado → Arquivado**.
 
 > [!WARNING]
-> Excluir um serviço também exclui os source maps dele, e as regras de pipeline de métricas e os orçamentos de custo de LLM definidos para ele. Se o OneUptime ainda receber a telemetria dele, o serviço é criado de novo, sem os rótulos, os proprietários e as configurações que você deu a ele. Para tirá-lo da lista e manter tudo, arquive-o em vez disso.
+> Excluir um serviço também exclui os source maps dele, e as regras de pipeline de métricas e os orçamentos de custo de LLM definidos para ele. Se o OneUptime ainda receber a telemetria dele, o serviço é criado de novo, sem os rótulos, os proprietários e as configurações que você deu a ele. As [regras de mascaramento](/docs/telemetry/drop-filters-and-scrub-rules#mascarar-dados-sensíveis) definidas para ele ficam e mascaram essa telemetria como antes. Para tirá-lo da lista e manter tudo, arquive-o em vez disso.
 
 ## Solução de problemas
 

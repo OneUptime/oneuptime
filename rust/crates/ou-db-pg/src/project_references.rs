@@ -953,8 +953,9 @@ fn is_held(held: &HashMap<&'static str, HashSet<String>>, reference: &ColumnRefe
 }
 
 /// Node's `ProjectReferenceCheck.readHeldIds`: for each project the rows `update_by` writes are
-/// in, the ids every one of them holds in each column of `references`. The update is held to
-/// the rows read.
+/// in, the ids every one of them holds in each column of `references`. A relation's id is read from
+/// its own column, which may name a record that is deleted since. The update is held to the rows
+/// read.
 async fn read_held_ids(
     ctx: HookContext<'_>,
     check: ReferenceCheck,
@@ -974,16 +975,19 @@ async fn read_held_ids(
             json_reference_reader(check.table.table, column).map(|read| (*column, read))
         })
         .collect();
+    let id_columns: HashMap<&'static str, &'static str> = (check.table.columns.iter())
+        .filter_map(|column| Some((column.column, column.id_column?)))
+        .collect();
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     select.insert(check.tenant_column.to_string(), Value::Bool(true));
     for column in &columns {
-        let selected = if readers.contains_key(column) {
-            Value::Bool(true)
-        } else {
-            json!({ "_id": true })
+        let (name, selected) = match id_columns.get(column) {
+            Some(id_column) => (*id_column, Value::Bool(true)),
+            None if readers.contains_key(column) => (*column, Value::Bool(true)),
+            None => (*column, json!({ "_id": true })),
         };
-        select.insert((*column).to_string(), selected);
+        select.insert(name.to_string(), selected);
     }
     let rows = ctx
         .service
@@ -991,8 +995,9 @@ async fn read_held_ids(
         .await?;
     let mut held: HeldIds = Vec::new();
     for column in columns {
+        let read_from = id_columns.get(column).copied().unwrap_or(column);
         let read = |row: &PgRow| -> HashSet<String> {
-            let value = row.get(column).unwrap_or(&Value::Null);
+            let value = row.get(read_from).unwrap_or(&Value::Null);
             match readers.get(column) {
                 Some(read) => read(value)
                     .iter()
