@@ -6,8 +6,8 @@
 //! - `paging_feed/runs.rs` + `paging_feed/effects.rs`: `recover_started_feed_entry_for_escalation`
 //!   and `recover_waiting_feed_entry` for `AlertEpisode` & `IncidentEpisode` (hits
 //!   `initial_entries_posted` for `AlertEpisodeFeed` & `IncidentEpisodeFeed`), plus `Debug` impls.
-//! - `pg/twilio.rs`: `has_project_default_twilio_account` for non-Twilio provider (`"Gateway"` ->
-//!   `false`) and encrypted valid `"Twilio"` provider (`true` for SMS & Call).
+//! - `pg/oncall/mod.rs`: `has_own_telephony` for a gateway without an address (none), with one
+//!   (SMS), and an encrypted valid `"Twilio"` provider (SMS & Call).
 //! - `pg/oncall/policies_schedules.rs`: `refresh_schedule_roster_snapshot` with `bump_version = true`
 //!   and `bump_version = false`.
 //! - `policy_runs/shift_materializer.rs`: `people_in_project` with unaccepted `TeamMember`
@@ -44,7 +44,7 @@ use ou_domain_incidents::paging_feed::effects::PagingFeed;
 use ou_domain_incidents::paging_feed::runs::{
     recover_started_feed_entry_for_escalation, recover_waiting_feed_entry,
 };
-use ou_domain_incidents::pg::{has_project_default_twilio_account, PgOnCallStore};
+use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::ai_holds::{
     review_ai_first_responder_holds, ReviewAiHoldsDeps,
 };
@@ -608,7 +608,9 @@ async fn wave11_pg_twilio_roster_snapshot_shift_materializer_testing_and_readine
     let s = seed(&pool).await?;
     let now = Utc::now();
 
-    // 1. pg/twilio.rs (L361-372): non-Twilio provider ('Gateway' -> false) then valid encrypted Twilio -> true!
+    // 1. An account of the project's own is any provider's that has what it needs.
+    let store = PgOnCallStore::new(pool.clone(), SECRET, None);
+    let project = s.project_id.to_string();
     let gw_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ProjectCallSMSConfig"
@@ -621,7 +623,12 @@ async fn wave11_pg_twilio_roster_snapshot_shift_materializer_testing_and_readine
     .bind(format!("gw-{}", short_id(gw_id)))
     .execute(&pool)
     .await?;
-    assert!(!has_project_default_twilio_account(&pool, s.project_id, false, SECRET, None).await?);
+    assert_eq!(store.has_own_telephony(&project).await?, (false, false));
+    sqlx::query(r#"UPDATE "ProjectCallSMSConfig" SET "providerConfig" = $1"#)
+        .bind(json!({ "url": "https://sms.example.com/send" }))
+        .execute(&pool)
+        .await?;
+    assert_eq!(store.has_own_telephony(&project).await?, (true, false));
 
     // Replace with a valid encrypted Twilio config as project default for calls & fallback!
     sqlx::query(r#"UPDATE "ProjectCallSMSConfig" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
@@ -644,8 +651,7 @@ async fn wave11_pg_twilio_roster_snapshot_shift_materializer_testing_and_readine
     .bind(format!("tw-{}", short_id(tw_id)))
     .execute(&pool)
     .await?;
-    assert!(has_project_default_twilio_account(&pool, s.project_id, false, SECRET, None).await?);
-    assert!(has_project_default_twilio_account(&pool, s.project_id, true, SECRET, None).await?);
+    assert_eq!(store.has_own_telephony(&project).await?, (true, true));
 
     // 2. pg/oncall/policies_schedules.rs (L1121-1133): refresh_schedule_roster_snapshot with bump_version=true & false!
     let sched_id = Uuid::new_v4();
@@ -659,7 +665,6 @@ async fn wave11_pg_twilio_roster_snapshot_shift_materializer_testing_and_readine
     .execute(&pool)
     .await?;
 
-    let store = PgOnCallStore::new(pool.clone(), SECRET, None);
     let snap = ScheduleRosterSnapshot {
         current_user_id: Some(s.user1.to_string()),
         next_user_id: Some(s.user2.to_string()),

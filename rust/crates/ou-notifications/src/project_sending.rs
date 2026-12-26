@@ -297,7 +297,7 @@ fn text_of(value: &Value) -> Option<String> {
 }
 
 /// Whether a sender with this `sendingHealth` fails to send such messages.
-pub fn cannot_send(health: Option<&Value>, message: ProjectMessage) -> bool {
+pub(crate) fn cannot_send(health: Option<&Value>, message: ProjectMessage) -> bool {
     !failing_parts(health, &[ACCOUNT, message.channel().key()]).is_empty()
 }
 

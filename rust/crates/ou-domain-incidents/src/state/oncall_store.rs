@@ -569,14 +569,9 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// Returns `(has_own_twilio_for_sms, has_own_twilio_for_calls)` for `project_id`
-    /// (`ProjectCallSMSConfigService.getProjectDefaultTwilioConfig`), used to compute
-    /// on-call test page billing costs (`OnCallTestPageService.getCosts`, `#16604`).
-    async fn get_project_own_twilio_defaults(
-        &self,
-        _project_id: &str,
-        _encryption_secret: &str,
-    ) -> Result<(bool, bool), DomainError> {
+    /// Whether the project's texts, and its calls, go out through an account of its own, with
+    /// any provider: they cost it nothing here (`OnCallTestPageService.getCosts`, `#16604`).
+    async fn has_own_telephony(&self, _project_id: &str) -> Result<(bool, bool), DomainError> {
         Ok((false, false))
     }
 

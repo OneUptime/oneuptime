@@ -19,6 +19,7 @@ use ou_notifications::project_messaging::{
 use ou_notifications::project_sending::{
     record_project_sending_outcome, ProjectFailure, ProjectMessage, ProjectSendingOutcome,
 };
+use ou_notifications::project_telephony::read_project_telephony;
 use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
 use ou_notifications::sending_health::{record_server_sending_outcome, ServerSendingChannel};
 use ou_notifications::telephony_config::ServerTelephonyConfig;
@@ -287,18 +288,24 @@ impl ChannelDispatcher {
         let Some(project_id) = about.project_id.filter(|_| is_asked) else {
             return Ok(Err(None));
         };
-        let own = self
-            .load_project_call_sms_config(project_id, named, is_call)
-            .await
-            .map_err(|error| {
-                let channel = if is_call {
-                    PaidMessagingChannel::Call
-                } else {
-                    PaidMessagingChannel::Sms
-                };
-                could_not_verify(channel, &error)
-            })?;
-        let Some(own) = own else {
+        let own = read_project_telephony(
+            &self.pool,
+            project_id,
+            named,
+            is_call,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .await
+        .map_err(|error| {
+            let channel = if is_call {
+                PaidMessagingChannel::Call
+            } else {
+                PaidMessagingChannel::Sms
+            };
+            could_not_verify(channel, &error)
+        })?;
+        let Some(own) = own.map(|own| own.config) else {
             return Ok(Err(None));
         };
         let passed_over = PassedOver {

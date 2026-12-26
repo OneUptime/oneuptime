@@ -4,9 +4,9 @@
 
 use super::model::{channels_switched_off, Channel, Channels, RepeatPolicy};
 use super::people::is_push_turned_off;
-use crate::pg::has_project_default_twilio_account;
 use crate::state::{DomainError, IncidentsDomainState};
 use ou_config::EnvSource;
+use ou_notifications::project_telephony::own_telephony;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -267,7 +267,7 @@ async fn read_project(pool: &PgPool, project: Uuid) -> Result<Option<ProjectRow>
     }))
 }
 
-/// The channels (`readChannels`): the project's switches, its own Twilio account, its balance
+/// The channels (`readChannels`): the project's switches, its own phone accounts, its balance
 /// on OneUptime Cloud, and on a self-hosted server what the server can send.
 ///
 /// Email is read as Setup Health reads it, the settings' fingerprint and all; SMS and calls as
@@ -283,13 +283,14 @@ async fn read_channels(
 ) -> Result<Channels, DomainError> {
     let previous_secret = server.env.previous_encryption_secret();
     let has_own = |is_call: bool| {
-        has_project_default_twilio_account(
-            pool,
-            project,
-            is_call,
-            &state.encryption_secret,
-            previous_secret.as_deref(),
-        )
+        let previous = previous_secret.as_deref();
+        async move {
+            let own = own_telephony(pool, project, is_call, &state.encryption_secret, previous);
+            let own = own
+                .await
+                .map_err(failed("the project's own phone accounts"))?;
+            Ok::<_, DomainError>(own.is_some())
+        }
     };
     let mut channels = Channels {
         is_billing_enabled: server.is_billing_enabled,

@@ -52,10 +52,10 @@ pub use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, register_auto_recharge_handler, AutoRechargeHandler,
     ChannelGateOutcome, MessagingCostConfig, PaidMessagingChannel,
 };
+use ou_notifications::project_telephony::own_telephony;
 use ou_notifications::push_support::{
     build_expo_push_client, load_or_create_vapid_keys_with_pool, vapid_subject, VapidKeyPair,
 };
-use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::secret_messages::{without_answering_links, MESSAGE_NOT_LOGGED};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
@@ -1272,59 +1272,6 @@ impl ChannelDispatcher {
         }
     }
 
-    /// The project's configuration `named`, or its default for calls, or for SMS, whatever it is
-    /// used for: the default of that channel, else the one of both.
-    async fn load_project_call_sms_config(
-        &self,
-        project_id: Uuid,
-        named: Option<Uuid>,
-        is_call: bool,
-    ) -> Result<Option<ProjectCallSmsConfigRecord>, sqlx::Error> {
-        let of_channel = if is_call {
-            "isProjectDefaultForCalls"
-        } else {
-            "isProjectDefaultForSms"
-        };
-        let sql = format!(
-            r#"SELECT "_id", "projectId", "providerType", "usedFor", "twilioAccountSID",
-                      "twilioAuthToken", "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers",
-                      "twilioSmsPhoneNumbers", "twilioCallVoice", "providerConfig",
-                      "providerSecrets"
-               FROM "ProjectCallSMSConfig"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND CASE WHEN $2::uuid IS NULL
-                          THEN "{of_channel}" IS TRUE OR "isProjectDefault" IS TRUE
-                          ELSE "_id" = $2 END
-               ORDER BY COALESCE("{of_channel}", FALSE) DESC, "createdAt" ASC
-               LIMIT 1"#
-        );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(project_id)
-            .bind(named)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let id: Uuid = row.try_get("_id")?;
-        let project_id: Uuid = row.try_get("projectId")?;
-        let text = |column: &str| row.try_get::<Option<String>, _>(column);
-        Ok(Some(ProjectCallSmsConfigRecord {
-            id: id.to_string(),
-            project_id: project_id.to_string(),
-            provider_type: text("providerType")?,
-            used_for: text("usedFor")?,
-            twilio_account_sid: self.decrypt_secret(text("twilioAccountSID")?),
-            twilio_auth_token: self.decrypt_secret(text("twilioAuthToken")?),
-            twilio_primary_phone_number: text("twilioPrimaryPhoneNumber")?,
-            twilio_secondary_phone_numbers: text("twilioSecondaryPhoneNumbers")?,
-            twilio_sms_phone_numbers: text("twilioSmsPhoneNumbers")?,
-            twilio_call_voice: text("twilioCallVoice")?,
-            provider_config: row.try_get("providerConfig")?,
-            provider_secrets: self.decrypt_secret(text("providerSecrets")?),
-        }))
-    }
-
     /// Whether the project's texts, or its calls, go out through an account of its own, which
     /// it then pays itself: its balance here is not asked for.
     pub async fn project_has_own_account(
@@ -1332,11 +1279,15 @@ impl ChannelDispatcher {
         project_id: Uuid,
         is_call: bool,
     ) -> Result<bool, sqlx::Error> {
-        let own = self
-            .load_project_call_sms_config(project_id, None, is_call)
-            .await?;
-        let sender = own.map(|own| own.sender("", is_call));
-        Ok(matches!(sender, Some(Ok(Some(_)))))
+        let own = own_telephony(
+            &self.pool,
+            project_id,
+            is_call,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .await?;
+        Ok(own.is_some())
     }
 
     async fn load_or_create_vapid_keys(&self) -> Result<Option<VapidKeyPair>, MessagingError> {

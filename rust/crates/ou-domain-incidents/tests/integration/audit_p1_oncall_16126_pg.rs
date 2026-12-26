@@ -1912,6 +1912,36 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
     assert_eq!(cost_own_sms["cost"]["paidSmsCount"], json!(0));
     assert_eq!(cost_own_sms["cost"]["paidCallCount"], json!(1));
 
+    // Its calls go out through an account of its own with another provider: nothing is paid.
+    let own_calls = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "version", "projectId", "name", "slug",
+               "providerType", "isProjectDefaultForCalls", "providerConfig", "providerSecrets")
+           VALUES ($1, 1, $2, 'Own calls', 'own-calls', 'Telnyx', TRUE, $3, $4)"#,
+    )
+    .bind(own_calls)
+    .bind(project_id)
+    .bind(json!({ "fromNumber": "+15555550198", "texmlApplicationId": "app-1" }))
+    .bind(ou_crypto::encrypt(r#"{"apiKey":"a-key"}"#, SECRET))
+    .execute(&pool)
+    .await?;
+    let (_, cost_own_both) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &admin_jwt,
+        project_id,
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(cost_own_both["cost"]["callCount"], json!(1));
+    assert_eq!(cost_own_both["cost"]["paidCallCount"], json!(0));
+    assert_eq!(cost_own_both["cost"]["isPaid"], json!(false));
+    sqlx::query(r#"DELETE FROM "ProjectCallSMSConfig" WHERE "_id" = $1"#)
+        .bind(own_calls)
+        .execute(&pool)
+        .await?;
+
     // Disable Call notifications on project -> callCount=0, paidCallCount=0, isPaid=false!
     sqlx::query(r#"UPDATE "Project" SET "enableCallNotifications" = FALSE WHERE "_id" = $1"#)
         .bind(project_id)

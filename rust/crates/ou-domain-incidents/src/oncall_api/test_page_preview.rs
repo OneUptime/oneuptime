@@ -88,10 +88,8 @@ impl<'a> TestPreview<'a> {
         record_kind: &'a str,
         severity_id: Option<&'a str>,
     ) -> Result<Self, DomainError> {
-        let (has_own_twilio_for_sms, has_own_twilio_for_calls) = state
-            .oncall_store
-            .get_project_own_twilio_defaults(project_id, &state.encryption_secret)
-            .await?;
+        let (has_own_twilio_for_sms, has_own_twilio_for_calls) =
+            state.oncall_store.has_own_telephony(project_id).await?;
         Ok(Self {
             state,
             project_id,
@@ -356,7 +354,7 @@ impl<'a> TestPreview<'a> {
 
     /// What messages by these channels cost the project (`getOnCallTestPageCost`): none on a
     /// channel that the project has off, which are not sent. OneUptime Cloud takes them from the
-    /// project's balance, except the SMS and calls of its own Twilio account.
+    /// project's balance, except the SMS and calls of an account of its own.
     pub(super) fn cost(&self, channels: &[String]) -> Value {
         let count = |channel: &str, is_on: bool| {
             if is_on {

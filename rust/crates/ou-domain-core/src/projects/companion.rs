@@ -4,7 +4,7 @@ use super::*;
 use crate::files_settings::is_channel_failing;
 use ou_db_pg::metadata::SCHEMA_TABLE_BILLING_GATES;
 use ou_db_pg::product_usage::{main_records, readable_usage, ProductUsage};
-use ou_notifications::project_sending::{cannot_send, ProjectMessage};
+use ou_notifications::project_telephony::{own_telephony, ProjectTelephony};
 
 // ============================================================================
 // Companion Project Routers (`ProjectCanSendAPI`, `ProjectProductsAPI`, ...)
@@ -18,169 +18,25 @@ pub(super) fn server_health_channel_failing(health: Option<&Value>, channel: &st
     )
 }
 
-#[derive(Debug, Clone, Copy)]
-enum ProjectTwilioKind {
-    Sms,
-    Call,
-}
-
-struct ProjectTwilioConfigRow {
-    provider_type: String,
-    account_sid: String,
-    auth_token: String,
-    primary_phone: String,
-    sms_phones: String,
-    used_for: String,
-    is_project_default: bool,
-    is_default_sms: bool,
-    is_default_calls: bool,
-    sending_health: Option<Value>,
-}
-
-fn has_phone_entry(raw: &str) -> bool {
-    raw.split([',', '\n', ';'])
-        .any(|entry| !entry.trim().is_empty())
-}
-
-fn twilio_config_usable_for_kind(row: &ProjectTwilioConfigRow, kind: ProjectTwilioKind) -> bool {
-    if !row.provider_type.trim().is_empty()
-        && !row.provider_type.trim().eq_ignore_ascii_case("Twilio")
-    {
-        return false;
-    }
-    if row.account_sid.trim().is_empty() || row.auth_token.trim().is_empty() {
-        return false;
-    }
-    let used_for = match row.used_for.trim() {
-        "SMS only" => "SMS only",
-        "Calls only" => "Calls only",
-        _ => "Calls and SMS",
-    };
-    let has_primary = !row.primary_phone.trim().is_empty();
-    let has_sms_list = has_phone_entry(&row.sms_phones);
-    if used_for == "SMS only" {
-        if !has_sms_list {
-            return false;
-        }
-        return matches!(kind, ProjectTwilioKind::Sms);
-    }
-    if !has_primary {
-        return false;
-    }
-    match kind {
-        ProjectTwilioKind::Sms => used_for != "Calls only",
-        ProjectTwilioKind::Call => true,
-    }
-}
-
-/// Evaluates Node's `ProjectCallSMSConfigService.getProjectDefaultTwilioConfigHealth` for
-/// SMS and Call: `Some(true)` if the project's default Twilio config is usable and not failing,
-/// `Some(false)` if it is failing (never falling back to the server's channels), or `None` when
-/// no usable default Twilio config exists for that kind (so the server's channel answers).
-async fn read_project_default_twilio_can_send(
-    pool: &PgPool,
+/// The account of its own that the project's texts, or its calls, go out through. None when they
+/// go out through the server's.
+pub(crate) async fn own_telephony_of(
+    state: &CoreDomainState,
     project_id: &str,
-) -> (Option<bool>, Option<bool>) {
-    let Ok(pid) = Uuid::parse_str(project_id) else {
-        return (None, None);
+    is_call: bool,
+) -> Result<Option<ProjectTelephony>, DomainError> {
+    let (Some(pool), Ok(project)) = (state.store.pg_pool(), Uuid::parse_str(project_id)) else {
+        return Ok(None);
     };
-    let Ok(rows) = sqlx::query(
-        r#"SELECT "providerType", "twilioAccountSID", "twilioAuthToken",
-                  "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "usedFor",
-                  "isProjectDefault", "isProjectDefaultForSms", "isProjectDefaultForCalls",
-                  "sendingHealth"
-           FROM "ProjectCallSMSConfig"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND ("isProjectDefault" = true
-                  OR "isProjectDefaultForSms" = true
-                  OR "isProjectDefaultForCalls" = true)
-           ORDER BY "createdAt" ASC"#,
+    own_telephony(
+        pool,
+        project,
+        is_call,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
     )
-    .bind(pid)
-    .fetch_all(pool)
     .await
-    else {
-        return (None, None);
-    };
-
-    let parsed: Vec<ProjectTwilioConfigRow> = rows
-        .into_iter()
-        .map(|row| ProjectTwilioConfigRow {
-            provider_type: row
-                .try_get::<Option<String>, _>("providerType")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            account_sid: row
-                .try_get::<Option<String>, _>("twilioAccountSID")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            auth_token: row
-                .try_get::<Option<String>, _>("twilioAuthToken")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            primary_phone: row
-                .try_get::<Option<String>, _>("twilioPrimaryPhoneNumber")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            sms_phones: row
-                .try_get::<Option<String>, _>("twilioSmsPhoneNumbers")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            used_for: row
-                .try_get::<Option<String>, _>("usedFor")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            is_project_default: row
-                .try_get::<Option<bool>, _>("isProjectDefault")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-            is_default_sms: row
-                .try_get::<Option<bool>, _>("isProjectDefaultForSms")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-            is_default_calls: row
-                .try_get::<Option<bool>, _>("isProjectDefaultForCalls")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-            sending_health: row
-                .try_get::<Option<Value>, _>("sendingHealth")
-                .ok()
-                .flatten(),
-        })
-        .collect();
-
-    let eval_kind = |kind: ProjectTwilioKind| -> Option<bool> {
-        let chosen = parsed
-            .iter()
-            .find(|r| match kind {
-                ProjectTwilioKind::Sms => r.is_default_sms,
-                ProjectTwilioKind::Call => r.is_default_calls,
-            })
-            .or_else(|| parsed.iter().find(|r| r.is_project_default))?;
-        if !twilio_config_usable_for_kind(chosen, kind) {
-            return None;
-        }
-        let message = match kind {
-            ProjectTwilioKind::Sms => ProjectMessage::Sms,
-            ProjectTwilioKind::Call => ProjectMessage::Call,
-        };
-        Some(!cannot_send(chosen.sending_health.as_ref(), message))
-    };
-
-    (
-        eval_kind(ProjectTwilioKind::Sms),
-        eval_kind(ProjectTwilioKind::Call),
-    )
+    .map_err(|error| DomainError::Internal(error.to_string()))
 }
 
 pub(super) async fn project_can_send(
@@ -191,7 +47,7 @@ pub(super) async fn project_can_send(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
-    let project = require_project(&state, &project_id).await?;
+    require_project(&state, &project_id).await?;
     let (server_email, server_sms, server_call) = if state.config.billing_enabled {
         (true, true, true)
     } else {
@@ -207,25 +63,13 @@ pub(super) async fn project_can_send(
             && !server_health_channel_failing(global.server_sending_health.as_ref(), "call");
         (email, sms, call)
     };
-    let (sms, call) = if let Some(pool) = state.store.pg_pool() {
-        let (default_sms, default_call) =
-            read_project_default_twilio_can_send(pool, &project_id).await;
-        (
-            default_sms.unwrap_or(server_sms),
-            default_call.unwrap_or(server_call),
-        )
-    } else if state.config.billing_enabled {
-        (true, true)
-    } else {
-        (
-            project.project_twilio_can_send_sms || server_sms,
-            project.project_twilio_can_send_call || server_call,
-        )
-    };
+    // An account of its own that fails is not made up for by the server's.
+    let own_sms = own_telephony_of(&state, &project_id, false).await?;
+    let own_call = own_telephony_of(&state, &project_id, true).await?;
     Ok(no_cache_json(json!({
         "email": server_email,
-        "sms": sms,
-        "call": call,
+        "sms": own_sms.map_or(server_sms, |own| !own.is_failing(false)),
+        "call": own_call.map_or(server_call, |own| !own.is_failing(true)),
     })))
 }
 
