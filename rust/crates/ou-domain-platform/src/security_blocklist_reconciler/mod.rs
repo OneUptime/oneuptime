@@ -181,6 +181,8 @@ pub struct ReconcileDeps {
     pub protected_addresses: Arc<ProtectedAddresses>,
     /// Shortens bulk-operation polling waits in local tests.
     pub fast_polling: bool,
+    /// How many rows one statement of a pass reads.
+    pub rows_per_page: usize,
 }
 
 impl std::fmt::Debug for ReconcileDeps {
@@ -219,6 +221,7 @@ impl ReconcileDeps {
             transport,
             protected_addresses: protected,
             fast_polling: false,
+            rows_per_page: types::SECURITY_BLOCKLIST_ROWS_PER_PAGE,
         }
     }
 
@@ -247,6 +250,13 @@ impl ReconcileDeps {
     #[must_use]
     pub fn with_fast_polling(mut self, fast: bool) -> Self {
         self.fast_polling = fast;
+        self
+    }
+
+    /// Reads fewer rows with one statement, for tests.
+    #[must_use]
+    pub fn with_rows_per_page(mut self, rows: usize) -> Self {
+        self.rows_per_page = rows.max(1);
         self
     }
 }

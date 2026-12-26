@@ -20,8 +20,9 @@ use super::accounts::{load_account_rows, AccountRow};
 use super::commitment_inventory::{write_commitments, CommitmentInventoryRead};
 use super::lane::{CostLane, CLOUD_COSTS_RETRY_MINUTES};
 use super::records::{AccountOutcome, CostState, ReadBudget, CLOUD_COST_DEFAULT_CURRENCY};
+use super::right_sizing::{RightSizingRun, CLOUD_RIGHT_SIZING_RESOURCES_PER_PAGE};
 use super::summary::iso;
-use super::{aws_savings, azure_savings, gcp_savings, right_sizing};
+use super::{aws_savings, azure_savings, gcp_savings};
 use crate::cloud_budgets::commitments::CommitmentEvaluator;
 use crate::cloud_budgets::words::round_cost;
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
@@ -30,7 +31,7 @@ use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// What reading the ways to spend less may take each time it is due
@@ -59,6 +60,10 @@ pub const SAVINGS_SOURCE_GCP: &str = "Google Cloud Recommender";
 /// OneUptime's own right-sizing, kept beside them: never the recommenders' to remove
 /// (`CLOUD_SAVINGS_SOURCE_ONEUPTIME`).
 pub const SAVINGS_SOURCE_ONEUPTIME: &str = "OneUptime";
+
+/// The state key of the last resource OneUptime's own right-sizing came to, when its time was over
+/// before the end: the next one goes on behind it.
+const RIGHT_SIZED_UP_TO: &str = "rightSizedUpTo";
 
 /// `Could not read the ways to spend less: ...`
 const COULD_NOT_READ: &str = "Could not read the ways to spend less: ";
@@ -1057,12 +1062,15 @@ fn read_accounts(outcomes: &[AccountOutcome]) -> HashSet<String> {
         .collect()
 }
 
-/// What was read, kept: the recommendations in step, OneUptime's own right-sizing beside them,
-/// and each account's summary. Returns `(recommender_kept, right_sized_kept)`.
+/// What was read, kept: the recommendations in step, OneUptime's own right-sizing beside them, in
+/// the time `budget` has left, and each account's summary. Returns
+/// `(recommender_kept, right_sized_kept)`.
 async fn keep_savings(
     lane: &CostLane<'_>,
+    state: &mut Map<String, Value>,
     read: &SavingsRead,
     now: DateTime<Utc>,
+    budget: &ReadBudget,
 ) -> Result<(usize, usize), sqlx::Error> {
     let pool = &lane.deps.pool;
     let project_id = lane.settings.project_id;
@@ -1083,16 +1091,27 @@ async fn keep_savings(
     // OneUptime's own right-sizing, from its readings of the CPU and memory of what no
     // recommender speaks for: after the recommender, so a resource it now covers is left to it.
     // Never fails the lane.
-    let right_sizing = right_sizing::run_right_sizing(
+    let right_sizing = RightSizingRun {
         pool,
-        lane.deps.clickhouse.as_ref(),
+        clickhouse: lane.deps.clickhouse.as_ref(),
         project_id,
-        lane.settings.connection_id,
+        connection_id: lane.settings.connection_id,
         provider,
-        &account_row_ids,
+        account_rows: &account_row_ids,
         now,
-    )
+        resources_per_page: CLOUD_RIGHT_SIZING_RESOURCES_PER_PAGE,
+        after: state
+            .get(RIGHT_SIZED_UP_TO)
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok()),
+        until: Instant::now() + budget.remaining(),
+    }
+    .run()
     .await;
+    match right_sizing.stopped_after {
+        Some(id) => state.insert(RIGHT_SIZED_UP_TO.to_string(), json!(id.to_string())),
+        None => state.remove(RIGHT_SIZED_UP_TO),
+    };
 
     let cloud_account_ids: Vec<Uuid> = read
         .accounts
@@ -1258,7 +1277,7 @@ pub async fn run_savings(
         }
     };
     let mut warnings = read.warnings.clone();
-    match keep_savings(lane, &read, now).await {
+    match keep_savings(lane, state, &read, now, &budget).await {
         Ok((recommendations, right_sized)) => {
             state.insert("savingsReadAt".to_string(), json!(iso(now)));
             Ok(SavingsLaneOutcome {
@@ -1620,7 +1639,8 @@ mod tests {
             warnings: Vec::new(),
             complete: true,
         };
-        let kept = keep_savings(&lane, &read, now).await?;
+        let budget = ReadBudget::new(1, Duration::from_secs(5));
+        let kept = keep_savings(&lane, &mut st, &read, now, &budget).await?;
         assert_eq!(kept, (0, 0));
 
         // 4. Closed pool triggers load_known_resources error branch in run_savings cleanly

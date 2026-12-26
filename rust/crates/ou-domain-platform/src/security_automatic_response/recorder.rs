@@ -18,8 +18,10 @@ use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -32,8 +34,23 @@ pub const HOLD_LOOKBACK_HOURS: i64 = 24;
 /// (`SECURITY_AUTOMATIC_RESPONSE_BLOCK_MADE_WITHIN_MS`).
 pub const BLOCK_MADE_WITHIN_MINUTES: i64 = 30;
 
-/// The most records one sweep reads (`SECURITY_AUTOMATIC_RESPONSE_SWEEP_LIMIT`).
-pub const SWEEP_LIMIT: i64 = 500;
+/// How many records one statement reads (`SECURITY_AUTOMATIC_RESPONSE_SWEEP_LIMIT`). A sweep goes
+/// on until none is left.
+pub const RECORDS_PER_PAGE: i64 = 500;
+
+/// The records a sweep has something to do for, of which `$1` are the outcomes that block, `$2` is
+/// how far back it looks and `$3` when a block had to be made: those whose block holds somewhere,
+/// and those whose block was never made. A block that holds nowhere yet is not among them, so it
+/// stands in front of no other. `$4` and `$5` are the last record of the page before.
+const TO_SETTLE: &str = r#"
+    a."isTrialRun" = FALSE AND a."outcome" = ANY($1) AND a."appliedAt" IS NULL
+    AND a."createdAt" >= $2 AND a."deletedAt" IS NULL
+    AND ((a."securityBlockId" IS NULL AND a."createdAt" <= $3)
+         OR EXISTS (SELECT 1 FROM "SecurityBlockEnforcement" e
+                    JOIN "SecurityBlock" b ON b."_id" = e."securityBlockId" AND b."deletedAt" IS NULL
+                    WHERE e."securityBlockId" = a."securityBlockId" AND e."projectId" = a."projectId"
+                      AND e."state" = 'Applied' AND e."deletedAt" IS NULL))
+    AND ($4::timestamptz IS NULL OR (a."createdAt", a."_id") > ($4, $5::uuid))"#;
 
 /// A block a destination holds (`SecurityBlockEnforcementState.Applied`).
 const APPLIED: &str = "Applied";
@@ -121,6 +138,29 @@ struct LiveAction {
     created_at: DateTime<Utc>,
 }
 
+/// The columns of a record that [`read_live_action`] reads, of `"SecurityAutomaticResponseAction"` as `a`.
+const LIVE_ACTION_COLUMNS: &str = r#"a."_id", a."projectId", a."securityCaseId", a."policyName",
+    a."value", a."duration", a."priorBlockCount", a."firstRequestAt", a."securityBlockId",
+    a."securityPlaybookRunId", a."createdAt""#;
+
+fn read_live_action(row: &PgRow) -> Result<LiveAction, sqlx::Error> {
+    Ok(LiveAction {
+        id: row.try_get("_id")?,
+        project_id: row.try_get("projectId")?,
+        case_id: row.try_get("securityCaseId")?,
+        policy_name: row.try_get("policyName")?,
+        value: row
+            .try_get::<Option<String>, _>("value")?
+            .unwrap_or_default(),
+        duration: row.try_get("duration")?,
+        prior_block_count: row.try_get("priorBlockCount")?,
+        first_request_at: row.try_get("firstRequestAt")?,
+        block_id: row.try_get("securityBlockId")?,
+        run_id: row.try_get("securityPlaybookRunId")?,
+        created_at: row.try_get("createdAt")?,
+    })
+}
+
 /// What a policy's block step did for one address (`SecurityAutomaticResponseRecorder.recordBlockStep`).
 #[derive(Debug, Clone)]
 pub struct BlockStepRecord<'a> {
@@ -170,54 +210,35 @@ async fn find_action_of_step(
     policy_id: Uuid,
     value: &str,
 ) -> Result<Option<LiveAction>, String> {
-    let parse_row = |row: &sqlx::postgres::PgRow| -> Result<LiveAction, sqlx::Error> {
-        Ok(LiveAction {
-            id: row.try_get("_id")?,
-            project_id: row.try_get("projectId")?,
-            case_id: row.try_get("securityCaseId")?,
-            policy_name: row.try_get("policyName")?,
-            value: row
-                .try_get::<Option<String>, _>("value")?
-                .unwrap_or_default(),
-            duration: row.try_get("duration")?,
-            prior_block_count: row.try_get("priorBlockCount")?,
-            first_request_at: row.try_get("firstRequestAt")?,
-            block_id: row.try_get("securityBlockId")?,
-            run_id: row.try_get("securityPlaybookRunId")?,
-            created_at: row.try_get("createdAt")?,
-        })
-    };
-    let by_run = sqlx::query(
-        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
-                  "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
-                  "createdAt"
-           FROM "SecurityAutomaticResponseAction"
-           WHERE "securityPlaybookRunId" = $1 AND "value" = $2 AND "deletedAt" IS NULL
+    let by_run = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {LIVE_ACTION_COLUMNS}
+           FROM "SecurityAutomaticResponseAction" a
+           WHERE a."securityPlaybookRunId" = $1 AND a."value" = $2 AND a."deletedAt" IS NULL
            LIMIT 1"#,
-    )
+    )))
     .bind(run_id)
     .bind(value)
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
     if let Some(row) = by_run {
-        return parse_row(&row).map(Some).map_err(|error| error.to_string());
+        return read_live_action(&row)
+            .map(Some)
+            .map_err(|error| error.to_string());
     }
     let acted: Vec<String> = ACTED_OUTCOMES
         .iter()
         .map(|outcome| (*outcome).to_string())
         .collect();
-    let by_policy = sqlx::query(
-        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
-                  "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
-                  "createdAt"
-           FROM "SecurityAutomaticResponseAction"
-           WHERE "securityAutomaticResponsePolicyId" = $1 AND "value" = $2
-             AND "isTrialRun" = FALSE AND "outcome" = ANY($3)
-             AND "securityBlockId" IS NULL AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
+    let by_policy = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {LIVE_ACTION_COLUMNS}
+           FROM "SecurityAutomaticResponseAction" a
+           WHERE a."securityAutomaticResponsePolicyId" = $1 AND a."value" = $2
+             AND a."isTrialRun" = FALSE AND a."outcome" = ANY($3)
+             AND a."securityBlockId" IS NULL AND a."deletedAt" IS NULL
+           ORDER BY a."createdAt" DESC
            LIMIT 1"#,
-    )
+    )))
     .bind(policy_id)
     .bind(value)
     .bind(&acted)
@@ -225,7 +246,9 @@ async fn find_action_of_step(
     .await
     .map_err(|error| error.to_string())?;
     match by_policy {
-        Some(row) => parse_row(&row).map(Some).map_err(|error| error.to_string()),
+        Some(row) => read_live_action(&row)
+            .map(Some)
+            .map_err(|error| error.to_string()),
         None => Ok(None),
     }
 }
@@ -277,8 +300,18 @@ async fn record_block_step_inner(
     Ok(written > 0)
 }
 
+/// What one sweep did ([`record_blocks_taking_hold`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoldSweep {
+    /// How many blocks took hold.
+    pub held: u64,
+    /// How many records its time did not reach. The next sweep goes on with them.
+    pub left: u64,
+}
+
 /// Every minute: the policies' blocks that took hold since, said on their cases with their time
-/// to block; and the records whose block was never made, failed with why. How many took hold
+/// to block; and the records whose block was never made, failed with why. All of them, a page of
+/// `per_page` at a time; past its deadline the sweep stops, and the next one goes on
 /// (`SecurityAutomaticResponseRecorder.recordBlocksTakingHold`).
 ///
 /// # Errors
@@ -287,49 +320,71 @@ async fn record_block_step_inner(
 pub async fn record_blocks_taking_hold(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
-) -> Result<u64, String> {
+    deadline: &JobDeadline,
+    per_page: i64,
+) -> Result<HoldSweep, String> {
     let acted: Vec<String> = ACTED_OUTCOMES
         .iter()
         .map(|outcome| (*outcome).to_string())
         .collect();
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
-                  "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
-                  "createdAt"
-           FROM "SecurityAutomaticResponseAction"
-           WHERE "isTrialRun" = FALSE AND "outcome" = ANY($1) AND "appliedAt" IS NULL
-             AND "createdAt" >= $2 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC
-           LIMIT $3"#,
-    )
-    .bind(&acted)
-    .bind(now - Duration::hours(HOLD_LOOKBACK_HOURS))
-    .bind(SWEEP_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|error| error.to_string())?;
+    let since = now - Duration::hours(HOLD_LOOKBACK_HOURS);
+    let made_by = now - Duration::minutes(BLOCK_MADE_WITHIN_MINUTES);
+    let mut sweep = HoldSweep::default();
+    let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        let (after_time, after_id) = after.unzip();
+        if deadline.has_passed() {
+            let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT COUNT(*) FROM "SecurityAutomaticResponseAction" a WHERE {TO_SETTLE}"#
+            )))
+            .bind(&acted)
+            .bind(since)
+            .bind(made_by)
+            .bind(after_time)
+            .bind(after_id)
+            .fetch_one(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            sweep.left = left.unsigned_abs();
+            if sweep.left > 0 {
+                tracing::warn!(left, "SecurityAutomaticResponseRecorder: the time of this sweep is over; its next run goes on with the automatic response records that are left");
+            }
+            return Ok(sweep);
+        }
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {LIVE_ACTION_COLUMNS} FROM "SecurityAutomaticResponseAction" a
+               WHERE {TO_SETTLE}
+               ORDER BY a."createdAt" ASC, a."_id" ASC
+               LIMIT $6"#
+        )))
+        .bind(&acted)
+        .bind(since)
+        .bind(made_by)
+        .bind(after_time)
+        .bind(after_id)
+        .bind(per_page)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let page: Vec<LiveAction> = rows
+            .iter()
+            .map(read_live_action)
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?;
+        let is_last = (page.len() as i64) < per_page;
+        after = page.last().map(|action| (action.created_at, action.id));
+        sweep.held += settle_records(deps, page, now).await;
+        if is_last {
+            return Ok(sweep);
+        }
+    }
+}
+
+/// One page of [`record_blocks_taking_hold`], project by project: how many blocks took hold. A
+/// record, or a project, that fails holds up no other.
+async fn settle_records(deps: &ExecutorDeps, page: Vec<LiveAction>, now: DateTime<Utc>) -> u64 {
     let mut by_project: BTreeMap<Uuid, Vec<LiveAction>> = BTreeMap::new();
-    for row in &rows {
-        let read = || -> Result<LiveAction, sqlx::Error> {
-            Ok(LiveAction {
-                id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-                case_id: row.try_get("securityCaseId")?,
-                policy_name: row.try_get("policyName")?,
-                value: row
-                    .try_get::<Option<String>, _>("value")?
-                    .unwrap_or_default(),
-                duration: row.try_get("duration")?,
-                prior_block_count: row.try_get("priorBlockCount")?,
-                first_request_at: row.try_get("firstRequestAt")?,
-                block_id: row.try_get("securityBlockId")?,
-                run_id: row.try_get("securityPlaybookRunId")?,
-                created_at: row.try_get("createdAt")?,
-            })
-        };
-        let Ok(action) = read() else {
-            continue;
-        };
+    for action in page {
         if action.block_id.is_none() {
             if let Err(error) = fail_if_never_made(&deps.pool, &action, now).await {
                 tracing::error!(action = %action.id, %error, "SecurityAutomaticResponseRecorder: could not settle the automatic response record");
@@ -350,7 +405,7 @@ pub async fn record_blocks_taking_hold(
             }
         }
     }
-    Ok(held)
+    held
 }
 
 /// A record whose block was never made within half an hour - its run failed before the step, or

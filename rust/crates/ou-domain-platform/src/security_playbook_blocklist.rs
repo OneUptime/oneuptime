@@ -334,12 +334,20 @@ impl DomainJobExecutor for SecurityPlaybookBlocklistExecutor {
                 })
             }
             "SecurityAutomaticResponse:RecordBlocksTakingHold" => {
-                let held = recorder::record_blocks_taking_hold(&self.deps, Utc::now())
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let sweep = recorder::record_blocks_taking_hold(
+                    &self.deps,
+                    Utc::now(),
+                    &ctx.deadline,
+                    recorder::RECORDS_PER_PAGE,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: held,
-                    summary: format!("{held} automatic block(s) took hold"),
+                    records_processed: sweep.held,
+                    summary: format!(
+                        "{} automatic block(s) took hold, {} record(s) left for the next run",
+                        sweep.held, sweep.left
+                    ),
                 })
             }
             "SecurityAutomaticResponse:LiftOnDoubt" => {

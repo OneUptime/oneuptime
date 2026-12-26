@@ -130,9 +130,9 @@ pub const TELEMETRY_AI_LANES: [TelemetryAiLaneDefinition; 5] = [
 /// (`TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY`).
 pub const TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY: i64 = 5;
 
-/// How many problems of a lane one look works on, the newest first
-/// (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`).
-pub const TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP: i64 = 50;
+/// How many problems of a lane one statement reads (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`). A look
+/// goes on until none is left.
+pub const TELEMETRY_AI_PROBLEMS_PER_PAGE: i64 = 50;
 
 /// A problem is still being found while its detector found it on one of this many of its last
 /// looks (`STILL_FOUND_TICKS`).

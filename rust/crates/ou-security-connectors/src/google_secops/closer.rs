@@ -18,7 +18,6 @@ use super::client::{AlertUpdate, SecOpsClient};
 use super::Settings;
 use crate::alert_closing::{
     source_alert_closing_comment, Pause, SourceAlertCloseResult, SourceAlertClosing,
-    SOURCE_ALERTS_PER_CLOSE_LIMIT,
 };
 use crate::transport::ConnectorTransport;
 use crate::{ConnectorError, ConnectorSettings};
@@ -71,7 +70,7 @@ pub fn describe_google_secops_close_failure(status: u16, error_text: &str) -> St
     match status {
         401 => format!("Google SecOps refused the service account's token (HTTP 401). The key may be revoked, or this server's clock may be wrong.{detail}"),
         403 => format!("The service account cannot update alerts in this Google SecOps instance (HTTP 403). Grant it chronicle.legacies.legacyUpdateAlert, for example with the Chronicle API Editor role.{detail}"),
-        429 => format!("Google SecOps is rate limiting this service account (HTTP 429). OneUptime tries again later.{detail}"),
+        429 => format!("Google SecOps is rate limiting this service account (HTTP 429).{detail}"),
         _ => format!("Google SecOps did not close the alert (HTTP {status}).{detail}"),
     }
 }
@@ -98,7 +97,7 @@ pub(crate) async fn close(
 }
 
 /// Closes Google SecOps alerts through `client` (`GoogleSecOpsAlertCloser.closeAlerts`): each once,
-/// trimmed, at most [`SOURCE_ALERTS_PER_CLOSE_LIMIT`] of them.
+/// trimmed.
 async fn close_google_secops_alerts(
     client: &SecOpsClient,
     alert_ids: &[String],
@@ -112,7 +111,6 @@ async fn close_google_secops_alerts(
             ids.push(id);
         }
     }
-    ids.truncate(SOURCE_ALERTS_PER_CLOSE_LIMIT);
     if ids.is_empty() {
         return result;
     }
