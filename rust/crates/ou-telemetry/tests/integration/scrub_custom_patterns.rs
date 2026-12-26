@@ -16,6 +16,7 @@ use ou_telemetry::validation::{
     validate_log_scrub_rule, validate_trace_scrub_rule, ScrubRuleValidationCandidate,
 };
 use serde::Deserialize;
+use serde_json::json;
 use std::collections::BTreeMap;
 
 const NODE: &str = include_str!("../fixtures/node_scrub_custom_patterns.json");
@@ -36,7 +37,11 @@ struct NodePattern {
 }
 
 fn rules(id: &str, pattern: &str) -> Vec<CompiledScrubRule> {
-    compile_scrub_rules(vec![ScrubRule {
+    compile_scrub_rules(vec![rule(id, pattern)])
+}
+
+fn rule(id: &str, pattern: &str) -> ScrubRule {
+    ScrubRule {
         id: id.to_string(),
         name: "own".to_string(),
         pattern_type: ScrubPatternType::Custom,
@@ -46,7 +51,7 @@ fn rules(id: &str, pattern: &str) -> Vec<CompiledScrubRule> {
         service_id: None,
         attribute_keys: Vec::new(),
         sort_order: 1,
-    }])
+    }
 }
 
 /// `line` as a log's body and attribute, a span's name and status message, and a text of a
@@ -178,4 +183,31 @@ fn a_pattern_that_cannot_be_run_is_logged_once_with_its_rule() {
     // Edited, and still not one that runs.
     rules("rule-that-refers-back", "(");
     assert_eq!(logged.lines().len(), 2);
+}
+
+/// A mark holds capital letters too, so each rule finds some in what the one before it wrote.
+#[test]
+fn rules_that_read_what_others_wrote_keep_a_record_in_proportion() {
+    let capitals = "[A-Z]";
+    for (place, left) in left_of("SECRET", &rules("one", capitals)) {
+        assert_eq!(left, SCRUB_REDACTED_TEXT.repeat(6), "{place}");
+    }
+    let seven = (0..7).map(|at| rule(&format!("rule-{at}"), capitals));
+    let seven = compile_scrub_rules(seven.collect());
+    for (place, left) in left_of("SECRET", &seven) {
+        assert!(left.len() < 64 * 1024, "{place}: {} bytes", left.len());
+    }
+}
+
+#[test]
+fn a_span_of_many_events_keeps_every_mark() {
+    let mut span = make_span("GET /", "SPAN_KIND_SERVER", &[]);
+    let event = json!({ "name": "seen", "attributes": { "note": "A" } });
+    span.events = vec![event; 5_000];
+    let mut sidecars = ScrubSidecars::default();
+    let rules = rules("one", "[A-Z]");
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "secret", Utc::now(), &mut sidecars);
+    let is_marked = |event: &serde_json::Value| event["attributes"]["note"] == SCRUB_REDACTED_TEXT;
+    let marked = span.events.iter().filter(|event| is_marked(event)).count();
+    assert_eq!(marked, 5_000);
 }

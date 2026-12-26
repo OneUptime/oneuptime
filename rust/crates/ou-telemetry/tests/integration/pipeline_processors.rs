@@ -778,3 +778,87 @@ fn metric_attribute_keys_are_in_javascripts_order() {
         ])
     );
 }
+
+/// How many bytes the keys and values of a record's attributes hold.
+fn held(attributes: &BTreeMap<String, String>) -> usize {
+    let lengths = attributes
+        .iter()
+        .map(|(key, value)| key.len() + value.len());
+    lengths.sum()
+}
+
+#[test]
+fn what_pipelines_and_metric_rules_add_is_in_proportion_to_the_record() -> TestResult {
+    const MOST: usize = 128 * 1024;
+    let long = "x".repeat(4_096);
+
+    // A parser writes its prefix before each name it finds.
+    let line: String = (0..100).map(|at| format!("k{at}=v ")).collect();
+    let parsed = |prefix: &str| {
+        let mut record = log(&line, &[("own", "1")]);
+        let parser = LogPipelineProcessor::KeyValueParser {
+            source: String::new(),
+            pair_delimiter: None,
+            kv_delimiter: None,
+            target_prefix: Some(prefix.to_string()),
+            override_on_conflict: false,
+        };
+        LogPipelineService::process_log(&mut record, &log_pipeline(vec![parser]));
+        record.attributes
+    };
+    assert_eq!(parsed("http").len(), 101);
+    let with_long_names = parsed(&long);
+    assert!(held(&with_long_names) < MOST);
+    assert_eq!(with_long_names["own"], "1");
+
+    // A remapper that keeps its source writes the value once more.
+    let mut record = log("a line", &[("own", &long)]);
+    let copies = (0..64).map(|at| LogPipelineProcessor::AttributeRemapper {
+        source_key: "own".to_string(),
+        target_key: format!("copy.{at}"),
+        preserve_source: true,
+        override_on_conflict: true,
+    });
+    LogPipelineService::process_log(&mut record, &log_pipeline(copies.collect()));
+    assert!(held(&record.attributes) < MOST);
+    assert_eq!(record.attributes["copy.0"], long);
+    assert_eq!(record.attributes["own"], long);
+
+    // A category and a new name of a span.
+    let mut record = span(Some("GET /"), None, &[("own", "1")]);
+    let categories = (0..64).map(|at| TracePipelineProcessor::CategoryProcessor {
+        target_key: format!("category.{at}"),
+        categories: vec![CategoryRule {
+            name: long.clone(),
+            filter_query: String::new(),
+        }],
+    });
+    let renamed = TracePipelineProcessor::SpanNameRemapper {
+        source_key: "name".to_string(),
+        mappings: vec![SpanNameMapping {
+            match_value: "GET /".to_string(),
+            new_name: "x".repeat(MOST),
+        }],
+    };
+    let processors = categories.chain([renamed]).collect();
+    TracePipelineService::process_span(&mut record, &trace_pipeline(processors), &[]);
+    assert!(held(&record.attributes) < MOST);
+    assert_eq!(record.attributes["category.0"], long);
+    assert_eq!(record.name.as_deref(), Some("GET /"));
+
+    // An attribute a metric rule adds.
+    let rules: Vec<MetricPipelineRule> = (0..1_000)
+        .map(|at| MetricPipelineRule {
+            add_attribute_key: Some(format!("team.{at}")),
+            add_attribute_value: Some("x".repeat(500)),
+            ..rule(MetricPipelineRuleType::AddAttribute, Vec::new())
+        })
+        .collect();
+    let record = metric("requests", &[("own", "1")]);
+    let kept = MetricPipelineRuleService::apply_rules(record, &rules, || 0.0);
+    let kept = kept.ok_or("the metric is kept")?;
+    assert!(held(&kept.attributes) < MOST);
+    assert!(kept.attributes.contains_key("team.0"));
+    assert_eq!(kept.attributes["own"], "1");
+    Ok(())
+}

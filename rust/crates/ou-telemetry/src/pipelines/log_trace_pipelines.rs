@@ -1,7 +1,9 @@
 //! LogPipelineService and TracePipelineService processors.
 
+use super::room_for_rules::{bytes_of_attributes, RoomForRules};
 use super::*;
 use crate::llm_calls::{newest_question_of_row, with_final_status};
+use crate::unpacked::texts_bytes;
 
 // ============================================================================
 // 4. LogPipelineService (5 Processors)
@@ -135,6 +137,8 @@ impl LogPipelineService {
     pub fn process_log(log: &mut LogItemV3, pipelines: &[LogPipeline]) {
         let mut ordered: Vec<&LogPipeline> = pipelines.iter().collect();
         ordered.sort_by_key(|p| p.sort_order);
+        let texts = texts_bytes(log.body.as_deref()) + bytes_of_attributes(&log.attributes);
+        let mut room = RoomForRules::in_a_record(texts);
 
         for pipeline in ordered {
             let filter = compiled_filter_cached(&pipeline.filter_query);
@@ -142,13 +146,14 @@ impl LogPipelineService {
                 continue;
             }
             for proc in &pipeline.processors {
-                Self::apply_processor(log, proc);
+                Self::apply_processor(log, proc, &mut room);
             }
         }
+        room.say(&log.project_id);
         log.attribute_keys = log.attributes.keys().cloned().collect();
     }
 
-    pub(super) fn apply_processor(log: &mut LogItemV3, proc: &LogPipelineProcessor) {
+    fn apply_processor(log: &mut LogItemV3, proc: &LogPipelineProcessor, room: &mut RoomForRules) {
         match proc {
             LogPipelineProcessor::AttributeRemapper {
                 source_key,
@@ -161,6 +166,7 @@ impl LogPipelineService {
                 target_key,
                 *preserve_source,
                 *override_on_conflict,
+                room,
             ),
             LogPipelineProcessor::SeverityRemapper {
                 source_key,
@@ -190,7 +196,7 @@ impl LogPipelineService {
                 for cat in categories {
                     let f = compiled_filter_cached(&cat.filter_query);
                     if evaluate_filter(log, &f) {
-                        log.attributes.insert(target_key.clone(), cat.name.clone());
+                        room.write(&mut log.attributes, &[target_key], &cat.name, true);
                         break;
                     }
                 }
@@ -211,9 +217,14 @@ impl LogPipelineService {
                 let Some(extracted) = compiled.extract(&src_val) else {
                     return;
                 };
-                let prefix = normalize_target_prefix(target_prefix.as_deref());
+                let [prefix, separator] = namespace_of(target_prefix.as_deref());
                 for (name, value) in extracted {
-                    log.attributes.insert(format!("{prefix}{name}"), value);
+                    room.write(
+                        &mut log.attributes,
+                        &[prefix, separator, &name],
+                        value,
+                        true,
+                    );
                 }
             }
             LogPipelineProcessor::KeyValueParser {
@@ -227,21 +238,16 @@ impl LogPipelineService {
                 if src_val.is_empty() {
                     return;
                 }
-                let prefix = normalize_target_prefix(target_prefix.as_deref());
-                let mut parsed = std::collections::HashSet::new();
-                for (k, v) in parse_key_value_pairs(
+                let [prefix, separator] = namespace_of(target_prefix.as_deref());
+                // Each key once, with the first value the line gives it. What the log already carries
+                // stays, unless told to overwrite it.
+                for (name, value) in parse_key_value_pairs(
                     &src_val,
                     pair_delimiter.as_deref(),
                     kv_delimiter.as_deref(),
                 ) {
-                    let key = format!("{prefix}{k}");
-                    // The first value of a key the line repeats; and what the log
-                    // already carries, unless told to overwrite it.
-                    let repeated = !parsed.insert(key.clone());
-                    if repeated || (!override_on_conflict && log.attributes.contains_key(&key)) {
-                        continue;
-                    }
-                    log.attributes.insert(key, v);
+                    let key = [prefix, separator, &name];
+                    room.write(&mut log.attributes, &key, value, *override_on_conflict);
                 }
             }
         }
@@ -260,30 +266,42 @@ pub(super) fn source_field(source: &str) -> &str {
 /// `http` and `status` make `http.status`, while `http_` keeps its own
 /// separator, as `.`, `-` and `:` do.
 pub fn normalize_target_prefix(target_prefix: Option<&str>) -> String {
+    namespace_of(target_prefix).concat()
+}
+
+/// A parser's prefix, and what stands between it and a name ([`normalize_target_prefix`]).
+fn namespace_of(target_prefix: Option<&str>) -> [&str; 2] {
     let prefix = trim_js(target_prefix.unwrap_or_default());
     if prefix.is_empty() || prefix.ends_with(['.', '_', '-', ':']) {
-        prefix.to_string()
+        [prefix, ""]
     } else {
-        format!("{prefix}.")
+        [prefix, "."]
     }
 }
 
 /// Moves or copies an attribute as Node's remappers do: nothing when the
 /// source is not there or, unless told to overwrite, the target is; the
-/// source let go unless kept, even when it is the target.
-pub(super) fn remap_attribute(
+/// source let go unless kept, even when it is the target. Nothing either when
+/// there is no room for the target.
+fn remap_attribute(
     attributes: &mut BTreeMap<String, String>,
     source_key: &str,
     target_key: &str,
     preserve_source: bool,
     override_on_conflict: bool,
+    room: &mut RoomForRules,
 ) {
-    let Some(value) = attributes.get(source_key).cloned() else {
+    let Some(value) = attributes.get(source_key) else {
         return;
     };
     if !override_on_conflict && attributes.contains_key(target_key) {
         return;
     }
+    let copied = if preserve_source { value.as_str() } else { "" };
+    if !room.take(texts_bytes([target_key, copied])) {
+        return;
+    }
+    let value = value.clone();
     attributes.insert(target_key.to_string(), value);
     if !preserve_source {
         attributes.remove(source_key);
@@ -504,6 +522,9 @@ impl TracePipelineService {
     ) {
         let mut ordered: Vec<&TracePipeline> = pipelines.iter().collect();
         ordered.sort_by_key(|p| p.sort_order);
+        let own = [span.name.as_deref(), span.status_message.as_deref()];
+        let texts = texts_bytes(own.into_iter().flatten()) + bytes_of_attributes(&span.attributes);
+        let mut room = RoomForRules::in_a_record(texts);
 
         for pipeline in ordered {
             let filter = compiled_filter_cached(&pipeline.filter_query);
@@ -511,9 +532,10 @@ impl TracePipelineService {
                 continue;
             }
             for proc in &pipeline.processors {
-                Self::apply_processor(span, proc);
+                Self::apply_processor(span, proc, &mut room);
             }
         }
+        room.say(&span.project_id);
         span.attribute_keys = span.attributes.keys().cloned().collect();
         // Recompute entry span after any SpanKindRemapper change.
         span.is_entry_span = compute_is_entry_span(span.is_root_span, span.kind.as_deref());
@@ -527,7 +549,11 @@ impl TracePipelineService {
         }
     }
 
-    pub(super) fn apply_processor(span: &mut SpanItemV3, proc: &TracePipelineProcessor) {
+    fn apply_processor(
+        span: &mut SpanItemV3,
+        proc: &TracePipelineProcessor,
+        room: &mut RoomForRules,
+    ) {
         match proc {
             TracePipelineProcessor::AttributeRemapper {
                 source_key,
@@ -540,6 +566,7 @@ impl TracePipelineService {
                 target_key,
                 *preserve_source,
                 *override_on_conflict,
+                room,
             ),
             TracePipelineProcessor::SpanNameRemapper {
                 source_key,
@@ -554,8 +581,9 @@ impl TracePipelineService {
                 let Some(src) = src else {
                     return;
                 };
-                if let Some(m) = mappings.iter().find(|m| m.match_value == src) {
-                    span.name = Some(m.new_name.clone());
+                let mapping = mappings.iter().find(|m| m.match_value == src);
+                if let Some(name) = mapping.and_then(|m| room.copy(&m.new_name)) {
+                    span.name = Some(name);
                 }
             }
             TracePipelineProcessor::StatusRemapper {
@@ -568,8 +596,9 @@ impl TracePipelineService {
                 for m in mappings {
                     if m.match_value == src {
                         span.status_code = Some(m.status_code);
-                        if let Some(msg) = &m.status_message {
-                            span.status_message = Some(msg.clone());
+                        let message = m.status_message.as_deref();
+                        if let Some(message) = message.and_then(|message| room.copy(message)) {
+                            span.status_message = Some(message);
                         }
                         break;
                     }
@@ -588,8 +617,9 @@ impl TracePipelineService {
                 let Some(src) = src else {
                     return;
                 };
-                if let Some(m) = mappings.iter().find(|m| m.match_value == src) {
-                    span.kind = Some(m.kind.clone());
+                let mapping = mappings.iter().find(|m| m.match_value == src);
+                if let Some(kind) = mapping.and_then(|m| room.copy(&m.kind)) {
+                    span.kind = Some(kind);
                 }
             }
             TracePipelineProcessor::CategoryProcessor {
@@ -599,7 +629,7 @@ impl TracePipelineService {
                 for cat in categories {
                     let f = compiled_filter_cached(&cat.filter_query);
                     if evaluate_filter(span, &f) {
-                        span.attributes.insert(target_key.clone(), cat.name.clone());
+                        room.write(&mut span.attributes, &[target_key], &cat.name, true);
                         break;
                     }
                 }
