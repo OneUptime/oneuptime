@@ -1271,12 +1271,13 @@ mod telemetry;
 pub(crate) use anomalies::{interfaces_with_utilization, judge_interface_anomaly};
 use anomalies::{judge_count_anomaly, judge_exception_anomaly, judge_metric_anomaly, Counted};
 use infra_and_network::*;
+pub(crate) use infra_and_network::{
+    behind_probe_count, device_says_nothing_of, interface_matches_scope, is_check_of_trap,
+    is_only_missed,
+};
 pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
     to_agent_disk_path,
-};
-pub(crate) use infra_and_network::{
-    device_says_nothing_of, interface_matches_scope, is_check_of_trap, is_only_missed,
 };
 use snmp_table_rows::judge_snmp_table_filter;
 pub(crate) use snmp_table_rows::walked_table;

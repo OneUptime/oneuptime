@@ -52,6 +52,7 @@ use crate::maintenance_suppression::{
     is_every_breach_under_maintenance, record_monitor_suppressed, record_series_suppressed,
     MaintenanceSuppressionCache, MonitorMaintenanceSuppressionResult,
 };
+use crate::metric_list::MetricList;
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use crate::monitor_log::{
     compute_probe_state_fingerprint, persist_incoming_email_request,
@@ -80,7 +81,7 @@ use crate::stored_check::{with_fewer_series, CheckToKeep};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -799,6 +800,8 @@ pub struct PgMonitorEvaluator {
     last_log_fence: Option<ProbeLastLogWriteFence>,
     /// Optional raw Valkey client attached via [`Self::with_valkey`].
     valkey_client: Option<ValkeyClient>,
+    /// The projects' lists of the metrics that checks and polls store.
+    metric_list: MetricList,
     /// Per-project generation-keyed cache of resources inside ongoing scheduled maintenance
     /// windows (`MonitorMaintenanceSuppression`, `#11746`).
     maintenance_suppression: MaintenanceSuppressionCache,
@@ -848,6 +851,7 @@ impl PgMonitorEvaluator {
             Arc::new(DistributedLockRenewer::new(Arc::clone(&lock))) as Arc<dyn LockLeaseRenewer>
         });
         let receiving_coverage = Some(ReceivingCoverage::new(pool.clone()));
+        let metric_list = MetricList::new(pool.clone(), Arc::clone(records.service()));
         Self {
             pool,
             status,
@@ -864,6 +868,7 @@ impl PgMonitorEvaluator {
             secret_reader: None,
             last_log_fence: None,
             valkey_client: None,
+            metric_list,
             maintenance_suppression: MaintenanceSuppressionCache::new(),
             email_replies: None,
         }
@@ -961,11 +966,19 @@ impl PgMonitorEvaluator {
         self
     }
 
-    /// Wires Valkey's compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
-    pub fn with_valkey(mut self, client: ValkeyClient) -> Self {
+    /// Wires Valkey's compact probe verdict caching ([`ValkeyProbeVerdictStore`]), and what the
+    /// servers know of each other's entries in the lists of metrics.
+    pub fn with_valkey(mut self, valkey: ValkeyCacheBackend) -> Self {
+        let client = valkey.client().clone();
         self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client.clone())));
         self.valkey_client = Some(client);
+        self.metric_list = self.metric_list.with_valkey(valkey);
         self
+    }
+
+    /// The projects' lists of the metrics that checks and polls store.
+    pub(crate) fn metric_list(&self) -> &MetricList {
+        &self.metric_list
     }
 
     pub(crate) fn is_billing_enabled(&self) -> bool {
