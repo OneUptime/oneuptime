@@ -19,6 +19,7 @@ use ou_runbook::{
 };
 use ou_runtime::fleet_logs::{this_process, Line, Sender};
 use ou_runtime::log_level::RaisedLogLevel;
+use ou_testkit::CapturedLog;
 use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -586,21 +587,84 @@ async fn what_a_global_runner_logged_is_kept_and_nothing_of_a_projects_own() -> 
     Ok(())
 }
 
+/// A Runner in a container of the Runbook Agent, the Runner's name before version 12, is served
+/// at that agent's address. Whoever runs the server finds each one in the log, once, with what to
+/// start in its place.
 #[tokio::test]
-async fn the_legacy_route_remembers_at_most_a_thousand_callers() -> TestResult {
+async fn a_runner_of_the_retired_image_is_served_and_named_in_the_log_once() -> TestResult {
     let ingress = Ingress::new();
-    for n in 0..1_001 {
-        let (status, _) = ingress
-            .post(
-                "/runbook-agent-ingest/heartbeat",
-                json!({ "agentId": format!("old-agent-{n}") }),
-            )
-            .await?;
+    let runners: Vec<Uuid> = (0..1_001)
+        .map(|_| ingress.runner("rk", false, caps(true, false, false)))
+        .collect();
+    let (first, last) = (runners[0], runners[1_000]);
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let warnings = || {
+        let mut lines = log.lines();
+        lines.retain(|line| line.starts_with("WARN Runbook Agent "));
+        lines
+    };
+    let asked = |route: &'static str, body: Value| {
+        let ingress = &ingress;
+        async move { ingress.post(&format!("/{route}"), body).await }
+    };
+
+    // Whoever is refused is not named, and neither is a Runner at today's address.
+    for refused in [
+        json!({ "agentId": "old-agent", "agentKey": "rk" }),
+        with_auth(Uuid::new_v4(), "rk", json!({})),
+        with_auth(first, "another-key", json!({})),
+    ] {
+        let (status, _) = asked("runbook-agent-ingest/heartbeat", refused).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
-    let seen = ingress.state.legacy_agents_seen();
-    assert_eq!(seen.len(), 1_000);
-    assert!(!seen.contains("old-agent-1000"));
+    let (status, _) = asked("runner-ingest/heartbeat", with_auth(first, "rk", json!({}))).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(warnings(), Vec::<String>::new());
+
+    // Its first request names it, and none of the later ones does.
+    for route in [
+        "runbook-agent-ingest/heartbeat",
+        "runbook-agent-ingest/claim-next-job",
+        "runbook-agent-ingest/heartbeat",
+        "runbook-agent-ingest/disconnect",
+    ] {
+        let (status, answer) = asked(route, with_auth(first, "rk", json!({}))).await?;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+    let named = warnings();
+    let [line] = named.as_slice() else {
+        return Err(format!("not one line: {named:?}").into());
+    };
+    for said in [
+        first.to_string().as_str(),
+        "oneuptime/runner",
+        "ONEUPTIME_RUNNER_ID",
+        "ONEUPTIME_RUNNER_KEY",
+        "both stay the same",
+    ] {
+        assert!(line.contains(said), "{said}: {line}");
+    }
+
+    // The server remembers a thousand. With one more, it names the first of them again.
+    for runner in &runners {
+        asked(
+            "runbook-agent-ingest/heartbeat",
+            with_auth(*runner, "rk", json!({})),
+        )
+        .await?;
+    }
+    assert_eq!(warnings().len(), 1_001);
+    for runner in [last, first] {
+        asked(
+            "runbook-agent-ingest/heartbeat",
+            with_auth(runner, "rk", json!({})),
+        )
+        .await?;
+    }
+    let again = warnings().split_off(1_001);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert!(again[0].contains(&first.to_string()), "{again:?}");
     Ok(())
 }
 

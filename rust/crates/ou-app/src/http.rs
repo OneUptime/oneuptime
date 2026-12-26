@@ -881,23 +881,44 @@ pub(crate) fn without_trailing_slashes(path: &str) -> &str {
     }
 }
 
+/// The records that had another name under `/api` before, with the name they have now. The
+/// Runner was the Runbook Agent up to version 11, and scripts written for that name keep
+/// working, as the upgrade page says.
+const RENAMED_RECORDS: [(&str, &str); 4] = [
+    ("runbook-agent", "runner"),
+    ("runbook-agent-job", "runner-job"),
+    ("runbook-agent-owner-team", "runner-owner-team"),
+    ("runbook-agent-owner-user", "runner-owner-user"),
+];
+
+/// `path` with the name its records have now, when it gives them the one of before
+/// ([`RENAMED_RECORDS`]). What stands behind the name stays as it came.
+fn under_its_new_name(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/")?;
+    let (name, behind) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (_, now) = RENAMED_RECORDS.iter().find(|(before, _)| *before == name)?;
+    Some(format!("/api/{now}{behind}"))
+}
+
 /// Normalizes a request path before Axum routing (Express default parity:
 /// neither `strict` nor `caseSensitive`):
 /// - Strips trailing slashes (`without_trailing_slashes`).
 /// - Canonicalizes known static route segments case-insensitively while
 ///   preserving path parameters (secret keys, UUIDs, base64 tokens, slugs,
 ///   and asset filenames) in their exact original case.
+/// - Gives records that had another name before the one they have now
+///   (`under_its_new_name`).
 pub fn normalize_path(path: &str) -> Cow<'_, str> {
     let trimmed = without_trailing_slashes(path);
-
-    if trimmed.bytes().any(|b| b.is_ascii_uppercase())
+    let has_case_to_settle = trimmed.bytes().any(|b| b.is_ascii_uppercase())
         || trimmed.contains("pusherservice")
-        || names_a_model_with_capitals(trimmed)
-    {
-        return normalize_static_case(trimmed).map_or(Cow::Borrowed(trimmed), Cow::Owned);
-    }
-
-    Cow::Borrowed(trimmed)
+        || names_a_model_with_capitals(trimmed);
+    let settled = if has_case_to_settle {
+        normalize_static_case(trimmed).map_or(Cow::Borrowed(trimmed), Cow::Owned)
+    } else {
+        Cow::Borrowed(trimmed)
+    };
+    under_its_new_name(&settled).map_or(settled, Cow::Owned)
 }
 
 fn rewrite_request_uri(request: &mut Request) {
@@ -1129,7 +1150,7 @@ mod tests {
     use axum::extract::{Path, Query};
     use axum::http::header::{CONNECTION, CONTENT_ENCODING, LOCATION};
     use axum::http::{Method, Request as HttpRequest};
-    use axum::routing::{get, post, put};
+    use axum::routing::{any, get, post, put};
     use http_body_util::BodyExt as _;
     use ou_frontend_host::docs::{
         DocsContentStore, DocsEngine, DocsPlaceholderContext, DocsScreenManifest,
@@ -1268,6 +1289,113 @@ mod tests {
             normalize_path("/status-page/MyPage/incidents"),
             "/status-page/MyPage/incidents"
         );
+    }
+
+    #[test]
+    fn the_records_of_the_runbook_agent_are_found_under_its_old_name() {
+        for (before, now) in [
+            ("runbook-agent", "runner"),
+            ("runbook-agent-job", "runner-job"),
+            ("runbook-agent-owner-team", "runner-owner-team"),
+            ("runbook-agent-owner-user", "runner-owner-user"),
+        ] {
+            for behind in [
+                "",
+                "/get-list",
+                "/count",
+                "/550e8400-e29b-41d4-a716-446655440000",
+                "/550e8400-e29b-41d4-a716-446655440000/get-item",
+                "/AbC-1/runbook-agent",
+            ] {
+                assert_eq!(
+                    normalize_path(&format!("/api/{before}{behind}")),
+                    format!("/api/{now}{behind}")
+                );
+            }
+        }
+        // As every other address: in capitals too, and with a slash at its end.
+        assert_eq!(
+            normalize_path("/API/Runbook-Agent/AbC-1/Get-Item/"),
+            "/api/runner/AbC-1/get-item"
+        );
+        // Another name that begins or ends alike, and the name in another place, stay.
+        for other in [
+            "/api/runbook-agents",
+            "/api/runbook-agents/get-list",
+            "/api/runbook-agent-jobs/count",
+            "/api/runbook-agent-owner",
+            "/api/runbook-agent-ingest/heartbeat",
+            "/api/my-runbook-agent",
+            "/api/monitor/runbook-agent",
+            "/api//runbook-agent",
+            "/runbook-agent/get-list",
+            "/runbook-agent-ingest/heartbeat",
+        ] {
+            assert_eq!(normalize_path(other), other);
+        }
+    }
+
+    /// Scripts written for the Runbook Agent, the Runner's name of before, get the answer of the
+    /// Runner's address: by every method, with their query and their body.
+    #[tokio::test]
+    async fn a_request_under_the_runbook_agents_name_is_answered_as_the_runners() -> TestResult {
+        async fn asked(request: HttpRequest<Body>) -> Result<Json<Value>, StatusCode> {
+            let (parts, body) = request.into_parts();
+            let body = body.collect().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            Ok(Json(json!({
+                "method": parts.method.as_str(),
+                "address": parts.uri.to_string(),
+                "body": String::from_utf8_lossy(&body.to_bytes()),
+            })))
+        }
+        let mut routes = Router::new();
+        for records in [
+            "runner",
+            "runner-job",
+            "runner-owner-team",
+            "runner-owner-user",
+        ] {
+            routes = routes
+                .route(&format!("/api/{records}"), any(asked))
+                .route(&format!("/api/{records}/{{*rest}}"), any(asked));
+        }
+        let app = wrap(routes, &default_settings());
+
+        let requests = [
+            (Method::POST, "", r#"{"data":{"name":"edge"}}"#),
+            (Method::POST, "/get-list?skip=0&limit=2", r#"{"query":{}}"#),
+            (Method::GET, "/get-list?limit=2", ""),
+            (Method::POST, "/count", "{}"),
+            (Method::GET, "/AbC-1", ""),
+            (Method::PUT, "/AbC-1", r#"{"data":{"name":"core"}}"#),
+            (Method::DELETE, "/AbC-1?force=true", ""),
+        ];
+        for (before, now) in RENAMED_RECORDS {
+            for (method, behind, body) in &requests {
+                let request = HttpRequest::builder()
+                    .method(method)
+                    .uri(format!("/api/{before}{behind}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(*body))?;
+                let response = app.clone().oneshot(request).await?;
+                assert_eq!(response.status(), StatusCode::OK, "{method} {before}");
+                let seen: Value = serde_json::from_slice(&read_body(response).await?)?;
+                assert_eq!(
+                    seen,
+                    json!({
+                        "method": method.as_str(),
+                        "address": format!("/api/{now}{behind}"),
+                        "body": body,
+                    })
+                );
+            }
+        }
+        for other in ["/api/runbook-agents/get-list", "/api/runbook-agent-jobs"] {
+            let request = HttpRequest::post(other).body(Body::empty())?;
+            let response = app.clone().oneshot(request).await?;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{other}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
