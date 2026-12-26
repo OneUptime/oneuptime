@@ -68,14 +68,21 @@ fn rules_written(carried: &mut CarryForward, written: &[Uuid]) -> Vec<Rule> {
 /// Tells people of what somebody else did to their on-call notification rules.
 #[derive(Debug, Clone, Default)]
 pub struct UserNotificationRuleAdminEmailHooks {
-    /// What sends the emails; none for the server's own email settings.
-    mail: Option<Arc<MailService>>,
+    mail: HookMail,
 }
 
 impl UserNotificationRuleAdminEmailHooks {
     /// Hooks that send with `mail`.
     pub fn with_mail_service(mail: Arc<MailService>) -> Self {
-        Self { mail: Some(mail) }
+        Self {
+            mail: HookMail::given(mail),
+        }
+    }
+
+    /// Sends the emails with what `mail` names.
+    pub(super) fn with_hook_mail(mut self, mail: HookMail) -> Self {
+        self.mail = mail;
+        self
     }
 
     /// Tells whom `rules` belong to, but for the person who wrote them. The request goes on
@@ -102,15 +109,12 @@ impl UserNotificationRuleAdminEmailHooks {
         };
         let env = EnvSource::from_process_env().unwrap_or_default();
         let home_url = hook_home_url(&env);
-        let mail = match &self.mail {
-            Some(mail) => Arc::clone(mail),
-            None => build_hook_mail_service(
-                pool,
-                service.encryption_secret(),
-                service.rbac().is_billing_enabled,
-                &env,
-                &home_url,
-            ),
+        let is_billing_enabled = service.rbac().is_billing_enabled;
+        let mail = self
+            .mail
+            .service(service, is_billing_enabled, &env, &home_url);
+        let Some(mail) = mail else {
+            return;
         };
         let notice = Notice {
             pool: pool.clone(),

@@ -307,10 +307,11 @@ impl TeamMemberHooks {
         let mut server = AuthConfig::new(host, protocol, secret);
         server.previous_encryption_secret = previous_secret.map(str::to_string);
         server.is_billing_enabled = self.is_billing_enabled(ctx);
-        let mail = self.mail_service.clone().unwrap_or_else(|| {
-            let address = server.server_address();
-            build_hook_mail_service(pool, secret, server.is_billing_enabled, &env, &address)
-        });
+        let address = server.server_address();
+        let is_billing_enabled = server.is_billing_enabled;
+        let mail = self
+            .mail
+            .service(ctx.service, is_billing_enabled, &env, &address)?;
         Some(InvitationMailer {
             mail,
             accounts: Arc::new(PgIdentityStore::new(pool.clone(), &server)),

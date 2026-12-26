@@ -19,7 +19,7 @@ use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend,
 };
-use ou_config::{should_block_private_addresses, EnvSource};
+use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
@@ -27,13 +27,8 @@ use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{DbError, InteractionProps, PgService};
-use ou_notifications::email_service::{MailService, ProviderMailTransports};
-use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::email_service::MailService;
+use ou_notifications::server_mail::ServerMail;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
@@ -41,7 +36,6 @@ use ou_telemetry::otlp_codec::{OtlpLogsRequest, OtlpMetricsRequest};
 use ou_telemetry::OwnChanges;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -580,41 +574,16 @@ impl ExecutorDeps {
         if let Some(mail) = &self.mail_service {
             return Arc::clone(mail);
         }
-        let mut warnings = Vec::new();
-        let block_private =
-            should_block_private_addresses(&self.env, self.billing_enabled, &mut warnings);
-        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|&name| Some((name.to_string(), self.env.get(name)?.to_string())))
-            .collect();
-        let server_env = read_server_email_environment(&values);
-        let store = Arc::new(
-            PgEmailStore::new(Arc::clone(&self.service))
-                .with_enterprise_features(Arc::clone(&self.enterprise_features)),
-        );
-        let transports = Arc::new(ProviderMailTransports::new(
-            Arc::clone(&self.cache),
-            EgressPolicy::new(block_private),
-        ));
-        let render_settings = EmailRenderSettings {
-            branding: None,
+        let home_url = self.public_base_url();
+        let mail = ServerMail {
+            service: Arc::clone(&self.service),
+            env: &self.env,
             is_billing_enabled: self.billing_enabled,
-            server_support_email: None,
-            year: None,
+            enterprise_features: Some(Arc::clone(&self.enterprise_features)),
+            cache: Some(Arc::clone(&self.cache)),
+            home_url: &home_url,
         };
-        let protocol = self.env.http_protocol();
-        let host = self
-            .env
-            .get_non_empty("HOST")
-            .unwrap_or_else(|| "localhost".to_string());
-        let admin_dashboard_url = format!("{protocol}://{host}/admin");
-        Arc::new(MailService::new(
-            store,
-            transports,
-            server_env,
-            render_settings,
-            admin_dashboard_url,
-        ))
+        Arc::new(mail.build(&mut Vec::new()))
     }
 
     /// Base URL of this OneUptime installation (`{HTTP_PROTOCOL}://{HOST}`),

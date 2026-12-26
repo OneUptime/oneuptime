@@ -61,8 +61,7 @@ pub(super) use ou_auth::password_rule::password_validation_error;
 pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 pub(super) use ou_auth::two_factor_wrong_codes;
 pub(super) use ou_auth::HttpProtocol;
-pub(super) use ou_cache::LocalCacheBackend;
-pub(super) use ou_config::{should_block_private_addresses, EnvSource};
+pub(super) use ou_config::EnvSource;
 pub(super) use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
 pub(super) use ou_db_pg::enterprise_features::{
     custom_channels_are_active, custom_channels_are_available,
@@ -76,15 +75,10 @@ pub(super) use ou_notifications::custom_channel::{
     CustomChannelReference, CustomChannelTestInput, MqttChannelConfig,
     DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
-pub(super) use ou_notifications::email_service::{MailService, ProviderMailTransports};
-pub(super) use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
-pub(super) use ou_notifications::email_store::PgEmailStore;
-pub(super) use ou_notifications::email_templates::EmailRenderSettings;
+pub(super) use ou_notifications::email_service::MailService;
 pub(super) use ou_notifications::operator_slack::UserCreatedNotice;
 pub(super) use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
-pub(super) use ou_notifications::smtp_egress::EgressPolicy;
+pub(super) use ou_notifications::server_mail::ServerMail;
 pub(super) use ou_notifications::telephony_config::{
     build_telegram_verification_info, code_not_sent_message,
 };
@@ -754,48 +748,30 @@ pub(super) fn public_base_url_of(state: &CoreDomainState) -> String {
     format!("{scheme}://{}", state.config.host.trim_end_matches('/'))
 }
 
-pub(super) fn build_live_mail_service(
+/// What sends the server's emails where the server handed over no mail service.
+pub(crate) fn build_live_mail_service(
     state: &CoreDomainState,
     pool: &PgPool,
     env: &EnvSource,
-    block_private: bool,
     base_url: &str,
 ) -> Arc<MailService> {
-    let pg_cfg = PgServiceConfig {
-        encryption_secret: state.config.encryption_secret.clone(),
-        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
-        ..PgServiceConfig::without_key()
-    };
-    let pg_service = Arc::new(PgService::new(
+    let settings = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        pg_cfg,
-    ));
-    let store = Arc::new(
-        PgEmailStore::new(pg_service)
-            .with_enterprise_features(Arc::clone(&state.enterprise_features)),
+        PgServiceConfig {
+            encryption_secret: state.config.encryption_secret.clone(),
+            previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+            ..PgServiceConfig::without_key()
+        },
     );
-    let transports = Arc::new(ProviderMailTransports::new(
-        Arc::new(LocalCacheBackend::new(16)),
-        EgressPolicy::new(block_private),
-    ));
-    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-        .iter()
-        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-        .collect();
-    let env_reading = read_server_email_environment(&values);
-    let render_settings = EmailRenderSettings {
-        branding: None,
+    let mail = ServerMail {
+        service: Arc::new(settings),
+        env,
         is_billing_enabled: state.config.billing_enabled,
-        server_support_email: None,
-        year: None,
+        enterprise_features: Some(Arc::clone(&state.enterprise_features)),
+        cache: state.cache.clone(),
+        home_url: base_url,
     };
-    Arc::new(MailService::new(
-        store,
-        transports,
-        env_reading,
-        render_settings,
-        format!("{base_url}/admin"),
-    ))
+    Arc::new(mail.build(&mut Vec::new()))
 }
 
 pub(super) fn build_live_channel_dispatcher_with_env(
@@ -812,11 +788,8 @@ pub(super) fn build_live_channel_dispatcher_with_env(
             env.set("ENCRYPTION_SECRET_PREVIOUS", prev.clone());
         }
     }
-    let mut warnings = Vec::new();
-    let block_private =
-        should_block_private_addresses(&env, state.config.billing_enabled, &mut warnings);
     let base_url = public_base_url_of(state);
-    let mail_service = build_live_mail_service(state, pool, &env, block_private, &base_url);
+    let mail_service = build_live_mail_service(state, pool, &env, &base_url);
     let mut dispatcher = ChannelDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail_service)),
