@@ -195,6 +195,8 @@ Senza Group By, lo stesso monitor è un singolo scalare: la query riduce tutti g
 
 Ogni avviso per gruppo segue il proprio gruppo. Quando l'host A torna sotto la soglia, il suo avviso si risolve per conto proprio, e quello dell'host B resta aperto finché l'host B non si riprende. Il ripristino di un gruppo non chiude mai l'avviso di un altro.
 
+Un gruppo che non invia nulla non si è ripreso. Quando le sue etichette nominano un host, un cluster, un database o un'altra risorsa che OneUptime elenca, e di quella risorsa non si sa nulla mentre altre inviano dati, il suo avviso resta aperto e il monitor mantiene lo stato che ha per causa sua. La valutazione nei log del monitor nomina la risorsa e dice da quando è silenziosa. L'avviso si risolve quando la risorsa invia di nuovo dati e sta bene, viene archiviata o è rimasta silenziosa per 24 ore. Un gruppo che termina mentre la sua risorsa invia ancora dati, come un pod eliminato o un disco smontato, si risolve da solo. Con **Se nessun dato** su **Treat As Zero** un gruppo silenzioso conta come 0, quindi il suo avviso si risolve, a meno che anche 0 soddisfi il criterio.
+
 ### Molti gruppi insieme
 
 Un controllo apre l'avviso di un criterio per 50 gruppi al massimo, e il suo incidente per 50 al massimo. Quando più gruppi superano la soglia insieme, come quando cade un nodo con tutti i suoi pod, i primi 50 ricevono il proprio, e per gli altri si apre un avviso (o un incidente) in più: il titolo dice per quanti gruppi vale e la descrizione li elenca. Finché è aperto, quei gruppi non aprono nulla di proprio, e si risolve quando nessuno di loro è più oltre la soglia. Un gruppo che supera la soglia più tardi riceve il proprio, come ogni gruppo.

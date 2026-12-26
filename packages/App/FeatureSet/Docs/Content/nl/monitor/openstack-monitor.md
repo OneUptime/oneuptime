@@ -783,7 +783,7 @@ Een monitor die u niet vanuit een sjabloon bouwt, begint met twee criteria:
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Zet de monitor op **Operationeel**. |
 
 > [!IMPORTANT]
-> Een waarde van `0` is gegevens, dus een metriek die vaak nul is, zoals herstarts of fouten, maakt de monitor niet offline. Om op een waarde te waarschuwen, begint u vanuit een sjabloon of voegt u een criterium met een drempel toe. Als er helemaal geen gegevens binnenkomen en geen criterium overeenkomt, behoudt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Tijd waarin OneUptime zelf niets ontving, is nooit "geen gegevens": een controle waarvan het venster die tijd bevat, wacht in plaats daarvan, zoals [Wanneer OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
+> Een waarde van `0` is gegevens, dus een metriek die vaak nul is, zoals herstarts of fouten, maakt de monitor niet offline. Om op een waarde te waarschuwen, begint u vanuit een sjabloon of voegt u een criterium met een drempel toe. Als er helemaal geen gegevens binnenkomen en geen criterium overeenkomt, behoudt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Hetzelfde geldt voor één bron die stil wordt terwijl andere rapporteren, tot die weer rapporteert, wordt gearchiveerd of 24 uur stil is geweest. Tijd waarin OneUptime zelf niets ontving, is nooit "geen gegevens": een controle waarvan het venster die tijd bevat, wacht in plaats daarvan, zoals [Wanneer OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
 
 ## Terraform
 

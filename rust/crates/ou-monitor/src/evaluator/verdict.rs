@@ -129,10 +129,12 @@ impl PgMonitorEvaluator {
                     guard,
                 )
                 .await?;
-            if let Some(behind) = &verdict.series_behind_status {
+            let behind = verdict.series_behind_status.as_deref();
+            let resources = &verdict.resources_of_series;
+            if behind.is_some() || !resources.is_empty() {
                 ensure_lock_held(guard)?;
-                let behind: &[_] = if is_back { &[] } else { behind };
-                self.keep_series_behind_status(monitor_id, step, behind)
+                let behind = behind.filter(|_| !is_back).unwrap_or_default();
+                self.keep_series_behind_status(monitor_id, step, behind, resources)
                     .await;
             }
         } else {
@@ -314,6 +316,11 @@ impl PgMonitorEvaluator {
                 let not_judged = verdict.series_not_judged.iter().cloned();
                 breaching.or_default().extend(not_judged);
             }
+        }
+        // Nor how those are that nothing is heard of any more.
+        for (criteria_id, silent) in &verdict.silent_series {
+            let breaching = breaching_by_criteria_id.entry(criteria_id.clone());
+            breaching.or_default().extend(silent.iter().cloned());
         }
 
         if let Some(first_met) = verdict
