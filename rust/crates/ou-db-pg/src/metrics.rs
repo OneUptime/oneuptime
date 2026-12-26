@@ -3,20 +3,31 @@
 //! `db.client.connection.count` (#14608).
 //!
 //! The server's own pools are watched ([`count_statements`]), so that every statement over their
-//! connections counts, whoever asks it, and every wait for one ([`pool_snapshot`]). What a probe
-//! or a data source asks a customer's database does not: those pools are not watched.
+//! connections counts, whoever asks it, and every wait for one ([`pool_snapshot`]). Each is also a
+//! span in the trace it is asked in. What a probe or a data source asks a customer's database does
+//! not count: those pools are not watched.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ou_runtime::app_metrics::database::{self, DbPoolRole, DbSystem, PostgresPoolSnapshot};
-use sqlx::postgres::PgPoolOptions;
+use ou_runtime::own_telemetry::{CallSpan, DatabaseCall, DatabaseServer};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, StatementEnd, StatementWatcher, WatchedStatement};
 
 /// The pool of `role` made with `options`, whose statements the metrics count, and the
-/// connections it could not lend.
-pub fn count_statements(options: PgPoolOptions, role: DbPoolRole) -> PgPoolOptions {
-    options.watched_by(Arc::new(CountedPool { role }))
+/// connections it could not lend. It connects as `connection` says.
+pub fn count_statements(
+    options: PgPoolOptions,
+    role: DbPoolRole,
+    connection: &PgConnectOptions,
+) -> PgPoolOptions {
+    let server = DatabaseServer {
+        address: connection.get_host().to_string(),
+        port: connection.get_port(),
+        namespace: connection.get_database().unwrap_or_default().to_string(),
+    };
+    options.watched_by(Arc::new(CountedPool { role, server }))
 }
 
 /// How many connections of `pool` are in use, and idle, and how many callers wait for one.
@@ -34,14 +45,24 @@ pub fn pool_snapshot(pool: &PgPool, role: DbPoolRole) -> PostgresPoolSnapshot {
 /// Counts what is asked over the connections of the pool of `role`.
 struct CountedPool {
     role: DbPoolRole,
+    server: DatabaseServer,
 }
 
 impl StatementWatcher for CountedPool {
     fn asked(&self, sql: &str) -> Box<dyn WatchedStatement> {
+        let operation = database::summarize_sql_operation(sql);
+        let call = DatabaseCall {
+            system: DbSystem::Postgres,
+            server: &self.server,
+            pool: Some(self.role),
+            operation,
+            statement: Some(sql),
+        };
         Box::new(CountedStatement {
-            operation: database::summarize_sql_operation(sql),
+            operation,
             role: self.role,
             asked_at: Instant::now(),
+            span: CallSpan::of_database(&call, Duration::ZERO),
         })
     }
 
@@ -59,10 +80,12 @@ struct CountedStatement {
     operation: &'static str,
     role: DbPoolRole,
     asked_at: Instant,
+    /// What the trace it is asked in says of it.
+    span: CallSpan,
 }
 
 impl WatchedStatement for CountedStatement {
-    fn ended(self: Box<Self>, end: StatementEnd<'_>) {
+    fn ended(mut self: Box<Self>, end: StatementEnd<'_>) {
         let is_answered = matches!(end, StatementEnd::Answered);
         database::record_operation(
             DbSystem::Postgres,
@@ -72,11 +95,17 @@ impl WatchedStatement for CountedStatement {
             self.asked_at.elapsed(),
         );
         let error_type = match end {
-            StatementEnd::Answered => return,
+            StatementEnd::Answered => return self.span.answered(),
             StatementEnd::GivenUp => "Cancelled".to_string(),
             StatementEnd::Failed(error) => {
                 count_what_it_failed_for(error);
-                describe_sqlx_error(error)
+                let code = error.as_database_error().and_then(|error| error.code());
+                if let Some(code) = code {
+                    self.span.say("db.response.status_code", &*code);
+                }
+                let error_type = describe_sqlx_error(error);
+                self.span.failed(&error_type, &error.to_string());
+                error_type
             }
         };
         database::record_error(DbSystem::Postgres, self.operation, self.role, &error_type);
@@ -124,9 +153,9 @@ fn describe_sqlx_error(err: &sqlx::Error) -> String {
 mod tests {
     use super::*;
     use futures::TryStreamExt;
+    use ou_runtime::own_telemetry::{own_telemetry_collector, OtlpSpanStatus};
     use ou_testkit::TestPgDatabase;
-    use sqlx::postgres::PgConnectOptions;
-    use std::time::Duration;
+    use tracing::Instrument;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -164,7 +193,10 @@ mod tests {
         let role = DbPoolRole::Primary;
         let counted = Counted(role);
         let options = PgPoolOptions::new().max_connections(3);
-        let pool = count_statements(options, role).connect(db.url()).await?;
+        let connection = db.url().parse()?;
+        let pool = count_statements(options, role, &connection)
+            .connect_with(connection)
+            .await?;
 
         // As a job writes its own queries: over the pool, over a connection, in a transaction.
         sqlx::query("CREATE TABLE beds (id int PRIMARY KEY)")
@@ -211,6 +243,54 @@ mod tests {
         Ok(())
     }
 
+    /// In the trace of a request each statement is a span with its table, and without its values.
+    #[tokio::test]
+    async fn a_statement_is_a_span_of_the_trace_it_is_asked_in() -> TestResult {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let options: PgConnectOptions = db.url().parse()?;
+        let pool = count_statements(PgPoolOptions::new(), DbPoolRole::Default, &options)
+            .connect_with(options.clone())
+            .await?;
+        let collector = own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let tee = collector.tee_subscriber(tracing::Dispatch::none());
+        let _traces = tracing::subscriber::set_default(tee);
+        let ask = async {
+            let of_a_name = "SELECT relname FROM pg_class WHERE relname = 'a name'";
+            let known = sqlx::query(of_a_name).execute(&pool).await;
+            let unknown = sqlx::query("SELECT id FROM no_such_table")
+                .execute(&pool)
+                .await;
+            (known.is_ok(), unknown.is_ok())
+        };
+        let request = tracing::info_span!("request");
+        assert_eq!(ask.instrument(request).await, (true, false));
+
+        let mut spans = collector.drain_spans(100);
+        let request = spans.pop_if(|last| last.name == "request");
+        let request = request.map(|request| request.span_id);
+        assert!(request.is_some());
+        let [known, unknown] = spans.as_slice() else {
+            return Err(format!("not the two statements: {spans:?}").into());
+        };
+        for (statement, name) in [
+            (known, "SELECT pg_class"),
+            (unknown, "SELECT no_such_table"),
+        ] {
+            assert_eq!((statement.name.as_str(), statement.kind), (name, 3));
+            assert_eq!(statement.parent_span_id, request);
+            let database = options.get_database().unwrap_or_default().into();
+            let database = ("db.namespace".to_string(), database);
+            assert!(statement.attributes.contains(&database), "{statement:?}");
+        }
+        assert_eq!(known.status, OtlpSpanStatus::Unset);
+        assert!(!format!("{known:?}").contains("a name"), "{known:?}");
+        assert!(matches!(unknown.status, OtlpSpanStatus::Error(_)));
+        let code = ("db.response.status_code".to_string(), "42P01".into());
+        assert!(unknown.attributes.contains(&code), "{unknown:?}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_statement_that_fails_counts_with_what_it_failed_for() -> TestResult {
         let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
@@ -218,7 +298,7 @@ mod tests {
         let counted = Counted(role);
         let options: PgConnectOptions = db.url().parse()?;
         let options = options.options([("statement_timeout", "300"), ("lock_timeout", "50")]);
-        let pool = count_statements(PgPoolOptions::new().max_connections(3), role)
+        let pool = count_statements(PgPoolOptions::new().max_connections(3), role, &options)
             .connect_with(options)
             .await?;
 
@@ -278,7 +358,10 @@ mod tests {
         let options = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500));
-        let pool = count_statements(options, role).connect(db.url()).await?;
+        let connection = db.url().parse()?;
+        let pool = count_statements(options, role, &connection)
+            .connect_with(connection)
+            .await?;
         let held = pool.acquire().await?;
         let full = pool_snapshot(&pool, role);
         assert_eq!((full.used, full.idle, full.pending), (1, 0, 0));

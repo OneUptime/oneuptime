@@ -16,6 +16,7 @@ use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
 use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
+use ou_runtime::own_telemetry::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 use own_keys::{not_an_integer, Held, OwnKeys};
 use paced_attempts::AttemptsInARow;
 use parking_lot::{Mutex, RwLock};
@@ -199,11 +200,36 @@ pub(crate) fn describe_redis_error(err: &fred::error::Error) -> String {
     format!("{:?}", err.kind())
 }
 
+/// Counts a command that `client` was asked at `asked_at` and that ended as `result` says, and
+/// says it in the trace that is open here.
 pub(crate) fn record_redis_op<T>(
+    client: &Client,
     operation: &str,
-    duration: Duration,
+    asked_at: Instant,
     result: &Result<T, fred::error::Error>,
 ) {
+    let duration = asked_at.elapsed();
+    if calls_are_traced() {
+        let config = client.client_config();
+        let host = config.server.hosts().into_iter().next();
+        let server = DatabaseServer {
+            port: host.as_ref().map_or(0, |host| host.port),
+            address: host.map(|host| host.host.to_string()).unwrap_or_default(),
+            namespace: config.database.unwrap_or_default().to_string(),
+        };
+        let call = DatabaseCall {
+            system: DbSystem::Redis,
+            server: &server,
+            pool: None,
+            operation,
+            statement: None,
+        };
+        let span = CallSpan::of_database(&call, duration);
+        match result {
+            Ok(_) => span.answered(),
+            Err(error) => span.failed(&describe_redis_error(error), &error.to_string()),
+        }
+    }
     db_metrics::record_operation(
         DbSystem::Redis,
         operation,

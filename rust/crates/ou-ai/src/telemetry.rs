@@ -16,9 +16,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ou_runtime::app_metrics::automation;
+use ou_runtime::own_telemetry::{note_all_in_span, own_telemetry_collector};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::Span;
 
 use crate::llm::{
     LLMCompletionResponse, LLMMessage, LLMToolCall, LLMUsage, LlmError, LlmType, MessageRole,
@@ -232,11 +234,27 @@ pub trait GenAiTelemetrySink: Send + Sync + fmt::Debug {
     fn record_metrics(&self, record: GenAiMetricRecord);
 }
 
-/// Default production sink emitting structured `tracing` events carrying `gen_ai.*` fields, and
-/// recording the call in OneUptime's own metrics (`gen_ai.client.operation.count`, `.duration`
-/// and `gen_ai.client.token.usage` of the Monitor OneUptime page). Never fails an AI call.
+/// Default production sink: says the `gen_ai.*` attributes in the call's span of OneUptime's own
+/// traces ([`span_of_call`]), and records the call in its own metrics
+/// (`gen_ai.client.operation.count`, `.duration` and `gen_ai.client.token.usage` of the Monitor
+/// OneUptime page). Never fails an AI call.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TracingGenAiTelemetrySink;
+
+/// The span of a call to `model`. It is sent whatever share of the traces is, with what the call
+/// makes in turn: what it cost is looked up there. No span at all while no traces are sent.
+pub(crate) fn span_of_call(model: Option<&str>) -> Span {
+    if !own_telemetry_collector().traces_enabled() {
+        return Span::none();
+    }
+    let name = format!("chat {}", model.unwrap_or_default());
+    tracing::info_span!(
+        "chat",
+        "otel.name" = name.trim_end(),
+        "otel.span_kind" = "client",
+        "otel.always_kept" = true,
+    )
+}
 
 /// Records one call in OneUptime's own metrics, as `AIService.recordGenAiMetrics` did: counted by
 /// provider, model, operation and outcome, timed when it reached the model (`success` or
@@ -278,13 +296,12 @@ fn record_gen_ai_app_metrics(record: &GenAiMetricRecord) {
 }
 
 impl GenAiTelemetrySink for TracingGenAiTelemetrySink {
-    fn record_span_attributes(&self, call_id: &str, attributes: GenAiAttributes) {
-        let serialized = serde_json::to_string(&attributes).unwrap_or_else(|_| "{}".to_string());
-        tracing::debug!(
-            target: "ou_ai::gen_ai::span",
-            call_id = %call_id,
-            gen_ai_attributes = %serialized,
-            "gen_ai span attributes recorded"
+    fn record_span_attributes(&self, _call_id: &str, attributes: GenAiAttributes) {
+        let said = |value| serde_json::to_value(value).unwrap_or_default();
+        note_all_in_span(
+            attributes
+                .into_iter()
+                .map(|(key, value)| (key, said(value))),
         );
     }
 

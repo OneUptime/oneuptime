@@ -364,21 +364,28 @@ pub fn observe_queue_job_connections(
 /// `SHOW`, `SET`, `TRUNCATE`, `COPY`, `EXPLAIN`, or `UNKNOWN`) from `sql`, skipping leading
 /// comments and parenthesized CTE bodies (`DatabaseClientSpan.summarizeStatement`).
 pub fn summarize_sql_operation(sql: &str) -> &'static str {
+    operation_in(scanned(sql).as_bytes(), &mut 0)
+}
+
+/// As much of `sql` as is looked at: its first 64 KiB.
+pub(crate) fn scanned(sql: &str) -> &str {
     const MAX_SCAN: usize = 64 * 1024;
     let mut end = sql.len().min(MAX_SCAN);
     while !sql.is_char_boundary(end) {
         end = end.saturating_sub(1);
     }
-    let bytes = &sql.as_bytes()[..end];
-    let mut pos = 0;
+    &sql[..end]
+}
 
-    skip_insignificant(bytes, &mut pos, true);
-    let Some(first) = read_word(bytes, &mut pos) else {
+/// [`summarize_sql_operation`] of `bytes`, which leaves `pos` behind the operation's word.
+pub(crate) fn operation_in(bytes: &[u8], pos: &mut usize) -> &'static str {
+    skip_insignificant(bytes, pos, true);
+    let Some(first) = read_word(bytes, pos) else {
         return "UNKNOWN";
     };
     if first.eq_ignore_ascii_case("START") {
-        skip_insignificant(bytes, &mut pos, false);
-        if let Some(second) = read_word(bytes, &mut pos) {
+        skip_insignificant(bytes, pos, false);
+        if let Some(second) = read_word(bytes, pos) {
             if second.eq_ignore_ascii_case("TRANSACTION") {
                 return "START TRANSACTION";
             }
@@ -386,7 +393,7 @@ pub fn summarize_sql_operation(sql: &str) -> &'static str {
         return "START";
     }
     if first.eq_ignore_ascii_case("WITH") {
-        if let Some(main_op) = find_first_top_level_dml(bytes, &mut pos) {
+        if let Some(main_op) = find_first_top_level_dml(bytes, pos) {
             return main_op;
         }
         return "WITH";
@@ -444,7 +451,7 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
 
-fn skip_insignificant(bytes: &[u8], pos: &mut usize, skip_open_parens: bool) {
+pub(crate) fn skip_insignificant(bytes: &[u8], pos: &mut usize, skip_open_parens: bool) {
     while *pos < bytes.len() {
         let b = bytes[*pos];
         if b.is_ascii_whitespace() || (skip_open_parens && b == b'(') {
@@ -473,7 +480,7 @@ fn skip_insignificant(bytes: &[u8], pos: &mut usize, skip_open_parens: bool) {
     }
 }
 
-fn skip_quoted(bytes: &[u8], pos: &mut usize, quote: u8) {
+pub(crate) fn skip_quoted(bytes: &[u8], pos: &mut usize, quote: u8) {
     *pos += 1;
     while *pos < bytes.len() {
         if bytes[*pos] == quote {
@@ -492,7 +499,7 @@ fn skip_quoted(bytes: &[u8], pos: &mut usize, quote: u8) {
     }
 }
 
-fn read_word<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a str> {
+pub(crate) fn read_word<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a str> {
     let start = *pos;
     while *pos < bytes.len() && is_word_byte(bytes[*pos]) {
         *pos += 1;
@@ -505,6 +512,20 @@ fn read_word<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a str> {
 }
 
 fn find_first_top_level_dml(bytes: &[u8], pos: &mut usize) -> Option<&'static str> {
+    find_top_level(bytes, pos, |word| {
+        let operations = ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"];
+        let is_it = |operation: &&str| word.eq_ignore_ascii_case(operation);
+        operations.into_iter().find(is_it)
+    })
+}
+
+/// Moves `pos` behind the next word that `wanted` answers, of those that are not in quotes, a
+/// comment or parentheses.
+pub(crate) fn find_top_level<T>(
+    bytes: &[u8],
+    pos: &mut usize,
+    wanted: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
     let mut depth: usize = 0;
     while *pos < bytes.len() {
         skip_insignificant(bytes, pos, false);
@@ -523,20 +544,16 @@ fn find_first_top_level_dml(bytes: &[u8], pos: &mut usize) -> Option<&'static st
                 *pos += 1;
             }
             _ if is_word_byte(b) => {
-                if let Some(word) = read_word(bytes, pos) {
-                    if depth == 0 {
-                        if word.eq_ignore_ascii_case("SELECT") {
-                            return Some("SELECT");
-                        } else if word.eq_ignore_ascii_case("INSERT") {
-                            return Some("INSERT");
-                        } else if word.eq_ignore_ascii_case("UPDATE") {
-                            return Some("UPDATE");
-                        } else if word.eq_ignore_ascii_case("DELETE") {
-                            return Some("DELETE");
-                        } else if word.eq_ignore_ascii_case("MERGE") {
-                            return Some("MERGE");
-                        }
-                    }
+                let word = read_word(bytes, pos).filter(|_| depth == 0);
+                // The rest of a name with digits, which is no such word.
+                let rest = bytes[*pos..]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'));
+                let rest = rest.count();
+                if rest > 0 {
+                    *pos += rest;
+                } else if let Some(found) = word.and_then(&wanted) {
+                    return Some(found);
                 }
             }
             _ => *pos += 1,

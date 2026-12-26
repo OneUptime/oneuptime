@@ -13,7 +13,9 @@ use ou_runtime::app_metrics::cache::{
     SEMAPHORE_ACQUIRE_COUNT, SEMAPHORE_ACQUIRE_DURATION, SEMAPHORE_LOCK_LOST_COUNT,
 };
 use ou_runtime::app_metrics::database as db_metrics;
+use ou_runtime::own_telemetry::own_telemetry_collector;
 use std::time::{Duration, Instant};
+use tracing::Instrument;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -193,6 +195,34 @@ async fn each_lookup_of_the_shared_cache_is_counted_a_hit_a_miss_or_an_error() -
         ]) >= 1.0
     );
     let _: i64 = valkey.client().del(vec![key, list]).await?;
+    Ok(())
+}
+
+/// In the trace of a request each command is a span. It does not say the key, which may name a
+/// person.
+#[tokio::test]
+async fn a_command_is_a_span_of_the_trace_it_is_asked_in() -> TestResult {
+    let Some(url) = valkey_url("a_command_is_a_span_of_the_trace")? else {
+        return Ok(());
+    };
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    let key = format!("test-cache-span-{}", Uuid::new_v4().simple());
+    let collector = own_telemetry_collector();
+    collector.configure(false, true, false, 1.0);
+    let tee = collector.tee_subscriber(tracing::Dispatch::none());
+    let _traces = tracing::subscriber::set_default(tee);
+    let request = tracing::info_span!("request");
+    assert_eq!(valkey.get(&key).instrument(request).await?, None);
+
+    let spans = collector.drain_spans(100);
+    let [command, request] = spans.as_slice() else {
+        return Err(format!("not one command of a request: {spans:?}").into());
+    };
+    assert_eq!((command.name.as_str(), command.kind), ("GET", 3));
+    assert_eq!(command.parent_span_id.as_ref(), Some(&request.span_id));
+    let database = ("db.system.name".to_string(), "redis".into());
+    assert!(command.attributes.contains(&database), "{command:?}");
+    assert!(!format!("{command:?}").contains(&key), "{command:?}");
     Ok(())
 }
 

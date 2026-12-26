@@ -778,6 +778,9 @@ pub(super) struct ActiveSpanEntry {
     pub(super) span: Arc<OpenSpan>,
 }
 
+/// The field that has a span sent whatever share of the traces is, with what it holds.
+const ALWAYS_KEPT: &str = "otel.always_kept";
+
 /// What the fields of a new span say of the span, and what they say of its work.
 #[derive(Default)]
 struct AskedSpan {
@@ -786,6 +789,8 @@ struct AskedSpan {
     is_remote_kept: Option<bool>,
     link: Option<TraceParent>,
     is_ingest: bool,
+    /// Whether it is sent whatever share of the traces is.
+    is_always_kept: bool,
     kind: u8,
     name: Option<String>,
     attributes: Vec<(String, OtlpAttributeValue)>,
@@ -816,6 +821,7 @@ impl AskedSpan {
                 "otel.parent_sampled" => asked.is_remote_kept = Some(said == "true"),
                 "otel.link" => asked.link = parse_traceparent(&said),
                 "otel.is_ingest" => asked.is_ingest = said == "true",
+                ALWAYS_KEPT => asked.is_always_kept = said == "true",
                 "otel.span_kind" => {
                     asked.kind = match said.as_str() {
                         "server" => 2,
@@ -899,10 +905,19 @@ impl OwnTelemetryTeeSubscriber {
         }
     }
 
-    /// The trace of a span that is asked for, its parent, and whether it is kept: as the span
-    /// that is open here is; as the caller's, whose share is kept too; as the one it goes back
-    /// to; or by the share of traces that is sent.
+    /// The trace of a span that is asked for, its parent, and whether it is kept: always, when it
+    /// asks for that; as the span that is open here is; as the caller's, whose share is kept too;
+    /// as the one it goes back to; or by the share of traces that is sent.
     fn trace_of(
+        &self,
+        asked: &mut AskedSpan,
+        parent: Option<Arc<OpenSpan>>,
+    ) -> (String, Option<String>, bool) {
+        let (trace_id, parent, is_kept) = self.sampled_trace_of(asked, parent);
+        (trace_id, parent, is_kept || asked.is_always_kept)
+    }
+
+    fn sampled_trace_of(
         &self,
         asked: &mut AskedSpan,
         parent: Option<Arc<OpenSpan>>,
@@ -985,9 +1000,10 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
             return inner_id;
         }
         let parent = if attrs.is_root() { None } else { innermost() };
+        let is_always_kept = || attrs.metadata().fields().field(ALWAYS_KEPT).is_some();
         let span = match parent {
             // Nothing of a trace that is not kept is noted: the mark is enough.
-            Some(open) if !open.is_kept => open,
+            Some(open) if !open.is_kept && !is_always_kept() => open,
             parent => {
                 let mut asked = AskedSpan::read(attrs);
                 let (trace_id, parent_span_id, is_kept) = self.trace_of(&mut asked, parent);

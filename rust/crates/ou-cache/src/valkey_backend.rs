@@ -302,7 +302,7 @@ impl ValkeyCacheBackend {
         self.may_ask(key)?;
         let started = Instant::now();
         let answer = asked.await;
-        record_redis_op(operation, started.elapsed(), &answer);
+        record_redis_op(&self.client, operation, started, &answer);
         Ok(answer?)
     }
 
@@ -1393,7 +1393,7 @@ impl CacheBackend for ValkeyCacheBackend {
         {
             answer = self.client.eval(script.lua(), keys, args).await;
         }
-        record_redis_op("EVALSHA", started.elapsed(), &answer);
+        record_redis_op(&self.client, "EVALSHA", started, &answer);
         Ok(answer?)
     }
 

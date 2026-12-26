@@ -21,15 +21,18 @@ pub(super) use tracing::span::{Attributes, Id, Record};
 pub(super) use tracing::subscriber::Interest;
 pub(super) use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 
+mod calls;
 mod collector;
 mod spans;
+mod statements;
 #[cfg(test)]
 mod tests;
 
+pub use calls::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 pub use collector::*;
 pub use spans::{
-    in_span, note_failure, note_in_span, note_success, take_queueing_trace, with_queueing_trace,
-    OtlpSpanEvent,
+    in_span, note_all_in_span, note_failure, note_in_span, note_success, take_queueing_trace,
+    with_queueing_trace, OtlpSpanEvent,
 };
 
 /// Extra operator-configured trace propagation hosts (`OPENTELEMETRY_TRACE_PROPAGATION_HOSTS`).
@@ -980,11 +983,19 @@ pub enum OtlpAttributeValue {
     Int(i64),
     /// `{"doubleValue": 0.5}`
     Double(Number),
+    /// `{"arrayValue": {"values": [...]}}`
+    Array(Vec<OtlpAttributeValue>),
 }
 
 impl From<&str> for OtlpAttributeValue {
     fn from(text: &str) -> Self {
         Self::String(text.to_string())
+    }
+}
+
+impl From<i64> for OtlpAttributeValue {
+    fn from(number: i64) -> Self {
+        Self::Int(number)
     }
 }
 
@@ -997,6 +1008,7 @@ impl From<Value> for OtlpAttributeValue {
                 Some(whole) => Self::Int(whole),
                 None => Self::Double(number),
             },
+            Value::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
             other => Self::String(other.to_string()),
         }
     }
@@ -1009,6 +1021,10 @@ impl OtlpAttributeValue {
             Self::Bool(flag) => json!({ "boolValue": flag }),
             Self::Int(whole) => json!({ "intValue": whole.to_string() }),
             Self::Double(number) => json!({ "doubleValue": number }),
+            Self::Array(items) => {
+                let values: Vec<Value> = items.iter().map(Self::to_otlp_json).collect();
+                json!({ "arrayValue": { "values": values } })
+            }
         }
     }
 }
@@ -1023,6 +1039,7 @@ impl std::fmt::Display for OtlpAttributeValue {
                 Some(number) => number.fmt(f),
                 None => number.fmt(f),
             },
+            Self::Array(items) => f.debug_list().entries(items).finish(),
         }
     }
 }

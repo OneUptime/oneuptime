@@ -75,7 +75,7 @@ impl OtlpSpanRecord {
 }
 
 /// `text` without the values that are kept out of the log.
-fn said(text: &str) -> String {
+pub(super) fn said(text: &str) -> String {
     match hide_in_field(text.into()) {
         Value::String(text) => text,
         other => other.to_string(),
@@ -85,6 +85,19 @@ fn said(text: &str) -> String {
 /// Says `value` under `key` in the span that is open here.
 pub fn note_in_span(key: &'static str, value: &str) {
     in_the_record(|record| record.set(key.to_string(), OtlpAttributeValue::String(said(value))));
+}
+
+/// Says `attributes` in the span that is open here: numbers and lists as what they are.
+pub fn note_all_in_span(attributes: impl IntoIterator<Item = (String, Value)>) {
+    in_the_record(|record| {
+        for (key, value) in attributes {
+            let value = match value {
+                Value::String(text) => OtlpAttributeValue::String(said(&text)),
+                other => other.into(),
+            };
+            record.set(key, value);
+        }
+    });
 }
 
 /// Says that the work of the span that is open here failed, and with what: as the exception that
