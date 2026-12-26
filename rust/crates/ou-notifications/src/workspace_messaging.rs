@@ -9,7 +9,6 @@
 //!   [`crate::workspace_bot_posts`], and reactions become notes in
 //!   [`crate::microsoft_teams_reaction_notes`].
 
-use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +26,6 @@ use ou_db_pg::workspace_messaging::{
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::again::until_it_works;
-use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -35,9 +33,9 @@ use uuid::Uuid;
 use crate::handlebars::is_js_space;
 use crate::playbook_approval::message::ApprovalAsk;
 use crate::playbook_approval::{
-    acts_on_entities, read_run_approval, undo_action_of, ApprovalEvidence, ApprovalSigningKey,
-    ApprovalSource, ApprovalTargetView, ApprovalWords, PlaybookApprovalEvidenceReader, RunApproval,
-    Standing, StoredRun,
+    acts_on_entities, read_approval_evidence, read_run_approval, undo_action_of,
+    ApprovalSigningKey, ApprovalSource, ApprovalTargetView, ApprovalWords, EvidenceOf,
+    PlaybookApprovalEvidenceReader, RunApproval, Standing, StoredRun,
 };
 use crate::record_channels::live::{blocks_json, blocks_of, content_hash, find};
 use crate::record_channels::post::{appended_blocks_drawn_in, LivePost};
@@ -279,9 +277,18 @@ impl LiveWorkspaceMessaging {
         let targets = self.approval_targets(&approval.targets).await;
         let source = self.approval_source(project_id, &approval).await;
         let acts_on = acts_on_entities(&approval.action);
-        let evidence = self
-            .approval_evidence(project_id, &approval, case_entities.as_ref(), acts_on)
-            .await;
+        let evidence = read_approval_evidence(
+            &self.records.pool,
+            self.approval_evidence.as_deref(),
+            &EvidenceOf {
+                project_id,
+                case_id: approval.round.security_case_id,
+                action: &approval.action,
+                targets: &approval.targets,
+                case_entities: case_entities.as_ref(),
+            },
+        )
+        .await;
         let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
         Some(ApprovalAsk {
             approval,
@@ -393,136 +400,6 @@ impl LiveWorkspaceMessaging {
                 trigger: approval.trigger.clone(),
             }
         }
-    }
-
-    /// Evidence lines (`SecurityPlaybookApprovalReader.getEvidence`).
-    async fn approval_evidence(
-        &self,
-        project_id: Uuid,
-        approval: &RunApproval,
-        case_entities: Option<&Value>,
-        acts_on: bool,
-    ) -> Vec<ApprovalEvidence> {
-        const EVIDENCE_DETECTIONS_LIMIT: i64 = 100;
-        const EVIDENCE_VALUES_LIMIT: usize = 10;
-
-        let mut evidence = Vec::new();
-        if let Ok(det_rows) = sqlx::query_scalar::<_, Option<Value>>(
-            r#"SELECT "matchedEvents" FROM "SecurityDetection"
-               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
-               LIMIT $3"#,
-        )
-        .bind(project_id)
-        .bind(approval.round.security_case_id)
-        .bind(EVIDENCE_DETECTIONS_LIMIT)
-        .fetch_all(&self.records.pool)
-        .await
-        {
-            let (mut rejected, mut reached_app, mut errored, mut reached_database) =
-                (0_u64, 0_u64, 0_u64, 0_u64);
-            for matched in det_rows.into_iter().flatten() {
-                if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
-                    let count_of = |key: &str| {
-                        outcomes
-                            .get(key)
-                            .and_then(|v| {
-                                v.as_u64()
-                                    .or_else(|| {
-                                        v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
-                                    })
-                                    .or_else(|| {
-                                        v.as_f64().map(|f| {
-                                            #[allow(
-                                                clippy::cast_possible_truncation,
-                                                clippy::cast_sign_loss
-                                            )]
-                                            {
-                                                if f.is_finite() && f > 0.0 {
-                                                    f.trunc() as u64
-                                                } else {
-                                                    0
-                                                }
-                                            }
-                                        })
-                                    })
-                            })
-                            .unwrap_or(0)
-                    };
-                    rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
-                    reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
-                    errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
-                    reached_database +=
-                        count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
-                }
-            }
-            if rejected + reached_app + errored + reached_database > 0 {
-                evidence.push(ApprovalEvidence::Requests {
-                    rejected,
-                    reached_app,
-                    errored,
-                    reached_database,
-                });
-            }
-        }
-
-        if let Some(ref reader) = self.approval_evidence {
-            let known_targets: HashSet<String> = approval
-                .targets
-                .iter()
-                .filter(|t| t.get("reason").and_then(Value::as_str) == Some("Threat Intel"))
-                .filter_map(|t| t.get("value").and_then(Value::as_str))
-                .map(|v| v.trim().to_lowercase())
-                .collect();
-            let mut entity_values = Vec::new();
-            let mut seen_entities = HashSet::new();
-            if let Some(items) = case_entities.and_then(Value::as_array) {
-                for item in items {
-                    if let Some(val) = item.get("value").and_then(Value::as_str) {
-                        let trimmed = val.trim();
-                        let lower = trimmed.to_lowercase();
-                        if !trimmed.is_empty()
-                            && !known_targets.contains(&lower)
-                            && seen_entities.insert(lower)
-                        {
-                            entity_values.push(trimmed.to_owned());
-                        }
-                    }
-                }
-            }
-            if !entity_values.is_empty() {
-                let matched_ti = reader
-                    .threat_intel_values(project_id, &entity_values, EVIDENCE_VALUES_LIMIT)
-                    .await;
-                if !matched_ti.is_empty() {
-                    evidence.push(ApprovalEvidence::ThreatIntel(matched_ti));
-                }
-            }
-        }
-
-        let acts_on_some = approval
-            .targets
-            .iter()
-            .any(|t| t.get("state").and_then(Value::as_str) != Some("Protected"));
-        if acts_on && acts_on_some {
-            evidence.push(ApprovalEvidence::NotProtected);
-        }
-
-        if approval.action == "Block Address" {
-            if let Some(ref reader) = self.approval_evidence {
-                let proposed_vals: Vec<String> =
-                    approval.proposed().into_iter().map(str::to_owned).collect();
-                if !proposed_vals.is_empty() {
-                    let not_own = reader
-                        .not_own_addresses(project_id, &proposed_vals, EVIDENCE_VALUES_LIMIT)
-                        .await;
-                    if !not_own.is_empty() {
-                        evidence.push(ApprovalEvidence::NotOwnAddress(not_own));
-                    }
-                }
-            }
-        }
-
-        evidence
     }
 
     /// How a message names a member (`FeedPersonName.getMemberName`): their name, else the part
@@ -1200,12 +1077,13 @@ fn member_name(name: Option<&str>, email: Option<&str>) -> String {
 #[cfg(test)]
 mod workspace_messaging_unit_tests {
     use super::*;
-    use crate::playbook_approval::ApprovalRound;
+    use crate::playbook_approval::{ApprovalEvidence, ApprovalRound};
     use axum::http::StatusCode;
     use axum::routing::any;
     use axum::{Json, Router};
     use ou_db_pg::workspace_messaging::WorkspaceMessaging;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -1457,23 +1335,38 @@ mod workspace_messaging_unit_tests {
         let src = live.approval_source(project_id, &app_obj).await;
         assert!(matches!(src, ApprovalSource::Playbook { trigger, .. } if trigger == "Manual"));
 
-        // approval_evidence: SecurityDetection outcomes (u64/f64/negative) + StubEvidenceReader with case_entities
+        // The evidence behind a block, every line of it in the order it is said: a detection's
+        // counts are whole, and one below zero is none.
         let case_entities = json!([
             { "value": "1.2.3.4" },
             { "value": "9.9.9.9" },
             { "value": "  " }
         ]);
-        let ev = live
-            .approval_evidence(project_id, &app_obj, Some(&case_entities), true)
-            .await;
-        assert!(ev.iter().any(|e| matches!(
-            e,
-            ApprovalEvidence::Requests {
-                rejected: 4,
-                reached_app: 2,
-                ..
-            }
-        )));
+        let targets = [
+            json!({ "value": "1.2.3.4", "reason": "Threat Intel", "state": "Proposed" }),
+            json!({ "value": "5.6.7.8", "reason": "Rule", "state": "Protected" }),
+        ];
+        let block = EvidenceOf {
+            project_id,
+            case_id,
+            action: "Block Address",
+            targets: &targets,
+            case_entities: Some(&case_entities),
+        };
+        assert_eq!(
+            read_approval_evidence(&pool, Some(&StubEvidenceReader), &block).await,
+            [
+                ApprovalEvidence::Requests {
+                    rejected: 4,
+                    reached_app: 2,
+                    errored: 0,
+                    reached_database: 1,
+                },
+                ApprovalEvidence::ThreatIntel(vec!["9.9.9.9".to_owned()]),
+                ApprovalEvidence::NotProtected,
+                ApprovalEvidence::NotOwnAddress(vec!["1.2.3.4".to_owned()]),
+            ]
+        );
 
         // Graph & Bot token acquisition helpers + invite_teams trait method
         let teams_auth = DecryptedWorkspaceAuth {
