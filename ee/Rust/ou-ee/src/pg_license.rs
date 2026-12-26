@@ -1197,62 +1197,28 @@ impl PgLicenseStore {
         Ok(effective_count.unwrap_or(0))
     }
 
-    /// Inserts an `"EnterpriseLicenseActivity"` audit row.
+    /// Adds what was done with a license to its history (`"EnterpriseLicenseActivity"`): for which
+    /// installation, and by whom, where these are known.
     pub async fn record_activity(
         &self,
         license_id: Uuid,
         activity_type: &str,
         instance_id: Option<&str>,
-        delivery_status: Option<&str>,
         license_expires_at: Option<DateTime<Utc>>,
-    ) -> Result<Uuid, sqlx::Error> {
-        self.record_activity_detailed(
-            license_id,
-            activity_type,
-            instance_id,
-            delivery_status,
-            license_expires_at,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
-    }
-
-    /// Inserts an `"EnterpriseLicenseActivity"` audit row with optional reminder stage,
-    /// dedup key, recipient list, and actor email.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn record_activity_detailed(
-        &self,
-        license_id: Uuid,
-        activity_type: &str,
-        instance_id: Option<&str>,
-        delivery_status: Option<&str>,
-        license_expires_at: Option<DateTime<Utc>>,
-        reminder_stage: Option<&str>,
-        dedup_key: Option<&str>,
-        recipients: Option<&[String]>,
         actor_email: Option<&str>,
     ) -> Result<Uuid, sqlx::Error> {
         let id = Uuid::new_v4();
-        let recipients_json = recipients.map(|r| serde_json::json!(r));
         sqlx::query(
             r#"INSERT INTO "EnterpriseLicenseActivity"
                (_id, version, "enterpriseLicenseId", "activityType",
-                "instanceId", "deliveryStatus", "licenseExpiresAt",
-                "reminderStage", "dedupKey", recipients, "actorEmail")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+                "instanceId", "licenseExpiresAt", "actorEmail")
+               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
         )
         .bind(id)
         .bind(license_id)
         .bind(activity_type)
         .bind(instance_id)
-        .bind(delivery_status)
         .bind(license_expires_at)
-        .bind(reminder_stage)
-        .bind(dedup_key)
-        .bind(recipients_json)
         .bind(actor_email)
         .execute(&self.pool)
         .await?;
