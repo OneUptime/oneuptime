@@ -2,6 +2,7 @@
 //! ([`CoreDomainConfig::for_server`]), read from its environment as Node's
 //! `EnvironmentConfig` reads them, with Node's warnings.
 
+use crate::network_controller::store::cluster_of;
 use crate::state::CoreDomainConfig;
 use ou_auth::HttpProtocol;
 use ou_config::{js, ConfigWarning, EnvSource};
@@ -128,7 +129,8 @@ impl CoreDomainConfig {
     ///   `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` ([`call_voice_problems`]),
     ///   which it says beside SMS and calls;
     /// - the `GLOBAL_EMAIL_` and `GLOBAL_TWILIO_` variables, which the Admin Dashboard shows in
-    ///   place of the saved email settings and Twilio account ([`SendingEnvironment`]).
+    ///   place of the saved email settings and Twilio account ([`SendingEnvironment`]);
+    /// - `CLICKHOUSE_CLUSTER_NAME`, the cluster stored network traffic is changed on.
     ///
     /// Whether master admins must sign in with two-factor authentication is
     /// no setting: it is read from `GlobalConfig` whenever it is asked, as
@@ -202,6 +204,7 @@ impl CoreDomainConfig {
             operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::from_lookup(
                 |name| env.get_non_empty(name),
             ),
+            clickhouse_cluster: cluster_of(env),
         }
     }
 }

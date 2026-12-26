@@ -2,8 +2,7 @@
 //! (`NetworkDevice`), the links between them (`NetworkDeviceLink`) and their
 //! sites (`NetworkSite`, with the maintenance events naming a site in
 //! `ScheduledMaintenanceNetworkSite`); discovery imports
-//! (`NetworkDeviceDiscoveryImport`); the appliance a device is (the serial
-//! number Node writes on the device); hosts and their log sessions (`Host`,
+//! (`NetworkDeviceDiscoveryImport`); hosts and their log sessions (`Host`,
 //! `HostLogSession`); OpenStack project notices; cloud connections, the
 //! stream keys they keep the hashes of, and the metrics added to the
 //! resources they read (`CloudConnection.addedMetrics`); and the AI agents
@@ -23,9 +22,7 @@
 //! the host and the cloud's inventory report); a log session's lines (sent to the browser as they
 //! come); the hint of a stream key or an agent key; and how often an agent
 //! was reset. Node's to set, so only read: a cloud connection's provider, and a
-//! notice's cloud and project. Which serial numbers
-//! are appliances Node reads from the traffic it stores in ClickHouse: here
-//! a device holding a serial number is the appliance it names.
+//! notice's cloud and project.
 
 pub(super) use super::{
     failed, id_of, ms_of, optional_id, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR,
@@ -65,7 +62,6 @@ pub(super) use ou_db_pg::{
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::postgres::PgRow;
 pub(super) use sqlx::Row;
-pub(super) use std::collections::HashMap;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
@@ -108,68 +104,6 @@ impl NetworkInventoryStore for PgCoreStore {
         .await
         .map_err(failed)?;
         row.as_ref().map(device_of).transpose().map_err(failed)
-    }
-
-    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError> {
-        let id = required_id(&device.id)?;
-        let project = required_id(&device.project_id)?;
-        let site = device.site_id.as_deref().map(required_id).transpose()?;
-        let mut neighbors: Vec<Uuid> = Vec::new();
-        for neighbor in &device.neighbor_device_ids {
-            let neighbor = required_id(neighbor)?;
-            if !neighbors.contains(&neighbor) {
-                neighbors.push(neighbor);
-            }
-        }
-        let name = device.name.trim();
-        let slug = ou_db_pg::Slug::get_slug(
-            if name.is_empty() {
-                "network-device"
-            } else {
-                name
-            },
-            Some(100),
-        );
-        let mut tx = self.pool().begin().await.map_err(failed)?;
-        sqlx::query(UPSERT_DEVICE)
-            .bind(id)
-            .bind(project)
-            .bind(&device.name)
-            .bind(&device.ip_address)
-            .bind(site)
-            .bind(reachable_of(&device.status))
-            .bind(device.serial_number.as_deref())
-            .bind(slug)
-            .bind(SYSTEM_ACTOR)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let is_the_projects: bool = sqlx::query_scalar(IS_THE_PROJECTS_DEVICE)
-            .bind(id)
-            .bind(project)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-        if !is_the_projects {
-            return Err(DomainError::NotFound(
-                "Network device not found.".to_string(),
-            ));
-        }
-        sqlx::query(UNLINK_NEIGHBORS)
-            .bind(id)
-            .bind(&neighbors)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        sqlx::query(LINK_NEIGHBORS)
-            .bind(id)
-            .bind(project)
-            .bind(&neighbors)
-            .bind(SYSTEM_ACTOR)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)
     }
 
     async fn list_network_sites(
@@ -237,31 +171,6 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
-    }
-
-    async fn list_controller_connection_names(
-        &self,
-        project_id: &str,
-    ) -> Result<HashMap<String, String>, DomainError> {
-        let Some(pid) = id_of(project_id) else {
-            return Ok(HashMap::new());
-        };
-        let rows = sqlx::query(
-            r#"SELECT "_id", COALESCE("name", '')::text AS "name"
-               FROM "NetworkControllerConnection"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let mut out = HashMap::with_capacity(rows.len());
-        for row in &rows {
-            let id = row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string();
-            let name = text(row, "name").map_err(failed)?;
-            out.insert(id, name);
-        }
-        Ok(out)
     }
 
     async fn get_host_cloud_machine(
@@ -380,66 +289,6 @@ impl NetworkInventoryStore for PgCoreStore {
             return Err(DomainError::NotFound(
                 "Discovery import not found.".to_string(),
             ));
-        }
-        tx.commit().await.map_err(failed)
-    }
-
-    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError> {
-        let rows = sqlx::query(APPLIANCES)
-            .bind(id_of(project_id))
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-        rows.iter()
-            .map(|row| -> Result<Value, sqlx::Error> {
-                Ok(json!({
-                    "applianceId": text(row, "serial")?,
-                    "networkDeviceId": row.try_get::<Uuid, _>("_id")?.to_string(),
-                }))
-            })
-            .collect::<Result<_, _>>()
-            .map_err(failed)
-    }
-
-    async fn set_linked_appliance(
-        &self,
-        project_id: &str,
-        appliance_id: &str,
-        device_id: Option<String>,
-    ) -> Result<(), DomainError> {
-        let project = required_id(project_id)?;
-        let device = device_id.as_deref().map(required_id).transpose()?;
-        let serial = serial_key(appliance_id)?;
-        let mut tx = self.pool().begin().await.map_err(failed)?;
-        if let Some(device) = device {
-            let is_the_projects: bool = sqlx::query_scalar(IS_THE_PROJECTS_DEVICE)
-                .bind(device)
-                .bind(project)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(failed)?;
-            if !is_the_projects {
-                return Err(DomainError::NotFound(
-                    "Network device not found.".to_string(),
-                ));
-            }
-        }
-        // One appliance is one device.
-        sqlx::query(UNLINK_APPLIANCE)
-            .bind(project)
-            .bind(&serial)
-            .bind(device)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        if let Some(device) = device {
-            sqlx::query(LINK_APPLIANCE)
-                .bind(device)
-                .bind(project)
-                .bind(&serial)
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
         }
         tx.commit().await.map_err(failed)
     }

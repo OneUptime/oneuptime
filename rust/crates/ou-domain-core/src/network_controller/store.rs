@@ -4,14 +4,17 @@
 //! A read asks first what is already stored, so one that was cut off after it wrote writes
 //! nothing twice, and one whose place was lost carries on from the last window kept. Traffic
 //! of an appliance that was no network device when it was read is filed under the project;
-//! [`TrafficStore::refile`] moves it to the device once there is one.
+//! [`TrafficStore::refile`] moves it to the device once there is one, and
+//! [`ProjectTraffic::refile`] does when a person says which device an appliance is, or no
+//! longer is.
 
 use super::usage::{UsageKind, WindowKey};
 use chrono::{DateTime, Duration, Utc};
+use ou_config::EnvSource;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseInsertSettings,
-    ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseError,
+    ClickHouseInsertSettings, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
 };
 use ou_model_hooks::js;
 use serde_json::{Map, Value};
@@ -24,6 +27,19 @@ pub const USAGE_TABLE: &str = "NetworkTrafficUsageV1";
 const USAGE_STORAGE_TABLE: &str = "NetworkTrafficUsageV1Local";
 /// How long one question may take (`NETWORK_TRAFFIC_USAGE_QUERY_TIMEOUT_SECONDS`).
 const QUERY_TIMEOUT_SECONDS: u32 = 45;
+/// The days of traffic kept (`MAX_NETWORK_TRAFFIC_RANGE_DAYS`).
+const KEPT_DAYS: i64 = 31;
+
+/// The cluster the telemetry's tables are on (`CLICKHOUSE_CLUSTER_NAME`).
+pub(crate) fn cluster_of(env: &EnvSource) -> String {
+    env.get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| "oneuptime".to_string())
+}
+
+/// Since when stored traffic is filed anew at `now`: all that is kept.
+pub(crate) fn refile_since(now: DateTime<Utc>) -> DateTime<Utc> {
+    now - Duration::days(KEPT_DAYS + 1)
+}
 
 /// The longest a stored window is (`MAX_NETWORK_TRAFFIC_USAGE_WINDOW_HOURS`).
 fn max_window() -> Duration {
@@ -41,8 +57,8 @@ pub struct StoredEnds {
     pub analytics: HashMap<String, DateTime<Utc>>,
 }
 
-/// Traffic to move from the project to the devices its appliances now are
-/// (`NetworkTrafficUsageRefile`).
+/// Traffic to move to the devices its appliances now are, or back to the project when they are
+/// none any more (`NetworkTrafficUsageRefile`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refile {
     /// The appliances' serials, each with its device: their uplinks' rows move.
@@ -58,6 +74,28 @@ impl Refile {
     }
 }
 
+/// Whose stored rows move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefileFrom {
+    /// Whom they are filed under now: a device, or the project while they are no device's.
+    pub(crate) holder: Uuid,
+    /// The connection that read them: any one, without it.
+    pub(crate) connection_id: Option<Uuid>,
+    /// Since when they were measured.
+    pub(crate) since: DateTime<Utc>,
+}
+
+/// A project's rows in the traffic table, whichever connection read them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProjectTraffic<'a> {
+    /// The database.
+    pub(crate) client: &'a ClickHouseClient,
+    /// The cluster its tables are on (`CLICKHOUSE_CLUSTER_NAME`).
+    pub(crate) cluster: &'a str,
+    /// The project.
+    pub(crate) project_id: Uuid,
+}
+
 /// A connection's rows in the traffic table.
 #[derive(Debug, Clone, Copy)]
 pub struct TrafficStore<'a> {
@@ -71,11 +109,11 @@ pub struct TrafficStore<'a> {
     pub connection_id: Uuid,
 }
 
-fn text(statement: &mut Statement, value: &str) {
+pub(super) fn text(statement: &mut Statement, value: &str) {
     statement.push_text_param(value, ParamOptions::plain());
 }
 
-fn time(statement: &mut Statement, at: DateTime<Utc>) {
+pub(super) fn time(statement: &mut Statement, at: DateTime<Utc>) {
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(at));
 }
 
@@ -105,38 +143,34 @@ fn kind_of(text: &str) -> Option<UsageKind> {
 }
 
 /// A positive whole number of milliseconds, as ClickHouse gives a 64-bit one: text.
-fn read_ms(row: &Map<String, Value>, key: &str) -> Option<i64> {
+pub(super) fn read_ms(row: &Map<String, Value>, key: &str) -> Option<i64> {
     let number = row.get(key).map_or(f64::NAN, js::to_number);
     (number.is_finite() && number > 0.0).then_some(number as i64)
 }
 
-fn read_text(row: &Map<String, Value>, key: &str) -> String {
+pub(super) fn read_text(row: &Map<String, Value>, key: &str) -> String {
     row.get(key)
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
 }
 
-impl TrafficStore<'_> {
-    fn settings(&self) -> QuerySettings {
-        QuerySettings {
+impl ProjectTraffic<'_> {
+    /// What `statement` finds.
+    pub(super) async fn rows(
+        &self,
+        statement: &Statement,
+    ) -> Result<Vec<Map<String, Value>>, ClickHouseError> {
+        let settings = QuerySettings {
             max_execution_time_secs: Some(QUERY_TIMEOUT_SECONDS),
             timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
             ..QuerySettings::default()
         }
-        .with_bound_scan_memory(true)
-    }
-
-    async fn rows(
-        &self,
-        statement: &Statement,
-        what: &str,
-    ) -> Result<Vec<Map<String, Value>>, String> {
+        .with_bound_scan_memory(true);
         let rows = self
             .client
-            .query_statement_json_values(statement, &self.settings())
-            .await
-            .map_err(|err| format!("{what}: {err}"))?;
+            .query_statement_json_values(statement, &settings)
+            .await?;
         Ok(rows
             .into_iter()
             .filter_map(|row| match row {
@@ -144,6 +178,90 @@ impl TrafficStore<'_> {
                 _ => None,
             })
             .collect())
+    }
+
+    /// `buildRefileWhere`: the rows of `from` whose appliance or network moves.
+    fn push_refile_where(&self, statement: &mut Statement, from: RefileFrom, refile: &Refile) {
+        let serials: Vec<String> = refile
+            .appliances
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        let networks: Vec<String> = refile.networks.iter().map(|(key, _)| key.clone()).collect();
+        statement.push_sql(" WHERE projectId = ");
+        text(statement, &self.project_id.to_string());
+        statement.push_sql(" AND networkDeviceId = ");
+        text(statement, &from.holder.to_string());
+        statement.push_sql(" AND windowStartAt >= ");
+        time(statement, from.since);
+        if let Some(connection_id) = from.connection_id {
+            statement.push_sql(" AND connectionId = ");
+            text(statement, &connection_id.to_string());
+        }
+        statement.push_sql(" AND ((");
+        kind_in(statement, UPLINK_KINDS);
+        statement.push_sql(" AND has(");
+        statement.push_text_array_param(&serials, ParamOptions::plain());
+        statement.push_sql(", deviceSerial)) OR (");
+        kind_in(statement, NETWORK_KINDS);
+        statement.push_sql(" AND has(");
+        statement.push_text_array_param(&networks, ParamOptions::plain());
+        statement.push_sql(", controllerNetworkId)))");
+    }
+
+    /// `refile`: the rows moved to where `refile` says; whether there were any to move.
+    pub(crate) async fn refile(&self, from: RefileFrom, refile: &Refile) -> Result<bool, String> {
+        if refile.is_empty() {
+            return Ok(false);
+        }
+        let mut check = Statement::from_sql(format!("SELECT 1 AS found FROM {USAGE_TABLE}"));
+        self.push_refile_where(&mut check, from, refile);
+        check.push_sql(" LIMIT 1");
+        let found = self
+            .rows(&check)
+            .await
+            .map_err(|err| format!("The traffic to refile could not be looked for: {err}"))?;
+        if found.is_empty() {
+            return Ok(false);
+        }
+        let mut update = Statement::from_sql("ALTER TABLE ");
+        update.push_identifier(self.client.database());
+        update.push_sql(".");
+        update.push_identifier(USAGE_STORAGE_TABLE);
+        update.push_sql(&on_cluster(self.cluster));
+        update.push_sql(" UPDATE networkDeviceId = if(");
+        kind_in(&mut update, UPLINK_KINDS);
+        update.push_sql(", ");
+        push_transform(&mut update, "deviceSerial", &refile.appliances);
+        update.push_sql(", ");
+        push_transform(&mut update, "controllerNetworkId", &refile.networks);
+        update.push_sql(")");
+        self.push_refile_where(&mut update, from, refile);
+        self.client
+            .execute_statement(&update, &QuerySettings::background())
+            .await
+            .map_err(|err| format!("The traffic could not be refiled: {err}"))?;
+        Ok(true)
+    }
+}
+
+impl TrafficStore<'_> {
+    /// The rows of the connection's project.
+    fn of_project(&self) -> ProjectTraffic<'_> {
+        ProjectTraffic {
+            client: self.client,
+            cluster: self.cluster,
+            project_id: self.project_id,
+        }
+    }
+
+    async fn rows(
+        &self,
+        statement: &Statement,
+        what: &str,
+    ) -> Result<Vec<Map<String, Value>>, String> {
+        let rows = self.of_project().rows(statement).await;
+        rows.map_err(|err| format!("{what}: {err}"))
     }
 
     /// `kind AS usageKind` and the network a row's cursor is kept by: none for an uplink's.
@@ -263,66 +381,15 @@ impl TrafficStore<'_> {
             .map_err(|err| format!("The traffic could not be stored: {err}"))
     }
 
-    /// `buildRefileWhere`: the connection's rows filed under the project whose appliance or
-    /// network moves.
-    fn push_refile_where(&self, statement: &mut Statement, refile: &Refile, since: DateTime<Utc>) {
-        let serials: Vec<String> = refile
-            .appliances
-            .iter()
-            .map(|(key, _)| key.clone())
-            .collect();
-        let networks: Vec<String> = refile.networks.iter().map(|(key, _)| key.clone()).collect();
-        statement.push_sql(" WHERE projectId = ");
-        text(statement, &self.project_id.to_string());
-        statement.push_sql(" AND networkDeviceId = ");
-        text(statement, &self.project_id.to_string());
-        statement.push_sql(" AND windowStartAt >= ");
-        time(statement, since);
-        statement.push_sql(" AND connectionId = ");
-        text(statement, &self.connection_id.to_string());
-        statement.push_sql(" AND ((");
-        kind_in(statement, UPLINK_KINDS);
-        statement.push_sql(" AND has(");
-        statement.push_text_array_param(&serials, ParamOptions::plain());
-        statement.push_sql(", deviceSerial)) OR (");
-        kind_in(statement, NETWORK_KINDS);
-        statement.push_sql(" AND has(");
-        statement.push_text_array_param(&networks, ParamOptions::plain());
-        statement.push_sql(", controllerNetworkId)))");
-    }
-
-    /// `refile`: the rows moved to their devices; whether there were any to move.
+    /// `refile`: the connection's rows of `since` on, moved from the project to their devices;
+    /// whether there were any to move.
     pub async fn refile(&self, refile: &Refile, since: DateTime<Utc>) -> Result<bool, String> {
-        if refile.is_empty() {
-            return Ok(false);
-        }
-        let mut check = Statement::from_sql(format!("SELECT 1 AS found FROM {USAGE_TABLE}"));
-        self.push_refile_where(&mut check, refile, since);
-        check.push_sql(" LIMIT 1");
-        let found = self
-            .rows(&check, "The traffic to refile could not be looked for")
-            .await?;
-        if found.is_empty() {
-            return Ok(false);
-        }
-        let mut update = Statement::from_sql("ALTER TABLE ");
-        update.push_identifier(self.client.database());
-        update.push_sql(".");
-        update.push_identifier(USAGE_STORAGE_TABLE);
-        update.push_sql(&on_cluster(self.cluster));
-        update.push_sql(" UPDATE networkDeviceId = if(");
-        kind_in(&mut update, UPLINK_KINDS);
-        update.push_sql(", ");
-        push_transform(&mut update, "deviceSerial", &refile.appliances);
-        update.push_sql(", ");
-        push_transform(&mut update, "controllerNetworkId", &refile.networks);
-        update.push_sql(")");
-        self.push_refile_where(&mut update, refile, since);
-        self.client
-            .execute_statement(&update, &QuerySettings::background())
-            .await
-            .map_err(|err| format!("The traffic could not be refiled: {err}"))?;
-        Ok(true)
+        let from = RefileFrom {
+            holder: self.project_id,
+            connection_id: Some(self.connection_id),
+            since,
+        };
+        self.of_project().refile(from, refile).await
     }
 }
 

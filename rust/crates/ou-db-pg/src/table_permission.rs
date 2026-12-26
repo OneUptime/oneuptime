@@ -28,7 +28,7 @@ use crate::metadata::{
 };
 use crate::owned_scope::narrows_records;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission, UserType};
-use crate::rbac::{effective_column_permissions, HeldPermissions, RbacEngine};
+use crate::rbac::{column_wildcard_for, effective_column_permissions, HeldPermissions, RbacEngine};
 use ou_schema_ir::{
     permission_display_title, permission_title, table_permissions as ir_table_permissions,
     PgTableDescriptor, TablePermissionsDescriptor,
@@ -605,6 +605,41 @@ pub fn may_read_columns(
     })
 }
 
+/// Refuses a caller who may not write `columns` of the model, whatever else of its records they
+/// may change, in the words an update that gave them a value is refused with
+/// ([`refused_column`] reads them). An update through `PgService` is held to that by itself, but
+/// for a column only OneUptime fills in (`server_set_columns`): a route that writes one because a
+/// person asks for it asks here first. Which records the caller may change is asked apart.
+pub fn check_columns_update(
+    table: &PgTableDescriptor,
+    columns: &[&str],
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let update = DatabaseRequestType::Update;
+    check_model_permissions(&ModelPermissions::for_table(table), props, update)?;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let held = held_of(props);
+    for name in columns {
+        let writers = find_column(table, name)
+            .map(|column| effective_column_permissions(table, column, update))
+            .unwrap_or_default();
+        let wildcard = column_wildcard_for(table, update, &writers);
+        if held.find_table_wide_block(&writers).is_some()
+            || !held.is_granted_any(&writers, wildcard)
+        {
+            return Err(DbError::BadData(column_write_refusal(
+                update.verb(),
+                name,
+                table.singular_name,
+                &writers,
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Node's `CommonAPI.assertCanReadTable` and `assertCanCreateTable`
 /// (`assertCanOperateOnTable`), for a route that acts as OneUptime once the
 /// caller is let through: an allow row for one of the model's permissions
@@ -997,6 +1032,47 @@ mod tests {
         root.is_root = true;
         assert!(reads(&["payload", "script"], &root));
         assert!(!reads(&["commandText"], &root));
+        Ok(())
+    }
+
+    /// A device's serial number is written by fewer people than its record is.
+    #[test]
+    fn a_column_is_written_by_those_its_own_list_names() -> TestResult {
+        let device = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+        let writes = |columns: &[&str], rows: Vec<UserPermission>| {
+            check_columns_update(device, columns, &user(rows))
+        };
+        for name in ["ProjectOwner", "ProjectAdmin", "NetworkAdmin"] {
+            writes(&["name", "serialNumber"], vec![allow(name)])?;
+        }
+        let editor = vec![allow("EditNetworkDevice"), allow("ReadNetworkDevice")];
+        writes(&["serialNumber"], editor)?;
+
+        for name in ["ProjectMember", "NetworkMember", "SettingsAdmin"] {
+            writes(&["name", "hostname"], vec![allow(name)])?;
+            let refusal = writes(&["name", "serialNumber"], vec![allow(name)]);
+            let refusal = refusal.err().ok_or("a serial number is not theirs")?;
+            assert_eq!(
+                refusal.to_string(),
+                "User is not allowed to update on serialNumber column of Network Device. You \
+                 need one of these permissions: Project Owner, Project Admin, Edit Network \
+                 Device, Network Admin."
+            );
+            assert_eq!(refused_column(&refusal), Some("serialNumber"));
+        }
+
+        // Neither who may change no device, nor where a block takes the change away, nor a
+        // column there is not.
+        let blocked = vec![allow("ProjectOwner"), block("EditNetworkDevice", None)];
+        for rows in [vec![allow("Viewer")], blocked] {
+            let refused = writes(&["name"], rows);
+            assert!(matches!(refused, Err(DbError::NotAuthorized(_))));
+        }
+        assert!(writes(&["serial"], vec![allow("ProjectOwner")]).is_err());
+
+        let mut root = InteractionProps::for_user(U1, Some(P1));
+        root.is_root = true;
+        check_columns_update(device, &["serialNumber"], &root)?;
         Ok(())
     }
 
