@@ -82,7 +82,7 @@ Manche Entitäten zählen mehr als andere: ein Domänencontroller, das Konto ein
 | Hoch | ×1.5 |
 | Extrem | ×2 |
 
-Ein Eintrag ist ein Wert oder ein `*`-Muster, unabhängig von Groß- und Kleinschreibung: `dc-*` nennt jeden Domänencontroller und `*@contractors.example` jeden externen Mitarbeiter. **Typ** beschränkt ihn auf Benutzer, Hosts, IP-Adressen oder Datenspeicher; leer passt auf alle. Nennen mehrere Einträge eine Entität, zählt der genaueste: ein ausgeschriebener Wert vor einem Muster, und ein längeres Muster vor einem kürzeren. Eine Änderung erreicht den Wert jeder Entität innerhalb von Minuten. Datensicherheit trägt die Datenspeicher, die sie als sensibel einstuft, selbst ein, vertrauliche mit Hoch und eingeschränkte mit Extrem; ändern Sie einen solchen Eintrag, gehört er Ihnen, und Datensicherheit lässt ihn in Ruhe.
+Ein Eintrag ist ein Wert oder ein `*`-Muster, unabhängig von Groß- und Kleinschreibung: `dc-*` nennt jeden Domänencontroller und `*@contractors.example` jeden externen Mitarbeiter. **Typ** beschränkt ihn auf Benutzer, Hosts, IP-Adressen oder Datenspeicher; leer passt auf alle. Nennen mehrere Einträge eine Entität, zählt der genaueste: ein ausgeschriebener Wert vor einem Muster, und ein längeres Muster vor einem kürzeren. Eine Änderung erreicht den Wert jeder Entität innerhalb von Minuten. Datensicherheit trägt die Datenspeicher, die sie als sensibel einstuft, selbst ein, vertrauliche mit Hoch und eingeschränkte mit Extrem; ändern Sie einen solchen Eintrag, gehört er Ihnen, und Datensicherheit lässt ihn in Ruhe. Ein gelöschter Eintrag kommt wieder, solange der Datenspeicher sensibel ist; ist Ihnen der Datenspeicher weniger wichtig, setzen Sie seinen Eintrag stattdessen auf Niedrig.
 
 ## Die Seite einer Entität
 
