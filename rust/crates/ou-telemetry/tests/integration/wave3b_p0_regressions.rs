@@ -417,13 +417,15 @@ fn span_tracestate_session_extraction_synthetic_parent_blanking_and_repairs() {
     assert_eq!(row.trace_state.as_deref(), Some("vendor=abc"));
     assert_eq!(row.session_id, session_hex);
 
-    // 3. OpenStack OSProfiler sensitive attributes stripped on span repair
-    row.attributes
-        .insert("osprofiler.project".to_string(), "nova".to_string());
+    // 3. What OpenStack's profiler writes of a call is taken out, and its scope says it is one
     row.attributes
         .insert("args".to_string(), "secret-arg".to_string());
     row.attributes
         .insert("db.params".to_string(), "secret-param".to_string());
+    row.attributes.insert(
+        "scope.name".to_string(),
+        "osprofiler.drivers.otlp".to_string(),
+    );
     assert!(apply_span_repairs(&mut row));
     assert!(!row.attributes.contains_key("args"));
     assert!(!row.attributes.contains_key("db.params"));
