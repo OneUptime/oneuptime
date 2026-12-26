@@ -195,7 +195,7 @@ Un payload de telemetría también puede llevar `"attributes"`, un mapa de caden
 
 ### Detección de offline con Last Will
 
-Registra un Last Will de MQTT en `oneuptime/<fleet>/<device>/status` con el payload `offline`. Si el dispositivo muere o se cae de la red, OneUptime publica `iot_device_up = 0` para él en el momento en que termina su sesión, lo que dispara la plantilla de alerta Device Offline incluida y marca el dispositivo como caído en el inventario, sin sondeos. Publica `online` en el mismo topic después de conectarte, para que el dispositivo vuelva a aparecer como activo. Cualquier lectura que publique el dispositivo también cuenta como activo, así que un dispositivo que sigue enviando lecturas sigue activo sin volver a publicar su estado.
+Registra un Last Will de MQTT en `oneuptime/<fleet>/<device>/status` con el payload `offline`. Si el dispositivo muere o se cae de la red, OneUptime publica `iot_device_up = 0` para él en el momento en que termina su sesión, lo que dispara la plantilla de alerta Device Offline incluida y marca el dispositivo como caído en el inventario, sin sondeos. Si para entonces el dispositivo se ha vuelto a conectar, con este Last Will, no se notifica como offline. Publica `online` en el mismo topic después de conectarte, para que el dispositivo vuelva a aparecer como activo. Cualquier lectura que publique el dispositivo también cuenta como activo, así que un dispositivo que sigue enviando lecturas sigue activo sin volver a publicar su estado.
 
 ### Ejemplos
 
@@ -265,6 +265,8 @@ client.publish(
 ### Límites y entrega
 
 - El endpoint solo acepta lecturas: las suscripciones se rechazan (un fallo SUBACK) y los mensajes retenidos no se guardan.
+- El endpoint habla MQTT 3.1 y 3.1.1. Un cliente configurado para MQTT 5 se rechaza en CONNECT con el código de retorno 1 (unacceptable protocol version).
+- Da a cada cliente un ID de cliente propio: cuando un cliente se conecta, se cierra una conexión anterior con el mismo ID.
 - La ingesta es al menos una vez. Usa QoS 1 para que OneUptime confirme cada publicación; un reenvío con QoS 1 o 2 tras perderse una confirmación puede producir puntos de datos duplicados.
 - Una publicación de más de 128 KB, o con más de 100 métricas, se descarta, y un paquete que declara más que eso cierra la conexión.
 - Una publicación fuera de estos topics, o con un payload mal formado, se acepta y se descarta, porque MQTT 3.1.1 no tiene errores por mensaje. OneUptime registra una advertencia con el motivo (`MQTT: dropped publish to …`).
@@ -332,7 +334,7 @@ Para MQTT, conéctate a `wss://your-oneuptime-host.example.com/mqtt`, o expón e
 :::
 
 :::details La conexión MQTT se rechaza con "bad username or password"
-OneUptime rechaza las credenciales incorrectas en CONNECT con el código de retorno 4. Comprueba que la contraseña es una clave de ingesta válida que no se ha desactivado ni ha caducado o, para un dispositivo registrado, el secreto de la credencial con su **Usuario de MQTT** como nombre de usuario. Las claves de navegador se rechazan por MQTT.
+OneUptime rechaza las credenciales incorrectas en CONNECT con el código de retorno 4. Comprueba que la contraseña es una clave de ingesta válida que no se ha desactivado ni ha caducado o, para un dispositivo registrado, el secreto de la credencial con su **Usuario de MQTT** como nombre de usuario. Las claves de navegador se rechazan por MQTT. En una instancia autoalojada, el registro de OneUptime indica el cliente y el motivo (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details Los dispositivos pasan a offline mientras funcionan

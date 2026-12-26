@@ -6,12 +6,14 @@ use futures::{SinkExt as _, StreamExt as _};
 use ou_cache::testing::{each_server_cache, ValkeyAway};
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_ingest::auth::{
-    IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState,
+    InMemoryTelemetryKeyStore, IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy,
+    TelemetryState,
 };
 use ou_ingest::secondary::{
     self, MqttBroker, MqttPacket, MQTT_CONNACK_ACCEPTED, MQTT_CONNACK_BAD_CREDENTIALS,
-    MQTT_CONNACK_UNAVAILABLE,
+    MQTT_CONNACK_OTHER_VERSION, MQTT_CONNACK_UNAVAILABLE,
 };
+use ou_telemetry::ingestion_keys::PROJECT_BLOCKED_MESSAGE;
 use ou_testkit::FailingListener;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -30,7 +32,9 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Credentials = (Option<&'static str>, &'static str);
 
 const KEY: Credentials = (None, "22222222-2222-4222-8222-222222222222");
+const KEY_ID: &str = "11111111-1111-4111-8111-111111111111";
 const KEY_OF_ANOTHER_PROJECT: Credentials = (None, "33333333-3333-4333-8333-333333333333");
+const WRONG_KEY: Credentials = (None, "77777777-7777-4777-8777-777777777777");
 /// The credential that pump-2 has of its own.
 const DEVICE: Credentials = (
     Some("44444444-4444-4444-8444-444444444444"),
@@ -43,6 +47,14 @@ const ACCEPTED: MqttPacket = MqttPacket::ConnAck {
 };
 const TAKEN: MqttPacket = MqttPacket::PubAck { packet_id: 1 };
 
+/// The answer to a CONNECT that is refused.
+fn refused(return_code: u8) -> MqttPacket {
+    MqttPacket::ConnAck {
+        session_present: false,
+        return_code,
+    }
+}
+
 /// How a client reaches the broker.
 #[derive(Debug, Clone, Copy)]
 enum Way {
@@ -53,6 +65,7 @@ enum Way {
 /// What the servers of an installation share: the keys, what is stored, and the cache.
 struct Installation {
     state: TelemetryState,
+    keys: Arc<InMemoryTelemetryKeyStore>,
     buffer: Arc<MemoryIngestBuffer>,
     cache: Arc<dyn ServerCache>,
 }
@@ -64,18 +77,18 @@ impl Installation {
     }
 
     fn with(cache: Arc<dyn ServerCache>) -> Self {
-        let (state, store, buffer, _, _) = TelemetryState::in_memory();
+        let (state, keys, buffer, _, _) = TelemetryState::in_memory();
         for (id, project, (_, secret)) in [
-            ("11111111-1111-4111-8111-111111111111", "proj-1", KEY),
+            (KEY_ID, "proj-1", KEY),
             (
                 "66666666-6666-4666-8666-666666666666",
                 "proj-2",
                 KEY_OF_ANOTHER_PROJECT,
             ),
         ] {
-            store.upsert_key(TelemetryKeyPolicy::server(id, project, secret));
+            keys.upsert_key(TelemetryKeyPolicy::server(id, project, secret));
         }
-        store.upsert_iot_device(IoTDeviceCredential::new(
+        keys.upsert_iot_device(IoTDeviceCredential::new(
             DEVICE.0.unwrap_or_default(),
             "proj-1",
             "plant",
@@ -84,6 +97,7 @@ impl Installation {
         ));
         Self {
             state,
+            keys,
             buffer,
             cache,
         }
@@ -815,12 +829,8 @@ async fn a_device_that_is_back_is_taken_on_a_server_that_is_full() -> TestResult
         }
         // It says who it is first: a wrong password is told from a server that is full.
         let mut stranger = server.reach(way).await?;
-        let wrong = (None, "77777777-7777-4777-8777-777777777777");
-        let refused = MqttPacket::ConnAck {
-            session_present: false,
-            return_code: MQTT_CONNACK_BAD_CREDENTIALS,
-        };
-        assert_eq!(stranger.ask(&sign_in("s", wrong, 60)).await?, Some(refused));
+        let said = stranger.ask(&sign_in("s", WRONG_KEY, 60)).await?;
+        assert_eq!(said, Some(refused(MQTT_CONNACK_BAD_CREDENTIALS)));
         assert_eq!(stranger.answer().await?, None);
 
         let mut back = server.reach(way).await?;
@@ -909,5 +919,234 @@ async fn a_websocket_message_that_is_too_large_ends_the_connection() -> TestResu
     }
     assert_eq!(device.answer().await?, None);
     server.has_connections(0).await;
+    Ok(())
+}
+
+/// How a client signs in that names `protocol` and its `level`, and is otherwise like a device.
+fn sign_in_as(protocol: &str, level: u8) -> TestResult<Vec<u8>> {
+    let connect = sign_in("pump-1", KEY, 60).encode();
+    let mut body = vec![0, u8::try_from(protocol.len())?];
+    body.extend_from_slice(protocol.as_bytes());
+    body.push(level);
+    // What follows the head of two bytes, the name `MQTT` with its length, and the level.
+    body.extend_from_slice(&connect[9..]);
+    let mut packet = vec![0x10, u8::try_from(body.len())?];
+    packet.extend_from_slice(&body);
+    Ok(packet)
+}
+
+/// MQTT 3.1.1 and 3.1 are spoken here. A client that speaks another version is told so.
+#[tokio::test]
+async fn a_client_that_speaks_another_version_is_told_so() -> TestResult {
+    let (log, _listening) = Logged::start();
+    let server = Server::start(LONG).await?;
+    for way in [Way::Tcp, Way::WebSocket] {
+        let mut client = server.reach(way).await?;
+        client.send(sign_in_as("MQTT", 5)?).await?;
+        let answer = client.answer().await?;
+        assert_eq!(answer, Some(refused(MQTT_CONNACK_OTHER_VERSION)), "{way:?}");
+        assert_eq!(client.answer().await?, None, "{way:?}");
+    }
+    let said = "MQTT: a client cannot connect: it speaks another version of MQTT than 3.1.1 (its protocol level is 5).";
+    assert_eq!(log.with(said).len(), 2, "{:?}", log.lines());
+
+    // A bridge adds the topmost bit to its level.
+    for (protocol, level) in [("MQTT", 4), ("MQTT", 0x84), ("MQIsdp", 3), ("MQIsdp", 0x83)] {
+        let mut client = server.reach(Way::Tcp).await?;
+        client.send(sign_in_as(protocol, level)?).await?;
+        let answer = client.answer().await?;
+        assert_eq!(answer, Some(ACCEPTED), "{protocol} {level}");
+    }
+    Ok(())
+}
+
+/// The answer to a client that may not connect is a number. The log says what is wrong.
+#[tokio::test]
+async fn the_log_says_why_a_client_cannot_sign_in() -> TestResult {
+    const ID: &str = "88888888-8888-4888-8888-888888888888";
+    const ANOTHER_KEY: Credentials = (None, "99999999-9999-4999-8999-999999999999");
+    let (log, _listening) = Logged::start();
+    let installation = Installation::of_one();
+    let server = installation.server(LONG).await?;
+    let key = || TelemetryKeyPolicy::server(ID, "proj-1", ANOTHER_KEY.1);
+    let switched_off = TelemetryKeyPolicy {
+        enabled: false,
+        ..key()
+    };
+    let expired = TelemetryKeyPolicy {
+        expired: true,
+        ..key()
+    };
+    let for_browsers = TelemetryKeyPolicy::browser(ID, "proj-1", ANOTHER_KEY.1);
+    let wrong_secret = (DEVICE.0, KEY.1);
+    let cases = [
+        (WRONG_KEY, None, "missing or invalid credentials."),
+        (wrong_secret, None, "missing or invalid credentials."),
+        (
+            ANOTHER_KEY,
+            Some(switched_off),
+            "This telemetry ingestion key has been disabled. (ingestion key 88888888-8888-4888-8888-888888888888)",
+        ),
+        (
+            ANOTHER_KEY,
+            Some(expired),
+            "This telemetry ingestion key expired. (ingestion key 88888888-8888-4888-8888-888888888888)",
+        ),
+        (
+            ANOTHER_KEY,
+            Some(for_browsers),
+            "A browser ingestion key cannot be used for MQTT ingest. Use a server ingestion key. (ingestion key 88888888-8888-4888-8888-888888888888)",
+        ),
+        (KEY, None, PROJECT_BLOCKED_MESSAGE),
+    ];
+    for (case, (credentials, key, why)) in cases.into_iter().enumerate() {
+        if let Some(key) = key {
+            installation.keys.upsert_key(key);
+        }
+        if why == PROJECT_BLOCKED_MESSAGE {
+            installation.keys.block_project("proj-1");
+        }
+        let device = format!("pump-{case}");
+        let mut client = server.reach(Way::Tcp).await?;
+        let answer = client.ask(&sign_in(&device, credentials, 60)).await?;
+        assert_eq!(answer, Some(refused(MQTT_CONNACK_BAD_CREDENTIALS)), "{why}");
+        assert_eq!(client.answer().await?, None, "{why}");
+        let line = format!(r#"MQTT: CONNECT rejected for client "{device}": {why}"#);
+        assert_eq!(log.with(&line).len(), 1, "{line}: {:?}", log.lines());
+    }
+    for (_, secret) in [KEY, WRONG_KEY, ANOTHER_KEY, DEVICE] {
+        assert!(log.with(secret).is_empty());
+    }
+    Ok(())
+}
+
+/// Who signs in, what changes on the server then, what they send, and why the server says it closes
+/// the connection.
+type Case = (Credentials, fn(&Installation), Vec<u8>, &'static str);
+
+/// A connection that the server closes over what its client sent, or may no longer send.
+#[tokio::test]
+async fn the_log_says_why_a_client_s_connection_is_closed() -> TestResult {
+    let (log, _listening) = Logged::start();
+    let installation = Installation::of_one();
+    let server = installation.server(LONG).await?;
+    let reading = || publish("pump-2", "metrics/temp", "21.5").encode();
+    let cases: [Case; 7] = [
+        // The head of a publish that says how large it is.
+        (
+            KEY,
+            |_| {},
+            vec![0x30, 0x81, 0xc0, 0x08],
+            "a packet of 139265 bytes exceeds the limit of 139264.",
+        ),
+        (
+            KEY,
+            |_| {},
+            vec![0x36, 0x00],
+            "what it sent is not MQTT 3.1.1: a PUBLISH has the quality of service 3.",
+        ),
+        (
+            KEY,
+            |_| {},
+            vec![0x32, 0x03, 0x00, 0x01, b't'],
+            "what it sent is not MQTT 3.1.1: a packet ends too early.",
+        ),
+        (
+            KEY,
+            |_| {},
+            sign_in("pump-2", KEY, 60).encode(),
+            "what it sent is not MQTT 3.1.1: it sent a second CONNECT.",
+        ),
+        (
+            KEY,
+            |installation| installation.buffer.set_backpressure(Some(503)),
+            reading(),
+            "what it sent cannot be taken now: ",
+        ),
+        (
+            KEY,
+            |installation| installation.keys.remove_key(KEY_ID),
+            reading(),
+            "ingestion key 11111111-1111-4111-8111-111111111111 was deleted, or its secret was reset.",
+        ),
+        (
+            DEVICE,
+            |installation| {
+                let (id, _) = DEVICE;
+                installation.keys.remove_iot_device(id.unwrap_or_default());
+            },
+            reading(),
+            "device credential 44444444-4444-4444-8444-444444444444 was revoked or deleted, or its secret was reset.",
+        ),
+    ];
+    for (case, (credentials, change, sent, why)) in cases.into_iter().enumerate() {
+        let device = format!("pump-{case}");
+        let mut client = server.reach(Way::Tcp).await?;
+        let sign_in = sign_in_with(&device, credentials, None);
+        assert_eq!(client.ask(&sign_in).await?, Some(ACCEPTED), "{why}");
+        change(&installation);
+        client.send(sent).await?;
+        assert_eq!(client.answer().await?, None, "{why}");
+        installation.buffer.set_backpressure(None);
+        let line = format!(r#"MQTT: closing client "{device}": {why}"#);
+        assert_eq!(log.with(&line).len(), 1, "{line}: {:?}", log.lines());
+    }
+    Ok(())
+}
+
+/// Whoever reaches the server can be turned away as often as they like. That does not fill the log.
+#[tokio::test]
+async fn the_log_names_sixty_clients_a_minute_that_are_turned_away() -> TestResult {
+    let (log, _listening) = Logged::start();
+    let server = Server::start(LONG).await?;
+    for _ in 0..70 {
+        let mut client = server.reach(Way::Tcp).await?;
+        let answer = client.ask(&sign_in("pump-1", WRONG_KEY, 60)).await?;
+        assert_eq!(answer, Some(refused(MQTT_CONNACK_BAD_CREDENTIALS)));
+    }
+    assert_eq!(log.with("MQTT: CONNECT rejected").len(), 60);
+    let more = "MQTT: more clients are turned away. The log names 60 of them a minute.";
+    assert_eq!(log.with(more).len(), 1, "{:?}", log.lines());
+    Ok(())
+}
+
+/// The largest payload that is taken fits into a packet.
+#[tokio::test]
+async fn a_publish_of_128_kb_is_taken() -> TestResult {
+    let server = Server::start(LONG).await?;
+    for (way, device) in [(Way::Tcp, "pump-1"), (Way::WebSocket, "pump-3")] {
+        let mut client = server.reach(way).await?;
+        let answer = client.ask(&sign_in(device, KEY, 60)).await?;
+        assert_eq!(answer, Some(ACCEPTED), "{way:?}");
+        let mut payload = r#"{"value": 21.5}"#.to_string();
+        payload.push_str(&" ".repeat(128 * 1024 - payload.len()));
+        let largest = publish(device, "metrics/temp", &payload);
+        assert_eq!(client.ask(&largest).await?, Some(TAKEN), "{way:?}");
+        let rows = server.rows(device);
+        let is_stored = rows
+            .iter()
+            .any(|row| row["name"] == "temp" && row["value"] == 21.5);
+        assert!(is_stored, "{way:?}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// A client over WebSocket names what it speaks, and a browser hangs up unless the server repeats
+/// one of the names.
+#[tokio::test]
+async fn a_client_over_websocket_hears_a_name_that_it_offered() -> TestResult {
+    let server = Server::start(LONG).await?;
+    for (offered, heard) in [
+        ("mqtt", "mqtt"),
+        ("mqttv3.1", "mqttv3.1"),
+        ("mqttv3.1, mqtt", "mqtt"),
+    ] {
+        let mut request = format!("ws://{}/mqtt", server.web).into_client_request()?;
+        let headers = request.headers_mut();
+        headers.insert("sec-websocket-protocol", offered.parse()?);
+        let (_, answer) = connect_async(request).await?;
+        let named = &answer.headers()["sec-websocket-protocol"];
+        assert_eq!(named, heard, "{offered}");
+    }
     Ok(())
 }
