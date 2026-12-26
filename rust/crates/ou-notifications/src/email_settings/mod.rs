@@ -19,17 +19,19 @@ pub use email_server::{
     SMTP_CONFIG_NOT_VALID_MESSAGE,
 };
 pub(crate) use email_server::{js_text, js_truthy};
-pub(crate) use environment::listed;
 pub use environment::{
     is_aws_region, is_mailgun_domain, is_valid_email, read_server_email_environment,
     server_email_environment_answer, ServerEmailEnvironmentReading,
     SERVER_EMAIL_ENVIRONMENT_VARIABLES,
 };
+pub(crate) use environment::{listed, server_email_environment};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ou_auth::server_sending::{email_config_problem, ServerEmailConfig};
+use ou_auth::set_up_problems::EMAIL_NOT_SET_UP;
+use ou_config::EnvSource;
 use ou_delivery_ledger::DeliveryProvider;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -440,6 +442,20 @@ impl ServerEmailSettingsRead {
     }
 }
 
+/// What is missing before the server can send email (`ServerChannelSetup.getEmailSetUpProblem`):
+/// what is wrong with the `GLOBAL_EMAIL_` variables, by their names, once they are the settings,
+/// else what `saved` lacks, as Settings > Emails names it. `None` when nothing is.
+pub fn email_set_up_problem(saved: Option<&ServerEmailConfig>, env: &EnvSource) -> Option<String> {
+    let environment = server_email_environment(env);
+    if environment.is_set {
+        return environment.problem();
+    }
+    match saved {
+        Some(saved) => email_config_problem(saved),
+        None => Some(EMAIL_NOT_SET_UP.to_owned()),
+    }
+}
+
 impl From<&ServerEmailSettings> for ServerEmailConfig {
     fn from(settings: &ServerEmailSettings) -> Self {
         let settings = settings.clone();
@@ -456,6 +472,7 @@ impl From<&ServerEmailSettings> for ServerEmailConfig {
             smtp_client_id: settings.smtp_client_id,
             smtp_client_secret: settings.smtp_client_secret,
             smtp_token_url: settings.smtp_token_url,
+            smtp_scope: settings.smtp_scope,
             sendgrid_api_key: settings.sendgrid_api_key,
             sendgrid_from_email: settings.sendgrid_from_email,
             sendgrid_from_name: settings.sendgrid_from_name,

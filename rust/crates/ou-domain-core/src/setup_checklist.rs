@@ -206,6 +206,8 @@ struct CheckAnswer {
     time: Value,
     sent_through: Option<String>,
     reason: Option<String>,
+    /// The reason in words, for the page to say it in its reader's language, where it has them.
+    reason_words: Option<Value>,
     is_undelivered: bool,
     is_credentials_refused: bool,
     channels: Vec<Value>,
@@ -223,6 +225,7 @@ impl Default for CheckAnswer {
             time: Value::Null,
             sent_through: None,
             reason: None,
+            reason_words: None,
             is_undelivered: false,
             is_credentials_refused: false,
             channels: Vec::new(),
@@ -284,6 +287,7 @@ fn email_check(email: &Value, sent_through: Option<&str>) -> (&'static str, Chec
             "not-set-up" => text("setUpProblem"),
             _ => None,
         },
+        reason_words: email.get("setUpProblemWords").cloned(),
         is_credentials_refused: email["isCredentialsRefused"] == json!(true),
         channels: vec![with_sent_through(email, sent_through)],
         tests: if status == "not-set-up" {
@@ -357,6 +361,7 @@ fn sms_and_calls_check(
             tests,
             notes,
             is_choice_applicable: false,
+            ..CheckAnswer::default()
         };
         return ("failing", check);
     }
@@ -1128,6 +1133,9 @@ fn result_row(
         "reason".to_string(),
         json!(check.reason.filter(|text| !text.is_empty())),
     );
+    if let Some(words) = check.reason_words {
+        row.insert("reasonWords".to_string(), words);
+    }
     if check.is_undelivered && status == "failing" {
         row.insert("isUndelivered".to_string(), json!(true));
     }

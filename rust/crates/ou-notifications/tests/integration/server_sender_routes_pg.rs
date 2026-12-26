@@ -180,8 +180,14 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
             json!({}),
             &[],
             [
-                [&no_sms, "Nothing is set up for SMS."],
-                [&no_calls, "Nothing is set up for phone calls."],
+                [
+                    &no_sms,
+                    "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+                ],
+                [
+                    &no_calls,
+                    "No Twilio account or call gateway is set up under Settings > Call and SMS.",
+                ],
             ],
         ),
         (

@@ -857,6 +857,7 @@ pub(crate) async fn read_server_can_send_email(
             smtp_client_id: get("smtpClientId"),
             smtp_client_secret: get("smtpClientSecret"),
             smtp_token_url: get("smtpTokenUrl"),
+            smtp_scope: get("smtpScope"),
             sendgrid_api_key: get("sendgridApiKey"),
             sendgrid_from_email: get("sendgridFromEmail"),
             sendgrid_from_name: get("sendgridFromName"),
@@ -875,7 +876,7 @@ pub(crate) async fn read_server_can_send_email(
             server_sending_health: health.clone(),
         }
     });
-    if ou_auth::server_sending::email_setup_problem(config.as_ref(), env).is_some() {
+    if !ou_auth::server_sending::is_email_set_up(config.as_ref(), env) {
         return Some(false);
     }
     let entry = row
