@@ -26,7 +26,7 @@ flowchart TB
 ## Avant de commencer
 
 - Une application Android dont le `minSdk` vaut 23 ou plus, compilée avec `compileSdk` 34 ou plus. Avec un `minSdk` inférieur à 26, activez le [désucrage de la bibliothèque principale](https://developer.android.com/studio/write/java8-support#library-desugaring), avec Android Gradle Plugin 8.3.0 ou ultérieur et `android.useFullClasspathForDexingTransform=true` dans `gradle.properties`.
-- Une clé d'ingestion **Mobile**, créée sous **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** avec **Créer une clé d'ingestion**, avec le `service.name` de votre application comme **Nom du service épinglé**. Une clé **Navigateur** est refusée depuis une application : elle est vérifiée par rapport à l'en-tête `Origin`, qu'une application n'envoie pas.
+- Une clé d'ingestion **Mobile**, créée sous **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** avec **Créer une clé d'ingestion**, avec le `service.name` de votre application comme **Nom du service épinglé**. Une clé **Navigateur** est refusée depuis une application : elle est vérifiée par rapport à l'en-tête `Origin`, qu'une application n'envoie pas. Pour une application sur des appareils qui vous appartiennent et que vous voulez voir dans **Inventaire**, créez plutôt une clé **Serveur** : voir [Nommer chaque appareil](#nommer-chaque-appareil).
 - Ces paramètres OTLP. Si vous hébergez OneUptime vous-même, remplacez `https://oneuptime.com` par votre propre hôte.
 
 | Paramètre | Valeur |
@@ -211,7 +211,7 @@ Dans **Traces**, filtrez sur le nom d'une étape pour voir combien de temps elle
 
 ### Nommer chaque appareil
 
-OneUptime classe une application mobile par application, jamais par appareil : une application installée sur des milliers de téléphones ne liste donc jamais les téléphones de ses utilisateurs. Pour les appareils qui vous appartiennent, nommez chacun d'eux dans `host.name`. Chaque appareil apparaît alors dans **Inventaire** comme hôte, à côté de vos autres machines, avec la marque, le modèle et la version de l'OS que l'agent signale, ce que vous ajoutez ci-dessous et la date à laquelle il a été vu pour la dernière fois :
+OneUptime classe une application mobile par application, jamais par appareil : une application installée sur des milliers de téléphones ne liste donc jamais les téléphones de ses utilisateurs. Pour les appareils qui vous appartiennent, nommez chacun d'eux dans `host.name`. Une clé **Mobile** est publique, donc OneUptime ne conserve aucun `host.name` envoyé avec elle. Envoyez avec une clé **Serveur** que l'application lit depuis votre MDM, comme dans [Configurer le parc depuis votre MDM](#configurer-le-parc-depuis-votre-mdm). Chaque appareil apparaît alors dans **Inventaire** comme hôte, à côté de vos autres machines, avec la marque, le modèle et la version de l'OS que l'agent signale, ce que vous ajoutez ci-dessous et la date à laquelle il a été vu pour la dernière fois :
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -311,7 +311,7 @@ Un plantage est enregistré au moment où l'application meurt, et un ANR dès qu
 :::
 
 :::details Un appareil manque dans Inventaire
-Seul un appareil dont l'application définit `host.name` est listé. Vérifiez la valeur dans les attributs de ressource d'un span : une valeur vide ne nomme aucun appareil, et deux appareils portant le même nom forment une seule ligne.
+Seul un appareil dont l'application définit `host.name` et envoie avec une clé **Serveur** est listé. Vérifiez la valeur dans les attributs de ressource d'un span : une valeur vide ne nomme aucun appareil, et deux appareils portant le même nom forment une seule ligne.
 :::
 
 ## Prochaines étapes

@@ -30,7 +30,7 @@ flowchart TB
 | Where it shows | **Real User Monitoring**, **Traces** and **Exceptions** | **Hosts**, **Inventory**, **Logs** and **Exceptions** |
 | How you install it | In your app's code | As an app, through your device manager |
 
-On devices you own, use both, and give the device the same name in both: the agent's `device_name` setting and the `host.name` your app sets. The device is then one item in **Inventory**, with the app's telemetry and the device's together.
+On devices you own, use both, and give the device the same name in both: the agent's `device_name` setting and the `host.name` your app sets. The device is then one item in **Inventory**, with the app's telemetry and the device's together. For that, the app sends with a **Server** key: see [Name each device](/docs/rum/android-setup#name-each-device).
 
 ## Before you begin
 
