@@ -170,7 +170,8 @@ pub struct SnmpWalkResult {
     pub rows: Vec<SnmpWalkRow>,
     /// Stop reason (`"complete"`, `"oidLimit"`, `"timeLimit"`, `"failed"`).
     pub stop_reason: String,
-    /// Last OID read, when more rows may remain.
+    /// Where the next walk goes on, when more rows may remain: after the last OID read, or, when
+    /// none was, where this walk went on from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_oid: Option<String>,
     /// Structured failure when `stop_reason == "failed"`.
@@ -195,23 +196,15 @@ struct SnmpWalkState {
 }
 
 impl SnmpWalkState {
-    fn finish(
-        self,
-        stop_reason: &str,
-        include_next_oid: bool,
-        failure: Option<SnmpWalkFailure>,
-    ) -> SnmpWalkResult {
-        let next_oid = if include_next_oid {
-            self.rows.last().map(|r| r.oid.clone())
-        } else {
-            None
-        };
+    fn finish(self, stop_reason: &str, failure: Option<SnmpWalkFailure>) -> SnmpWalkResult {
+        let last_oid = self.rows.last().map(|row| row.oid.clone());
+        let next_oid = last_oid.or_else(|| self.after_oid.clone());
         SnmpWalkResult {
             root_oid: self.root_oid,
             after_oid: self.after_oid,
             rows: self.rows,
             stop_reason: stop_reason.to_string(),
-            next_oid,
+            next_oid: next_oid.filter(|_| stop_reason != "complete"),
             failure,
             snmp_version: self.snmp_version,
             request_count: self.request_count,
@@ -227,7 +220,6 @@ impl SnmpWalkState {
     ) -> SnmpWalkResult {
         self.finish(
             "failed",
-            true,
             Some(SnmpWalkFailure {
                 kind: kind.to_string(),
                 authentication_reason,
@@ -235,7 +227,18 @@ impl SnmpWalkState {
             }),
         )
     }
+
+    /// The end of a walk whose question got no answer that could be read.
+    fn unanswered(self, (cause, is_timeout): (String, bool)) -> SnmpWalkResult {
+        let (kind, reason) = classify_walk_exchange_error(&cause, is_timeout);
+        self.fail(kind, reason, cause)
+    }
 }
+
+/// The error-statuses by which a device says that the credentials may not read a part of its tree
+/// (RFC 3416).
+const NO_ACCESS: i64 = 6;
+const AUTHORIZATION_ERROR: i64 = 16;
 
 fn classify_walk_exchange_error(cause: &str, is_timeout: bool) -> (&'static str, Option<String>) {
     if is_timeout {
@@ -294,81 +297,65 @@ pub async fn walk_oid_tree(config: &SnmpPollConfig, req: &SnmpWalkRequest) -> Sn
         Ok(s) => s,
         Err(cause) => return state.fail("configuration", None, cause),
     };
+    // A walk is dozens of requests, and one lost datagram does not end it.
+    session.retries = 1;
 
     let max_oids = req.max_oids.max(1);
     let budget = Duration::from_millis(req.time_budget_in_ms.max(100));
     let pause = Duration::from_millis(req.pause_between_requests_in_ms);
-    let max_rep = i64::from(req.max_repetitions.max(1));
+    let is_v1 = session.version == SnmpVersion::V1;
+    let mut max_rep = i64::from(req.max_repetitions.max(1));
     let mut cursor = after_oid.unwrap_or_else(|| root_oid.clone());
+    let mut is_at_end = false;
 
-    loop {
+    while !is_at_end {
+        // Read between two questions only: the last one gets its answer, however slow the device.
         if state.start.elapsed() >= budget {
-            return state.finish("timeLimit", true, None);
+            return state.finish("timeLimit", None);
         }
-        if state.rows.len() >= max_oids {
-            return state.finish("oidLimit", true, None);
-        }
-
         if state.request_count > 0 && !pause.is_zero() {
             tokio::time::sleep(pause).await;
         }
         state.request_count = state.request_count.saturating_add(1);
 
-        let remaining_budget = budget.saturating_sub(state.start.elapsed());
-        let this_timeout = req_timeout.min(remaining_budget.max(Duration::from_millis(50)));
-        let (pdu_tag, pdu_max_rep) = if session.version == SnmpVersion::V1 {
+        let room = i64::try_from(max_oids - state.rows.len()).unwrap_or(i64::MAX);
+        let (pdu_tag, asked_for) = if is_v1 {
             (PDU_GET_NEXT_REQUEST, 0)
         } else {
-            (PDU_GET_BULK_REQUEST, max_rep)
+            (PDU_GET_BULK_REQUEST, max_rep.min(room))
+        };
+        let from = std::slice::from_ref(&cursor);
+        let answer = session.exchange(pdu_tag, 0, asked_for, from, req_timeout);
+        let reply = match answer.await {
+            Ok(reply) => reply,
+            Err(failure) => return state.unanswered(failure),
         };
 
-        let reply = match session
-            .exchange(
-                pdu_tag,
-                0,
-                pdu_max_rep,
-                std::slice::from_ref(&cursor),
-                this_timeout,
-            )
-            .await
-        {
-            Ok(msg) => msg,
-            Err((cause, is_timeout)) => {
-                let (kind, auth_reason) = classify_walk_exchange_error(&cause, is_timeout);
-                return state.fail(kind, auth_reason, cause);
+        match reply.error_status {
+            0 => {}
+            // SNMPv1 has no other word for the end of the tree.
+            NO_SUCH_NAME if is_v1 => break,
+            // The answer does not fit into one message.
+            TOO_BIG if asked_for > 1 => {
+                max_rep = asked_for / 2;
+                continue;
             }
-        };
-
-        if reply.pdu_tag == PDU_REPORT {
-            return state.fail("authentication", None, format_snmp_report_error(&reply));
-        }
-
-        if reply.error_status != 0 {
-            if session.version == SnmpVersion::V1 && reply.error_status == 2 {
-                return state.finish("complete", false, None);
+            NO_ACCESS | AUTHORIZATION_ERROR => {
+                let reason = Some("accessDenied".to_string());
+                return state.fail("authentication", reason, refusal(&reply));
             }
-            let (kind, auth_reason) = if reply.error_status == 16 {
-                ("authentication", Some("accessDenied".to_string()))
-            } else {
-                ("agentError", None)
-            };
-            return state.fail(
-                kind,
-                auth_reason,
-                format!(
-                    "SNMP agent returned error-status {} at index {}",
-                    reply.error_status, reply.error_index
-                ),
-            );
+            _ => return state.fail("agentError", None, refusal(&reply)),
         }
 
-        if reply.varbinds.is_empty() {
-            return state.finish("complete", false, None);
-        }
-
+        is_at_end = reply.varbinds.is_empty();
         for vb in reply.varbinds {
-            if matches!(vb.value, SnmpValue::EndOfMibView) || !oid_is_under(&vb.oid, &root_oid) {
-                return state.finish("complete", false, None);
+            let has_no_value = matches!(
+                vb.value,
+                SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance | SnmpValue::EndOfMibView
+            );
+            if has_no_value || !oid_is_under(&vb.oid, &root_oid) {
+                is_at_end = true;
+                break;
             }
             if compare_oid_str(&vb.oid, &cursor) != Ordering::Greater {
                 return state.fail(
@@ -383,8 +370,22 @@ pub async fn walk_oid_tree(config: &SnmpPollConfig, req: &SnmpWalkRequest) -> Sn
             cursor = vb.oid.clone();
             state.rows.push(format_walk_row(&vb));
             if state.rows.len() >= max_oids {
-                return state.finish("oidLimit", true, None);
+                return state.finish("oidLimit", None);
             }
         }
     }
+
+    // A walk that finds nothing may have started at an object and not above one, such as
+    // 1.3.6.1.2.1.1.5.0, the device's name. That one is read then, as `snmpwalk` does.
+    if state.rows.is_empty() && state.after_oid.is_none() {
+        state.request_count = state.request_count.saturating_add(1);
+        let root = std::slice::from_ref(&root_oid);
+        match session.get_scalars(root, req_timeout).await {
+            Ok(read) => state.rows = read.iter().map(format_walk_row).collect(),
+            // The device refuses it: the root is no object that these credentials may read.
+            Err((cause, _)) if is_refusal(&cause) => {}
+            Err(failure) => return state.unanswered(failure),
+        }
+    }
+    state.finish("complete", None)
 }
