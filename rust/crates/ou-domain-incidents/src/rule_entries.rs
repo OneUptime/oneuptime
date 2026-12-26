@@ -42,8 +42,8 @@ pub(crate) enum RuleOccasion {
     /// It was created, or somebody runs a rule by hand.
     #[default]
     Asked,
-    /// It changed: what about it, where its feed says so ([`changed_in_words`]).
-    Changed(Option<&'static str>),
+    /// It changed: what about it ([`changed_in_words`]).
+    Changed(&'static str),
 }
 
 /// The rules of one kind that matched a record, and the record.
@@ -99,10 +99,10 @@ impl RulesThatRan {
         let line = executed_line(emoji, &format!("{kind} {rule_kind}"), &self.names);
         let them = if self.names.len() > 1 { "them" } else { "it" };
         let why = match self.occasion {
-            RuleOccasion::Changed(Some(what)) => {
+            RuleOccasion::Changed(what) => {
                 format!("\n\nThe {noun} now matches {them}: {what}.")
             }
-            RuleOccasion::Changed(None) | RuleOccasion::Asked => String::new(),
+            RuleOccasion::Asked => String::new(),
         };
         FeedMarkdown::template(
             &["", &format!("{why}\n\n"), ""],
@@ -209,17 +209,14 @@ fn notes_on_owners(ran: &RulesThatRan, sources: &OwnerSources) -> MarkdownText {
     FeedMarkdown::template(&[&notes], &[])
 }
 
-/// Says in the record's feed that owner rules added `owners`, and whom they could not add. After a
-/// change that is no reason of its own, such as one of the title, only somebody added is news:
-/// whom the rules cannot add would be said again with every edit.
+/// Says in the record's feed that owner rules added `owners`, and whom they could not add.
 pub(crate) async fn tell_owners_added(
     service: &PgService,
     ran: &RulesThatRan,
     owners: &OwnersAdded,
     sources: &OwnerSources,
 ) {
-    let is_after_an_edit = ran.occasion == RuleOccasion::Changed(None);
-    if owners.is_empty() || (is_after_an_edit && owners.added() == 0) {
+    if owners.is_empty() {
         return;
     }
     let (_, noun) = ran.words();
@@ -379,7 +376,7 @@ mod tests {
              Paging the following on-call policies as observers - kept informed, while the people \
              responding stay on the incident:\n- Leads\n- Press"
         );
-        two.occasion = RuleOccasion::Changed(changed_in_words(true, false));
+        two.occasion = RuleOccasion::Changed(changed_in_words(true, false).unwrap_or_default());
         assert_eq!(
             policies_entry(&two, &[], &names(&["Leads"])).as_str(),
             "📞 **Incident On-Call Rules executed:** **Oversight**, **Sev 1**\n\n\
@@ -393,7 +390,7 @@ mod tests {
             "📞 **Incident Episode On-Call Rule executed:** **Any**\n\n\
              Attached the following on-call policies to the episode:\n- (no named policies)"
         );
-        one.occasion = RuleOccasion::Changed(changed_in_words(true, true));
+        one.occasion = RuleOccasion::Changed(changed_in_words(true, true).unwrap_or_default());
         assert!(policies_entry(&one, &[], &[])
             .as_str()
             .contains("\n\nThe episode now matches it: its severity and labels changed.\n\n"));

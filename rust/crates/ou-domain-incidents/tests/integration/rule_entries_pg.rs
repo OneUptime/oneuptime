@@ -16,20 +16,20 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// A project whose feeds these tests read.
-struct World {
-    pool: PgPool,
-    service: PgService,
-    p: SeededProject,
+pub(crate) struct World {
+    pub(crate) pool: PgPool,
+    pub(crate) service: PgService,
+    pub(crate) p: SeededProject,
     /// The label "L".
-    label: Uuid,
+    pub(crate) label: Uuid,
     /// The team "Ops", which nobody is in.
-    ops: Uuid,
+    pub(crate) ops: Uuid,
     /// The on-call policy "Pol".
     policy: Uuid,
 }
 
 impl World {
-    async fn new(pool: PgPool) -> TestResult<Self> {
+    pub(crate) async fn new(pool: PgPool) -> TestResult<Self> {
         let p = seed_project(&pool).await?;
         let ops = Uuid::new_v4();
         sqlx::query(
@@ -70,7 +70,7 @@ impl World {
 
     /// A rule of `kind`'s records that names `what` in its list `list`: `("Label",
     /// "LabelToAdd", "labelId")`, `("Owner", "OwnerTeam", "teamId")`.
-    async fn rule(
+    pub(crate) async fn rule(
         &self,
         kind: &str,
         (does, list, column): (&str, &str, &str),
@@ -86,7 +86,12 @@ impl World {
         Ok(id)
     }
 
-    async fn create(&self, kind: &str, record: Value, owners: Value) -> TestResult<Uuid> {
+    pub(crate) async fn create(
+        &self,
+        kind: &str,
+        record: Value,
+        owners: Value,
+    ) -> TestResult<Uuid> {
         let mut create_by =
             CreateBy::new(obj(record), owner_props(self.p.user_a, self.p.project_id));
         create_by.misc_data_props = obj(owners);
@@ -94,10 +99,10 @@ impl World {
         id_of(&created.record)
     }
 
-    async fn update(&self, id: Uuid, data: Value) -> TestResult {
+    pub(crate) async fn update(&self, kind: &str, id: Uuid, data: Value) -> TestResult {
         let props = owner_props(self.p.user_a, self.p.project_id);
         let update = UpdateBy::by_id(id, obj(data), props);
-        let updated = self.service.update_by(table("Incident")?, update).await?;
+        let updated = self.service.update_by(table(kind)?, update).await?;
         assert_eq!(updated, 1);
         Ok(())
     }
@@ -127,17 +132,17 @@ impl World {
 }
 
 /// "incidentEpisode" of "IncidentEpisode".
-fn key_of(kind: &str) -> String {
+pub(crate) fn key_of(kind: &str) -> String {
     let (first, rest) = kind.split_at(1);
     format!("{}{rest}", first.to_lowercase())
 }
 
-fn rule_key(kind: &str, does: &str) -> String {
+pub(crate) fn rule_key(kind: &str, does: &str) -> String {
     format!("{}{does}RuleId", key_of(kind))
 }
 
 const LABEL: (&str, &str, &str) = ("Label", "LabelToAdd", "labelId");
-const OWNER_TEAM: (&str, &str, &str) = ("Owner", "OwnerTeam", "teamId");
+pub(crate) const OWNER_TEAM: (&str, &str, &str) = ("Owner", "OwnerTeam", "teamId");
 const OWNER_USER: (&str, &str, &str) = ("Owner", "OwnerUser", "userId");
 const CREATOR_TEAM: (&str, &str, &str) = ("Owner", "CreatorTeam", "teamId");
 const ON_CALL: (&str, &str, &str) = ("OnCall", "OnCallDutyPolicy", "onCallDutyPolicyId");
@@ -380,7 +385,8 @@ async fn an_incidents_rules_say_where_owners_come_from_and_who_only_observes() -
 
     // A title that changes has the owner rules look again, and there is nothing new to say: not
     // even that Cal is still nobody's colleague.
-    w.update(id, json!({ "title": "Checkout is slow" })).await?;
+    w.update("Incident", id, json!({ "title": "Checkout is slow" }))
+        .await?;
     assert_eq!(w.news("Incident", id).await?, said(&[]));
     Ok(())
 }
@@ -417,7 +423,7 @@ async fn an_incident_that_changed_says_why_its_rules_did_something() -> TestResu
     assert_eq!(w.news("Incident", id).await?, said(&[]));
 
     let is_worse = json!({ "incidentSeverityId": w.p.sev_high });
-    w.update(id, is_worse.clone()).await?;
+    w.update("Incident", id, is_worse.clone()).await?;
     assert_eq!(
         w.news("Incident", id).await?,
         said(&[
@@ -432,9 +438,9 @@ async fn an_incident_that_changed_says_why_its_rules_did_something() -> TestResu
         ])
     );
     // It has them now: the same change once more is no news.
-    w.update(id, json!({ "incidentSeverityId": w.p.sev_low }))
+    w.update("Incident", id, json!({ "incidentSeverityId": w.p.sev_low }))
         .await?;
-    w.update(id, is_worse).await?;
+    w.update("Incident", id, is_worse).await?;
     assert_eq!(w.news("Incident", id).await?, said(&[]));
     Ok(())
 }

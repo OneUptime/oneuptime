@@ -57,18 +57,18 @@ use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::{
-    alert_owners_changed, apply_incident_on_call_rules_on_change, leave_paging_to_episode,
-    on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
-    release_ai_holds_on_record_change, schedule_on_call_policies_for_new_record,
+    alert_owners_changed, leave_paging_to_episode, on_record_state_changed,
+    reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
+    run_incident_rules_again, schedule_on_call_policies_for_new_record,
     schedule_on_call_policies_for_record, tell_on_call_rules, NewAlert, RecordStateChange,
 };
 use crate::rule_entries::changed_in_words;
 use crate::rules::{
-    apply_label_rules, apply_owner_rules, apply_owner_rules_again, apply_privacy_rules,
-    apply_runbook_rules, evaluate_alert_incident_rules, load_state_definitions,
-    on_incident_state_changed_sla, recalculate_sla_for_incident, refresh_reminder_schedule,
-    start_sla_for_incident, start_sla_if_reopened, stop_or_restart_reminders,
-    AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
+    apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
+    evaluate_alert_incident_rules, load_state_definitions, on_incident_state_changed_sla,
+    recalculate_sla_for_incident, refresh_reminder_schedule, start_sla_for_incident,
+    start_sla_if_reopened, stop_or_restart_reminders, AlertIncidentRuleResult, ReminderRecordKind,
+    RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,

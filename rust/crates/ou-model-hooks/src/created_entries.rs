@@ -215,7 +215,7 @@ fn link(title: &str, url: &str) -> String {
     .into_string()
 }
 
-fn moment(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn moment(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
     let value = row.get(column)?;
     let text = value
         .as_str()
@@ -224,13 +224,37 @@ fn moment(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
 }
 
 /// A date of the record, as the feed writes it.
-fn date(row: &PgRow, column: &str) -> Option<String> {
+pub(crate) fn date(row: &PgRow, column: &str) -> Option<String> {
     moment(row, column).map(|at| at.format("%b %d %Y, %H:%M UTC").to_string())
+}
+
+/// A related record, as an entry reads it.
+fn named() -> Value {
+    json!({ "_id": true, "name": true, "projectId": true })
+}
+
+/// What to read of a record of `table` to name what it affects ([`affected_lines`]).
+pub(crate) fn select_affected(table: &PgTableDescriptor) -> Map<String, Value> {
+    AFFECTED
+        .iter()
+        .filter(|resources| ou_db_pg::find_relation(table, resources.column).is_some())
+        .map(|resources| {
+            let mut resource = named();
+            if resources.column == CLOUD_RESOURCES {
+                resource["cloudResourceKind"] = json!(true);
+            }
+            (resources.column.to_string(), resource)
+        })
+        .collect()
 }
 
 /// The resources a record affects, each linked: those of its own project, as the record is read
 /// as OneUptime.
-fn affected_lines(dashboard: &DashboardUrl, project_id: &str, row: &PgRow) -> Vec<String> {
+pub(crate) fn affected_lines(
+    dashboard: &DashboardUrl,
+    project_id: &str,
+    row: &PgRow,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for relation in &AFFECTED {
         for resource in related(row, relation.column) {
@@ -402,7 +426,6 @@ fn select_of(
     table: &PgTableDescriptor,
     kind: &Kind,
 ) -> Map<String, Value> {
-    let named = || json!({ "_id": true, "name": true, "projectId": true });
     let mut select = Map::new();
     let mut read = |column: &str, value: Value| {
         let is_there = table.find_column(column).is_some()
@@ -452,13 +475,7 @@ fn select_of(
     if kind.says_labels {
         read("labels", named());
     } else {
-        for relation in &AFFECTED {
-            let mut resource = named();
-            if relation.column == CLOUD_RESOURCES {
-                resource["cloudResourceKind"] = json!(true);
-            }
-            read(relation.column, resource);
-        }
+        select.extend(select_affected(table));
     }
     select
 }
