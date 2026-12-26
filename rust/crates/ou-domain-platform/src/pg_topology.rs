@@ -5,6 +5,7 @@
 //! with `max_parallel_workers_per_gather = 0` and `jit = off`, matching Node's
 //! `TopologyQueries.inReadOnlySnapshot`.
 
+use crate::dashboards_integrations::map_db_error;
 use crate::pg_store::{failed, id_of, PgPlatformStore};
 use crate::state::StoreResult;
 use crate::topology::{
@@ -22,11 +23,45 @@ use crate::topology::{
     UNDISCOVERED_RESOURCE_LABEL, UNNAMED_RESOURCE_LABEL,
 };
 use chrono::{DateTime, Utc};
+use ou_db_pg::ReadCondition;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
+
+/// The inventory an answer is about: a project's, or what one person reads of it, whose role
+/// reaches some of its items.
+struct Inventory<'a> {
+    project: Uuid,
+    /// `None` for every item of the project.
+    read: Option<&'a ReadCondition>,
+}
+
+impl Inventory<'_> {
+    /// Keeps `alias`, an item, to those the answer is about.
+    fn push_item_where(&self, qb: &mut QueryBuilder<Postgres>, alias: &str) -> StoreResult<()> {
+        let Some(read) = self.read else {
+            return Ok(());
+        };
+        qb.push(" AND ");
+        read.push(qb, alias).map_err(map_db_error)
+    }
+
+    /// Keeps a link `r` to those whose end `key` is such an item, or no item of the project at
+    /// all: an item that is left out takes its links with it.
+    fn push_link_where(&self, qb: &mut QueryBuilder<Postgres>, key: &str) -> StoreResult<()> {
+        let Some(read) = self.read else {
+            return Ok(());
+        };
+        qb.push(" AND (SELECT COUNT(*) = 0 OR COUNT(*) FILTER (WHERE ");
+        read.push(qb, "o").map_err(map_db_error)?;
+        qb.push(r#") > 0 FROM "InventoryItem" o WHERE "#);
+        push_stored_row_where(qb, "o", self.project);
+        qb.push(format!(r#" AND o."entityKey" = r."{key}")"#));
+        Ok(())
+    }
+}
 
 struct WinnerScope {
     project_types: Vec<String>,
@@ -65,12 +100,23 @@ fn push_active_sql(qb: &mut QueryBuilder<Postgres>, alias: &str, range_start: Da
     qb.push(" END");
 }
 
-fn push_live_item_where(qb: &mut QueryBuilder<Postgres>, alias: &str, project_id: Uuid) {
-    qb.push(format!(r#"{alias}."projectId" = "#));
-    qb.push_bind(project_id);
-    qb.push(format!(
-        r#" AND {alias}."isArchived" = false AND {alias}."deletedAt" IS NULL"#
-    ));
+fn push_live_item_where(
+    qb: &mut QueryBuilder<Postgres>,
+    alias: &str,
+    inventory: &Inventory<'_>,
+) -> StoreResult<()> {
+    push_stored_item_where(qb, alias, inventory)?;
+    qb.push(format!(r#" AND {alias}."isArchived" = false"#));
+    Ok(())
+}
+
+fn push_stored_item_where(
+    qb: &mut QueryBuilder<Postgres>,
+    alias: &str,
+    inventory: &Inventory<'_>,
+) -> StoreResult<()> {
+    push_stored_row_where(qb, alias, inventory.project);
+    inventory.push_item_where(qb, alias)
 }
 
 fn push_stored_row_where(qb: &mut QueryBuilder<Postgres>, alias: &str, project_id: Uuid) {
@@ -93,23 +139,22 @@ fn push_in_range_rel_where(
 fn push_winner_filter(
     qb: &mut QueryBuilder<Postgres>,
     alias: &str,
-    project_id: Uuid,
+    inventory: &Inventory<'_>,
     winner: &WinnerScope,
-) {
+) -> StoreResult<()> {
     if winner.duplicate_keys.is_empty() {
-        return;
+        return Ok(());
     }
     qb.push(format!(r#" AND (NOT ({alias}."entityKey" = ANY("#));
     qb.push_bind(winner.duplicate_keys.clone());
-    qb.push(
-        r#"::text[])) OR NOT EXISTS (SELECT 1 FROM "InventoryItem" dup WHERE dup."projectId" = "#,
-    );
-    qb.push_bind(project_id);
+    qb.push(r#"::text[])) OR NOT EXISTS (SELECT 1 FROM "InventoryItem" dup WHERE "#);
+    push_live_item_where(qb, "dup", inventory)?;
     qb.push(r#" AND dup."entityType" = ANY("#);
     qb.push_bind(winner.project_types.clone());
     qb.push(format!(
-        r#"::text[]) AND dup."entityKey" = {alias}."entityKey" AND dup."isArchived" = false AND dup."deletedAt" IS NULL AND dup."_id" <> {alias}."_id" AND (dup."createdAt" < {alias}."createdAt" OR (dup."createdAt" = {alias}."createdAt" AND dup."_id" > {alias}."_id"))))"#
+        r#"::text[]) AND dup."entityKey" = {alias}."entityKey" AND dup."_id" <> {alias}."_id" AND (dup."createdAt" < {alias}."createdAt" OR (dup."createdAt" = {alias}."createdAt" AND dup."_id" > {alias}."_id"))))"#
     ));
+    Ok(())
 }
 
 fn push_name_terms_filter(qb: &mut QueryBuilder<Postgres>, alias: &str, name_terms: &[String]) {
@@ -209,9 +254,30 @@ async fn read_winner_scope(
     })
 }
 
+/// The services, or, of what they call, the items `callee_keys` that are none.
+fn push_service_map_where(
+    qb: &mut QueryBuilder<Postgres>,
+    inventory: &Inventory<'_>,
+    winner: &WinnerScope,
+    callee_keys: Option<&[String]>,
+) -> StoreResult<()> {
+    push_live_item_where(qb, "i", inventory)?;
+    if let Some(keys) = callee_keys {
+        qb.push(r#" AND i."entityType" = ANY("#);
+        qb.push_bind(winner.project_types.clone());
+        qb.push(r#"::text[]) AND i."entityKey" = ANY("#);
+        qb.push_bind(keys.to_vec());
+        qb.push(r#"::text[]) AND i."entityType" <> "#);
+    } else {
+        qb.push(r#" AND i."entityType" = "#);
+    }
+    qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
+    push_winner_filter(qb, "i", inventory, winner)
+}
+
 async fn read_service_map_entities(
     tx: &mut Transaction<'_, Postgres>,
-    project_id: Uuid,
+    inventory: &Inventory<'_>,
     winner: &WinnerScope,
     callee_keys: Option<&[String]>,
     cap: usize,
@@ -231,19 +297,7 @@ async fn read_service_map_entities(
     qb.push(
         r#"::text[]) AS k(key) WHERE jsonb_typeof(i."identifyingAttributes" -> k.key) = 'string') AS "identifyingAttributes" FROM "InventoryItem" i WHERE "#,
     );
-    push_live_item_where(&mut qb, "i", project_id);
-    if let Some(keys) = callee_keys {
-        qb.push(r#" AND i."entityType" = ANY("#);
-        qb.push_bind(winner.project_types.clone());
-        qb.push(r#"::text[]) AND i."entityKey" = ANY("#);
-        qb.push_bind(keys.to_vec());
-        qb.push(r#"::text[]) AND i."entityType" <> "#);
-        qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
-    } else {
-        qb.push(r#" AND i."entityType" = "#);
-        qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
-    }
-    push_winner_filter(&mut qb, "i", project_id, winner);
+    push_service_map_where(&mut qb, inventory, winner, callee_keys)?;
     qb.push(r#" ORDER BY i."entityKey" COLLATE "C" ASC LIMIT "#);
     qb.push_bind(i64::try_from(cap + 1).unwrap_or(i64::MAX));
 
@@ -256,19 +310,7 @@ async fn read_service_map_entities(
 
     let mut count_qb: QueryBuilder<Postgres> =
         QueryBuilder::new(r#"SELECT COUNT(*)::int AS "total" FROM "InventoryItem" i WHERE "#);
-    push_live_item_where(&mut count_qb, "i", project_id);
-    if let Some(keys) = callee_keys {
-        count_qb.push(r#" AND i."entityType" = ANY("#);
-        count_qb.push_bind(winner.project_types.clone());
-        count_qb.push(r#"::text[]) AND i."entityKey" = ANY("#);
-        count_qb.push_bind(keys.to_vec());
-        count_qb.push(r#"::text[]) AND i."entityType" <> "#);
-        count_qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
-    } else {
-        count_qb.push(r#" AND i."entityType" = "#);
-        count_qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
-    }
-    push_winner_filter(&mut count_qb, "i", project_id, winner);
+    push_service_map_where(&mut count_qb, inventory, winner, callee_keys)?;
     let count_row = count_qb
         .build()
         .fetch_one(&mut **tx)
@@ -279,9 +321,32 @@ async fn read_service_map_entities(
     Ok((rows, total))
 }
 
+/// The calls that the services `service_keys` make, to `callee_keys` where they are given.
+fn push_dependencies_where(
+    qb: &mut QueryBuilder<Postgres>,
+    inventory: &Inventory<'_>,
+    range_start: DateTime<Utc>,
+    service_keys: &[String],
+    callee_keys: Option<&[String]>,
+) -> StoreResult<()> {
+    push_in_range_rel_where(qb, "r", inventory.project, range_start);
+    qb.push(r#" AND r."relationshipType" = "#);
+    qb.push_bind(REL_DEPENDS_ON.to_string());
+    qb.push(r#" AND r."fromEntityKey" <> r."toEntityKey" AND r."fromEntityKey" = ANY("#);
+    qb.push_bind(service_keys.to_vec());
+    qb.push("::text[])");
+    let Some(callees) = callee_keys else {
+        return inventory.push_link_where(qb, "toEntityKey");
+    };
+    qb.push(r#" AND r."toEntityKey" = ANY("#);
+    qb.push_bind(callees.to_vec());
+    qb.push("::text[])");
+    Ok(())
+}
+
 async fn read_dependencies_capped(
     tx: &mut Transaction<'_, Postgres>,
-    project_id: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     service_keys: &[String],
     callee_keys: Option<&[String]>,
@@ -290,17 +355,7 @@ async fn read_dependencies_capped(
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
         r#"SELECT r."fromEntityKey" AS "from", r."toEntityKey" AS "to", r."callCount" AS "callCount", r."errorCount" AS "errorCount", r."avgDurationMs" AS "avgDurationMs" FROM "InventoryItemRelationship" r WHERE "#,
     );
-    push_in_range_rel_where(&mut qb, "r", project_id, range_start);
-    qb.push(r#" AND r."relationshipType" = "#);
-    qb.push_bind(REL_DEPENDS_ON.to_string());
-    qb.push(r#" AND r."fromEntityKey" <> r."toEntityKey" AND r."fromEntityKey" = ANY("#);
-    qb.push_bind(service_keys.to_vec());
-    qb.push("::text[])");
-    if let Some(callees) = callee_keys {
-        qb.push(r#" AND r."toEntityKey" = ANY("#);
-        qb.push_bind(callees.to_vec());
-        qb.push("::text[])");
-    }
+    push_dependencies_where(&mut qb, inventory, range_start, service_keys, callee_keys)?;
     qb.push(r#" ORDER BY r."createdAt" DESC, r."_id" ASC LIMIT "#);
     qb.push_bind(i64::try_from(cap + 1).unwrap_or(i64::MAX));
 
@@ -314,17 +369,13 @@ async fn read_dependencies_capped(
     let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
         r#"SELECT COUNT(*)::int AS "total" FROM "InventoryItemRelationship" r WHERE "#,
     );
-    push_in_range_rel_where(&mut count_qb, "r", project_id, range_start);
-    count_qb.push(r#" AND r."relationshipType" = "#);
-    count_qb.push_bind(REL_DEPENDS_ON.to_string());
-    count_qb.push(r#" AND r."fromEntityKey" <> r."toEntityKey" AND r."fromEntityKey" = ANY("#);
-    count_qb.push_bind(service_keys.to_vec());
-    count_qb.push("::text[])");
-    if let Some(callees) = callee_keys {
-        count_qb.push(r#" AND r."toEntityKey" = ANY("#);
-        count_qb.push_bind(callees.to_vec());
-        count_qb.push("::text[])");
-    }
+    push_dependencies_where(
+        &mut count_qb,
+        inventory,
+        range_start,
+        service_keys,
+        callee_keys,
+    )?;
     let count_row = count_qb
         .build()
         .fetch_one(&mut **tx)
@@ -369,12 +420,12 @@ async fn read_placements(
 
 async fn read_runs_on_counts(
     tx: &mut Transaction<'_, Postgres>,
-    project_id: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     winner: &WinnerScope,
     service_keys: &[String],
 ) -> StoreResult<Vec<Value>> {
-    let placements = read_placements(tx, project_id, range_start, service_keys).await?;
+    let placements = read_placements(tx, inventory.project, range_start, service_keys).await?;
     if placements.is_empty() {
         return Ok(Vec::new());
     }
@@ -389,13 +440,13 @@ async fn read_runs_on_counts(
         QueryBuilder::new(r#"SELECT i."entityKey" AS "key", i."entityType" AS "type", "#);
     push_active_sql(&mut qb, "i", range_start);
     qb.push(r#" AS "active" FROM "InventoryItem" i WHERE "#);
-    push_live_item_where(&mut qb, "i", project_id);
+    push_live_item_where(&mut qb, "i", inventory)?;
     qb.push(r#" AND i."entityType" = ANY("#);
     qb.push_bind(winner.project_types.clone());
     qb.push(r#"::text[]) AND i."entityKey" = ANY("#);
     qb.push_bind(target_keys);
     qb.push("::text[])");
-    push_winner_filter(&mut qb, "i", project_id, winner);
+    push_winner_filter(&mut qb, "i", inventory, winner)?;
 
     let target_rows = qb.build().fetch_all(&mut **tx).await.map_err(failed)?;
     let mut target_by_key: HashMap<String, (String, bool)> = HashMap::new();
@@ -434,33 +485,34 @@ async fn read_runs_on_counts(
 
 fn push_infrastructure_nodes_cte(
     qb: &mut QueryBuilder<Postgres>,
-    project_id: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     winner: &WinnerScope,
     node_types: &[String],
-) {
+) -> StoreResult<()> {
     qb.push(
         r#"nodes AS MATERIALIZED (SELECT i."entityKey" AS "key", i."entityType" AS "type", i."displayName" AS "name", i."source" AS "source", i."lastSeenAt" AS "lastSeenAt", "#,
     );
     push_active_sql(qb, "i", range_start);
     qb.push(r#" AS "active" FROM "InventoryItem" i WHERE "#);
-    push_live_item_where(qb, "i", project_id);
+    push_live_item_where(qb, "i", inventory)?;
     qb.push(r#" AND i."entityType" = ANY("#);
     qb.push_bind(node_types.to_vec());
     qb.push("::text[])");
-    push_winner_filter(qb, "i", project_id, winner);
+    push_winner_filter(qb, "i", inventory, winner)?;
     qb.push(")");
+    Ok(())
 }
 
 fn push_collection_where(
     qb: &mut QueryBuilder<Postgres>,
-    project_id: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     entity_type: &str,
     include_inactive: bool,
     name_terms: &[String],
-) {
-    push_live_item_where(qb, "i", project_id);
+) -> StoreResult<()> {
+    push_live_item_where(qb, "i", inventory)?;
     qb.push(r#" AND i."entityType" = "#);
     qb.push_bind(entity_type.to_string());
     if !include_inactive {
@@ -469,6 +521,7 @@ fn push_collection_where(
         qb.push(")");
     }
     push_name_terms_filter(qb, "i", name_terms);
+    Ok(())
 }
 
 fn decode_pg_sections(row: Option<&PgRow>, offset: usize) -> StoreResult<(Value, bool)> {
@@ -552,6 +605,14 @@ fn decode_pg_sections(row: Option<&PgRow>, offset: usize) -> StoreResult<(Value,
 }
 
 impl PgPlatformStore {
+    /// `project`'s inventory, as Topology read with this store has it.
+    fn inventory(&self, project: Uuid) -> Inventory<'_> {
+        Inventory {
+            project,
+            read: self.inventory_read(),
+        }
+    }
+
     pub(crate) async fn pg_topology_service_map(
         &self,
         project_id: &str,
@@ -570,14 +631,10 @@ impl PgPlatformStore {
         }
         let winner = read_winner_scope(&mut tx, project_uuid, project_types).await?;
 
-        let (service_rows, services_total) = read_service_map_entities(
-            &mut tx,
-            project_uuid,
-            &winner,
-            None,
-            MAX_SERVICE_MAP_ENTITIES,
-        )
-        .await?;
+        let inventory = self.inventory(project_uuid);
+        let (service_rows, services_total) =
+            read_service_map_entities(&mut tx, &inventory, &winner, None, MAX_SERVICE_MAP_ENTITIES)
+                .await?;
         if service_rows.is_empty() {
             tx.commit().await.map_err(failed)?;
             return Ok(empty_service_map_response(range_start, generated_at));
@@ -591,7 +648,7 @@ impl PgPlatformStore {
 
         let (dep_rows, deps_total) = read_dependencies_capped(
             &mut tx,
-            project_uuid,
+            &inventory,
             range_start,
             &service_keys,
             None,
@@ -632,14 +689,8 @@ impl PgPlatformStore {
             (Vec::new(), 0)
         } else {
             let remaining = MAX_SERVICE_MAP_ENTITIES.saturating_sub(service_rows.len());
-            read_service_map_entities(
-                &mut tx,
-                project_uuid,
-                &winner,
-                Some(&callee_keys),
-                remaining,
-            )
-            .await?
+            read_service_map_entities(&mut tx, &inventory, &winner, Some(&callee_keys), remaining)
+                .await?
         };
 
         let mut entities = Vec::with_capacity(service_rows.len() + callee_rows.len());
@@ -654,7 +705,7 @@ impl PgPlatformStore {
         };
 
         let runs_on =
-            read_runs_on_counts(&mut tx, project_uuid, range_start, &winner, &service_keys).await?;
+            read_runs_on_counts(&mut tx, &inventory, range_start, &winner, &service_keys).await?;
 
         tx.commit().await.map_err(failed)?;
 
@@ -688,6 +739,7 @@ impl PgPlatformStore {
             .cloned()
             .collect();
 
+        let inventory = self.inventory(project_uuid);
         let InfrastructureCollections {
             collected_types,
             collections,
@@ -695,7 +747,7 @@ impl PgPlatformStore {
             active_resources: collection_active_resources,
         } = read_infrastructure_collections(
             &mut tx,
-            project_uuid,
+            &inventory,
             range_start,
             &infrastructure_types,
         )
@@ -716,7 +768,7 @@ impl PgPlatformStore {
         };
 
         let (node_rows, nodes_total, active_nodes) =
-            read_infrastructure_nodes(&mut tx, project_uuid, range_start, &winner, &node_types)
+            read_infrastructure_nodes(&mut tx, &inventory, range_start, &winner, &node_types)
                 .await?;
         let (node_index_by_key, nodes_json) = build_infrastructure_nodes_json(&node_rows)?;
         let truncation = if nodes_total > nodes_json.len() {
@@ -726,7 +778,7 @@ impl PgPlatformStore {
         };
 
         let services = if has_services {
-            read_infrastructure_services(&mut tx, project_uuid, &winner).await?
+            read_infrastructure_services(&mut tx, &inventory, &winner).await?
         } else {
             Vec::new()
         };
@@ -739,7 +791,7 @@ impl PgPlatformStore {
             if !services.is_empty() && !nodes_json.is_empty() {
                 read_infrastructure_placements_and_deps(
                     &mut tx,
-                    project_uuid,
+                    &inventory,
                     range_start,
                     &services,
                     &node_index_by_key,
@@ -790,14 +842,15 @@ impl PgPlatformStore {
 
         let mut count_qb: QueryBuilder<Postgres> =
             QueryBuilder::new(r#"SELECT COUNT(*)::int AS "total" FROM "InventoryItem" i WHERE "#);
+        let inventory = self.inventory(project_uuid);
         push_collection_where(
             &mut count_qb,
-            project_uuid,
+            &inventory,
             req.range_start,
             &req.entity_type,
             req.include_inactive,
             &req.name_terms,
-        );
+        )?;
         let count_row = count_qb.build().fetch_one(&mut *tx).await.map_err(failed)?;
         let total_i32: i32 = count_row.try_get("total").map_err(failed)?;
         let total = usize::try_from(total_i32).unwrap_or(0);
@@ -807,12 +860,12 @@ impl PgPlatformStore {
         );
         push_collection_where(
             &mut rows_qb,
-            project_uuid,
+            &inventory,
             req.range_start,
             &req.entity_type,
             req.include_inactive,
             &req.name_terms,
-        );
+        )?;
         if let Some(cursor) = &req.cursor {
             rows_qb.push(r#" AND (COALESCE(i."displayName", '') > "#);
             rows_qb.push_bind(cursor.name.clone());
@@ -888,6 +941,7 @@ impl PgPlatformStore {
         }
 
         let mut tx = begin_readonly_snapshot(self.pool()).await?;
+        let inventory = self.inventory(project_uuid);
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("");
         for (idx, entry) in req.types.iter().enumerate() {
             if idx > 0 {
@@ -900,12 +954,12 @@ impl PgPlatformStore {
             );
             push_collection_where(
                 &mut qb,
-                project_uuid,
+                &inventory,
                 req.range_start,
                 &entry.entity_type,
                 req.include_inactive,
                 &entry.name_terms,
-            );
+            )?;
             qb.push(")");
         }
 
@@ -960,10 +1014,11 @@ impl PgPlatformStore {
         let mut entity_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             r#"SELECT i."_id"::text AS "id", i."entityKey" AS "key", i."entityType" AS "type", i."displayName" AS "name", i."source" AS "source", floor(extract(epoch from i."lastSeenAt") * 1000)::bigint AS "lastSeenAt", floor(extract(epoch from i."firstSeenAt") * 1000)::bigint AS "firstSeenAt", i."resourceType" AS "resourceType", i."resourceId"::text AS "resourceId", i."identifyingAttributes" AS "identifyingAttributes", i."descriptiveAttributes" AS "descriptiveAttributes" FROM "InventoryItem" i WHERE "#,
         );
+        let inventory = self.inventory(project_uuid);
         if all_time {
-            push_stored_row_where(&mut entity_qb, "i", project_uuid);
+            push_stored_item_where(&mut entity_qb, "i", &inventory)?;
         } else {
-            push_live_item_where(&mut entity_qb, "i", project_uuid);
+            push_live_item_where(&mut entity_qb, "i", &inventory)?;
         }
         entity_qb.push(r#" AND i."entityType" = ANY("#);
         entity_qb.push_bind(project_types.clone());
@@ -1037,6 +1092,7 @@ impl PgPlatformStore {
         }
         sec_qb.push(r#" AND r."fromEntityKey" = "#);
         sec_qb.push_bind(entity_key.clone());
+        inventory.push_link_where(&mut sec_qb, "toEntityKey")?;
         sec_qb.push(r#" ORDER BY r."lastSeenAt" DESC, r."_id" ASC LIMIT "#);
         sec_qb.push_bind(scan_limit_i32);
         sec_qb.push(
@@ -1051,6 +1107,7 @@ impl PgPlatformStore {
         sec_qb.push_bind(entity_key.clone());
         sec_qb.push(r#" AND r."fromEntityKey" <> "#);
         sec_qb.push_bind(entity_key);
+        inventory.push_link_where(&mut sec_qb, "fromEntityKey")?;
         sec_qb.push(r#" ORDER BY r."lastSeenAt" DESC, r."_id" ASC LIMIT GREATEST(0, "#);
         sec_qb.push_bind(scan_limit_i32);
         sec_qb.push(
@@ -1063,9 +1120,9 @@ impl PgPlatformStore {
             r#"i."entityType" AS "type", i."displayName" AS "name" FROM "InventoryItem" i WHERE "#,
         );
         if all_time {
-            push_stored_row_where(&mut sec_qb, "i", project_uuid);
+            push_stored_item_where(&mut sec_qb, "i", &inventory)?;
         } else {
-            push_live_item_where(&mut sec_qb, "i", project_uuid);
+            push_live_item_where(&mut sec_qb, "i", &inventory)?;
         }
         sec_qb.push(r#" AND i."entityType" = ANY("#);
         sec_qb.push_bind(project_types);
@@ -1243,7 +1300,7 @@ struct InfrastructureCollections {
 
 async fn read_infrastructure_collections(
     tx: &mut Transaction<'_, Postgres>,
-    project_uuid: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     infrastructure_types: &[String],
 ) -> StoreResult<InfrastructureCollections> {
@@ -1262,7 +1319,7 @@ async fn read_infrastructure_collections(
         );
         push_active_sql(&mut tc_qb, "i", range_start);
         tc_qb.push(r#")) * 1000)::bigint AS "activeLastSeenAt" FROM "InventoryItem" i WHERE "#);
-        push_live_item_where(&mut tc_qb, "i", project_uuid);
+        push_live_item_where(&mut tc_qb, "i", inventory)?;
         tc_qb.push(r#" AND i."entityType" = ANY("#);
         tc_qb.push_bind(infrastructure_types.to_vec());
         tc_qb.push(r#"::text[]) GROUP BY i."entityType" ORDER BY i."entityType" COLLATE "C" ASC"#);
@@ -1302,7 +1359,7 @@ async fn read_infrastructure_collections(
 
 async fn read_infrastructure_nodes(
     tx: &mut Transaction<'_, Postgres>,
-    project_uuid: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     winner: &WinnerScope,
     node_types: &[String],
@@ -1332,7 +1389,7 @@ async fn read_infrastructure_nodes(
         .collect();
 
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("WITH ");
-    push_infrastructure_nodes_cte(&mut qb, project_uuid, range_start, winner, node_types);
+    push_infrastructure_nodes_cte(&mut qb, inventory, range_start, winner, node_types)?;
     qb.push(
         r#", candidates AS MATERIALIZED (SELECT r."fromEntityKey" AS "child", r."toEntityKey" AS "parent", r."relationshipType" AS "via", ("#,
     );
@@ -1346,7 +1403,7 @@ async fn read_infrastructure_nodes(
     qb.push(
         r#"::text[], p."type"::text)] AS "specificity", p."active" AS "parentActive" FROM "InventoryItemRelationship" r JOIN nodes child ON child."key" = r."fromEntityKey" JOIN nodes p ON p."key" = r."toEntityKey" WHERE "#,
     );
-    push_in_range_rel_where(&mut qb, "r", project_uuid, range_start);
+    push_in_range_rel_where(&mut qb, "r", inventory.project, range_start);
     qb.push(r#" AND r."relationshipType" = ANY("#);
     qb.push_bind(rel_types);
     qb.push(r#"::text[]) AND r."fromEntityKey" <> r."toEntityKey" AND child."type" = ANY("#);
@@ -1362,7 +1419,7 @@ async fn read_infrastructure_nodes(
     let (nodes_total, active_nodes) = if node_rows.len() > MAX_INFRASTRUCTURE_NODES {
         node_rows.truncate(MAX_INFRASTRUCTURE_NODES);
         let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new("WITH ");
-        push_infrastructure_nodes_cte(&mut count_qb, project_uuid, range_start, winner, node_types);
+        push_infrastructure_nodes_cte(&mut count_qb, inventory, range_start, winner, node_types)?;
         count_qb.push(
             r#" SELECT COUNT(*)::int AS "total", COUNT(*) FILTER (WHERE n."active")::int AS "active" FROM nodes n"#,
         );
@@ -1446,16 +1503,16 @@ fn build_infrastructure_nodes_json(
 
 async fn read_infrastructure_services(
     tx: &mut Transaction<'_, Postgres>,
-    project_uuid: Uuid,
+    inventory: &Inventory<'_>,
     winner: &WinnerScope,
 ) -> StoreResult<Vec<(String, Option<String>)>> {
     let mut svc_qb: QueryBuilder<Postgres> = QueryBuilder::new(
         r#"SELECT i."entityKey" AS "key", i."displayName" AS "name" FROM "InventoryItem" i WHERE "#,
     );
-    push_live_item_where(&mut svc_qb, "i", project_uuid);
+    push_live_item_where(&mut svc_qb, "i", inventory)?;
     svc_qb.push(r#" AND i."entityType" = "#);
     svc_qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
-    push_winner_filter(&mut svc_qb, "i", project_uuid, winner);
+    push_winner_filter(&mut svc_qb, "i", inventory, winner)?;
     svc_qb.push(r#" ORDER BY i."entityKey" COLLATE "C" ASC"#);
     let svc_rows = svc_qb.build().fetch_all(&mut **tx).await.map_err(failed)?;
     let mut services = Vec::with_capacity(svc_rows.len());
@@ -1470,7 +1527,7 @@ async fn read_infrastructure_services(
 
 async fn read_infrastructure_placements_and_deps(
     tx: &mut Transaction<'_, Postgres>,
-    project_uuid: Uuid,
+    inventory: &Inventory<'_>,
     range_start: DateTime<Utc>,
     services: &[(String, Option<String>)],
     node_index_by_key: &HashMap<String, usize>,
@@ -1481,7 +1538,7 @@ async fn read_infrastructure_placements_and_deps(
         .map(|(idx, (k, _))| (k.as_str(), idx))
         .collect();
     let service_keys: Vec<String> = services.iter().map(|(k, _)| k.clone()).collect();
-    let raw_placements = read_placements(tx, project_uuid, range_start, &service_keys).await?;
+    let raw_placements = read_placements(tx, inventory.project, range_start, &service_keys).await?;
 
     let mut placement_set: BTreeSet<(usize, usize)> = BTreeSet::new();
     for (svc_key, target_key) in raw_placements {
@@ -1505,7 +1562,7 @@ async fn read_infrastructure_placements_and_deps(
         .collect();
     let (dep_rows, deps_total) = read_dependencies_capped(
         tx,
-        project_uuid,
+        inventory,
         range_start,
         &placed_keys,
         Some(&placed_keys),
@@ -1796,26 +1853,30 @@ mod tests {
         let winner = read_winner_scope(&mut tx, project_id, ptypes).await?;
         assert!(winner.duplicate_keys.iter().any(|k| k == "svc:api"));
 
+        let inventory = Inventory {
+            project: project_id,
+            read: None,
+        };
         let (svc_capped, svc_total) =
-            read_service_map_entities(&mut tx, project_id, &winner, None, 1).await?;
+            read_service_map_entities(&mut tx, &inventory, &winner, None, 1).await?;
         assert_eq!(svc_capped.len(), 1);
         assert!(svc_total >= 3);
 
         let callees = vec!["db:orders".to_string(), "db:analytics".to_string()];
         let (callee_capped, callee_total) =
-            read_service_map_entities(&mut tx, project_id, &winner, Some(&callees), 1).await?;
+            read_service_map_entities(&mut tx, &inventory, &winner, Some(&callees), 1).await?;
         assert_eq!(callee_capped.len(), 1);
         assert!(callee_total >= 2);
 
         let svc_keys = vec!["svc:api".to_string(), "svc:worker".to_string()];
         let (deps_capped, deps_total) =
-            read_dependencies_capped(&mut tx, project_id, range_start, &svc_keys, None, 1).await?;
+            read_dependencies_capped(&mut tx, &inventory, range_start, &svc_keys, None, 1).await?;
         assert_eq!(deps_capped.len(), 1);
         assert!(deps_total >= 3);
 
         let (deps_callee_capped, deps_callee_total) = read_dependencies_capped(
             &mut tx,
-            project_id,
+            &inventory,
             range_start,
             &svc_keys,
             Some(&callees),

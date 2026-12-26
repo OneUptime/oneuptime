@@ -419,3 +419,71 @@ async fn build_case_impact_covers_cloud_changes_status_pages_network_device_addr
 
     Ok(())
 }
+
+/// What a record of a case calls, and what calls it, is told to those who read it in the
+/// inventory.
+#[tokio::test]
+async fn the_neighbours_of_a_record_are_those_that_its_reader_reaches() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default());
+    let service = make_service(&pool);
+    let [project, payments, search_label, checkout, search, item] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ('{project}', 1, 'Shop', 'shop');
+           INSERT INTO "Label" ("_id", version, "projectId", name, slug, color)
+           VALUES ('{payments}', 1, '{project}', 'Payments', 'payments', '#0000ff'),
+                  ('{search_label}', 1, '{project}', 'Search', 'search', '#00ff00');
+           INSERT INTO "Service" ("_id", version, "projectId", name, slug)
+           VALUES ('{checkout}', 1, '{project}', 'checkout', 'checkout'),
+                  ('{search}', 1, '{project}', 'search', 'search');
+           INSERT INTO "ServiceLabel" ("serviceId", "labelId")
+           VALUES ('{checkout}', '{payments}'), ('{search}', '{search_label}');
+           INSERT INTO "InventoryItem" ("_id", version, "projectId", "entityKey", "entityType", "displayName", "resourceId", "lastSeenAt")
+           VALUES ('{item}', 1, '{project}', 'svc:checkout', 'service', 'Checkout', '{checkout}', now()),
+                  (gen_random_uuid(), 1, '{project}', 'svc:search', 'service', 'Search', '{search}', now()),
+                  (gen_random_uuid(), 1, '{project}', 'svc:ledger', 'service', 'Ledger', NULL, now());
+           INSERT INTO "InventoryItemRelationship" (version, "projectId", "fromEntityKey", "toEntityKey", "relationshipType", "lastSeenAt")
+           VALUES (1, '{project}', 'svc:checkout', 'svc:search', 'depends-on', now()),
+                  (1, '{project}', 'svc:ledger', 'svc:checkout', 'depends-on', now());"#
+    )))
+    .execute(&pool)
+    .await?;
+    let resources = [SecurityConnectedResourceJson {
+        kind: SecurityConnectionKind::Service,
+        id: checkout.to_string(),
+        name: "checkout".to_string(),
+        certainty: SecurityConnectionCertainty::Exact,
+        status: None,
+        matches: Vec::new(),
+        active_incidents: None,
+        active_alerts: None,
+        monitors: None,
+        recent_changes: None,
+        inventory_item_id: Some(item.to_string()),
+        on_call_schedules: None,
+        teams: None,
+    }];
+    let read = || UserPermission::allow("ReadTelemetryService");
+    let blocked = UserPermission::block("ReadTelemetryService");
+    for (permissions, called) in [
+        (vec![read()], &["Search"][..]),
+        (vec![read().with_labels([payments.to_string()])], &[]),
+        (
+            vec![read(), blocked.with_labels([search_label.to_string()])],
+            &[],
+        ),
+    ] {
+        let props = member_with_perms(project, permissions);
+        let now = Utc::now();
+        let facts = read_dependencies(&service, &store, project, &resources, &props, now).await?;
+        let key = record_key(SecurityConnectionKind::Service, &resources[0].id);
+        let facts = facts.get(&key).ok_or("nothing is told of the service")?;
+        let names = |peers: &[SecurityCaseImpactPeerJson]| -> Vec<String> {
+            peers.iter().map(|peer| peer.name.clone()).collect()
+        };
+        assert_eq!(names(&facts.calls), called);
+        assert_eq!(names(&facts.called_by), ["Ledger"]);
+    }
+    Ok(())
+}

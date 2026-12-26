@@ -5,6 +5,7 @@ use crate::common::{member_headers, send_json, user_headers, HttpResponse, TestR
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
@@ -1119,6 +1120,295 @@ async fn a_project_that_has_too_many_reads_waiting_is_told_to_try_again() -> Tes
     for drawer in drawers {
         assert_eq!(drawer.await??.status, StatusCode::OK);
     }
+    Ok(())
+}
+
+/// A shop: its services Checkout and Search call each other, and each carries a label of its own,
+/// as its hosts do. Ledger and Orders belong to no resource.
+const SHOP: &str = "5a000000-0000-4000-8000-000000000001";
+const PAYMENTS: &str = "5a000000-0000-4000-8000-000000000002";
+const SHOP_ROWS: &str = r#"
+    INSERT INTO "Project" ("_id", version, name, slug)
+    VALUES ('5a000000-0000-4000-8000-000000000001', 1, 'Shop', 'shop');
+    INSERT INTO "Label" ("_id", version, "projectId", name, slug, color)
+    VALUES ('5a000000-0000-4000-8000-000000000002', 1, '5a000000-0000-4000-8000-000000000001', 'Payments', 'payments', '#0000ff'),
+           ('5a000000-0000-4000-8000-000000000003', 1, '5a000000-0000-4000-8000-000000000001', 'Search', 'search', '#00ff00');
+    INSERT INTO "Service" ("_id", version, "projectId", name, slug)
+    VALUES ('5a000000-0000-4000-8000-000000000004', 1, '5a000000-0000-4000-8000-000000000001', 'checkout', 'checkout'),
+           ('5a000000-0000-4000-8000-000000000005', 1, '5a000000-0000-4000-8000-000000000001', 'search', 'search');
+    INSERT INTO "ServiceLabel" ("serviceId", "labelId")
+    VALUES ('5a000000-0000-4000-8000-000000000004', '5a000000-0000-4000-8000-000000000002'),
+           ('5a000000-0000-4000-8000-000000000005', '5a000000-0000-4000-8000-000000000003');
+    INSERT INTO "Host" ("_id", version, "projectId", name, slug, "hostIdentifier")
+    VALUES ('5a000000-0000-4000-8000-000000000006', 1, '5a000000-0000-4000-8000-000000000001', 'pay-1', 'pay-1', 'pay-1'),
+           ('5a000000-0000-4000-8000-000000000007', 1, '5a000000-0000-4000-8000-000000000001', 'search-1', 'search-1', 'search-1');
+    INSERT INTO "HostLabel" ("hostId", "labelId")
+    VALUES ('5a000000-0000-4000-8000-000000000006', '5a000000-0000-4000-8000-000000000002'),
+           ('5a000000-0000-4000-8000-000000000007', '5a000000-0000-4000-8000-000000000003');
+    INSERT INTO "InventoryItem" (version, "projectId", "entityKey", "entityType", "displayName", "resourceId", "isArchived", "createdAt", "lastSeenAt")
+    SELECT 1, '5a000000-0000-4000-8000-000000000001', key, type, name, resource::uuid, archived, now() - days * interval '1 day', now() - interval '5 minutes'
+    FROM (VALUES
+        ('svc:checkout', 'service', 'Checkout', '5a000000-0000-4000-8000-000000000004', false, 2),
+        ('svc:search', 'service', 'Search', '5a000000-0000-4000-8000-000000000005', false, 2),
+        ('svc:old-search', 'service', 'Old search', '5a000000-0000-4000-8000-000000000005', true, 90),
+        ('svc:ledger', 'service', 'Ledger', NULL, false, 2),
+        ('db:orders', 'database', 'Orders', NULL, false, 2),
+        ('host:pay-1', 'host', 'pay-1', '5a000000-0000-4000-8000-000000000006', false, 2),
+        ('host:search-1', 'host', 'search-1', '5a000000-0000-4000-8000-000000000007', false, 2),
+        ('bucket:pay', 'cloud.resource', 'pay-bucket', '5a000000-0000-4000-8000-000000000006', false, 2),
+        ('bucket:search', 'cloud.resource', 'search-bucket', '5a000000-0000-4000-8000-000000000007', false, 2),
+        -- One machine that two sources tell of: the older item stands for both.
+        ('host:shared', 'k8s.node', 'shared-node', '5a000000-0000-4000-8000-000000000007', false, 3),
+        ('host:shared', 'host', 'shared-host', '5a000000-0000-4000-8000-000000000006', false, 1)
+    ) AS item (key, type, name, resource, archived, days);
+    INSERT INTO "InventoryItem" (version, "projectId", "entityKey", "entityType", "displayName", "resourceId", "lastSeenAt")
+    SELECT 1, '5a000000-0000-4000-8000-000000000001', 'switch:' || n, 'network.device', 'switch-' || n, '5a000000-0000-4000-8000-000000000007', now()
+    FROM generate_series(1, 1001) n;
+    INSERT INTO "InventoryItemRelationship" (version, "projectId", "fromEntityKey", "toEntityKey", "relationshipType", "lastSeenAt", "callCount")
+    SELECT 1, '5a000000-0000-4000-8000-000000000001', source, target, type, now() - minutes * interval '1 minute', 1
+    FROM (VALUES
+        ('svc:checkout', 'svc:search', 'depends-on', 5),
+        ('svc:search', 'svc:checkout', 'depends-on', 5),
+        ('svc:ledger', 'svc:checkout', 'depends-on', 5),
+        ('svc:checkout', 'db:orders', 'depends-on', 5),
+        ('svc:checkout', 'api.example.com', 'depends-on', 5),
+        ('svc:checkout', 'svc:old-search', 'depends-on', 90000),
+        ('svc:checkout', 'host:pay-1', 'runs-on', 5),
+        ('svc:checkout', 'host:search-1', 'runs-on', 5),
+        ('svc:checkout', 'host:shared', 'runs-on', 5),
+        ('svc:search', 'host:search-1', 'runs-on', 5)
+    ) AS link (source, target, type, minutes);
+"#;
+
+type Session = Vec<(&'static str, &'static str)>;
+
+/// Somebody of the shop holding `permissions`.
+fn of_the_shop(permissions: Vec<UserPermission>) -> Session {
+    let person = leak(Uuid::new_v4().to_string());
+    let session = user_headers(person, SHOP);
+    common::auth_resolver().set_user_tenant_permissions(
+        person,
+        SHOP,
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    session
+}
+
+/// The `field` of each of `list`, in the alphabet's order.
+fn each(list: &Value, field: &str) -> Vec<String> {
+    let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut values: Vec<String> = list
+        .iter()
+        .filter_map(|one| one[field].as_str().map(str::to_string))
+        .collect();
+    values.sort();
+    values
+}
+
+/// A drawer's sections: how many each has, and which.
+fn sections_of(drawer: &Value) -> Value {
+    let sections = ["calls", "calledBy", "runsOn", "related"].map(|name| {
+        let section = &drawer["sections"][name];
+        (
+            name.to_string(),
+            json!([section["total"], each(&section["rows"], "otherKey")]),
+        )
+    });
+    Value::Object(sections.into_iter().collect())
+}
+
+/// What each route of Topology tells `session` of the shop, in names and numbers.
+async fn told_of_the_shop(router: &Router, session: &Session) -> TestResult<Value> {
+    let range_start = iso_ms(Utc::now() - Duration::hours(1));
+    let ask = |route: &'static str, mut question: Value| {
+        if !route.contains("all-time") {
+            question["rangeStart"] = json!(range_start);
+        }
+        async move {
+            let path = format!("/api/telemetry/topology/{route}");
+            let answer = send_json(router, Method::POST, &path, session, &question).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{route}: {}", answer.text()?);
+            answer.json()
+        }
+    };
+    let map = ask("service-map", json!({})).await?;
+    let infrastructure = ask("infrastructure", json!({})).await?;
+    let buckets = json!({ "entityType": "cloud.resource", "includeInactive": false });
+    let page = ask("infrastructure/collection", buckets).await?;
+    let types = json!([
+        { "entityType": "cloud.resource", "nameTerms": ["bucket"] },
+        { "entityType": "network.device", "nameTerms": ["switch"] }
+    ]);
+    let search = ask(
+        "infrastructure/collection-search",
+        json!({ "types": types, "includeInactive": false }),
+    )
+    .await?;
+    let checkout = json!({ "entityKey": "svc:checkout" });
+    let calls_of_checkout =
+        json!({ "entityKey": "svc:checkout", "section": "calls", "offset": 0, "limit": 25 });
+    let drawer = ask("entity", checkout.clone()).await?;
+    let connections = ask("entity/connections", calls_of_checkout.clone()).await?;
+    let at_any_time = ask("entity/all-time", checkout).await?;
+    let connections_at_any_time = ask("entity/all-time/connections", calls_of_checkout).await?;
+    let search_drawer = ask("entity", json!({ "entityKey": "svc:search" })).await?;
+    let placed = infrastructure["placements"].as_array().map(Vec::len);
+    let between_placed = infrastructure["dependencies"].as_array().map(Vec::len);
+    Ok(json!({
+        "map": {
+            "services": each(&map["entities"], "name"),
+            "calls": each(&map["dependencies"], "to"),
+            "runsOn": map["runsOn"],
+        },
+        "infrastructure": {
+            "nodes": each(&infrastructure["nodes"], "name"),
+            "services": each(&infrastructure["services"], "name"),
+            "placements": placed,
+            "calls": between_placed,
+            "collections": each(&infrastructure["collections"], "type"),
+            "resources": infrastructure["totals"]["resources"],
+        },
+        "buckets": [page["total"], each(&page["items"], "name")],
+        "search": search["matches"],
+        "checkout": [drawer["entity"]["name"], sections_of(&drawer)],
+        "callsOfCheckout": connections["connections"]["total"],
+        "checkoutAtAnyTime": [at_any_time["entity"]["name"], sections_of(&at_any_time)["calls"]],
+        "callsOfCheckoutAtAnyTime": connections_at_any_time["connections"]["total"],
+        "searchService": [search_drawer["entity"]["name"], sections_of(&search_drawer)],
+    }))
+}
+
+/// A role that reaches some of the inventory is shown those items by each route: a resource it
+/// does not reach is neither named, nor linked to, nor counted.
+#[tokio::test]
+async fn topology_shows_the_items_that_a_role_reaches() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::raw_sql(SHOP_ROWS).execute(&pool).await?;
+    let (_state, router) = server_over(&pool);
+    let read = || UserPermission::allow("ReadTelemetryService");
+    let of_all = of_the_shop(vec![read()]);
+    let of_payments = of_the_shop(vec![read().with_labels([PAYMENTS])]);
+    let of_all_but_payments = of_the_shop(vec![
+        read(),
+        UserPermission::block("ReadTelemetryService").with_labels([PAYMENTS]),
+    ]);
+    let nothing = json!([0, []]);
+    let no_drawer = json!([null, { "calls": nothing, "calledBy": nothing, "runsOn": nothing, "related": nothing }]);
+    let on_hosts = |service: &str, hosts: usize| json!({ "service": service, "type": "host", "active": hosts, "total": hosts });
+
+    let everything = told_of_the_shop(&router, &of_all).await?;
+    assert_eq!(
+        everything,
+        json!({
+            "map": {
+                "services": ["Checkout", "Ledger", "Orders", "Search"],
+                "calls": ["api.example.com", "db:orders", "svc:checkout", "svc:checkout", "svc:search"],
+                "runsOn": [
+                    on_hosts("svc:checkout", 2),
+                    { "service": "svc:checkout", "type": "k8s.node", "active": 1, "total": 1 },
+                    on_hosts("svc:search", 1),
+                ],
+            },
+            "infrastructure": {
+                "nodes": ["pay-1", "pay-bucket", "search-1", "search-bucket", "shared-node"],
+                "services": ["Checkout", "Ledger", "Search"],
+                "placements": 4,
+                "calls": 2,
+                "collections": ["network.device"],
+                "resources": 1006,
+            },
+            "buckets": [2, ["pay-bucket", "search-bucket"]],
+            "search": [
+                { "entityType": "cloud.resource", "count": 2 },
+                { "entityType": "network.device", "count": 1001 },
+            ],
+            "checkout": ["Checkout", {
+                "calls": [3, ["api.example.com", "db:orders", "svc:search"]],
+                "calledBy": [2, ["svc:ledger", "svc:search"]],
+                "runsOn": [3, ["host:pay-1", "host:search-1", "host:shared"]],
+                "related": nothing,
+            }],
+            "callsOfCheckout": 3,
+            "checkoutAtAnyTime": ["Checkout", [4, ["api.example.com", "db:orders", "svc:old-search", "svc:search"]]],
+            "callsOfCheckoutAtAnyTime": 4,
+            "searchService": ["Search", {
+                "calls": [1, ["svc:checkout"]],
+                "calledBy": [1, ["svc:checkout"]],
+                "runsOn": [1, ["host:search-1"]],
+                "related": nothing,
+            }],
+        })
+    );
+    assert_eq!(
+        told_of_the_shop(&router, &of_payments).await?,
+        json!({
+            "map": {
+                "services": ["Checkout", "Ledger", "Orders"],
+                "calls": ["api.example.com", "db:orders", "svc:checkout"],
+                "runsOn": [on_hosts("svc:checkout", 2)],
+            },
+            "infrastructure": {
+                "nodes": ["pay-1", "pay-bucket", "shared-host"],
+                "services": ["Checkout", "Ledger"],
+                "placements": 2,
+                "calls": 0,
+                "collections": [],
+                "resources": 3,
+            },
+            "buckets": [1, ["pay-bucket"]],
+            "search": [{ "entityType": "cloud.resource", "count": 1 }],
+            "checkout": ["Checkout", {
+                "calls": [2, ["api.example.com", "db:orders"]],
+                "calledBy": [1, ["svc:ledger"]],
+                "runsOn": [2, ["host:pay-1", "host:shared"]],
+                "related": nothing,
+            }],
+            "callsOfCheckout": 2,
+            "checkoutAtAnyTime": ["Checkout", [2, ["api.example.com", "db:orders"]]],
+            "callsOfCheckoutAtAnyTime": 2,
+            "searchService": no_drawer,
+        })
+    );
+    assert_eq!(
+        told_of_the_shop(&router, &of_all_but_payments).await?,
+        json!({
+            "map": {
+                "services": ["Ledger", "Search"],
+                "calls": [],
+                "runsOn": [on_hosts("svc:search", 1)],
+            },
+            "infrastructure": {
+                "nodes": ["search-1", "search-bucket", "shared-node"],
+                "services": ["Ledger", "Search"],
+                "placements": 1,
+                "calls": 0,
+                "collections": ["network.device"],
+                "resources": 1004,
+            },
+            "buckets": [1, ["search-bucket"]],
+            "search": [
+                { "entityType": "cloud.resource", "count": 1 },
+                { "entityType": "network.device", "count": 1001 },
+            ],
+            "checkout": no_drawer,
+            "callsOfCheckout": 0,
+            "checkoutAtAnyTime": [null, nothing],
+            "callsOfCheckoutAtAnyTime": 0,
+            "searchService": ["Search", {
+                "calls": nothing,
+                "calledBy": nothing,
+                "runsOn": [1, ["host:search-1"]],
+                "related": nothing,
+            }],
+        })
+    );
+
+    // Neither map of theirs is kept for the others.
+    assert_eq!(told_of_the_shop(&router, &of_all).await?, everything);
     Ok(())
 }
 

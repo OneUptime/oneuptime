@@ -3,6 +3,7 @@
 use super::reads::{Answer, ProjectMap, TopologyView};
 use super::*;
 use crate::caller_guard::CallerGuard;
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::state::{PlatformDomainState, StoreResult};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -105,21 +106,44 @@ fn sent(answer: Answer) -> Response {
     }
 }
 
-/// Answers with what `read` finds for `project_id`, once its turn has come.
+/// The store with the inventory items that who asks reads, where these are not all of the
+/// project's. Records kept in memory carry no labels, and are read by whoever may read any.
+fn store_of_some_items(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+) -> Result<Option<Arc<dyn PlatformStore>>, PlatformError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(None);
+    };
+    let service = match &state.hooked_service {
+        Some(service) => Arc::clone(service),
+        None => Arc::new(dashboard_pg_service(pool, state)),
+    };
+    store_for_reader(&*state.store, &service, headers.props()?).map_err(map_db_error)
+}
+
+/// Answers with what `read` finds for `project_id` in the store of who asks, once its turn has
+/// come.
 async fn answer_in_turn<F>(
     state: Arc<PlatformDomainState>,
+    headers: &RequestHeaders,
     project_id: String,
-    read: impl FnOnce(Arc<PlatformDomainState>, String) -> F,
+    read: impl FnOnce(Arc<PlatformDomainState>, Arc<dyn PlatformStore>, String) -> F,
 ) -> Response
 where
     F: Future<Output = StoreResult<Value>> + Send + 'static,
 {
+    let store = match store_of_some_items(&state, headers) {
+        Ok(theirs) => theirs.unwrap_or_else(|| Arc::clone(&state.store)),
+        Err(refused) => return sent(Err(refused)),
+    };
     let reads = Arc::clone(&state.topology_reads);
-    let read = read(state, project_id.clone());
+    let read = read(state, store, project_id.clone());
     sent(reads.answer(&project_id, read.boxed()).await)
 }
 
-/// Answers with one of the two maps: as this process keeps it, or as it reads it now.
+/// Answers with one of the two maps: as this process keeps it, or as it reads it now. The one it
+/// keeps is of the whole inventory; who reads some of the items gets one read for them.
 async fn answer_map(
     state: Arc<PlatformDomainState>,
     headers: &RequestHeaders,
@@ -136,14 +160,20 @@ async fn answer_map(
             Ok(req) => req,
             Err(msg) => return thrown_bad_data(msg),
         };
+    let theirs = match store_of_some_items(&state, headers) {
+        Ok(theirs) => theirs,
+        Err(refused) => return sent(Err(refused)),
+    };
     let map = ProjectMap {
         view,
         project_id: project_id.clone(),
         range_start,
     };
     let reads = Arc::clone(&state.topology_reads);
+    let is_whole = theirs.is_none();
+    let store = theirs.unwrap_or_else(|| Arc::clone(&state.store));
     let read = async move {
-        let (store, now) = (&state.store, state.config.now());
+        let now = state.config.now();
         match view {
             TopologyView::ServiceMap => {
                 store
@@ -157,7 +187,11 @@ async fn answer_map(
             }
         }
     };
-    sent(reads.map(map, fresh, read.boxed()).await)
+    if is_whole {
+        sent(reads.map(map, fresh, read.boxed()).await)
+    } else {
+        sent(reads.answer(&map.project_id, read.boxed()).await)
+    }
 }
 
 /// `POST /telemetry/topology/service-map`.
@@ -194,13 +228,15 @@ pub async fn post_infrastructure_collection(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    answer_in_turn(state, project_id, |state, project_id| async move {
-        let now = state.config.now();
-        state
-            .store
-            .topology_collection_page(&project_id, &req, now)
-            .await
-    })
+    answer_in_turn(
+        state,
+        &headers,
+        project_id,
+        |state, store, project_id| async move {
+            let now = state.config.now();
+            store.topology_collection_page(&project_id, &req, now).await
+        },
+    )
     .await
 }
 
@@ -220,13 +256,17 @@ pub async fn post_infrastructure_collection_search(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    answer_in_turn(state, project_id, |state, project_id| async move {
-        let now = state.config.now();
-        state
-            .store
-            .topology_collection_search(&project_id, &req, now)
-            .await
-    })
+    answer_in_turn(
+        state,
+        &headers,
+        project_id,
+        |state, store, project_id| async move {
+            let now = state.config.now();
+            store
+                .topology_collection_search(&project_id, &req, now)
+                .await
+        },
+    )
     .await
 }
 
@@ -246,10 +286,15 @@ pub async fn post_entity(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    answer_in_turn(state, project_id, |state, project_id| async move {
-        let now = state.config.now();
-        state.store.topology_entity(&project_id, &req, now).await
-    })
+    answer_in_turn(
+        state,
+        &headers,
+        project_id,
+        |state, store, project_id| async move {
+            let now = state.config.now();
+            store.topology_entity(&project_id, &req, now).await
+        },
+    )
     .await
 }
 
@@ -269,13 +314,17 @@ pub async fn post_entity_connections(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    answer_in_turn(state, project_id, |state, project_id| async move {
-        let now = state.config.now();
-        state
-            .store
-            .topology_entity_connections(&project_id, &req, now)
-            .await
-    })
+    answer_in_turn(
+        state,
+        &headers,
+        project_id,
+        |state, store, project_id| async move {
+            let now = state.config.now();
+            store
+                .topology_entity_connections(&project_id, &req, now)
+                .await
+        },
+    )
     .await
 }
 
@@ -294,13 +343,15 @@ pub async fn post_entity_all_time(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    answer_in_turn(state, project_id, |state, project_id| async move {
-        let now = state.config.now();
-        state
-            .store
-            .topology_entity_all_time(&project_id, &req, now)
-            .await
-    })
+    answer_in_turn(
+        state,
+        &headers,
+        project_id,
+        |state, store, project_id| async move {
+            let now = state.config.now();
+            store.topology_entity_all_time(&project_id, &req, now).await
+        },
+    )
     .await
 }
 
@@ -319,12 +370,16 @@ pub async fn post_entity_all_time_connections(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    answer_in_turn(state, project_id, |state, project_id| async move {
-        let now = state.config.now();
-        state
-            .store
-            .topology_entity_all_time_connections(&project_id, &req, now)
-            .await
-    })
+    answer_in_turn(
+        state,
+        &headers,
+        project_id,
+        |state, store, project_id| async move {
+            let now = state.config.now();
+            store
+                .topology_entity_all_time_connections(&project_id, &req, now)
+                .await
+        },
+    )
     .await
 }

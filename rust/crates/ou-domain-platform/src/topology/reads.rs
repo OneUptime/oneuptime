@@ -8,9 +8,11 @@
 //! place until then, as the database works on it so long; who goes away while waiting gives the
 //! place up.
 //!
-//! The two maps are the same for everybody who may see them. What was read of one is kept for a
-//! minute, and those who ask for it while it is being read wait for that read. Whether somebody
-//! may see it is asked before, on every request: nothing of that is kept here.
+//! The two maps are the same for everybody who reads a project's whole inventory. What was read of
+//! one is kept for a minute, and those who ask for it while it is being read wait for that read.
+//! Whether somebody may see it is asked before, on every request: nothing of that is kept here.
+//! Somebody whose role reaches some of the items gets a map of those, which is neither kept nor
+//! shared ([`TopologyReads::answer`]).
 
 use crate::state::StoreResult;
 use crate::PlatformError;

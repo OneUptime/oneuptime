@@ -37,7 +37,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
-use ou_db_pg::{AccessChangeRelay, PlanType};
+use ou_db_pg::{AccessChangeRelay, PlanType, ReadCondition};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -65,6 +65,8 @@ pub struct PgPlatformStore {
     /// What a project protects, which its blocklist feeds hold their entries to.
     protected_addresses: Arc<ProtectedAddresses>,
     milestones: ProjectMilestonesRelay,
+    /// What the inventory that Topology shows is held to; `None` for every item of it.
+    inventory_read: Option<ReadCondition>,
 }
 
 impl PgPlatformStore {
@@ -88,6 +90,7 @@ impl PgPlatformStore {
             is_billing_enabled: config.is_billing_enabled,
             subscription_plans: config.subscription_plans.clone(),
             milestones: ProjectMilestonesRelay::new(),
+            inventory_read: None,
         }
     }
 
@@ -168,6 +171,11 @@ impl PgPlatformStore {
     /// The pool the store reads and writes through.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// What the inventory that Topology shows is held to.
+    pub(crate) fn inventory_read(&self) -> Option<&ReadCondition> {
+        self.inventory_read.as_ref()
     }
 
     /// The installation's encryption secret, and the one before it while it is rotated.
@@ -1411,6 +1419,13 @@ impl PlatformStore for PgPlatformStore {
 
     async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
         self.pg_delete_short_link(short_id).await
+    }
+
+    fn topology_for(&self, read: ReadCondition) -> Option<Arc<dyn PlatformStore>> {
+        Some(Arc::new(Self {
+            inventory_read: Some(read),
+            ..self.clone()
+        }))
     }
 
     async fn topology_service_map(

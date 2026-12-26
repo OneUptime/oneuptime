@@ -1,5 +1,6 @@
 use super::direct_writes::OwnUpdate;
 use super::events_and_diff::*;
+use super::executor::push_compiled;
 use super::in_memory::*;
 use super::slug_and_errors::*;
 use super::*;
@@ -4434,5 +4435,28 @@ fn many_entries_of_a_list_are_read_in_a_time_in_line_with_their_number(
         message.contains("is both added to labels and taken off it"),
         "{message}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_condition_keeps_its_parameters_in_a_statement_that_has_others() -> Result<(), DbError> {
+    let mut statement: sqlx::QueryBuilder<sqlx::Postgres> =
+        sqlx::QueryBuilder::new("SELECT 1 FROM t WHERE p = ");
+    statement.push_bind(7_i64).push(" AND ");
+    let condition = |sql: &str| CompiledSql {
+        sql: sql.to_string(),
+        params: vec![SqlParam::I64(1), SqlParam::Text("x".to_string())],
+    };
+    push_compiled(&mut statement, &condition("(a = $2 OR b = $1 OR c = $2)"))?;
+    assert_eq!(
+        statement.sql().as_str(),
+        "SELECT 1 FROM t WHERE p = $1 AND (a = $2 OR b = $3 OR c = $4)"
+    );
+    for unknown in ["a = $3", "a = $0", "a = $"] {
+        assert!(
+            push_compiled(&mut statement, &condition(unknown)).is_err(),
+            "{unknown}"
+        );
+    }
     Ok(())
 }

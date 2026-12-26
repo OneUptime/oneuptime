@@ -648,6 +648,42 @@ pub fn bind_sqlx_params<'q>(
     q
 }
 
+/// Adds `compiled` to `statement`, its parameters after those the statement has.
+pub(super) fn push_compiled(
+    statement: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+    compiled: &CompiledSql,
+) -> Result<(), DbError> {
+    let mut parts = compiled.sql.split('$');
+    statement.push(parts.next().unwrap_or_default());
+    for part in parts {
+        let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, after) = part.split_at(digits);
+        let param = number
+            .parse()
+            .ok()
+            .and_then(|number: usize| compiled.params.get(number.checked_sub(1)?))
+            .ok_or_else(|| {
+                DbError::Database("A condition names a parameter it does not have.".to_string())
+            })?;
+        match param {
+            SqlParam::Text(s) => statement.push_bind(s),
+            SqlParam::Uuid(u) => statement.push_bind(*u),
+            SqlParam::Bool(b) => statement.push_bind(*b),
+            SqlParam::I64(n) => statement.push_bind(*n),
+            SqlParam::F64(n) => statement.push_bind(*n),
+            SqlParam::Json(v) => statement.push_bind(sqlx::types::Json(v)),
+            SqlParam::Bytes(bytes) => statement.push_bind(bytes),
+            SqlParam::Timestamp(ts) => statement.push_bind(*ts),
+            SqlParam::TextArray(arr) => statement.push_bind(arr),
+            SqlParam::UuidArray(arr) => statement.push_bind(arr),
+            SqlParam::Null => statement.push_bind(UntypedNull),
+            SqlParam::NullI64 => statement.push_bind(None::<i64>),
+        };
+        statement.push(after);
+    }
+    Ok(())
+}
+
 /// Converts PostgreSQL `row_to_json` hex-encoded `bytea` values (`"\\x..."`) into a `Buffer` as the
 /// server holds it ([`hold_bytes`]).
 fn decode_bytea_row(table: &PgTableDescriptor, row: &mut PgRow) {
