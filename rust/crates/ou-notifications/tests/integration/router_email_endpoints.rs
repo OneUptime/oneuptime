@@ -1,8 +1,9 @@
 //! The notification router's email endpoints: sending, the SMTP test, broadcasts,
 //! the subscriber preview, and the mail services' delivery-event webhooks.
+use crate::logs_support::Logs;
 use crate::router_support::{
-    assert_unexplained, post_json, post_json_with_headers, router, send, RecordingMailTransport,
-    Reply, TestAuthFixture, TestResult,
+    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider,
+    RecordingMailTransport, Reply, TestAuthFixture, TestResult,
 };
 use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
@@ -28,6 +29,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::router::alt_callbacks::AltProviderCallbackSecrets;
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_runtime::testing::PrintedLog;
 use ou_runtime::{build_runtime_router, RuntimeState};
@@ -622,7 +624,7 @@ fn signed_sns_notification(
     key_pair: &RsaKeyPair,
     cert_url: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut message = json!({
+    let message = json!({
         "Type": "Notification",
         "MessageId": "msg-1",
         "TopicArn": SNS_TOPIC,
@@ -635,6 +637,15 @@ fn signed_sns_notification(
         "Message\n{}\nMessageId\nmsg-1\nTimestamp\n2026-12-12T00:00:00.000Z\nTopicArn\n{SNS_TOPIC}\nType\nNotification\n",
         r#"{"eventType":"Delivery"}"#
     );
+    signed_sns(key_pair, message, &string_to_sign)
+}
+
+/// `message` with the signature of `string_to_sign` by `key_pair`.
+fn signed_sns(
+    key_pair: &RsaKeyPair,
+    mut message: Value,
+    string_to_sign: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let mut signature = vec![0u8; key_pair.public_modulus_len()];
     key_pair.sign(
         &RSA_PKCS1_SHA256,
@@ -679,6 +690,108 @@ async fn amazon_ses_events_are_verified_against_the_cached_signing_certificate()
         refused.error()?,
         "Failed reading SNS cert: certificate not cached"
     );
+    Ok(())
+}
+
+/// Amazon SNS asks each address it is subscribed to, for the events of emails and for the reports
+/// of SMS, to confirm the subscription, and asks again until it is answered 2xx: it is answered so
+/// once Amazon confirmed it. The log says why it did not, without the address, which holds the
+/// token that confirms (#18172).
+#[tokio::test]
+async fn a_subscription_that_amazon_did_not_confirm_is_asked_for_again() -> TestResult {
+    let logs = Logs::capture();
+    let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
+    let public_pem = pem("PUBLIC KEY", private_key.public_key().as_der()?.as_ref());
+    let query =
+        format!("Action=ConfirmSubscription&TopicArn={SNS_TOPIC}&Token=token-that-confirms");
+    let subscribe_url = format!("https://sns.us-east-1.amazonaws.com/?{query}");
+    let message = json!({
+        "Type": "SubscriptionConfirmation",
+        "MessageId": "msg-2",
+        "Token": "token-that-confirms",
+        "TopicArn": SNS_TOPIC,
+        "Message": "You have chosen to subscribe",
+        "SubscribeURL": subscribe_url,
+        "Timestamp": "2026-12-12T00:00:00.000Z",
+        "SignatureVersion": "2",
+        "SigningCertURL": SNS_CERT_URL
+    });
+    let string_to_sign = format!(
+        "Message\nYou have chosen to subscribe\nMessageId\nmsg-2\nSubscribeURL\n{subscribe_url}\nTimestamp\n2026-12-12T00:00:00.000Z\nToken\ntoken-that-confirms\nTopicArn\n{SNS_TOPIC}\nType\nSubscriptionConfirmation\n"
+    );
+    let confirmation = signed_sns(&key_pair, message, &string_to_sign)?;
+
+    let confirms = FakeProvider::start(StatusCode::OK, "{}").await?;
+    let refuses = FakeProvider::start(StatusCode::INTERNAL_SERVER_ERROR, "{}").await?;
+    // Nobody listens there once the listener is dropped.
+    let nobody = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await?
+        .local_addr()?;
+    let not_now = StatusCode::SERVICE_UNAVAILABLE;
+    for (amazon, answered, why) in [
+        (confirms.base_url.clone(), StatusCode::OK, None),
+        (
+            refuses.base_url.clone(),
+            not_now,
+            Some("Amazon SNS answered HTTP 500."),
+        ),
+        (
+            format!("http://{nobody}"),
+            not_now,
+            Some("Amazon SNS could not be reached: the connection was refused."),
+        ),
+    ] {
+        let app = router(NotificationRouterState {
+            email_event_secrets: EmailEventSecrets {
+                sns_allowed_topic_arns: vec![SNS_TOPIC.to_owned()],
+                sns_cert_pem_by_url: HashMap::from([(SNS_CERT_URL.to_owned(), public_pem.clone())]),
+                ..EmailEventSecrets::default()
+            },
+            alt_callback_secrets: AltProviderCallbackSecrets {
+                aws_webhook_verify_tokens: vec!["aws-tok-1".to_owned()],
+                ..AltProviderCallbackSecrets::default()
+            },
+            aws_sns_base_url_override: Some(amazon),
+            ..NotificationRouterState::default()
+        });
+        for path in [
+            "/email/events/amazon-ses",
+            "/sms/aws-status-callback/aws-tok-1",
+        ] {
+            let before = logs.lines().len();
+            let reply = post_json(&app, path, &confirmation).await?;
+            assert_eq!(reply.status, answered, "{path}: {}", reply.text());
+            let logged = logs.lines().split_off(before);
+            let said: Vec<&String> = logged
+                .iter()
+                .filter(|line| line.contains("could not be confirmed"))
+                .collect();
+            match why {
+                None => assert!(said.is_empty(), "{path}: {said:?}"),
+                Some(why) => {
+                    assert_eq!(
+                        reply.error()?,
+                        "Amazon SNS could not be reached to confirm the subscription. It sends the confirmation again."
+                    );
+                    assert_eq!(said.len(), 1, "{path}: {logged:?}");
+                    assert!(
+                        said[0].starts_with("WARN ") && said[0].contains(why),
+                        "{said:?}"
+                    );
+                }
+            }
+            for line in logged {
+                assert!(!line.contains("token-that-confirms"), "{line}");
+            }
+        }
+    }
+    let asked: Vec<_> = confirms
+        .requests()
+        .into_iter()
+        .map(|asked| asked.query)
+        .collect();
+    assert_eq!(asked, [Some(query.clone()), Some(query)]);
     Ok(())
 }
 
