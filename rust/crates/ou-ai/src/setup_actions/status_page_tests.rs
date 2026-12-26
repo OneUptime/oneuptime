@@ -254,5 +254,12 @@ async fn publish_and_add_monitors_to_status_page_cover_prepare_check_and_execute
         .await
         .map_err(|e| format!("add already: {e:?}"))?;
     assert!(already_only.text_for_llm.contains("Nothing was added"));
+    // What there is none of is left out, not told as empty.
+    let row = format!("\n- id={page_id} | name={page_name} | alreadyShown=\"API\"");
+    assert!(
+        already_only.text_for_llm.ends_with(&row),
+        "{}",
+        already_only.text_for_llm
+    );
     Ok(())
 }

@@ -13,6 +13,7 @@ use super::super::{
     SetupAction, SetupActionContext, SetupRefusal, ToolRefusal,
 };
 use super::*;
+use crate::tool_serialize::{serialize_rows, HIDE_ALL};
 use async_trait::async_trait;
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
@@ -382,36 +383,37 @@ impl SetupAction for SetUpPaging {
                 .map(|t| format!("the {t} team")),
         );
 
-        let mut row_parts = vec![
-            format!("id: {policy_id}"),
-            format!("name: {policy_name}"),
-            format!("pagesThePersonAsking: {includes_me}"),
-            format!("otherPeoplePaged: {}", responders.other_people.join(", ")),
-            format!("teamsPaged: {}", responders.paged_teams.join(", ")),
-            "runsFor: every new incident and alert".to_string(),
+        let mut row = vec![
+            ("id", json!(policy_id)),
+            ("name", json!(policy_name)),
+            ("pagesThePersonAsking", json!(includes_me)),
+            (
+                "otherPeoplePaged",
+                json!(responders.other_people.join(", ")),
+            ),
+            ("teamsPaged", json!(responders.paged_teams.join(", "))),
+            ("runsFor", json!("every new incident and alert")),
         ];
         if done.second_level {
-            row_parts.push(format!(
-                "pagesNext: {}",
-                describe_level_in_english(
-                    &escalation.people,
-                    &escalation.teams,
-                    &escalation.invited_emails
-                )
-            ));
-            row_parts.push(format!("afterMinutes: {}", escalation.after_minutes));
+            let next = describe_level_in_english(
+                &escalation.people,
+                &escalation.teams,
+                &escalation.invited_emails,
+            );
+            row.push(("pagesNext", json!(next)));
+            row.push(("afterMinutes", json!(escalation.after_minutes)));
         }
         if done.repeat_times > 0 {
-            row_parts.push(format!("startsOverUpTo: {}", done.repeat_times));
+            row.push(("startsOverUpTo", json!(done.repeat_times)));
         }
 
         let text_for_llm = format!(
-            "Created the on-call policy \"{policy_name}\". Its first escalation rule pages {}, and two on-call rules run it for every new incident and alert, so every monitor that opens one pages them.{} How a page reaches each person is their own notification rules and verified methods (Notification Methods) - and, only on a self-hosted server set to page them before they are verified, an SMS or call number an admin added that is not verified yet. {} {}\n- {}",
+            "Created the on-call policy \"{policy_name}\". Its first escalation rule pages {}, and two on-call rules run it for every new incident and alert, so every monitor that opens one pages them.{} How a page reaches each person is their own notification rules and verified methods (Notification Methods) - and, only on a self-hosted server set to page them before they are verified, an SMS or call number an admin added that is not verified yet. {} {}\n{}",
             paged_names.join(", "),
             describe_levels_done_in_english(&escalation, &done),
             missing_method_advice(ctx),
             test_page_offer(ctx, TestPageTarget::Policy),
-            row_parts.join(" | "),
+            serialize_rows(&[row], HIDE_ALL).text,
         );
 
         let target = json!({

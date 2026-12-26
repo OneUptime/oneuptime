@@ -473,7 +473,7 @@ async fn what_node_refused_is_refused() -> TestResult {
         )
         .await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, CANNOT_READ));
+    assert_eq!(answer, refused(403, CANNOT_READ));
     let (failed, answer) = w
         .call(
             &w.keys.incidents,
@@ -481,7 +481,7 @@ async fn what_node_refused_is_refused() -> TestResult {
         )
         .await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, CANNOT_READ));
+    assert_eq!(answer, refused(403, CANNOT_READ));
 
     let both = "Pass both 'part' and 'outcome' to drill into AI outcome records, or omit both for the 12-week summary.";
     for arguments in [json!({ "part": "leaks" }), json!({ "outcome": "fixed" })] {

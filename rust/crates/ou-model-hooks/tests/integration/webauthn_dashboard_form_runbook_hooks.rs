@@ -893,21 +893,28 @@ async fn form_share_key_minting_defaults_validation_and_branding_images() -> Tes
     );
 
     // 4. Update shareKey validates UUID format; valid UUID succeeds.
-    let bad_key_upd = h
-        .service
-        .update_by(
-            tbl,
-            UpdateBy::by_id(
-                form_id,
-                row(json!({ "shareKey": "not-a-uuid" })),
-                props.clone(),
-            ),
-        )
-        .await;
-    assert_eq!(
-        bad_key_upd.err(),
-        Some(DbError::BadData(FORM_SHARE_KEY_MESSAGE.to_string()))
-    );
+    let no_uuid = "Invalid ID for \"shareKey\" in the data: \"not-a-uuid\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".";
+    for (share_key, refusal) in [
+        (json!("not-a-uuid"), no_uuid),
+        (json!(""), FORM_SHARE_KEY_MESSAGE),
+        (Value::Null, FORM_SHARE_KEY_MESSAGE),
+    ] {
+        let bad_key_upd = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    form_id,
+                    row(json!({ "shareKey": share_key })),
+                    props.clone(),
+                ),
+            )
+            .await;
+        assert_eq!(
+            bad_key_upd.err(),
+            Some(DbError::BadData(refusal.to_string()))
+        );
+    }
     let new_share_key = Uuid::new_v4().to_string();
     assert_eq!(
         h.service

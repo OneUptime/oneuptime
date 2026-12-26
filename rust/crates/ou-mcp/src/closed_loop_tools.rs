@@ -923,16 +923,9 @@ async fn create_change_event(
     Err(route_refusal(&response))
 }
 
-/// What a route refused, as `mapErrorToApiError` tells what the service threw: the route
-/// answers a refused permission with OneUptime's 422, which a closed-loop tool tells as a 403
-/// (`NotAuthorizedException`).
+/// What a route refused, as `mapErrorToApiError` tells what the service threw.
 fn route_refusal(response: &McpApiResponse) -> McpToolFailure {
-    let status = if response.status == 422 {
-        403
-    } else {
-        response.status
-    };
-    redacted_refusal(status, &response.error_message())
+    redacted_refusal(response.status, &response.error_message())
 }
 
 /// A link to `sub_path` of the project's dashboard (`buildDashboardUrl`); none without a
@@ -953,8 +946,10 @@ fn dashboard_url(base: Option<&str>, project_id: &str, sub_path: &str) -> Option
 // Refusals
 // ============================================================================
 
-/// A refusal met while running, as `mapErrorToApiError` tells one: its words redacted.
+/// A refusal met while running, as `mapErrorToApiError` tells one: its words redacted, and a
+/// refused permission, OneUptime's 422, a 403, whose advice is to ask for the permission.
 fn redacted_refusal(status: u16, message: &str) -> McpToolFailure {
+    let status = if status == 422 { 403 } else { status };
     let message = if message.is_empty() {
         "Closed-loop tool execution failed."
     } else {
