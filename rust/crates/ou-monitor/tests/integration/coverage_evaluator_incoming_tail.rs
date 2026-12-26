@@ -7,7 +7,7 @@
 //!   `evaluate_monitor_test_response`, `record_not_evaluated`, `with_last_log_fence`,
 //!   `with_cache`, `hide_monitor_test_secret_values`)
 //! - `records/{store,formatting}.rs` (`resolve_open_per_series`, `resolve_grouped_recoveries`,
-//!   `resolve_network_device_owners`, archived on-call policy, email attachments/headers formatting)
+//!   `device_owners`, archived on-call policy, email attachments/headers formatting)
 //! - `network_device_walk.rs` (2nd walk updating existing `NetworkInterface` rows & hydrating interfaces)
 //! - `snmp_trap_routing.rs` (DNS cache resolution, `snmpEngineId` matching, standard trap OIDs, step fallback)
 //! - `infra_scoping.rs` (live PG resource tables + `SecurityWatchlist` IPv4/IPv6 CIDR/wildcard/exact)
@@ -974,7 +974,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
             "tables": { "ifTable": { "rows": [{ "index": "1", "ifDescr": "Gi0/1" }] } }
         }
     });
-    // Walk 1 inserts NetworkInterface + opens incident (calling resolve_network_device_owners!)
+    // Walk 1 inserts NetworkInterface + opens incident (calling device_owners!)
     let _ = process_network_device_poll(
         &pool,
         Some(&ch.client),

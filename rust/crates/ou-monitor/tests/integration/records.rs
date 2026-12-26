@@ -22,6 +22,7 @@ use ou_db_pg::{
     PgServiceConfig, SqlxPgExecutor,
 };
 use ou_delivery_ledger::{DeliveryLedger, HOUR_MS};
+use ou_model_hooks::network_device_owners::DEVICE_WITH_OWNERS_UNREAD;
 use ou_monitor::evaluator::{
     default_status_root_causes, evaluation_lock_key, no_criteria_root_causes, EvaluationError,
     MonitorStatusWriter, PgMonitorEvaluator, StatusChange, StatusWrite, EVALUATION_LOCK_TTL,
@@ -2282,6 +2283,101 @@ async fn an_incident_on_an_openstack_hypervisor_hands_over_who_its_notices_tell(
     let alert = stand_ins.handed("Alert");
     let handed = alert.last().ok_or("the alert's create")?;
     assert_eq!(handed.misc.get("monitorCreateAdditions"), None);
+    Ok(())
+}
+
+/// A monitor that cannot read who owns the network device it watches opens its records all the
+/// same, and hands them the device: their creates read whose they are.
+#[tokio::test]
+async fn a_device_whose_owners_cannot_be_read_is_handed_to_the_create_of_its_records() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    let scenario = node.scenario("offline-opens")?;
+    seed_project(&pool, &node, scenario).await?;
+    let (monitor_id, project_id) = (node.monitor_id()?, node.project_id()?);
+    let steps = node.steps();
+    let online = node.id("online")?;
+    seed_monitor(&pool, &node, monitor_id, "Core switch", steps, online).await?;
+    let [device, owner] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+           VALUES ($1, 1, 'ada@example.com', 'ada')"#,
+    )
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "probeId", "name", "slug", "hostname")
+           VALUES ($1, 1, $2, $3, 'Core switch', 'core-switch', 'localhost')"#,
+    )
+    .bind(device)
+    .bind(project_id)
+    .bind(node.probe_id()?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceOwnerUser" ("version", "projectId", "networkDeviceId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(device)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+    // Connections that find an empty table of that name first, without a column.
+    sqlx::raw_sql(r#"CREATE SCHEMA away; CREATE TABLE away."NetworkDeviceOwnerUser" ()"#)
+        .execute(&pool)
+        .await?;
+    let options = pool.connect_options().as_ref().clone();
+    let away = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("search_path", "away,public")]))
+        .await?;
+
+    let watches = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": { "id": "step", "networkDeviceMonitor": { "networkDeviceId": device } },
+        }] },
+    });
+    let identity = node.identity()?;
+    let owned = json!({ "_type": "ObjectID", "value": owner });
+    for (pool, is_read) in [(&pool, true), (&away, false)] {
+        let stand_ins = StandIns::new(pool);
+        let records = records_on(pool, &stand_ins, &EnvSource::new())?;
+        let resources = MonitorRecordResources::for_evaluation(Some(&watches));
+        let opening = Opening {
+            monitor: &identity,
+            monitor_id,
+            project_id,
+            criteria: node.criteria_named("cOff")?,
+            root_cause: "The switch does not answer.",
+            check: &scenario["check"],
+            resources: &resources,
+        };
+        for (kind, table) in [
+            (RecordKind::Incident, "Incident"),
+            (RecordKind::Alert, "Alert"),
+        ] {
+            let suppression = DependencySuppression::default();
+            let opened = records
+                .open_for_criteria(kind, opening, &[], &suppression)
+                .await;
+            assert!(!opened.is_empty(), "{table}, read: {is_read}");
+            for create in stand_ins.handed(table) {
+                let owners = create.misc["ownerUsers"].as_array().ok_or("owners")?;
+                assert_eq!(owners.contains(&owned), is_read, "{table}: {owners:?}");
+                let handed_over = create.misc.get(DEVICE_WITH_OWNERS_UNREAD);
+                let unread = json!(device);
+                assert_eq!(handed_over, (!is_read).then_some(&unread), "{table}");
+                assert_eq!(create.misc["notifyOwners"], json!(true), "{table}");
+            }
+        }
+    }
     Ok(())
 }
 

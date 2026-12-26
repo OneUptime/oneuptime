@@ -33,6 +33,17 @@ impl EpisodeRecord {
         WorkspaceRecord::new(project_id, kind, episode_id)
     }
 
+    /// Its feed and its project's rules about it.
+    const fn feed_and_rules(self) -> (FeedRecordKind, RuleRecordKind) {
+        match self {
+            Self::Incident => (
+                FeedRecordKind::IncidentEpisode,
+                RuleRecordKind::IncidentEpisode,
+            ),
+            Self::Alert => (FeedRecordKind::AlertEpisode, RuleRecordKind::AlertEpisode),
+        }
+    }
+
     /// Its current state, as an update writes it.
     const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
         match self {
@@ -569,14 +580,120 @@ impl EpisodeHooks {
         );
     }
 
-    /// Says on a founding member's record which episode it is in, where the server that added it
-    /// stopped before it did.
+    /// Adds the records an episode was created with (`miscDataProps.incidentIdsToAdd` /
+    /// `alertIdsToAdd`), once it exists and its privacy rules have settled (`addIncidentsCreatedWith`
+    /// / `addAlertsCreatedWith`): those that are in it now. Each is marked already owner-notified,
+    /// so the episode-created notification is not duplicated. One that fails is left to the
+    /// episode's follow-up job.
+    async fn add_founding_members(
+        &self,
+        ctx: HookContext<'_>,
+        episode: &WorkspaceRecord,
+        on_create: &OnCreate,
+        member_ids: Vec<String>,
+        added_by: Option<&str>,
+        created: &mut PgRow,
+    ) -> Vec<String> {
+        let names = self.episode.names();
+        let (create_by, left) = (&on_create.create_by, &on_create.steps_left);
+        let member_table = find_table(names.member_table).filter(|_| !member_ids.is_empty());
+        let Some(member_table) = member_table else {
+            return Vec::new();
+        };
+        let there = if on_create.resumed.is_some() {
+            members_of_episode(ctx, names, &episode.id).await
+        } else {
+            Ok(HashMap::new())
+        };
+        let there = match there {
+            Ok(there) => there,
+            Err(error) => {
+                tracing::error!(
+                    episode_id = %episode.id,
+                    %error,
+                    "Which founding members an episode has could not be read"
+                );
+                left.leave();
+                return Vec::new();
+            }
+        };
+        let added_at = now_text();
+        let mut added = Vec::new();
+        for member_id in member_ids {
+            if let Some(says_so) = there.get(&member_id.to_ascii_lowercase()) {
+                if !says_so {
+                    self.name_episode_on_member(ctx, episode, &member_id, on_create)
+                        .await;
+                }
+                added.push(member_id);
+                continue;
+            }
+            let mut row = object([
+                ("projectId", json!(episode.project_id)),
+                (names.record_column, json!(episode.id)),
+                (names.member_record_column, json!(member_id)),
+                (
+                    "addedBy",
+                    json!(if added_by.is_some() { "manual" } else { "api" }),
+                ),
+                ("addedAt", json!(added_at)),
+                (names.owners_notified_column, json!(true)),
+            ]);
+            if let Some(added_by) = added_by {
+                row.insert("addedByUserId".to_string(), json!(added_by));
+                row.insert("createdByUserId".to_string(), json!(added_by));
+            }
+            let mut root_props = actor_root_props(&episode.project_id, &create_by.props);
+            root_props.user_id = added_by.map(str::to_string);
+            let mut member_create = CreateBy::new(row, root_props);
+            member_create
+                .misc_data_props
+                .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
+            match ctx.service.create_with(member_table, member_create).await {
+                Ok(_) => added.push(member_id),
+                Err(error) => {
+                    tracing::error!(
+                        project_id = %episode.project_id,
+                        episode_id = %episode.id,
+                        %member_id,
+                        %error,
+                        "Adding founding member failed in {}.onCreateSuccess",
+                        names.service
+                    );
+                    left.leave_unless_refused(&error);
+                }
+            }
+        }
+        let (Some(pool), Ok(project_id), Ok(episode_id), false) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&episode.project_id),
+            Uuid::parse_str(&episode.id),
+            added.is_empty(),
+        ) else {
+            return added;
+        };
+        let is_incident = self.episode == EpisodeRecord::Incident;
+        let count =
+            sync_episode_count_and_templates(pool, is_incident, project_id, episode_id, true).await;
+        let count = left.or_left(
+            count.map(Some),
+            None,
+            "Updating episode count after adding founding members failed",
+        );
+        if let Some(count) = count {
+            created.insert(names.count_column.to_string(), json!(count));
+        }
+        added
+    }
+
+    /// Says on a founding member's record which episode it is in, where the create ended before it
+    /// did.
     async fn name_episode_on_member(
         &self,
         ctx: HookContext<'_>,
         episode: &WorkspaceRecord,
         member_id: &str,
-        create_by: &CreateBy,
+        on_create: &OnCreate,
     ) {
         let (Ok(member), Ok(episode_id)) =
             (Uuid::parse_str(member_id), Uuid::parse_str(&episode.id))
@@ -589,18 +706,17 @@ impl EpisodeHooks {
             &episode.project_id,
             member,
             Some(episode_id),
-            &create_by.props,
+            &on_create.create_by.props,
         );
-        or_logged(
-            named.await,
-            (),
-            "Naming the episode on a founding member failed",
-        );
+        if let Err(error) = named.await {
+            tracing::error!("Naming the episode on a founding member failed: {error}");
+            on_create.steps_left.leave_unless_refused(&error);
+        }
     }
 }
 
-/// The records an episode has by now, for a create that goes on after its server stopped, and
-/// whether each says that this is its episode.
+/// The records an episode has by now, for a create that goes on, and whether each says that this is
+/// its episode.
 async fn members_of_episode(
     ctx: HookContext<'_>,
     names: &EpisodeNames,
@@ -769,13 +885,17 @@ impl ModelHooks for EpisodeHooks {
         }
     }
 
-    /// The episode's follow-up job goes with it, in one write, and goes on with the create should
-    /// this server stop.
+    /// The project's privacy rules say whether the episode is private before it is there
+    /// (`IncidentEpisodePrivacyRuleEngineService`, `AlertEpisodePrivacyRuleEngineService`). Its
+    /// follow-up job goes with it, in one write, and goes on with the create should this server
+    /// stop, or a step of the create fail.
     async fn on_create_permitted(
         &self,
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
+        let (_, rule_kind) = self.episode.feed_and_rules();
+        ask_privacy_rules(self.postgres.as_ref(), rule_kind, &mut on_create.create_by).await;
         let carried = on_create.carry_forward.get::<EpisodeCreateCarry>();
         let handed_on = carried.map_or(Value::Null, |members| json!(members));
         let kind = self.episode.workspace("", "").event_type;
@@ -783,7 +903,8 @@ impl ModelHooks for EpisodeHooks {
         Ok(())
     }
 
-    /// In a create that goes on after its server stopped, each step does what is left of it.
+    /// A step that fails is left to the episode's follow-up job, and the others are done. In a
+    /// create that goes on, each step does what is left of it.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -796,38 +917,25 @@ impl ModelHooks for EpisodeHooks {
             .map(|carried| carried.member_ids)
             .unwrap_or_default();
         let is_resumed = on_create.resumed.is_some();
-        let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
         if !is_resumed {
-            self.count_trigger(&created, create_by);
+            self.count_trigger(&created, &on_create.create_by);
         }
         let record = self.episode.workspace(&project_id, &record_id);
         // What the create says about the episode waits for its Created message in its channels.
         let kept = record_follow_up::keep(self.postgres.as_ref(), &record);
-
-        // The project's privacy rules first (`IncidentEpisodePrivacyRuleEngineService`,
-        // `AlertEpisodePrivacyRuleEngineService`).
-        let kinds = match self.episode {
-            EpisodeRecord::Incident => (
-                FeedRecordKind::IncidentEpisode,
-                RuleRecordKind::IncidentEpisode,
-            ),
-            EpisodeRecord::Alert => (FeedRecordKind::AlertEpisode, RuleRecordKind::AlertEpisode),
-        };
-        apply_privacy_rules_on_create(
+        settle_privacy(
             ctx,
             self.postgres.as_ref(),
-            kinds,
+            self.episode.feed_and_rules(),
+            &record,
+            on_create,
             &mut created,
-            &create_by.props,
         )
         .await;
+        let (create_by, left) = (&on_create.create_by, &on_create.steps_left);
 
-        // Add founding members (`miscDataProps.incidentIdsToAdd` / `alertIdsToAdd`) once the
-        // episode exists and its privacy rules have settled (`addIncidentsCreatedWith` /
-        // `addAlertsCreatedWith`). Each founding member is marked already owner-notified so the
-        // episode-created notification is not duplicated.
         let creating_user_id: Option<String> = if create_by.props.is_root {
             created
                 .get("createdByUserId")
@@ -836,100 +944,16 @@ impl ModelHooks for EpisodeHooks {
         } else {
             create_by.props.user_id.clone()
         };
-        let mut added_member_ids: Vec<String> = Vec::new();
-        let members_there = if is_resumed && !carried_member_ids.is_empty() {
-            members_of_episode(ctx, names, &record_id).await?
-        } else {
-            HashMap::new()
-        };
-        if !carried_member_ids.is_empty() {
-            if let Some(member_table) = find_table(names.member_table) {
-                let added_by_str = if creating_user_id.is_some() {
-                    "manual"
-                } else {
-                    "api"
-                };
-                let added_at_str = now_text();
-                for rec_id in &carried_member_ids {
-                    if let Some(says_so) = members_there.get(&rec_id.to_ascii_lowercase()) {
-                        if !says_so {
-                            self.name_episode_on_member(ctx, &record, rec_id, create_by)
-                                .await;
-                        }
-                        added_member_ids.push(rec_id.clone());
-                        continue;
-                    }
-                    let mut row = PgRow::new();
-                    row.insert("projectId".to_string(), Value::String(project_id.clone()));
-                    row.insert(
-                        names.record_column.to_string(),
-                        Value::String(record_id.clone()),
-                    );
-                    row.insert(
-                        names.member_record_column.to_string(),
-                        Value::String(rec_id.clone()),
-                    );
-                    row.insert(
-                        "addedBy".to_string(),
-                        Value::String(added_by_str.to_string()),
-                    );
-                    row.insert("addedAt".to_string(), Value::String(added_at_str.clone()));
-                    row.insert(names.owners_notified_column.to_string(), Value::Bool(true));
-                    if let Some(uid) = &creating_user_id {
-                        row.insert("addedByUserId".to_string(), Value::String(uid.clone()));
-                        row.insert("createdByUserId".to_string(), Value::String(uid.clone()));
-                    }
-                    let mut root_props = actor_root_props(&project_id, &create_by.props);
-                    root_props.user_id = creating_user_id.clone();
-                    let mut member_create = CreateBy::new(row, root_props);
-                    member_create
-                        .misc_data_props
-                        .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
-                    match ctx.service.create_with(member_table, member_create).await {
-                        Ok(_) => added_member_ids.push(rec_id.clone()),
-                        Err(err) => {
-                            tracing::error!(
-                                project_id = %project_id,
-                                episode_id = %record_id,
-                                member_id = %rec_id,
-                                error = %err,
-                                "Adding founding member failed in {}.onCreateSuccess",
-                                names.service
-                            );
-                        }
-                    }
-                }
-            }
-            if !added_member_ids.is_empty() {
-                if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
-                    self.postgres.as_ref(),
-                    Uuid::parse_str(&project_id),
-                    Uuid::parse_str(&record_id),
-                ) {
-                    match sync_episode_count_and_templates(
-                        pool,
-                        self.episode == EpisodeRecord::Incident,
-                        proj_uuid,
-                        ep_uuid,
-                        true,
-                    )
-                    .await
-                    {
-                        Ok(new_count) => {
-                            created.insert(names.count_column.to_string(), json!(new_count));
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                project_id = %project_id,
-                                episode_id = %record_id,
-                                error = %err,
-                                "Updating episode count after adding founding members failed"
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        let added_member_ids = self
+            .add_founding_members(
+                ctx,
+                &record,
+                on_create,
+                carried_member_ids,
+                creating_user_id.as_deref(),
+                &mut created,
+            )
+            .await;
 
         let first_tl = episode_first_state(
             ctx,
@@ -939,7 +963,7 @@ impl ModelHooks for EpisodeHooks {
             is_resumed.then_some(&self.feeds),
         )
         .await;
-        or_logged(
+        left.or_left(
             first_tl,
             (),
             &format!(
@@ -960,49 +984,60 @@ impl ModelHooks for EpisodeHooks {
             Some(!notifies),
         )
         .await;
-        or_logged(
-            owners,
-            (),
-            &format!("Add owners failed in {}.onCreateSuccess", names.service),
-        );
+        if let Err(error) = owners {
+            tracing::error!(
+                "Add owners failed in {}.onCreateSuccess: {error}",
+                names.service
+            );
+            left.leave_unless_refused(&error);
+        }
 
-        write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, create_by).await;
+        write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, on_create).await;
 
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&project_id),
             Uuid::parse_str(&record_id),
         ) {
-            let rule_kind = match self.episode {
-                EpisodeRecord::Incident => RuleRecordKind::IncidentEpisode,
-                EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
-            };
-            or_logged(
+            let (_, rule_kind) = self.episode.feed_and_rules();
+            left.or_left(
                 apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
                 0,
                 &format!("Owner rules failed in {}.onCreateSuccess", names.service),
             );
-            or_logged(
+            left.or_left(
                 apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
                 0,
                 &format!("Label rules failed in {}.onCreateSuccess", names.service),
             );
         }
 
-        if !is_resumed || !self.feeds.has_created_entry(ctx.service, &record).await? {
+        let has_created_entry = if is_resumed {
+            let written = self.feeds.has_created_entry(ctx.service, &record).await;
+            left.or_left(written, true, WHAT_FEED_SAYS_UNREAD)
+        } else {
+            false
+        };
+        if !has_created_entry {
             self.feeds
                 .write_created(ctx.service, &record, &create_by.props)
                 .await;
         }
 
-        let are_members_told = is_resumed
-            && !added_member_ids.is_empty()
-            && self
+        let are_members_told = if added_member_ids.is_empty() {
+            true
+        } else if is_resumed {
+            let told = self
                 .feeds
                 .has_told_members_added(ctx.service, &record, &added_member_ids)
-                .await?;
-        if !added_member_ids.is_empty() && !are_members_told {
-            self.feeds
+                .await;
+            left.or_left(told, true, WHAT_FEED_SAYS_UNREAD)
+        } else {
+            false
+        };
+        if !are_members_told {
+            let is_told = self
+                .feeds
                 .tell_members_added(
                     ctx.service,
                     &record,
@@ -1011,6 +1046,9 @@ impl ModelHooks for EpisodeHooks {
                     &create_by.props,
                 )
                 .await;
+            if !is_told {
+                left.leave();
+            }
         }
 
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
@@ -1186,8 +1224,9 @@ pub(super) async fn write_grouping_rule_entry(
     episode: EpisodeRecord,
     project_id: &str,
     episode_id: &str,
-    create_by: &CreateBy,
+    on_create: &OnCreate,
 ) {
+    let create_by = &on_create.create_by;
     if !create_by.props.is_root {
         return;
     }
@@ -1220,43 +1259,39 @@ pub(super) async fn write_grouping_rule_entry(
             FeedRecordKind::AlertEpisode,
         ),
     };
-    let written = find_rows(
-        ctx,
-        feed_table,
-        object([
-            (episode_column, json!(episode_id)),
-            (type_column, json!("EpisodeCreated")),
-            ("feedInfoInMarkdown", json!(feed_info)),
-        ]),
-        columns(&["_id"]),
-        None,
-        1,
-    )
-    .await;
-    match written {
-        Ok(rows) if rows.is_empty() => {
-            feeds::write_feed_entry(
-                ctx.service,
-                feeds::FeedEntryWrite {
-                    kind: feed_kind,
-                    project_id,
-                    record_id: episode_id,
-                    event_type: "EpisodeCreated",
-                    markdown: feed_info.to_string(),
-                    more_info: Some(more_info.to_string()),
-                    display_color: Some(GREEN_500.to_string()),
-                },
-                &create_by.props,
-            )
-            .await;
+    let written = async {
+        let rows = find_rows(
+            ctx,
+            feed_table,
+            object([
+                (episode_column, json!(episode_id)),
+                (type_column, json!("EpisodeCreated")),
+                ("feedInfoInMarkdown", json!(feed_info)),
+            ]),
+            columns(&["_id"]),
+            None,
+            1,
+        )
+        .await?;
+        if !rows.is_empty() {
+            return Ok(());
         }
-        Ok(_) => {}
-        Err(error) => tracing::error!(
-            episode_id,
-            error = %error,
-            "Error creating episode feed for episode creation"
-        ),
-    }
+        let entry = feeds::FeedEntryWrite {
+            kind: feed_kind,
+            project_id,
+            record_id: episode_id,
+            event_type: "EpisodeCreated",
+            markdown: feed_info.to_string(),
+            more_info: Some(more_info.to_string()),
+            display_color: Some(GREEN_500.to_string()),
+        };
+        feeds::try_write_feed_entry(ctx.service, entry, &create_by.props).await
+    };
+    on_create.steps_left.or_left(
+        written.await,
+        (),
+        "Error creating episode feed for episode creation",
+    );
 }
 
 /// The first row of a new episode's state timeline ([`first_state`]).

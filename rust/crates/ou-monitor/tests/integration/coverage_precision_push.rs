@@ -3,7 +3,7 @@
 //! - `criteria/per_series.rs` (inactive activeHours in all 4 modes + SNMP wildcard Interface/TableRow/Transceiver)
 //! - `network_device_walk.rs` (NetworkInterface INSERT + UPDATE + isMonitored + hydration)
 //! - `snmp_trap_routing.rs` (DNS cache resolution + snmpEngineId exact & non-conflicting + step fallback)
-//! - `records/store.rs` (`resolve_network_device_owners` + `with_run_feed`)
+//! - `records/store.rs` (`device_owners` + `with_run_feed`)
 //! - `evaluator/{held,helpers}.rs` (verdict cache hit, last_log_fence skip, paused monitor `record_not_evaluated`, raw filters)
 //! - `telemetry_monitor/{mod,metric_queries,queries}.rs` (LLM minimal SpanItemV3 fallback, Exceptions installs/exclusions,
 //!   deferred ReceivingCoverage plan)
@@ -562,7 +562,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
 
 // ============================================================================
 // 2. Live PG + CH: NetworkInterface INSERT/UPDATE, SNMP trap DNS/engineId,
-//    resolve_network_device_owners, verdict cache + last_log_fence + paused monitor,
+//    device_owners, verdict cache + last_log_fence + paused monitor,
 //    all 12 infra_scoping resource tables,
 //    TelemetryMonitorEvaluator (LLM minimal fallback, Exceptions, Metrics,
 //    deferred ReceivingCoverage), ProbeBehindExecutor, PgProbeStore extras, syslog relay
@@ -876,7 +876,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         })
         .await?;
 
-    // Walk 1 inserts NetworkInterface (with `interfaceIndex`) + opens incident (hitting resolve_network_device_owners!)
+    // Walk 1 inserts NetworkInterface (with `interfaceIndex`) + opens incident (hitting device_owners!)
     let walk1 = json!({
         "networkDeviceId": dev1.to_string(),
         "isOnline": true,

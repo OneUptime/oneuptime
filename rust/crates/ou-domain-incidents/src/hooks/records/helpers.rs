@@ -1,11 +1,13 @@
 //! Helper methods for `RecordHooks` (`Incident` and `Alert` create/update/delete side effects).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::*;
 use ou_config::each_once;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::user_markdown;
+use ou_model_hooks::network_device_owners::{NetworkDeviceOwners, DEVICE_WITH_OWNERS_UNREAD};
 use ou_model_hooks::DashboardUrl;
 
 impl RecordHooks {
@@ -1187,14 +1189,16 @@ pub(in crate::hooks) fn written_by_api_key(props: &mut InteractionProps, by: &In
 /// the rules on the projects and domains it reaches add (`miscDataProps.monitorCreateAdditions
 /// .openStackRules`, from OneUptime's own write only) - their owners, told as each rule says, and
 /// the feed's lines of which rules did it (`OpenStackScopedRules.finishIncident`, `finishAlert`).
-/// Their labels went on with the create. Never fails the record.
+/// Their labels went on with the create. Never fails the record: what could not be done is left to
+/// its follow-up job.
 pub(super) async fn finish_open_stack_rules(
     ctx: HookContext<'_>,
     postgres: Option<&sqlx::PgPool>,
     record: Record,
     (project_id, record_id): (&str, &str),
-    create_by: &CreateBy,
+    on_create: &OnCreate,
 ) {
+    let create_by = &on_create.create_by;
     let matched = create_by
         .misc_data_props
         .get("monitorCreateAdditions")
@@ -1212,21 +1216,27 @@ pub(super) async fn finish_open_stack_rules(
         Record::Incident => ScopedRecord::Incident,
         Record::Alert => ScopedRecord::Alert,
     };
-    openstack_scoped_rules::finish(ctx.service, pool, scoped, project_id, record_id, &matched)
-        .await;
+    let is_finished =
+        openstack_scoped_rules::finish(ctx.service, pool, scoped, project_id, record_id, &matched)
+            .await;
+    if !is_finished {
+        on_create.steps_left.leave();
+    }
 }
 
 /// Node's `MonitorCreateAdditionsUtil`, for an incident on an OpenStack part: the notices a
 /// monitor decided on before the create (`miscDataProps.monitorCreateAdditions.openStackNotices`,
 /// from OneUptime's own write only), written down once the incident exists
-/// (`OpenStackProjectNotices.recordPreparedForIncident`). Never fails the incident.
+/// (`OpenStackProjectNotices.recordPreparedForIncident`). Never fails the incident: what could not
+/// be written is left to its follow-up job.
 pub(super) async fn record_open_stack_notices(
     ctx: HookContext<'_>,
     postgres: Option<&sqlx::PgPool>,
     incident_id: &str,
     project_id: &str,
-    create_by: &CreateBy,
+    on_create: &OnCreate,
 ) {
+    let create_by = &on_create.create_by;
     let notices = create_by
         .misc_data_props
         .get("monitorCreateAdditions")
@@ -1236,7 +1246,7 @@ pub(super) async fn record_open_stack_notices(
     let (Some(notices), Some(pool)) = (notices, postgres.or(ctx.service.primary_pool())) else {
         return;
     };
-    ou_model_hooks::openstack_notice_deliveries::record_prepared_for_incident(
+    let is_written = ou_model_hooks::openstack_notice_deliveries::record_prepared_for_incident(
         ctx.service,
         pool,
         project_id,
@@ -1244,18 +1254,23 @@ pub(super) async fn record_open_stack_notices(
         notices,
     )
     .await;
+    if !is_written {
+        on_create.steps_left.leave();
+    }
 }
 
 /// Node's `MonitorCreateAdditionsUtil`, for an incident: the roles a monitor's criteria give
 /// people on the incident it opens (`miscDataProps.monitorCreateAdditions.memberRoles`, from
 /// OneUptime's own write only), each to a member of the project who does not hold it yet.
-/// Each role that can't be given is logged, and the next given.
+/// Each role that can't be given is logged, and the next given: one that was not refused is left to
+/// the incident's follow-up job.
 pub(super) async fn add_member_roles(
     ctx: HookContext<'_>,
     incident_id: &str,
     project_id: &str,
-    create_by: &CreateBy,
+    on_create: &OnCreate,
 ) {
+    let create_by = &on_create.create_by;
     let additions = create_by
         .misc_data_props
         .get("monitorCreateAdditions")
@@ -1279,7 +1294,13 @@ pub(super) async fn add_member_roles(
             continue;
         };
         let given = add_member_role(ctx, incident_id, project_id, user_id, role_id, monitor_name);
-        or_logged(given.await, (), "Failed to assign incident member role");
+        if let Err(error) = given.await {
+            tracing::error!(
+                incident_id,
+                "Failed to assign incident member role: {error}"
+            );
+            on_create.steps_left.leave_unless_refused(&error);
+        }
     }
 }
 
@@ -1330,12 +1351,52 @@ pub(super) fn unique_ids(list: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// What a create carries beside its record, its owners among it: with those of the network device
+/// that the record's monitor watches, where the monitor could not read them
+/// ([`DEVICE_WITH_OWNERS_UNREAD`]). Only OneUptime's own create hands the device over.
+pub(super) async fn with_owners_of_device<'a>(
+    postgres: Option<&PgPool>,
+    project_id: &str,
+    on_create: &'a OnCreate,
+) -> Cow<'a, Map<String, Value>> {
+    let misc = &on_create.create_by.misc_data_props;
+    let device = misc
+        .get(DEVICE_WITH_OWNERS_UNREAD)
+        .filter(|_| on_create.create_by.props.is_root)
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let (Some(pool), Ok(project_id), Some(device)) =
+        (postgres, Uuid::parse_str(project_id), device)
+    else {
+        return Cow::Borrowed(misc);
+    };
+    let owners = on_create.steps_left.or_left(
+        NetworkDeviceOwners::read(pool, project_id, device).await,
+        NetworkDeviceOwners::default(),
+        "The owners of the network device a new record is about could not be read",
+    );
+    let mut misc = misc.clone();
+    for (key, ids) in [
+        ("ownerUsers", owners.user_ids),
+        ("ownerTeams", owners.team_ids),
+    ] {
+        let mut all = unique_ids(misc.get(key));
+        all.extend(ids.iter().map(Uuid::to_string));
+        misc.insert(key.to_string(), json!(all));
+    }
+    Cow::Owned(misc)
+}
+
 /// Node's `OwnerRuleAssignment.addOwners` of the owners a create picked
 /// (`miscDataProps.ownerUsers` / `ownerTeams`) for its record `record_id` of `project_id`,
 /// added as `props`: teams first, then people, each not owning the record yet. A person who
 /// is not a member of the project, and a team of another project, is skipped; one who owns it
 /// already, left. One that cannot be added is logged and keeps no other from being. Where its
 /// owners' rows say whether an owner was told of it, `told` says.
+///
+/// # Errors
+///
+/// When one could not be added: a failure that may pass, before a refusal.
 pub(in crate::hooks) async fn add_owners(
     ctx: HookContext<'_>,
     picks: OwnerPicks<'_>,
@@ -1386,7 +1447,9 @@ pub(in crate::hooks) async fn add_owners(
                 error = %error,
                 "An owner of a new record could not be added; the others are"
             );
-            failure = Some(error);
+            if failure.as_ref().is_none_or(DbError::is_refusal) {
+                failure = Some(error);
+            }
         }
     }
     failure.map_or(Ok(()), Err)
