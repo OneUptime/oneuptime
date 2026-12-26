@@ -22,14 +22,13 @@ pub const MAX_QUOTED_PATTERN_LENGTH: usize = 500;
 pub const MAX_WILDCARD_LENGTH: usize = 253;
 
 /// `RulePatternMatchUtil.testRegex`: whether `value` matches `pattern` as a regular expression,
-/// without regard to case, in time that grows with the value alone. `None` for a pattern that
-/// cannot run, and for one built to take longer than a pattern may.
+/// without regard to case, in time that grows with the value alone. The first match answers it,
+/// whatever comes after. `None` for a pattern that cannot run, and for one built to take longer
+/// than a pattern may.
 pub fn test_regex(pattern: &str, value: &str) -> Option<bool> {
     let regex = linear_regexp(pattern, "i").ok()?;
-    regex
-        .match_ranges(value)
-        .ok()
-        .map(|found| !found.is_empty())
+    let first = regex.match_ranges_up_to(value, 1).ok()?;
+    Some(!first.is_empty())
 }
 
 /// `RulePatternMatchUtil.isValidRegex`: a regular expression the rule engines can run.
@@ -282,6 +281,14 @@ mod tests {
     fn patterns_are_javascripts() {
         assert!(is_supported_pattern("^(?=.*prod).*api"));
         assert!(!is_supported_pattern("(?i)api"));
+    }
+
+    /// To look for every match of this pattern takes more than a pattern may.
+    #[test]
+    fn a_pattern_is_answered_at_its_first_match() {
+        let text = "a".repeat(6_000);
+        assert_eq!(test_regex("a(?:a?){900}b|a", &text), Some(true));
+        assert!(matches(Some(&text), Some("a(?:a?){900}b|a")));
     }
 
     #[test]
