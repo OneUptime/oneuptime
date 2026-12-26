@@ -174,6 +174,14 @@ sipVoiceGateway:
 
 For Docker Compose setter du `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` og valgfritt `SIP_AUTH_USERNAME` og `SIP_PUBLIC_HOST` i `config.env`. Sanntids registreringsstatus (`disabled`, `registering`, `registered`, `failed`), utløpstidspunkt og degradert helse rapporteres på `GET /healthz` og `POST /test`, og gatewayen sender en kontrollert avregistrering med `Expires: 0` ved avslutning.
 
+### When OneUptime Does Not Answer the Gateway
+
+While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+
+When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+
+A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+
 ### Krypterte stemmemedier (SDES-SRTP)
 
 I tillegg til SIP over TLS (`transport: tls`) støtter SIP Voice Gateway **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` og `AES_CM_128_HMAC_SHA1_32`) for ende-til-ende-kryptering av G.711-stemmelyd og RFC 4733 DTMF-sifre på både utgående anrop og innkommende B2BUA-broer:

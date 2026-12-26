@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod calls;
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -14,7 +16,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::{TcpListener, ToSocketAddrs, UdpSocket};
 use tokio::task::JoinHandle;
 
 use ou_sip_gateway::sip_message::{serialize_sip_response, SipMessage};
@@ -33,7 +35,8 @@ pub struct Recorded {
     pub json: Value,
 }
 
-type Responder = Arc<dyn Fn(&str, &Value) -> String + Send + Sync>;
+/// The status and the text a request is answered with.
+type Responder = Arc<dyn Fn(&str, &Value) -> (u16, String) + Send + Sync>;
 
 /// An HTTP server standing in for the app: it records every POST and answers
 /// with what its responder returns, as JSON.
@@ -53,12 +56,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl HttpRecorder {
     pub async fn start() -> Result<Self, TestError> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Self::start_on("127.0.0.1:0").await
+    }
+
+    /// One that listens on `address`: the app that comes back.
+    pub async fn start_on(address: impl ToSocketAddrs) -> Result<Self, TestError> {
+        let listener = TcpListener::bind(address).await?;
         let base_url = format!("http://{}", listener.local_addr()?);
         let requests: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
         let responder: Arc<Mutex<Responder>> =
             Arc::new(Mutex::new(Arc::new(|_: &str, _: &Value| {
-                r#"{"ok":true}"#.to_string()
+                (200, r#"{"ok":true}"#.to_string())
             })));
         let (task_requests, task_responder) = (Arc::clone(&requests), Arc::clone(&responder));
         let task = tokio::spawn(async move {
@@ -88,7 +96,7 @@ impl HttpRecorder {
                                     .unwrap_or_default();
                                 let raw_body = String::from_utf8_lossy(&body).into_owned();
                                 let json = serde_json::from_str(&raw_body).unwrap_or(Value::Null);
-                                let answer = {
+                                let (status, answer) = {
                                     let responder = lock(&responder).clone();
                                     responder(&path, &json)
                                 };
@@ -100,6 +108,8 @@ impl HttpRecorder {
                                 });
                                 let mut response =
                                     http::Response::new(Full::new(Bytes::from(answer)));
+                                *response.status_mut() =
+                                    http::StatusCode::from_u16(status).unwrap_or_default();
                                 response.headers_mut().insert(
                                     http::header::CONTENT_TYPE,
                                     http::HeaderValue::from_static("application/json"),
@@ -123,6 +133,14 @@ impl HttpRecorder {
 
     /// Answers each request with `responder(path, json)`.
     pub fn respond_with(&self, responder: impl Fn(&str, &Value) -> String + Send + Sync + 'static) {
+        self.answer_with(move |path, json| (200, responder(path, json)));
+    }
+
+    /// Answers each request with the status and the text of `responder(path, json)`.
+    pub fn answer_with(
+        &self,
+        responder: impl Fn(&str, &Value) -> (u16, String) + Send + Sync + 'static,
+    ) {
         *lock(&self.responder) = Arc::new(responder);
     }
 
