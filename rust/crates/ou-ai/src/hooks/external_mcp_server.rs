@@ -2,14 +2,14 @@
 //! project's MCP server is saved only with settings OneUptime can use - a URL it may reach,
 //! an authentication it knows with what it needs, a Runner proxy it can read and a tool call
 //! timeout in range - its values trimmed, the sign-ins of other authentications cleared, and
-//! no more than [`MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT`] in a project.
+//! no more than [`MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT`] in a project, however many are added at
+//! once.
 
 use async_trait::async_trait;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
-use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow,
-    UpdateBy,
-};
+use ou_db_pg::hooks::create_limit::ProjectCountLimit;
+use ou_db_pg::query::validate_uuid;
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use serde_json::{json, Map, Value};
 
 use super::id_in;
@@ -23,10 +23,9 @@ use crate::external_mcp::settings::{
 };
 use crate::llm::is_js_white_space;
 
-/// A project with as many MCP servers as it may have (`EXTERNAL_MCP_SERVER_LIMIT_MESSAGE`).
-pub fn external_mcp_server_limit_message() -> String {
-    format!("A project can have at most {MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT} MCP servers. Remove one you no longer use first.")
-}
+/// A project with as many MCP servers as it may have: [`MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT`].
+pub const EXTERNAL_MCP_SERVER_LIMIT_MESSAGE: &str =
+    "A project can have at most 20 MCP servers. Remove one you no longer use first.";
 
 /// Headers given as text that is not JSON.
 pub const EXTERNAL_MCP_SERVER_HEADERS_NOT_JSON_MESSAGE: &str =
@@ -245,15 +244,15 @@ impl ModelHooks for ExternalMcpServerHooks {
         store_headers_trimmed(data);
         clear_other_sign_ins(data);
         if let Some(project_id) = id_in(data, "projectId") {
-            let mut query = Map::new();
-            query.insert("projectId".to_string(), json!(project_id));
-            let count = ctx
-                .service
-                .count_by(ctx.table, query, None, &InteractionProps::root(), false)
-                .await?;
-            if count.count >= MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT.unsigned_abs() {
-                return Err(DbError::BadData(external_mcp_server_limit_message()));
-            }
+            ProjectCountLimit::new(
+                "external-mcp-servers",
+                validate_uuid(&project_id)?,
+                ctx.table,
+                MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT.unsigned_abs(),
+                EXTERNAL_MCP_SERVER_LIMIT_MESSAGE,
+            )
+            .hold(ctx, &mut create_by)
+            .await?;
         }
         Ok(OnCreate::new(create_by))
     }
