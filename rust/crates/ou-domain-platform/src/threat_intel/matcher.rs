@@ -1027,7 +1027,8 @@ impl ThreatIntelMatches {
             )
             .await;
             created += records.opened();
-            unwritten.add_each(kind.into(), records.unwritten);
+            let failures = records.unwritten.into_iter().map(|(_, failure)| failure);
+            unwritten.add_each(kind.into(), failures);
         }
         created
     }

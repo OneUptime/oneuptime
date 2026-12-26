@@ -13,15 +13,16 @@
 //! - "Not an issue" is a person's verdict and stays.
 //!
 //! What changes is written to the issue's timeline. Unchanged issues are touched only to note
-//! the check still fails, and at most hourly. What an issue that opens starts elsewhere is owed
-//! from the transaction that opens it ([`super::opened_issues`]).
+//! the check still fails, and at most hourly. The jobs of what an issue that opens starts are
+//! queued in the transaction that opens it ([`super::opened_issues`]), and the one that resolves
+//! the alert of an issue that closes in the one that closes it ([`super::issue_alerts`]).
 
 use super::checks::{CheckResult, EvaluatedCheck};
 use super::feed::{
     write_issue_line, IssueLine, GRAY_500, GREEN_500, ISSUE_FEED, ORANGE_500, RED_500, YELLOW_500,
 };
-use super::issue_alerts::{settle_proposals, ClosedIssue};
-use super::opened_issues::OwedElsewhere;
+use super::issue_alerts::{settle_proposals, EndsItsAlert};
+use super::opened_issues::StartsWithIssue;
 use super::resolution::{
     describe_pull_request, is_verified_fix, resolved, PendingResolution, ResolutionDetails,
 };
@@ -41,8 +42,6 @@ use uuid::Uuid;
 
 /// How stale an open issue's `lastDetectedAt` may get before it is refreshed.
 const LAST_DETECTED_REFRESH_IN_MINUTES: i64 = 60;
-/// The most issues a store has: one per check.
-const MAX_ISSUES_PER_STORE: i64 = 100;
 /// The longest evidence an issue keeps.
 const MAX_EVIDENCE_LENGTH: usize = 500;
 /// The most data types an issue keeps.
@@ -75,8 +74,6 @@ pub struct ExistingIssue {
     pub data_store_id: Uuid,
     /// Its check.
     pub check_id: String,
-    /// Its title.
-    pub title: String,
     /// Its status.
     pub status: String,
     /// Its severity.
@@ -106,7 +103,6 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for ExistingIssue {
             id: row.try_get("_id")?,
             data_store_id: row.try_get("dataStoreId")?,
             check_id: row.try_get("checkId")?,
-            title: row.try_get("title")?,
             status: row.try_get("status")?,
             severity: row.try_get("severity")?,
             risk_score: row.try_get("riskScore")?,
@@ -149,32 +145,21 @@ pub struct ReconcileInput<'a> {
     /// The telemetry checks whose data a scrub rule hides at ingest: one of them passing
     /// resolves its issue as contained, never as fixed.
     pub contained_check_ids: &'a HashSet<&'static str>,
+    /// Whether the store's owners are emailed about an issue that opens.
+    pub tells_owners: bool,
+    /// Whether OneUptime AI works on an issue that opens.
+    pub is_ai_working: bool,
     /// Now.
     pub now: DateTime<Utc>,
-}
-
-/// An issue that opened, or opened again (`ReconciledIssue`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenedIssue {
-    /// The issue.
-    pub issue_id: Uuid,
-    /// Its check.
-    pub check_id: String,
-    /// Its title.
-    pub title: String,
-    /// Its severity.
-    pub severity: Severity,
-    /// Its risk score.
-    pub risk_score: i64,
 }
 
 /// What an evaluation did to a store's issues (`ReconcileStoreOutput`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReconcileOutput {
     /// The issues that opened, or opened again.
-    pub opened: Vec<OpenedIssue>,
-    /// The issues it resolved, and why.
-    pub closed: Vec<ClosedIssue>,
+    pub opened: Vec<Uuid>,
+    /// How many issues it resolved.
+    pub closed: usize,
     /// The store's open issues.
     pub open_issue_count: i64,
     /// The worst severity among them.
@@ -184,12 +169,14 @@ pub struct ReconcileOutput {
 }
 
 impl ReconcileInput<'_> {
-    /// What an issue that opens on the store owes elsewhere.
-    fn owed_elsewhere(&self) -> Arc<dyn WritesWithRecord> {
-        Arc::new(OwedElsewhere {
+    /// What is queued with an issue that opens on the store.
+    fn starts(&self) -> Arc<dyn WritesWithRecord> {
+        Arc::new(StartsWithIssue {
             project_id: self.project_id,
             data_store_id: self.data_store_id,
             sensitivity: self.sensitivity,
+            tells_owners: self.tells_owners,
+            is_ai_working: self.is_ai_working,
         })
     }
 }
@@ -379,23 +366,19 @@ impl Reconciler<'_> {
         Ok(())
     }
 
-    async fn update(&self, issue_id: Uuid, data: Value) -> Result<(), String> {
-        self.update_with(issue_id, data, Vec::new()).await
-    }
-
-    /// Updates an issue, and writes `writes` in the same transaction.
-    async fn update_with(
+    /// Updates an issue, and writes what goes with that in the same transaction.
+    async fn update(
         &self,
         issue_id: Uuid,
         data: Value,
-        writes: Vec<Arc<dyn WritesWithRecord>>,
+        goes_with: Option<Arc<dyn WritesWithRecord>>,
     ) -> Result<(), String> {
         let table = find_table("DataSecurityIssue").ok_or("the issue table is unknown")?;
         let Value::Object(data) = data else {
             return Err("an issue's change is an object".to_string());
         };
         let mut update_by = UpdateBy::by_id(issue_id, data, InteractionProps::root());
-        update_by.writes = writes;
+        update_by.writes.extend(goes_with);
         self.service
             .update_by(table, update_by)
             .await
@@ -482,9 +465,7 @@ impl Reconciler<'_> {
                     "Reopened"
                 },
             };
-            return self
-                .reopen(input, issue, evaluated.check.title, reopening, output)
-                .await;
+            return self.reopen(input, issue, reopening, output).await;
         }
         if issue.status == status::ACCEPTED {
             return self.touch(issue, now).await;
@@ -505,6 +486,7 @@ impl Reconciler<'_> {
                     "lastDetectedAt": iso(now),
                     "dataTypeIds": issue_data_types(input),
                 }),
+                None,
             )
             .await?;
             if severity_changed {
@@ -581,7 +563,7 @@ impl Reconciler<'_> {
         };
         let table = find_table("DataSecurityIssue").ok_or("the issue table is unknown")?;
         let mut create_by = CreateBy::new(data, InteractionProps::root());
-        create_by.writes.push(input.owed_elsewhere());
+        create_by.writes.push(input.starts());
         let created = self
             .service
             .create_with(table, create_by)
@@ -609,13 +591,7 @@ impl Reconciler<'_> {
                 &line,
             )
             .await;
-            output.opened.push(OpenedIssue {
-                issue_id,
-                check_id: check.id.to_string(),
-                title: check.title.to_string(),
-                severity,
-                risk_score: score,
-            });
+            output.opened.push(issue_id);
         }
         output.count(Some(severity), score);
         Ok(())
@@ -672,9 +648,7 @@ impl Reconciler<'_> {
                 markdown,
                 event_type: "FixRegressed",
             };
-            return self
-                .reopen(input, issue, &issue.title, reopening, output)
-                .await;
+            return self.reopen(input, issue, reopening, output).await;
         }
         if issue.status == status::OPEN && regression.is_some() && is_contained {
             // Came back, and only hidden at ingest: open until fixed again, or a person decides.
@@ -726,15 +700,15 @@ impl Reconciler<'_> {
                 "resolutionDetails": details.to_json(),
                 "pendingResolution": null,
             }),
+            Some(Arc::new(EndsItsAlert {
+                why: resolved_why(how),
+            })),
         )
         .await?;
         let (event_type, color, line) = resolved_entry(how, pending);
         self.say(input.project_id, issue.id, event_type, color, &line)
             .await;
-        output.closed.push(ClosedIssue {
-            issue_id: issue.id,
-            why: resolved_why(how).to_string(),
-        });
+        output.closed += 1;
         settle_proposals(
             self.pool,
             &[issue.id],
@@ -751,7 +725,6 @@ impl Reconciler<'_> {
         &self,
         input: &ReconcileInput<'_>,
         issue: &ExistingIssue,
-        title: &str,
         reopening: Reopening,
         output: &mut ReconcileOutput,
     ) -> Result<(), String> {
@@ -773,8 +746,7 @@ impl Reconciler<'_> {
             data["evidence"] = json!(evidence);
             data["riskFactors"] = risk_factors;
         }
-        self.update_with(issue.id, data, vec![input.owed_elsewhere()])
-            .await?;
+        self.update(issue.id, data, Some(input.starts())).await?;
         self.say(
             input.project_id,
             issue.id,
@@ -783,39 +755,31 @@ impl Reconciler<'_> {
             &reopening.markdown,
         )
         .await;
-        output.opened.push(OpenedIssue {
-            issue_id: issue.id,
-            check_id: issue.check_id.clone(),
-            title: title.to_string(),
-            severity: reopening.severity,
-            risk_score: reopening.risk_score,
-        });
+        output.opened.push(issue.id);
         output.count(Some(reopening.severity), reopening.risk_score);
         Ok(())
     }
 
-    /// `resolveIssuesOfArchivedStore`: a store discovery no longer finds is archived, and its
-    /// open issues are resolved with it; an accepted risk and a person's Not an issue stay.
-    pub async fn resolve_issues_of_archived_store(
+    /// `resolveIssuesOfArchivedStore`: the open issues of archived stores whose source no longer
+    /// lists them are resolved; an accepted risk and a person's Not an issue stay. Returns how
+    /// many: one that could not be is logged, and left to the next discovery.
+    pub async fn resolve_issues_of_archived_stores(
         &self,
         project_id: Uuid,
-        data_store_id: Uuid,
+        data_store_ids: &[Uuid],
         now: DateTime<Utc>,
-    ) -> Result<Vec<ClosedIssue>, String> {
+    ) -> Result<usize, sqlx::Error> {
         let issues: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "DataSecurityIssue"
-               WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "status" = $3
-                 AND "deletedAt" IS NULL
-               LIMIT $4"#,
+               WHERE "projectId" = $1 AND "dataStoreId" = ANY($2) AND "status" = $3
+                 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
-        .bind(data_store_id)
+        .bind(data_store_ids)
         .bind(status::OPEN)
-        .bind(MAX_ISSUES_PER_STORE)
         .fetch_all(self.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        let mut closed = Vec::new();
+        .await?;
+        let mut closed = 0;
         for issue_id in issues {
             let resolved = self
                 .update(
@@ -827,10 +791,13 @@ impl Reconciler<'_> {
                         "resolutionDetails": ResolutionDetails::at(now).to_json(),
                         "pendingResolution": null,
                     }),
+                    Some(Arc::new(EndsItsAlert {
+                        why: "its store was archived",
+                    })),
                 )
                 .await;
             if let Err(error) = resolved {
-                tracing::error!("DataSecurity: could not resolve issue {issue_id} of archived store {data_store_id}: {error}");
+                tracing::error!("DataSecurity: could not resolve issue {issue_id} of an archived store of project {project_id}: {error}");
                 continue;
             }
             let line = FeedMarkdown::template(
@@ -839,10 +806,7 @@ impl Reconciler<'_> {
             );
             self.say(project_id, issue_id, "Resolved", GRAY_500, &line)
                 .await;
-            closed.push(ClosedIssue {
-                issue_id,
-                why: "its store was archived".to_string(),
-            });
+            closed += 1;
             // Nothing OneUptime AI proposed for it is needed now; nothing is proven either.
             settle_proposals(self.pool, &[issue_id], false, now).await;
         }
@@ -939,4 +903,4 @@ fn reopened_line(issue: &ExistingIssue, evidence: &str) -> MarkdownText {
 }
 
 /// The columns an issue is read with ([`ExistingIssue`]).
-pub const ISSUE_COLUMNS: &str = r#""_id", "dataStoreId", "checkId", "title", "status", "severity", "riskScore", "evidence", "acceptedUntil", "lastDetectedAt", "reopenCount", "resolution", "resolutionDetails", "pendingResolution""#;
+pub const ISSUE_COLUMNS: &str = r#""_id", "dataStoreId", "checkId", "status", "severity", "riskScore", "evidence", "acceptedUntil", "lastDetectedAt", "reopenCount", "resolution", "resolutionDetails", "pendingResolution""#;

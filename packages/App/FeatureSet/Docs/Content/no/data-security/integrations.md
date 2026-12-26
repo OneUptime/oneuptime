@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Arbeidsflyter<br/>som<br/>følger med<br/>på problemer"]
 ```
 
-Hver av disse kjører når en evaluering åpner et problem, eller åpner et på nytt. Hver av dem gjøres så godt det lar seg gjøre: problemet er allerede åpent og står på tidslinjen sin, så en integrasjon som feiler, logges og hoppes over, og prøves aldri på nytt slik at det blir en sak eller et varsel til. Hva hver av dem gjorde, skrives til problemets **Tidslinje**, og siden til problemet lenker til saken, varselet og hendelsen det startet.
+Hver av disse kjører når en evaluering åpner et problem, eller åpner et på nytt, og ingen av dem venter til de andre datalagrene i prosjektet er kontrollert. Det et problem setter i gang, skrives sammen med problemet: Hvis databasen ikke svarer eller serveren starter på nytt akkurat da, prøver OneUptime igjen i et kvarter. Saken, varselet, hendelsen og e-posten kommer én gang hver gang problemet åpnes, og ikke en gang til fordi noen i mellomtiden har løst eller slettet en av dem. Varselet til et problem som lukkes, løses på samme måte. Hva hver av dem gjorde, og hva som ikke lot seg gjøre, skrives til problemets **Tidslinje**, og siden til problemet lenker til saken, varselet og hendelsen det startet.
 
 | Innstilling | Standard | Hva den gjør |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Datasikkerhet løser aldri en hendelse, selv når problemet er løst: en hendels
 
 Eierne av et datalager er personer og team, på datalagerets side **Eiere**. Det er dem et problem er til: de får e-posten, og **Ingen eier dette sensitive datalageret** feiler på et sensitivt datalager som ikke har noen.
 
-Med **Varsle eiere** slått på sender hver evaluering som åpner problemer på et datalager, én e-post til eierne – personene som eier det, og medlemmene av teamene som gjør det, opptil 50 – med en tittel som sier hvor mange nye problemer datalageret har, for eksempel «Data Security: 2 new issues on orders-db». Den lister opp alvorlighetsgraden og tittelen til hvert nytt problem og sensitiviteten til datalageret, og lenker til datalageret. Den inneholder aldri en prøve.
+Med **Varsle eiere** slått på sender hver evaluering som åpner problemer på et datalager, én e-post til eierne – personene som eier det, og medlemmene av teamene som gjør det, opptil 50 – med en tittel som sier hvor mange nye problemer datalageret har, for eksempel «Data Security: 2 new issues on orders-db». Den lister opp alvorlighetsgraden og tittelen til hvert nytt problem og sensitiviteten til datalageret, og lenker til datalageret. Den inneholder aldri en prøve. Problemets **Tidslinje** sier hvor mange av eierne e-posten gikk til.
 
 Mens OneUptime AI selv jobber med nye problemer, venter e-posten på analysen, i opptil 10 minutter, og gir hvert analysert problem to linjer til: vurderingen og hvorfor, og den korteste veien til fikset. Hver eier får linjene eieren har lov til å lese: en eier som ikke kan lese problemet, får ingen, og en linje som bygger på noe eieren ikke kan lese, utelates.
 

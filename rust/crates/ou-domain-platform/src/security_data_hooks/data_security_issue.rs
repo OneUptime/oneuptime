@@ -12,9 +12,7 @@ use super::data_security_jobs::queue_data_security_evaluations;
 use crate::data_security::feed::{
     friendly_time, write_issue_line, IssueLine, BLUE_500, GRAY_500, GREEN_500, YELLOW_500,
 };
-use crate::data_security::issue_alerts::{
-    resolve_for_closed_issues, settle_proposals, ClosedIssue,
-};
+use crate::data_security::issue_alerts::{settle_proposals, EndsItsAlert};
 use crate::data_security::reconciler::status;
 use crate::data_security::resolution::{resolved, ResolutionDetails};
 use async_trait::async_trait;
@@ -25,7 +23,7 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The longest a risk can be accepted for before someone looks again
@@ -244,6 +242,10 @@ impl ModelHooks for DataSecurityIssueHooks {
         data.insert("resolutionDetails".to_string(), details);
         // What a change waited on is no longer waited on.
         data.insert("pendingResolution".to_string(), Value::Null);
+        // An issue no longer open ends its alert: nobody is paged for it.
+        if let Some(why) = closed_by_person_why(&to) {
+            update_by.writes.push(Arc::new(EndsItsAlert { why }));
+        }
         Ok(())
     }
 
@@ -267,21 +269,11 @@ impl ModelHooks for DataSecurityIssueHooks {
                 "assignedToTeam",
             ],
         );
-        let mut closed: BTreeMap<Uuid, Vec<ClosedIssue>> = BTreeMap::new();
         let mut moved: Vec<Uuid> = Vec::new();
         for change in &changes {
             let from = change.from_status.as_deref();
             if let Some(to) = to.filter(|to| from != Some(*to)) {
                 moved.push(change.id);
-                if let Some(why) = closed_by_person_why(to) {
-                    closed
-                        .entry(change.project_id)
-                        .or_default()
-                        .push(ClosedIssue {
-                            issue_id: change.id,
-                            why: why.to_string(),
-                        });
-                }
                 let event_type = match to {
                     status::ACCEPTED => "Accepted",
                     status::RESOLVED => "RecheckRequested",
@@ -320,12 +312,8 @@ impl ModelHooks for DataSecurityIssueHooks {
         let (Some(to), Some(pool)) = (to, self.deps.postgres.as_ref()) else {
             return Ok(());
         };
-        // An issue no longer open ends its alert: nobody is paged for it.
-        for (project_id, issues) in &closed {
-            resolve_for_closed_issues(ctx.service, pool, *project_id, issues, true).await;
-        }
-        // Nor does it need what OneUptime AI proposed for it: a person's word is no check
-        // passing, so nothing is proven by it.
+        // One no longer open does not need what OneUptime AI proposed for it: a person's word is
+        // no check passing, so nothing is proven by it.
         if to != status::OPEN {
             settle_proposals(pool, &moved, false, now()).await;
         }

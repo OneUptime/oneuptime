@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Workflows, die<br/>Probleme<br/>beobachten"]
 ```
 
-Jede davon läuft, wenn eine Auswertung ein Problem eröffnet oder erneut öffnet. Jede arbeitet nach bestem Bemühen: Das Problem ist bereits offen und steht auf seiner Zeitachse, also wird eine fehlgeschlagene Integration protokolliert und übersprungen, nie erneut versucht, sodass kein zweiter Fall und keine zweite Alarmierung entsteht. Was jede getan hat, wird in die **Zeitachse** des Problems geschrieben, und die Seite des Problems verlinkt den Fall, die Warnung und den Vorfall, die es ausgelöst hat.
+Jede davon läuft, wenn eine Auswertung ein Problem eröffnet oder erneut öffnet, und keine wartet, bis die anderen Datenspeicher des Projekts geprüft sind. Was ein Problem auslöst, wird zusammen mit dem Problem geschrieben: Antwortet die Datenbank gerade dann nicht oder startet der Server neu, versucht OneUptime es eine Viertelstunde lang erneut. Der Fall, die Warnung, der Vorfall und die E-Mail kommen jedes Mal, wenn sich das Problem öffnet, einmal, und nicht ein zweites Mal, weil jemand in der Zwischenzeit etwas davon behoben oder gelöscht hat. Die Warnung eines Problems, das sich schließt, wird auf dieselbe Weise behoben. Was jede getan hat und was nicht möglich war, wird in die **Zeitachse** des Problems geschrieben, und die Seite des Problems verlinkt den Fall, die Warnung und den Vorfall, die es ausgelöst hat.
 
 | Einstellung | Standard | Was sie tut |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Datensicherheit behebt nie einen Vorfall, auch nicht, wenn sein Problem behoben 
 
 Die Eigentümer eines Datenspeichers sind Personen und Teams, auf der Seite **Eigentümer** des Datenspeichers. Für sie ist ein Problem gedacht: Sie erhalten die E-Mail, und **Dieser sensible Datenspeicher hat keinen Eigentümer** schlägt an einem sensiblen Datenspeicher fehl, der keinen hat.
 
-Ist **Eigentümer benachrichtigen** eingeschaltet, schickt jede Auswertung, die an einem Datenspeicher Probleme eröffnet, seinen Eigentümern eine E-Mail - den Personen, denen er gehört, und den Mitgliedern der Teams, denen er gehört, bis zu 50 -, betitelt mit der Zahl der neuen Probleme des Datenspeichers, etwa „Data Security: 2 new issues on orders-db“. Sie listet Schweregrad und Titel jedes neuen Problems und die Sensibilität des Datenspeichers auf und verlinkt den Datenspeicher. Sie enthält nie eine Stichprobe.
+Ist **Eigentümer benachrichtigen** eingeschaltet, schickt jede Auswertung, die an einem Datenspeicher Probleme eröffnet, seinen Eigentümern eine E-Mail - den Personen, denen er gehört, und den Mitgliedern der Teams, denen er gehört, bis zu 50 -, betitelt mit der Zahl der neuen Probleme des Datenspeichers, etwa „Data Security: 2 new issues on orders-db“. Sie listet Schweregrad und Titel jedes neuen Problems und die Sensibilität des Datenspeichers auf und verlinkt den Datenspeicher. Sie enthält nie eine Stichprobe. Die **Zeitachse** des Problems sagt, an wie viele der Eigentümer die E-Mail ging.
 
 Solange OneUptime AI von selbst an neuen Problemen arbeitet, wartet die E-Mail bis zu 10 Minuten auf ihre Analyse und gibt jedem analysierten Problem zwei weitere Zeilen: seine Einschätzung mit Begründung und den kürzesten Weg zur Behebung. Jeder Eigentümer erhält die Zeilen, die er lesen darf: Ein Eigentümer, der das Problem nicht lesen darf, erhält keine, und eine Zeile, die auf etwas beruht, das er nicht lesen darf, entfällt.
 
