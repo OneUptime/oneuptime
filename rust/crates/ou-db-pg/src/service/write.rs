@@ -11,6 +11,7 @@ use crate::hooks::{
     id_query, DeleteBy, FailedStatement, HookContext, ModelHooks, OnDelete, OnUpdate, UpdateBy,
 };
 use crate::id_values::refuse_values_that_are_no_id;
+use crate::longest_texts::{cut_longer_texts, refuse_longer_texts};
 use crate::metadata::{find_column, list_order_spec};
 use crate::named_records::AskedOfUpdate;
 use crate::project_references::{self, RefusedRecords};
@@ -418,7 +419,9 @@ impl PgService {
                 .data
                 .extend(on_update.update_by.server_set_columns.clone());
         }
-        store_typed_values(table, &mut on_update.update_by.data, true)?;
+        let update_by = &mut on_update.update_by;
+        refuse_longer_texts(table, &update_by.data, &update_by.props)?;
+        store_typed_values(table, &mut update_by.data, true)?;
         if self.executor.enforces_required_fields() {
             check_emptied_fields(table, &on_update.update_by.data)?;
         }
@@ -1651,8 +1654,8 @@ impl PgService {
 
     /// Node's `updateColumnsByIdWithoutHooks`: OneUptime's own write of a record's columns, made
     /// round the table's hooks and told to no audit log, workflow or open page. Text longer than
-    /// its column is refused by the database; a secret column is kept encrypted, as by any other
-    /// write. Returns whether the record was there to write.
+    /// its column is cut to what the column holds; a secret column is kept encrypted, as by any
+    /// other write. Returns whether the record was there to write.
     pub async fn update_columns_by_id_without_hooks(
         &self,
         table: &'static PgTableDescriptor,
@@ -1666,6 +1669,7 @@ impl PgService {
                 .rbac
                 .check_update_permission(table, &id_query(id), &data, &props)?;
         let mut patch = checked.data;
+        cut_longer_texts(table, &mut patch);
         self.protect_write_columns(table, &mut patch, true)?;
         normalize_bytea_for_wire(table, &mut patch);
         let columns: Vec<String> = patch.keys().cloned().collect();

@@ -9,6 +9,7 @@ use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
 use crate::id_values::refuse_values_that_are_no_id;
+use crate::longest_texts::refuse_longer_texts;
 use crate::metadata::{
     find_column, is_server_owned_on_create, list_order_spec, operational_wildcard_for,
 };
@@ -456,7 +457,9 @@ impl PgService {
                 .await?;
             hooks.on_create_permitted(ctx, on_create).await?;
         }
-        store_typed_values(table, &mut on_create.create_by.data, false)?;
+        let create_by = &mut on_create.create_by;
+        refuse_longer_texts(table, &create_by.data, &create_by.props)?;
+        store_typed_values(table, &mut create_by.data, false)?;
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
