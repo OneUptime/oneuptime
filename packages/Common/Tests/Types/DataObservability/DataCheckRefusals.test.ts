@@ -63,6 +63,17 @@ describe("the English the server sends is what it always sent", () => {
       "Custom SQL must start with SELECT or WITH.",
       "Custom SQL may only read.",
       "Dataverse's SQL has no WITH: write the query as one SELECT, with a subquery where it needs one.",
+      "Custom SQL has unbalanced parentheses.",
+      "Take the zero character (NUL) out of the query: databases read it in two ways.",
+      "Write a quote inside a text twice (''), not with a backslash before it: databases read a backslash in two ways.",
+      "Take out the comment that begins with /*! or /*M!: some databases run what is in it.",
+      "Take out the comment inside a comment: databases read it in two ways.",
+      "Begin a comment with -- and a blank: without the blank, or with # or //, databases read it in two ways.",
+      "Begin a comment after a currency sign ($) or an unfinished number (5e) on a new line: databases read -- there in two ways.",
+      "End each line with a line feed (LF or CR LF): databases read a carriage return (CR) alone in two ways.",
+      "Write a text between single quotes ('), not between dollar signs ($$).",
+      "Close every square bracket, and leave quotes and comments out of them: databases read those in two ways.",
+      "The query holds a quote, a square bracket or a comment that does not end.",
       "A custom check needs an aggregation pipeline.",
       "The aggregation pipeline is too long.",
       'A MongoDB custom check is an aggregation pipeline as JSON: [{ "$match": ... }, { "$count": "value" }].',
@@ -139,6 +150,13 @@ describe("the Dashboard can say each in the reader's language", () => {
       expect(words[CustomSqlRefusal.notARead]).toContain("SELECT");
       expect(words[CustomSqlRefusal.notARead]).toContain("WITH");
       expect(words[CustomSqlRefusal.dataverseNoWith]).toContain("SELECT");
+      expect(words[CustomSqlRefusal.backslash]).toContain("''");
+      expect(words[CustomSqlRefusal.commentThatRuns]).toContain("/*!");
+      expect(words[CustomSqlRefusal.commentThatRuns]).toContain("/*M!");
+      expect(words[CustomSqlRefusal.commentStart]).toContain("--");
+      expect(words[CustomSqlRefusal.commentAfterSign]).toContain("5e");
+      expect(words[CustomSqlRefusal.lineEnd]).toContain("CR LF");
+      expect(words[CustomSqlRefusal.dollarQuote]).toContain("$$");
       expect(words[MongoPipelineRefusal.notJson]).toContain(
         '[{ "$match": ... }, { "$count": "value" }]',
       );

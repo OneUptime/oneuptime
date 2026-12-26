@@ -1075,8 +1075,8 @@ mod tests {
     use super::*;
     use crate::check_types::{CUSTOM_SQL, FAILING_ROWS, ROW_COUNT};
     use crate::rows::read_freshness_age;
-    use crate::statements::READ_AS_MYSQL;
-    use ou_testkit::TestMySqlDatabase;
+    use crate::statements::{READ_AS_MYSQL, READ_AS_POSTGRESQL};
+    use ou_testkit::{or_skip, TestMySqlDatabase, TestPgDatabase};
     use std::str::FromStr;
     use std::sync::{Arc, Mutex};
 
@@ -1432,6 +1432,24 @@ mod tests {
             let ended = ["ROLLBACK", "SET time_zone = '+00:00'"];
             let expected = [&begun[..], &runs, &ended].concat();
             assert_eq!(sent_for_check(check_type, sql).await.1, expected, "{sql}");
+        }
+        session.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_real_postgresql_reads_comments_and_quoted_text_as_the_check_does() -> TestResult {
+        let database = or_skip!(TestPgDatabase::create_empty().await?);
+        let options = PgConnectOptions::from_str(database.url())?;
+        let mut session = ReadOnlySession::open_postgres(options, None, SessionError::from).await?;
+        for (sql, _, number) in READ_AS_POSTGRESQL {
+            let rows = session.rows(sql, &[]).await;
+            let first = rows.ok().and_then(|mut rows| rows.pop()?.cells.pop());
+            assert_eq!(
+                first.map(|(_, cell)| cell),
+                number.map(Cell::Int),
+                "{sql:?}"
+            );
         }
         session.close().await;
         Ok(())

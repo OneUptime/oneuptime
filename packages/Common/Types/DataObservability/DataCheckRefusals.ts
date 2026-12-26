@@ -78,6 +78,17 @@ export const CustomSqlRefusal: {
   notARead: string;
   writes: string;
   dataverseNoWith: string;
+  unbalancedParentheses: string;
+  zeroCharacter: string;
+  backslash: string;
+  commentThatRuns: string;
+  commentInComment: string;
+  commentStart: string;
+  commentAfterSign: string;
+  lineEnd: string;
+  dollarQuote: string;
+  squareBracket: string;
+  noEnd: string;
 } = {
   noQuery: translationKey("Custom SQL needs a query."),
   tooLong: translationKey("Custom SQL is too long."),
@@ -86,6 +97,40 @@ export const CustomSqlRefusal: {
   writes: translationKey("Custom SQL may only read."),
   dataverseNoWith: translationKey(
     "Dataverse's SQL has no WITH: write the query as one SELECT, with a subquery where it needs one.",
+  ),
+  unbalancedParentheses: translationKey(
+    "Custom SQL has unbalanced parentheses.",
+  ),
+  // What databases do not all read alike.
+  zeroCharacter: translationKey(
+    "Take the zero character (NUL) out of the query: databases read it in two ways.",
+  ),
+  backslash: translationKey(
+    "Write a quote inside a text twice (''), not with a backslash before it: databases read a backslash in two ways.",
+  ),
+  commentThatRuns: translationKey(
+    "Take out the comment that begins with /*! or /*M!: some databases run what is in it.",
+  ),
+  commentInComment: translationKey(
+    "Take out the comment inside a comment: databases read it in two ways.",
+  ),
+  commentStart: translationKey(
+    "Begin a comment with -- and a blank: without the blank, or with # or //, databases read it in two ways.",
+  ),
+  commentAfterSign: translationKey(
+    "Begin a comment after a currency sign ($) or an unfinished number (5e) on a new line: databases read -- there in two ways.",
+  ),
+  lineEnd: translationKey(
+    "End each line with a line feed (LF or CR LF): databases read a carriage return (CR) alone in two ways.",
+  ),
+  dollarQuote: translationKey(
+    "Write a text between single quotes ('), not between dollar signs ($$).",
+  ),
+  squareBracket: translationKey(
+    "Close every square bracket, and leave quotes and comments out of them: databases read those in two ways.",
+  ),
+  noEnd: translationKey(
+    "The query holds a quote, a square bracket or a comment that does not end.",
   ),
 };
 

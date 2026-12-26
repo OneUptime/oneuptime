@@ -9,8 +9,8 @@
 
 use crate::data_observability::js::{is_falsy, js_string, js_trim};
 use ou_database_agent::statements::{
-    has_balanced_parens, holds_write_word, strip_sql_comments_and_literals_for_dialect,
-    SqlReadOnlyDialect,
+    beyond_one_select, has_balanced_parens, holds_write_word,
+    strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
 };
 use ou_db_pg::data_check_health::DBT_TEST_CHECK_TYPE;
 use ou_sandbox::js::regexp::JsRegExp;
@@ -433,6 +433,9 @@ pub fn check_custom_sql_for_dialect(
     if holds_write_word(without_strings) {
         return Err(CUSTOM_SQL_WRITES.to_string());
     }
+    if beyond_one_select(without_strings, dialect).is_some() {
+        return Err(CUSTOM_SQL_NOT_SINGLE_QUERY.to_string());
+    }
     Ok(sql)
 }
 
@@ -755,6 +758,37 @@ mod tests {
             ),
             Err(CUSTOM_SQL_UNBALANCED_PARENS.to_string())
         );
+        for (query, engine, judged) in [
+            (
+                "select 1 as a select 2 as b",
+                "mssql",
+                Err(CUSTOM_SQL_NOT_SINGLE_QUERY),
+            ),
+            (
+                "select 1 as a print 'a'",
+                "mssql",
+                Err(CUSTOM_SQL_NOT_SINGLE_QUERY),
+            ),
+            (
+                "select [update] from (select 5as [update]) as t",
+                "mssql",
+                Ok(()),
+            ),
+            (
+                "select $$drop; it's$$ from t -- set\r",
+                "postgresql",
+                Ok(()),
+            ),
+        ] {
+            assert_eq!(
+                judge(
+                    json!({"checkType": "Custom SQL", "customSql": query}),
+                    engine
+                ),
+                judged.map_err(str::to_string),
+                "{query}"
+            );
+        }
         // Dialect-specific smuggling payloads are caught by validate_data_check too.
         assert!(judge(
             json!({"checkType": "Custom SQL", "customSql": "SELECT 1 # '\n; DROP TABLE users; # '"}),

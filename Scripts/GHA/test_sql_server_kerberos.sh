@@ -2,7 +2,8 @@
 # Signs in to a real SQL Server the way a monitor set to Windows Integrated Authentication does
 # (#14533). It starts a Samba domain controller and a SQL Server that trusts its domain, each in
 # a container, and runs the probe's own test on this machine, with the keytab of an account of
-# that domain.
+# that domain. The same SQL Server then says how it reads the queries that a monitor sends it
+# (#18613).
 #
 # Needs docker, and what builds the probe with Kerberos: libkrb5-dev and libclang-dev.
 # .github/workflows/test.probe-sql-server-kerberos.yaml runs it.
@@ -124,7 +125,7 @@ sql() {
 wait_for "SQL Server" 180 sql "SELECT 1"
 wait_for "The domain's account" 60 sql "CREATE LOGIN [PROBETEST\\oneuptime-probe] FROM WINDOWS"
 
-echo "Signing in as PROBETEST\\oneuptime-probe"
+echo "Signing in as PROBETEST\\oneuptime-probe, and asking how SQL Server reads a query"
 cd "$root/rust"
 RUSTFLAGS="${RUSTFLAGS:-} --cfg ou_mssql_integrated_auth" \
   KRB5_CONFIG="$work/krb5.conf" \
@@ -132,7 +133,9 @@ RUSTFLAGS="${RUSTFLAGS:-} --cfg ou_mssql_integrated_auth" \
   KRB5CCNAME="FILE:$work/ticket" \
   OU_TEST_KERBEROS_SQL_SERVER="localhost:$port" \
   OU_TEST_KERBEROS_LOGIN='PROBETEST\oneuptime-probe' \
+  OU_TEST_MSSQL_URL="mssql://sa:$sa_password@127.0.0.1:$port" \
   cargo test --package ou-probe --lib -- \
-  windows_authentication_signs_in_as_the_probe_s_domain_account | tee "$work/test.log"
+  windows_authentication_signs_in_as_the_probe_s_domain_account \
+  sql_server_answers_one_select_and_nothing_is_written | tee "$work/test.log"
 # A test that is not there passes too, as none.
-grep -q "1 passed" "$work/test.log"
+grep -q "2 passed" "$work/test.log"

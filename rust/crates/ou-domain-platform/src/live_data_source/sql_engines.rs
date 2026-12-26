@@ -1808,9 +1808,13 @@ mod tests {
                 "SELECT * FROM orders WHERE note = 'a;b -- c' -- the first",
                 "/* Orders; all of them */ SELECT * FROM `orders`;",
                 "# Orders\nSELECT * FROM orders WHERE id = 1--0",
-                "WITH paid AS (SELECT * FROM orders) SELECT * FROM paid; -- done",
             ] {
                 assert_eq!(rows(sql).await?, order, "{sql}");
+            }
+            // MySQL knows `WITH` since version 8.
+            if database.number("SELECT VERSION() LIKE '5.%'").await? == 0 {
+                let with = "WITH paid AS (SELECT * FROM orders) SELECT * FROM paid; -- done";
+                assert_eq!(rows(with).await?, order);
             }
             for sql in [
                 "SHOW TABLES",
