@@ -25,8 +25,9 @@ use crate::leg::{Call, Leg, RingTime, Rung};
 use crate::rtp::{bridge_rtp_sessions, RtpSession};
 use crate::sip_message::{contains_sip_ctl, serialize_sip_request};
 use crate::sound::Sound;
-use crate::transport::{open_sip_transport, SipEndpointConfig, SipTransport};
+use crate::transport::{open_sip_transport, SipEndpointConfig, SipTransport, To};
 use crate::tts::TtsEngine;
+use crate::way::own_contact;
 use crate::GatewayError;
 
 /// How long the phone of a call that pages somebody rings, when the request does not say.
@@ -279,7 +280,7 @@ impl SipClient {
         let domain = self.endpoint.domain_or_host();
         let to_user = strip_non_sip_user_chars(to);
         let from_user = self.caller_user(from);
-        let own_address = format!("{}:{}", transport.local_address, transport.local_port);
+        transport.hears_new_connections();
         Call {
             calls: self.calls.clone(),
             timers: self.endpoint.timers,
@@ -290,7 +291,12 @@ impl SipClient {
             request_uri: format!("sip:{to_user}@{domain}"),
             from: format!("<sip:{from_user}@{domain}>;tag={}", random_tag()),
             to: format!("<sip:{to_user}@{domain}>"),
-            contact: format!("<sip:{from_user}@{own_address}>"),
+            contact: own_contact(
+                &from_user,
+                &transport.local_address,
+                transport.local_port,
+                transport.transport_name,
+            ),
             transport,
         }
     }
@@ -362,9 +368,11 @@ impl SipClient {
         );
         let from = format!("<sip:{from_user}@{domain}>;tag={}", random_tag());
         let to = format!("<{request_uri}>");
-        let contact = format!(
-            "<sip:{from_user}@{}:{}>",
-            transport.local_address, transport.local_port
+        let contact = own_contact(
+            from_user,
+            &transport.local_address,
+            transport.local_port,
+            transport.transport_name,
         );
         let pdu = serialize_sip_request(
             "OPTIONS",
@@ -384,7 +392,7 @@ impl SipClient {
 
         let limit = Duration::from_millis(js::timer_delay_ms(timeout_ms as f64));
         let response = transport
-            .ask(&pdu, &self.endpoint.timers, limit, |msg| {
+            .ask(To::System, &pdu, &self.endpoint.timers, limit, |msg| {
                 msg.is_response && msg.header("call-id") == Some(call_id.as_str())
             })
             .await?

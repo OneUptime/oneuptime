@@ -47,6 +47,7 @@ use crate::srtp::SipSrtpMode;
 use crate::transaction::{AnswersGiven, Repeats, RequestId, SipTimers};
 use crate::transport::{detect_local_ip, SipEndpointConfig};
 use crate::tts::TtsEngine;
+use crate::way::{own_contact, Way};
 use crate::webhook::{NoAnswer, Patience, Question, Report, Reports};
 use crate::GatewayError;
 
@@ -187,51 +188,6 @@ fn sip_scheme_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-/// Where a `sip:` or `sips:` (any case) that `text` starts with ends.
-fn scheme_at_start(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if !bytes.get(..3)?.eq_ignore_ascii_case(b"sip") {
-        return None;
-    }
-    match (bytes.get(3), bytes.get(4)) {
-        (Some(b's' | b'S'), Some(b':')) => Some(5),
-        (Some(b':'), _) => Some(4),
-        _ => None,
-    }
-}
-
-/// The URI a Contact or From names (`extractSipContactUri`): the one in
-/// angle brackets, else the first bare `sip:` or `sips:` URI.
-fn extract_sip_contact_uri(header_value: &str) -> String {
-    let raw = ou_config::js::trim(header_value);
-    // /<(sips?:[^>]+)>/i
-    for (index, _) in raw.match_indices('<') {
-        let inner = &raw[index + 1..];
-        let Some(scheme_end) = scheme_at_start(inner) else {
-            continue;
-        };
-        let rest = &inner[scheme_end..];
-        if let Some(close) = rest.find('>').filter(|close| *close > 0) {
-            return js::trim_string(&inner[..scheme_end + close]);
-        }
-    }
-    // /(sips?:[^\s;>]+)/i
-    for (index, _) in raw.char_indices() {
-        let rest = &raw[index..];
-        let Some(scheme_end) = scheme_at_start(rest) else {
-            continue;
-        };
-        let uri = &rest[scheme_end..];
-        let end = uri
-            .find(|ch: char| ch == ';' || ch == '>' || is_whitespace(ch))
-            .unwrap_or(uri.len());
-        if end > 0 {
-            return js::trim_string(&rest[..scheme_end + end]);
-        }
-    }
-    String::new()
-}
-
 /// An address without the `::ffff:` IPv4-mapped prefix.
 fn normalize_ip(raw: &str) -> String {
     let trimmed = ou_config::js::trim(raw);
@@ -289,6 +245,8 @@ enum PacketSender {
     Udp {
         inner: std::sync::Weak<InboundInner>,
         peer: SocketAddr,
+        /// The nearest station of the call's way, for what the gateway asks for inside a call.
+        station: Option<SocketAddr>,
     },
     Tcp(Arc<TcpConnection>),
 }
@@ -299,16 +257,45 @@ impl PacketSender {
         matches!(self, Self::Udp { .. })
     }
 
+    /// The same for what goes along `way`.
+    async fn along(&self, way: &Way) -> Self {
+        let mut sender = self.clone();
+        if let Self::Udp { station, .. } = &mut sender {
+            *station = way.station().await;
+        }
+        sender
+    }
+
     /// Sends, ignoring failures, as the Node.js gateway's `sendPacket` did.
     async fn send(&self, buf: &[u8]) {
+        self.send_once_more(buf, false).await;
+    }
+
+    /// Sends what was sent before. The nearest station may be out of reach, so it goes to where
+    /// the call came from as well.
+    async fn send_again(&self, buf: &[u8]) {
+        self.send_once_more(buf, true).await;
+    }
+
+    async fn send_once_more(&self, buf: &[u8], again: bool) {
         match self {
-            Self::Udp { inner, peer } => {
+            Self::Udp {
+                inner,
+                peer,
+                station,
+            } => {
                 let socket = inner
                     .upgrade()
                     .and_then(|inner| lock(&inner.udp_socket).clone());
-                if let Some(socket) = socket {
-                    let _ = socket.send_to(buf, peer).await;
+                let Some(socket) = socket else {
+                    return;
+                };
+                if let Some(station) = station.filter(|station| station != peer) {
+                    if socket.send_to(buf, station).await.is_ok() && !again {
+                        return;
+                    }
                 }
+                let _ = socket.send_to(buf, peer).await;
             }
             Self::Tcp(connection) => {
                 if connection.closed.load(Ordering::SeqCst) {
@@ -327,7 +314,8 @@ struct ActiveInboundDialog {
     call_id: String,
     from_header: String,
     to_header_with_tag: String,
-    remote_contact_uri: String,
+    /// The way to the caller.
+    way: Mutex<Way>,
     via_transport: &'static str,
     local_ip: String,
     local_sip_port: u16,
@@ -529,12 +517,15 @@ impl SipInboundServer {
                         break;
                     };
                     // Datagrams that are no SIP are ignored.
-                    let Ok(message) = parse_sip_message(buf.get(..len).unwrap_or_default()) else {
+                    let received = buf.get(..len).unwrap_or_default();
+                    let Ok(mut message) = parse_sip_message(received) else {
                         continue;
                     };
+                    message.came_from(peer);
                     let sender = PacketSender::Udp {
                         inner: Arc::downgrade(&inner),
                         peer,
+                        station: None,
                     };
                     let local_port = inner.udp_port.load(Ordering::SeqCst);
                     tokio::spawn(InboundInner::handle_sip_message(
@@ -650,7 +641,10 @@ impl Drop for SipInboundServer {
 /// A SIP request, and where its answers go.
 struct SipRequest {
     id: RequestId,
-    via: String,
+    /// The stations it came by: its answer takes the same way back.
+    vias: Vec<String>,
+    /// The proxies that want to stay on the way of a call.
+    record_routes: Vec<String>,
     from: String,
     to: String,
     call_id: String,
@@ -664,7 +658,8 @@ impl SipRequest {
         let text = |name: &str| header(name).unwrap_or_default().to_string();
         Self {
             id: RequestId::of(msg),
-            via: text("via"),
+            vias: msg.header_values("via").to_vec(),
+            record_routes: msg.header_values("record-route").to_vec(),
             from: text("from"),
             to: text("to"),
             call_id: header("call-id").map_or_else(|| Uuid::new_v4().to_string(), str::to_string),
@@ -699,13 +694,19 @@ impl SipRequest {
         extra: &[(&str, &str)],
         body: Option<&str>,
     ) -> Vec<u8> {
-        let mut headers = vec![
-            ("Via", self.via.as_str()),
+        let vias = self.vias.iter().map(|via| ("Via", via.as_str()));
+        let mut headers: Vec<(&str, &str)> = vias.collect();
+        // One that takes the call, or that says that the phone rings (RFC 3261, 12.1.1).
+        if (101..300).contains(&code) {
+            let proxies = self.record_routes.iter();
+            headers.extend(proxies.map(|proxy| ("Record-Route", proxy.as_str())));
+        }
+        headers.extend([
             ("From", self.from.as_str()),
             ("To", to),
             ("Call-ID", self.call_id.as_str()),
             ("CSeq", self.cseq.as_str()),
-        ];
+        ]);
         headers.extend_from_slice(extra);
         serialize_sip_response(code, reason, &headers, body)
     }
@@ -762,7 +763,8 @@ impl InboundInner {
                     break;
                 };
                 let local_port = inner.tcp_port.load(Ordering::SeqCst);
-                for message in messages {
+                for mut message in messages {
+                    message.came_from(peer);
                     tokio::spawn(Self::handle_sip_message(
                         Arc::clone(&inner),
                         message,
@@ -900,7 +902,11 @@ impl InboundInner {
         );
         self.given.keep(&request.id, &answer);
         drop(in_call);
-        if msg.method.as_deref() == Some("INVITE") {
+        let method = msg.method.as_deref().unwrap_or_default();
+        if matches!((method, reply.status.0), ("INVITE" | "UPDATE", 200)) {
+            lock(&dialog.way).follow(msg);
+        }
+        if method == "INVITE" {
             // The call goes on, also when this is never confirmed.
             let is_over = dialog.abort.cancelled();
             self.send_until_heard(&request.sender, &answer, request.invite(), is_over)
@@ -964,7 +970,7 @@ impl InboundInner {
                 () = is_heard.cancelled() => break true,
                 () = &mut or => break true,
                 () = &mut gives_up => break false,
-                () = repeats.due() => sender.send(message).await,
+                () = repeats.due() => sender.send_again(message).await,
             }
         };
         lock(&self.unheard).remove(&request);
@@ -1052,20 +1058,15 @@ impl InboundInner {
             .map(extract_sip_user)
             .find(|user| !user.is_empty())
             .unwrap_or_else(|| "unknown".to_string());
-        let remote_contact_uri = [msg.header("contact").unwrap_or_default(), from.as_str()]
-            .into_iter()
-            .map(extract_sip_contact_uri)
-            .find(|uri| !uri.is_empty())
-            .unwrap_or_else(|| format!("sip:{caller_user}@{peer_ip}"));
-
-        let contact = format!("<sip:{called_user}@{local_ip}:{local_sip_port}>");
+        let way = Way::of_invite(msg, format!("sip:{caller_user}@{peer_ip}"));
+        let contact = own_contact(&called_user, &local_ip, local_sip_port, transport);
         let (_, invite, _) = request.invite();
         let hung_up = CancellationToken::new();
         let dialog = Arc::new(ActiveInboundDialog {
             call_id: call_id.clone(),
             from_header: from.clone(),
             to_header_with_tag: to_with_tag.clone(),
-            remote_contact_uri,
+            way: Mutex::new(way),
             via_transport: transport,
             local_ip: local_ip.clone(),
             local_sip_port,
@@ -1439,21 +1440,20 @@ impl InboundInner {
             random_branch()
         );
         let cseq = format!("{number} BYE");
-        let bye = serialize_sip_request(
-            "BYE",
-            &dialog.remote_contact_uri,
-            &[
-                ("Via", &via),
-                ("Max-Forwards", "70"),
-                ("From", &dialog.to_header_with_tag),
-                ("To", &dialog.from_header),
-                ("Call-ID", &dialog.call_id),
-                ("CSeq", &cseq),
-            ],
-            None,
-        );
+        let way = lock(&dialog.way).clone();
+        let (request_uri, routes) = way.head();
+        let mut headers = vec![("Via", via.as_str()), ("Max-Forwards", "70")];
+        headers.extend(routes.iter().map(|route| ("Route", route.as_str())));
+        headers.extend([
+            ("From", dialog.to_header_with_tag.as_str()),
+            ("To", &dialog.from_header),
+            ("Call-ID", &dialog.call_id),
+            ("CSeq", &cseq),
+        ]);
+        let bye = serialize_sip_request("BYE", &request_uri, &headers, None);
         let request = (dialog.call_id.clone(), number, "BYE");
-        self.send_until_heard(&dialog.sender, &bye, request, dialog.hung_up.cancelled())
+        let sender = dialog.sender.along(&way).await;
+        self.send_until_heard(&sender, &bye, request, dialog.hung_up.cancelled())
             .await;
     }
 }
@@ -1472,16 +1472,6 @@ mod tests {
         assert_eq!(extract_sip_user("SIP:Bob@x"), "Bob");
         assert_eq!(extract_sip_user("sip:alice;x@host"), "");
         assert_eq!(extract_sip_user("invalid"), "");
-        assert_eq!(
-            extract_sip_contact_uri("\"A\" <sip:a@10.0.0.1:5060;transport=tcp>;expires=60"),
-            "sip:a@10.0.0.1:5060;transport=tcp"
-        );
-        assert_eq!(
-            extract_sip_contact_uri("sip:a@10.0.0.1;tag=x"),
-            "sip:a@10.0.0.1"
-        );
-        assert_eq!(extract_sip_contact_uri("<mailto:a@b> sips:z@q"), "sips:z@q");
-        assert_eq!(extract_sip_contact_uri("nothing"), "");
         assert_eq!(normalize_ip("::ffff:10.0.0.1"), "10.0.0.1");
         assert_eq!(
             SipInboundTransportMode::parse_lenient("udp"),

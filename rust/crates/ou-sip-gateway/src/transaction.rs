@@ -87,7 +87,13 @@ pub(crate) struct RequestId(String);
 impl RequestId {
     pub(crate) fn of(request: &SipMessage) -> Self {
         let part = |name: &str| request.header(name).unwrap_or_default();
-        Self([part("via"), part("call-id"), part("cseq")].join("\n"))
+        // Without what was noted in it on its arrival: it may come from another port again.
+        let is_noted = |part: &&str| {
+            let name = part.trim().split('=').next().unwrap_or_default();
+            name.eq_ignore_ascii_case("received") || name.eq_ignore_ascii_case("rport")
+        };
+        let via: Vec<&str> = part("via").split(';').filter(|it| !is_noted(it)).collect();
+        Self([&via.join(";"), part("call-id"), part("cseq")].join("\n"))
     }
 }
 

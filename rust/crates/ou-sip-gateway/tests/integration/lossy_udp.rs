@@ -16,7 +16,7 @@ use ou_sip_gateway::registrar::{SipRegistrar, SipRegistrarConfig};
 use ou_sip_gateway::rtp::RtpSession;
 use ou_sip_gateway::server::{GatewayServerConfig, SipVoiceGatewayServer};
 use ou_sip_gateway::sip_message::{extract_tag_from_header, SipMessage};
-use ou_sip_gateway::transport::SipTransportKind;
+use ou_sip_gateway::transport::{SipEndpointConfig, SipTransportKind};
 use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -318,6 +318,16 @@ pub(super) async fn answering(
     oneuptime: &HttpRecorder,
     port: Option<u16>,
 ) -> Result<(SipInboundServer, SocketAddr), TestError> {
+    calling_by(system.endpoint(), oneuptime, port).await
+}
+
+/// The same for a gateway that places its calls with `endpoint`.
+pub(super) async fn calling_by(
+    endpoint: SipEndpointConfig,
+    oneuptime: &HttpRecorder,
+    port: Option<u16>,
+) -> Result<(SipInboundServer, SocketAddr), TestError> {
+    let is_udp = endpoint.transport == SipTransportKind::Udp;
     let gateway = SipInboundServer::new(SipInboundServerConfig {
         listen_host: Some("127.0.0.1".to_string()),
         listen_port: 0,
@@ -326,7 +336,7 @@ pub(super) async fn answering(
         allowed_ips: Vec::new(),
         incoming_call_webhook_url: format!("{}/voice", oneuptime.base_url),
         gateway_secret: None,
-        outbound_sip: Some(system.endpoint()),
+        outbound_sip: Some(endpoint),
         rtp_port_min: port.map(f64::from),
         rtp_port_max: port.map(f64::from),
         srtp_mode: None,
@@ -334,7 +344,6 @@ pub(super) async fn answering(
         tts: voice(),
     });
     let (over_udp, over_tcp) = gateway.start().await?;
-    let is_udp = system.endpoint().transport == SipTransportKind::Udp;
     let port = if is_udp { over_udp } else { over_tcp };
     Ok((gateway, SocketAddr::from(([127, 0, 0, 1], port))))
 }

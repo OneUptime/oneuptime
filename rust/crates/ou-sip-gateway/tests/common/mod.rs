@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 
 use ou_sip_gateway::sip_message::{serialize_sip_request, serialize_sip_response, SipMessage};
 
+pub mod proxy;
 pub mod telephone_system;
 
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;
@@ -225,8 +226,8 @@ pub fn port_of(socket: &UdpSocket) -> Result<u16, TestError> {
     Ok(socket.local_addr()?.port())
 }
 
-/// A response to `request` that copies its Via, From, Call-ID and CSeq, with
-/// `to` as its To.
+/// A response to `request` that copies its Via, Record-Route, From, Call-ID and
+/// CSeq, with `to` as its To.
 pub fn reply(
     request: &SipMessage,
     code: u16,
@@ -235,13 +236,17 @@ pub fn reply(
     extra: &[(&str, &str)],
     body: Option<&str>,
 ) -> Vec<u8> {
-    let mut headers: Vec<(&str, &str)> = vec![
-        ("Via", request.header("via").unwrap_or_default()),
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for (name, copied) in [("Via", "via"), ("Record-Route", "record-route")] {
+        let values = request.header_values(copied).iter();
+        headers.extend(values.map(|value| (name, value.as_str())));
+    }
+    headers.extend([
         ("From", request.header("from").unwrap_or_default()),
         ("To", to),
         ("Call-ID", request.header("call-id").unwrap_or_default()),
         ("CSeq", request.header("cseq").unwrap_or_default()),
-    ];
+    ]);
     headers.extend_from_slice(extra);
     serialize_sip_response(code, reason, &headers, body)
 }
