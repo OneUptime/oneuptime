@@ -734,7 +734,7 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 :::
 
 :::details 探測器在無法連到 OneUptime 時啟動
-它會持續嘗試，並在 OneUptime 回應後立即連線：第一次失敗後 30 秒，之後每次失敗後等待時間加倍，最長每 5 分鐘一次。每次失敗都會記錄出了什麼問題以及探測器何時再試，以 `Failed to register probe` 開頭。在它連線之前，`/status/ready` 會回應它尚未註冊。
+它會持續嘗試，並在 OneUptime 回應後立即連線：第一次失敗後 30 秒，之後約每分鐘一次。每次失敗都會記錄出了什麼問題以及探測器何時再試，以 `Failed to register probe` 開頭。在它連線之前，`/status/ready` 會回應它尚未註冊。
 :::
 
 :::details 主機重新啟動後，探測器顯示為已中斷

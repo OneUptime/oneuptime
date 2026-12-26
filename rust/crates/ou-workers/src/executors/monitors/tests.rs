@@ -3,7 +3,7 @@ use super::template_sync::*;
 use super::*;
 use crate::executors::support::AutoImportRuleMonitors;
 use crate::receiving_coverage::{
-    gaps_from_periods, get_receiving_window_start, with_loss_gaps, IngestLossPeriod,
+    gaps_from_periods, get_receiving_window_start, with_loss_gaps, ComesBack, IngestLossPeriod,
     ReceivingCoverage, ReceivingPeriod,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -701,6 +701,78 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     Ok(())
 }
 
+/// A probe that was started while OneUptime was away registers once its pause is over: within two
+/// minutes from 18.8 on, and within six in the releases before (#18698). One that was silent before
+/// is not waited for.
+#[tokio::test]
+async fn live_pg_a_probe_started_in_an_outage_has_the_time_to_register(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let project = project_id.to_string();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project,
+        "Project",
+        json!({ "_id": project_id, "name": "Acme" }),
+    )
+    .await?;
+    let probes = [
+        ("new", Some("18.8.0")),
+        ("old", Some("18.7.6")),
+        ("says no release", None),
+        ("silent before", Some("18.7.6")),
+    ];
+    for (name, release) in probes {
+        let row = json!({
+            "_id": Uuid::new_v4(), "projectId": project_id, "key": name, "name": name,
+            "slug": name, "probeVersion": "1.0.0", "reportedVersion": release,
+        });
+        crate::test_helpers::seed_row(&pool, &project, "Probe", row).await?;
+    }
+    let deps = crate::test_helpers::test_deps(pool.clone());
+    crate::test_helpers::has_been_up(&deps).await?;
+
+    // How long OneUptime is back after twenty minutes away, and who is called disconnected.
+    for (back_for, disconnected) in [
+        (100, vec!["silent before"]),
+        (320, vec!["new", "silent before"]),
+        (380, vec!["new", "old", "says no release", "silent before"]),
+    ] {
+        let now = Utc::now();
+        let ago = |seconds: i64| now - ChronoDuration::seconds(seconds);
+        let left_at = back_for + 20 * 60;
+        sqlx::query(
+            r#"WITH "gone" AS (DELETE FROM "InstanceReceivingPeriod")
+               INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
+               VALUES ($1, $2, 1), ($3, $4, 1)"#,
+        )
+        .bind(ago(left_at + 3_600))
+        .bind(ago(left_at))
+        .bind(ago(back_for))
+        .bind(now)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "Probe" SET "connectionStatus" = 'connected',
+                      "lastAlive" = CASE "name" WHEN 'silent before' THEN $1::timestamptz
+                                                 ELSE $2::timestamptz END"#,
+        )
+        .bind(ago(left_at + 600))
+        .bind(ago(left_at + 30))
+        .execute(&pool)
+        .await?;
+        update_probe_connection_status(&deps, &JobDeadline::none()).await?;
+        let found: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Probe" WHERE "connectionStatus" = 'disconnected' ORDER BY "name""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(found, disconnected, "{back_for} seconds after");
+    }
+    Ok(())
+}
+
 /// A person's roll-out reads its template while a failed payment of the project is tried again,
 /// and no more once the plan's subscription or the metered one has ended (#17243).
 #[tokio::test]
@@ -1388,7 +1460,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await?;
     let coverage = ReceivingCoverage::new(pool.clone());
     let live_cutoff = coverage
-        .get_heartbeat_cutoff(PROBE_OFFLINE_AFTER_MINUTES, now)
+        .get_heartbeat_cutoff(PROBE_OFFLINE_AFTER_MINUTES, now, ComesBack::SOON)
         .await?;
     assert!(live_cutoff < now);
 

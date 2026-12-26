@@ -961,6 +961,7 @@ impl MonitorSweepEvaluationJob {
                     "onlyCheckRequestReceivedAt": true,
                     "requestReceivedAt": received_at,
                     "hostname": hostname,
+                    "agentVersion": payload.and_then(|p| p.get("agentVersion")),
                     "timeNow": time_now,
                 });
                 settle(

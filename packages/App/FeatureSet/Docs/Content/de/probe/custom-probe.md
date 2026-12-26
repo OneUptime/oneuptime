@@ -734,7 +734,7 @@ Gehört die ID zu einer Sonde, der Schlüssel aber nicht zu ihr, sagt das auch d
 :::
 
 :::details Die Sonde wurde gestartet, während OneUptime nicht erreichbar war
-Sie versucht es weiter und verbindet sich, sobald OneUptime antwortet: 30 Sekunden nach dem ersten Fehlschlag, danach jeweils doppelt so lange, bis zu alle 5 Minuten. Jeder Fehlschlag wird mit dem, was schiefging, und dem Zeitpunkt des nächsten Versuchs protokolliert, beginnend mit `Failed to register probe`. Bis sie verbunden ist, antwortet `/status/ready`, dass sie noch nicht registriert ist.
+Sie versucht es weiter und verbindet sich, sobald OneUptime antwortet: 30 Sekunden nach dem ersten Fehlschlag, danach etwa einmal pro Minute. Jeder Fehlschlag wird mit dem, was schiefging, und dem Zeitpunkt des nächsten Versuchs protokolliert, beginnend mit `Failed to register probe`. Bis sie verbunden ist, antwortet `/status/ready`, dass sie noch nicht registriert ist.
 :::
 
 :::details Die Sonde steht nach einem Neustart ihres Hosts auf Getrennt

@@ -27,13 +27,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod comes_back;
+
+pub use comes_back::ComesBack;
+
 /// How often every ingress process records a receiving heartbeat (30 s).
 pub const RECEIVING_HEARTBEAT_INTERVAL_MS: i64 = 30_000;
 
 /// Silence in the receiving ledger longer than this means OneUptime stopped receiving (90 s).
 pub const RECEIVING_GAP_THRESHOLD_MS: i64 = 90_000;
 
-/// Post-recovery reconnect grace window for agents/collectors to flush retries (2 min).
+/// Post-recovery reconnect grace window for agents/collectors to flush retries (2 min). Who needs
+/// longer to come back is waited for by its own time ([`ComesBack`]).
 pub const RECONNECT_GRACE_MS: i64 = 2 * 60_000;
 
 /// Maximum duration an unclosed gap (or stuck running job) is trusted (1 hour). A record that is
@@ -133,6 +138,49 @@ pub struct MeasuredSilence {
     pub receiving_minutes: i64,
     /// Whole minutes subtracted because OneUptime was not receiving.
     pub not_receiving_minutes: i64,
+    /// `receiving_minutes` up to when OneUptime was back from an outage, while the next report may
+    /// still come ([`ComesBack`]). `None` once it had the time.
+    pub minutes_before_outage: Option<i64>,
+}
+
+/// The whole minutes from `from` to `to`.
+fn minutes_between(from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
+    (to.timestamp_millis() - from.timestamp_millis()) / 60_000
+}
+
+impl MeasuredSilence {
+    /// The silence from `last_heard_at` to `now` of somebody who `comes_back` like this and is
+    /// silent once nothing came for `window`. OneUptime was not receiving in the `gaps`.
+    fn beside(
+        gaps: &[ReceivingGap],
+        last_heard_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        window: ChronoDuration,
+        comes_back: ComesBack,
+    ) -> Self {
+        let wall_minutes = minutes_between(last_heard_at, now);
+        let receiving_until = |until| get_receiving_ms(gaps, last_heard_at, until) / 60_000;
+        let receiving_minutes = receiving_until(now).min(wall_minutes);
+        Self {
+            wall_minutes,
+            receiving_minutes,
+            not_receiving_minutes: wall_minutes - receiving_minutes,
+            minutes_before_outage: comes_back
+                .waited_for_since(gaps, last_heard_at, now, window)
+                .map(receiving_until),
+        }
+    }
+
+    /// Whether it is too long, as `is_too_long` says of whole minutes. `None` while nobody can
+    /// know: it is so by the time since an outage of OneUptime alone, and the next report may still
+    /// come.
+    pub fn is_silent(&self, is_too_long: impl Fn(i64) -> bool) -> Option<bool> {
+        let is_silent = is_too_long(self.receiving_minutes);
+        let is_known = self
+            .minutes_before_outage
+            .is_none_or(|minutes| is_too_long(minutes) == is_silent);
+        is_known.then_some(is_silent)
+    }
 }
 
 // ============================================================================
@@ -808,29 +856,6 @@ impl ReceivingCoverage {
         Ok(clip_gaps(&ledger_gaps, starts_at, ends_at))
     }
 
-    /// How many milliseconds of `[from, to)` OneUptime was receiving.
-    pub async fn get_receiving_ms(
-        &self,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> Result<i64, sqlx::Error> {
-        let gaps = self.get_gaps(from, to, now).await?;
-        Ok(get_receiving_ms(&gaps, from, to))
-    }
-
-    /// Whole receiving minutes between `from` and `to` (order-independent,
-    /// truncated like `minutes_between`).
-    pub async fn get_receiving_minutes(
-        &self,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> Result<i64, sqlx::Error> {
-        let (start, end) = if from <= to { (from, to) } else { (to, from) };
-        Ok(self.get_receiving_ms(start, end, now).await? / 60_000)
-    }
-
     /// Instant before which a resource has been silent for at least
     /// `silence_in_minutes` of receiving time (`ReceivingCoverage.getSilenceCutoff`).
     pub async fn get_silence_cutoff(
@@ -847,17 +872,28 @@ impl ReceivingCoverage {
 
     /// [`Self::get_silence_cutoff`] for what is written down as it comes in, as the heartbeats
     /// of probes, Runners and AI agents are. They wait in no queue, so one that is behind
-    /// explains nothing of their silence.
+    /// explains nothing of their silence. After an outage the cutoff stays where it was as that
+    /// began, until the next heartbeat of who `comes_back` like this had the time to come.
     pub async fn get_heartbeat_cutoff(
         &self,
         silence_in_minutes: i64,
         now: DateTime<Utc>,
+        comes_back: ComesBack,
     ) -> Result<DateTime<Utc>, sqlx::Error> {
-        let receiving_ms = silence_in_minutes.max(0) * 60_000;
+        let window = ChronoDuration::minutes(silence_in_minutes.max(0));
+        let receiving_ms = window.num_milliseconds();
         let starts_at =
             now - ChronoDuration::milliseconds(receiving_ms + MAX_RECEIVING_LOOKBACK_EXTENSION_MS);
         let gaps = self.get_ledger_gaps(starts_at, now, now).await?;
-        Ok(get_receiving_window_start(&gaps, now, receiving_ms, None))
+        let counts_until = comes_back
+            .waited_for_since(&gaps, starts_at, now, window)
+            .unwrap_or(now);
+        Ok(get_receiving_window_start(
+            &gaps,
+            counts_until,
+            receiving_ms,
+            None,
+        ))
     }
 
     /// Whether something that a server had received by `at` still waits to be stored.
@@ -1039,7 +1075,8 @@ impl ReceivingCoverage {
 pub struct ReceivingSilence;
 
 impl ReceivingSilence {
-    /// Measures silence between `last_heard_at` and `now` against `threshold_in_minutes`.
+    /// Measures silence between `last_heard_at` and `now` against `threshold_in_minutes`, of
+    /// somebody who `comes_back` like this after an outage of OneUptime.
     ///
     /// Fast path: when wall-clock silence is already strictly below `threshold_in_minutes`,
     /// no gap can increase it, so `coverage` is not queried.
@@ -1048,23 +1085,17 @@ impl ReceivingSilence {
         last_heard_at: DateTime<Utc>,
         now: DateTime<Utc>,
         threshold_in_minutes: f64,
+        comes_back: ComesBack,
     ) -> Result<MeasuredSilence, sqlx::Error> {
-        let wall_minutes =
-            (now.timestamp_millis() - last_heard_at.timestamp_millis()).abs() / 60_000;
-
-        let is_long = wall_minutes as f64 >= threshold_in_minutes;
-        let receiving_minutes = match coverage.filter(|_| is_long) {
-            Some(coverage) => coverage
-                .get_receiving_minutes(last_heard_at, now, now)
-                .await?
-                .min(wall_minutes),
-            None => wall_minutes,
+        let (from, to) = (last_heard_at.min(now), last_heard_at.max(now));
+        let is_long = minutes_between(from, to) as f64 >= threshold_in_minutes;
+        let gaps = match coverage.filter(|_| is_long) {
+            Some(coverage) => coverage.get_gaps(from, to, now).await?,
+            None => Vec::new(),
         };
-        Ok(MeasuredSilence {
-            wall_minutes,
-            receiving_minutes,
-            not_receiving_minutes: wall_minutes - receiving_minutes,
-        })
+        // More than a year is as good as one here.
+        let window = ChronoDuration::minutes(threshold_in_minutes.clamp(0.0, 525_600.0) as i64);
+        Ok(MeasuredSilence::beside(&gaps, from, to, window, comes_back))
     }
 
     /// Formats the root-cause sentence matching Node's `ReceivingSilence.describe`.
@@ -1118,8 +1149,14 @@ mod tests {
             for _ in 0..2 {
                 let since = coverage.get_silence_cutoff(5, now).await;
                 assert!(since.is_err(), "{table}: {since:?}");
-                let silence =
-                    ReceivingSilence::measure(Some(&coverage), three_hours_ago, now, 5.0).await;
+                let silence = ReceivingSilence::measure(
+                    Some(&coverage),
+                    three_hours_ago,
+                    now,
+                    5.0,
+                    ComesBack::SOON,
+                );
+                let silence = silence.await;
                 assert!(silence.is_err(), "{table}: {silence:?}");
             }
             let back = format!(r#"ALTER TABLE "Away" RENAME TO "{table}""#);
@@ -1248,6 +1285,7 @@ mod tests {
             wall_minutes: 25,
             receiving_minutes: 25,
             not_receiving_minutes: 0,
+            minutes_before_outage: None,
         };
         assert_eq!(
             ReceivingSilence::describe(&plain, "received", "requests"),
@@ -1257,6 +1295,7 @@ mod tests {
             wall_minutes: 25,
             receiving_minutes: 13,
             not_receiving_minutes: 12,
+            minutes_before_outage: None,
         };
         assert_eq!(
             ReceivingSilence::describe(&with_gap, "received", "requests"),

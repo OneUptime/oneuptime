@@ -193,6 +193,7 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "rust/crates/ou-workers/src/executors/code_fix_queue.rs": (
             "CodeRepository.mintedTokenRefusedAt",
         ),
+        "rust/crates/ou-workers/src/executors/monitors/probe_status.rs": ("Probe.reportedVersion",),
         "rust/crates/ou-workers/src/executors/probe_major_release.rs": ("Probe.*",),
     },
     "it is told on purpose, by the record that keeps it for its readers": {

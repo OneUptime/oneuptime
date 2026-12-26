@@ -17,6 +17,13 @@ flowchart TB
     grace --> again["Empfang"]
 ```
 
+Manche brauchen länger als diese 2 Minuten, bis sie sich wieder melden. OneUptime wartet auf sie, bevor sie als still gelten:
+
+- Ein Infrastruktur-Agent aus einer Version vor 18.8.0 wartet womöglich 5 Minuten, bevor er es erneut versucht. Sein Server gilt frühestens 6 Minuten, nachdem OneUptime wieder empfängt, als offline. Dasselbe gilt für eine Sonde aus einer solchen Version, die während der Lücke gestartet wurde.
+- Ein Cronjob, oder was sonst nach einem Zeitplan sendet, sendet nichts zweimal. Was er während der Lücke gesendet hat, ist verloren, und das Nächste kommt, wenn es an der Zeit ist. Monitore für eingehende Anfragen und eingehende E-Mails warten darauf noch einmal so lange, wie bei der Rückkehr von OneUptime schon nichts gekommen war, aber nicht länger als die Minuten in ihren Kriterien und höchstens eine Stunde.
+
+Auf das, was schon vor der Lücke zu lange still war, wird nicht gewartet.
+
 Ein Neustart, der weniger als 90 Sekunden dauert, ist keine Lücke: Collectors senden erneut, was sie nicht zustellen konnten.
 
 ## Was sich in dieser Zeit ändert

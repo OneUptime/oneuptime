@@ -68,7 +68,8 @@ macro_rules! silent_servers {
 const PAGE_SQL: &str = concat!(
     r#"SELECT m."_id", m."projectId", m."monitorSteps", m."serverMonitorRequestReceivedAt",
            m."createdAt", m."serverMonitorResponse"->'requestReceivedAt' AS "reportedAt",
-           m."serverMonitorResponse"->>'hostname' AS "hostname""#,
+           m."serverMonitorResponse"->>'hostname' AS "hostname",
+           m."serverMonitorResponse"->>'agentVersion' AS "agentVersion""#,
     silent_servers!(),
     r#" ORDER BY m."_id" ASC LIMIT $6"#
 );
@@ -91,6 +92,8 @@ struct SilentServer {
     reported_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     hostname: Option<String>,
+    /// The release of its agent, which says how soon it reports again after an outage.
+    agent_version: Option<String>,
 }
 
 impl SilentServer {
@@ -104,6 +107,7 @@ impl SilentServer {
             reported_at: parse_optional_timestamp(reported_at.as_ref()),
             created_at: row.try_get("createdAt")?,
             hostname: row.try_get("hostname")?,
+            agent_version: row.try_get("agentVersion")?,
         })
     }
 
@@ -120,6 +124,7 @@ impl SilentServer {
             "onlyCheckRequestReceivedAt": true,
             "requestReceivedAt": iso_time(last_heard_of),
             "hostname": self.hostname.as_deref().unwrap_or_default(),
+            "agentVersion": self.agent_version,
             "timeNow": iso_time(now),
         })
     }

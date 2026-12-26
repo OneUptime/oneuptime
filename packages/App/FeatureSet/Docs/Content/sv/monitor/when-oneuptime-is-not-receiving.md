@@ -17,6 +17,13 @@ flowchart TB
     grace --> again["Tar emot"]
 ```
 
+Några behöver längre tid än dessa 2 minuter för att rapportera igen, så OneUptime väntar på dem innan de räknas som tysta:
+
+- En infrastrukturagent från en version före 18.8.0 kan göra en paus på 5 minuter innan den försöker igen. Dess server räknas som offline tidigast 6 minuter efter att OneUptime tar emot igen. Detsamma gäller en sond från en sådan version som startades under avbrottet.
+- Ett cron-jobb, eller något annat som skickar enligt ett schema, skickar inget två gånger. Det som skickades under avbrottet är förlorat, och nästa kommer när det är dags. Monitorer för inkommande förfrågningar och inkommande e-post väntar på det lika länge till som inget hade kommit när OneUptime var tillbaka, men inte längre än minuterna i sina kriterier, och högst en timme.
+
+Det som redan hade varit tyst för länge före avbrottet väntar OneUptime inte på.
+
 En omstart som tar mindre än 90 sekunder är inget avbrott: collectors skickar igen det de inte kunde leverera.
 
 ## Vad som ändras under den tiden

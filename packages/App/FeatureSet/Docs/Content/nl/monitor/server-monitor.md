@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Bij het starten controleert de agent de geheime sleutel bij OneUptime en stuurt hij direct zijn eerste rapport. Zolang hij OneUptime niet bereikt, blijft hij het proberen: opnieuw na 5 seconden, daarna telkens na twee keer zo lang, tot elke 5 minuten.
+Bij het starten controleert de agent de geheime sleutel bij OneUptime en stuurt hij direct zijn eerste rapport. Zolang hij OneUptime niet bereikt, blijft hij het proberen: opnieuw na 5 seconden, daarna telkens na twee keer zo lang, tot ongeveer één keer per minuut.
 
 ### Controleren of hij rapporteert
 

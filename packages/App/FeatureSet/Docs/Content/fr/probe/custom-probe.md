@@ -734,7 +734,7 @@ Quand l'ID est celui d'une sonde mais que la clé n'est pas la sienne, la page d
 :::
 
 :::details La sonde a démarré alors que OneUptime était injoignable
-Elle continue d'essayer, et se connecte dès que OneUptime répond : 30 secondes après le premier échec, puis deux fois plus longtemps après chacun, jusqu'à toutes les 5 minutes. Chaque échec est journalisé avec ce qui s'est mal passé et le moment où la sonde réessaie, en commençant par `Failed to register probe`. Tant qu'elle n'est pas connectée, `/status/ready` répond qu'elle n'est pas encore enregistrée.
+Elle continue d'essayer, et se connecte dès que OneUptime répond : 30 secondes après le premier échec, puis environ une fois par minute. Chaque échec est journalisé avec ce qui s'est mal passé et le moment où la sonde réessaie, en commençant par `Failed to register probe`. Tant qu'elle n'est pas connectée, `/status/ready` répond qu'elle n'est pas encore enregistrée.
 :::
 
 :::details La sonde est déconnectée après le redémarrage de son hôte

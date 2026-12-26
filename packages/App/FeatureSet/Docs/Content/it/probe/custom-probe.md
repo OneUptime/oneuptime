@@ -734,7 +734,7 @@ Quando l'ID è quello di una sonda e la chiave non è la sua, lo dice anche la p
 :::
 
 :::details La sonda si è avviata mentre OneUptime non era raggiungibile
-Continua a riprovare, e si connette appena OneUptime risponde: 30 secondi dopo il primo errore, poi il doppio del tempo dopo ciascuno, fino a una volta ogni 5 minuti. Ogni errore viene registrato con cosa è andato storto e quando la sonda riproverà, in una riga che inizia con `Failed to register probe`. Finché non si connette, `/status/ready` risponde che non è ancora registrata.
+Continua a riprovare, e si connette appena OneUptime risponde: 30 secondi dopo il primo errore, poi circa una volta al minuto. Ogni errore viene registrato con cosa è andato storto e quando la sonda riproverà, in una riga che inizia con `Failed to register probe`. Finché non si connette, `/status/ready` risponde che non è ancora registrata.
 :::
 
 :::details La sonda resta disconnessa dopo il riavvio del suo host
