@@ -57,7 +57,10 @@ pub const DEFAULT_SHIP_BATCH_SIZE: usize = 1000;
 pub const MAX_SHIP_BATCH_SIZE: usize = 5000;
 
 /// Sentinels for non-workload capacity.
-const SENTINEL_NAMES: &[&str] = &["__idle__", "__unallocated__"];
+/// What an engine calls the cost of what no workload asked for.
+const IDLE: &str = "__idle__";
+
+const SENTINEL_NAMES: &[&str] = &[IDLE, "__unallocated__"];
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
@@ -95,7 +98,7 @@ pub struct K8sCostConfig {
     pub poll_interval_seconds: u64,
     /// Settle delay after window close in seconds (default 120).
     pub engine_settle_seconds: i64,
-    /// Closed windows to look back on startup (default 2).
+    /// How many windows that closed before the start are read (default 2, 0 for none).
     pub lookback_windows: i64,
     /// Include `__idle__` allocation rows (default `true`).
     pub include_idle: bool,
@@ -204,7 +207,7 @@ impl K8sCostConfig {
         let lookback_windows = env
             .get_non_empty("LOOKBACK_WINDOWS")
             .and_then(|s| s.parse::<i64>().ok())
-            .filter(|&v| v > 0)
+            .filter(|&v| v >= 0)
             .unwrap_or(2);
         let include_idle = env
             .get_non_empty("INCLUDE_IDLE")

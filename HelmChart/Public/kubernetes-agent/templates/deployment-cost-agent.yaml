@@ -106,12 +106,13 @@ spec:
               value: {{ .Values.cost.agent.windowSeconds | default 3600 | quote }}
             - name: POLL_INTERVAL_SECONDS
               value: {{ .Values.cost.agent.pollIntervalSeconds | default 300 | quote }}
+            {{- /* `default` takes 0 and false for "not set". */}}
             - name: ENGINE_SETTLE_SECONDS
-              value: {{ .Values.cost.agent.engineSettleSeconds | default 120 | quote }}
+              value: {{ ternary 120 .Values.cost.agent.engineSettleSeconds (kindIs "invalid" .Values.cost.agent.engineSettleSeconds) | quote }}
             - name: LOOKBACK_WINDOWS
-              value: {{ .Values.cost.agent.lookbackWindows | default 2 | quote }}
+              value: {{ ternary 2 .Values.cost.agent.lookbackWindows (kindIs "invalid" .Values.cost.agent.lookbackWindows) | quote }}
             - name: INCLUDE_IDLE
-              value: {{ .Values.cost.agent.includeIdle | default true | quote }}
+              value: {{ ne (toString .Values.cost.agent.includeIdle) "false" | quote }}
             - name: COST_CURRENCY
               value: {{ .Values.cost.agent.currency | default "USD" | quote }}
             - name: HEALTH_PORT
