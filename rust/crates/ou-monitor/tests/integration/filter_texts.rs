@@ -203,6 +203,64 @@ fn is_as_node_says(ours: &Value, node: &Value, quotes_content: bool) -> bool {
     text == node_text && (node["sentence"].is_null() || node["sentence"] == ours["messageSentence"])
 }
 
+/// Only profiles of one unit add up to a share. A monitor that reads every kind of profile judges
+/// one of them then, and says which.
+#[tokio::test]
+async fn a_share_is_told_with_the_kind_of_profile_that_it_is_of() -> TestResult {
+    let not_met = "(expected to be greater than 50).";
+    for (read, left_out, kind, was) in [
+        (
+            json!(["cpu", "process_cpu"]),
+            json!([]),
+            "CPU time",
+            "\"render\" was 45% of the window's CPU time (800 samples).",
+        ),
+        (
+            json!(["inuse_space"]),
+            json!(["cpu", "goroutine"]),
+            "memory in use",
+            "\"render\" was 45% of the window's memory in use (800 samples). In another unit, so \
+             left out: CPU time, goroutines.",
+        ),
+        // One kind, in nanoseconds from an SDK and as a number of samples from eBPF.
+        (
+            json!(["cpu"]),
+            json!(["samples"]),
+            "CPU time",
+            "\"render\" was 45% of the window's CPU time (800 samples). In another unit, so left \
+             out: \"samples\".",
+        ),
+        (
+            json!(["alloc_objects", "goroutine"]),
+            json!([]),
+            "alloc_objects, goroutines",
+            "\"render\" was 45% of the window's \"alloc_objects\", goroutines (800 samples).",
+        ),
+    ] {
+        let check = json!({
+            "monitorType": "Profiles",
+            "check": { "profileCount": 9, "functionShare": {
+                "functionName": "render", "sharePercent": 45, "windowSampleCount": 800,
+                "profileTypes": read, "leftOutProfileTypes": left_out,
+            } },
+        });
+        let above = |threshold: u32| {
+            json!({
+                "checkOn": "Function Share (in %)", "filterType": "Greater Than",
+                "value": threshold,
+            })
+        };
+        let met = told(&check, &above(30), Utc::now()).await?;
+        assert_eq!(
+            met["message"],
+            format!("{kind} - Function Share (in %) was 45, above the 30 threshold.")
+        );
+        let other = told(&check, &above(50), Utc::now()).await?;
+        assert_eq!(other["message"], format!("{was} {not_met}"));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_log_says_what_each_filter_found_and_what_was_expected() -> TestResult {
     let (mut judged, mut others) = (0, Vec::new());

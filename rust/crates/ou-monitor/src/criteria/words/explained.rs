@@ -8,7 +8,7 @@ use crate::criteria_types::{
     extra_check_on, is_metric_backed_monitor_type, monitor_type, MetricReadings,
 };
 use ou_markdown::series_labels::build_inline_summary;
-use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText};
+use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText, SentenceValue};
 use serde_json::Value;
 
 /// Why a filter that says nothing of its own is met.
@@ -47,13 +47,18 @@ pub(crate) fn name_of_series(monitor_type: &str, response: &Value) -> Option<Str
 
 /// What was found in a series, with its name before it.
 pub(crate) fn about_series(series: &str, found: EvaluationText) -> EvaluationText {
+    about(series.into(), found)
+}
+
+/// What was found, with what it was found of before it.
+pub(crate) fn about(subject: SentenceValue, found: EvaluationText) -> EvaluationText {
     match found {
         // No words of its own: it reads the same in every language.
         EvaluationText::Sentence(finding) => EvaluationSentence::new("{{series}} - {{finding}}")
-            .with("series", series)
+            .with("series", subject)
             .with("finding", finding)
             .into(),
-        EvaluationText::English(finding) => format!("{series} - {finding}").into(),
+        EvaluationText::English(finding) => format!("{} - {finding}", subject.english()).into(),
     }
 }
 

@@ -65,6 +65,7 @@ mod probe_status_at_once;
 mod probe_store;
 mod probe_syslog_device_vendor;
 mod probe_syslog_line_read_again;
+mod profile_shares;
 mod promql_monitors;
 mod receiving_heartbeat;
 mod record_text;

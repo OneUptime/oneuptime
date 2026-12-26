@@ -180,6 +180,11 @@ describe("the form's values and the monitor they save", () => {
         windowSampleCount: 0,
       },
     });
+    expect(
+      readProfileMonitorPreview({
+        functionShare: { profileTypes: ["cpu"], leftOutProfileTypes: [] },
+      }).functionShare?.profileTypes,
+    ).toEqual(["cpu"]);
   });
 });
 
@@ -296,6 +301,45 @@ describe("what the monitor would read now", () => {
     },
   );
 
+  /*
+   * Of every kind the share is read from the one with the most samples in
+   * the window, which the answer names.
+   */
+  test("the share of every kind at once is named as one of the kind it was read from", async () => {
+    postMock.mockImplementation(async () => {
+      return {
+        data: {
+          profileCount: 30,
+          functionShare: {
+            functionName: "parseOrder",
+            sharePercent: 34.2,
+            windowSampleCount: 12000,
+            profileTypes: ["cpu"],
+            leftOutProfileTypes: ["inuse_space"],
+          },
+        },
+      };
+    });
+    jest.useFakeTimers();
+
+    await act(async (): Promise<void> => {
+      render(
+        <ProfileMonitorStepForm
+          monitorStepProfileMonitor={monitor({ profileTypes: [] })}
+          onMonitorStepProfileMonitorChanged={() => {}}
+        />,
+      );
+    });
+    await act(async (): Promise<void> => {
+      jest.advanceTimersByTime(600);
+    });
+    jest.useRealTimers();
+
+    expect(
+      await screen.findByTestId("profile-monitor-preview-share"),
+    ).toHaveTextContent("parseOrder takes 34% of the CPU time in this window.");
+  });
+
   test("the preview's kind: the one picked, every kind's samples, or a saved mix's", () => {
     expect(getProfileMonitorPreviewCategory("memory", undefined)).toBe(
       ProfileCategory.Memory,
@@ -313,6 +357,13 @@ describe("what the monitor would read now", () => {
     expect(getProfileMonitorPreviewCategory("", undefined)).toBe(
       ProfileCategory.Other,
     );
+    // An answer that names the types its share was read from says more.
+    expect(
+      getProfileMonitorPreviewCategory(ANY_PROFILE_KIND, [], ["cpu"]),
+    ).toBe(ProfileCategory.Cpu);
+    expect(
+      getProfileMonitorPreviewCategory("memory", undefined, ["unknown"]),
+    ).toBe(ProfileCategory.Other);
   });
 });
 
