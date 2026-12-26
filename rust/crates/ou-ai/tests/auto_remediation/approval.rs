@@ -1409,10 +1409,8 @@ async fn a_persons_reads_of_a_round_and_presses_of_try_again_are_counted() -> Te
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_servers_are_on(
-) -> TestResult {
-    let world = ou_testkit::or_skip!(World::new().await?);
+/// A fix of one change through an MCP server that waits for its approval, and that server.
+async fn fix_through_mcp(world: &World) -> TestResult<(Uuid, Uuid)> {
     let server: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "isEnabled")
            VALUES (1, $1, 'kagent', 'https://mcp.example.com/mcp', TRUE) RETURNING "_id""#,
@@ -1435,6 +1433,26 @@ async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_server
     .bind(&plan)
     .fetch_one(&world.pool)
     .await?;
+    Ok((fix, server))
+}
+
+/// How many jobs that make `fix` are on the workers' queue.
+async fn jobs_that_make(world: &World, fix: Uuid) -> TestResult<i64> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs" WHERE queue = 'Worker'
+            AND payload->>'jobName' = 'AutoRemediation:RunApprovedPlan'
+            AND payload->'data'->>'suggestionId' = $1"#,
+    )
+    .bind(fix.to_string())
+    .fetch_one(&world.pool)
+    .await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_servers_are_on(
+) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let (fix, server) = fix_through_mcp(&world).await?;
     let feeds = world.feeds();
     let approve = || {
         approve_and_execute_suggestion_pg(
@@ -1474,17 +1492,61 @@ async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_server
     let fix_row = world.fix(fix).await?;
     assert_eq!(fix_row["status"], json!("Approved"));
     assert_eq!(fix_row["verificationStatus"], json!("Pending"));
-    let queued: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "ou_jobs" WHERE queue = 'Worker'
-            AND payload->>'jobName' = 'AutoRemediation:RunApprovedPlan'
-            AND payload->'data'->>'suggestionId' = $1"#,
-    )
-    .bind(fix.to_string())
-    .fetch_one(&world.pool)
-    .await?;
-    assert_eq!(queued, 1);
+    assert_eq!(jobs_that_make(&world, fix).await?, 1);
     assert!(world.incident_feed().await?.iter().any(|entry| entry.markdown
         == "⚡ Approved the **fix through MCP servers** (1 change). The changes are being made; verification will watch the monitors for recovery."));
+    Ok(())
+}
+
+/// A fix whose job cannot be queued still waits for its approval, and can be approved again
+/// (#18868).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_is_approved_only_together_with_the_job_that_makes_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let (fix, _) = fix_through_mcp(&world).await?;
+    let feeds = world.feeds();
+    let approve = || {
+        approve_and_execute_suggestion_pg(
+            &world.pool,
+            &feeds,
+            world.project_id,
+            fix,
+            Approver::NotSignedIn(None),
+            None,
+            None,
+            "Dashboard",
+        )
+    };
+    for statement in [
+        "CREATE FUNCTION refuse_job() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'the queue is full'; END; $$",
+        "CREATE TRIGGER refuse_job BEFORE INSERT ON ou_jobs \
+         FOR EACH ROW EXECUTE FUNCTION refuse_job()",
+    ] {
+        sqlx::query(statement).execute(&world.pool).await?;
+    }
+
+    let (status, why) = approve().await.err().ok_or("the approval has to fail")?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(why.contains("nothing was approved"), "{why}");
+    let waiting = world.fix(fix).await?;
+    assert_eq!(waiting["status"], json!("Suggested"));
+    assert_eq!(waiting["approvedAt"], json!(null));
+    assert_eq!(waiting["verificationStatus"], json!(null));
+    assert_eq!(jobs_that_make(&world, fix).await?, 0);
+    let said = world.incident_feed().await?;
+    assert!(
+        !said.iter().any(|entry| entry.markdown.contains("Approved")),
+        "{said:?}"
+    );
+
+    sqlx::query("DROP TRIGGER refuse_job ON ou_jobs")
+        .execute(&world.pool)
+        .await?;
+    let approved = approve().await.map_err(|(_, why)| why)?;
+    assert_eq!(approved.status, "Approved");
+    assert_eq!(world.fix(fix).await?["status"], json!("Approved"));
+    assert_eq!(jobs_that_make(&world, fix).await?, 1);
     Ok(())
 }
 

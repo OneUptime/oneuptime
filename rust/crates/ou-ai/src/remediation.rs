@@ -513,7 +513,7 @@ async fn approve_as_read(
     // Case 2: 2nd of 2 required approvals, or single approval path.
     let is_claimed = record_final_approval_in_pg(
         pool,
-        suggestion_id,
+        &fix,
         version,
         approver_user_id,
         first_approver,
@@ -528,8 +528,7 @@ async fn approve_as_read(
     }
 
     let runbook_execution_id =
-        dispatch_approved_remediation_execution((pool, approver.records()), &fix, approver_user_id)
-            .await?;
+        start_approved_runbook((pool, approver.records()), &fix, approver_user_id).await?;
 
     let after_first = match first_approver {
         Some(first) => after_first_approval(read_person_name(pool, first).await.as_deref()),
@@ -627,12 +626,13 @@ async fn record_first_approval_in_pg(
     Ok(recorded.rows_affected() > 0)
 }
 
-/// Approves the fix as `version` was, for the second time when `first_approver` did first:
-/// whether it was approved.
+/// Approves `fix` as `version` was, for the second time when `first_approver` did first: whether
+/// it was approved. The job that makes a fix which is no runbook is queued with the approval: a
+/// fix is approved and made, or still waits for its approval.
 #[allow(clippy::too_many_arguments)]
 async fn record_final_approval_in_pg(
     pool: &PgPool,
-    suggestion_id: Uuid,
+    fix: &Suggestion,
     version: i32,
     approver_user_id: Option<Uuid>,
     first_approver: Option<Uuid>,
@@ -641,6 +641,7 @@ async fn record_final_approval_in_pg(
     now: DateTime<Utc>,
     deadline_at: DateTime<Utc>,
 ) -> Result<bool, (http::StatusCode, String)> {
+    let mut transaction = pool.begin().await.map_err(failed)?;
     let approved = if let Some(first_id) = first_approver {
         let Some(user_id) = approver_user_id else {
             return Err((
@@ -670,11 +671,11 @@ async fn record_final_approval_in_pg(
         .bind(now)
         .bind(approved_from)
         .bind(deadline_at)
-        .bind(suggestion_id)
+        .bind(fix.id)
         .bind(version)
         .bind(first_id)
         .bind(current_fp)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
     } else {
         sqlx::query(
@@ -696,39 +697,51 @@ async fn record_final_approval_in_pg(
         .bind(now)
         .bind(approved_from)
         .bind(deadline_at)
-        .bind(suggestion_id)
+        .bind(fix.id)
         .bind(version)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
     };
-    Ok(approved.map_err(failed)?.rows_affected() > 0)
+    if approved.map_err(failed)?.rows_affected() == 0 {
+        return Ok(false);
+    }
+    if fix.suggestion_type != SuggestionType::Runbook {
+        // Its commands, or its changes through MCP servers, are made one after the other, which
+        // takes minutes: the workers do it. Once, as none of them may be made twice.
+        let mut job = EnqueueJob::new(
+            "Worker",
+            json!({
+                "jobName": RUN_APPROVED_PLAN_JOB,
+                "data": { "suggestionId": fix.id.to_string() },
+            }),
+        );
+        job.idempotency_key = Some(format!("{RUN_APPROVED_PLAN_JOB}:{}", fix.id));
+        job.max_attempts = 1;
+        PgJobQueue::enqueue_on(&mut transaction, &job)
+            .await
+            .map_err(|error| {
+                (
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("The fix could not be started, so nothing was approved: {error}"),
+                )
+            })?;
+    }
+    transaction.commit().await.map_err(failed)?;
+    Ok(true)
 }
 
-/// Runs the approved `fix`, and answers with the run of its runbook when it is one, which the
-/// audit log hears of through `records`.
-async fn dispatch_approved_remediation_execution(
+/// Starts the runbook of the approved `fix`, when it is one, and answers with its run, which the
+/// audit log hears of through `records`. Its approval is given back when it does not start.
+async fn start_approved_runbook(
     (pool, records): (&PgPool, Option<&PgService>),
     fix: &Suggestion,
     approver_user_id: Option<Uuid>,
 ) -> Result<Option<Uuid>, (http::StatusCode, String)> {
     let (suggestion_id, project_id) = (fix.id, fix.project_id);
-    if fix.suggestion_type != SuggestionType::Runbook {
-        // Its commands, or its changes through MCP servers, are made one after the other, which
-        // takes minutes: the workers do it.
-        enqueue_ou_job(
-            pool,
-            "Worker",
-            &format!("{RUN_APPROVED_PLAN_JOB}:{suggestion_id}"),
-            json!({
-                "jobName": RUN_APPROVED_PLAN_JOB,
-                "data": { "suggestionId": suggestion_id.to_string() },
-            }),
-        )
-        .await
-        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        return Ok(None);
-    }
-    let Some(runbook) = fix.runbook_id else {
+    let runbook = fix
+        .runbook_id
+        .filter(|_| fix.suggestion_type == SuggestionType::Runbook);
+    let Some(runbook) = runbook else {
         return Ok(None);
     };
     let started = start_runbook_execution_in_pg(
