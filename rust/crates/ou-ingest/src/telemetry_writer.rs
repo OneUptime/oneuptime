@@ -36,6 +36,8 @@ use ou_db_ch::{
     TELEMETRY_WAL_HANDOFF_FROM_HEADER,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
@@ -416,8 +418,8 @@ fn read_ndjson(
         .map_or(body.len(), |at| start + at);
     let header: Value = serde_json::from_slice(&body[start..end])
         .map_err(|_| Unreadable::Post("Invalid NDJSON metadata line."))?;
-    let table =
-        table_of(&header).ok_or(Unreadable::Post("tableName is required in NDJSON header."))?;
+    let table = header.get("tableName").and_then(table_of);
+    let table = table.ok_or(Unreadable::Post("tableName is required in NDJSON header."))?;
     *named = Some(table.clone());
     let rows = body.get(end + 1..).unwrap_or_default();
     let (mut count, mut are_objects) = (0, true);
@@ -443,35 +445,50 @@ fn read_ndjson(
 }
 
 /// A post of one JSON object with its rows: what an older release sends, or
-/// one with `TELEMETRY_WRITER_NDJSON=false`.
+/// one with `TELEMETRY_WRITER_NDJSON=false`. Its rows are handed on as they
+/// came, too, each on a line of its own.
 fn read_envelope(
     body: &[u8],
     named: &mut Option<String>,
 ) -> Result<(WalRecord, usize), Unreadable> {
-    let envelope: Value = serde_json::from_slice(body)
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Envelope<'a> {
+        #[serde(default)]
+        table_name: Value,
+        #[serde(borrow)]
+        rows: Option<&'a RawValue>,
+    }
+    let envelope: Envelope = serde_json::from_slice(body)
         .map_err(|_| Unreadable::Post("Invalid JSON writer insert body."))?;
-    *named = table_of(&envelope);
-    let rows = envelope
-        .get("rows")
-        .and_then(Value::as_array)
-        .ok_or(Unreadable::Post("rows array is required."))?;
-    let table = table_of(&envelope).ok_or(Unreadable::Post("tableName is required."))?;
+    *named = table_of(&envelope.table_name);
+    let rows = envelope.rows.map_or("", RawValue::get);
+    let rows: Vec<&RawValue> =
+        serde_json::from_str(rows).map_err(|_| Unreadable::Post("rows array is required."))?;
+    let table = table_of(&envelope.table_name);
+    let table = table.ok_or(Unreadable::Post("tableName is required."))?;
     let mut payload = Vec::with_capacity(body.len());
-    for row in rows {
-        if !row.is_object() {
+    for row in &rows {
+        let row = row.get();
+        if !row.starts_with('{') {
             return Err(Unreadable::Rows("rows must contain only JSON objects."));
         }
-        serde_json::to_writer(&mut payload, row)
-            .map_err(|_| Unreadable::Rows("A row cannot be written as JSON."))?;
+        if row.contains('\n') {
+            serde_json::from_str(row)
+                .and_then(|row: Value| serde_json::to_writer(&mut payload, &row))
+                .map_err(|_| Unreadable::Rows("A row cannot be written as JSON."))?;
+        } else {
+            payload.extend_from_slice(row.as_bytes());
+        }
         payload.push(b'\n');
     }
     Ok((WalRecord { table, payload }, rows.len()))
 }
 
-/// The table a post names, as it names it: whether this server writes rows to
-/// it is [`known_writer_table`]'s to say.
-fn table_of(post: &Value) -> Option<String> {
-    let table = post.get("tableName")?.as_str()?.trim();
+/// The table that `named` names, as it names it: whether this server writes
+/// rows to it is [`known_writer_table`]'s to say.
+fn table_of(named: &Value) -> Option<String> {
+    let table = named.as_str()?.trim();
     (!table.is_empty()).then(|| table.to_string())
 }
 
@@ -531,6 +548,13 @@ mod tests {
         )?;
         assert_eq!((batch.table.as_str(), rows), ("LogItemV3", 2));
         assert_eq!(batch.payload, b"{\"a\":1}\n{\"a\":2}\n");
+        // Numbers as they were written, and a row on one line.
+        let (batch, rows) = read_envelope(
+            b"{\"rows\":[ {\"a\": 1.10},\n{\"b\":\n[2]}],\"tableName\":\"LogItemV3\"}",
+            &mut None,
+        )?;
+        assert_eq!((batch.table.as_str(), rows), ("LogItemV3", 2));
+        assert_eq!(batch.payload, b"{\"a\": 1.10}\n{\"b\":[2]}\n");
         Ok(())
     }
 
@@ -549,6 +573,8 @@ mod tests {
         for post in [
             "{bad",
             r#"{"tableName":"LogItemV3"}"#,
+            r#"{"tableName":"LogItemV3","rows":null}"#,
+            r#"{"tableName":"LogItemV3","rows":{"a":1}}"#,
             r#"{"tableName":"","rows":[]}"#,
         ] {
             let read = read_envelope(post.as_bytes(), &mut None);
