@@ -105,7 +105,7 @@ pub struct MonitorTimelineEntry {
     pub starts_at: DateTime<Utc>,
     /// Exclusive end instant (`None` = still ongoing at `now`).
     pub ends_at: Option<DateTime<Utc>>,
-    /// True when monitoring was turned off or before the monitor's first check.
+    /// Whether nothing monitored it then, so that the time does not count.
     pub is_monitoring_off: bool,
 }
 
@@ -224,10 +224,9 @@ pub struct SloRecord {
     pub monitor_names: BTreeMap<String, String>,
     /// Monitor status IDs considered downtime.
     pub downtime_status_ids: Vec<String>,
-    /// Monitor timelines for Monitor Uptime evaluation.
+    /// The statuses of its monitors held in memory. An SLO read from the database has none here:
+    /// whoever needs them asks for the time they need (`slo::monitored_time`).
     pub monitor_timelines: Vec<MonitorTimelineEntry>,
-    /// Optional `firstMeasuredAt` timestamp per monitor (time before is excluded).
-    pub monitor_first_measured_at: BTreeMap<String, DateTime<Utc>>,
     /// Counted 5-minute steps of a request or Metric SLO held in memory. An SLO read from the
     /// database has none here: whoever needs them asks ClickHouse for the time they need.
     pub event_buckets: Vec<SloEventBucket>,

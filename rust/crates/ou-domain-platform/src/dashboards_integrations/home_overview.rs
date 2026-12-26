@@ -810,7 +810,6 @@ mod tests {
             monitor_names: BTreeMap::new(),
             downtime_status_ids: Vec::new(),
             monitor_timelines: Vec::new(),
-            monitor_first_measured_at: BTreeMap::new(),
             event_buckets: Vec::new(),
             metric_query_config: None,
             status: SloStatus::AtRisk,

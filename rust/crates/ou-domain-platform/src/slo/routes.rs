@@ -1,5 +1,6 @@
 //! HTTP route handlers for SLO release checks, monthly reports, and recommended rules/policies.
 
+use super::monitored_time::monitored_time;
 use super::recommended_adds::read_slo_id;
 use super::recommended_policy::{
     add_recommended_policy_handler, bulk_add_recommended_policy_handler,
@@ -205,24 +206,21 @@ pub(crate) async fn measure_until_now(
             let window = (start, now);
             measure_live_event_release_check(clickhouse, slo, &setup, window, service_version).await
         }
-        None => measure_slo_window(slo, start, now, now, service_version),
+        None => {
+            let timelines = monitored_time(pool, slo, (start, now)).await?;
+            measure_slo_window(slo, &timelines, (start, now), service_version)
+        }
     }
 }
 
 fn measure_slo_window(
     slo: &SloRecord,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-    now: DateTime<Utc>,
+    timelines: &[MonitorTimelineEntry],
+    (window_start, now): Span,
     service_version: Option<&str>,
 ) -> Result<ReleaseCheckMeasurement, PlatformError> {
     if slo.sli_type.is_event_sli() {
-        let ev = compute_event_sli(
-            &slo.event_buckets,
-            window_start,
-            window_end,
-            service_version,
-        );
+        let ev = compute_event_sli(&slo.event_buckets, window_start, now, service_version);
         let bad = ev.total_count.saturating_sub(ev.good_count) as f64;
         let burn_rate = compute_burn_rate(bad, ev.total_count as f64, slo.target_percentage)?;
         Ok(ReleaseCheckMeasurement {
@@ -235,11 +233,10 @@ fn measure_slo_window(
     } else {
         let time_sli = compute_time_sli(TimeSliInput {
             monitor_ids: &slo.monitor_ids,
-            timelines: &slo.monitor_timelines,
+            timelines,
             downtime_status_ids: &slo.downtime_status_ids,
-            first_measured_at: &slo.monitor_first_measured_at,
             window_start,
-            window_end,
+            window_end: now,
             now,
             mode: slo.multi_monitor_mode,
         });
@@ -365,18 +362,19 @@ impl From<EventSliResult> for MonthlyFigures {
     }
 }
 
-/// How long `monitor_ids`, monitors of `slo`, were measured and down in a month.
+/// How long `monitor_ids`, monitors of `slo` with their `timelines`, were measured and down in a
+/// month.
 fn uptime_figures(
     slo: &SloRecord,
+    timelines: &[MonitorTimelineEntry],
     monitor_ids: &[String],
     (window_start, window_end): Span,
     now: DateTime<Utc>,
 ) -> MonthlyFigures {
     let measured = compute_time_sli(TimeSliInput {
         monitor_ids,
-        timelines: &slo.monitor_timelines,
+        timelines,
         downtime_status_ids: &slo.downtime_status_ids,
-        first_measured_at: &slo.monitor_first_measured_at,
         window_start,
         window_end,
         now,
@@ -631,6 +629,8 @@ pub(super) async fn monthly_report_handler(
         .find(|(_, _, is_mtd, _)| *is_mtd)
         .map_or(0.0, |(_, _, _, left)| *left);
 
+    let reported_from = month_windows.first().map_or(now, |(start, ..)| *start);
+    let timelines = monitored_time(databases.0, &slo, (reported_from, now)).await?;
     let aggregate_figures: Vec<MonthlyFigures> = if slo.sli_type.is_event_sli() {
         let spans: Vec<Span> = month_windows
             .iter()
@@ -642,7 +642,8 @@ pub(super) async fn monthly_report_handler(
         month_windows
             .iter()
             .map(|&(start_utc, end_utc, _, _)| {
-                uptime_figures(&slo, &slo.monitor_ids, (start_utc, end_utc), now)
+                let month = (start_utc, end_utc);
+                uptime_figures(&slo, &timelines, &slo.monitor_ids, month, now)
             })
             .collect()
     };
@@ -692,7 +693,8 @@ pub(super) async fn monthly_report_handler(
             let mut per_month_figs = Vec::with_capacity(month_windows.len());
             let mut per_month_json = Vec::with_capacity(month_windows.len());
             for &(start_utc, end_utc, is_mtd, seconds_left) in &month_windows {
-                let figs = uptime_figures(&slo, &single_id, (start_utc, end_utc), now);
+                let month = (start_utc, end_utc);
+                let figs = uptime_figures(&slo, &timelines, &single_id, month, now);
                 per_month_figs.push(figs);
                 let judged =
                     judge_monthly_figures(figs, slo.target_percentage, unit, is_mtd, seconds_left);

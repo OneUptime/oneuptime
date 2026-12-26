@@ -1,7 +1,7 @@
 use super::*;
 use crate::slo::{
     compute_burn_rate, compute_event_sli, compute_time_sli, floor_to_request_step,
-    plan_request_counting, TimeSliInput, SLO_REQUEST_STEP_MINUTES,
+    plan_request_counting, read_monitored_time, TimeSliInput, SLO_REQUEST_STEP_MINUTES,
 };
 use crate::slo_feed::{
     format_js_number, js_round, text, BURN_RATE_ALERT_RAISED, BURN_RATE_ALERT_RESOLVED,
@@ -223,7 +223,7 @@ pub(super) struct MonitorUptimeContext {
     /// What the guards read of each monitor that exists.
     pub(super) monitors: Vec<SloMonitorFacts>,
     pub(super) downtime_status_ids: Vec<String>,
-    pub(super) first_measured_at: BTreeMap<String, DateTime<Utc>>,
+    /// The statuses of its monitors in the time the evaluation needs.
     pub(super) timelines: Vec<MonitorTimelineEntry>,
 }
 
@@ -244,16 +244,10 @@ impl MonitorUptimeContext {
         not_paused.peek().is_some() && not_paused.all(|m| m.is_never_measured)
     }
 
-    /// How far back the monitors' data reaches: the earliest status a monitor recorded
-    /// after its first check (`getEarliestEventStartDate`).
+    /// How far back the monitors' data reaches, in the time the evaluation needs
+    /// (`getEarliestEventStartDate`).
     pub(super) fn earliest_data(&self) -> Option<DateTime<Utc>> {
-        self.timelines
-            .iter()
-            .map(|t| match self.first_measured_at.get(&t.monitor_id) {
-                Some(first) => t.starts_at.max(*first),
-                None => t.starts_at,
-            })
-            .min()
+        self.timelines.iter().map(|t| t.starts_at).min()
     }
 }
 
@@ -322,7 +316,6 @@ pub(super) fn measure_subwindow_burn_rate(
                 monitor_ids: &m_ctx.monitor_ids,
                 timelines: &m_ctx.timelines,
                 downtime_status_ids: &m_ctx.downtime_status_ids,
-                first_measured_at: &m_ctx.first_measured_at,
                 window_start,
                 window_end: now,
                 now,
@@ -344,10 +337,12 @@ pub(super) fn measure_subwindow_burn_rate(
     }
 }
 
+/// The monitors of an SLO with the statuses they were in during `needed`.
 pub(super) async fn load_monitor_uptime_context(
     pool: &PgPool,
     project_id: Uuid,
     slo_id: Uuid,
+    needed: (DateTime<Utc>, DateTime<Utc>),
 ) -> Result<MonitorUptimeContext, String> {
     let attached_monitor_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "ServiceLevelObjectiveMonitor"
@@ -379,7 +374,6 @@ pub(super) async fn load_monitor_uptime_context(
     let mut monitor_uuids = Vec::with_capacity(monitor_rows.len());
     let mut monitor_ids = Vec::with_capacity(monitor_rows.len());
     let mut monitors = Vec::with_capacity(monitor_rows.len());
-    let mut first_measured_at = BTreeMap::new();
     for r in monitor_rows {
         let id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
         let fm: Option<DateTime<Utc>> = r.try_get("firstMeasuredAt").unwrap_or(None);
@@ -396,11 +390,7 @@ pub(super) async fn load_monitor_uptime_context(
                     .is_some_and(|t| !t.is_empty() && t != "Manual"),
         });
         monitor_uuids.push(id);
-        let id_str = id.to_string();
-        if let Some(ts) = fm {
-            first_measured_at.insert(id_str.clone(), ts);
-        }
-        monitor_ids.push(id_str);
+        monitor_ids.push(id.to_string());
     }
 
     let down_rows = sqlx::query(
@@ -438,46 +428,15 @@ pub(super) async fn load_monitor_uptime_context(
             .collect();
     }
 
-    let timelines = if monitor_uuids.is_empty() {
-        Vec::new()
-    } else {
-        let trows = sqlx::query(
-            r#"SELECT "monitorId", "monitorStatusId",
-                      COALESCE("startsAt", "createdAt") AS "startsAt",
-                      "endsAt", COALESCE("isMonitoringOff", false) AS "isMonitoringOff"
-               FROM "MonitorStatusTimeline"
-               WHERE "monitorId" = ANY($1) AND "deletedAt" IS NULL
-               ORDER BY COALESCE("startsAt", "createdAt") ASC, "_id" ASC"#,
-        )
-        .bind(&monitor_uuids)
-        .fetch_all(pool)
+    let timelines = read_monitored_time(pool, &monitor_uuids, needed)
         .await
         .map_err(|err| format!("Failed to load MonitorStatusTimeline: {err}"))?;
-        let mut out = Vec::with_capacity(trows.len());
-        for t in trows {
-            out.push(MonitorTimelineEntry {
-                monitor_id: t
-                    .try_get::<Uuid, _>("monitorId")
-                    .map_err(|e| e.to_string())?
-                    .to_string(),
-                status_id: t
-                    .try_get::<Uuid, _>("monitorStatusId")
-                    .map_err(|e| e.to_string())?
-                    .to_string(),
-                starts_at: t.try_get("startsAt").map_err(|e| e.to_string())?,
-                ends_at: t.try_get("endsAt").unwrap_or(None),
-                is_monitoring_off: t.try_get("isMonitoringOff").unwrap_or(false),
-            });
-        }
-        out
-    };
 
     Ok(MonitorUptimeContext {
         attached_monitor_count,
         monitor_ids,
         monitors,
         downtime_status_ids,
-        first_measured_at,
         timelines,
     })
 }

@@ -4,7 +4,7 @@
 //! real, unified SLO engine sharing all math with [`crate::slo`]:
 //! - Measures ALL 4 SLI types:
 //!   1. `Monitor Uptime`: honors `multiMonitorMode` (`AnyDown` vs `MonitorSecondsAverage`),
-//!      excludes `isMonitoringOff` and pre-`firstMeasuredAt` time, honors configured
+//!      counts the time the status pages count (`slo::read_monitored_time`), honors configured
 //!      `downtimeMonitorStatuses` and falls back to ALL non-operational statuses
 //!      (`COALESCE("isOperationalState", false) = false`) when none are specified.
 //!   2. `Request Success` & `Request Latency`: queries ClickHouse `SpanItemV3` in
@@ -414,11 +414,21 @@ struct SloEvalTarget<'a> {
     now: DateTime<Utc>,
 }
 
+/// How far back the burn rates of an SLO with `rules` reach: over the longest window of a rule,
+/// and at least over that of the current burn rate.
+fn longest_lookback(rules: &[FullBurnRateRule]) -> Duration {
+    let minutes = rules
+        .iter()
+        .map(|rule| i64::from(rule.long_window_minutes))
+        .fold(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES, i64::max);
+    Duration::minutes(minutes)
+}
+
 async fn measure_monitor_uptime_sli(
     target: &SloEvalTarget<'_>,
+    rules: &[FullBurnRateRule],
     target_is_valid: bool,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
+    (window_start, window_end): (DateTime<Utc>, DateTime<Utc>),
     budget_total_seconds_override: Option<f64>,
     guard: &SloGuard<'_>,
     summary: &mut SloEvaluationSummary,
@@ -430,7 +440,9 @@ async fn measure_monitor_uptime_sli(
         slo,
         now,
     } = target;
-    let m_ctx = load_monitor_uptime_context(&deps.pool, project_id, slo_id).await?;
+    // On a calendar month's first days the burn rates reach back past its start.
+    let needed = (window_start.min(now - longest_lookback(rules)), now);
+    let m_ctx = load_monitor_uptime_context(&deps.pool, project_id, slo_id, needed).await?;
     let reason = if slo.sli_type_raw != "Monitor Uptime" {
         Some("This SLO's SLI type is not one OneUptime measures. Choose Monitor Uptime, Request Success, Request Latency or Metric.")
     } else if m_ctx.attached_monitor_count == 0 {
@@ -460,7 +472,6 @@ async fn measure_monitor_uptime_sli(
         monitor_ids: &m_ctx.monitor_ids,
         timelines: &m_ctx.timelines,
         downtime_status_ids: &m_ctx.downtime_status_ids,
-        first_measured_at: &m_ctx.first_measured_at,
         window_start,
         window_end,
         now,
@@ -606,11 +617,7 @@ async fn measure_event_sli(
     };
     // The oldest time this evaluation needs counts for: the window's start, or the
     // longest burn rate rule's lookback when that is older.
-    let longest_lookback = rules
-        .iter()
-        .map(|rule| i64::from(rule.long_window_minutes))
-        .fold(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES, i64::max);
-    let needed_from = window_start.min(counted_until - Duration::minutes(longest_lookback));
+    let needed_from = window_start.min(counted_until - longest_lookback(rules));
     let counted = match deps.clickhouse.as_ref() {
         Some(ch) => {
             let counted = measure_events(
@@ -1036,7 +1043,7 @@ async fn evaluate_slo(
 
     // The cadence first: an evaluation that fails below is not retried every tick.
     stamp_cadence(&deps.pool, slo_id, now, next).await?;
-    // The enabled burn rate rules: a request SLO counts back to their longest lookback.
+    // The enabled burn rate rules: an SLO is measured back to their longest lookback.
     let rules = load_enabled_burn_rate_rules(&deps.pool, slo_id).await?;
 
     // The SLO's labels, stamped as `oneuptime.label.*` on its metrics.
@@ -1102,9 +1109,9 @@ async fn evaluate_slo(
     let maybe_measurement = if !is_event_sli {
         measure_monitor_uptime_sli(
             &eval_target,
+            &rules,
             target_is_valid,
-            window_start,
-            window_end,
+            (window_start, window_end),
             budget_total_seconds_override,
             &guard,
             &mut summary,
@@ -1293,7 +1300,6 @@ mod tests {
     use ou_jobs::PgJobQueue;
     use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
     use ou_workers::execution::JobDeadline;
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     const SERVICE: &str = "a0000000-0000-4000-8000-000000000001";
@@ -1390,7 +1396,6 @@ mod tests {
 
         // MonitorUptimeContext helpers
         let t1 = Utc::now() - Duration::hours(2);
-        let t2 = Utc::now() - Duration::hours(1);
         let ctx_waiting = MonitorUptimeContext {
             attached_monitor_count: 1,
             monitor_ids: vec!["m1".to_string()],
@@ -1399,7 +1404,6 @@ mod tests {
                 is_never_measured: true,
             }],
             downtime_status_ids: Vec::new(),
-            first_measured_at: BTreeMap::from([("m1".to_string(), t2)]),
             timelines: vec![MonitorTimelineEntry {
                 monitor_id: "m1".to_string(),
                 status_id: "s1".to_string(),
@@ -1409,7 +1413,7 @@ mod tests {
             }],
         };
         assert!(ctx_waiting.is_waiting_for_first_check());
-        assert_eq!(ctx_waiting.earliest_data(), Some(t2));
+        assert_eq!(ctx_waiting.earliest_data(), Some(t1));
     }
 
     /// Each expected value is Node's own: `crypto.createHash("sha256")` of `JSON.stringify` of

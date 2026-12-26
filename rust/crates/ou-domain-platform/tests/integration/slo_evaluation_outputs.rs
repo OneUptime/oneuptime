@@ -257,13 +257,15 @@ async fn seed_monitor_down_for_the_last_hour(
     sqlx::query(
         r#"INSERT INTO "Monitor" (
                "_id", "version", "projectId", "name", "slug", "monitorType",
-               "currentMonitorStatusId", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Checkout API', $3, 'Website', $4, 'System', NOW(), NOW())"#,
+               "currentMonitorStatusId", "firstMeasuredAt", "createdByActorType", "createdAt",
+               "updatedAt"
+           ) VALUES ($1, 1, $2, 'Checkout API', $3, 'Website', $4, $5, 'System', NOW(), NOW())"#,
     )
     .bind(monitor_id)
     .bind(project_id)
     .bind(format!("mon-{}", monitor_id.simple()))
     .bind(offline)
+    .bind(now - Duration::hours(24))
     .execute(pool)
     .await?;
     sqlx::query(

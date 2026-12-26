@@ -10,8 +10,8 @@ use crate::slo_metric_counting::{
 };
 use crate::slo_request_filter::{parse_slo_request_filter, request_filter_statement};
 use crate::state::{
-    MonitorTimelineEntry, SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
-    SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType, StoreResult,
+    SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloMetricQueryConfig,
+    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType, StoreResult,
 };
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
@@ -91,7 +91,7 @@ impl PgPlatformStore {
             .and_then(|val| serde_json::from_value::<SloMetricQueryConfig>(val).ok());
 
         let monitor_rows = sqlx::query(
-            r#"SELECT m."_id", m."name", m."firstMeasuredAt"
+            r#"SELECT m."_id", m."name"
                FROM "ServiceLevelObjectiveMonitor" sm
                JOIN "Monitor" m ON m."_id" = sm."monitorId" AND m."deletedAt" IS NULL
                WHERE sm."serviceLevelObjectiveId" = $1
@@ -102,23 +102,14 @@ impl PgPlatformStore {
         .await
         .map_err(failed)?;
 
-        let mut monitor_uuids = Vec::with_capacity(monitor_rows.len());
         let mut monitor_ids = Vec::with_capacity(monitor_rows.len());
         let mut monitor_names = BTreeMap::new();
-        let mut monitor_first_measured_at = BTreeMap::new();
 
         for mrow in &monitor_rows {
-            let mid: Uuid = mrow.try_get("_id").map_err(failed)?;
-            let mid_str = mid.to_string();
+            let mid = id_text(mrow, "_id").map_err(failed)?;
             let name: String = mrow.try_get("name").map_err(failed)?;
-            let first_measured: Option<DateTime<Utc>> =
-                mrow.try_get("firstMeasuredAt").map_err(failed)?;
-            monitor_uuids.push(mid);
-            monitor_ids.push(mid_str.clone());
-            monitor_names.insert(mid_str.clone(), name);
-            if let Some(ts) = first_measured {
-                monitor_first_measured_at.insert(mid_str, ts);
-            }
+            monitor_ids.push(mid.clone());
+            monitor_names.insert(mid, name);
         }
 
         let down_status_rows = sqlx::query(
@@ -156,35 +147,6 @@ impl PgPlatformStore {
             }
         }
 
-        let monitor_timelines = if monitor_uuids.is_empty() {
-            Vec::new()
-        } else {
-            let trows = sqlx::query(
-                r#"SELECT "monitorId", "monitorStatusId",
-                          COALESCE("startsAt", "createdAt") AS "startsAt",
-                          "endsAt", "isMonitoringOff"
-                   FROM "MonitorStatusTimeline"
-                   WHERE "monitorId" = ANY($1) AND "deletedAt" IS NULL
-                   ORDER BY COALESCE("startsAt", "createdAt") ASC, "_id" ASC"#,
-            )
-            .bind(&monitor_uuids)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-
-            let mut entries = Vec::with_capacity(trows.len());
-            for trow in &trows {
-                entries.push(MonitorTimelineEntry {
-                    monitor_id: id_text(trow, "monitorId").map_err(failed)?,
-                    status_id: id_text(trow, "monitorStatusId").map_err(failed)?,
-                    starts_at: trow.try_get("startsAt").map_err(failed)?,
-                    ends_at: trow.try_get("endsAt").map_err(failed)?,
-                    is_monitoring_off: trow.try_get("isMonitoringOff").map_err(failed)?,
-                });
-            }
-            entries
-        };
-
         Ok(SloRecord {
             id: slo_id.to_string(),
             project_id,
@@ -198,8 +160,7 @@ impl PgPlatformStore {
             monitor_ids,
             monitor_names,
             downtime_status_ids,
-            monitor_timelines,
-            monitor_first_measured_at,
+            monitor_timelines: Vec::new(),
             event_buckets: Vec::new(),
             metric_query_config,
             status: parse_slo_status(&slo_status_raw),

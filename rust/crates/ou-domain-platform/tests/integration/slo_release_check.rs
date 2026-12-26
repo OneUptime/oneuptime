@@ -233,7 +233,6 @@ impl Checkout {
             monitor_names: BTreeMap::new(),
             downtime_status_ids: Vec::new(),
             monitor_timelines: Vec::new(),
-            monitor_first_measured_at: BTreeMap::new(),
             event_buckets: vec![SloEventBucket {
                 bucket_start: now - Duration::minutes(1),
                 good_count: 1000,

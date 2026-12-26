@@ -998,16 +998,11 @@ async fn pg_slos_burn_rate_rules_and_policy_tiers() -> TestResult {
         Some("Checkout API")
     );
     assert_eq!(
-        read_uptime
-            .monitor_first_measured_at
-            .get(&monitor.to_string()),
-        Some(&first_measured)
-    );
-    assert_eq!(
         read_uptime.downtime_status_ids,
         vec![down_status.to_string()]
     );
-    assert_eq!(read_uptime.monitor_timelines.len(), 1);
+    // Whoever measures the SLO reads the time it needs.
+    assert!(read_uptime.monitor_timelines.is_empty());
     assert_eq!(read_uptime.status, SloStatus::AtRisk);
     assert!((read_uptime.at_risk_threshold_percentage - 25.0).abs() < 1e-6);
     assert!(!read_uptime.deployments_allowed);
