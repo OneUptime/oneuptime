@@ -96,7 +96,7 @@ Chaque événement porte aussi :
 Chaque sonde écoute le syslog sur le port 5140, en UDP et en TCP. En TCP, un message est une ligne, ou il est précédé de sa longueur, comme le décrit la RFC 6587. La sonde transmet à OneUptime ce qu'elle entend toutes les quelques secondes, et OneUptime associe chaque message à un appareil par l'adresse dont il provient :
 
 1. un appareil que la sonde interroge et dont le nom d'hôte est cette adresse (ou se résout vers elle), ou qui la liste sous **Autres adresses** sur sa page **Paramètres** ;
-2. sur votre propre sonde (personnalisée), tout appareil du projet ayant cette adresse, ou ayant le nom d'hôte que porte le message lorsqu'un seul appareil porte ce nom ;
+2. sur votre propre sonde (personnalisée), tout appareil du projet ayant cette adresse (si des sites numérotent leurs réseaux de la même façon, seulement un appareil d'un site où la sonde interroge des appareils ou dont elle est la sonde par défaut), ou ayant le nom d'hôte que porte le message lorsqu'un seul appareil porte ce nom ;
 3. sinon, sur votre propre sonde, le message est conservé pour la page Événements du réseau, sous **Envoie du syslog ou des traps SNMP, pas encore un appareil**, jusqu'à ce que vous disiez à quel appareil il appartient. Une sonde globale le rejette.
 
 Une ligne provenant d'une adresse inconnue, sans priorité syslog et qui n'est pas un événement, est tenue pour du bruit et rejetée.

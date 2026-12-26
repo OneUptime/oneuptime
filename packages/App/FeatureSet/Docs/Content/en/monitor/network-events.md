@@ -96,7 +96,7 @@ Every event also carries:
 Every probe listens for syslog on port 5140, over UDP and over TCP. Over TCP a message is a line, or is preceded by its length, as RFC 6587 describes. The probe forwards what it hears to OneUptime every few seconds, and OneUptime matches each message to a device by the address it came from:
 
 1. a device the probe polls whose hostname is that address (or resolves to it), or that lists it under **Other Addresses** on its **Settings** page;
-2. on your own (custom) probe, any device in the project with that address, or with the hostname the message carries when exactly one device has that name;
+2. on your own (custom) probe, any device in the project with that address (where sites number their networks alike, only one in a site where the probe polls devices or is the default probe), or with the hostname the message carries when exactly one device has that name;
 3. otherwise, on your own probe, the message is kept for the network's Events page, under **Sending syslog or SNMP traps, not a device yet**, until you say which device it belongs to. A global probe drops it.
 
 A line from an unknown address that has no syslog priority and is no event is taken for noise, and dropped.

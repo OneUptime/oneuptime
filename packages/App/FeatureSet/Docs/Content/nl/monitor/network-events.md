@@ -96,7 +96,7 @@ Elke gebeurtenis draagt ook:
 Elke sonde luistert naar syslog op poort 5140, via UDP en via TCP. Via TCP is een bericht een regel, of wordt het voorafgegaan door zijn lengte, zoals RFC 6587 beschrijft. De sonde stuurt om de paar seconden door naar OneUptime wat hij hoort, en OneUptime koppelt elk bericht aan een apparaat op basis van het adres waar het vandaan kwam:
 
 1. een apparaat dat de sonde bevraagt en waarvan de hostnaam dat adres is (of ernaar resolvet), of dat het vermeldt onder **Overige adressen** op zijn **Instellingen**-pagina;
-2. op je eigen (aangepaste) sonde, elk apparaat in het project met dat adres, of met de hostnaam die het bericht draagt als precies één apparaat die naam heeft;
+2. op je eigen (aangepaste) sonde, elk apparaat in het project met dat adres (nummeren locaties hun netwerken hetzelfde, dan alleen een apparaat op een locatie waar de sonde apparaten bevraagt of de standaardsonde is), of met de hostnaam die het bericht draagt als precies één apparaat die naam heeft;
 3. anders wordt het bericht op je eigen sonde bewaard voor de Gebeurtenissen-pagina van het netwerk, onder **Stuurt syslog of SNMP-traps, nog geen apparaat**, tot je zegt bij welk apparaat het hoort. Een globale sonde gooit het weg.
 
 Een regel van een onbekend adres die geen syslog-prioriteit heeft en geen gebeurtenis is, wordt voor ruis gehouden en weggegooid.

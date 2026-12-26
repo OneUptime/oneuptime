@@ -16,6 +16,7 @@
 //!   sharedAddress}` live from current `"NetworkDevice"` inventory seen from each scan's probe.
 
 use super::*;
+use crate::device_address_scope::{seen_from, DeviceAt, ProbeReach, SeenAt};
 use crate::infra_jobs::discovery_scans::MINIMUM_RESCAN_INTERVAL_IN_MINUTES;
 use crate::network_rules::scan_targets::{self, MAX_SCAN_HOSTS};
 use crate::probe_pending_work::{self, feature};
@@ -905,169 +906,14 @@ fn retire_run_payload() -> PgRow {
     ])
 }
 
-#[derive(Debug, Clone)]
-struct DeviceCandidate {
-    id: Uuid,
-    site_id: Option<Uuid>,
-    probe_id: Option<Uuid>,
-}
-
-#[derive(Debug, Clone)]
-enum SeenOutcome {
-    Device {
-        id: Uuid,
-        reason: &'static str,
-    },
-    Ambiguous {
-        ids: Vec<Uuid>,
-        reason: &'static str,
-    },
-    None,
-}
-
-#[derive(Debug, Default)]
-struct ProbeReach {
-    sites: HashSet<Option<Uuid>>,
-    is_known: bool,
-}
-
-fn pick_device_seen_from(
-    candidates: &[DeviceCandidate],
-    probe: Option<Uuid>,
-    reach: &ProbeReach,
-) -> SeenOutcome {
-    let mut seen_ids = HashSet::new();
-    let unique: Vec<&DeviceCandidate> = candidates
-        .iter()
-        .filter(|d| seen_ids.insert(d.id))
-        .collect();
-    if unique.is_empty() {
-        return SeenOutcome::None;
-    }
-
-    let polled: Vec<&DeviceCandidate> = unique
-        .iter()
-        .copied()
-        .filter(|d| probe.is_some() && d.probe_id == probe)
-        .collect();
-    if polled.len() == 1 {
-        return SeenOutcome::Device {
-            id: polled[0].id,
-            reason: "PolledByTheProbes",
-        };
-    }
-    if polled.len() > 1 {
-        return SeenOutcome::Ambiguous {
-            ids: polled.iter().map(|d| d.id).collect(),
-            reason: "PollSeveral",
-        };
-    }
-
-    if reach.is_known {
-        let in_reach: Vec<&DeviceCandidate> = unique
-            .iter()
-            .copied()
-            .filter(|d| reach.sites.contains(&d.site_id))
-            .collect();
-        return match in_reach.as_slice() {
-            [only] => SeenOutcome::Device {
-                id: only.id,
-                reason: "OnlyOneInTheirSites",
-            },
-            [] => SeenOutcome::None,
-            many => SeenOutcome::Ambiguous {
-                ids: many.iter().map(|d| d.id).collect(),
-                reason: "SeveralInTheirSites",
-            },
-        };
-    }
-
-    match unique.as_slice() {
-        [only] => SeenOutcome::Device {
-            id: only.id,
-            reason: "OnlyOneAtTheAddress",
-        },
-        [] => SeenOutcome::None,
-        many => SeenOutcome::Ambiguous {
-            ids: many.iter().map(|d| d.id).collect(),
-            reason: "ReachUnknown",
-        },
-    }
-}
-
-async fn read_probe_reach(
-    pool: &PgPool,
-    project_id: Uuid,
-    probe: Option<Uuid>,
-    sites: &[Uuid],
-) -> Result<ProbeReach, DbError> {
-    let Some(probe) = probe else {
-        return Ok(ProbeReach::default());
-    };
-    let facts = sqlx::query(
-        r#"SELECT
-             EXISTS (SELECT 1 FROM "NetworkDevice" WHERE "projectId" = $1 AND "probeId" = $2
-                       AND "siteId" IS NOT NULL AND "deletedAt" IS NULL) AS "inSites",
-             EXISTS (SELECT 1 FROM "NetworkDevice" WHERE "projectId" = $1 AND "probeId" = $2
-                       AND "siteId" IS NULL AND "deletedAt" IS NULL) AS "inNoSite",
-             EXISTS (SELECT 1 FROM "NetworkSite" WHERE "projectId" = $1 AND "probeId" = $2
-                       AND "deletedAt" IS NULL) AS "isDefault""#,
-    )
-    .bind(project_id)
-    .bind(probe)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let reached: Vec<Uuid> = sqlx::query_scalar(
-        r#"WITH RECURSIVE up AS (
-             SELECT s."_id" AS "site", s."probeId", s."parentSiteId", 0 AS "depth"
-             FROM "NetworkSite" s
-             WHERE s."_id" = ANY($3) AND s."projectId" = $1 AND s."deletedAt" IS NULL
-             UNION ALL
-             SELECT up."site", p."probeId", p."parentSiteId", up."depth" + 1
-             FROM up JOIN "NetworkSite" p ON p."_id" = up."parentSiteId" AND p."deletedAt" IS NULL
-             WHERE up."probeId" IS NULL AND up."depth" < 64
-           )
-           SELECT "site" FROM up WHERE "probeId" = $2
-           UNION
-           SELECT "siteId" FROM "NetworkDevice"
-           WHERE "projectId" = $1 AND "probeId" = $2 AND "siteId" = ANY($3)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(probe)
-    .bind(sites)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let in_no_site: bool = facts
-        .try_get("inNoSite")
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let in_sites: bool = facts
-        .try_get("inSites")
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let is_default: bool = facts
-        .try_get("isDefault")
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let in_a_site = in_sites || is_default || !reached.is_empty();
-    let mut site_set: HashSet<Option<Uuid>> = reached.into_iter().map(Some).collect();
-    if in_no_site && !in_a_site {
-        site_set.insert(None);
-    }
-    Ok(ProbeReach {
-        sites: site_set,
-        is_known: in_a_site || in_no_site,
-    })
-}
-
+/// What `probe` sees at each of `hostnames` that a device of the project has, and how many devices
+/// have it.
 async fn lookup_viewpoint_registrations(
     pool: &PgPool,
     project_id: Uuid,
     probe: Option<Uuid>,
     hostnames: &[String],
-) -> Result<HashMap<String, (SeenOutcome, Vec<Uuid>)>, DbError> {
+) -> Result<HashMap<String, (SeenAt, usize)>, DbError> {
     let mut wanted: Vec<&str> = hostnames
         .iter()
         .map(String::as_str)
@@ -1075,7 +921,7 @@ async fn lookup_viewpoint_registrations(
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
-    let mut at_address: HashMap<String, Vec<DeviceCandidate>> = HashMap::new();
+    let mut at_address: HashMap<String, Vec<DeviceAt>> = HashMap::new();
     for chunk in wanted.chunks(LOOKUP_CHUNK_SIZE) {
         let rows = sqlx::query(
             r#"SELECT "_id", "hostname", "siteId", "probeId"
@@ -1096,7 +942,7 @@ async fn lookup_viewpoint_registrations(
             let site_id: Option<Uuid> = row.try_get("siteId").ok().flatten();
             let probe_id: Option<Uuid> = row.try_get("probeId").ok().flatten();
             if let Some(addr) = hostname {
-                at_address.entry(addr).or_default().push(DeviceCandidate {
+                at_address.entry(addr).or_default().push(DeviceAt {
                     id,
                     site_id,
                     probe_id,
@@ -1105,32 +951,19 @@ async fn lookup_viewpoint_registrations(
         }
     }
 
-    let mut sites = HashSet::new();
-    let mut asks_reach = false;
-    for devices in at_address.values() {
-        if probe.is_some() && devices.iter().any(|d| d.probe_id == probe) {
-            continue;
-        }
-        asks_reach = true;
-        sites.extend(devices.iter().filter_map(|d| d.site_id));
-    }
-    let reach = if asks_reach {
-        let site_list: Vec<Uuid> = sites.into_iter().collect();
-        read_probe_reach(pool, project_id, probe, &site_list).await?
-    } else {
-        ProbeReach::default()
-    };
-
-    let mut out = HashMap::new();
-    for (addr, candidates) in at_address {
-        let all_ids: Vec<Uuid> = candidates.iter().map(|d| d.id).collect();
-        let outcome = pick_device_seen_from(&candidates, probe, &reach);
-        out.insert(addr, (outcome, all_ids));
-    }
-    Ok(out)
+    let probes = probe.as_slice();
+    let places: Vec<&[DeviceAt]> = at_address.values().map(Vec::as_slice).collect();
+    let reach = ProbeReach::read(pool, project_id, probes, &places)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    let seen = at_address.into_iter().map(|(address, devices)| {
+        let seen = seen_from(&devices, probes, &reach);
+        (address, (seen, devices.len()))
+    });
+    Ok(seen.collect())
 }
 
-fn apply_registration_to_host(host: &mut Value, found: Option<&(SeenOutcome, Vec<Uuid>)>) {
+fn apply_registration_to_host(host: &mut Value, found: Option<&(SeenAt, usize)>) {
     let Some(obj) = host.as_object_mut() else {
         return;
     };
@@ -1145,44 +978,32 @@ fn apply_registration_to_host(host: &mut Value, found: Option<&(SeenOutcome, Vec
         obj.remove(*field);
     }
     match found {
-        Some((SeenOutcome::Device { id, reason }, all_ids)) => {
+        Some((SeenAt::Device(device, why), at_address)) => {
             obj.insert("isAlreadyRegistered".to_string(), Value::Bool(true));
             obj.insert(
                 "registeredDeviceId".to_string(),
-                Value::String(id.to_string()),
+                Value::String(device.id.to_string()),
             );
-            let unique_count: HashSet<Uuid> = all_ids.iter().copied().collect();
-            if unique_count.len() >= 2 {
+            if *at_address >= 2 {
                 obj.insert(
                     "sharedAddress".to_string(),
-                    json!({
-                        "deviceCount": unique_count.len(),
-                        "seenReason": reason,
-                    }),
+                    json!({ "deviceCount": at_address, "seenReason": why }),
                 );
             }
         }
-        Some((SeenOutcome::Ambiguous { ids, reason }, all_ids)) => {
+        Some((SeenAt::Ambiguous(devices, why), at_address)) => {
             obj.insert("isAlreadyRegistered".to_string(), Value::Bool(true));
-            let mut all_set: HashSet<Uuid> = all_ids.iter().copied().collect();
-            let mut amb_ids = Vec::new();
-            for id in ids {
-                all_set.insert(*id);
-                let s = id.to_string();
-                if !amb_ids.contains(&s) {
-                    amb_ids.push(s);
-                }
-            }
+            let ids: Vec<String> = devices.iter().map(|device| device.id.to_string()).collect();
             obj.insert(
                 "sharedAddress".to_string(),
                 json!({
-                    "deviceCount": all_set.len().max(2),
-                    "ambiguousReason": reason,
-                    "ambiguousDeviceIds": amb_ids,
+                    "deviceCount": at_address,
+                    "ambiguousReason": why,
+                    "ambiguousDeviceIds": ids,
                 }),
             );
         }
-        Some((SeenOutcome::None, _)) | None => {
+        Some((SeenAt::None, _)) | None => {
             obj.insert("isAlreadyRegistered".to_string(), Value::Bool(false));
         }
     }
@@ -1561,7 +1382,7 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
 
         let mut registered_by_viewpoint: HashMap<
             (Uuid, Option<Uuid>),
-            HashMap<String, (SeenOutcome, Vec<Uuid>)>,
+            HashMap<String, (SeenAt, usize)>,
         > = HashMap::new();
         for ((pid, probe), host_set) in viewpoints {
             let host_list: Vec<String> = host_set.into_iter().collect();

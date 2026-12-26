@@ -21,6 +21,7 @@ pub mod cloud_tags;
 pub mod custom_domain_certificates;
 pub mod custom_domain_routes;
 pub mod custom_domains;
+pub mod device_address_scope;
 pub mod device_management;
 pub mod device_monitors;
 pub mod file_uploads;

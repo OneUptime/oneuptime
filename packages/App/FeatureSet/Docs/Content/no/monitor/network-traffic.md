@@ -36,7 +36,7 @@ Hver sonde kjører en flytinnsamler. Den lytter på tre UDP-porter, og hver port
 Sonden dekoder postene, ganger samplede tall opp igjen med samplingsraten, summerer postene for én samtale med noen sekunders mellomrom og sender dem til OneUptime. Hver post knyttes til en enhet etter adressen enheten sender den fra - for sFlow agentadressen i datagrammet:
 
 1. en enhet sonden poller der vertsnavnet er den adressen (eller slås opp til den), eller som har den under **Andre adresser** på **Innstillinger**-siden sin;
-2. på din egen (egendefinerte) sonde, en hvilken som helst enhet i prosjektet med adressen som vertsnavn eller blant de andre adressene sine;
+2. på din egen (egendefinerte) sonde, en hvilken som helst enhet i prosjektet med adressen som vertsnavn eller blant de andre adressene sine (nummererer lokasjoner nettverkene sine likt, bare en enhet på en lokasjon der sonden poller enheter eller er standardsonde);
 3. ellers lagres flytene på din egen sonde for nettverkets Trafikk-side, under **Avsendere av flyter**, til du sier hvilken enhet de hører til. En global sonde forkaster dem.
 
 Flyter lagres i 30 dager, og én side viser høyst 31 dager.

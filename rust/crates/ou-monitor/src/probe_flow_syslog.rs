@@ -11,7 +11,7 @@ use crate::probe_syslog_message::{
 };
 use crate::snmp_trap_routing::{canonicalize_ip_or_host, SenderSearch, TrapCandidateDevice};
 use crate::syslog_device_matcher::{
-    attribute_from_source, project_device_index, ProjectDeviceIndex, SyslogDeviceMatchKind,
+    attribute_from_source, project_device_index, HeardBy, ProjectDeviceIndex, SyslogDeviceMatchKind,
 };
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -94,14 +94,13 @@ fn canonical_address_names(raw: Option<&Value>) -> HashMap<String, String> {
 
 /// Whose the flows of an exporter are, each as its project and its device
 /// (`NetworkFlowDeviceMatcher.attribute`): every device of the probe at its address, as for a
-/// trap. Else, on a project's own probe, every device of the project that is known by the address,
-/// because a router that one probe polls may export to another; else the project itself, whose
-/// Traffic page offers to add the device. On a probe that all projects share they are nobody's
-/// then.
+/// trap. Else, on a project's own probe, that of the project which the probe hears at the address
+/// ([`ProjectDeviceIndex::heard_at`]); else the project itself, whose Traffic page offers to add
+/// the device. On a probe that all projects share they are nobody's then.
 async fn flow_owners(
     pool: &PgPool,
     of_probe: &SenderSearch<'_>,
-    probe_project_id: Option<Uuid>,
+    heard_by: HeardBy,
     exporter_ip: &str,
 ) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
     let of_probe = of_probe.at(exporter_ip).await?.devices;
@@ -109,10 +108,10 @@ async fn flow_owners(
     let mut owners: Vec<_> = of_probe
         .map(|device| (device.project_id, device.id))
         .collect();
-    if let (true, Some(project_id)) = (owners.is_empty(), probe_project_id) {
+    if let (true, Some(project_id)) = (owners.is_empty(), heard_by.project_id) {
         let of_project = project_device_index(pool, project_id).await?;
-        let of_project = of_project.devices_at(exporter_ip).iter();
-        owners.extend(of_project.map(|device_id| (project_id, *device_id)));
+        let of_project = of_project.heard_at(exporter_ip, heard_by.probe_id);
+        owners.extend(of_project.into_iter().map(|device| (project_id, device)));
         if owners.is_empty() {
             owners.push((project_id, project_id));
         }
@@ -137,6 +136,10 @@ pub async fn build_network_flow_v1_rows(
 ) -> Result<Vec<Value>, sqlx::Error> {
     let addr_names = canonical_address_names(address_names);
     let is_global_probe = probe_project_id.is_none();
+    let heard_by = HeardBy {
+        probe_id,
+        project_id: probe_project_id,
+    };
     let of_probe = SenderSearch::new(pool, DeviceNames::of_this_server(), probe_id);
     let mut exporters: HashMap<String, Vec<(Uuid, Uuid)>> = HashMap::new();
     let mut out = Vec::with_capacity(records.len());
@@ -174,7 +177,7 @@ pub async fn build_network_flow_v1_rows(
         let owners = match exporters.entry(exporter_ip.clone()) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => {
-                new.insert(flow_owners(pool, &of_probe, probe_project_id, &exporter_ip).await?)
+                new.insert(flow_owners(pool, &of_probe, heard_by, &exporter_ip).await?)
             }
         };
 
@@ -526,7 +529,10 @@ pub async fn build_probe_syslog_logs(
         }
         let attribution = attribute_from_source(
             &source_devices,
-            probe_project_id,
+            HeardBy {
+                probe_id,
+                project_id: probe_project_id,
+            },
             &source_ip,
             &normalized.identity,
             normalized.header_hostname.as_deref(),
