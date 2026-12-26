@@ -20,7 +20,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures};
 use ou_db_ch::insert_refusals;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseError;
-use ou_db_pg::disk_full_writes;
+use ou_db_pg::{disk_full_writes, find_table, InteractionProps};
 use ou_delivery_ledger::{
     DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
 };
@@ -29,6 +29,7 @@ use ou_domain_incidents::policy_runs::in_flight::{
     PAGES_AGAIN_IN_FLIGHT_NAMESPACE, STARTED_FEEDS_PENDING_NAMESPACE,
 };
 use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
+use ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
 use ou_telemetry::openstack_log_defaults::ensure_for_project;
 use ou_telemetry::TelemetryInsertBackpressure;
 use serde_json::{json, Value};
@@ -267,6 +268,63 @@ fn deleted_openstack_filters_do_not_come_back_with_a_restart() -> TestResult {
                 .execute(&pool)
                 .await?;
         }
+        Ok(())
+    })
+}
+
+/// An ingestion key that somebody switches off is refused by the ingest that took it a moment
+/// ago, not once a minute is over (#17578).
+#[test]
+fn an_ingestion_key_switched_off_is_refused_at_once() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let server = server(&services, "default", "all").await?;
+        let (routes, _) = server.mount().await?;
+        let [project, id, key] = [(); 3].map(|()| Uuid::new_v4());
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', 'shop')"#)
+            .bind(project)
+            .execute(&server.datastores.postgres)
+            .await?;
+        let key = key.to_string();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey"
+               ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+               VALUES ($1, 1, $2, 'Agents', $3, $4, 'Server', TRUE)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(ou_crypto::encrypt(&key, ENCRYPTION_SECRET))
+        .bind(ou_crypto::legacy_hash_bare(&key, ENCRYPTION_SECRET))
+        .execute(&server.datastores.postgres)
+        .await?;
+        let logs = json!({ "resourceLogs": [] });
+        let token = [("x-oneuptime-token", key.as_str())];
+        let taken = post_json(&routes, "/otlp/v1/logs", &logs, &token).await?;
+        assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+
+        let table = find_table("TelemetryIngestionKey").ok_or("no table")?;
+        let mut off = serde_json::Map::new();
+        off.insert("isEnabled".to_string(), json!(false));
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(project.to_string());
+        let database = server.database.service();
+        database
+            .update_one_by_id(table, id, off, None, &props)
+            .await?;
+        let started = Instant::now();
+        loop {
+            let answer = post_json(&routes, "/otlp/v1/logs", &logs, &token).await?;
+            if answer.status != StatusCode::OK {
+                assert_eq!(answer.json()?["message"], DISABLED_INGESTION_KEY_MESSAGE);
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "still taken");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        server.gate.begin_shutdown();
+        server.drain_background_tasks(Duration::from_secs(5)).await;
         Ok(())
     })
 }
