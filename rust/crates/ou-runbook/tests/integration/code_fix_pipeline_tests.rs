@@ -178,21 +178,23 @@ fn all_runner_sandbox_env_vars_are_parsed_clamped_and_applied_to_container_argv(
     assert!(args.contains(&"/tmp:rw,nosuid,nodev,size=1024m".to_string()));
     assert!(args.contains(&"--security-opt=seccomp=/etc/oneuptime/seccomp.json".to_string()));
     assert!(args.contains(&"--runtime=runsc-custom".to_string()));
-    assert!(args.contains(&"--network=ou-egress-net".to_string()));
+    // A test command: the network and its proxy are for the setup command alone.
+    assert!(args.contains(&"--network=none".to_string()));
     assert!(args.contains(&"--pids-limit=512".to_string()));
     assert!(args.contains(&"--memory=4096m".to_string()));
     assert!(args.contains(&"--memory-swap=4096m".to_string()));
-    assert!(args.contains(&"HTTP_PROXY=http://egress-proxy.internal:3128".to_string()));
-    assert!(args.contains(&"HTTPS_PROXY=http://egress-proxy.internal:3128".to_string()));
+    assert!(!args.iter().any(|arg| arg.contains("egress-proxy")));
     assert!(args.contains(&"CUSTOM_TOOL_FLAG=on".to_string()));
     assert!(!args.iter().any(|a| a.contains("never-leak")));
 
-    let report = driver.capability_report(true);
+    assert_eq!(driver.config().unused_network(), None);
+    let report = driver.capability_report();
     assert_eq!(RUNNER_SANDBOX_HOST_INFO_KEY, "codeAgentSandbox");
     assert_eq!(report["mode"], json!("gvisor"));
     assert_eq!(report["isIsolated"], json!(true));
-    assert_eq!(report["verified"], json!(true));
-    assert_eq!(report["canRunCodeFixCommandsOnGlobalRunner"], json!(true));
+    // The engine was not asked here.
+    assert_eq!(report["verified"], json!(false));
+    assert_eq!(report["canRunCodeFixCommandsOnGlobalRunner"], json!(false));
     assert_eq!(
         report["posture"]["allowlistedEgressConfigured"],
         json!(true)

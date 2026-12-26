@@ -1,11 +1,13 @@
 //! How the code agent's sandbox driver runs a command, against Node's
 //! (`packages/Runner/Sandbox/RunnerSandboxDriver.ts`, executeSpawnedCommand).
 
+use ou_config::EnvSource;
 use ou_runbook::{
     CodeAgentError, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
     SandboxRuntimeMode, SecretRedactor, MAX_SANDBOX_COMMAND_OUTPUT_BYTES,
     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
 };
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -208,7 +210,7 @@ async fn the_container_engine_runs_without_the_runners_own_settings() -> TestRes
         format!(
             "#!/bin/sh\nseen=\"key=$ONEUPTIME_RUNNER_PROBE_KEY probe=$CODE_AGENT_PROBE\"\n\
              echo \"$1 $seen\" >> '{}'\n\
-             case \"$1\" in\n--version) echo \"engine 1.0 $seen\";;\nrun) echo \"$seen\"; exec sleep 30;;\nesac\n",
+             case \"$1\" in\ninfo) echo \"Server Version: 1.0 $seen\";;\nrun) echo \"$seen\"; exec sleep 30;;\nesac\n",
             calls.display()
         ),
     )?;
@@ -221,12 +223,15 @@ async fn the_container_engine_runs_without_the_runners_own_settings() -> TestRes
         ..RunnerSandboxConfig::default()
     });
 
-    assert_eq!(driver.verify().await?, "engine 1.0 key= probe=visible");
+    assert_eq!(
+        driver.verify().await.engine_version.as_deref(),
+        Some("1.0 key= probe=visible")
+    );
     let result = run(&driver, &workspace, "npm test", OUT_OF_TIME).await?;
     assert_eq!(result.output, "key= probe=visible\n");
     assert_eq!(
         fs::read_to_string(&calls)?,
-        "--version key= probe=visible\nrun key= probe=visible\nrm key= probe=visible\n"
+        "info key= probe=visible\nrun key= probe=visible\nrm key= probe=visible\n"
     );
     Ok(())
 }
@@ -248,51 +253,26 @@ fn container(mode: SandboxRuntimeMode, engine: String) -> RunnerSandboxDriver {
 }
 
 #[tokio::test]
-async fn the_sandbox_is_checked_before_a_runner_starts() -> TestResult {
-    let dir = TempDir::new()?;
-    let refused = Some(CodeAgentError::SandboxRefused(
-        UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
-    ));
+async fn host_mode_has_no_engine_to_ask() -> TestResult {
+    let own = RunnerSandboxDriver::new(RunnerSandboxConfig::default())
+        .verify()
+        .await;
+    assert!(own.verified && !own.is_isolated);
+    assert_eq!(own.engine_binary, None);
     assert_eq!(
-        RunnerSandboxDriver::new(RunnerSandboxConfig::default())
-            .verify()
-            .await?,
-        "host (self-hosted project runner)"
+        own.reason.as_deref(),
+        Some("host (self-hosted project runner)")
     );
-    let global_host = RunnerSandboxDriver::new(RunnerSandboxConfig {
+    let global = RunnerSandboxDriver::new(RunnerSandboxConfig {
         require_isolated_sandbox: true,
         ..RunnerSandboxConfig::default()
-    });
-    assert_eq!(global_host.verify().await.err(), refused);
-    // A container run as root is refused before the engine is asked anything.
-    let as_root = RunnerSandboxDriver::new(RunnerSandboxConfig {
-        mode: SandboxRuntimeMode::Docker,
-        user: "root".to_string(),
-        ..RunnerSandboxConfig::default()
-    });
-    assert!(matches!(
-        as_root.verify().await,
-        Err(CodeAgentError::SandboxRefused(_))
-    ));
-    let missing = "/nonexistent/engine".to_string();
+    })
+    .verify()
+    .await;
+    assert!(!global.verified);
     assert_eq!(
-        container(SandboxRuntimeMode::Docker, missing.clone())
-            .verify()
-            .await
-            .err(),
-        Some(CodeAgentError::SandboxRefused(format!(
-            "sandbox runtime `{missing}` is unavailable: No such file or directory (os error 2)"
-        )))
-    );
-    let broken = fake_engine(dir.path(), "broken", "exit 3")?;
-    assert_eq!(
-        container(SandboxRuntimeMode::Docker, broken.clone())
-            .verify()
-            .await
-            .err(),
-        Some(CodeAgentError::SandboxRefused(format!(
-            "sandbox runtime `{broken} --version` failed with status exit status: 3"
-        )))
+        global.reason.as_deref(),
+        Some(UNSANDBOXED_GLOBAL_RUNNER_REFUSAL)
     );
     Ok(())
 }
@@ -369,9 +349,14 @@ fn a_container_gets_only_the_settings_it_is_allowed() {
     assert_eq!(
         allowed,
         [
-            ("CI".to_string(), "true".to_string()),
-            ("LANG".to_string(), "C".to_string())
+            ("CI", "true"),
+            ("HOME", "/tmp"),
+            ("LANG", "C"),
+            ("LC_ALL", "C.UTF-8"),
+            ("TERM", "dumb"),
+            ("TMPDIR", "/tmp"),
         ]
+        .map(|(name, value)| (name.to_string(), value.to_string()))
     );
 }
 
@@ -424,5 +409,386 @@ async fn runaway_output_command_that_times_out_stays_bounded() -> TestResult {
         MAX_SANDBOX_COMMAND_OUTPUT_BYTES
     );
     assert!(result.output.starts_with("RUNAWAY-HEAD\n"));
+    Ok(())
+}
+
+/// The environment a container is given, by name.
+fn env_of(args: &[String]) -> BTreeMap<&str, &str> {
+    args.windows(2)
+        .filter(|pair| pair[0] == "-e")
+        .filter_map(|pair| pair[1].split_once('='))
+        .collect()
+}
+
+#[test]
+fn a_command_in_the_container_has_a_home_it_can_write_to_and_runs_in_bash() -> TestResult {
+    let workspace = TempDir::new()?;
+    let driver = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        mode: SandboxRuntimeMode::Docker,
+        // Even where the operator lets the Runner's own through: they are folders of the host.
+        extra_env_allowlist: vec!["HOME".to_string(), "TMPDIR".to_string()],
+        ..RunnerSandboxConfig::default()
+    });
+    let runners = [
+        ("HOME", "/home/runner"),
+        ("TMPDIR", "/var/tmp"),
+        ("TZ", "UTC"),
+    ]
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .into();
+    let (_, args) = driver.build_container_argv(workspace.path(), "npm test", &runners, "c")?;
+    assert_eq!(
+        env_of(&args),
+        BTreeMap::from([
+            ("CI", "true"),
+            ("HOME", "/tmp"),
+            ("LANG", "C.UTF-8"),
+            ("LC_ALL", "C.UTF-8"),
+            ("TERM", "dumb"),
+            ("TMPDIR", "/tmp"),
+            ("TZ", "UTC"),
+        ])
+    );
+    let ran = ["node:22-bookworm-slim", "bash", "-c", "npm test"].map(str::to_string);
+    assert!(args.ends_with(&ran), "{args:?}");
+    Ok(())
+}
+
+/// The sandbox settings `vars` give, each named without `ONEUPTIME_RUNNER_SANDBOX_`.
+fn settings(vars: &[(&str, &str)]) -> RunnerSandboxConfig {
+    let mut env = EnvSource::new();
+    for (name, value) in vars {
+        env.set(format!("ONEUPTIME_RUNNER_SANDBOX_{name}"), *value);
+    }
+    RunnerSandboxConfig::from_env(&env, false)
+}
+
+#[tokio::test]
+async fn a_setup_command_gets_a_network_only_when_it_is_named_with_the_hosts_it_reaches(
+) -> TestResult {
+    let dir = TempDir::new()?;
+    let engine = fake_engine(dir.path(), "engine", "echo \"$*\"")?;
+    let network = ("EGRESS_NETWORK", "ou-egress");
+    let hosts = ("ALLOWED_EGRESS_HOSTS", "registry.npmjs.org, *.example.com");
+    let allowed = ("NETWORK_POLICY", "allowlisted-egress");
+    for (vars, gets_it, asked_for_one) in [
+        (vec![network, hosts], true, true),
+        (vec![network, hosts, allowed], true, true),
+        (
+            vec![network, hosts, ("NETWORK_POLICY", "none")],
+            false,
+            true,
+        ),
+        (vec![network, allowed], false, true),
+        (vec![hosts, allowed], false, true),
+        (vec![hosts], false, false),
+        (vec![], false, false),
+    ] {
+        let mode = [("MODE", "docker"), ("ENGINE_BINARY", engine.as_str())];
+        let config = settings(&[&mode[..], &vars[..]].concat());
+        // An operator who asked for a network that no command gets is told what is missing.
+        assert_eq!(
+            config.unused_network().is_some(),
+            asked_for_one && !gets_it,
+            "{vars:?}"
+        );
+        let ran = RunnerSandboxDriver::new(config)
+            .execute_stage(
+                "setup",
+                dir.path(),
+                "npm ci",
+                &BTreeMap::new(),
+                Duration::from_secs(10),
+                &SecretRedactor::new(),
+            )
+            .await?;
+        assert_eq!(
+            ran.output.contains("--network=ou-egress "),
+            gets_it,
+            "{vars:?}: {}",
+            ran.output
+        );
+        assert_eq!(ran.output.contains("--network=none "), !gets_it, "{vars:?}");
+        assert_eq!(
+            ran.output.contains(
+                "ONEUPTIME_SANDBOX_ALLOWED_EGRESS_HOSTS=registry.npmjs.org,*.example.com "
+            ),
+            gets_it,
+            "{vars:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sandbox_setting_that_cannot_be_used_is_refused_by_its_name() -> TestResult {
+    let dir = TempDir::new()?;
+    let asked = dir.path().join("asked");
+    let engine = fake_engine(
+        dir.path(),
+        "engine",
+        &format!("echo \"$*\" >> '{}'", asked.display()),
+    )?;
+    for (name, values) in [
+        (
+            "USER",
+            &[
+                "root",
+                "0",
+                "00",
+                "0:65532",
+                "65532:Root",
+                "65532:0",
+                "a:b:c",
+                "-u",
+                "65532:",
+                "no one",
+            ][..],
+        ),
+        ("IMAGE", &["--privileged", "node 22", "node;sh"]),
+        ("RUNTIME", &["--privileged", "/usr/bin/runsc", "run sc"]),
+        (
+            "EGRESS_NETWORK",
+            &[
+                "host",
+                "Bridge",
+                "default",
+                "none",
+                "container:database",
+                "ns:/proc/1/ns/net",
+                "my network",
+                "--privileged",
+            ],
+        ),
+        (
+            "ALLOWED_EGRESS_HOSTS",
+            &[
+                "*",
+                "localhost",
+                "app.localhost",
+                "database.local",
+                "metadata.google.internal",
+                "10.0.0.5",
+                "169.254.169.254",
+                "127.1",
+                "registry.npmjs.org:443",
+                "https://registry.npmjs.org",
+                "registry",
+                "-a.example.com",
+                "[::1]",
+            ],
+        ),
+        (
+            "EGRESS_PROXY_URL",
+            &[
+                "proxy.example.com:3128",
+                "socks5://proxy.example.com",
+                "http://runner:pass word@proxy.example.com",
+            ],
+        ),
+        ("SECCOMP_PROFILE", &["a profile.json", "a.json,unconfined"]),
+    ] {
+        for value in values {
+            let config = settings(&[
+                ("MODE", "docker"),
+                ("ENGINE_BINARY", &engine),
+                (name, value),
+            ]);
+            let problems = config.problems();
+            let [problem] = &problems[..] else {
+                return Err(format!("{name}={value}: {problems:?}").into());
+            };
+            assert!(
+                problem.starts_with(&format!("ONEUPTIME_RUNNER_SANDBOX_{name} ")),
+                "{problem}"
+            );
+            assert!(!problem.contains("pass word"), "{problem}");
+            let driver = RunnerSandboxDriver::new(config);
+            let found = driver.verify().await;
+            assert!(!found.verified, "{name}={value}");
+            assert_eq!(found.reason.as_ref(), Some(problem));
+            assert_eq!(
+                run(&driver, dir.path(), "npm test", Duration::from_secs(5))
+                    .await
+                    .err(),
+                Some(CodeAgentError::SandboxRefused(problem.clone()))
+            );
+        }
+    }
+    assert!(!asked.exists(), "the engine was asked to run something");
+
+    let usable = settings(&[
+        ("MODE", "docker"),
+        ("USER", "node:1000"),
+        (
+            "IMAGE",
+            "registry.example.com:5000/tools/node@sha256:0123abcd",
+        ),
+        ("RUNTIME", "io.containerd.runsc.v1"),
+        ("EGRESS_NETWORK", "ou-egress_1.internal"),
+        (
+            "ALLOWED_EGRESS_HOSTS",
+            "registry.npmjs.org,*.example.com,3.example.com",
+        ),
+        ("EGRESS_PROXY_URL", "http://runner:password@10.0.0.5:3128"),
+        ("SECCOMP_PROFILE", "/etc/oneuptime/seccomp.json"),
+    ]);
+    assert_eq!(usable.problems(), Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_container_engine_itself_is_asked_and_for_the_runtime() -> TestResult {
+    const DOCKER: &str =
+        r#"echo '{"ServerVersion":"27.3.1","Runtimes":{"runc":{"path":"runc"},"runsc":{}}}'"#;
+    const PODMAN: &str =
+        r#"echo '{"host":{"ociRuntime":{"name":"crun"}},"version":{"Version":"5.2.0"}}'"#;
+    const PLAIN: &str = "printf 'Server:\\n Server Version: 24.0\\n Runtimes: runc runsc\\n'";
+    // A client alone: it ends badly, or, as some versions do, well.
+    const NO_SERVER: &str = "echo 'Cannot connect to the server' >&2; exit 1";
+    const NO_SERVER_AND_WELL: &str =
+        r#"echo '{"ServerVersion":""}'; echo 'Cannot connect to the server' >&2"#;
+    let dir = TempDir::new()?;
+    for (at, (mode, answer, version, why)) in [
+        (SandboxRuntimeMode::Docker, DOCKER, Some("27.3.1"), None),
+        (SandboxRuntimeMode::GVisor, DOCKER, Some("27.3.1"), None),
+        (
+            SandboxRuntimeMode::Kata,
+            DOCKER,
+            Some("27.3.1"),
+            Some("has no runtime \"kata-runtime\""),
+        ),
+        (SandboxRuntimeMode::Podman, PODMAN, Some("5.2.0"), None),
+        (SandboxRuntimeMode::GVisor, PLAIN, Some("24.0"), None),
+        (
+            SandboxRuntimeMode::Kata,
+            PLAIN,
+            Some("24.0"),
+            Some("has no runtime \"kata-runtime\""),
+        ),
+        (
+            SandboxRuntimeMode::Docker,
+            NO_SERVER,
+            None,
+            Some("is not available: Cannot connect to the server"),
+        ),
+        (
+            SandboxRuntimeMode::Docker,
+            NO_SERVER_AND_WELL,
+            None,
+            Some("is not available: Cannot connect to the server"),
+        ),
+        (
+            SandboxRuntimeMode::Docker,
+            "exit 3",
+            None,
+            Some("is not available: asked about itself, it ended with exit status: 3."),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let engine = fake_engine(
+            dir.path(),
+            &format!("engine-{at}"),
+            &format!("[ \"$*\" = 'info --format {{{{json .}}}}' ] || exit 9\n{answer}"),
+        )?;
+        let found = container(mode, engine.clone()).verify().await;
+        assert_eq!(found.verified, why.is_none(), "{answer}: {found:?}");
+        assert_eq!(found.is_isolated, why.is_none());
+        assert_eq!(found.engine_version.as_deref(), version, "{answer}");
+        assert_eq!(found.engine_binary, Some(engine));
+        assert_eq!(found.oci_runtime.as_deref(), mode.default_oci_runtime());
+        match why {
+            None => assert_eq!(found.reason, None),
+            Some(why) => assert!(
+                found.reason.as_deref().unwrap_or_default().contains(why),
+                "{found:?}"
+            ),
+        }
+    }
+
+    let missing = "/nonexistent/engine".to_string();
+    assert_eq!(
+        container(SandboxRuntimeMode::Docker, missing)
+            .verify()
+            .await
+            .reason
+            .as_deref(),
+        Some(
+            "The container engine \"/nonexistent/engine\" is not available: No such file or \
+             directory (os error 2)."
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_container_engine_that_does_not_answer_is_not_waited_for() -> TestResult {
+    let dir = TempDir::new()?;
+    let engine = fake_engine(dir.path(), "engine", "exec sleep 60")?;
+    let found = container(SandboxRuntimeMode::Docker, engine).verify().await;
+    assert!(!found.verified);
+    let reason = found.reason.unwrap_or_default();
+    assert!(
+        reason.ends_with("is not available: it did not answer within 10 seconds."),
+        "{reason}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_runs_commands_only_in_a_sandbox_that_answered() -> TestResult {
+    let dir = TempDir::new()?;
+    let engine = fake_engine(
+        dir.path(),
+        "engine",
+        r#"[ "$1" = info ] && echo '{"ServerVersion":"27.3.1","Runtimes":{"runsc":{}}}'"#,
+    )?;
+    let global = |mode| {
+        RunnerSandboxDriver::new(RunnerSandboxConfig {
+            mode,
+            engine_binary: Some(engine.clone()),
+            require_isolated_sandbox: true,
+            ..RunnerSandboxConfig::default()
+        })
+    };
+    let refused = || CodeAgentError::SandboxRefused(UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string());
+    for (mode, is_asked, runs) in [
+        (SandboxRuntimeMode::GVisor, false, false),
+        (SandboxRuntimeMode::GVisor, true, true),
+        // The engine has no such runtime.
+        (SandboxRuntimeMode::Kata, true, false),
+        (SandboxRuntimeMode::Host, true, false),
+    ] {
+        let mut driver = global(mode);
+        if is_asked {
+            let found = driver.verify().await;
+            driver = driver.with_verification(Some(found));
+        }
+        assert_eq!(driver.can_run_commands(), runs, "{mode:?}");
+        let ran = run(&driver, dir.path(), "npm test", Duration::from_secs(10)).await;
+        assert_eq!(ran.err(), (!runs).then(refused), "{mode:?}");
+        // What a heartbeat says of it.
+        let report = driver.capability_report();
+        assert_eq!(report["mode"], json!(mode));
+        assert_eq!(report["verified"], json!(runs));
+        assert_eq!(report["canRunCodeFixCommandsOnGlobalRunner"], json!(runs));
+        assert_eq!(report["verification"].is_null(), !is_asked);
+        if is_asked {
+            assert_eq!(report["verification"]["verified"], json!(runs));
+            assert_eq!(report["verification"]["reason"].is_null(), runs);
+        }
+    }
+
+    // On a project's own Runner the commands run on the host, which is no sandbox: they do,
+    // and the heartbeat calls nothing verified.
+    let own = RunnerSandboxDriver::new(RunnerSandboxConfig::default());
+    let found = own.verify().await;
+    assert!(found.verified && !found.is_isolated);
+    let own = own.with_verification(Some(found));
+    assert!(own.can_run_commands());
+    assert_eq!(own.capability_report()["verified"], json!(false));
+    assert_eq!(own.capability_report()["isIsolated"], json!(false));
     Ok(())
 }

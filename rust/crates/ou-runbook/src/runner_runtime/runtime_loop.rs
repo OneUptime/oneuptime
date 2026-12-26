@@ -1,7 +1,7 @@
 //! Concurrent Runner runtime loops (metrics, Prometheus, OTLP export, heartbeat, job polling, code-fix polling).
 
 use super::*;
-use crate::code_agent::{CodeFixBackendClient, RunnerSandboxDriver, RUNNER_SANDBOX_HOST_INFO_KEY};
+use crate::code_agent::{CodeFixBackendClient, RUNNER_SANDBOX_HOST_INFO_KEY};
 use crate::governance::{RunbookStepType, RunnerJobOrigin};
 use crate::js_step_sandbox::GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY;
 use crate::step_dirs::{reclaim_step_dirs, remove_step_dirs};
@@ -571,9 +571,10 @@ impl RunnerRuntime {
         let mut host_info = self.executor.host_info().await;
         // Where the commands of code fixes run, which an in-cluster Runner never takes.
         if !self.config.is_kubernetes_agent_mode {
-            let mut sandbox_cfg = self.config.sandbox_config();
-            sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
-            let report = RunnerSandboxDriver::new(sandbox_cfg).capability_report(true);
+            let report = self
+                .config
+                .sandbox_driver(standing.is_global_runner())
+                .capability_report();
             host_info.insert(RUNNER_SANDBOX_HOST_INFO_KEY.to_string(), json!(report));
         }
         // A global Runner says how it keeps each project's JavaScript steps apart:
