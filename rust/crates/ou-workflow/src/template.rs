@@ -817,7 +817,8 @@ impl JsonTextState {
                 (JsonPlace::Value, _, '"' | '\'') => self.place = JsonPlace::String(character),
                 (JsonPlace::Value, Some(_), '/') => self.place = JsonPlace::LineComment,
                 (JsonPlace::Value, Some(_), '*') => self.place = JsonPlace::BlockComment,
-                (JsonPlace::LineComment, _, '\n') | (JsonPlace::BlockComment, Some(_), '/') => {
+                (JsonPlace::BlockComment, Some(_), '/') => self.place = JsonPlace::Value,
+                (JsonPlace::LineComment, _, end) if is_line_terminator(end) => {
                     self.place = JsonPlace::Value;
                 }
                 _ => {}
@@ -2253,6 +2254,7 @@ mod tests {
                     "{ // it's the \"title\" {{x}}\n a: {{x}}, /* don't {{x}} **/ b: '{{x}}' }",
                     json!({ "a": text, "b": text }),
                 ),
+                ("[ // it's\r '{{x}}' ]", json!([text])),
                 ("[{{#each list}}'{{x}}', {{/each}}]", json!([text, ""])),
             ];
             for (template, expected) in cases {

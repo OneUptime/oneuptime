@@ -1,15 +1,14 @@
 //! The JSON steps (Node's `JsonToText.ts`, `TextToJson.ts` and
 //! `MergeJson.ts`) and the Log step (`Log.ts`).
 //!
-//! Node reads JSON written as text with `JSON.parse`, and falls back to
-//! JSON5 when that fails, failing the run with JSON5's message when both
-//! do. There is no JSON5 reader here: text that is not JSON fails the run
-//! (or takes Text to JSON's error port) with serde_json's message instead.
+//! JSON written as text is read as people write it (see `json_tolerant`).
+//! Text that is no JSON fails the run, or takes Text to JSON's error port.
 
 use ou_config::js_json::{self, JsObject, JsValue};
 
 use crate::components::ComponentRunOutcome;
 use crate::js;
+use crate::json_tolerant::parse_tolerant;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
@@ -26,7 +25,7 @@ fn read_object_arg(args: &JsObject, key: &str, name: &str) -> Result<JsValue, Wo
         return Err(bad_data(format!("{name} is undefined.")));
     };
     let value = match value {
-        JsValue::String(text) => js::json_parse(text)
+        JsValue::String(text) => parse_tolerant(text)
             .map_err(|err| bad_data(format!("{name} could not be read as JSON: {err}")))?,
         other => other.clone(),
     };
@@ -71,8 +70,8 @@ pub(crate) fn run_text_to_json(
         Some(JsValue::String(text)) => text,
         Some(_) => return Err(bad_data("text is should be of type string.".to_string())),
     };
-    match js_json::parse(text) {
-        Some(object @ JsValue::Object(_)) => {
+    match parse_tolerant(text) {
+        Ok(object @ JsValue::Object(_)) => {
             let values = JsObject::from([("json", object)]);
             Ok(ComponentRunOutcome::ok("success", values))
         }
@@ -210,6 +209,10 @@ mod tests {
             json_to_text(json!({ "json": [1, "a"] })),
             success(json!({ "text": "[1,\"a\"]" }))
         );
+        assert_eq!(
+            json_to_text(json!({ "json": "{ region: 'eu', // the first\n }" })),
+            success(json!({ "text": "{\"region\":\"eu\"}" }))
+        );
         for nothing in [
             json!({}),
             json!({ "json": null }),
@@ -239,6 +242,13 @@ mod tests {
         assert_eq!(
             outcome(read),
             success(json!({ "json": { "a": { "b": 1 } } }))
+        );
+        // As people write JSON by hand.
+        let by_hand = json!({ "text": "{ region: 'eu', \"zones\": [1, 2,], }" });
+        let read = run_text_to_json(&args(by_hand), &mut logs);
+        assert_eq!(
+            outcome(read),
+            success(json!({ "json": { "region": "eu", "zones": [1, 2] } }))
         );
         assert!(logs.is_empty());
         for not_an_object in ["[1]", "null", "5", "{not json"] {
