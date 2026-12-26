@@ -599,6 +599,30 @@ async fn stopped(pool: &PgPool, id: Uuid, since: DateTime<Utc>) -> TestResult {
     Ok(())
 }
 
+/// How the row of a backup whose worker stopped starts.
+const STOPPED: &str = "OneUptime stopped while this backup ran (it may have been restarted).";
+
+/// What such a row says while it may be written still.
+fn waits(error: &str) -> bool {
+    let start = format!("{STOPPED} What it wrote is deleted once nothing has been added to it for 6 hours: OneUptime looks again after ");
+    error.starts_with(&start) && error.contains(" UTC.")
+}
+
+/// The hours pass after which OneUptime looks again at what the backup `id` had written.
+async fn hours_pass(pool: &PgPool, id: Uuid) -> TestResult {
+    let waiting = sqlx::query(
+        r#"UPDATE "BackupRun"
+           SET "runnerState" = jsonb_set("runnerState", '{leftOver,lookAgainAt}',
+                                         to_jsonb('2026-01-01T00:00:00Z'::text))
+           WHERE _id = $1 AND "runnerState" -> 'leftOver' IS NOT NULL"#,
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    assert_eq!(waiting.rows_affected(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_backup_whose_worker_stopped_is_cleaned_up_after_where_it_wrote() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -634,9 +658,10 @@ async fn a_backup_whose_worker_stopped_is_cleaned_up_after_where_it_wrote() -> T
     acme.tick().await?;
     let run: Run = acme.run(cut_short).await?;
     assert_eq!(run.status, "failed");
-    assert_eq!(
-        run.error(),
-        "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted. The next backup runs on the schedule."
+    let error = run.error();
+    assert!(
+        waits(error) && error.ends_with(" The next backup runs on the schedule."),
+        "{error}"
     );
     assert_eq!(
         run.steps(),
@@ -651,14 +676,67 @@ async fn a_backup_whose_worker_stopped_is_cleaned_up_after_where_it_wrote() -> T
         let id = id.simple().to_string();
         acme.storage.keys().iter().any(|key| key.contains(&id))
     };
-    assert!(!holds(cut_short) && holds(elsewhere));
     let told = acme.mailbox.take();
     assert_eq!(told.len(), 1, "{told:?}");
+    // Nothing goes before the hours have passed, nor is the destination asked until then.
+    let state = run.runner_state.ok_or("a state")?;
+    let look_again_at = state["leftOver"]["lookAgainAt"].as_str().ok_or("a time")?;
+    let wait = DateTime::parse_from_rfc3339(look_again_at)?.to_utc() - Utc::now();
+    assert!(wait > ChronoDuration::minutes(359) && wait <= ChronoDuration::hours(6));
+    acme.storage.take_requests();
+    assert_eq!(acme.tick().await?.summary, "nothing was due");
+    assert!(acme.storage.take_requests().is_empty());
+    assert!(holds(cut_short) && holds(elsewhere));
+    hours_pass(&pool, cut_short).await?;
+    acme.tick().await?;
+    let run = acme.run(cut_short).await?;
+    assert_eq!(
+        run.error(),
+        format!("{STOPPED} What it had written was deleted.")
+    );
+    assert_eq!(run.runner_state, Some(json!({})));
+    assert!(!holds(cut_short) && holds(elsewhere));
+    assert!(acme.mailbox.take().is_empty());
 
-    // What it wrote cannot be deleted: its row says so.
+    // Of one that was still writing its first file nothing is there, and nothing is waited for.
+    let empty = seed_backup(&acme, &pool, 0, "manual", "running", &fingerprint).await?;
+    let gone = seed_backup(&acme, &pool, 0, "manual", "running", &fingerprint).await?;
+    let clear = |id: Uuid| {
+        acme.storage
+            .remove(&format!("oneuptime/{}-0/postgres.dump", id.simple()));
+    };
+    clear(empty);
+    for id in [empty, gone] {
+        stopped(&pool, id, long_ago).await?;
+    }
+    acme.tick().await?;
+    assert_eq!(
+        acme.run(empty).await?.error(),
+        format!("{STOPPED} It had not written anything yet. The next backup runs on the schedule.")
+    );
+    // Somebody else took away what another had written.
+    clear(gone);
+    hours_pass(&pool, gone).await?;
+    acme.tick().await?;
+    assert_eq!(
+        acme.run(gone).await?.error(),
+        format!("{STOPPED} What it had written is no longer at the destination.")
+    );
+
+    // What it wrote cannot be listed yet, and in the end not deleted: its row says so.
     let left = seed_backup(&acme, &pool, 0, "manual", "running", &fingerprint).await?;
     stopped(&pool, left, long_ago).await?;
     acme.storage.refuse("GET ?", 1, 403, "AccessDenied");
+    acme.tick().await?;
+    let error = acme.run(left).await?.error().to_string();
+    assert!(
+        error.contains(" Nothing was deleted, and OneUptime asks again every minute. "),
+        "{error}"
+    );
+    acme.tick().await?;
+    assert!(waits(acme.run(left).await?.error()));
+    hours_pass(&pool, left).await?;
+    acme.storage.refuse("DELETE ", 1, 403, "AccessDenied");
     acme.tick().await?;
     let error = acme.run(left).await?.error().to_string();
     assert!(
@@ -740,6 +818,65 @@ async fn a_finished_backup_that_says_it_is_running_is_kept() -> TestResult {
     Ok(())
 }
 
+/// On a copy of another server's database a backup says it is running that the other server is
+/// still making. Its files stay, and once it is finished it is listed.
+#[tokio::test]
+async fn a_backup_that_is_written_still_is_left_alone_and_listed_once_it_is_finished() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    add_master_admin(&pool, "admin@acme.test").await?;
+    let made = acme.back_up(false).await?;
+    let folder = format!("oneuptime/{}", made.name.as_deref().ok_or("a name")?);
+    let manifest_key = format!("{folder}/manifest.json");
+    let manifest = acme.storage.read(&manifest_key).ok_or("a manifest")?;
+    // As it was when the database was copied.
+    acme.storage.remove(&manifest_key);
+    stopped(&pool, made.id, Utc::now() - ChronoDuration::minutes(10)).await?;
+    let files = acme.storage.keys();
+    acme.tick().await?;
+    let run = acme.run(made.id).await?;
+    assert_eq!(run.status, "failed");
+    assert!(waits(run.error()), "{}", run.error());
+    assert_eq!(acme.storage.keys(), files);
+    assert_eq!(acme.mailbox.take().len(), 1);
+
+    // The other server goes on.
+    let more = format!("{folder}/clickhouse/data/LogItemV3.bin");
+    acme.storage.write(&more, "logs");
+    hours_pass(&pool, made.id).await?;
+    acme.tick().await?;
+    let run = acme.run(made.id).await?;
+    assert_eq!(run.status, "failed");
+    let error = run.error();
+    assert!(
+        error.starts_with(&format!(
+            "{STOPPED} More was written since OneUptime last looked: "
+        )) && error.contains(" Nothing was deleted, and OneUptime looks again after "),
+        "{error}"
+    );
+    assert_eq!(acme.storage.keys().len(), files.len() + 1);
+    // Not before the hours have passed once more.
+    assert_eq!(acme.tick().await?.summary, "nothing was due");
+
+    acme.storage.write(&manifest_key, manifest);
+    hours_pass(&pool, made.id).await?;
+    assert_eq!(
+        acme.tick().await?.summary,
+        "kept 1 finished backup(s) that said they were running"
+    );
+    let run = acme.run(made.id).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    assert_eq!(run.manifest, made.manifest);
+    assert_eq!((run.error, run.runner_state), (None, None));
+    assert_eq!(acme.storage.keys().len(), files.len() + 2);
+    assert!(acme.mailbox.take().is_empty());
+    Ok(())
+}
+
 /// A destination that does not answer is no reason to delete a backup, which may be a finished
 /// one (#18505): it is asked again until it says which.
 #[tokio::test]
@@ -795,7 +932,7 @@ async fn a_stopped_backup_is_deleted_only_once_its_destination_says_it_was_not_f
     };
     assert!(holds(finished.id) && holds(cut_short));
 
-    // It answers: one was finished, and what the other had written goes.
+    // It answers: one was finished, and the other was not.
     assert_eq!(
         acme.tick().await?.summary,
         "kept 1 finished backup(s) that said they were running"
@@ -803,11 +940,15 @@ async fn a_stopped_backup_is_deleted_only_once_its_destination_says_it_was_not_f
     let run = acme.run(finished.id).await?;
     assert_eq!(run.status, "succeeded", "{run:?}");
     assert_eq!((run.error, run.runner_state), (None, None));
+    assert!(waits(acme.run(cut_short).await?.error()) && holds(cut_short));
+    // Hours later nothing was added to that one: it goes.
+    hours_pass(&pool, cut_short).await?;
+    acme.tick().await?;
     let run = acme.run(cut_short).await?;
     assert_eq!(run.status, "failed");
     assert_eq!(
         run.error(),
-        "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted."
+        format!("{STOPPED} What it had written was deleted.")
     );
     assert!(holds(finished.id) && holds(next.id) && !holds(cut_short));
     // It is settled: nobody is told again, and the destination is asked nothing more.

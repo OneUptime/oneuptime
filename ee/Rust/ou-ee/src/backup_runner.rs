@@ -9,8 +9,8 @@
 //! 5. Delete old backups: the ones older than the retention, never the newest good one.
 //!
 //! then `manifest.json`, which makes it a backup a restore - or another installation - can find.
-//! A run that fails or is cancelled deletes what it wrote, so the destination only ever holds
-//! whole backups.
+//! A run that fails or is cancelled deletes what it wrote, and what one that was cut short left
+//! goes some hours later, so the destination holds whole backups.
 //!
 //! Restores ([`crate::restore_runner`]) and restore drills ([`crate::restore_drill`]) run on the
 //! same datastores and tools.
@@ -22,13 +22,14 @@ use crate::backup_destination::{
     BackupDestination, BackupManifest, ManifestClickhouse, ManifestPostgres,
 };
 use crate::backup_engine::{
-    format_backup_name, said, BACKUP_CLICKHOUSE_FOLDER_NAME, BACKUP_MANIFEST_SCHEMA_VERSION,
-    BACKUP_POSTGRES_FILE_NAME, BACKUP_POSTGRES_FORMAT,
+    format_backup_name, said, BACKUP_CLICKHOUSE_FOLDER_NAME, BACKUP_LEFT_OVER_QUIET_HOURS,
+    BACKUP_MANIFEST_SCHEMA_VERSION, BACKUP_POSTGRES_FILE_NAME, BACKUP_POSTGRES_FORMAT,
 };
 use crate::backup_postgres::{PostgresContents, PostgresDatabases, PostgresServerInfo};
 use crate::backup_recorder::{
     RunIdentity, RunRecorder, RunStop, StepKey, StepProgress, BACKUP_STEPS, PROGRESS_WRITE_INTERVAL,
 };
+use crate::backup_storage::StoredFile;
 use crate::backup_store::{BackupFailure, UNKNOWN_OUTCOME_STATE_KEY};
 use crate::pg_governance::PgGovernanceStore;
 use crate::postgres_tools::{
@@ -38,8 +39,10 @@ use crate::postgres_tools::{
 use crate::restore_preview::ONEUPTIME_VERSION;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::{DatastoreConfig, EnvSource};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
+use sqlx::types::Json;
 use sqlx::Row;
 use std::fmt;
 use std::future::Future;
@@ -93,6 +96,60 @@ pub(crate) fn clean_up_failed(err: String) -> String {
     )
 }
 
+/// A backup whose worker stopped, as its row says.
+#[derive(Debug, Clone)]
+pub(crate) struct StoppedBackup {
+    /// Its row.
+    pub(crate) id: Uuid,
+    /// The backup's name.
+    pub(crate) name: Option<String>,
+    /// The destination it wrote to.
+    pub(crate) destination_fingerprint: Option<String>,
+    /// That destination's storage.
+    pub(crate) destination_type: Option<String>,
+    /// What it had written when OneUptime last looked, if it has.
+    pub(crate) left_over: Option<LeftOver>,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for StoppedBackup {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        let left_over: Option<Json<LeftOver>> = row.try_get("leftOver")?;
+        Ok(Self {
+            id: row.try_get("_id")?,
+            name: row.try_get("name")?,
+            destination_fingerprint: row.try_get("destinationFingerprint")?,
+            destination_type: row.try_get("destinationType")?,
+            left_over: left_over.map(|left_over| left_over.0),
+        })
+    }
+}
+
+/// What a backup whose worker stopped had written when OneUptime looked, as its `runnerState`
+/// keeps it: when nothing was added by `look_again_at`, it is deleted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LeftOver {
+    files: usize,
+    bytes: u64,
+    /// When to look again.
+    pub(crate) look_again_at: DateTime<Utc>,
+}
+
+impl LeftOver {
+    fn seen(files: &[StoredFile], now: DateTime<Utc>) -> Self {
+        Self {
+            files: files.len(),
+            bytes: files.iter().map(|file| file.size).sum(),
+            look_again_at: now + ChronoDuration::hours(BACKUP_LEFT_OVER_QUIET_HOURS),
+        }
+    }
+
+    /// Whether as much was there at another look.
+    fn is_as_before(&self, before: &Self) -> bool {
+        (self.files, self.bytes) == (before.files, before.bytes)
+    }
+}
+
 /// What became of a backup whose worker stopped.
 #[derive(Debug)]
 pub(crate) enum InterruptedBackup {
@@ -100,9 +157,9 @@ pub(crate) enum InterruptedBackup {
     Finished,
     /// It was not. What was done with what it had written, for its row.
     Stopped(String),
-    /// The destination does not say which: nothing was deleted, and it is asked again. Why, for
-    /// its row.
-    Unknown(String),
+    /// That is not known yet. Nothing was deleted, and it is asked again: by the next tick, or
+    /// once what is there has had the time to change. Why, for its row.
+    Unknown(String, Option<LeftOver>),
 }
 
 /// The columns of a run's row from a JSON object.
@@ -584,55 +641,82 @@ impl<'a> BackupRunner<'a> {
         ))
     }
 
-    /// Settles what became of the backup `run`, whose row says it is running and whose worker
-    /// stopped (`cleanUpInterruptedBackup`). A backup's manifest is written last: with one at the
+    /// Settles what became of a backup whose row says it is running and whose worker stopped
+    /// (`cleanUpInterruptedBackup`). A backup's manifest is written last: with one at the
     /// destination it was finished, and its row says so from now on. That is also how a restore
     /// brings back the row of the very backup it restored, which was running when its data was
-    /// read. Without one, what it had written is deleted, if the settings still name the
-    /// destination it wrote to. Nothing is deleted while the destination does not say which.
+    /// read.
+    ///
+    /// Without one, what it had written is deleted, if the settings still name the destination it
+    /// wrote to - but only once nothing has been added to it for hours. ClickHouse goes on
+    /// writing after a restart, and on a copy of another server's database that server may be
+    /// making this very backup still, whose manifest comes in the end. Nothing is deleted while
+    /// the destination does not answer.
     pub(crate) async fn settle_interrupted_backup(
         &self,
-        run: Uuid,
-        name: Option<&str>,
-        fingerprint: Option<&str>,
-        destination_type: Option<&str>,
+        run: &StoppedBackup,
+        now: DateTime<Utc>,
     ) -> Result<InterruptedBackup, sqlx::Error> {
         let stopped = "OneUptime stopped while this backup ran (it may have been restarted).";
         let unknown = |why: String| {
             let why = sentence(why);
-            InterruptedBackup::Unknown(format!("{stopped} Whether it was finished could not be read from the destination: {why} Nothing was deleted, and OneUptime asks again every minute."))
+            InterruptedBackup::Unknown(
+                format!("{stopped} Whether it was finished could not be read from the destination: {why} Nothing was deleted, and OneUptime asks again every minute."),
+                None,
+            )
         };
         let destination = match self.destination("backup").await {
             Ok(destination) => Some(destination),
             Err(RunStop::CouldNotRun(_)) => None,
             Err(err) => return Ok(unknown(err.to_string())),
         };
+        let (fingerprint, kind) = (&run.destination_fingerprint, &run.destination_type);
         let wrote_there = destination
-            .filter(|destination| destination.holds(fingerprint, destination_type))
-            .zip(name);
+            .filter(|destination| destination.holds(fingerprint.as_deref(), kind.as_deref()))
+            .zip(run.name.as_deref());
         let Some((destination, name)) = wrote_there else {
             return Ok(InterruptedBackup::Stopped(stopped.to_string()));
         };
-        let what = match destination.find_manifest(name).await {
+        let folder = destination.folder_key(name);
+        let files = match destination.find_manifest(name).await {
             Ok(Some(Ok(manifest))) => {
                 let pool = self.store.pool();
-                write_finished_backup(pool, Some(run), &manifest, &destination).await?;
+                write_finished_backup(pool, Some(run.id), &manifest, &destination).await?;
                 return Ok(InterruptedBackup::Finished);
             }
-            Ok(Some(Err(why))) => format!(
-                "Its manifest is at the destination, so nothing was deleted, but this release cannot read it: {}",
-                sentence(why)
-            ),
-            Ok(None) => {
-                let folder = destination.folder_key(name);
-                if let Err(err) = destination.storage.delete_prefix(&folder).await {
-                    return Ok(InterruptedBackup::Stopped(clean_up_failed(err)));
-                }
-                "What it had written was deleted.".to_string()
+            Ok(Some(Err(why))) => {
+                return Ok(InterruptedBackup::Stopped(format!(
+                    "{stopped} Its manifest is at the destination, so nothing was deleted, but this release cannot read it: {}",
+                    sentence(why)
+                )))
             }
+            Ok(None) => destination.storage.list(&folder).await,
+            Err(err) => Err(err),
+        };
+        let seen = match files {
+            Ok(files) if files.is_empty() => {
+                let what = match run.left_over {
+                    Some(_) => "What it had written is no longer at the destination.",
+                    None => "It had not written anything yet.",
+                };
+                return Ok(InterruptedBackup::Stopped(format!("{stopped} {what}")));
+            }
+            Ok(files) => LeftOver::seen(&files, now),
             Err(err) => return Ok(unknown(err)),
         };
-        Ok(InterruptedBackup::Stopped(format!("{stopped} {what}")))
+        let time = seen.look_again_at.format("%Y-%m-%d %H:%M");
+        let why = match &run.left_over {
+            None => format!("{stopped} What it wrote is deleted once nothing has been added to it for {BACKUP_LEFT_OVER_QUIET_HOURS} hours: OneUptime looks again after {time} UTC."),
+            Some(before) if !seen.is_as_before(before) => format!("{stopped} More was written since OneUptime last looked: by ClickHouse, which goes on after a restart, or by another server whose database this one's is a copy of. Nothing was deleted, and OneUptime looks again after {time} UTC."),
+            Some(_) => {
+                let deleted = destination.storage.delete_prefix(&folder).await;
+                return Ok(InterruptedBackup::Stopped(match deleted {
+                    Ok(_) => format!("{stopped} What it had written was deleted."),
+                    Err(err) => clean_up_failed(err),
+                }));
+            }
+        };
+        Ok(InterruptedBackup::Unknown(why, Some(seen)))
     }
 
     /// Deletes the backups older than the retention (`applyRetention`): never the newest that

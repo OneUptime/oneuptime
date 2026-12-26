@@ -11,7 +11,8 @@ use crate::backup_engine::{
 };
 use crate::backup_recorder::RunIdentity;
 use crate::backup_runner::{
-    clean_up_failed, fields, remove_left_over_dumps, BackupRunner, InterruptedBackup,
+    clean_up_failed, fields, remove_left_over_dumps, BackupRunner, InterruptedBackup, LeftOver,
+    StoppedBackup,
 };
 use crate::backup_storage::BackupStorage;
 use crate::instance_health::{HealthCheck, HealthNotification, HealthNotifier};
@@ -35,9 +36,13 @@ pub const BACKUP_CANCELLED_BEFORE_START_MESSAGE: &str =
 /// Marks, in a scheduled backup's `runnerState`, the retry of one a restart cut short.
 pub const SCHEDULED_RETRY_STATE_KEY: &str = "isScheduledRetry";
 
-/// Marks, in the `runnerState` of a failed backup, that its worker stopped and the destination
-/// did not say whether it was finished: every tick asks again until it does.
+/// Marks, in the `runnerState` of a failed backup, that its worker stopped and it is not known
+/// whether it was finished, or is being written still: it is asked again until it is.
 pub(crate) const UNKNOWN_OUTCOME_STATE_KEY: &str = "isOutcomeUnknown";
+
+/// What such a backup had written, and when to look again ([`LeftOver`]). Without it every tick
+/// asks: the destination did not answer.
+const LEFT_OVER_STATE_KEY: &str = "leftOver";
 
 /// How long the master admins are told nothing more of backups that keep failing
 /// (`BACKUP_FAILURE_NOTIFICATION_INTERVAL_IN_HOURS`): an hourly schedule against a broken bucket
@@ -237,6 +242,15 @@ fn stopped_steps(mut steps: Value) -> Value {
     steps
 }
 
+/// What the `runnerState` of a backup says that is asked about again.
+fn unknown_outcome(left_over: Option<LeftOver>) -> Map<String, Value> {
+    let mut state = fields(json!({ UNKNOWN_OUTCOME_STATE_KEY: true }));
+    if let Some(left_over) = left_over {
+        state.insert(LEFT_OVER_STATE_KEY.to_string(), json!(left_over));
+    }
+    state
+}
+
 impl PgGovernanceStore {
     /// The backup settings, if there are any: the newest row (Node's `getSetting`).
     pub async fn backup_settings(&self) -> Result<Option<BackupSettings>, sqlx::Error> {
@@ -306,10 +320,11 @@ impl PgGovernanceStore {
 
     /// Runs that say they are running and whose worker stopped saying it is alive - no
     /// heartbeat for three minutes - but `current`, the one this worker runs: failed, with what
-    /// a backup had written deleted, what a restore had set up undone as far as it can be, and
-    /// a scheduled backup a restart cut short run again ten minutes later, once (Node's
-    /// `recoverStaleRuns`). A backup that was finished by then is no failure: it is kept, and its
-    /// row says so. Returns how many failed, and how many were such finished backups.
+    /// a restore had set up undone as far as it can be, and a scheduled backup a restart cut
+    /// short run again ten minutes later, once (Node's `recoverStaleRuns`). What a backup had
+    /// written is deleted hours later, once nobody writes it any more. One that was finished is
+    /// no failure: it is kept, and its row says so. Returns how many failed, and how many were
+    /// such finished backups.
     pub async fn recover_stale_backup_runs(
         &self,
         current: Option<Uuid>,
@@ -318,7 +333,7 @@ impl PgGovernanceStore {
     ) -> Result<(u64, u64), sqlx::Error> {
         let env = self.backup_env();
         let runner = BackupRunner::new(self, &env);
-        let mut finished = self.ask_again_about_backups(&runner).await?;
+        let mut finished = self.ask_again_about_backups(&runner, now).await?;
         let stale: Vec<StaleRun> = sqlx::query_as(
             r#"SELECT _id, kind, trigger, name, "startedAt", location, "destinationType",
                       "destinationFingerprint", "runnerState", steps
@@ -346,21 +361,22 @@ impl PgGovernanceStore {
                     cleaned.unwrap_or_else(clean_up_failed)
                 }
                 _ => {
-                    let settled = runner.settle_interrupted_backup(
-                        run.id,
-                        run.name.as_deref(),
-                        run.destination_fingerprint.as_deref(),
-                        run.destination_type.as_deref(),
-                    );
-                    match settled.await? {
+                    let backup = StoppedBackup {
+                        id: run.id,
+                        name: run.name,
+                        destination_fingerprint: run.destination_fingerprint,
+                        destination_type: run.destination_type,
+                        left_over: None,
+                    };
+                    match runner.settle_interrupted_backup(&backup, now).await? {
                         InterruptedBackup::Finished => {
                             finished += 1;
                             continue;
                         }
                         InterruptedBackup::Stopped(message) => message,
-                        InterruptedBackup::Unknown(message) => {
+                        InterruptedBackup::Unknown(message, left_over) => {
                             let mut marked = fields(json!(state));
-                            marked.insert(UNKNOWN_OUTCOME_STATE_KEY.to_string(), json!(true));
+                            marked.extend(unknown_outcome(left_over));
                             runner_state = Some(Value::Object(marked));
                             message
                         }
@@ -405,42 +421,54 @@ impl PgGovernanceStore {
         Ok((recovered, finished))
     }
 
-    /// Asks again about the backups whose worker stopped while the destination did not say
-    /// whether they were finished. They are failed already, and the master admins were told.
+    /// Asks again about the backups whose worker stopped and that may have been finished since,
+    /// or may be written still. They are failed already, and the master admins were told.
     /// Returns how many were finished after all.
-    async fn ask_again_about_backups(&self, runner: &BackupRunner<'_>) -> Result<u64, sqlx::Error> {
-        type Asked = (Uuid, Option<String>, Option<String>, Option<String>);
-        let asked: Vec<Asked> = sqlx::query_as(
-            r#"SELECT _id, name, "destinationFingerprint", "destinationType" FROM "BackupRun"
+    async fn ask_again_about_backups(
+        &self,
+        runner: &BackupRunner<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let asked: Vec<StoppedBackup> = sqlx::query_as(
+            r#"SELECT _id, name, "destinationFingerprint", "destinationType",
+                      "runnerState" -> $2 AS "leftOver" FROM "BackupRun"
                WHERE status = 'failed' AND "deletedAt" IS NULL AND ("runnerState" -> $1) = 'true'"#,
         )
         .bind(UNKNOWN_OUTCOME_STATE_KEY)
+        .bind(LEFT_OVER_STATE_KEY)
         .fetch_all(self.pool())
         .await?;
         let mut finished = 0;
-        for (id, name, fingerprint, destination_type) in asked {
-            let settled = runner.settle_interrupted_backup(
-                id,
-                name.as_deref(),
-                fingerprint.as_deref(),
-                destination_type.as_deref(),
-            );
-            match settled.await? {
-                InterruptedBackup::Finished => finished += 1,
-                InterruptedBackup::Stopped(message) => {
-                    sqlx::query(
-                        r#"UPDATE "BackupRun"
-                           SET error = $2, "runnerState" = "runnerState" - $3, "updatedAt" = NOW()
-                           WHERE _id = $1"#,
-                    )
-                    .bind(id)
-                    .bind(message)
-                    .bind(UNKNOWN_OUTCOME_STATE_KEY)
-                    .execute(self.pool())
-                    .await?;
-                }
-                InterruptedBackup::Unknown(_) => {}
+        for run in asked {
+            let look_again_at = run.left_over.as_ref().map(|left| left.look_again_at);
+            if look_again_at.is_some_and(|at| at > now) {
+                continue;
             }
+            let (message, state) = match runner.settle_interrupted_backup(&run, now).await? {
+                InterruptedBackup::Finished => {
+                    finished += 1;
+                    continue;
+                }
+                InterruptedBackup::Stopped(message) => (message, Map::new()),
+                // The destination does not answer: the next tick asks.
+                InterruptedBackup::Unknown(_, None) => continue,
+                InterruptedBackup::Unknown(message, left_over) => {
+                    (message, unknown_outcome(left_over))
+                }
+            };
+            sqlx::query(
+                r#"UPDATE "BackupRun"
+                   SET error = $2, "runnerState" = "runnerState" - $3 - $4 || $5,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(run.id)
+            .bind(message)
+            .bind(UNKNOWN_OUTCOME_STATE_KEY)
+            .bind(LEFT_OVER_STATE_KEY)
+            .bind(Value::Object(state))
+            .execute(self.pool())
+            .await?;
         }
         Ok(finished)
     }

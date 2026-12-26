@@ -25,6 +25,10 @@ pub const GOOGLE_CLOUD_STORAGE_S3_ENDPOINT: &str = "https://storage.googleapis.c
 pub const BACKUP_STALE_RUN_SECS: i64 = 180;
 /// Node `BACKUP_RETRY_DELAY_IN_MS` in seconds (`10` minutes).
 pub const BACKUP_RETRY_DELAY_SECS: i64 = 600;
+/// How long nothing may be added to what a stopped backup wrote before it is deleted, in hours.
+/// It may be written still: by ClickHouse, which goes on after a restart, or by another server,
+/// whose database this one's is a copy of.
+pub(crate) const BACKUP_LEFT_OVER_QUIET_HOURS: i64 = 6;
 /// Node `BACKUP_LICENSE_REQUIRED_MESSAGE`.
 pub const BACKUP_LICENSE_REQUIRED_MESSAGE: &str =
     "Backups need an Enterprise license that includes backups. Restoring and deleting backups still work.";
