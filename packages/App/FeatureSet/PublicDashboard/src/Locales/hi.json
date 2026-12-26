@@ -155,5 +155,18 @@
   "Unable to play video.": "वीडियो चलाया नहीं जा सका।",
   "Open video": "वीडियो खोलें",
   "[video: {{alt}}]": "[वीडियो: {{alt}}]",
-  "[video]": "[वीडियो]"
+  "[video]": "[वीडियो]",
+  "All": "सभी",
+  "All arrays": "सभी ऐरे",
+  "All clouds": "सभी क्लाउड",
+  "All clusters": "सभी क्लस्टर",
+  "All hosts": "सभी होस्ट",
+  "All pools": "सभी पूल",
+  "All vCenters": "सभी vCenter",
+  "Loading…": "लोड हो रहा है…",
+  "No matches found": "कोई मिलान नहीं मिला",
+  "No options available": "कोई विकल्प उपलब्ध नहीं",
+  "Search values": "मान खोजें",
+  "{{count}} selected": "{{count}} चयनित",
+  "{{count}} selected_one": "{{count}} चयनित"
 }

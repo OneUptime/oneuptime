@@ -7,7 +7,8 @@ use crate::kept_lists::{
     list_budget, whole_list, FoundList, Keep, KeptLists, ReadWindow, SortedBy, LOOKUP, PROJECT_LIST,
 };
 use crate::scope::SnappedWindowCache;
-use ou_db_ch::ClickHouseClient;
+use futures::future::try_join_all;
+use ou_db_ch::{ClickHouseClient, TimeoutOverflowMode};
 
 /// The most attributes a list names (`ATTRIBUTE_KEYS_LIMIT`). The pages take a shorter list for
 /// all there are.
@@ -16,8 +17,15 @@ const MAX_ATTRIBUTES: usize = 5_000;
 /// The most values that are offered of one attribute (`ATTRIBUTE_VALUES_LIMIT`).
 const MAX_VALUES: usize = 100;
 
-/// The most rows with the attribute that they are taken from (`ROWS_WITH_KEY_LIMIT`).
+/// The most rows with the attribute that they are taken from (`ROWS_WITH_KEY_LIMIT`), of any
+/// telemetry but metric points.
 const MAX_ROWS_WITH_ATTRIBUTE: usize = 10_000;
+
+/// The most values that are listed of one attribute of metric points.
+const MAX_LISTED_VALUES: usize = 10_000;
+
+/// The column that the values are answered in.
+const VALUE: &str = "attributeValue";
 
 /// Without a time range, the values of the last day are offered.
 const VALUES_LOOKBACK_HOURS: i64 = 24;
@@ -157,9 +165,70 @@ struct AskedValues<'a> {
     resource_scope: Option<DashboardResourceScopeSpec>,
     /// What each of them holds; empty for all.
     search: &'a str,
+    /// Whether that may be looked for in the telemetry itself, where the list that is kept has not
+    /// all values. What a visitor of a public dashboard types is not.
+    may_search_telemetry: bool,
     hashed: Option<&'a HashedAddressContext>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
+}
+
+impl AskedValues<'_> {
+    /// The rows they are taken from, in whole steps of the time that they are kept.
+    fn window(&self) -> ReadWindow {
+        let window = ReadWindow {
+            start_ms: self.start.timestamp_millis(),
+            end_ms: self.end.timestamp_millis(),
+        }
+        .widened(Keep::Values);
+        ReadWindow {
+            start_ms: window.start_ms.max(window.end_ms - MAX_VALUES_WINDOW_MS),
+            ..window
+        }
+    }
+
+    /// Adds to a `WHERE` that a row has a value to offer, one that holds `search`.
+    fn append_wanted(&self, stmt: &mut Statement, search: &str) {
+        let value = attribute_value(self.attribute);
+        append_dashboard_resource_scope_filter(stmt, self.resource_scope);
+        stmt.push_sql(" AND ");
+        stmt.append(&value);
+        stmt.push_sql(" != '' AND lengthUTF8(");
+        stmt.append(&value);
+        stmt.push_sql(&format!(") <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
+        if !search.is_empty() {
+            stmt.push_sql(" AND ");
+            append_attr_ilike_with_hashed(stmt, self.attribute, search, self.hashed);
+        }
+    }
+
+    /// What the values depend on, as a question to the lists that are kept.
+    fn question(&self, list: &str, window: ReadWindow, search: &str) -> Value {
+        json!({
+            "list": list,
+            "window": [window.start_ms, window.end_ms],
+            "attribute": self.attribute,
+            "search": search,
+            "resourceScope": self.resource_scope.map(|scope| scope.identity_attribute_key),
+            "isHashed": self.hashed.is_some(),
+        })
+    }
+
+    /// Those of `values` that hold what is looked for, in any case, as `ILIKE` finds them.
+    fn found_in(&self, values: Vec<String>) -> Vec<String> {
+        let hashed = self
+            .hashed
+            .map(|hashed| hashed.hashed_forms_of(self.search));
+        let wanted: Vec<String> = std::iter::once(self.search.to_string())
+            .chain(hashed.unwrap_or_default())
+            .map(|text| text.to_lowercase())
+            .collect();
+        let holds = |value: &String| {
+            let value = value.to_lowercase();
+            wanted.iter().any(|text| value.contains(text))
+        };
+        values.into_iter().filter(holds).take(MAX_VALUES).collect()
+    }
 }
 
 impl<'a> ListedRows<'a> {
@@ -237,29 +306,44 @@ impl<'a> ListedRows<'a> {
         append_window(stmt, "time", window);
     }
 
+    /// `question` with which rows it is about.
+    fn of_these_rows(&self, mut question: Value) -> Value {
+        question["table"] = json!(self.sig.table);
+        question["metric"] = json!(self.metric);
+        question["scope"] = self.services.cache_key();
+        question
+    }
+
+    /// The texts that `statement` answers in its column `column`, but for blank ones.
+    async fn texts(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+        column: &str,
+    ) -> Result<Vec<String>, AnalyticsApiError> {
+        let rows = self
+            .client
+            .query_statement_json_values(statement, settings)
+            .await?;
+        let texts = rows.iter().filter_map(|row| row.get(column)?.as_str());
+        Ok(texts
+            .filter(|text| !text.trim().is_empty())
+            .map(ToString::to_string)
+            .collect())
+    }
+
     /// The list that `statement` answers in its column `column`, or the one kept of it, sorted.
     /// `question` is what else than the rows it depends on.
     async fn kept(
         &self,
         keep: Keep,
-        mut question: Value,
+        question: Value,
         settings: QuerySettings,
         column: &str,
         statement: impl FnOnce() -> Statement,
     ) -> Result<Vec<String>, AnalyticsApiError> {
-        question["table"] = json!(self.sig.table);
-        question["metric"] = json!(self.metric);
-        question["scope"] = self.services.cache_key();
         let read = || async {
-            let rows = self
-                .client
-                .query_statement_json_values(&statement(), &settings)
-                .await?;
-            let texts = rows.iter().filter_map(|row| row.get(column)?.as_str());
-            let mut entries: Vec<String> = texts
-                .filter(|text| !text.trim().is_empty())
-                .map(ToString::to_string)
-                .collect();
+            let mut entries = self.texts(&statement(), &settings, column).await?;
             entries.sort_unstable();
             entries.dedup();
             Ok(FoundList {
@@ -268,62 +352,42 @@ impl<'a> ListedRows<'a> {
                 is_complete: false,
             })
         };
+        let question = self.of_these_rows(question);
         let list = self.lists.list(keep, self.project_id, &question, read);
         Ok(list.await?.entries)
     }
 
-    /// Up to 100 values of an attribute, from a sample of the rows of the time asked for. A value
-    /// seldom used may be missing from it: the list is a shortcut, and any value can be typed.
-    async fn values(&self, asked: AskedValues<'_>) -> Result<Vec<String>, AnalyticsApiError> {
-        let AskedValues {
-            attribute,
-            resource_scope,
-            search,
-            hashed,
-            ..
-        } = asked;
-        let window = ReadWindow {
-            start_ms: asked.start.timestamp_millis(),
-            end_ms: asked.end.timestamp_millis(),
+    /// Up to 100 values of an attribute, by name.
+    ///
+    /// Those of logs, spans, exceptions and security events are taken from a sample of the rows of
+    /// the time asked for. A value seldom used may be missing from it: the list is a shortcut, and
+    /// any value can be typed.
+    async fn values(&self, asked: &AskedValues<'_>) -> Result<Vec<String>, AnalyticsApiError> {
+        if self.sig.table == SIG_METRIC.table && self.measurement().is_none() {
+            return self.values_of_points(asked).await;
         }
-        .widened(Keep::Values);
-        let window = ReadWindow {
-            start_ms: window.start_ms.max(window.end_ms - MAX_VALUES_WINDOW_MS),
-            ..window
-        };
-        let value = attribute_value(attribute);
-        let append_wanted = |stmt: &mut Statement| {
-            append_dashboard_resource_scope_filter(stmt, resource_scope);
-            stmt.push_sql(" AND ");
-            stmt.append(&value);
-            stmt.push_sql(" != '' AND lengthUTF8(");
-            stmt.append(&value);
-            stmt.push_sql(&format!(") <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
-            if !search.is_empty() {
-                stmt.push_sql(" AND ");
-                append_attr_ilike_with_hashed(stmt, attribute, search, hashed);
-            }
-        };
+        let window = asked.window();
+        let value = attribute_value(asked.attribute);
         let statement = || {
             let mut stmt = Statement::from_sql("SELECT DISTINCT ");
             if let Some(name) = self.measurement() {
                 stmt.append(&value);
-                stmt.push_sql(" AS attributeValue FROM ");
+                stmt.push_sql(&format!(" AS {VALUE} FROM "));
                 self.append_measurements_to(&mut stmt, name, "attributes", window);
-                append_wanted(&mut stmt);
-                stmt.push_sql(" ORDER BY attributeValue");
+                asked.append_wanted(&mut stmt, asked.search);
+                stmt.push_sql(&format!(" ORDER BY {VALUE}"));
             } else {
-                stmt.push_sql("attributeValue FROM ");
+                stmt.push_sql(&format!("{VALUE} FROM "));
                 // Not sorted: ClickHouse stops as soon as it has as many rows, or values, as it
                 // may.
                 window.append_newest_first(&mut stmt, self.sorted_by(), |stmt, part, parts| {
                     stmt.push_sql("SELECT ");
                     stmt.append(&value);
-                    stmt.push_sql(" AS attributeValue FROM ");
+                    stmt.push_sql(&format!(" AS {VALUE} FROM "));
                     self.append_to(stmt, part);
                     stmt.push_sql(" AND ");
-                    stmt.append(&rows_with_attribute(attribute));
-                    append_wanted(stmt);
+                    stmt.append(&rows_with_attribute(asked.attribute));
+                    asked.append_wanted(stmt, asked.search);
                     stmt.push_sql(&format!(" LIMIT {}", MAX_ROWS_WITH_ATTRIBUTE / parts));
                 });
             }
@@ -334,16 +398,65 @@ impl<'a> ListedRows<'a> {
             Some(_) => whole_list(),
             None => list_budget(LOOKUP),
         };
-        let question = json!({
-            "list": "attribute values",
-            "window": [window.start_ms, window.end_ms],
-            "attribute": attribute,
-            "search": search,
-            "resourceScope": resource_scope.map(|scope| scope.identity_attribute_key),
-            "isHashed": hashed.is_some(),
-        });
-        let column = "attributeValue";
-        self.kept(Keep::Values, question, settings, column, statement)
+        let question = asked.question("attribute values", window, asked.search);
+        self.kept(Keep::Values, question, settings, VALUE, statement)
+            .await
+    }
+
+    /// Up to 100 values of an attribute of metric points, by name. Nothing else than what is
+    /// offered can be picked for a dashboard's variable, and points are sorted by metric and then
+    /// by who sent them, so thousands of them in a row are of one host. All values are listed,
+    /// therefore, not those of a sample, and what is typed is looked up in the list that is kept.
+    async fn values_of_points(
+        &self,
+        asked: &AskedValues<'_>,
+    ) -> Result<Vec<String>, AnalyticsApiError> {
+        let mut listed = self.listed_of_points(asked, "").await?;
+        if !listed.is_complete && !asked.search.is_empty() && asked.may_search_telemetry {
+            listed = self.listed_of_points(asked, asked.search).await?;
+        }
+        Ok(asked.found_in(listed.entries))
+    }
+
+    /// The values that metric points have of an attribute and that hold `search`, as far as the
+    /// budget reaches. The list is complete where it is not cut at [`MAX_LISTED_VALUES`]: what
+    /// the budget does not reach, it does not reach with a search either.
+    async fn listed_of_points(
+        &self,
+        asked: &AskedValues<'_>,
+        search: &str,
+    ) -> Result<FoundList<String>, AnalyticsApiError> {
+        let window = asked.window();
+        let settings = QuerySettings {
+            // What was found in time is offered.
+            timeout_overflow_mode: Some(TimeoutOverflowMode::Break),
+            ..list_budget(PROJECT_LIST)
+        };
+        let values_in = |part: ReadWindow| {
+            let mut stmt = Statement::from_sql("SELECT DISTINCT ");
+            stmt.append(&attribute_value(asked.attribute));
+            stmt.push_sql(&format!(" AS {VALUE} FROM "));
+            self.append_to(&mut stmt, part);
+            stmt.push_sql(" AND ");
+            stmt.append(&rows_with_attribute(asked.attribute));
+            asked.append_wanted(&mut stmt, search);
+            let limit = MAX_LISTED_VALUES + 1;
+            stmt.push_sql(&format!(" ORDER BY {VALUE} LIMIT {limit}"));
+            stmt
+        };
+        let read = || async {
+            let parts = window.newest_minutes_first(Utc::now().timestamp_millis());
+            let statements: Vec<Statement> = parts.into_iter().map(values_in).collect();
+            let reads = statements
+                .iter()
+                .map(|statement| self.texts(statement, &settings, VALUE));
+            let found = try_join_all(reads).await?.concat();
+            Ok(FoundList::first_of(found, MAX_LISTED_VALUES))
+        };
+        let question = asked.question("values of metric points", window, search);
+        let question = self.of_these_rows(question);
+        self.lists
+            .list(Keep::Values, self.project_id, &question, read)
             .await
     }
 }
@@ -365,7 +478,9 @@ impl VariableValues {
     }
 
     /// Up to 100 values that `attribute` has in the metrics of `project_id` in the day before
-    /// `now`; of a variable with a Resource Type (`resource_scope`), on that type's telemetry.
+    /// `now`, by name; of a variable with a Resource Type (`resource_scope`), on that type's
+    /// telemetry. Those that hold `search` are looked up in the list that is kept: what a visitor
+    /// types reads no telemetry.
     ///
     /// # Errors
     ///
@@ -376,6 +491,7 @@ impl VariableValues {
         project_id: &str,
         attribute: &str,
         resource_scope: Option<&str>,
+        search: &str,
         now: DateTime<Utc>,
     ) -> Result<Vec<String>, AnalyticsApiError> {
         validate_attribute_key(attribute)?;
@@ -387,10 +503,11 @@ impl VariableValues {
             services: &TelemetryServiceFilter::default(),
             metric: None,
         };
-        rows.values(AskedValues {
+        rows.values(&AskedValues {
             attribute,
             resource_scope: parse_dashboard_resource_scope(Some(&json!(resource_scope)))?,
-            search: "",
+            search,
+            may_search_telemetry: false,
             hashed: None,
             start: now - ChronoDuration::hours(VALUES_LOOKBACK_HOURS),
             end: now,
@@ -484,10 +601,11 @@ async fn run_signal_attribute_values(
         ));
     }
     let values = ListedRows::of(&state, sig, &req)
-        .values(AskedValues {
+        .values(&AskedValues {
             attribute,
             resource_scope,
             search: text("searchText").map(str::trim).unwrap_or_default(),
+            may_search_telemetry: true,
             hashed: req.hashed_addresses.as_ref(),
             start: req.start,
             end: req.end,

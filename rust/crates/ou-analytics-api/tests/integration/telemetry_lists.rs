@@ -1,6 +1,7 @@
 //! The lists people choose from: the attributes and values the explorers' filters offer, and the
 //! metrics, labels and series Grafana does. A project of any size gets them (#17228).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
@@ -115,8 +116,9 @@ async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
         Arc::new(HeaderCallers),
     )));
 
-    // The explorers. A lookup of values stops at 10,000 rows that have the attribute, however
-    // many there are, and at a million where too few of them do.
+    // The explorers. A lookup of values stops at 10,000 logs or spans that have the attribute,
+    // however many there are, and at a million where too few of them do. Of metric points all
+    // values are listed.
     let signals = ["logs", "traces", "metrics"];
     for signal in signals {
         let pods = values(&router, signal, "k8s.pod.name", "").await?;
@@ -195,6 +197,87 @@ async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
     Ok(())
 }
 
+/// Nothing can be picked for a dashboard's variable but what its picker offers. So it offers every
+/// host and service, however many points each of them sends, and one that is typed is found past
+/// the first 100: signed in, and on a public page (#20427).
+#[tokio::test]
+async fn a_picker_offers_every_host_and_service() -> TestResult {
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    // 99 hosts with 2,000 points of each of five metrics in the last day, stored by metric and
+    // then by host. The hundredth began ten minutes ago, with a metric that comes last, as a node
+    // of a cluster did.
+    let of_hosts = "SELECT leftPad(toString(number % 99), 2, '0') AS place, \
+         concat('entity-', place) AS entity, concat('metric.', toString(intDiv(number, 99) % 5)) AS metric, \
+         now64(9) - toIntervalSecond(intDiv(number, 495) * 43) AS at, \
+         map('resource.host.name', concat('host-', place), \
+         'resource.service.name', concat('service-', place), \
+         'k8s.pod.name', concat('pod-', toString(number % 5000))) AS attributes FROM numbers(990000)";
+    let of_new_ones = "SELECT if(number % 2 = 0, 'host-new', 'node-new') AS entity, \
+         'system.uptime' AS metric, now64(9) - toIntervalSecond(number * 60) AS at, \
+         mapFilter((k, v) -> v != '', map('resource.host.name', entity, \
+         'resource.service.name', 'service-new', \
+         'resource.k8s.node.name', if(entity = 'node-new', entity, ''))) AS attributes \
+         FROM numbers(10)";
+    for points in [of_hosts, of_new_ones] {
+        clickhouse
+            .execute(&format!(
+                "INSERT INTO MetricItemV3 (_id, createdAt, projectId, primaryEntityId, name, \
+                 time, timeUnixNano, metricPointType, value, retentionDate, attributes) \
+                 SELECT toString(generateUUIDv4()), now(), '{TEST_TENANT_ID}', entity, metric, \
+                 at, toUnixTimestamp64Nano(at), 'Gauge', 1, toDateTime('2099-01-01 00:00:00'), \
+                 attributes FROM ({points})"
+            ))
+            .await?;
+    }
+    let router = analytics_router(Arc::new(AnalyticsApiState::new(
+        clickhouse.clone(),
+        Arc::new(HeaderCallers),
+    )));
+    let public = VariableValues::new(SnappedWindowCache::default());
+
+    let all_of = |kind: &str| -> Vec<String> {
+        let old = (0..99).map(|place| format!("{kind}-{place:02}"));
+        old.chain([format!("{kind}-new")]).collect()
+    };
+    let first_pods: Vec<String> = numbered("pod-").into_iter().take(100).collect();
+    let pods_of_499: Vec<String> = std::iter::once("pod-499".to_string())
+        .chain((0..10).map(|n| format!("pod-499{n}")))
+        .collect();
+    for (attribute, scope, typed, offered) in [
+        ("service.name", None, "", all_of("service")),
+        ("resource.host.name", Some("Host"), "", all_of("host")),
+        (
+            "resource.host.name",
+            Some("Host"),
+            "NEW",
+            vec!["host-new".to_string()],
+        ),
+        ("k8s.pod.name", None, "", first_pods),
+        ("k8s.pod.name", None, " Pod-499 ", pods_of_499),
+        ("k8s.pod.name", None, "pod-5000", Vec::new()),
+    ] {
+        let asked = json!({
+            "attributeKey": attribute, "resourceScope": scope, "searchText": typed,
+        });
+        let path = "/telemetry/metrics/get-attribute-values";
+        let answer = list(&router, path, Some(asked)).await?;
+        assert_eq!(answer["values"], json!(offered), "{attribute}: {typed}");
+        let now = Utc::now();
+        let to_a_visitor = public
+            .of_attribute(
+                &clickhouse,
+                TEST_TENANT_ID,
+                attribute,
+                scope,
+                typed.trim(),
+                now,
+            )
+            .await?;
+        assert_eq!(to_a_visitor, offered, "{attribute}: {typed}");
+    }
+    Ok(())
+}
+
 /// What is measured of an incident is written again while it changes, so a list of it is made of
 /// all of it: the limits an operator set for reads do not hold for it (#19958).
 #[tokio::test]
@@ -269,7 +352,7 @@ fn lists() -> Vec<(String, Option<Value>, u64)> {
         let rows = if signal == "metrics" { 10 } else { 1 };
         lists.push((names, Some(json!({})), rows));
         let values = format!("/telemetry/{signal}/get-attribute-values");
-        lists.push((values, Some(range.clone()), 1));
+        lists.push((values, Some(range.clone()), rows));
     }
     for (path, rows) in [
         ("prometheus/api/v1/labels", 10),
@@ -381,13 +464,17 @@ async fn a_public_dashboards_pickers_make_the_read_of_the_signed_in_ones() -> Te
     let values = VariableValues::new(SnappedWindowCache::default());
     let now = Utc::now();
     for scope in [None, Some("Host")] {
-        let ask = || values.of_attribute(&clickhouse, TEST_TENANT_ID, "http.route", scope, now);
-        let (first, at_the_same_time) = tokio::join!(ask(), ask());
-        for found in [first, at_the_same_time, ask().await] {
+        let ask = |typed| {
+            values.of_attribute(&clickhouse, TEST_TENANT_ID, "http.route", scope, typed, now)
+        };
+        let (first, at_the_same_time) = tokio::join!(ask(""), ask(""));
+        for found in [first, at_the_same_time, ask("").await, ask("PAY").await] {
             assert_eq!(found?, ["/pay"]);
         }
+        assert!(ask("/refund").await?.is_empty(), "{scope:?}");
+        // Of the newest minutes, and of the rest of the day.
         let public: Vec<String> = mock.requests.lock().drain(..).collect();
-        assert_eq!(public.len(), 1, "{scope:?}");
+        assert_eq!(public.len(), 2, "{scope:?}");
 
         let body = json!({
             "attributeKey": "http.route",
@@ -398,10 +485,62 @@ async fn a_public_dashboards_pickers_make_the_read_of_the_signed_in_ones() -> Te
         let path = "/telemetry/metrics/get-attribute-values";
         list(&mock.router()?, path, Some(body)).await?;
         let signed_in: Vec<String> = mock.requests.lock().drain(..).collect();
-        let statements = |requests: &[String]| -> Vec<String> {
+        let statements = |requests: &[String]| -> BTreeSet<String> {
             requests.iter().map(|raw| inlined_statement(raw)).collect()
         };
         assert_eq!(statements(&public), statements(&signed_in), "{scope:?}");
+    }
+    Ok(())
+}
+
+/// Of more values than a list holds, somebody signed in finds the others by typing: the telemetry
+/// is searched for them. What a visitor types is looked up in the list alone.
+#[tokio::test]
+async fn what_a_visitor_types_reads_no_telemetry() -> TestResult {
+    let mock = MockClickHouse::start(|raw| {
+        let rows: Vec<Value> = if inlined_statement(raw).contains(" ILIKE ") {
+            vec![json!({ "attributeValue": "pod-last" })]
+        } else {
+            let pods = (0..=10_000).map(|n| format!("pod-{n:05}"));
+            pods.map(|pod| json!({ "attributeValue": pod })).collect()
+        };
+        (200, ndjson(&rows))
+    })
+    .await?;
+    let router = mock.router()?;
+    for (typed, found, reads) in [
+        ("last", json!(["pod-last"]), 4),
+        ("last", json!(["pod-last"]), 0),
+    ] {
+        let before = mock.request_count();
+        assert_eq!(
+            values(&router, "metrics", "k8s.pod.name", typed).await?,
+            found
+        );
+        assert_eq!(mock.request_count() - before, reads, "{typed}");
+    }
+
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig::new(&mock.url))?;
+    let public = VariableValues::new(SnappedWindowCache::default());
+    let now = Utc::now();
+    for (typed, found, reads) in [
+        ("last", Vec::new(), 2),
+        ("09999", vec!["pod-09999"], 0),
+        ("10000", Vec::new(), 0),
+    ] {
+        let before = mock.request_count();
+        let pods = public
+            .of_attribute(
+                &clickhouse,
+                TEST_TENANT_ID,
+                "k8s.pod.name",
+                None,
+                typed,
+                now,
+            )
+            .await?;
+        assert_eq!(pods, found, "{typed}");
+        assert_eq!(mock.request_count() - before, reads, "{typed}");
     }
     Ok(())
 }

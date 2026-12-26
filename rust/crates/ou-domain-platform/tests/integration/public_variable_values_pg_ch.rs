@@ -193,7 +193,6 @@ async fn a_visitor_picks_from_the_values_the_team_picks_from() -> TestResult {
         for (field, value) in [
             ("startTime", json!(ago(Duration::days(7)).to_rfc3339())),
             ("endTime", json!(ago(Duration::days(1)).to_rfc3339())),
-            ("searchText", json!("gone")),
             ("metricName", json!("another.metric")),
             ("telemetryType", json!("Log")),
         ] {
@@ -209,6 +208,19 @@ async fn a_visitor_picks_from_the_values_the_team_picks_from() -> TestResult {
     let (status, answer) = pickers.to_a_visitor(&pods).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["values"].as_array().map(Vec::len), Some(100));
+
+    // A part of a name finds one past the first 100, and none that is not of this day (#20427).
+    for (attribute, typed, found) in [
+        ("k8s.pod.name", "OUT-99", json!(["checkout-99"])),
+        ("deployment.environment", "ging", json!(["staging"])),
+        ("deployment.environment", "gone", json!([])),
+    ] {
+        let asked = json!({ "attributeKey": attribute, "searchText": typed });
+        assert_eq!(json!(pickers.to_the_team(&asked).await?), found, "{asked}");
+        let (status, answer) = pickers.to_a_visitor(&asked).await?;
+        assert_eq!(status, StatusCode::OK, "{asked}: {answer}");
+        assert_eq!(answer, json!({ "values": found }), "{asked}");
+    }
 
     // Only what the dashboard's own variables read, on the kind of resource they name.
     for asked in [
@@ -247,10 +259,11 @@ async fn visitors_share_what_was_read_for_the_first() -> TestResult {
     clickhouse
         .execute(&format!("RENAME TABLE {table} TO {away}"))
         .await?;
-    assert_eq!(
-        pickers.to_a_visitor(&environment).await?,
-        offered("production")
-    );
+    let mut typed = environment.clone();
+    for asked in ["", "prod"] {
+        typed["searchText"] = json!(asked);
+        assert_eq!(pickers.to_a_visitor(&typed).await?, offered("production"));
+    }
     let (status, answer) = pickers.to_a_visitor(&region).await?;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
     // What failed is for the log, not for a visitor.

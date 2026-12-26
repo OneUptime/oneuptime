@@ -72,6 +72,7 @@ import DashboardVariableSelector, {
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../../Types/Dashboard/DashboardVariable";
+import { ATTRIBUTE_VALUES_LIMIT } from "../../../Types/Telemetry/AttributeSuggestionLimits";
 import DashboardVariableInterpolation, {
   ResolvedVariableValue,
 } from "../../../Utils/Dashboard/VariableInterpolation";
@@ -670,6 +671,11 @@ describe("DashboardVariableSelector", () => {
       expect(resolvedFilter(state.variables[0]!)).toEqual({
         multi: ["zeta", "staging"],
       });
+
+      // And it is listed, so that it can be taken back.
+      fireEvent.click(screen.getByRole("checkbox", { name: "zeta" }));
+
+      expect(state.variables[0]!.selectedValues).toEqual(["staging"]);
     });
   });
 
@@ -842,6 +848,155 @@ describe("DashboardVariableSelector", () => {
 
       expect(state.variables[0]!.selectedValues).toEqual([]);
       expect(screen.getAllByRole("button")[0]).toHaveTextContent("All");
+    });
+  });
+
+  /*
+   * A picker lists the first values of its attribute by name. Of a project
+   * with more hosts, services or pods, the others are found by typing (issue
+   * #20427).
+   */
+  describe("an attribute with more values than its picker lists", () => {
+    const FIRST_HOSTS: Array<string> = Array.from(
+      { length: ATTRIBUTE_VALUES_LIMIT },
+      (_: unknown, place: number): string => {
+        return `host-${String(place).padStart(3, "0")}`;
+      },
+    );
+
+    // The parts of a name that the server was asked for, in turn.
+    const askedFor: () => Array<string | undefined> = (): Array<
+      string | undefined
+    > => {
+      return getTelemetryAttributeValuesMock.mock.calls.map(
+        (call: Array<unknown>): string | undefined => {
+          return (call[0] as { searchText?: string | undefined }).searchText;
+        },
+      );
+    };
+
+    const openMultiSelect: () => Promise<void> = async (): Promise<void> => {
+      await waitFor((): void => {
+        expect(screen.getByRole("button")).not.toBeDisabled();
+      });
+      fireEvent.click(screen.getByRole("button"));
+    };
+
+    beforeEach((): void => {
+      getTelemetryAttributeValuesMock.mockImplementation(
+        async (asked: {
+          searchText?: string | undefined;
+        }): Promise<Array<string>> => {
+          if (!asked.searchText) {
+            return FIRST_HOSTS;
+          }
+          return "host-149".includes(asked.searchText) ? ["host-149"] : [];
+        },
+      );
+    });
+
+    afterEach((): void => {
+      jest.useRealTimers();
+    });
+
+    test("typing finds one that is not among the first, once the reader stops", async () => {
+      const state: ToolbarState = renderToolbar([telemetryVariable()]);
+      const select: HTMLElement = await waitForOptions();
+
+      jest.useFakeTimers();
+      for (const typed of ["1", "14", "149"]) {
+        fireEvent.change(select, { target: { value: typed } });
+      }
+      expect(screen.queryAllByRole("option")).toEqual([]);
+      expect(screen.getByText("Loading...")).toBeInTheDocument();
+      await act(async (): Promise<void> => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(askedFor()).toEqual([undefined, "149"]);
+      fireEvent.click(screen.getByRole("option", { name: "host-149" }));
+      expect(shown(getSelect())).toBe("host-149");
+      expect(resolvedFilter(state.variables[0]!)).toEqual({
+        scalar: "host-149",
+      });
+      expect(optionLabels(getSelect())).toEqual([
+        "All",
+        ...FIRST_HOSTS,
+        "host-149",
+      ]);
+    });
+
+    test("a name that no value has says so once the server has answered", async () => {
+      renderToolbar([telemetryVariable()]);
+      const select: HTMLElement = await waitForOptions();
+
+      jest.useFakeTimers();
+      fireEvent.change(select, { target: { value: "zeta" } });
+      expect(screen.queryByText("No matches found")).toBeNull();
+      await act(async (): Promise<void> => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(screen.getByText("No matches found")).toBeInTheDocument();
+    });
+
+    test("a multi-select has a field to find it with, and lists what was found", async () => {
+      const state: ToolbarState = renderToolbar([
+        telemetryVariable({ isMultiSelect: true }),
+      ]);
+      await openMultiSelect();
+      const search: HTMLElement = screen.getByRole("textbox", {
+        name: "Search values",
+      });
+
+      jest.useFakeTimers();
+      fireEvent.change(search, { target: { value: "149" } });
+      expect(screen.queryAllByRole("checkbox")).toEqual([]);
+      expect(screen.getByText("Loading...")).toBeInTheDocument();
+      await act(async (): Promise<void> => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(screen.queryByText("Loading...")).toBeNull();
+      expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("checkbox", { name: "host-149" }));
+      expect(state.variables[0]!.selectedValues).toEqual(["host-149"]);
+
+      fireEvent.change(search, { target: { value: "" } });
+      expect(screen.getAllByRole("checkbox")).toHaveLength(
+        FIRST_HOSTS.length + 1,
+      );
+      fireEvent.click(screen.getByRole("checkbox", { name: "host-149" }));
+      expect(state.variables[0]!.selectedValues).toEqual([]);
+      expect(askedFor()).toEqual([undefined, "149"]);
+    });
+
+    test("a list that holds every value is searched on the page alone", async () => {
+      getTelemetryAttributeValuesMock.mockResolvedValue(
+        FIRST_HOSTS.slice(0, 20),
+      );
+      renderToolbar([telemetryVariable({ isMultiSelect: true })]);
+      await openMultiSelect();
+
+      jest.useFakeTimers();
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "HOST-01" },
+      });
+      expect(screen.getAllByRole("checkbox")).toHaveLength(10);
+      await act(async (): Promise<void> => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(askedFor()).toEqual([undefined]);
+    });
+
+    test("a multi-select of a few values has no field to search them", async () => {
+      getTelemetryAttributeValuesMock.mockResolvedValue(OPTIONS);
+      renderToolbar([telemetryVariable({ isMultiSelect: true })]);
+      await openMultiSelect();
+
+      expect(screen.getAllByRole("checkbox")).toHaveLength(OPTIONS.length);
+      expect(screen.queryByRole("textbox")).toBeNull();
     });
   });
 
