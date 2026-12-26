@@ -15,7 +15,8 @@
 //! rows that are not an SSO sign-in (`UserSessionService.getSessionKindSql`);
 //! explicit `end_sessions_without_sso` and `end_user_sessions_without_sso`
 //! calls revoke them without touching `User` or `File` rows, whereas
-//! `upsert_user` never implicitly revokes sessions.
+//! `upsert_user` never implicitly revokes sessions. A clear of somebody's
+//! saved settings ends theirs in the same write.
 //!
 //! What one action changes of an account is written by `change_account`
 //! (`account_changes`): the columns and rows the action is about, as somebody
@@ -218,6 +219,33 @@ async fn end_all_sessions(
     )
     .bind(user)
     .bind(reason)
+    .fetch_all(executor)
+    .await
+    .map_err(failed)
+}
+
+/// Ends every live session of `user` that they did not sign in to with SSO, as
+/// their saved sign-in settings are cleared: which ones, newest first.
+async fn end_sessions_without_sso_of(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+) -> Result<Vec<String>, DomainError> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"WITH ended AS (
+               UPDATE "UserSession" s
+               SET "isRevoked" = true,
+                   "revokedAt" = now(),
+                   "revokedReason" = $2,
+                   "version" = s."version" + 1,
+                   "updatedAt" = now()
+               WHERE s."userId" = $1
+                 AND {LIVE_SESSION_WITHOUT_SSO}
+               RETURNING s."_id", s."createdAt"
+           )
+           SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
+    )))
+    .bind(user)
+    .bind(SIGN_IN_SETTINGS_CLEARED_REASON)
     .fetch_all(executor)
     .await
     .map_err(failed)
@@ -711,6 +739,32 @@ impl UserStore for PgCoreStore {
         Ok(true)
     }
 
+    async fn clear_saved_settings_and_tell(
+        &self,
+        user_id: &str,
+        is_master_admin_included: bool,
+        told: Option<&JobWithRecord>,
+    ) -> Result<Option<u32>, DomainError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let everything_saved = AccountChange::SavedSettingsCleared {
+            is_master_admin_included,
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if !account_changes::write(&mut write, id, everything_saved).await? {
+            return Ok(None);
+        }
+        let ended = end_sessions_without_sso_of(&mut *write, id).await?;
+        if let Some(job) = told {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
+        self.announce_sessions_ended(ended).await;
+        Ok(Some(count))
+    }
+
     async fn find_totp_authenticator(
         &self,
         authenticator_id: &str,
@@ -902,25 +956,7 @@ impl UserStore for PgCoreStore {
         let Some(id) = id_of(user_id) else {
             return Ok(0);
         };
-        let ended: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"WITH ended AS (
-                   UPDATE "UserSession" s
-                   SET "isRevoked" = true,
-                       "revokedAt" = now(),
-                       "revokedReason" = $2,
-                       "version" = s."version" + 1,
-                       "updatedAt" = now()
-                   WHERE s."userId" = $1
-                     AND {LIVE_SESSION_WITHOUT_SSO}
-                   RETURNING s."_id", s."createdAt"
-               )
-               SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
-        )))
-        .bind(id)
-        .bind(SIGN_IN_SETTINGS_CLEARED_REASON)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+        let ended = end_sessions_without_sso_of(&self.pool, id).await?;
         let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
         self.announce_sessions_ended(ended).await;
         Ok(count)

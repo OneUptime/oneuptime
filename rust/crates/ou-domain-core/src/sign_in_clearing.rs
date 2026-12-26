@@ -51,7 +51,7 @@ use ou_workers::executors::sign_in_settings_cleared::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::state::{AccountChange, CoreDomainState, UserRecord};
+use crate::state::{CoreDomainState, UserRecord};
 use crate::users::{
     clear_two_factor_wrong_codes, CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE,
 };
@@ -208,10 +208,11 @@ pub(crate) async fn clear_people(
     Ok(people_cleared)
 }
 
-/// Forgets everything `user` saved (`LocalSignInClearing.clearPeople`), together with the email
-/// that tells them, ends their non-SSO sessions explicitly, and clears their wrong second-step
-/// codes. `None`, with nothing cleared, when the account is gone, or a master admin's by now and
-/// theirs are not included.
+/// Forgets everything `user` saved (`LocalSignInClearing.clearPeople`) and ends their sessions not
+/// signed in with single sign-on, together with the email that tells them, and clears their wrong
+/// second-step codes. `None`, with nothing cleared, when the account is gone, or a master admin's
+/// by now and theirs are not included. On an error nothing of theirs is cleared either, so the
+/// next clear finds them.
 async fn forget_saved_settings(
     state: &CoreDomainState,
     user: &UserRecord,
@@ -220,18 +221,14 @@ async fn forget_saved_settings(
 ) -> Result<Option<ClearedPerson>, DomainError> {
     let user_id = user.id.to_ascii_lowercase();
     let cleared = saved_settings_of(user, state.now_ms());
-    let everything_saved = AccountChange::SavedSettingsCleared {
-        is_master_admin_included,
-    };
     let email = email_about(state, &user_id, cleared, clearer);
     let store = &state.store;
-    if !store
-        .change_account_and_tell(&user_id, everything_saved, email.as_ref())
+    let Some(sessions_ended) = store
+        .clear_saved_settings_and_tell(&user_id, is_master_admin_included, email.as_ref())
         .await?
-    {
+    else {
         return Ok(None);
-    }
-    let sessions_ended = store.end_user_sessions_without_sso(&user_id).await?;
+    };
     clear_two_factor_wrong_codes(state, &user_id).await;
     Ok(Some(ClearedPerson {
         user_id,
