@@ -829,6 +829,13 @@
       ]
     },
     {
+      "method": "ANY",
+      "path": "/api/billing/pay-by-card",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/ceph-resource/inventory-summary/{}",
       "callers": [

@@ -61,7 +61,9 @@ the live state before acting: the portals change their wording and steps.
    account and its orders; AWS: confirm the agreement is active) and moves the
    project's billing to the marketplace. A project that was paying by card has
    its card subscriptions cancelled with one final invoice for what they
-   already owe.
+   already owe. A project another purchase pays for is refused, also while
+   that one is suspended. One whose purchase has ended can be chosen: it is
+   served again at once and billed from then on.
 6. From then on, every hour, OneUptime reports what the project used to the
    marketplace, and follows the purchase: suspended on the marketplace means
    unpaid in OneUptime (service stops, data kept); cancelled means cancelled.
@@ -852,9 +854,22 @@ Marketplace".
   an hour where the marketplace already has a different record anyway (AWS
   `DuplicateRecord`; a Microsoft `Duplicate` whose kept event has another
   quantity) is marked `Failed` and logged as "was NOT billed".
-- **Moving a marketplace customer back to card billing** is not built: today
-  it is a master-admin job (clear `billingMarketplace`, give the project card
-  subscriptions through Change Plan once a card is added).
+- **After a purchase has ended** (`Cancelled`), its project is paid for again
+  in one of two ways, and its owner is told both on the project's Billing page:
+
+  - with a new purchase, on the same marketplace or another, for which they
+    choose the project in step 5 above. Google Cloud has a new order of the
+    same account go on with the purchase that ended;
+  - by card: they add a payment method, click **Pay by Card** on the Current
+    Plan card and choose a plan (`PUT /api/billing/pay-by-card`). While the
+    purchase is active or suspended, that is refused.
+
+  Either way the project leaves the ended purchase, whose
+  `MarketplaceSubscription` row stays with `projectId` empty: news of it that
+  arrive late change nothing for the project. What that purchase has not been
+  billed for is not charged to the card or to the new purchase. Telemetry is
+  billed from the day (UTC) the project is paid for again, or from the next
+  one when the purchase ended on that day.
 
 ## Known gaps
 
