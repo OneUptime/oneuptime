@@ -228,7 +228,7 @@ mod tests {
     };
     use super::*;
     use crate::executors::owner_notifications::{
-        deliver_to_owner, DeliveryRowParams, OwnerDeliveryOutcome,
+        start_telling_owner, DeliveryRowParams, OwnerDeliveryOutcome,
     };
     use crate::owner_dispatch::OwnerNotificationKind;
     use crate::test_helpers::{capture_mail_service, seed_row, unreachable_pg_pool};
@@ -332,6 +332,19 @@ mod tests {
         }
     }
 
+    /// Tells an owner `request`, and waits until she is told or cannot be told.
+    async fn tell(
+        pool: &PgPool,
+        notices: &UserNotificationService,
+        params: &DeliveryRowParams,
+        request: &SendUserNotificationRequest,
+    ) -> TestResult<OwnerDeliveryOutcome> {
+        match start_telling_owner(pool, notices, params, request).await {
+            Ok(settled) => Ok(settled.await?),
+            Err(outcome) => Ok(outcome),
+        }
+    }
+
     /// Whichever of her methods cannot be read, an owner is told of nothing for now, the notice
     /// is kept as one to send, and she is told once it can be read.
     #[tokio::test]
@@ -388,7 +401,7 @@ mod tests {
 
             let run = |sql: String| sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool);
             run(format!(r#"CREATE TABLE away."{table}" ()"#)).await?;
-            let failed = deliver_to_owner(&pool, &notices, &params, &request).await;
+            let failed = tell(&pool, &notices, &params, &request).await?;
             let OwnerDeliveryOutcome::TransportFailed(row) = failed else {
                 return Err(format!("{table}: {failed:?}").into());
             };
@@ -397,7 +410,7 @@ mod tests {
             run(format!(r#"DROP TABLE away."{table}""#)).await?;
 
             assert_eq!(
-                deliver_to_owner(&pool, &notices, &params, &request).await,
+                tell(&pool, &notices, &params, &request).await?,
                 OwnerDeliveryOutcome::Delivered(row),
                 "{table}"
             );
@@ -407,7 +420,7 @@ mod tests {
 
             // Whether she was told already cannot be read: she is not told twice.
             assert_eq!(
-                deliver_to_owner(&unreachable_pg_pool()?, &notices, &params, &request).await,
+                tell(&unreachable_pg_pool()?, &notices, &params, &request).await?,
                 OwnerDeliveryOutcome::TransportFailed(None),
                 "{table}"
             );

@@ -35,6 +35,7 @@ use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHoo
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::EVENT_INCIDENT_CREATED_OWNER;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -104,6 +105,7 @@ pub(crate) async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestR
         .ok_or_else(|| format!("job {job_name} missing in catalog"))?;
     let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
     let res = registry.resolve(spec).execute(spec, &ctx).await?;
+    notices_on_their_way::finish().await;
     Ok(res.records_processed)
 }
 

@@ -10,6 +10,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
@@ -28,6 +29,7 @@ use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::in_flight::level_in_flight;
 use ou_domain_incidents::policy_runs::page_again::{
@@ -35,6 +37,9 @@ use ou_domain_incidents::policy_runs::page_again::{
 };
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::run_starter::{RunStarter, RunStarterRelay, RunTeller};
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, UserOnCallPendingDeps,
 };
@@ -66,13 +71,14 @@ use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration as StdDuration;
 use tokio::sync::RwLock;
 use tower::ServiceExt as _;
@@ -512,6 +518,10 @@ pub(crate) struct OnCallWorld {
     /// The project's chats: a test that fills it sees what they are told.
     pub(crate) chats: WorkspaceMessagingRelay,
     pub(crate) run_messages: RunMessageConfig,
+    /// What the hooks tell a change of who is on call through, once a test fills it.
+    schedule_changes: ScheduleChangeTellerRelay,
+    /// The same, for the server's requests.
+    schedule_change_teller: OnceLock<Arc<ScheduleChangeTeller>>,
 }
 
 /// Whom a level of a policy names, and how many minutes it waits for one of them.
@@ -674,6 +684,7 @@ impl OnCallWorld {
         let measured = Arc::new(Measured::default());
         let chats = WorkspaceMessagingRelay::new();
         let dashboard_url = dashboard.clone();
+        let schedule_changes = ScheduleChangeTellerRelay::default();
         let mut hooks = PgHookRegistry::new();
         register_base_model_hooks(
             &mut hooks,
@@ -688,6 +699,7 @@ impl OnCallWorld {
             &IncidentsHookDeps::new(false)
                 .with_postgres(pool.clone())
                 .with_dashboard_url(dashboard.clone())
+                .with_schedule_change_teller(schedule_changes.clone())
                 .with_workspace_messaging(chats.clone())
                 .with_run_starter(starter_relay.clone())
                 .with_measurement_and_analytics_sink(
@@ -767,6 +779,8 @@ impl OnCallWorld {
             run_feed,
             chats,
             run_messages,
+            schedule_changes,
+            schedule_change_teller: OnceLock::new(),
         };
         for (person, ..) in PEOPLE {
             world.notify(person, 0).await?;
@@ -931,6 +945,14 @@ impl OnCallWorld {
                 ..OnCallScheduleRecord::default()
             })
             .await?;
+        // It was made a while ago: the job that hands schedules over leaves one alone whose layers
+        // changed just now.
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NULL WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(id)
     }
 
@@ -1011,7 +1033,24 @@ impl OnCallWorld {
             },
         );
         state.set_record_service(Arc::clone(&self.service));
+        if let Some(teller) = self.schedule_change_teller.get() {
+            state.set_schedule_change_teller(Arc::clone(teller));
+        }
         state
+    }
+
+    /// Has whoever changes who is on call tell the people of it at once, as the server does,
+    /// through what the jobs of `workers` tell them.
+    pub(crate) fn tell_schedule_changes(&self, workers: &ExecutorDeps) {
+        let teller = self.schedule_change_teller.get_or_init(|| {
+            Arc::new(ScheduleChangeTeller::new(
+                self.pool.clone(),
+                UserNotificationService::from_executor_deps(workers),
+                Semaphore::in_process(),
+                PolicyChannels::from_executor_deps(workers),
+            ))
+        });
+        self.schedule_changes.fill(Arc::clone(teller));
     }
 
     /// What the server answers `person`, signed in, who asks for `path`.

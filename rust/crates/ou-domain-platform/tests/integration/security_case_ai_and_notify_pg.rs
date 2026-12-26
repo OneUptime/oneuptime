@@ -37,7 +37,7 @@ use ou_domain_platform::security_case_ai_response::{
     EXCEPTION_MISSING_VALUE_MESSAGE,
 };
 use ou_domain_platform::security_case_notifications::{
-    run_job_with_notifications, step_regressed_job, EVENT_SECURITY_CASE_OPENED,
+    self, step_regressed_job, NotificationRun, EVENT_SECURITY_CASE_OPENED,
     EVENT_SECURITY_CASE_TASK_ASSIGNED, EVENT_SECURITY_PLAYBOOK_APPROVAL,
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -250,6 +250,18 @@ async fn run_executor_job(
     let spec = find_job_spec(job_name, false).ok_or_else(|| format!("unknown job {job_name}"))?;
     let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, JobDeadline::none());
     Ok(registry.resolve(spec).execute(spec, &ctx).await?)
+}
+
+/// Runs a case's notification `data`, until what it tells people is sent.
+async fn run_job_with_notifications(
+    deps: &ExecutorDeps,
+    notifications: UserNotificationService,
+    data: &Value,
+) -> Result<NotificationRun, String> {
+    let run =
+        security_case_notifications::run_job_with_notifications(deps, notifications, data).await;
+    ou_workers::notices_on_their_way::finish().await;
+    run
 }
 
 async fn seed_project(

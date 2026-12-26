@@ -15,7 +15,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::{
-    WorkspaceAccount, WorkspaceMessaging, WorkspaceType, WorkspaceUpdateKind,
+    WorkspaceAccount, WorkspaceMessage, WorkspaceMessaging, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{
     relation_id, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -33,6 +33,7 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 };
 use ou_model_hooks::DashboardUrl;
 use ou_testkit::TestPgDatabase;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -278,6 +279,12 @@ impl World {
         body: Value,
     ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
         self.send(Method::POST, PATH, who, Some(body)).await
+    }
+
+    /// What was posted in the project's channels since the last look, once all is.
+    async fn posted(&self) -> Vec<WorkspaceMessage> {
+        notices_on_their_way::finish().await;
+        self.channels.take()
     }
 
     /// The policy's feed, oldest first: each entry's event and what it says.
@@ -649,7 +656,7 @@ async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved()
         events(w.policy_feed().await?),
         vec!["UserOverrideAdded", "RosterHandoff"]
     );
-    let posted = w.channels.take();
+    let posted = w.posted().await;
     let policy =
         format!("[Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY})");
     let person =
@@ -700,7 +707,7 @@ async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved()
         events(w.policy_feed().await?)[2..],
         ["UserOverrideRemoved", "RosterHandoff"]
     );
-    let posted = w.channels.take();
+    let posted = w.posted().await;
     assert_eq!(
         posted[0].markdown_by_workspace_type,
         vec![(

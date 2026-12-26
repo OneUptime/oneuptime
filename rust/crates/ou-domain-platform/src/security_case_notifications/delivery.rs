@@ -508,7 +508,7 @@ impl<'a> Notifier<'a> {
             };
             let sent = self
                 .notifications
-                .send_user_notification_with_options(&request, &options)
+                .start_user_notification_with_options(&request, &options)
                 .await;
             match sent {
                 Ok(_) => notified.push(recipient.clone()),
