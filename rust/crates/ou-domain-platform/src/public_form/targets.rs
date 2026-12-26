@@ -607,10 +607,84 @@ async fn pg_create_alert_via_service(
     Ok((alert_uuid, reference, created_title))
 }
 
+/// Refuses a submission whose incident or alert would have no severity. This is asked before the
+/// submission counts against the form's hourly allowance and before its files are stored (Node's
+/// `prepare`), so that the form takes reports from the moment its team has set a severity.
+pub(crate) async fn check_target_severity(
+    pool: Option<&PgPool>,
+    form: &FormRecord,
+    sorted: &SortedFormAnswers,
+) -> Result<(), PlatformError> {
+    let (Some(pool), Some(project_uuid)) = (pool, id_of(&form.project_id)) else {
+        return Ok(());
+    };
+    match FormTargetType::from_stored(&form.target_type) {
+        FormTargetType::Incident => {
+            incident_severity(pool, project_uuid, form, sorted).await?;
+        }
+        FormTargetType::Alert => {
+            alert_severity(pool, project_uuid, form, sorted).await?;
+        }
+        FormTargetType::ScheduledMaintenance => {}
+    }
+    Ok(())
+}
+
+/// The severity of a submission's incident: the one its submitter chose, the one the form's
+/// settings name, or that of the form's incident template.
+async fn incident_severity(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    form: &FormRecord,
+    sorted: &SortedFormAnswers,
+) -> Result<Uuid, PlatformError> {
+    if let Some(chosen) = answer_uuids(sorted.target_fields.get("incidentSeverityId")).first() {
+        return Ok(*chosen);
+    }
+    let settings = form.target_settings.as_ref();
+    let mut named = Vec::from_iter(target_setting_uuid(settings, "incidentSeverityId"));
+    if let Some(template) = target_setting_uuid(settings, "incidentTemplateId") {
+        let of_template = sqlx::query_scalar::<_, Option<Uuid>>(
+            r#"SELECT "incidentSeverityId" FROM "IncidentTemplate"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(template)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+        named.extend(of_template.flatten());
+    }
+    pg_filter_project_ids(pool, "IncidentSeverity", project_uuid, &named)
+        .await?
+        .first()
+        .copied()
+        .ok_or_else(|| PlatformError::BadData(FORM_NO_SEVERITY_MESSAGE.to_string()))
+}
+
+/// The severity of a submission's alert: the one its submitter chose, or the one the form's
+/// settings name.
+async fn alert_severity(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    form: &FormRecord,
+    sorted: &SortedFormAnswers,
+) -> Result<Uuid, PlatformError> {
+    if let Some(chosen) = answer_uuids(sorted.target_fields.get("alertSeverityId")).first() {
+        return Ok(*chosen);
+    }
+    let settings = form.target_settings.as_ref();
+    let named = Vec::from_iter(target_setting_uuid(settings, "alertSeverityId"));
+    pg_filter_project_ids(pool, "AlertSeverity", project_uuid, &named)
+        .await?
+        .first()
+        .copied()
+        .ok_or_else(|| PlatformError::BadData(FORM_NO_ALERT_SEVERITY_MESSAGE.to_string()))
+}
+
 #[derive(Default)]
 struct IncidentTemplateDefaults {
     template_id: Option<Uuid>,
-    severity: Option<Uuid>,
     state: Option<Uuid>,
     change_monitor_status: Option<Uuid>,
     is_scoped_to_status_pages: bool,
@@ -662,7 +736,7 @@ async fn load_incident_template_defaults(
     };
 
     if let Some(row) = sqlx::query(
-        r#"SELECT "incidentSeverityId", "initialIncidentStateId", "changeMonitorStatusToId",
+        r#"SELECT "initialIncidentStateId", "changeMonitorStatusToId",
                   COALESCE("isScopedToStatusPages", FALSE) AS "isScopedToStatusPages",
                   "description", "customFields"
            FROM "IncidentTemplate"
@@ -674,7 +748,6 @@ async fn load_incident_template_defaults(
     .await
     .map_err(failed)?
     {
-        tpl.severity = row.try_get("incidentSeverityId").map_err(failed)?;
         tpl.state = row.try_get("initialIncidentStateId").map_err(failed)?;
         tpl.change_monitor_status = row.try_get("changeMonitorStatusToId").map_err(failed)?;
         tpl.is_scoped_to_status_pages = row.try_get("isScopedToStatusPages").map_err(failed)?;
@@ -1037,28 +1110,7 @@ pub(super) async fn pg_create_incident(
     let settings = form.target_settings.as_ref();
     let tpl = load_incident_template_defaults(pool, project_uuid, settings).await?;
 
-    // Resolve severity: submitter -> form targetSettings -> incidentTemplate -> 400.
-    let answered_sev = answer_uuids(sorted.target_fields.get("incidentSeverityId"))
-        .into_iter()
-        .next();
-    let settings_sev = match target_setting_uuid(settings, "incidentSeverityId") {
-        Some(sid) => pg_filter_project_ids(pool, "IncidentSeverity", project_uuid, &[sid])
-            .await?
-            .into_iter()
-            .next(),
-        None => None,
-    };
-    let valid_tpl_sev = match tpl.severity {
-        Some(sid) => pg_filter_project_ids(pool, "IncidentSeverity", project_uuid, &[sid])
-            .await?
-            .into_iter()
-            .next(),
-        None => None,
-    };
-    let severity_id = answered_sev
-        .or(settings_sev)
-        .or(valid_tpl_sev)
-        .ok_or_else(|| PlatformError::BadData(FORM_NO_SEVERITY_MESSAGE.to_string()))?;
+    let severity_id = incident_severity(pool, project_uuid, form, sorted).await?;
 
     // Resolve initial incident state: template initialIncidentStateId -> project isCreatedState -> lowest order.
     let valid_tpl_state = match tpl.state {
@@ -1534,19 +1586,7 @@ pub(super) async fn pg_create_alert(
     note_body: &str,
 ) -> Result<(Uuid, Option<String>, String), PlatformError> {
     let settings = form.target_settings.as_ref();
-    let answered_sev = answer_uuids(sorted.target_fields.get("alertSeverityId"))
-        .into_iter()
-        .next();
-    let settings_sev = match target_setting_uuid(settings, "alertSeverityId") {
-        Some(sid) => pg_filter_project_ids(pool, "AlertSeverity", project_uuid, &[sid])
-            .await?
-            .into_iter()
-            .next(),
-        None => None,
-    };
-    let severity_id = answered_sev
-        .or(settings_sev)
-        .ok_or_else(|| PlatformError::BadData(FORM_NO_ALERT_SEVERITY_MESSAGE.to_string()))?;
+    let severity_id = alert_severity(pool, project_uuid, form, sorted).await?;
 
     let settings_state = match target_setting_uuid(settings, "alertStateId") {
         Some(st) => pg_filter_project_ids(pool, "AlertState", project_uuid, &[st])
