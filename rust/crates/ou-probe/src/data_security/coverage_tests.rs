@@ -885,11 +885,17 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
     groups.retain(|group| group.is_open);
     assert_eq!(groups.len(), 2);
     assert!(is_search_group_excluded(&groups[0], &["app-*".to_string()]));
-    assert!(is_search_field_excluded(
-        &groups[0],
-        "user.email",
-        &["app-logs.user.email".to_string()]
-    ));
+    for (path, line, is_out) in [
+        ("user.email", "app-logs.user.email", true),
+        ("user.email", "app-logs.user", true),
+        ("user.email", "app-logs.use", false),
+        // As a finding shows it.
+        ("items[].sku", "app-logs › items[].sku", true),
+        ("items[].sku", "app-logs.items.sku", true),
+    ] {
+        let is_excluded = is_search_field_excluded(&groups[0], path, &[line.to_string()]);
+        assert_eq!(is_excluded, is_out, "{path} by {line}");
+    }
 
     let path = build_search_path("orders", 0, 10, Some("@timestamp"), &["vec".to_string()]);
     assert!(path.contains("_source_excludes"));

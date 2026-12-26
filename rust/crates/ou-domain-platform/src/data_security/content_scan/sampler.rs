@@ -450,6 +450,8 @@ impl Exclusions {
             exclusions
                 .iter()
                 .map(|exclusion| exclusion.trim().to_lowercase())
+                // A field of a list is named with its "[]", as findings name it, or without.
+                .flat_map(|exclusion| [exclusion.replace("[]", ""), exclusion])
                 .filter(|exclusion| !exclusion.is_empty())
                 .collect(),
         )
@@ -859,6 +861,7 @@ mod tests {
             " Audit ".to_string(),
             "public.Sessions".to_string(),
             "orders.card".to_string(),
+            "public.orders.items[].sku".to_string(),
         ]);
         let listed = vec![
             table("public", "empty", 0),
@@ -876,9 +879,12 @@ mod tests {
         let orders = table("public", "orders", 1);
         assert!(excluded.holds_column(&orders, "Card"));
         assert!(!excluded.holds_column(&orders, "email"));
+        assert!(excluded.holds_column(&orders, "items.sku"));
         for (path, is_held) in [
             ("card", true),
             ("card[].number", true),
+            ("items[].sku", true),
+            ("items[].name", false),
             ("cards.number", false),
         ] {
             assert_eq!(excluded.holds_path(&orders, path), is_held, "{path}");
