@@ -205,7 +205,8 @@ pub use sender::{Sender, TwilioAccount, TwilioSender};
 pub use twilio_client::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
     verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,
-    AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber, TwilioClient, TwilioRetryPolicy,
+    AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber, SmsStanding, TwilioClient,
+    TwilioRetryPolicy,
 };
 pub(crate) use twilio_client::{
     node_error_code, node_fs_error, server_twilio_http_client, twilio_error_code, twilio_sentence,

@@ -725,7 +725,8 @@ impl NotificationDataStore for PgNotificationDataStore {
                     device_token: token,
                     device_name: r
                         .get::<Option<String>, _>("deviceName")
-                        .unwrap_or_else(|| "Device".to_owned()),
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| "Unknown Device".to_owned()),
                     device_type: r
                         .get::<Option<String>, _>("deviceType")
                         .unwrap_or_else(|| "Expo".to_owned()),

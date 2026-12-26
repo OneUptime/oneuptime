@@ -457,7 +457,7 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     )
     .await?;
     assert_eq!(call_ans.status, StatusCode::OK);
-    assert_eq!(call_ans.json()?["channel"], "Call");
+    assert_eq!(call_ans.json()?["channel"], "call");
     assert_eq!(call_ans.json()?["result"], "accepted");
 
     let push_ans = post_json_with_headers(
@@ -468,7 +468,7 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     )
     .await?;
     assert_eq!(push_ans.status, StatusCode::OK);
-    assert_eq!(push_ans.json()?["channel"], "Push");
+    assert_eq!(push_ans.json()?["channel"], "push");
     assert_eq!(push_ans.json()?["result"], "not-set-up");
 
     // ------------------------------------------------------------------------
