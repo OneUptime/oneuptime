@@ -22,6 +22,7 @@ mod private_links;
 mod private_refresh;
 mod private_sessions;
 mod proved_address;
+mod provider_checks;
 mod provider_pages;
 mod refresh;
 mod saml_issuer;

@@ -7,6 +7,18 @@ use ou_security::request_body::BodyRefusal;
 // Shared HTTP Helpers
 // ============================================================================
 
+/// An ID in a route's address. In capital letters it names the same record as in small ones, which
+/// is how IDs are kept, compared and written into cookies and redirect addresses.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "String")]
+pub(super) struct PathId(pub(super) String);
+
+impl From<String> for PathId {
+    fn from(id: String) -> Self {
+        Self(id.to_ascii_lowercase())
+    }
+}
+
 /// What Express's body parsers leave on `req.body`: a posted form's fields
 /// as text (a field sent more than once as a list, as the `qs` parser lists
 /// it), a JSON body as it is, and no fields (`{}`) for anything else.

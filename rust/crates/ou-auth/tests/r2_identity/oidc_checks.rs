@@ -49,6 +49,12 @@ impl Provider {
             .insert(url.to_string(), serde_json::to_vec(body)?);
         Ok(())
     }
+
+    /// The JSON it answers `url` with.
+    pub fn get(&self, url: &str) -> Fallible<Value> {
+        let body = self.routes.read().get(url).cloned();
+        Ok(serde_json::from_slice(&body.ok_or("nothing there")?)?)
+    }
 }
 
 #[async_trait::async_trait]
@@ -120,8 +126,12 @@ impl Es256 {
     }
 
     pub fn sign(&self, claims: &Value) -> Fallible<String> {
-        let header = json!({"alg": "ES256", "typ": "JWT", "kid": "k1"});
-        token(&header, claims, |input| {
+        self.sign_with(&json!({"alg": "ES256", "typ": "JWT", "kid": "k1"}), claims)
+    }
+
+    /// A token of `claims` this key signs under `header`.
+    pub fn sign_with(&self, header: &Value, claims: &Value) -> Fallible<String> {
+        token(header, claims, |input| {
             let signature = self.key.sign(&SystemRandom::new(), input)?;
             Ok(signature.as_ref().to_vec())
         })

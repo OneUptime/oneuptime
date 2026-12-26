@@ -494,7 +494,7 @@ pub(super) fn collation_key(name: &str) -> Vec<(u8, u32)> {
 /// cache.
 pub(super) async fn handle_project_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
-    Path(project_id): Path<String>,
+    Path(PathId(project_id)): Path<PathId>,
 ) -> Result<Response, AuthError> {
     let mut answer = project_sign_in_methods(&state, &project_id).await?;
     message_page::set_no_cache_headers(&mut answer);
@@ -789,7 +789,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
 /// year, as `access`. Every wrong answer is the same refusal.
 pub(super) async fn handle_reseller_auth(
     State(state): State<Arc<IdentityAppState>>,
-    Path(reseller_id): Path<String>,
+    Path(PathId(reseller_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     const REFUSED: &str = "Reseller not found or username and password is incorrect";
@@ -932,7 +932,7 @@ pub(super) async fn handle_revoke_session(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(session_id): Path<String>,
+    Path(PathId(session_id)): Path<PathId>,
 ) -> Result<Response, AuthError> {
     let (user, current) = authenticate_session(&state, &headers).await?;
     if !is_hyphenated_uuid(&session_id) {
