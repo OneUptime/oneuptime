@@ -834,6 +834,8 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
         .get("domainName")
         .and_then(Value::as_str)
         .unwrap_or("domain");
+    // A check that failed, as one does that ran out of time, does not know what the zone has.
+    let has_failed = dnssec.get("isOnline") == Some(&Value::Bool(false));
 
     match check_on {
         "Is Online" => cmp_bool(
@@ -841,6 +843,21 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
             response.get("isOnline").and_then(Value::as_bool),
             ft,
         ),
+        extra_check_on::DNSSEC_CHAIN_VALID if has_failed => {
+            let is_timeout = dnssec.get("isTimeout") == Some(&Value::Bool(true));
+            let what = if is_timeout {
+                "ran out of time"
+            } else {
+                "failed"
+            };
+            (ft == filter_type::FALSE).then(|| {
+                format!(
+                    "The DNSSEC check of {domain} {what}: its chain of trust was not validated."
+                )
+                .into()
+            })
+        }
+        _ if has_failed => None,
         extra_check_on::DNSSEC_CHAIN_VALID => {
             let valid = dnssec.get("isChainValid").and_then(Value::as_bool)?;
             match (valid, ft) {
@@ -1523,6 +1540,57 @@ mod tests {
         .flatten();
         let neq = neq.map(|found| found.to_string()).unwrap_or_default();
         assert!(neq.starts_with("DNS record (A): "));
+    }
+
+    #[test]
+    fn a_dnssec_check_that_failed_says_nothing_of_the_zone() {
+        let now = Utc::now();
+        let judged = |check: &Value, check_on: &str, filter_type: &str| {
+            let filter = filter_map(json!({ "checkOn": check_on, "filterType": filter_type }));
+            let judged = judge_extended_filter(monitor(monitor_type::DNSSEC, now), check, &filter);
+            judged.ok().flatten().map(|found| found.to_string())
+        };
+        // As the probe sends it, now and in the Node versions.
+        let failed = |is_timeout: Option<bool>| {
+            json!({ "isOnline": false, "isTimeout": is_timeout, "dnssecResponse": {
+                "domainName": "example.com",
+                "isOnline": false,
+                "isTimeout": is_timeout,
+                "dnskeys": [],
+                "isParentDsPresent": false,
+                "isChainValid": false,
+                "resolverConsensusAd": false,
+                "isNameserverConsistent": false,
+            } })
+        };
+        for (is_timeout, said) in [
+            (
+                Some(true),
+                "The DNSSEC check of example.com ran out of time: its chain of trust was not validated.",
+            ),
+            (
+                None,
+                "The DNSSEC check of example.com failed: its chain of trust was not validated.",
+            ),
+        ] {
+            let check = failed(is_timeout);
+            for filter_type in [filter_type::TRUE, filter_type::FALSE] {
+                let is_said = filter_type == filter_type::FALSE;
+                assert_eq!(
+                    judged(&check, extra_check_on::DNSSEC_CHAIN_VALID, filter_type),
+                    is_said.then(|| said.to_string())
+                );
+                for check_on in [
+                    extra_check_on::DNSSEC_DNSKEY_EXISTS,
+                    extra_check_on::DNSSEC_DS_EXISTS,
+                    extra_check_on::DNSSEC_RESOLVER_CONSENSUS,
+                    extra_check_on::DNSSEC_NAMESERVER_CONSISTENT,
+                ] {
+                    let found = judged(&check, check_on, filter_type);
+                    assert_eq!(found, None, "{check_on} {filter_type}");
+                }
+            }
+        }
     }
 
     #[test]

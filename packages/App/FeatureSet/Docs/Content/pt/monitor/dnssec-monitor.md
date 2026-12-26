@@ -97,6 +97,8 @@ Os critérios decidem quando a zona conta como no ar, degradada ou offline, e se
 | **Consenso dos resolvedores DNSSEC (flag AD)** | **Verdadeiro**, **Falso** | Cada resolvedor de **Resolvedores** retorna a flag AD. |
 | **Servidores de nomes DNSSEC consistentes** | **Verdadeiro**, **Falso** | Cada servidor de nomes autoritativo responde com o mesmo número de série SOA. Sempre **Verdadeiro** enquanto **Verificar consistência do servidor de nomes** estiver desativado. |
 
+Uma verificação que falha, por exemplo porque ficou sem tempo, não leu a zona. **Cadeia DNSSEC válida** é então **Falso**, e o incidente diz por que a verificação falhou; os outros filtros não correspondem nem a **Verdadeiro** nem a **Falso**.
+
 Com dois ou mais filtros, **Condição de correspondência** decide se **Todos** precisam corresponder ou se basta **Qualquer** um. As **Ações** de um critério decidem o que ele faz: mudar o status do monitor, criar um alerta, declarar um incidente, ou várias dessas coisas.
 
 ### Critérios padrão
