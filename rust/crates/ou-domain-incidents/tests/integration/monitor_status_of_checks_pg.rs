@@ -208,6 +208,31 @@ impl<'a> Checked<'a> {
             .await?)
     }
 
+    /// Takes the criteria on slow answers off the monitor, and has it back only once the answers
+    /// are quick: a slow one, or a host that is half busy, meets nothing then.
+    async fn leave_a_margin(&self) -> TestResult {
+        let mut steps: Value =
+            sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
+                .bind(self.id)
+                .fetch_one(&self.world.pool)
+                .await?;
+        let criteria = "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray";
+        let criteria = steps.pointer_mut(criteria).and_then(Value::as_array_mut);
+        let criteria = criteria.ok_or("the criteria")?;
+        criteria.remove(1);
+        if self.kind == Kind::Probed {
+            criteria[1]["value"]["filters"] = json!([
+                { "checkOn": "Response Time (in ms)", "filterType": "Less Than", "value": 1000 },
+            ]);
+        }
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+            .bind(self.id)
+            .bind(steps)
+            .execute(&self.world.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn open_incidents(&self) -> TestResult<i64> {
         Ok(sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "Incident" i
@@ -319,6 +344,44 @@ async fn a_monitor_is_operational_again_once_its_checks_are_good() -> TestResult
                 assert!(event.5.is_some(), "{kind:?}: {cause:?}");
             }
         }
+    }
+    Ok(())
+}
+
+/// Between the criteria that takes it down and the one that brings it back a monitor stays down
+/// (#17175), also when the incident of the first one is over there: that is what the second one
+/// is for, and the status changes once for an outage and not with every check.
+#[tokio::test]
+async fn a_monitor_between_its_two_criteria_stays_down_when_its_incident_resolves() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    for kind in [Kind::Probed, Kind::Grouped] {
+        let monitor = Checked::new(&world, kind, false).await?;
+        monitor.leave_a_margin().await?;
+        for (found, status, incidents) in [
+            (Found::Down, world.down, 1),
+            (Found::Slow, world.down, 0),
+            (Found::Down, world.down, 1),
+            (Found::Slow, world.down, 0),
+            (Found::Good, world.operational, 0),
+            (Found::Slow, world.operational, 0),
+        ] {
+            monitor.check(found).await?;
+            assert_eq!(
+                (
+                    world.status_of(monitor.id).await?,
+                    monitor.open_incidents().await?
+                ),
+                (status, incidents),
+                "{kind:?}: {found:?}"
+            );
+        }
+        let events = monitor.events().await?;
+        let statuses: Vec<Uuid> = events.iter().map(|event| event.1).collect();
+        assert_eq!(
+            statuses,
+            [world.operational, world.down, world.operational],
+            "{kind:?}: {events:?}"
+        );
     }
     Ok(())
 }
