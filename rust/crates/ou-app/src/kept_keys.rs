@@ -8,6 +8,8 @@
 //!   that is written down only when it stops as it should
 //!   ([`CacheCopy`](crate::cache_copy::CacheCopy)). Of a Valkey it is copied every minute, and all
 //!   else goes with the Valkey ([`ValkeyCopy`](crate::valkey_copy::ValkeyCopy)).
+//!
+//! `rust/scripts/cache_keys.txt` names every other kind of key too, and why it may be lost.
 
 use ou_admin::delivery_ledger::LEDGER_KEYS_START;
 use ou_admin::process_registry::PROCESS_REGISTRY_KEYS;
@@ -131,4 +133,39 @@ pub fn copied_keys_start() -> impl Iterator<Item = &'static str> {
             ONEUPTIME_AWS_SESSION_NAMESPACE,
             USER_NAMES_CACHE_NAMESPACE,
         ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// The kinds of keys that the list of all of them names under the heading with `name`.
+    fn listed_under(name: &str) -> BTreeSet<&'static str> {
+        let list = include_str!("../../../scripts/cache_keys.txt");
+        let mut groups = list.split("\n== ").skip(1);
+        let group =
+            groups.find(|group| group.lines().next().is_some_and(|line| line.contains(name)));
+        let kinds = group.into_iter().flat_map(|group| group.lines().skip(1));
+        kinds.filter(|kind| !kind.is_empty()).collect()
+    }
+
+    fn without_separators(starts: impl Iterator<Item = &'static str>) -> BTreeSet<&'static str> {
+        starts
+            .map(|start| start.trim_end_matches([':', '-']))
+            .collect()
+    }
+
+    /// What the list of all kinds of keys says is kept is kept, and the other way round.
+    #[test]
+    fn the_list_of_all_kinds_of_keys_says_which_are_not_lost() {
+        assert_eq!(
+            without_separators(KEPT_IN_POSTGRES.iter().copied()),
+            listed_under("`KEPT_IN_POSTGRES`")
+        );
+        assert_eq!(
+            without_separators(copied_keys_start()),
+            listed_under("`copied_keys_start`")
+        );
+    }
 }
