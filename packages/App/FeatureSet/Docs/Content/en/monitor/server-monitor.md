@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-When it starts, the agent checks the secret key with OneUptime and sends its first report straight away. While it cannot reach OneUptime, it keeps trying: again after 5 seconds, then twice as long each time, up to every 5 minutes.
+When it starts, the agent checks the secret key with OneUptime and sends its first report straight away. While it cannot reach OneUptime, it keeps trying: again after 5 seconds, then twice as long each time, up to about once a minute.
 
 ### Check that it reports
 

@@ -17,6 +17,13 @@ flowchart TB
     grace --> again["Ontvangen"]
 ```
 
+Sommige hebben langer nodig dan deze 2 minuten om weer iets te melden. OneUptime wacht op ze voordat ze als stil gelden:
+
+- Een infrastructuuragent uit een release vóór 18.8.0 kan 5 minuten pauzeren voordat hij het opnieuw probeert. Zijn server geldt op zijn vroegst 6 minuten nadat OneUptime weer ontvangt als offline. Hetzelfde geldt voor een sonde uit zo'n release die tijdens de onderbreking is gestart.
+- Een cronjob, of iets anders dat volgens een schema verstuurt, verstuurt niets twee keer. Wat tijdens de onderbreking is verstuurd, is verloren, en het volgende komt wanneer het tijd is. Monitoren voor inkomende verzoeken en inkomende e-mail wachten daar nog eens zo lang op als er niets was gekomen toen OneUptime terug was, maar niet langer dan de minuten in hun criteria, en hooguit een uur.
+
+Op wat vóór de onderbreking al te lang stil was, wordt niet gewacht.
+
 Een herstart die korter duurt dan 90 seconden is geen onderbreking: collectors sturen opnieuw wat ze niet konden afleveren.
 
 ## Wat er in die tijd verandert

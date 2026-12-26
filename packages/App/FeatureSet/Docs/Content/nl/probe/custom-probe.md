@@ -734,7 +734,7 @@ Is de ID die van een sonde, maar is de sleutel niet haar sleutel, dan zegt de pa
 :::
 
 :::details De sonde is gestart terwijl OneUptime niet bereikbaar was
-Ze blijft het proberen, en maakt verbinding zodra OneUptime antwoordt: 30 seconden na de eerste mislukking, daarna na elke mislukking twee keer zo lang, tot elke 5 minuten. Elke mislukking wordt gelogd met wat er misging en wanneer de sonde het opnieuw probeert, beginnend met `Failed to register probe`. Tot ze verbinding heeft, antwoordt `/status/ready` dat ze nog niet is geregistreerd.
+Ze blijft het proberen, en maakt verbinding zodra OneUptime antwoordt: 30 seconden na de eerste mislukking, daarna ongeveer één keer per minuut. Elke mislukking wordt gelogd met wat er misging en wanneer de sonde het opnieuw probeert, beginnend met `Failed to register probe`. Tot ze verbinding heeft, antwoordt `/status/ready` dat ze nog niet is geregistreerd.
 :::
 
 :::details De sonde staat op Verbinding verbroken nadat haar host opnieuw is opgestart

@@ -734,7 +734,7 @@ When the ID is a probe's and the key is not its key, the probe's page says so to
 :::
 
 :::details The probe started while OneUptime could not be reached
-It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then twice as long after each one, up to every 5 minutes. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
+It keeps trying, and connects as soon as OneUptime answers: 30 seconds after the first failure, then about once a minute. Each failure is logged with what went wrong and when the probe tries again, starting `Failed to register probe`. Until it connects, `/status/ready` answers that it is not registered yet.
 :::
 
 :::details The probe is Disconnected after its host restarted

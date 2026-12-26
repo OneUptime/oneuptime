@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Au démarrage, l'agent vérifie la clé secrète auprès de OneUptime et envoie immédiatement son premier rapport. Tant qu'il ne joint pas OneUptime, il réessaie : après 5 secondes, puis deux fois plus longtemps à chaque fois, jusqu'à toutes les 5 minutes.
+Au démarrage, l'agent vérifie la clé secrète auprès de OneUptime et envoie immédiatement son premier rapport. Tant qu'il ne joint pas OneUptime, il réessaie : après 5 secondes, puis deux fois plus longtemps à chaque fois, jusqu'à environ une fois par minute.
 
 ### Vérifier qu'il remonte des données
 

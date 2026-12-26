@@ -734,7 +734,7 @@ När ID:t tillhör en sond men nyckeln inte är dess nyckel säger sondens sida 
 :::
 
 :::details Sonden startade medan OneUptime inte gick att nå
-Den fortsätter att försöka, och ansluter så snart OneUptime svarar: 30 sekunder efter det första misslyckandet, sedan dubbelt så länge efter varje nytt, upp till var 5:e minut. Varje misslyckande loggas med vad som gick fel och när sonden försöker igen, på en rad som börjar med `Failed to register probe`. Tills den ansluter svarar `/status/ready` att den inte är registrerad än.
+Den fortsätter att försöka, och ansluter så snart OneUptime svarar: 30 sekunder efter det första misslyckandet, sedan ungefär en gång i minuten. Varje misslyckande loggas med vad som gick fel och när sonden försöker igen, på en rad som börjar med `Failed to register probe`. Tills den ansluter svarar `/status/ready` att den inte är registrerad än.
 :::
 
 :::details Sonden är Frånkopplad efter att dess värd har startats om

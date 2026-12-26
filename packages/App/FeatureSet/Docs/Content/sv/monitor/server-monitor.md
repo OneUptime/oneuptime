@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-När agenten startar kontrollerar den den hemliga nyckeln hos OneUptime och skickar sin första rapport direkt. Så länge den inte når OneUptime fortsätter den att försöka: igen efter 5 sekunder och sedan dubbelt så länge varje gång, upp till var 5:e minut.
+När agenten startar kontrollerar den den hemliga nyckeln hos OneUptime och skickar sin första rapport direkt. Så länge den inte når OneUptime fortsätter den att försöka: igen efter 5 sekunder och sedan dubbelt så länge varje gång, upp till ungefär en gång i minuten.
 
 ### Kontrollera att den rapporterar
 

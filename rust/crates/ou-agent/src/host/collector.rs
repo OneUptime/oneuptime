@@ -28,15 +28,38 @@ pub(super) struct VerifyKeyBody {
     watched_processes: Option<WatchedProcesses>,
 }
 
-/// Computes the next key-verification retry wait: doubles `5s -> 10s -> 20s -> ... -> 5m`.
+/// [`LONGEST_PAUSE`] without its random part of up to a fifth, which keeps the agents that lost
+/// OneUptime together from asking again at one moment.
+const LONGEST_PAUSE_BASE: Duration = Duration::from_secs(60);
+
+/// The longest pause of the agent while OneUptime does not answer. With the half minute until its
+/// next report it is shorter than the two minutes that OneUptime gives its agents to come back
+/// after an outage (`ComesBack::SOON` of `ou-workers`): a server that runs is not called offline.
+pub const LONGEST_PAUSE: Duration = Duration::from_secs(LONGEST_PAUSE_BASE.as_secs() * 6 / 5);
+
+const FIRST_KEY_VERIFICATION_RETRY: Duration = Duration::from_secs(5);
+
+/// Computes the next key-verification retry wait, before its random part: doubles
+/// `5s -> 10s -> 20s -> 40s -> 1m`.
 pub fn next_key_verification_retry(previous: Option<Duration>) -> Duration {
-    const FIRST: Duration = Duration::from_secs(5);
-    const MAX: Duration = Duration::from_secs(300);
-    match previous {
-        None => FIRST,
-        Some(prev) if prev.is_zero() => FIRST,
-        Some(prev) => prev.saturating_mul(2).min(MAX),
+    match previous.filter(|previous| !previous.is_zero()) {
+        None => FIRST_KEY_VERIFICATION_RETRY,
+        Some(previous) => previous.saturating_mul(2).min(LONGEST_PAUSE_BASE),
     }
+}
+
+/// How long the agent waits before it asks about its key again: `retry` with its random part, or
+/// what the answer asked for when that is longer.
+fn key_verification_wait(retry: Duration, asked: Option<Duration>) -> Duration {
+    jitter_delay(retry, FIRST_KEY_VERIFICATION_RETRY, LONGEST_PAUSE)
+        .max(asked.map(asked_wait).unwrap_or_default())
+}
+
+/// The wait that an answer asked for (`Retry-After`), with up to a fifth more at random.
+fn asked_wait(asked: Duration) -> Duration {
+    let asked = asked.min(LONGEST_PAUSE_BASE);
+    let at_most = (asked / 5).as_millis() as u64;
+    asked + Duration::from_millis(rand::thread_rng().gen_range(0..=at_most))
 }
 
 /// Performs one `GET <url>/server-monitor/secret-key/verify/<secret_key>` request.
@@ -104,7 +127,23 @@ pub async fn verify_secret_key_once(
     }
 }
 
-/// Tracks ingest backoff state for transient (`30s -> 5m`) and client-error (`1m -> 30m`) failures.
+/// Whether OneUptime refuses a report itself, for its key or for what it says. It will do so again,
+/// so the agent asks less and less often. Any other answer may come from what is in between while
+/// OneUptime is away, as the 404 of a proxy that does not find it.
+fn is_refusal(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNAUTHORIZED
+            | StatusCode::PAYMENT_REQUIRED
+            | StatusCode::FORBIDDEN
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::UNPROCESSABLE_ENTITY
+    )
+}
+
+/// Tracks ingest backoff state: while OneUptime does not answer (`30s -> 1m`), and after its
+/// refusals (`1m -> 30m`).
 #[derive(Debug, Default)]
 pub struct IngestBackoff {
     consecutive_failures: u32,
@@ -131,31 +170,20 @@ impl IngestBackoff {
         now: DateTime<Utc>,
     ) -> Duration {
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        let is_client_err = status.is_some_and(|s| {
-            s.is_client_error()
-                && s != StatusCode::REQUEST_TIMEOUT
-                && s != StatusCode::TOO_MANY_REQUESTS
-        });
-        let delay = if is_client_err {
+        let delay = if status.is_some_and(is_refusal) {
             let shift = self.consecutive_failures.saturating_sub(1).min(5);
             let base = Duration::from_secs(60)
                 .saturating_mul(1u32 << shift)
                 .min(Duration::from_secs(1800));
             jitter_delay(base, Duration::from_secs(30), Duration::from_secs(1800))
-        } else if let Some(ra) = retry_after {
-            let cap = (ra / 4).min(Duration::from_secs(15));
-            let jitter = if cap.as_millis() > 0 {
-                Duration::from_millis(rand::thread_rng().gen_range(0..=(cap.as_millis() as u64)))
-            } else {
-                Duration::ZERO
-            };
-            (ra + jitter).min(Duration::from_secs(300))
+        } else if let Some(asked) = retry_after {
+            asked_wait(asked)
         } else {
             let shift = self.consecutive_failures.saturating_sub(1).min(4);
             let base = Duration::from_secs(30)
                 .saturating_mul(1u32 << shift)
-                .min(Duration::from_secs(300));
-            jitter_delay(base, Duration::from_secs(5), Duration::from_secs(300))
+                .min(LONGEST_PAUSE_BASE);
+            jitter_delay(base, Duration::from_secs(5), LONGEST_PAUSE)
         };
         // Every delay above is capped at 30 minutes, well inside chrono's range.
         let chrono_dur = chrono::Duration::from_std(delay).unwrap_or(chrono::Duration::seconds(30));
@@ -320,7 +348,7 @@ impl Collector for HostCollector {
         let proxy = host_cfg.effective_proxy_url().map_err(AgentError::Config)?;
         let client = build_http_client(proxy.as_deref(), Duration::from_secs(20), true)?;
 
-        // Verify secret key with doubling backoff 5s -> 5m until accepted, refused, or shutdown.
+        // Verify secret key with doubling backoff 5s -> 1m until accepted, refused, or shutdown.
         let mut retry_wait: Option<Duration> = None;
         let mut watched: Option<WatchedProcesses> = loop {
             if *shutdown.borrow() {
@@ -357,7 +385,7 @@ impl Collector for HostCollector {
                 } => {
                     let next = next_key_verification_retry(retry_wait);
                     retry_wait = Some(next);
-                    let sleep_for = retry_after.unwrap_or_default().max(next);
+                    let sleep_for = key_verification_wait(next, retry_after);
                     warn!(
                         reason = %reason,
                         wait_secs = sleep_for.as_secs(),

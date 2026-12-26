@@ -11,7 +11,7 @@ use crate::executors::owner_notifications::{
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
-use crate::receiving_coverage::ReceivingCoverage;
+use crate::receiving_coverage::{ComesBack, ReceivingCoverage};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -24,6 +24,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashSet;
 use std::time::Duration as StdDuration;
@@ -307,8 +308,20 @@ pub(super) async fn update_probe_connection_status(
     // Three minutes of the time OneUptime was receiving. While that cannot be read no probe is
     // called disconnected: the next run looks again (#17766).
     let coverage = ReceivingCoverage::new(deps.pool.clone());
-    let stale_cutoff = coverage.get_heartbeat_cutoff(PROBE_OFFLINE_AFTER_MINUTES, now);
-    let stale_cutoff = stale_cutoff.await.map_err(failed)?;
+    let cutoff_of =
+        |comes_back| coverage.get_heartbeat_cutoff(PROBE_OFFLINE_AFTER_MINUTES, now, comes_back);
+    let stale_cutoff = cutoff_of(ComesBack::SOON).await.map_err(failed)?;
+    // One that was started while OneUptime was away registers when its pause is over, which is a
+    // longer one in the releases before (#18698).
+    let old_ones_cutoff = cutoff_of(ComesBack::of_release(None))
+        .await
+        .map_err(failed)?;
+    let may_still_register = |row: &PgRow| {
+        let release: Option<String> = row.try_get("reportedVersion").ok().flatten();
+        let last_alive: Option<DateTime<Utc>> = row.try_get("lastAlive").ok().flatten();
+        ComesBack::of_release(release.as_deref()) != ComesBack::SOON
+            && last_alive.is_some_and(|at| at > old_ones_cutoff)
+    };
 
     let grace_secs = u64::try_from(PROBE_OFFLINE_AFTER_MINUTES.max(1))
         .unwrap_or(3)
@@ -319,7 +332,7 @@ pub(super) async fn update_probe_connection_status(
     let to_disconnect: Vec<ProbeFlipCandidate> = if can_disconnect {
         sqlx::query(
             r#"SELECT "_id", "projectId", "name", "description",
-                      "connectionStatus", "lastAlive",
+                      "connectionStatus", "lastAlive", "reportedVersion",
                       COALESCE("isGlobalProbe", FALSE) AS "isGlobalProbe"
                FROM "Probe"
                WHERE "deletedAt" IS NULL
@@ -334,6 +347,7 @@ pub(super) async fn update_probe_connection_status(
         .await
         .map_err(failed)?
         .into_iter()
+        .filter(|row| !may_still_register(row))
         .filter_map(|row| {
             Some(ProbeFlipCandidate {
                 id: row.try_get("_id").ok()?,

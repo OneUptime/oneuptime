@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-启动时，代理会向 OneUptime 验证密钥，并立即发送第一份报告。无法连接 OneUptime 时，它会继续重试：5 秒后再试，之后每次间隔加倍，最长每 5 分钟一次。
+启动时，代理会向 OneUptime 验证密钥，并立即发送第一份报告。无法连接 OneUptime 时，它会继续重试：5 秒后再试，之后每次间隔加倍，最长约每分钟一次。
 
 ### 检查它是否在报告
 
