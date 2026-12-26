@@ -168,7 +168,7 @@ På Docker Compose tager appen og den globale Runner dem, og det gør workeren, 
 
 OneUptimes egne tjenester nås altid direkte, uanset hvad `NO_PROXY` siger, så du skal ikke angive dem der. Det er de værter, som `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` og `TELEMETRY_WRITER_URL` nævner, og hver Kubernetes-Service: et navn, der ender på `.svc` eller på `.svc.cluster.local` (`.svc.` og din klynges domæne, når den har et andet). Denne maskine (`localhost`, `127.0.0.1` og `::1`) nås også direkte, medmindre proxyen kører på den. Angiv dine andre interne værter i `NO_PROXY`, for eksempel et API, som en webhook eller et HTTP-trin i en runbook kalder.
 
-Selve proxyen kan nås over TLS: dens URL begynder så med `https://`. OneUptime kontrollerer altid certifikatet hos sådan en proxy. **Tillad selvsignerede certifikater** og et trins **CA-certifikat** handler om den server, en forespørgsel går til, aldrig om proxyen. Hvis din egen certifikatudsteder har underskrevet proxyens certifikat, så lad OneUptime stole på den udsteder, som næste afsnit beskriver.
+Selve proxyen kan nås over TLS: dens URL begynder så med `https://`. OneUptime kontrollerer også certifikatet hos sådan en proxy. **Tillad selvsignerede certifikater** og et trins **CA-certifikat** handler om den server, en forespørgsel går til, aldrig om proxyen. Hvis din egen certifikatudsteder har underskrevet proxyens certifikat, så lad OneUptime stole på den udsteder, som næste afsnit beskriver.
 
 Du kan se, hvad serveren bruger, ved at åbne supportpakken i Admin Dashboard. Dens `outboundProxy` nævner proxyen ved vært og port, aldrig ved dens brugernavn eller adgangskode, og angiver de værter, der nås direkte, uanset hvad `NO_PROXY` siger.
 

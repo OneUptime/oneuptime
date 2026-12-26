@@ -15,7 +15,7 @@ use ou_runtime::app_metrics::cache::{
     count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
 };
 use ou_runtime::faults::essential;
-use ou_tls::{Connector, Identity, Options, Roots, TlsError};
+use ou_tls::{Check, Connector, Identity, Options, Roots, TlsError};
 use paced_attempts::{millis, read_answer, START_PACED_ATTEMPT_LUA};
 use percent_encoding::percent_decode_str;
 use std::collections::{HashMap, HashSet};
@@ -1256,9 +1256,11 @@ pub(crate) fn without_tls_scheme(url: &str) -> Option<String> {
     Some(format!("{plaintext}://{rest}"))
 }
 
-/// The connector of a TLS connection that trusts and presents what `tls` holds.
+/// The connector of a TLS connection that trusts and presents what `tls` holds, and checks as
+/// the installation says, as Node's client did (#17957).
 fn tls_connector(tls: &ValkeyTls) -> Result<TlsConnector, fred::error::Error> {
     let options = Options {
+        check: Check::of_process(),
         identity: client_identity(tls)?,
         ..Options::default()
     };

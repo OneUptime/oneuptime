@@ -283,7 +283,7 @@ impl AuditExportDestination<'_> {
             resolved_ips,
             headers: all,
             body: Some(body),
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: TlsOptions::default(),
         }
         .send(&policy, &once);

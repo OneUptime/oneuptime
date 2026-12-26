@@ -252,7 +252,7 @@ fn debug_never_prints_a_key_a_bundle_or_a_passphrase() {
         resolved_ips: Vec::new(),
         headers: HeaderMap::new(),
         body: None,
-        certificate_check: CertificateCheck::default(),
+        certificate_check: CertificateCheck::Required,
         tls_options: options.clone(),
     };
     let compact = [format!("{options:?}"), format!("{request:?}")];

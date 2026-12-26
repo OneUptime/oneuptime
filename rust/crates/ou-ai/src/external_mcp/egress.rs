@@ -208,16 +208,16 @@ impl McpEgress {
         // A certificate is checked against the server's roots, a refusal kept in Node's
         // words. A TLS config that cannot be made fails the request: reqwest's own roots
         // would leave out the certificates `NODE_EXTRA_CA_CERTS` names (#14233).
-        let tls =
-            node_tls_config_with(CertificateCheck::Required, &self.trust_roots).map_err(|err| {
-                McpError::new(
-                    FailureKind::Unreachable,
-                    format!(
-                        "OneUptime could not set up the TLS client it reaches the {} with: {err}",
-                        TARGET_LABEL.to_lowercase()
-                    ),
-                )
-            })?;
+        let check = CertificateCheck::of_process();
+        let tls = node_tls_config_with(check, &self.trust_roots).map_err(|err| {
+            McpError::new(
+                FailureKind::Unreachable,
+                format!(
+                    "OneUptime could not set up the TLS client it reaches the {} with: {err}",
+                    TARGET_LABEL.to_lowercase()
+                ),
+            )
+        })?;
         // Node's `http` asks for no compressed answer, and reads none.
         let builder = tls.onto(reqwest::Client::builder());
         let mut builder = connecting_within(builder, CONNECT_TIMEOUT)

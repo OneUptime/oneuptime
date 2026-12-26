@@ -5,11 +5,16 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNIN
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
+use http::{HeaderMap, Method};
 use ou_auth::oidc::{
     complete_oidc_code_exchange, provider_signing_keys, verify_asymmetric_id_token,
     IdTokenValidation, Jwk, JwkSet, OidcCallbackOutcome, OidcHttpFetcher, OidcHttpResponse,
+    SsrfGuardedOidcHttpFetcher,
 };
 use ou_auth::AuthError;
+use ou_http_kit::testing::run_again;
+use ou_http_kit::AllowlistEntry;
+use ou_tls::testing::{Certificate, Server, Speaks, TestError, Wanted};
 use serde_json::{json, Map, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -423,5 +428,37 @@ fn google_and_microsoft_tokens_are_rs256_by_the_key_they_name() -> TestResult {
         let refused = provider_signing_keys(&token, &jwks).err();
         assert_eq!(refused.as_deref(), Some(words), "{token:.40}");
     }
+    Ok(())
+}
+
+/// Set in the child: where the provider answers.
+const PROVIDER: &str = "OU_AUTH_TEST_PROVIDER";
+
+/// With `NODE_TLS_REJECT_UNAUTHORIZED=0` an identity provider may show any certificate. It is
+/// refused otherwise (#17957).
+#[tokio::test]
+async fn where_no_certificate_is_checked_a_provider_may_show_any() -> Result<(), TestError> {
+    let ask = |url: String| async move {
+        let mut fetcher = SsrfGuardedOidcHttpFetcher::default();
+        fetcher.policy.allowlist = AllowlistEntry::parse("127.0.0.1").into_iter().collect();
+        fetcher.retry.max_attempts = 1;
+        let headers = HeaderMap::new();
+        fetcher.fetch(Method::GET, &url, headers, None).await
+    };
+    if let Ok(url) = std::env::var(PROVIDER) {
+        assert_eq!(ask(url).await?.body, b"{}");
+        return Ok(());
+    }
+    let certificate = Certificate::self_signed(Wanted::default())?;
+    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    let server = Server::answering(Speaks::Tls13.server(&certificate, None)?, answer).await?;
+    let url = format!("https://127.0.0.1:{}/", server.port());
+    assert!(ask(url.clone()).await.is_err());
+    let set = [
+        (PROVIDER, url.into()),
+        ("NODE_TLS_REJECT_UNAUTHORIZED", "0".into()),
+    ];
+    let test = "f4_oidc::where_no_certificate_is_checked_a_provider_may_show_any";
+    run_again(test, &set, &[]).await?;
     Ok(())
 }

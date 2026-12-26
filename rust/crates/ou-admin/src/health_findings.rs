@@ -257,7 +257,6 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (GLOBAL_PROBE_BEHIND, "global-probes"),
     (GLOBAL_PROBE_DEVICES_BEHIND, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
-    // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
     ("trusted-ca-certificate-expiry", "runtime-config"),
     ("trusted-ca-certificates-unreadable", "runtime-config"),

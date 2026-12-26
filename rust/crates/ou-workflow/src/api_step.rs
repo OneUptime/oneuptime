@@ -979,6 +979,7 @@ mod tests {
     use axum::routing::any;
     use axum::Router;
     use http::{StatusCode, Uri};
+    use ou_http_kit::testing::run_again;
     use ou_http_kit::{AllowlistEntry, WEBHOOK_PRIVATE_NETWORK_HINT};
     use parking_lot::Mutex;
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
@@ -2228,6 +2229,30 @@ mod tests {
             root_ca.pem(),
             other_ca.pem(),
         ))
+    }
+
+    /// With `NODE_TLS_REJECT_UNAUTHORIZED=0` a step takes any certificate, also one that names a
+    /// CA of its own (#17957).
+    #[tokio::test]
+    async fn where_no_certificate_is_checked_a_step_reaches_any_server() -> TestResult {
+        const SETTING: &str = "NODE_TLS_REJECT_UNAUTHORIZED";
+        if std::env::var_os(SETTING).is_none() {
+            let test = "api_step::tests::where_no_certificate_is_checked_a_step_reaches_any_server";
+            run_again(test, &[(SETTING, "0".into())], &[])
+                .await
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        let (url, _, other_ca_pem) = serve_https_with_private_ca().await?;
+        for args in [
+            json!({ "url": url }),
+            json!({ "url": url, "ca-certificate": other_ca_pem }),
+        ] {
+            let (port, values) = seen(run(&mut StepHarness::new(), "api-get", args).await?);
+            assert_eq!(port, "success", "{values}");
+            assert_eq!(values["response-body"], json!({ "tls": "ok" }));
+        }
+        Ok(())
     }
 
     #[tokio::test]

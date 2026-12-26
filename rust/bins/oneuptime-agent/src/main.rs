@@ -961,6 +961,7 @@ pub(crate) fn main() -> ExitCode {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(|| ConsoleAndLogFile)
         .try_init();
+    ou_http_kit::warn_if_nothing_is_checked();
 
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
