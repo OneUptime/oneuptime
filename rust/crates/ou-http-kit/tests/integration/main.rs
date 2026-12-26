@@ -12,4 +12,5 @@ mod process_roots;
 mod reading_certificates;
 mod request_host;
 mod requests_around_the_proxy;
+mod secrets_given_as_files;
 mod trust_roots;

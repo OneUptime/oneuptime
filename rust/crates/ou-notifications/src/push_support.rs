@@ -211,13 +211,13 @@ pub fn vapid_key_pair_from_b64url(
         MessagingError::Validation(format!("Invalid VAPID private key base64url: {e}"))
     })?;
     let pkcs8_der = encode_p256_pkcs8_der(&raw_priv, &raw_pub)?;
-    // Verify the key pair actually loads and matches the supplied public key.
+    // Two keys that are no pair do not load together.
+    let no_pair =
+        || MessagingError::Validation("VAPID public key does not match private key".to_owned());
     let parsed = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8_der)
-        .map_err(|_| MessagingError::Crypto("VAPID key pair failed P-256 validation".to_owned()))?;
+        .map_err(|_| no_pair())?;
     if parsed.public_key().as_ref() != raw_pub.as_slice() {
-        return Err(MessagingError::Validation(
-            "VAPID public key does not match private key".to_owned(),
-        ));
+        return Err(no_pair());
     }
     Ok(VapidKeyPair {
         public_key: pub_trimmed.to_owned(),
@@ -984,7 +984,7 @@ mod tests {
         assert!(vapid_key_pair_from_b64url(&pair_a.public_key, "!!!not-base64!!!").is_err());
         assert!(
             vapid_key_pair_from_b64url(&pair_a.public_key, &pair_b.private_key)
-                .is_err_and(|e| e.to_string().contains("failed P-256 validation"))
+                .is_err_and(|e| e.to_string().contains("does not match private key"))
         );
 
         // classify_push_device_type for UnifiedPush explicit type, WebPush JSON fallback, and unknown JSON fallback
