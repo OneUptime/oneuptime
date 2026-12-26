@@ -17,7 +17,9 @@ use integrations::*;
 use resources::*;
 use spec::*;
 
-use crate::client::{AdminDoctorHealthResponse, ApiClient, ConnectionSettings, CLI_VERSION};
+use crate::client::{
+    holds_list, AdminDoctorHealthResponse, ApiClient, ConnectionSettings, CLI_VERSION,
+};
 use crate::color::color_enabled;
 use crate::commander::{
     read_command, read_group, split_operands, ArgSpec, CommandSpec, Given, GroupReading,

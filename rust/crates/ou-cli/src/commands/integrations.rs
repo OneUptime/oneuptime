@@ -113,10 +113,13 @@ pub(super) async fn cmd_dbt(
         payload.insert("project".to_string(), Value::String(project.to_string()));
     }
 
-    let resp = runtime
-        .api_client(&base_url, "")?
+    let client = runtime.api_client(&base_url, "")?;
+    let resp = client
         .post_ingest(&key, "/telemetry/dbt/v1/artifacts", Value::Object(payload))
         .await?;
+    let resp = client.holding(resp, "the dbt project", |summary| {
+        summary.get("projectName").is_some_and(js_truthy)
+    })?;
 
     if display.is_json_requested() {
         return Ok((format_json(&resp.answer), CliExitCode::Success));
@@ -325,7 +328,11 @@ pub(super) async fn cmd_dsym(
             let err = match client
                 .post_ingest(&key, "/dsyms/v1/upload", body.clone())
                 .await
-            {
+                .and_then(|resp| {
+                    client.holding(resp, "the dSYMs it stored", |answer| {
+                        holds_list(answer, "dsyms")
+                    })
+                }) {
                 Ok(resp) => {
                     if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
                         stored.extend(answered.iter().cloned());
@@ -417,6 +424,11 @@ pub(super) async fn cmd_data_checks(
         .await?;
 
     // `DataObservabilityCheckApplyResult`: each change named, in a list.
+    let resp = client.holding(resp, "what it applied", |result| {
+        ["created", "updated", "removed", "unchanged"]
+            .iter()
+            .all(|list| holds_list(result, list))
+    })?;
     let errors = js_list_len(resp.body.get("errors"));
     if display.is_json_requested() {
         // The result is printed whether it applied or not; then an error exits non-zero.
@@ -533,6 +545,11 @@ pub(super) async fn cmd_cloud_cost(
                     CliExitCode::Success,
                 ));
             }
+            let resp = client.holding(resp, "the costs", |answer| {
+                ["shares", "rest", "items"]
+                    .iter()
+                    .any(|list| holds_list(answer, list))
+            })?;
             if display.is_json_requested() {
                 return Ok((format_json(&resp.answer), CliExitCode::Success));
             }

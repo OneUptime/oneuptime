@@ -383,6 +383,7 @@ impl ApiClient {
         let fields_left_out = header_string(resp.headers(), "x-oneuptime-fields-left-out");
         let retry_after = header_string(resp.headers(), "retry-after");
         let server_date = header_string(resp.headers(), "date");
+        let content_type = header_string(resp.headers(), "content-type");
         let raw_text = resp
             .text()
             .await
@@ -396,14 +397,7 @@ impl ApiClient {
             });
         }
 
-        let answer = if expect_text {
-            JsValue::String(raw_text)
-        } else if raw_text.trim().is_empty() {
-            JsValue::Null
-        } else {
-            JsValue::parse(&raw_text).unwrap_or(JsValue::String(raw_text))
-        };
-
+        let answer = self.answer_of(raw_text, content_type.as_deref(), expect_text)?;
         Ok(ApiResponse {
             body: answer.to_value(),
             answer,
@@ -414,7 +408,53 @@ impl ApiClient {
         })
     }
 
-    /// `POST /api<api_path>` — create a resource.
+    /// The body of a success: the text of a file where `expect_text`, else the JSON object or
+    /// list that OneUptime answers with. A web page, any other text and nothing at all are not
+    /// OneUptime's.
+    fn answer_of(
+        &self,
+        raw: String,
+        content_type: Option<&str>,
+        expect_text: bool,
+    ) -> Result<JsValue, CliError> {
+        if !expect_text {
+            if let Ok(answer @ (JsValue::Object(_) | JsValue::Array(_))) = JsValue::parse(&raw) {
+                return Ok(answer);
+            }
+        }
+        let answered = if raw.trim().is_empty() {
+            "with an empty page"
+        } else if raw.trim_start().starts_with('<')
+            || content_type.is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+        {
+            "with a web page"
+        } else if expect_text {
+            return Ok(JsValue::String(raw));
+        } else {
+            "with plain text"
+        };
+        Err(CliError::not_from_oneuptime(&self.base_url, answered))
+    }
+
+    /// `answer`, when it `holds` what the command needs of it: OneUptime's always does. `what`
+    /// names it, for the refusal of any other.
+    pub(crate) fn holding(
+        &self,
+        answer: ApiResponse,
+        what: &str,
+        holds: impl FnOnce(&Value) -> bool,
+    ) -> Result<ApiResponse, CliError> {
+        if holds(&answer.body) {
+            Ok(answer)
+        } else {
+            Err(CliError::not_from_oneuptime(
+                &self.base_url,
+                &format!("without {what}"),
+            ))
+        }
+    }
+
+    /// `POST /api<api_path>` — create a resource, and answer it with its ID.
     pub async fn create(
         &self,
         api_path: &str,
@@ -428,14 +468,16 @@ impl ApiClient {
                 payload.insert("miscDataProps".to_string(), misc);
             }
         }
-        self.send_json(
-            reqwest::Method::POST,
-            &format!("/api{api_path}"),
-            Some(Value::Object(payload)),
-            self.api_headers("application/json")?,
-            false,
-        )
-        .await
+        let answer = self
+            .send_json(
+                reqwest::Method::POST,
+                &format!("/api{api_path}"),
+                Some(Value::Object(payload)),
+                self.api_headers("application/json")?,
+                false,
+            )
+            .await?;
+        self.holding(answer, "the record's ID", has_id)
     }
 
     /// `POST /api<api_path>/<id>/get-item` — fetch a single resource.
@@ -450,17 +492,20 @@ impl ApiClient {
         } else {
             format!("/api{api_path}/{id}/get-item")
         };
-        self.send_json(
-            reqwest::Method::POST,
-            &path,
-            Some(json!({ "select": select })),
-            self.api_headers("application/json")?,
-            false,
-        )
-        .await
+        let answer = self
+            .send_json(
+                reqwest::Method::POST,
+                &path,
+                Some(json!({ "select": select })),
+                self.api_headers("application/json")?,
+                false,
+            )
+            .await?;
+        self.holding(answer, "the record's ID", has_id)
     }
 
-    /// `POST /api<api_path>/get-list` — list resources.
+    /// `POST /api<api_path>/get-list` — list resources: the answer holds them as `data`, or, of
+    /// an older server, is the list itself.
     pub async fn list(
         &self,
         api_path: &str,
@@ -470,38 +515,46 @@ impl ApiClient {
         limit: impl Into<Value>,
         sort: Value,
     ) -> Result<ApiResponse, CliError> {
-        self.send_json(
-            reqwest::Method::POST,
-            &format!("/api{api_path}/get-list"),
-            Some(json!({
-                "query": query,
-                "select": select,
-                "skip": skip.into(),
-                "limit": limit.into(),
-                "sort": sort,
-            })),
-            self.api_headers("application/json")?,
-            false,
-        )
-        .await
+        let answer = self
+            .send_json(
+                reqwest::Method::POST,
+                &format!("/api{api_path}/get-list"),
+                Some(json!({
+                    "query": query,
+                    "select": select,
+                    "skip": skip.into(),
+                    "limit": limit.into(),
+                    "sort": sort,
+                })),
+                self.api_headers("application/json")?,
+                false,
+            )
+            .await?;
+        self.holding(answer, "a list of records", |body| {
+            body.is_array() || holds_list(body, "data")
+        })
     }
 
     /// `POST /api<api_path>/count` — count resources matching a query.
     pub async fn count(&self, api_path: &str, query: Value) -> Result<ApiResponse, CliError> {
-        self.send_json(
-            reqwest::Method::POST,
-            &format!("/api{api_path}/count"),
-            Some(json!({
-                "query": query,
-                "select": {},
-                "skip": 0,
-                "limit": 10,
-                "sort": {},
-            })),
-            self.api_headers("application/json")?,
-            false,
-        )
-        .await
+        let answer = self
+            .send_json(
+                reqwest::Method::POST,
+                &format!("/api{api_path}/count"),
+                Some(json!({
+                    "query": query,
+                    "select": {},
+                    "skip": 0,
+                    "limit": 10,
+                    "sort": {},
+                })),
+                self.api_headers("application/json")?,
+                false,
+            )
+            .await?;
+        self.holding(answer, "a count", |body| {
+            body.get("count").is_some_and(Value::is_number)
+        })
     }
 
     /// `POST /api<api_path>/count-by-group` — grouped resource counts.
@@ -511,17 +564,19 @@ impl ApiClient {
         query: Value,
         group_by: Value,
     ) -> Result<ApiResponse, CliError> {
-        self.send_json(
-            reqwest::Method::POST,
-            &format!("/api{api_path}/count-by-group"),
-            Some(json!({
-                "query": query,
-                "groupBy": group_by,
-            })),
-            self.api_headers("application/json")?,
-            false,
-        )
-        .await
+        let answer = self
+            .send_json(
+                reqwest::Method::POST,
+                &format!("/api{api_path}/count-by-group"),
+                Some(json!({
+                    "query": query,
+                    "groupBy": group_by,
+                })),
+                self.api_headers("application/json")?,
+                false,
+            )
+            .await?;
+        self.holding(answer, "the groups", |body| holds_list(body, "groups"))
     }
 
     /// `PUT /api<api_path>/<id>/` — update a resource.
@@ -589,14 +644,14 @@ impl ApiClient {
             Err(err) if err.status_code.is_some() => return Ok(None),
             Err(err) => return Err(err),
         };
-        let ver = resp
-            .body
-            .get("version")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| is_semver_triplet(v))
-            .map(ToOwned::to_owned);
-        Ok(ver)
+        let Some(version) = resp.body.get("version").and_then(Value::as_str) else {
+            return Err(CliError::not_from_oneuptime(
+                &self.base_url,
+                "without its version",
+            ));
+        };
+        let version = version.trim();
+        Ok(is_semver_triplet(version).then(|| version.to_string()))
     }
 
     /// Verifies API key via `POST /api/project/get-list` (`limit: 1`).
@@ -638,13 +693,14 @@ impl ApiClient {
             .await
             .map_err(|e| request_failed(&e))?;
         let status = resp.status().as_u16();
+        let content_type = header_string(resp.headers(), "content-type");
         let raw = resp
             .text()
             .await
             .map_err(transport_error("Failed reading doctor health body"))?;
         if (200..300).contains(&status) {
-            let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
-            return Ok(AdminDoctorHealthResponse::Ok(parsed));
+            let report = self.answer_of(raw, content_type.as_deref(), false)?;
+            return Ok(AdminDoctorHealthResponse::Ok(report.to_value()));
         }
         if matches!(status, 401 | 403 | 404 | 422) {
             return Ok(AdminDoctorHealthResponse::Skipped(status));
@@ -714,6 +770,16 @@ pub fn is_semver_triplet(v: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|x| x.is_ascii_digit()))
 }
 
+/// Whether an answer is a record: it says its ID.
+fn has_id(body: &Value) -> bool {
+    body.get("_id").is_some_and(|id| !id.is_null())
+}
+
+/// Whether an answer holds a list as `key`.
+pub(crate) fn holds_list(body: &Value, key: &str) -> bool {
+    body.get(key).is_some_and(Value::is_array)
+}
+
 fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
@@ -775,7 +841,7 @@ mod tests {
     use crate::error::CliExitCode;
     use axum::{
         http::{HeaderMap as AxumHeaders, StatusCode},
-        routing::{delete, get, post},
+        routing::{get, post},
         Json, Router,
     };
     use std::future::IntoFuture;
@@ -1114,18 +1180,53 @@ mod tests {
         Ok(())
     }
 
-    /// Stand-in: OneUptime answers each delete with a JSON body; an empty 200 is a proxy's.
+    /// Another web site, a proxy that asks for a sign-in and a health check answer any request
+    /// with a success. Where JSON is asked for only an object or a list is OneUptime's, and
+    /// where a CSV file is, any text that is no web page. Stand-in: OneUptime answers none of these.
     #[tokio::test]
-    async fn successful_response_without_body_is_null() -> TestResult {
-        let app = Router::new().route("/api/incident/{id}/", delete(|| async { StatusCode::OK }));
-        let (base, server) = serve(app).await?;
-        let resp = ApiClient::new(&base, "k")?
-            .delete("/incident", "inc-1", None)
-            .await?;
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.body, Value::Null);
-        server.abort();
+    async fn a_success_that_is_not_oneuptimes_is_refused() -> TestResult {
+        let (page, nothing, text) = ("with a web page", "with an empty page", "with plain text");
+        for (content_type, body, for_json, for_csv) in [
+            ("text/plain", "\n <!doctype html><p>Hi", page, Some(page)),
+            ("text/HTML; charset=utf-8", "Sign in", page, Some(page)),
+            ("application/json", "\n", nothing, Some(nothing)),
+            ("text/plain", "OK", text, None),
+            ("application/json", "\"OK\"", text, None),
+        ] {
+            let answer = move || async move { ([("content-type", content_type)], body) };
+            let (base, server) = serve(Router::new().fallback(answer)).await?;
+            let client = ApiClient::new(&base, "k")?;
+            let refused = |answered| format!("{base} answered {answered}, not as OneUptime does.");
+
+            let err = client
+                .delete("/incident", "inc-1", None)
+                .await
+                .err()
+                .ok_or_else(|| format!("{body:?} was taken for OneUptime's answer"))?;
+            assert_eq!(err.message, refused(for_json));
+            assert_eq!(err.exit_code(), CliExitCode::GeneralError);
+            let csv = client
+                .post_api("/api/cloud-cost/export", json!({}), true)
+                .await
+                .map(|answer| answer.body)
+                .map_err(|err| err.message);
+            assert_eq!(
+                csv,
+                for_csv.map_or(Ok(json!(body)), |how| Err(refused(how)))
+            );
+            server.abort();
+        }
         Ok(())
+    }
+
+    /// An address that holds words of another kind of error exits with 1 all the same.
+    #[test]
+    fn another_servers_answer_exits_as_a_server_that_cannot_be_reached() {
+        let err =
+            CliError::not_from_oneuptime("https://credentials.example.com", "with plain text");
+        assert_eq!(err.exit_code(), CliExitCode::GeneralError);
+        assert!(err.is_not_from_oneuptime());
+        assert!(!CliError::new("Request failed to https://example.com").is_not_from_oneuptime());
     }
 
     /// A refusal keeps the Retry-After it was sent, for a caller that sends the request again
