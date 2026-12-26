@@ -2437,8 +2437,9 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
         .as_array()
         .ok_or("missing shadowDataTypes")?;
     assert_eq!(shadows.len(), 2);
-    assert_eq!(shadows[0]["key"], json!(format!("{proposal_id}:draft")));
-    assert_eq!(shadows[1]["key"], json!(format!("{proposal_id}:narrowed")));
+    // As the server reads the counts that come back.
+    assert_eq!(shadows[0]["key"], json!(format!("{proposal_id}:AsDrafted")));
+    assert_eq!(shadows[1]["key"], json!(format!("{proposal_id}:Narrowed")));
 
     // 4. A probe with `dataSecuritySearchScan` now claims the Elasticsearch store with engine="search".
     let (st, resp) = post_json(
