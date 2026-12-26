@@ -85,7 +85,7 @@ const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// What a closed case may turn out to be (`SecurityCaseVerdict`), in the order the close dialog
 /// offers them.
-const VERDICTS: [&str; 4] = [
+pub(crate) const VERDICTS: [&str; 4] = [
     "True Positive",
     "Benign Positive",
     "False Positive",

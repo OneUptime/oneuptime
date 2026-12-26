@@ -338,6 +338,20 @@ impl CaseValues {
         }
     }
 
+    /// The priorities at or above the built-in one of `flag`, most urgent first; none for a
+    /// project with none of that level.
+    pub(crate) fn priorities_from_the_top(&self, flag: &'static str) -> Vec<Uuid> {
+        let Some(level) = self.priority_of_level(flag) else {
+            return Vec::new();
+        };
+        let rows = sorted(&self.priorities);
+        let count = rows
+            .iter()
+            .position(|row| row.id == level.id)
+            .map_or(0, |rank| rank + 1);
+        rows.iter().take(count).map(|row| row.id).collect()
+    }
+
     /// Cannot wait: at or above the critical priority - sent at once, never held for a rollup,
     /// and asked to be acknowledged on a phone (`isCritical`).
     pub(crate) fn is_critical(&self, priority: Option<Uuid>) -> bool {
@@ -466,6 +480,16 @@ impl CaseValues {
         sorted(&self.statuses)
             .into_iter()
             .filter(|row| self.stage_of(row, &built_in) != CLOSED_STATUS)
+            .map(|row| row.id)
+            .collect()
+    }
+
+    /// The statuses that close a case: the closed one and those below it (`getClosedStatusIds`).
+    pub(crate) fn closed_status_ids(&self) -> Vec<Uuid> {
+        let built_in = built_in_rows(&self.statuses, &STATUS_FLAGS);
+        sorted(&self.statuses)
+            .into_iter()
+            .filter(|row| self.stage_of(row, &built_in) == CLOSED_STATUS)
             .map(|row| row.id)
             .collect()
     }
@@ -601,6 +625,12 @@ mod tests {
         assert!(values.is_critical(Some(emergency.id)));
         assert_eq!(values.priority_rank(Some(emergency.id)), Some(0));
         assert_eq!(values.priority_rank(Some(Uuid::new_v4())), None);
+        // High and what stands above it; a project without a medium priority has none of those.
+        assert_eq!(
+            values.priorities_from_the_top(HIGH_PRIORITY),
+            vec![emergency.id, critical.id, high.id]
+        );
+        assert!(values.priorities_from_the_top(MEDIUM_PRIORITY).is_empty());
     }
 
     #[test]
@@ -668,6 +698,7 @@ mod tests {
         assert_eq!(values.new_status(), Some(new.id));
         let open = values.open_status_ids();
         assert_eq!(open, vec![new.id, investigating.id, custom.id]);
+        assert_eq!(values.closed_status_ids(), vec![closed.id, after_closed.id]);
         assert!(values.is_closed(Some(closed.id)));
         assert!(values.is_closed(Some(after_closed.id)));
         assert!(!values.is_closed(Some(custom.id)));
