@@ -158,7 +158,8 @@ pub struct LlmMessage {
 }
 
 impl LlmMessage {
-    fn of(role: &str, parts: Vec<LlmMessagePart>) -> Self {
+    /// The message of a `role`, whole.
+    pub fn of(role: &str, parts: Vec<LlmMessagePart>) -> Self {
         Self {
             role: role.to_string(),
             name: String::new(),
@@ -255,6 +256,8 @@ pub struct LlmEvaluationResult {
 /// Parsed prompt, answer, tool, and evaluation content of one LLM call (`LlmCallContent`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LlmCallContent {
+    /// What the prompt is known by: in Gemini CLI, the id of the question it was made for.
+    pub prompt_name: String,
     /// System prompt sent outside chat history.
     pub system_instructions: String,
     /// Input messages sent to the model.

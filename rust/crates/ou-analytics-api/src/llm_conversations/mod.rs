@@ -9,10 +9,12 @@
 //! - `POST /telemetry/llm/conversation`
 //! - `POST /telemetry/llm/answer-stats`
 
+mod logged_questions;
 mod parser;
 mod queries_handlers;
 mod transcript;
 
+pub use logged_questions::*;
 pub use ou_telemetry::llm_calls::{
     read_call_content, LlmAnswerIssue, LlmCallContent, LlmCallKind, LlmEvaluationResult,
     LlmMessage, LlmMessagePart, LlmMessagePartType, LlmToolRun, LLM_MESSAGE_MAX_JSON_LENGTH,
@@ -114,8 +116,13 @@ pub(super) const LLM_CONTENT_EVENT_NAMES: &[&str] = &[
     "gen_ai.choice",
     LLM_INFERENCE_DETAILS_EVENT_NAME,
 ];
-pub(super) const LLM_TITLE_EVENT_NAMES: &[&str] =
-    &["gen_ai.user.message", LLM_INFERENCE_DETAILS_EVENT_NAME];
+/// The event in which Gemini CLI logs a question as it is asked.
+pub(super) const GEMINI_CLI_QUESTION_EVENT_NAME: &str = "gemini_cli.user_prompt";
+pub(super) const LLM_TITLE_EVENT_NAMES: &[&str] = &[
+    "gen_ai.user.message",
+    LLM_INFERENCE_DETAILS_EVENT_NAME,
+    GEMINI_CLI_QUESTION_EVENT_NAME,
+];
 pub(super) const LLM_INFERENCE_DETAILS_CONTENT_ATTRS: &[&str] = &[
     "gen_ai.input.messages",
     "gen_ai.output.messages",
@@ -447,7 +454,7 @@ pub struct LlmTranscript {
     pub users: Vec<String>,
     /// Distinct service IDs.
     pub service_ids: Vec<String>,
-    /// True if any call recorded prompt/answer/tool content.
+    /// True if any call recorded prompt/answer/tool content, or a question is in the log.
     pub content_recorded: bool,
 }
 

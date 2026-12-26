@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 시작된 세션 |
 | `gemini_cli.lines.changed` | 에이전트가 변경한 줄 |
 
-로그 이벤트에는 `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call`, `gemini_cli.file_operation` 이 있습니다. 모든 메트릭과 로그 이벤트에는 `session.id`, `installation.id`, `active_approval_mode`, 그리고 로그인한 경우 `user.email` 이 담깁니다. 스팬에는 세션의 ID가 `gen_ai.conversation.id` 로 담기므로, Gemini CLI 세션 전체가 트레이스가 몇 개이든 **대화** 아래에 하나의 대화로 표시됩니다. `logPrompts` 가 켜져 있으면 대화에 오간 말도 표시됩니다. 폴더의 파일 목록처럼 Gemini CLI가 스스로 질문에 덧붙인 내용은 그 아래 **앱이 추가한 컨텍스트** 에 있습니다. Gemini CLI는 호출마다 채팅의 처음 10,000자만 보내므로, 긴 세션에서는 나중의 질문이 빠질 수 있고 대화가 그 위치를 알려 줍니다. 모든 질문은 `gemini_cli.user_prompt` 로그 이벤트에 있습니다.
+로그 이벤트에는 `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call`, `gemini_cli.file_operation` 이 있습니다. 모든 메트릭과 로그 이벤트에는 `session.id`, `installation.id`, `active_approval_mode`, 그리고 로그인한 경우 `user.email` 이 담깁니다. 스팬에는 세션의 ID가 `gen_ai.conversation.id` 로 담기므로, Gemini CLI 세션 전체가 트레이스가 몇 개이든 **대화** 아래에 하나의 대화로 표시됩니다. `logPrompts` 가 켜져 있으면 대화에 오간 말도 표시됩니다. 폴더의 파일 목록처럼 Gemini CLI가 스스로 질문에 덧붙인 내용은 그 아래 **앱이 추가한 컨텍스트** 에 있습니다. Gemini CLI는 호출마다 채팅의 처음 10,000자만 보냅니다. 그 뒤의 질문은 `gemini_cli.user_prompt` 로그 이벤트에서 읽으므로, 이 로그를 읽을 수 있는 사람에게 표시됩니다. `@` 로 파일을 지정한 질문처럼 Gemini CLI가 이 이벤트를 보내지 않을 때도 있으며, 그때는 대화가 메시지가 빠졌을 수 있는 위치를 알려 줍니다.
 
 이 메트릭들은 일반적인 OpenTelemetry 메트릭입니다. 어느 것이든 대시보드의 차트로 만들거나 [메트릭 모니터](/docs/monitor/metrics-monitor) 로 경고를 받을 수 있습니다.
 

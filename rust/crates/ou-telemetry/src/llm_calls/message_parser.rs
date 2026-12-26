@@ -22,7 +22,7 @@ use super::attributes::{
 use super::conventions::{
     IndexedConvention, IndexedStyle, MessagePlaces, ANSWER, ERROR_TYPE_KEYS,
     EVALUATION_RESULT_EVENT_NAME, EVENT_CONTENT_KEY, FINISH_REASON_KEYS,
-    GEMINI_CLI_TOOL_CALL_ID_KEY, LLM_INFERENCE_DETAILS_EVENT_NAME, PROMPT,
+    GEMINI_CLI_TOOL_CALL_ID_KEY, LLM_INFERENCE_DETAILS_EVENT_NAME, PROMPT, PROMPT_NAME_KEY,
     RESPONSE_TOOL_CALLS_KEYS, SYSTEM_INSTRUCTIONS_KEYS, TOOL_CALL_ARGUMENTS_KEYS,
     TOOL_CALL_ID_KEYS, TOOL_CALL_RESULT_KEYS, TOOL_NAME_KEYS,
 };
@@ -112,6 +112,7 @@ pub fn read_call_content(attributes: Option<&Value>, events: &[Value]) -> LlmCal
     let input = span.input();
     let answer = span.answer();
     LlmCallContent {
+        prompt_name: span.attributes.first_text(&[PROMPT_NAME_KEY]),
         system_instructions: span.system_instructions(),
         tool: span.tool_run(&input, &answer.output),
         input,

@@ -2,7 +2,7 @@
 //! each message is shown once, as a message, and where something is missing the page says so.
 
 use ou_analytics_api::llm_conversations::{
-    build_transcript, read_call_content, LlmCallKind, LlmConversationCall,
+    build_transcript, read_call_content, LlmCallKind, LlmConversationCall, LoggedQuestion,
 };
 use serde_json::{json, Value};
 
@@ -52,7 +52,15 @@ fn cut_off_after(list: &Value, last: &str) -> String {
 /// Each step of the conversation: its type, what it says or the tool it is of, and whether its
 /// end is missing.
 fn shown(calls: &[LlmConversationCall]) -> Vec<(String, String, bool)> {
-    let transcript = json!(build_transcript(calls));
+    shown_with(calls, &[])
+}
+
+/// The same for who may read the log, in which the client wrote `questions`.
+fn shown_with(
+    calls: &[LlmConversationCall],
+    questions: &[LoggedQuestion],
+) -> Vec<(String, String, bool)> {
+    let transcript = json!(build_transcript(calls, questions));
     let steps = transcript["steps"].as_array().cloned().unwrap_or_default();
     steps
         .iter()
@@ -218,7 +226,7 @@ fn a_tool_that_was_asked_for_without_an_id_is_shown_once() {
         ])
     );
     // Each result is under the call it answers.
-    let transcript = build_transcript(&calls);
+    let transcript = build_transcript(&calls, &[]);
     let ids: Vec<&str> = transcript.steps[1..5]
         .iter()
         .map(|step| step.tool_call_id.as_str())
@@ -275,7 +283,7 @@ fn what_an_app_told_the_ai_stands_beside_the_question_it_came_with() {
             ("assistant", "hello.md and bye.md.", false),
         ])
     );
-    let transcript = json!(build_transcript(&calls));
+    let transcript = json!(build_transcript(&calls, &[]));
     assert_eq!(transcript["title"], question);
     assert_eq!(transcript["instructions"], "");
     let context_of = |step: usize| transcript["steps"][step].get("context").cloned();
@@ -308,7 +316,7 @@ fn what_an_app_told_the_ai_can_be_read_where_the_question_was_cut_off() {
             ("assistant", "It is open.", false),
         ])
     );
-    let transcript = json!(build_transcript(&calls));
+    let transcript = json!(build_transcript(&calls, &[]));
     assert_eq!(transcript["title"], "");
     let context = session_context("Friday");
     let arrived = context.split(".\n</").next().unwrap_or_default();
@@ -316,4 +324,197 @@ fn what_an_app_told_the_ai_can_be_read_where_the_question_was_cut_off() {
         transcript["instructions"],
         format!("Be brief.\n\n{arrived}")
     );
+}
+
+fn question_id(number: usize) -> String {
+    format!("session-1########{number}")
+}
+
+/// Question `number` of a session of Gemini CLI, asked `at` seconds into it.
+fn logged(number: usize, at: i64, text: &str) -> LoggedQuestion {
+    LoggedQuestion {
+        id: question_id(number),
+        text: text.to_string(),
+        at_ms: at * 1_000,
+    }
+}
+
+/// A call that was made for question `number`: what was sent of the chat, and the answer.
+fn answer_for(number: usize, at: i64, history: &str, says: &str) -> LlmConversationCall {
+    let attributes = json!({
+        "gen_ai.prompt.name": question_id(number),
+        "gen_ai.input.messages": history,
+        "gen_ai.output.messages": json!([said("model", says)]).to_string(),
+    });
+    call(at, LlmCallKind::Answer, &attributes)
+}
+
+#[test]
+fn a_question_that_was_not_sent_is_shown_as_it_was_logged() {
+    let files = "Two files, hello.md and bye.md.";
+    let chat = json!([said("user", "What is in docs?"), said("model", files)]);
+    // What is sent of the chat with each later call.
+    let start = cut_off_after(&chat, "Two files, hello");
+    let calls = [
+        answer_for(0, 2, &json!([chat[0]]).to_string(), files),
+        answer_for(1, 12, &start, "Let me read it."),
+        answer_for(1, 14, &start, "It says hello."),
+        answer_for(2, 22, &start, "I am half way."),
+        answer_for(3, 32, &start, "I am done."),
+    ];
+    let questions = [
+        logged(0, 1, "What is in docs?"),
+        logged(1, 11, "Open the first."),
+        logged(2, 21, "Go on."),
+        logged(3, 31, "Go on."),
+    ];
+    assert_eq!(
+        shown_with(&calls, &questions),
+        steps(&[
+            ("user", "What is in docs?", false),
+            ("assistant", files, false),
+            ("user", "Open the first.", false),
+            ("assistant", "Let me read it.", false),
+            ("assistant", "It says hello.", false),
+            ("user", "Go on.", false),
+            ("assistant", "I am half way.", false),
+            ("user", "Go on.", false),
+            ("assistant", "I am done.", false),
+        ])
+    );
+    let transcript = build_transcript(&calls, &questions);
+    let asked: Vec<i64> = transcript
+        .steps
+        .iter()
+        .filter(|step| step.text == "Go on.")
+        .map(|step| step.at_ms)
+        .collect();
+    assert_eq!(asked, [21_000, 31_000]);
+
+    // One question is not in the log.
+    assert_eq!(
+        shown_with(&calls, &[&questions[..2], &questions[3..]].concat())[5..],
+        steps(&[
+            ("history_cut_off", "", false),
+            ("assistant", "I am half way.", false),
+            ("user", "Go on.", false),
+            ("assistant", "I am done.", false),
+        ])
+    );
+    // Who may not read the log is told where a question may be missing.
+    assert_eq!(
+        shown(&calls),
+        steps(&[
+            ("user", "What is in docs?", false),
+            ("assistant", files, false),
+            ("history_cut_off", "", false),
+            ("assistant", "Let me read it.", false),
+            ("history_cut_off", "", false),
+            ("assistant", "It says hello.", false),
+            ("history_cut_off", "", false),
+            ("assistant", "I am half way.", false),
+            ("history_cut_off", "", false),
+            ("assistant", "I am done.", false),
+        ])
+    );
+}
+
+#[test]
+fn a_question_that_was_cut_off_is_shown_whole_and_once() {
+    let question = "What is poem.txt about?";
+    let parts = json!([{ "text": "Today is Friday." }, { "text": question }]);
+    let chat = json!([{ "role": "user", "parts": parts }]);
+    let start = cut_off_after(&chat, "What is poem");
+    let calls = [
+        answer_for(0, 2, &start, "Let me read it."),
+        answer_for(0, 4, &start, "The sea."),
+        // It is asked once more, and the first of the two is all that is sent.
+        answer_for(1, 12, &start, "Still the sea."),
+    ];
+    assert_eq!(
+        shown_with(&calls, &[logged(0, 1, question), logged(1, 11, question)]),
+        steps(&[
+            ("user", "Today is Friday.\n\nWhat is poem.txt about?", false),
+            ("assistant", "Let me read it.", false),
+            ("assistant", "The sea.", false),
+            ("user", question, false),
+            ("assistant", "Still the sea.", false),
+        ])
+    );
+}
+
+#[test]
+fn a_question_is_shown_as_often_as_it_was_asked_where_the_chat_was_shortened() {
+    let go_on = said("user", "Go on.");
+    let summary = said("user", "The chat so far, in short.");
+    let calls = [
+        answer_for(0, 2, &json!([go_on]).to_string(), "I am half way."),
+        // The chat was replaced by its summary, so the question stands in it once.
+        answer_for(1, 12, &json!([summary, go_on]).to_string(), "I am done."),
+    ];
+    assert_eq!(
+        shown_with(&calls, &[logged(0, 1, "Go on."), logged(1, 11, "Go on.")]),
+        steps(&[
+            ("user", "Go on.", false),
+            ("assistant", "I am half way.", false),
+            ("user", "Go on.", false),
+            ("user", "The chat so far, in short.", false),
+            ("assistant", "I am done.", false),
+        ])
+    );
+}
+
+/// Where a client goes by one id for a whole session, the time tells its questions apart.
+#[test]
+fn a_call_was_made_for_the_last_question_before_it() {
+    let calls = [2, 12].map(|at| {
+        let attributes = json!({ "gen_ai.prompt.name": question_id(0) });
+        call(at, LlmCallKind::Answer, &attributes)
+    });
+    let questions = [
+        logged(0, 11, "Which?"),
+        logged(0, 1, "What is in docs?"),
+        logged(0, 21, "Open it."),
+    ];
+    assert_eq!(
+        shown_with(&calls, &questions),
+        steps(&[
+            ("user", "What is in docs?", false),
+            ("silent_answer", "", false),
+            ("user", "Which?", false),
+            ("silent_answer", "", false),
+        ])
+    );
+    let transcript = build_transcript(&calls, &questions);
+    assert_eq!(transcript.title, "What is in docs?");
+    assert!(transcript.content_recorded);
+    assert!(!build_transcript(&calls, &[]).content_recorded);
+}
+
+#[test]
+fn what_an_app_told_the_ai_stands_beside_the_question_that_was_logged() {
+    let question = "What is in docs?";
+    let parts = json!([{ "text": session_context("Friday") }, { "text": question }]);
+    let chat = json!([{ "role": "user", "parts": parts }]);
+    let start = cut_off_after(&chat, "Today's date is Friday");
+    let calls = [
+        answer_for(0, 2, &start, "Two files."),
+        answer_for(1, 12, &start, "It is open."),
+    ];
+    let questions = [logged(0, 1, question), logged(1, 11, "Open the first.")];
+    assert_eq!(
+        shown_with(&calls, &questions),
+        steps(&[
+            ("user", question, false),
+            ("assistant", "Two files.", false),
+            ("user", "Open the first.", false),
+            ("assistant", "It is open.", false),
+        ])
+    );
+    let transcript = build_transcript(&calls, &questions);
+    assert_eq!(transcript.instructions, "");
+    let context = session_context("Friday");
+    let arrived = context.split(".\n</").next().unwrap_or_default();
+    assert_eq!(transcript.steps[0].context, arrived);
+    assert_eq!(transcript.steps[2].context, "");
 }
