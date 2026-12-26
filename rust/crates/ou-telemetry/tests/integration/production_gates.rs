@@ -538,7 +538,7 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
 
     let shedder = ValkeyQueueShedder::new(Some(client.clone()), QueueShedderSettings::default());
 
-    // A ClickHouse insert failure via WalBatchWriter sets TELEMETRY_INSERT_BACKPRESSURE_KEY in Valkey!
+    // Two ClickHouse insert failures in a row via WalBatchWriter set TELEMETRY_INSERT_BACKPRESSURE_KEY in Valkey!
     let wal_dir = tempfile::tempdir()?;
     let bp = Arc::new(TelemetryInsertBackpressure::new(
         Arc::clone(&valkey) as Arc<dyn CacheBackend>
@@ -555,7 +555,9 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
         request_timeout: Duration::from_millis(500),
         ..ClickHouseConfig::new("http://127.0.0.1:1")
     })?;
-    assert!(wal_writer.drain_wal_to_clickhouse(&bad_ch).await.is_err());
+    for _ in 0..2 {
+        assert!(wal_writer.drain_wal_to_clickhouse(&bad_ch).await.is_err());
+    }
     assert!(bp.is_active().await);
     assert!(ou_workers::is_clickhouse_pushing_back(valkey.as_ref()).await);
     let ttl: i64 = client.ttl(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
