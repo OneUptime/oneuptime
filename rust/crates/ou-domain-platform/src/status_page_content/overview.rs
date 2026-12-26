@@ -488,7 +488,7 @@ async fn load_overview_active_incidents_and_episodes(
                     Filter::Is("projectId", project_id),
                     Filter::Flag("isPublished", true),
                 ],
-                POSTED_AT_ASC,
+                POSTED_AT_DESC,
             ))
             .await?
     };
