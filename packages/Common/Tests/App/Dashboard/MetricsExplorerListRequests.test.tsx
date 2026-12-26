@@ -114,6 +114,7 @@ import MetricType from "../../../Models/DatabaseModels/MetricType";
 import Service from "../../../Models/DatabaseModels/Service";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import Search from "../../../Types/BaseDatabase/Search";
+import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
@@ -736,6 +737,10 @@ describe("the list's sparklines read the filters its names were matched on (#125
     return `?search=${encodeURIComponent(text)}`;
   }
 
+  function entriesOf(attributes: unknown): Array<[string, unknown]> {
+    return Object.entries(attributes as Record<string, unknown>);
+  }
+
   // The reader types into the search bar and presses Enter.
   async function typeAndSubmit(text: string): Promise<void> {
     await act(async () => {
@@ -757,6 +762,21 @@ describe("the list's sparklines read the filters its names were matched on (#125
     expect(sparklineReads()).toBe(1);
     expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
     expect(sparklineAttributes()).toStrictEqual([filters]);
+  });
+
+  test("an attribute named constructor: one filter typed, and a chip beside it", async () => {
+    await openAt(
+      `${searchFor("@constructor:Check*")}&filters=${encodeURIComponent(
+        JSON.stringify([["attributes.constructor", "Checkout"]]),
+      )}`,
+    );
+
+    // By their entries: Jest too takes an object's `constructor` for its class.
+    const filters: Array<Array<[string, unknown]>> = [
+      [["constructor", [new Wildcard(["Check*"]), new EqualTo("Checkout")]]],
+    ];
+    expect(nameMatchAttributes().map(entriesOf)).toStrictEqual(filters);
+    expect(sparklineAttributes().map(entriesOf)).toStrictEqual(filters);
   });
 
   test("a value typed as empty: the sparklines read it, as the name match did", async () => {

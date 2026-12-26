@@ -304,6 +304,22 @@ describe("every filter on one attribute applies, to all the page shows (#18819)"
     ).toEqual([range, range, range]);
   });
 
+  test("an attribute named constructor is filtered by like any other", async () => {
+    const both: Record<string, unknown> = {
+      constructor: [
+        { _type: "EqualTo", value: "Checkout" },
+        { _type: "Wildcard", value: ["Check*"] },
+      ],
+    };
+
+    expect(
+      await askedAttributes({
+        search: "@constructor:Check*",
+        filters: [["attributes.constructor", "Checkout"]],
+      }),
+    ).toEqual([both, both, both]);
+  });
+
   test("a filter typed before the one Enter makes a chip of applies as well", async () => {
     window.history.replaceState({}, "", "/dashboard/project/traces");
     await mount(<TracesViewer />);

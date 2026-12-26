@@ -11,6 +11,7 @@ import {
   parseSearchValue,
   predicateToQueryValue,
 } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import {
   getBaseFacetKey,
   isExcludeFacetKey,
@@ -717,12 +718,16 @@ export const applyLogsFacetFiltersToQuery: ApplyLogsFacetFiltersToQueryFunction 
           continue;
         }
 
-        existing[attributeKey] = joinAttributeConditions(
-          existing[attributeKey] as
-            | SearchQueryValue
-            | Array<SearchQueryValue>
-            | undefined,
-          compiled,
+        writeOwnValue(
+          existing,
+          attributeKey,
+          joinAttributeConditions(
+            readOwnValue(existing, attributeKey) as
+              | SearchQueryValue
+              | Array<SearchQueryValue>
+              | undefined,
+            compiled,
+          ),
         );
         (query as any).attributes = existing;
         continue;
@@ -824,7 +829,7 @@ export const applyLogsFacetExclusionsToQuery: ApplyLogsFacetExclusionsToQueryFun
           ...((record["attributes"] as Record<string, unknown>) || {}),
         };
         const joined: unknown = joinAttributeConditions(
-          attributes[attributeKey] as
+          readOwnValue(attributes, attributeKey) as
             | SearchQueryValue
             | Array<SearchQueryValue>
             | undefined,
@@ -832,7 +837,7 @@ export const applyLogsFacetExclusionsToQuery: ApplyLogsFacetExclusionsToQueryFun
         );
 
         if (attributeKey && joined !== undefined) {
-          attributes[attributeKey] = joined;
+          writeOwnValue(attributes, attributeKey, joined);
           record["attributes"] = attributes;
         }
         continue;

@@ -17,9 +17,12 @@ export const OUTSIDE_TEXT_CODE: ReadonlyArray<string> = [
   "Common/Utils/SecurityEvent",
   "Common/Types/SecurityEvent",
   "Common/Types/Telemetry/TelemetrySearchQuery.ts",
+  "Common/Types/Log/LogQueryToFilter.ts",
   "Common/UI/Components/LogsViewer/components/LogSearchBar.tsx",
   "Common/UI/Components/TelemetryViewer/components/TelemetrySearchBar.tsx",
   "App/FeatureSet/Dashboard/src/Utils/ExceptionsSearchQuery.ts",
+  "App/FeatureSet/Dashboard/src/Components/Metrics/MetricsSearchQuery.ts",
+  "App/FeatureSet/Dashboard/src/Components/Traces/TracesSearchCompile.ts",
   // A PromQL query, as the dashboards, Grafana and the metric monitors write it.
   "Common/Utils/PromQL",
   // A grok pattern a project's people write, and the log lines it parses.

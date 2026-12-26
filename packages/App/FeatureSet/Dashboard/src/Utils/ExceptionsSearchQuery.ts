@@ -3,7 +3,7 @@ import ObjectID from "Common/Types/ObjectID";
 import ErrorClass from "Common/Types/Telemetry/ErrorClass";
 import { toLikePattern } from "Common/Types/BaseDatabase/WildcardPattern";
 import escapeRegExp from "Common/Utils/RegExpEscape";
-import lookupTable from "Common/Utils/LookupTable";
+import lookupTable, { addToOwnList } from "Common/Utils/LookupTable";
 import {
   SearchQueryValue,
   SearchToken,
@@ -140,17 +140,6 @@ export interface ExceptionSearchFilters {
   attributePredicates: Dictionary<Array<SearchValuePredicate>>;
 }
 
-function addPredicate(
-  target: Dictionary<Array<SearchValuePredicate>>,
-  key: string,
-  predicate: SearchValuePredicate,
-): void {
-  if (!target[key]) {
-    target[key] = [];
-  }
-  target[key]!.push(predicate);
-}
-
 /** Parse the exceptions search bar into the filters each transport needs. */
 export function parseExceptionSearch(raw: string): ExceptionSearchFilters {
   const tokens: Array<SearchToken> = parseSearchQuery(raw, {
@@ -184,11 +173,11 @@ export function parseExceptionSearch(raw: string): ExceptionSearchFilters {
     );
 
     if (column) {
-      addPredicate(fieldPredicates, column, token.predicate);
+      addToOwnList(fieldPredicates, column, token.predicate);
       continue;
     }
 
-    addPredicate(attributePredicates, token.key, token.predicate);
+    addToOwnList(attributePredicates, token.key, token.predicate);
   }
 
   return {
