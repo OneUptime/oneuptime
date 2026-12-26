@@ -211,6 +211,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "a JavaScript regular expression, read as one: what linear_regexp runs",
     ),
     (
+        "rust/crates/ou-sandbox/src/js/regexp_walk.rs",
+        1,
+        "the same expression, walked through a long text",
+    ),
+    (
         "rust/crates/ou-security/src/connector_normalizers/crowdsec_scenarios.rs",
         1,
         "the file's own patterns",

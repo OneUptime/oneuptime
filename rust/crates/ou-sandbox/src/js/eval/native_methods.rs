@@ -226,7 +226,7 @@ impl Evaluator {
                         for name in list.snapshot() {
                             if matches!(name, JsValue::String(_) | JsValue::Number(_)) {
                                 names.push(name.shared_text());
-                                self.host.memory.check()?;
+                                self.host.check_budget(1)?;
                             }
                         }
                         Some(names)
@@ -235,7 +235,8 @@ impl Evaluator {
                 };
                 let whitelist = names
                     .as_ref()
-                    .map(|names| json::Whitelist::new(names.iter().map(|name| name.as_str())));
+                    .map(|names| json::Whitelist::new(names.iter().map(|name| name.as_str())))
+                    .transpose()?;
                 let value = if replacer_fn.is_some() || value_has_to_json(&value) {
                     self.prepare_json_value(
                         &JsValue::empty_object(),
@@ -267,16 +268,10 @@ impl Evaluator {
                         Ok(JsValue::string(text))
                     }
                     Ok(false) => Ok(JsValue::Undefined),
-                    Err(json::StringifyError::TooLong) => {
+                    Err(error) => {
                         drop(text);
-                        Err(self.host.memory.out_of_room(room.saturating_add(1)))
+                        Err(error.into_sandbox_error(&self.host.memory, room))
                     }
-                    Err(json::StringifyError::Circular) => Err(SandboxError::RuntimeError(
-                        "TypeError: Converting circular structure to JSON".to_string(),
-                    )),
-                    Err(json::StringifyError::BigInt) => Err(SandboxError::RuntimeError(
-                        "TypeError: Do not know how to serialize a BigInt".to_string(),
-                    )),
                 }
             }
             "parse" => {
@@ -687,6 +682,7 @@ impl Evaluator {
                     JsValue::Null | JsValue::Undefined => Err(not_an_object()),
                     JsValue::Object(cell) => {
                         for source in args {
+                            self.host.check_budget(1)?;
                             if !matches!(source, JsValue::Null | JsValue::Undefined) {
                                 for (k, v) in self.own_entries(&source)? {
                                     check_nesting_at(&v, 1)?;
@@ -718,6 +714,7 @@ impl Evaluator {
                 };
                 let mut out = JsObjectData::new();
                 for entry in entries {
+                    self.host.check_budget(1)?;
                     if matches!(
                         entry,
                         JsValue::Null
@@ -737,7 +734,9 @@ impl Evaluator {
                     let value = self
                         .get_index_async(&entry, &JsValue::Number(1.0), depth + 1)
                         .await?;
-                    out.insert(key.to_js_string(), value);
+                    let key = key.to_js_string();
+                    clock::read(key.len())?;
+                    out.insert(key, value);
                 }
                 Ok(JsValue::object_data(out))
             }

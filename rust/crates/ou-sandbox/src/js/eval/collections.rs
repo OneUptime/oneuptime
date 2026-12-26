@@ -609,6 +609,7 @@ impl Evaluator {
             .ensure_room(byte_len.saturating_add(Tracked::<Vec<u8>>::HOLDER_BYTES))?;
         let mut bytes = vec![0u8; byte_len];
         for (i, v) in values.iter().enumerate() {
+            clock::walk(1)?;
             kind.write_element(&mut bytes, 0, i, v);
         }
         let buffer = self.alloc_array_buffer(bytes)?;
@@ -685,13 +686,17 @@ impl Evaluator {
                 let mut bytes = ta.buffer.lock();
                 let slice = bytes.slice_mut();
                 for (i, item) in items.iter().enumerate() {
+                    clock::walk(1)?;
                     ta.kind
                         .write_element(slice, ta.byte_offset, offset + i, item);
                 }
                 Ok(JsValue::Undefined)
             }
             "fill" => {
-                let val = args.first().cloned().unwrap_or(JsValue::Number(0.0));
+                let val = match args.first() {
+                    Some(value @ JsValue::BigInt(_)) => value.clone(),
+                    value => JsValue::Number(value.map_or(0.0, JsValue::to_number)),
+                };
                 let slice_args: Vec<JsValue> = args.into_iter().skip(1).collect();
                 let (start, end) = slice_bounds(ta.length, &slice_args, true);
                 self.charge_scan_count(end.saturating_sub(start))?;
@@ -876,12 +881,10 @@ impl Evaluator {
                 let mut joined = String::new();
                 for i in 0..ta.length {
                     if i > 0 {
-                        push_within(&mut joined, &sep, room)
-                            .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                        push_within(&mut joined, &sep, room)?;
                     }
                     let element = ta.kind.read_element(&bytes, ta.byte_offset, i);
-                    push_within(&mut joined, &element.to_js_string(), room)
-                        .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                    push_within(&mut joined, &element.to_js_string(), room)?;
                 }
                 Ok(JsValue::string(joined))
             }

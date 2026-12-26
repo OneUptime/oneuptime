@@ -8,12 +8,13 @@ use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
 use std::sync::Arc;
 
+/// With all the time it needs in an unoptimized build on a busy machine: it is the memory that ends it.
 async fn run(code: &str) -> SandboxResult {
     SandboxRunner::new()
         .run_code(
             code,
             SandboxOptions {
-                script_timeout_ms: 30_000,
+                script_timeout_ms: 120_000,
                 ..SandboxOptions::default()
             },
         )

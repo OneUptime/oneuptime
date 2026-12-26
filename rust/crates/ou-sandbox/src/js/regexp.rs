@@ -5,7 +5,9 @@ use crate::host::{HostRuntime, MemoryTracker};
 use crate::js::heap::{Charged, Shared};
 use crate::js::regexp_automaton::Automaton;
 use crate::js::regexp_backtrack::{BacktrackBudget, BacktrackRegex};
-use crate::js::regexp_linear::LinearReader;
+use crate::js::regexp_linear::{char_after, LinearReader};
+use crate::js::regexp_visits::{too_long, Visits};
+use crate::js::regexp_walk::Walker;
 use crate::js::utf16::{byte_to_utf16, utf16_len, utf16_to_byte_floor};
 use crate::js::value::JsValue;
 use parking_lot::Mutex;
@@ -13,6 +15,7 @@ use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::{Anchored, Input};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -35,68 +38,151 @@ const BACKTRACKER_STEPS: usize = 2 * 1024 * 1024;
 const BYTES_TO_COMPILE_A_BYTE: usize = 256;
 const BYTES_TO_KEEP_A_BYTE: usize = 128;
 
-/// Reads the groups of an expression that has very many, or many of them and very many steps.
+/// An expression with very many groups, or many of them and very many steps.
 struct ManyGroups {
     /// The expression without its groups: says where a match is.
     finds: Automaton,
     /// How long a match has to be, in bytes, for `regex-automata` to need much memory for its groups.
     long: usize,
-    parsed: Arc<BacktrackRegex>,
-    /// Reads the groups of such a match, compiled for the first one; none when it cannot, and
-    /// `parsed` does.
-    reader: OnceLock<Option<LinearReader>>,
 }
 
-impl ManyGroups {
-    fn groups_of(
+/// An expression that `regex-automata` reads as JavaScript does.
+struct Automata {
+    parsed: BacktrackRegex,
+    regex: Automaton,
+    many_groups: Option<ManyGroups>,
+    /// Finds a match that `regex-automata` could take too long for, made for the first such text.
+    walker: OnceLock<Option<Walker>>,
+    /// Reads the groups of a long match, made for the first one; none when it cannot, and `parsed`
+    /// does.
+    reader: OnceLock<Option<LinearReader>>,
+    /// Whether it repeats a part that can match nothing: JavaScript then tries the part's other
+    /// choices, and `regex-automata` stops there. `regexp_linear` finds the matches of such a one.
+    repeats_nothing: bool,
+    /// The same for what the groups captured, and when a group is repeated too: JavaScript forgets
+    /// it at each repetition, and `regex-automata` keeps it.
+    repeats_groups: bool,
+}
+
+impl Automata {
+    /// Where the first match from `from` on is, or only one that starts there when `anchored`.
+    fn find(
         &self,
         text: &str,
-        start: usize,
-        host: Option<&HostRuntime>,
-        budget: &mut BacktrackBudget,
+        from: usize,
+        anchored: bool,
+        visits: &mut Visits<'_>,
+    ) -> Result<Option<(usize, usize)>, SandboxError> {
+        let many = self.many_groups.as_ref();
+        let regex = many.map_or(&self.regex, |many| &many.finds);
+        let find = || {
+            let found = regex.find(&searched(text, from..text.len(), anchored));
+            found.map(|found| (found.start(), found.end()))
+        };
+        if visits.in_one_go(regex.steps(), text.len() - from)? {
+            return Ok(find());
+        }
+        if let Some(walker) = self.walker.get_or_init(|| self.parsed.walker()) {
+            return walker.find(text, from, anchored, visits);
+        }
+        // Only a list of thousands of words has no walker. `regex-automata` reads a text once for
+        // all of them, and knows of a match by the longest word's length after it.
+        let longest = regex.longest_word().ok_or_else(too_long)?;
+        let found = find();
+        let read = found.map_or(text.len(), |(_, end)| text.len().min(end + longest));
+        visits.spend_on_reading(read - from)?;
+        Ok(found)
+    }
+
+    /// The same match, and where its groups are.
+    fn groups(
+        &self,
+        text: &str,
+        from: usize,
+        anchored: bool,
+        work: &mut Work<'_>,
     ) -> Result<Option<MatchGroups>, SandboxError> {
+        let steps = self.regex.steps();
+        if self.many_groups.is_none() && work.visits.in_one_go(steps, text.len() - from)? {
+            let input = searched(text, from..text.len(), anchored);
+            return Ok(self.regex.groups(&input));
+        }
+        let Some((start, end)) = self.find(text, from, anchored, &mut work.visits)? else {
+            return Ok(None);
+        };
+        if self.parsed.group_count == 0 {
+            return Ok(Some(vec![Some((start, end))]));
+        }
+        let many = self.many_groups.as_ref();
+        let is_long = many.is_some_and(|many| end - start >= many.long);
+        if !is_long && work.visits.in_one_go(steps, end - start)? {
+            return Ok(self.regex.groups(&searched(text, start..end, true)));
+        }
         match self.reader.get_or_init(|| self.parsed.reader()) {
-            Some(reader) => reader.match_at(text, start, host),
-            None => self
-                .parsed
-                .match_at_budgeted(text, start, true, host, budget),
+            Some(reader) => reader.match_at(text, start, &mut work.visits),
+            None => self.parsed.match_at_budgeted(text, start, true, work),
+        }
+    }
+}
+
+fn searched(text: &str, part: Range<usize>, anchored: bool) -> Input<'_> {
+    let how = if anchored {
+        Anchored::Yes
+    } else {
+        Anchored::No
+    };
+    Input::new(text).range(part).anchored(how)
+}
+
+/// What the matches that are looked for may still take.
+pub(crate) struct Work<'h> {
+    /// The script whose time they take.
+    pub(super) host: Option<&'h HostRuntime>,
+    pub(super) backtracks: BacktrackBudget,
+    visits: Visits<'h>,
+}
+
+impl<'h> Work<'h> {
+    /// What the matches a script looks for may take, or those of the server's own expressions.
+    pub(super) fn of_script(host: Option<&'h HostRuntime>) -> Self {
+        Self {
+            host,
+            backtracks: BacktrackBudget::default(),
+            visits: Visits::of_script(host),
+        }
+    }
+
+    /// What those of a pattern somebody wrote may take in `text`.
+    fn of_text(text: &str) -> Self {
+        Self {
+            host: None,
+            backtracks: BacktrackBudget::default(),
+            visits: Visits::of_text(text),
         }
     }
 }
 
 enum CompiledMatcher {
-    Automata {
-        regex: Automaton,
-        named_groups: Vec<(String, usize)>,
-        many_groups: Option<Box<ManyGroups>>,
-        /// The pattern as `regexp_linear` runs it, when it repeats a part that can match nothing:
-        /// JavaScript then tries the part's other choices, and `regex` stops there.
-        repeats_nothing: Option<Arc<BacktrackRegex>>,
-        /// The same for what the groups captured, and when a group is repeated too: JavaScript
-        /// forgets it at each repetition, and `regex` keeps it.
-        repeats_groups: Option<Arc<BacktrackRegex>>,
-    },
-    Backtrack(Arc<BacktrackRegex>),
+    Automata(Box<Automata>),
+    Backtrack(Box<BacktrackRegex>),
 }
 
 impl CompiledMatcher {
-    /// The groups that have a name, each with its place in a match.
-    fn named_groups(&self) -> &[(String, usize)] {
+    fn parsed(&self) -> &BacktrackRegex {
         match self {
-            Self::Automata { named_groups, .. } => named_groups,
-            Self::Backtrack(parsed) => &parsed.named_groups,
+            Self::Automata(automata) => &automata.parsed,
+            Self::Backtrack(parsed) => parsed,
         }
     }
 
     /// About how much memory it takes, compiled from `pattern`.
     fn size(&self, pattern: &str) -> usize {
         let compiled = match self {
-            Self::Automata {
-                regex, many_groups, ..
-            } => {
-                // What reads the groups takes about as much as what finds the match.
-                let many = many_groups.as_ref().map(|many| 2 * many.finds.size());
-                regex.size() + many.unwrap_or_default()
+            Self::Automata(automata) => {
+                // What walks through a long text takes no more than what finds the match, and what
+                // reads the groups of a long one about as much.
+                let many = automata.many_groups.as_ref();
+                3 * automata.regex.size() + many.map_or(0, |many| many.finds.size())
             }
             Self::Backtrack(_) => 0,
         };
@@ -333,8 +419,8 @@ impl JsRegExp {
 
     /// Executes `re.exec(text)` updating `lastIndex` when `g` or `y` is set.
     pub fn exec(&self, text: &str) -> Option<RegExpMatch> {
-        let mut budget = BacktrackBudget::default();
-        self.exec_budgeted(text, None, &mut budget).ok().flatten()
+        let mut work = Work::of_script(None);
+        self.exec_within(text, &mut work).ok().flatten()
     }
 
     /// Executes `re.exec(text)` under `host`'s wall-clock, fuel, and backtracking budgets.
@@ -343,15 +429,13 @@ impl JsRegExp {
         text: &str,
         host: &HostRuntime,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
-        let mut budget = BacktrackBudget::default();
-        self.exec_budgeted(text, Some(host), &mut budget)
+        self.exec_within(text, &mut Work::of_script(Some(host)))
     }
 
-    fn exec_budgeted(
+    fn exec_within(
         &self,
         text: &str,
-        host: Option<&HostRuntime>,
-        budget: &mut BacktrackBudget,
+        work: &mut Work<'_>,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
         let use_last_index = self.global || self.sticky;
         let text_u16_len = utf16_len(text);
@@ -367,7 +451,7 @@ impl JsRegExp {
             return Ok(None);
         }
         let start_byte = utf16_to_byte_floor(text, start_u16);
-        let found = self.match_at_budgeted(text, start_byte, self.sticky, host, budget)?;
+        let found = self.match_within(text, start_byte, self.sticky, work)?;
         match found {
             Some(m) => {
                 if use_last_index {
@@ -396,8 +480,8 @@ impl JsRegExp {
 
     /// Matches starting at `byte_offset`, optionally anchored (`sticky`).
     pub fn match_at(&self, text: &str, byte_offset: usize, anchored: bool) -> Option<RegExpMatch> {
-        let mut budget = BacktrackBudget::default();
-        self.match_at_budgeted(text, byte_offset, anchored, None, &mut budget)
+        let mut work = Work::of_script(None);
+        self.match_within(text, byte_offset, anchored, &mut work)
             .ok()
             .flatten()
     }
@@ -410,20 +494,23 @@ impl JsRegExp {
         anchored: bool,
         host: &HostRuntime,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
-        let mut budget = BacktrackBudget::default();
-        self.match_at_budgeted(text, byte_offset, anchored, Some(host), &mut budget)
+        self.match_within(
+            text,
+            byte_offset,
+            anchored,
+            &mut Work::of_script(Some(host)),
+        )
     }
 
-    fn match_at_budgeted(
+    fn match_within(
         &self,
         text: &str,
         byte_offset: usize,
         anchored: bool,
-        host: Option<&HostRuntime>,
-        budget: &mut BacktrackBudget,
+        work: &mut Work<'_>,
     ) -> Result<Option<RegExpMatch>, SandboxError> {
-        match self.groups_at(text, byte_offset, anchored, host, budget)? {
-            Some(groups) => self.match_of(text, &groups, (0, 0), host),
+        match self.groups_at(text, byte_offset, anchored, work)? {
+            Some(groups) => self.match_of(text, &groups, (0, 0), work.host),
             None => Ok(None),
         }
     }
@@ -445,7 +532,7 @@ impl JsRegExp {
             host.memory.ensure_room(captured.sum())?;
         }
         let text_of = |group: &Option<(usize, usize)>| group.map(|(start, end)| &text[start..end]);
-        let named_groups = self.matcher.named_groups();
+        let named_groups = &self.matcher.parsed().named_groups;
         let named_groups = (!named_groups.is_empty()).then(|| {
             let named = named_groups.iter().map(|(name, place)| {
                 let captured = groups.get(*place).and_then(text_of);
@@ -475,34 +562,19 @@ impl JsRegExp {
         text: &str,
         byte_offset: usize,
         anchored: bool,
-        host: Option<&HostRuntime>,
-        budget: &mut BacktrackBudget,
+        work: &mut Work<'_>,
     ) -> Result<Option<MatchGroups>, SandboxError> {
         if byte_offset > text.len() {
             return Ok(None);
         }
-        let (regex, many_groups) = match self.matcher.as_ref() {
-            CompiledMatcher::Automata {
-                regex, many_groups, ..
-            } => (regex, many_groups),
+        match self.matcher.as_ref() {
+            CompiledMatcher::Automata(automata) => {
+                automata.groups(text, byte_offset, anchored, work)
+            }
             CompiledMatcher::Backtrack(parsed) => {
-                return parsed.match_at_budgeted(text, byte_offset, anchored, host, budget);
+                parsed.match_at_budgeted(text, byte_offset, anchored, work)
             }
-        };
-        let mut input = Input::new(text).range(byte_offset..);
-        if anchored {
-            input = input.anchored(Anchored::Yes);
         }
-        if let Some(many) = many_groups {
-            let Some(found) = many.finds.find(&input) else {
-                return Ok(None);
-            };
-            if found.len() >= many.long {
-                return many.groups_of(text, found.start(), host, budget);
-            }
-            input = input.range(found.range()).anchored(Anchored::Yes);
-        }
-        Ok(regex.groups(&input))
     }
 
     /// Where every match is in `text`, in bytes, as `replace` finds them with the `g` flag: from
@@ -512,37 +584,29 @@ impl JsRegExp {
     /// included (`regexp_linear`). An error says the matches of a pattern built to take longer
     /// were not all found.
     pub fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
-        let linear = match self.matcher.as_ref() {
-            CompiledMatcher::Automata {
-                repeats_nothing, ..
-            } => repeats_nothing.as_ref().and_then(|regex| regex.linear()),
-            CompiledMatcher::Backtrack(regex) => regex.linear(),
+        let automata = match self.matcher.as_ref() {
+            CompiledMatcher::Automata(automata) if !automata.repeats_nothing => Some(automata),
+            _ => None,
         };
-        if let Some(linear) = linear {
-            return linear.match_ranges(text);
-        }
         let mut ranges = Vec::new();
-        let CompiledMatcher::Automata {
-            regex, many_groups, ..
-        } = self.matcher.as_ref()
-        else {
-            let mut matches = self.matches(text, None);
+        let Some(automata) = automata else {
+            if let Some(linear) = self.matcher.parsed().linear() {
+                return linear.match_ranges(text);
+            }
+            let mut matches = self.matches_within(text, Work::of_text(text));
             while let Some(found) = matches.next_match()? {
                 ranges.push((found.byte_start, found.byte_end));
             }
             return Ok(ranges);
         };
-        let regex = many_groups.as_ref().map_or(regex, |many| &many.finds);
-        let mut from = 0;
-        while let Some(found) = regex.find(&Input::new(text).range(from..)) {
-            ranges.push((found.start(), found.end()));
-            from = found.end();
-            if found.is_empty() {
-                match text[from..].chars().next() {
-                    Some(ch) => from += ch.len_utf8(),
-                    None => break,
-                }
-            }
+        let mut visits = Visits::of_text(text);
+        let mut next = Some(0);
+        while let Some(from) = next {
+            let Some((start, end)) = automata.find(text, from, false, &mut visits)? else {
+                break;
+            };
+            ranges.push((start, end));
+            next = after_match(text, start, end);
         }
         Ok(ranges)
     }
@@ -552,26 +616,23 @@ impl JsRegExp {
     ///
     /// Like [`Self::match_ranges`] in time that grows with the text alone.
     pub fn first_match(&self, text: &str) -> Result<Option<MatchGroups>, SandboxError> {
+        let mut work = Work::of_text(text);
         let parsed = match self.matcher.as_ref() {
-            CompiledMatcher::Automata {
-                repeats_groups: Some(parsed),
-                ..
-            } => parsed.as_ref(),
-            CompiledMatcher::Automata { .. } => {
-                return self.groups_at(text, 0, false, None, &mut BacktrackBudget::default());
+            CompiledMatcher::Automata(automata) if !automata.repeats_groups => {
+                return automata.groups(text, 0, false, &mut work);
             }
-            CompiledMatcher::Backtrack(parsed) => parsed.as_ref(),
+            matcher => matcher.parsed(),
         };
-        if let Some(linear) = parsed.linear() {
-            return linear.first_match(text);
+        match parsed.linear() {
+            Some(linear) => linear.first_match(text),
+            None => parsed.match_at_budgeted(text, 0, false, &mut work),
         }
-        parsed.match_at_budgeted(text, 0, false, None, &mut BacktrackBudget::default())
     }
 
     /// The place in [`Self::first_match`] of the group called `name`.
     pub fn group_named(&self, name: &str) -> Option<usize> {
-        self.matcher
-            .named_groups()
+        let named_groups = &self.matcher.parsed().named_groups;
+        named_groups
             .iter()
             .find(|(known, _)| known == name)
             .map(|(_, place)| *place)
@@ -598,27 +659,38 @@ impl JsRegExp {
         text: &'a str,
         host: Option<&'a HostRuntime>,
     ) -> Matches<'a> {
+        self.matches_within(text, Work::of_script(host))
+    }
+
+    fn matches_within<'a>(&'a self, text: &'a str, work: Work<'a>) -> Matches<'a> {
         Matches {
             regex: self,
             text,
-            host,
             next: Some(0),
             counted: (0, 0),
-            budget: BacktrackBudget::default(),
+            work,
         }
     }
+}
+
+/// Where the match after the one from `start` to `end` is looked for: one character on where that
+/// one is empty. None at the text's end.
+fn after_match(text: &str, start: usize, end: usize) -> Option<usize> {
+    if end > start {
+        return Some(end);
+    }
+    char_after(text, end).map(|c| end + c.len_utf8())
 }
 
 /// The matches of an expression in a text, from left to right ([`JsRegExp::matches`]).
 pub(crate) struct Matches<'a> {
     regex: &'a JsRegExp,
     text: &'a str,
-    host: Option<&'a HostRuntime>,
     /// Where the next one is looked for, in bytes; none after the last.
     next: Option<usize>,
     /// Where the last one starts, in bytes and in UTF-16 code units.
     counted: (usize, usize),
-    budget: BacktrackBudget,
+    work: Work<'a>,
 }
 
 impl Matches<'_> {
@@ -627,24 +699,17 @@ impl Matches<'_> {
         let Some(from) = self.next.take() else {
             return Ok(None);
         };
-        if let Some(host) = self.host {
+        if let Some(host) = self.work.host {
             host.check_budget(1)?;
         }
         let (regex, text) = (self.regex, self.text);
-        let groups = regex.groups_at(text, from, regex.sticky, self.host, &mut self.budget)?;
-        let Some(groups) = groups else {
+        let Some(groups) = regex.groups_at(text, from, regex.sticky, &mut self.work)? else {
             return Ok(None);
         };
-        let found = regex.match_of(text, &groups, self.counted, self.host)?;
+        let found = regex.match_of(text, &groups, self.counted, self.work.host)?;
         if let Some(found) = &found {
             self.counted = (found.byte_start, found.utf16_index);
-            self.next = if found.byte_end > found.byte_start {
-                Some(found.byte_end)
-            } else {
-                // Zero-length match: advance by one character to guarantee termination.
-                let after = text[found.byte_end..].chars().next();
-                after.map(|c| found.byte_end + c.len_utf8())
-            };
+            self.next = after_match(text, found.byte_start, found.byte_end);
         }
         Ok(found)
     }
@@ -766,33 +831,30 @@ fn expand_replacement_bounded(
 }
 
 fn compile_matcher(pattern: &str, flags: &str) -> Result<CompiledMatcher, SandboxError> {
-    let parsed = Arc::new(BacktrackRegex::compile(pattern, flags)?);
+    let parsed = BacktrackRegex::compile(pattern, flags)?;
     let Some(regex) = parsed.automaton(WhichCaptures::All) else {
-        return Ok(CompiledMatcher::Backtrack(parsed));
+        return Ok(CompiledMatcher::Backtrack(Box::new(parsed)));
     };
     let mut many_groups = None;
     if regex.size_of_groups() > GROUPS_SIZE_LIMIT {
         let Some(finds) = parsed.automaton(WhichCaptures::Implicit) else {
-            return Ok(CompiledMatcher::Backtrack(parsed));
+            return Ok(CompiledMatcher::Backtrack(Box::new(parsed)));
         };
-        many_groups = Some(Box::new(ManyGroups {
+        many_groups = Some(ManyGroups {
             finds,
             long: BACKTRACKER_STEPS / regex.steps().max(1),
-            parsed: Arc::clone(&parsed),
-            reader: OnceLock::new(),
-        }));
+        });
     }
-    let repeats_nothing = parsed.repeats_nothing().then(|| Arc::clone(&parsed));
-    let repeats_groups = repeats_nothing
-        .clone()
-        .or_else(|| parsed.repeats_a_group().then(|| Arc::clone(&parsed)));
-    Ok(CompiledMatcher::Automata {
-        regex,
-        named_groups: parsed.named_groups.clone(),
-        many_groups,
+    let repeats_nothing = parsed.repeats_nothing();
+    Ok(CompiledMatcher::Automata(Box::new(Automata {
         repeats_nothing,
-        repeats_groups,
-    })
+        repeats_groups: repeats_nothing || parsed.repeats_a_group(),
+        parsed,
+        regex,
+        many_groups,
+        walker: OnceLock::new(),
+        reader: OnceLock::new(),
+    })))
 }
 
 #[cfg(test)]
@@ -803,7 +865,7 @@ mod tests {
 
     /// What `expression` captures in `text`, each group with its place.
     fn captured(expression: &JsRegExp, text: &str) -> Result<Vec<(usize, String)>, SandboxError> {
-        let found = expression.exec_budgeted(text, None, &mut BacktrackBudget::default())?;
+        let found = expression.exec_within(text, &mut Work::of_script(None))?;
         let groups = found.into_iter().flat_map(|found| found.groups).enumerate();
         Ok(groups
             .filter_map(|(place, group)| Some((place, group?)))
@@ -817,14 +879,11 @@ mod tests {
             let names: Vec<String> = (0..count).map(|n| format!("(name{n}x)")).collect();
             let names = names.join("|");
             let expression = JsRegExp::compile(&format!("(?:{names}) *([a-z ]*)!"), "")?;
-            let CompiledMatcher::Automata {
-                regex,
-                many_groups: Some(many),
-                ..
-            } = expression.matcher.as_ref()
-            else {
-                return Err(format!("{count} groups are not many").into());
+            let CompiledMatcher::Automata(automata) = expression.matcher.as_ref() else {
+                return Err(format!("{count} groups are not read by an automaton").into());
             };
+            let many = automata.many_groups.as_ref().ok_or("they are not many")?;
+            let regex = &automata.regex;
             assert!(regex.size_of_groups() > 50 * GROUPS_SIZE_LIMIT);
 
             // A short match, and a long one.
@@ -863,7 +922,7 @@ mod tests {
         let mut read = 0;
         for (pattern, flags, text, _, groups, _) in cases {
             let expression = JsRegExp::compile(&pattern, &flags)?;
-            let CompiledMatcher::Automata { .. } = expression.matcher.as_ref() else {
+            let CompiledMatcher::Automata(_) = expression.matcher.as_ref() else {
                 continue;
             };
             let Some(found) = expression.exec(&text) else {
@@ -871,7 +930,7 @@ mod tests {
             };
             let parsed = BacktrackRegex::compile(&pattern, &flags)?;
             let reader = parsed.reader().ok_or("it has too many steps")?;
-            let captured = reader.match_at(&text, found.byte_start, None)?;
+            let captured = reader.match_at(&text, found.byte_start, &mut Visits::of_text(&text))?;
             let captured = captured.map(|groups| {
                 let text_of = |(start, end): (usize, usize)| text[start..end].to_string();
                 groups.into_iter().map(|at| at.map(text_of)).collect()
@@ -880,6 +939,60 @@ mod tests {
             read += 1;
         }
         assert!(read > 100, "{read}");
+        Ok(())
+    }
+
+    /// `[pattern, flags, text, [[start, end] of each match, ...]]`.
+    type NodeMatches = (String, String, String, Vec<(usize, usize)>);
+
+    #[test]
+    fn a_match_that_is_walked_to_is_the_one_v8_finds() -> TestResult {
+        let node = include_str!("../../tests/fixtures/node_regexp_match_ranges.json");
+        let matches: Vec<NodeMatches> = serde_json::from_str(node)?;
+        let node = include_str!("../../tests/fixtures/node_regexp_captures.json");
+        let captures: Vec<NodeCase> = serde_json::from_str(node)?;
+        let captures = captures
+            .into_iter()
+            .map(|(pattern, flags, text, ..)| (pattern, flags, text, Vec::new()));
+        let recorded = matches.len();
+        let mut walked = 0;
+        for (at, (pattern, flags, text, expected)) in
+            matches.into_iter().chain(captures).enumerate()
+        {
+            let expression = JsRegExp::compile(&pattern, &flags)?;
+            let CompiledMatcher::Automata(automata) = expression.matcher.as_ref() else {
+                continue;
+            };
+            let walker = automata.parsed.walker().ok_or("it has too many steps")?;
+            let name = format!("/{pattern}/{flags} in {text:?}");
+            // In a script and elsewhere, from every place, and only there.
+            for from in (0..=text.len()).filter(|&from| text.is_char_boundary(from)) {
+                for anchored in [false, true] {
+                    let searched = searched(&text, from..text.len(), anchored);
+                    let found = automata.regex.find(&searched);
+                    let found = found.map(|found| (found.start(), found.end()));
+                    for mut visits in [Visits::of_script(None), Visits::of_text(&text)] {
+                        let walked = walker.find(&text, from, anchored, &mut visits)?;
+                        assert_eq!(walked, found, "{name} from {from}, only there: {anchored}");
+                    }
+                }
+            }
+            walked += 1;
+            if at >= recorded || automata.repeats_nothing {
+                continue;
+            }
+            let mut visits = Visits::of_text(&text);
+            let (mut ranges, mut next) = (Vec::new(), Some(0));
+            while let Some(from) = next {
+                let Some((start, end)) = walker.find(&text, from, false, &mut visits)? else {
+                    break;
+                };
+                ranges.push((start, end));
+                next = after_match(&text, start, end);
+            }
+            assert_eq!(ranges, expected, "{name}");
+        }
+        assert!(walked > 200, "{walked}");
         Ok(())
     }
 }
