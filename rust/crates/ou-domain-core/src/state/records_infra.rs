@@ -305,6 +305,15 @@ pub struct MonitorProbeTelemetry {
     pub response_time_in_ms: Option<f64>,
 }
 
+/// A name that a monitor's host answers under, written as the endpoints of cloud resources are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudEndpointName {
+    /// The host itself, a name that its CNAME records lead to, or an address.
+    pub name: String,
+    /// The monitor's host that it was reached from.
+    pub via: String,
+}
+
 /// Suggested `CloudResource` match for a monitor's destination hostnames.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,7 +328,7 @@ pub struct CloudEndpointSuggestion {
     pub provider: String,
     /// Matched endpoint string.
     pub endpoint: String,
-    /// Optional CNAME/DNS alias hop (`via`).
+    /// The monitor's host that leads to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
 }

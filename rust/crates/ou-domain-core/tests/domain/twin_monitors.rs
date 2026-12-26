@@ -18,6 +18,7 @@ use super::{key, sql, Seed, TwinStore};
 use ou_db_pg::InteractionProps;
 use ou_domain_core::monitor_uptime::{Span, StatusPeriod};
 use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::CloudEndpointName;
 use ou_domain_core::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, DomainError, GlobalProbeMove,
     GlobalRunnerRecord, InMemoryCoreStore, MonitorGroupRecord, MonitorProbeTelemetry,
@@ -645,17 +646,17 @@ impl MonitorStore for TwinStore {
         &self,
         project_id: &str,
         monitor_id: &str,
-        hosts: &[String],
+        names: &[CloudEndpointName],
         props: &InteractionProps,
     ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self
                 .memory
-                .suggest_cloud_resources_for_monitor(project_id, monitor_id, hosts, props)
+                .suggest_cloud_resources_for_monitor(project_id, monitor_id, names, props)
                 .await;
         };
         let found = pg
-            .suggest_cloud_resources_for_monitor(project_id, monitor_id, hosts, props)
+            .suggest_cloud_resources_for_monitor(project_id, monitor_id, names, props)
             .await?;
         if !found.is_empty() {
             return Ok(found);

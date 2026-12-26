@@ -3,9 +3,10 @@
 
 use super::super::{failed, flag, id_of, ms_of, text, PgCoreStore};
 use super::helpers::extract_latest_response_time_ms;
-use crate::cloud_reads::inventory::normalize_host;
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
-use crate::state::{CloudEndpointSuggestion, MonitorProbeTelemetry, SeriesOpenRecord};
+use crate::state::{
+    CloudEndpointName, CloudEndpointSuggestion, MonitorProbeTelemetry, SeriesOpenRecord,
+};
 use crate::DomainError;
 use chrono::DateTime;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -15,10 +16,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// How many cloud resources a monitor is offered to be linked to, at most.
-const CLOUD_RESOURCES_OFFERED: u32 = 1_000;
+/// How many cloud resources that answer on a monitor's hosts are read, at most.
+const CLOUD_RESOURCES_COMPARED: u32 = 1_000;
+/// How many of them the monitor is offered to be linked to (`CLOUD_ENDPOINT_SUGGESTION_LIMIT`).
+const CLOUD_RESOURCES_OFFERED: usize = 20;
 
 type CandidateSeriesRow = (Uuid, i64, Option<String>, Option<Value>);
+
+/// The spellings a name is compared under (`getCloudEndpointComparisonNames`): as it is written,
+/// and without the "dualstack." that AWS puts before a load balancer's name in an alias.
+fn spellings_of(name: &str) -> [&str; 2] {
+    [name, name.strip_prefix("dualstack.").unwrap_or(name)]
+}
 
 impl PgCoreStore {
     async fn fetch_open_series_incidents(
@@ -406,8 +415,7 @@ impl PgCoreStore {
             .collect())
     }
 
-    /// The resources of the project that answer on one of `names`, whoever may read them: at most
-    /// as many as are offered.
+    /// The resources of the project that answer on one of `names`, whoever may read them.
     async fn cloud_resources_answering_on(
         &self,
         project_id: Uuid,
@@ -425,7 +433,7 @@ impl PgCoreStore {
         )
         .bind(project_id)
         .bind(names)
-        .bind(i64::from(CLOUD_RESOURCES_OFFERED))
+        .bind(i64::from(CLOUD_RESOURCES_COMPARED))
         .fetch_all(&self.pool)
         .await
         .map_err(failed)
@@ -435,31 +443,24 @@ impl PgCoreStore {
         &self,
         project_id: &str,
         monitor_id: &str,
-        hosts: &[String],
+        names: &[CloudEndpointName],
         props: &InteractionProps,
     ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
-        if hosts.is_empty() {
+        if names.is_empty() {
             return Ok(Vec::new());
         }
         let (Some(pid), Some(mid)) = (id_of(project_id), id_of(monitor_id)) else {
             return Ok(Vec::new());
         };
-        // As the endpoints are stored: AWS puts "dualstack." before a load balancer's name in an
-        // alias, and not where the load balancer itself reports it.
-        let names: Vec<String> = hosts
+        // The endpoints may be stored with "dualstack." or without it.
+        let written: Vec<String> = names
             .iter()
-            .map(|host| normalize_host(Some(&Value::from(host.as_str()))))
-            .filter(|host| !host.is_empty())
-            .flat_map(|host| {
-                let name = host.strip_prefix("dualstack.").unwrap_or(&host);
-                [name.to_string(), format!("dualstack.{name}")]
+            .flat_map(|name| {
+                let [_, bare] = spellings_of(&name.name);
+                [bare.to_string(), format!("dualstack.{bare}")]
             })
             .collect();
-        if names.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let answering = self.cloud_resources_answering_on(pid, &names).await?;
+        let answering = self.cloud_resources_answering_on(pid, &written).await?;
         if answering.is_empty() {
             return Ok(Vec::new());
         }
@@ -505,7 +506,7 @@ impl PgCoreStore {
                 Some(&select),
                 None,
                 0,
-                CLOUD_RESOURCES_OFFERED,
+                CLOUD_RESOURCES_COMPARED,
                 &enriched,
                 false,
             )
@@ -529,12 +530,18 @@ impl PgCoreStore {
                 continue;
             }
             let endpoints = row.get("cloudEndpoints").and_then(Value::as_array);
-            let Some(endpoint) = endpoints
+            let endpoints: HashSet<&str> = endpoints
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .find(|endpoint| names.iter().any(|name| name == endpoint))
-            else {
+                .flat_map(spellings_of)
+                .collect();
+            // By the first name that leads to it: the host's own before the ones it points to.
+            let Some((endpoint, via)) = names.iter().find_map(|name| {
+                let mut spellings = spellings_of(&name.name).into_iter();
+                let endpoint = spellings.find(|spelling| endpoints.contains(spelling))?;
+                Some((endpoint, &name.via))
+            }) else {
                 continue;
             };
             suggestions.push(CloudEndpointSuggestion {
@@ -555,9 +562,13 @@ impl PgCoreStore {
                     .unwrap_or_default()
                     .to_string(),
                 endpoint: endpoint.to_string(),
-                via: None,
+                via: Some(via.clone()),
             });
         }
+        suggestions.sort_by_cached_key(|offer| {
+            (offer.name.to_lowercase(), offer.cloud_resource_id.clone())
+        });
+        suggestions.truncate(CLOUD_RESOURCES_OFFERED);
         Ok(suggestions)
     }
 }

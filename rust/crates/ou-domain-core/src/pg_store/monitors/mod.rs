@@ -14,6 +14,7 @@ use super::{
 use crate::monitor_uptime::{read_status_periods, Span, StatusPeriod};
 use crate::network_import::rule_monitors::monitors_of_rule;
 use crate::shown_image_access::{enrich_props_for_project, is_access_refusal};
+use crate::state::CloudEndpointName;
 use crate::state::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, GlobalProbeMove,
     GlobalRunnerRecord, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
@@ -295,10 +296,10 @@ impl MonitorStore for PgCoreStore {
         &self,
         project_id: &str,
         monitor_id: &str,
-        hosts: &[String],
+        names: &[CloudEndpointName],
         props: &InteractionProps,
     ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
-        self.suggest_cloud_resources_for_monitor_impl(project_id, monitor_id, hosts, props)
+        self.suggest_cloud_resources_for_monitor_impl(project_id, monitor_id, names, props)
             .await
     }
 
