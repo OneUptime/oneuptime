@@ -20,126 +20,31 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             .collect();
         ordered.sort_by_key(|(at, _)| at.timestamp_millis());
 
-        let mut accepted = 0usize;
-        let mut metric_rows = Vec::new();
-
-        for (event_time, ev) in ordered {
-            let Some(job) = ev.get("job").and_then(Value::as_object) else {
-                continue;
-            };
-            let Some(job_namespace) = job
-                .get("namespace")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let Some(job_name) = job
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-
-            let input_datasets = extract_openlineage_datasets(ev.get("inputs"));
-            let output_datasets = extract_openlineage_datasets(ev.get("outputs"));
-            let input_labels: Vec<String> = input_datasets
-                .iter()
-                .map(|(ns, name)| format!("{ns}/{name}"))
-                .collect();
-            let output_labels: Vec<String> = output_datasets
-                .iter()
-                .map(|(ns, name)| format!("{ns}/{name}"))
-                .collect();
-
-            let mut pipeline = self
-                .upsert_pipeline(
-                    project_id,
-                    job_namespace,
-                    job_name,
-                    &input_labels,
-                    &output_labels,
-                    event_time,
-                )
-                .await?;
-
-            let input_asset_ids = match_datasets(&input_datasets, &catalog.datasets);
-            let output_asset_ids = match_datasets(&output_datasets, &catalog.datasets);
-
-            if let Some(run_id) = ev
-                .get("run")
-                .and_then(|r| r.get("runId"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+        let feed = OpenLineageFeed {
+            project_id,
+            catalog: &catalog.datasets,
+            retention_days,
+        };
+        let mut outcome = PipelineIngestOutcome::default();
+        for (event_time, event) in ordered {
+            match self
+                .record_openlineage_event(&feed, event, event_time, &mut outcome.metric_rows)
+                .await
             {
-                let event_type = ev
-                    .get("eventType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("OTHER");
-                let facets = ev
-                    .get("run")
-                    .and_then(|r| r.get("facets"))
-                    .and_then(Value::as_object);
-                let error_message = facets
-                    .and_then(|f| f.get("errorMessage"))
-                    .and_then(|em| em.get("message"))
-                    .and_then(Value::as_str);
-                let scheduled_at = read_openlineage_scheduled_at(facets, event_time);
-                let attempt_number = read_openlineage_attempt_number(facets);
-                let trace_id = read_openlineage_trace_id(ev, facets);
-
-                self.record_pipeline_run(
-                    &mut pipeline,
-                    &PipelineRunRecordInput {
-                        project_id,
-                        run_id,
-                        event_state: event_type,
-                        event_time,
-                        meta: PipelineRunMeta {
-                            error_message,
-                            scheduled_at,
-                            attempt_number,
-                            trace_id: trace_id.as_deref(),
-                        },
-                        inputs: &input_labels,
-                        outputs: &output_labels,
-                        output_asset_ids: &output_asset_ids,
-                        retention_days,
-                    },
-                    &mut metric_rows,
-                )
-                .await?;
-            }
-
-            // Upsert DataAssetLineage edges for matched watched tables.
-            for &out_id in &output_asset_ids {
-                self.upsert_lineage_edge(project_id, pipeline.id, None, out_id, event_time)
-                    .await?;
-                for &in_id in &input_asset_ids {
-                    if in_id != out_id {
-                        self.upsert_lineage_edge(
-                            project_id,
-                            pipeline.id,
-                            Some(in_id),
-                            out_id,
-                            event_time,
-                        )
-                        .await?;
-                    }
+                Ok(recorded) => outcome.accepted += usize::from(recorded),
+                Err(error) if is_refused_for_good(&error) => tracing::warn!(
+                    project_id,
+                    %error,
+                    "An OpenLineage event holds what the database refuses, and is not recorded."
+                ),
+                // The database cannot be asked now, for the other events either.
+                Err(error) => {
+                    outcome.interrupted_by = Some(error.to_string());
+                    break;
                 }
             }
-
-            accepted += 1;
         }
-
-        Ok(PipelineIngestOutcome {
-            accepted,
-            metric_rows,
-        })
+        Ok(outcome)
     }
 
     async fn record_dbt_artifacts(
@@ -428,14 +333,21 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         )
         .await?;
 
-        for &out_id in &output_asset_ids {
-            self.upsert_lineage_edge(project_id, pipeline.id, None, out_id, at)
-                .await?;
-        }
+        let edges: Vec<PipelineEdge> = output_asset_ids
+            .iter()
+            .map(|table| PipelineEdge {
+                upstream: None,
+                downstream: *table,
+                columns: Vec::new(),
+            })
+            .collect();
+        self.upsert_lineage_edges(project_id, pipeline.id, &edges, at)
+            .await?;
 
         Ok(PipelineIngestOutcome {
             accepted: 1,
             metric_rows,
+            ..PipelineIngestOutcome::default()
         })
     }
 
@@ -584,6 +496,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         Ok(PipelineIngestOutcome {
             accepted: 1,
             metric_rows,
+            ..PipelineIngestOutcome::default()
         })
     }
 

@@ -15,7 +15,6 @@ pub const QUERY_HISTORY_SOURCE: &str = "Query History";
 
 pub mod alert;
 pub mod answer;
-pub mod columns;
 pub mod expand;
 pub mod graph;
 pub mod map;
@@ -28,6 +27,8 @@ pub mod routes;
 #[cfg(test)]
 mod tests;
 pub mod types;
+
+pub use ou_db_pg::column_lineage as columns;
 
 use crate::data_observability::lineage::expand::{read_card_id, CardKind, ExpandRequest};
 use crate::data_observability::lineage::graph::{

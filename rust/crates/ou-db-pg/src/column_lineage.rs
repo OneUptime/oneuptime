@@ -2,7 +2,7 @@
 //! `Types/DataObservability/DataColumnLineage.ts`, at `9d77202ce4e`): what Snowflake's access
 //! history and OpenLineage's column lineage facet name, kept on the lineage edge.
 
-use crate::data_observability::js::{clamp_utf16, js_trim};
+use ou_config::js::{trim, utf16_prefix};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -45,12 +45,12 @@ pub fn mappings_json(mappings: &[ColumnMapping]) -> Value {
 fn read_name(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_str)
-        .map(|text| clamp_utf16(js_trim(text), MAX_COLUMN_NAME_LENGTH).into_owned())
+        .map(|text| utf16_prefix(trim(text), MAX_COLUMN_NAME_LENGTH).to_string())
         .unwrap_or_default()
 }
 
 /// Two texts in the order JavaScript's `<` puts them: by UTF-16 unit.
-pub(crate) fn compare_js(a: &str, b: &str) -> Ordering {
+pub fn compare_js(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
