@@ -578,6 +578,15 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(())
     }
 
+    /// Gives `people`, whom a level of `run` paged in this order, the incident role the run's
+    /// policy gives, behind their pages (`OnCallPolicyIncidentRole`).
+    fn give_role_of_policy(
+        &self,
+        _run: &crate::escalation::ExecutionLogRecord,
+        _people: &[String],
+    ) {
+    }
+
     /// Records `firstPagedAt` on the triggered Incident/Alert/IncidentEpisode/AlertEpisode if
     /// it is still NULL (`FirstPagedAt.ts`, `#14414` Finding 4).
     async fn record_first_paged_at(
