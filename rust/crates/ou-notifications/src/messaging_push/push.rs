@@ -1,5 +1,5 @@
 use super::*;
-use crate::voice_sms::provider_tries::ProviderAnswer;
+use crate::tries::ProviderAnswer;
 use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
@@ -452,7 +452,7 @@ impl ExpoPushClient {
             receipts_url: receipts_url.into(),
             access_token,
             is_relay: false,
-            tries: Tries::OF_A_PUSH,
+            tries: WayOut::Push.tries(),
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
@@ -465,7 +465,7 @@ impl ExpoPushClient {
             receipts_url: receipts_url.into(),
             access_token: None,
             is_relay: true,
-            tries: Tries::OF_A_PUSH,
+            tries: WayOut::Push.tries(),
             client: non_redirecting_client(PUSH_RELAY_TIMEOUT),
         }
     }
@@ -846,7 +846,8 @@ pub(super) async fn push_to_endpoint(
     provider: &str,
     request: impl Fn() -> RequestBuilder,
 ) -> Result<PushEndpointOutcome, MessagingError> {
-    let answer = Tries::OF_A_PUSH
+    let answer = WayOut::Push
+        .tries()
         .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
         .await
         .map_err(transport_error)?;

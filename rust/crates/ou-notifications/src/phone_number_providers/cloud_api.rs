@@ -8,7 +8,7 @@ use reqwest::{redirect, Client, Method, RequestBuilder};
 use serde_json::Value;
 
 use super::PhoneNumberError;
-use crate::voice_sms::provider_tries::{Tries, FIRST_WAIT, REQUEST_TIMEOUT};
+use crate::tries::{Tries, WayOut, REQUEST_TIMEOUT};
 use crate::voice_sms::{scrubbed_provider_text, unanswered};
 
 /// More than the numbers of a page take.
@@ -47,7 +47,7 @@ impl CloudApi {
             base_url,
             authorization,
             secrets,
-            first_wait: FIRST_WAIT,
+            first_wait: WayOut::Sms.tries().first_wait,
         }
     }
 
@@ -103,8 +103,7 @@ impl CloudApi {
         let url = format!("{}{path}", self.base_url);
         let tries = Tries {
             first_wait: self.first_wait,
-            begins_within: Duration::MAX,
-            repeats_unanswered: true,
+            ..WayOut::Sms.tries()
         };
         let answer = tries
             .answer(
