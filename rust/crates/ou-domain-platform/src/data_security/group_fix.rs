@@ -31,6 +31,7 @@ use super::response::actions::{
     EXPOSURE_RESPONSE_ACTIONS,
 };
 use super::response::service::{run as run_response, RunResponseInput};
+use super::response::NO_CLOUDS_ON_THIS_SERVER;
 use crate::caller_guard::holds_any_of;
 use chrono::{DateTime, Utc};
 use futures::future::join_all;
@@ -1812,7 +1813,7 @@ impl GroupFixDesk<'_> {
                 outcome.failed.push(GroupCloudFailure {
                     data_store_id: store.data_store_id.clone(),
                     name: store.name.clone(),
-                    message: "Cloud connections are not configured on this server.".to_string(),
+                    message: NO_CLOUDS_ON_THIS_SERVER.to_string(),
                 });
             }
             return Ok(outcome);

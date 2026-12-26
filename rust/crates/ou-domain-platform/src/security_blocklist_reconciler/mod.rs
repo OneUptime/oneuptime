@@ -207,7 +207,9 @@ impl ReconcileDeps {
                         .unwrap_or_default(),
                 ),
         );
-        let clouds = Clouds::new(Arc::clone(&deps.env)).ok().map(Arc::new);
+        let clouds = Clouds::new(Arc::clone(&deps.env), Some(Arc::clone(&deps.cache)))
+            .ok()
+            .map(Arc::new);
         let transport: Arc<dyn ConnectorTransport> = Arc::new(PolicyTransport::new(ssrf_policy));
         Self {
             pool: deps.pool.clone(),

@@ -782,14 +782,15 @@ impl ModelHooks for SecurityBlockCloudWafHooks {
                 .map_err(|_| bad_data(messages::PICK_WEB_ACL))?;
             let clouds = match &self.deps.clouds {
                 Some(c) => Arc::clone(c),
-                None => Arc::new(
-                    Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
-                        .map_err(|err| {
+                None => {
+                    let env = Arc::new(EnvSource::from_process_env().unwrap_or_default());
+                    let clouds = Clouds::new(env, self.deps.cache.clone()).map_err(|err| {
                         bad_data(format!(
                             "OneUptime could not ask your cloud what the connection may do, so it turned nothing on: {err} Try again in a minute."
                         ))
-                    })?,
-                ),
+                    })?;
+                    Arc::new(clouds)
+                }
             };
             let access_ctx = CloudWafContext {
                 pool,
