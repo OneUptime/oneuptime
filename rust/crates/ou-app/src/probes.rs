@@ -55,16 +55,27 @@ impl ClickHouseInserts {
         self.realtime = emitter;
         self
     }
+
+    fn announce(&self, table: &str, rows: &[u8]) {
+        if let Some(emitter) = &self.realtime {
+            emitter.emit_analytics_creates_from_ndjson(table, rows);
+        }
+    }
 }
 
 #[async_trait]
 impl IngestBuffer for ClickHouseInserts {
     async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
         let (table, rows) = (&record.table, &record.payload);
+        self.client.insert_received_telemetry(table, rows).await?;
+        self.announce(table, rows);
+        Ok(())
+    }
+
+    async fn append_own(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        let (table, rows) = (&record.table, &record.payload);
         self.client.insert_json_each_row_bytes(table, rows).await?;
-        if let Some(emitter) = &self.realtime {
-            emitter.emit_analytics_creates_from_ndjson(table, rows);
-        }
+        self.announce(table, rows);
         Ok(())
     }
 
