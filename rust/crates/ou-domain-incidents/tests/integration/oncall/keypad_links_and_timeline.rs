@@ -471,7 +471,8 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
         .get("firstLevelUserIds")
         .is_none());
 
-    // Start with walksEscalation=false -> Level 1 only; advancing past wait settles without paging Level 2.
+    // Start with walksEscalation=false -> Level 1 only: it waits there for an answer, past the
+    // level's own wait, and does not page Level 2.
     let (status, no_walk) = w
         .post(
             "/on-call-test-page/fire-drill/start",
@@ -498,10 +499,7 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
         .escalation_engine
         .advance_execution(&run_no_walk_id, None, false)
         .await?;
-    assert_eq!(
-        after_no_walk.status,
-        OnCallDutyPolicyStatus::ExecutionCompleted
-    );
+    assert_eq!(after_no_walk.status, OnCallDutyPolicyStatus::Executing);
     assert!(
         after_no_walk.paged_user_ids.is_empty(),
         "walksEscalation=false must NOT page Level 2"
