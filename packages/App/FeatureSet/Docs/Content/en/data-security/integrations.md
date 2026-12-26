@@ -47,6 +47,8 @@ From there the case is worked like any other: assigned, noted, closed, and answe
 
 Any security case, whatever opened it, shows the data at risk on its **Impact**: the stores with sensitive data the case is about, and every store its users and roles can reach, the most sensitive first, with what each holds, about how many records, how exposed it is and how many identities can reach it. An assumed-role session the case names counts as its role, and an email address as the cloud users it belongs to. It is read with the reader's own permissions, so a role that cannot read Data Security sees that it is left out.
 
+Changes to your most sensitive stores reach Security Operations as [Security Events](/docs/telemetry/security-events). When the activity log of a connected AWS account shows a change of who can reach a store with **Restricted** or **Confidential** data, of its protection or of its snapshots, the change becomes one event: what was done, to which store, how sensitive that is, when and by whom, and whether OneUptime did it itself. Four ready-made rules under **Data security** in the **Rule Library** find the changes to act on: a bucket made public, a database snapshot shared, a database exported, and a bucket's encryption, versioning or access logging turned off.
+
 ## Was it a breach?
 
 A Critical exposure of a store with **Restricted** or **Confidential** data - open to anyone on the internet, shared with accounts outside yours, or a snapshot others can restore - has its case assessed on its own, as the case opens. Any other case about a data store is assessed when a person presses **Assess This Exposure** on its **Overview**. Plain code works the assessment out from what OneUptime recorded, and works it out again each time it is read:
