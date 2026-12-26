@@ -5,7 +5,7 @@ use super::changes::RecordChange;
 use super::created_handled::tell_that_no_one_was_paged;
 use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 use super::{
-    schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
+    schedule_on_call_policies_for_new_record, schedule_on_call_policies_of_reopened_episode,
     tell_on_call_rules, ScheduledRecordPolicies,
 };
 use crate::escalation::TriggeredRecordKind;
@@ -29,9 +29,17 @@ pub struct FollowUpPaging {
     feeds: RecordFeeds,
     run_feed: OnCallRunFeedRelay,
     run_starter: super::RunStarterRelay,
+    first_responder: super::FirstResponder,
 }
 
 impl FollowUpPaging {
+    /// Has `first_responder` say whether OneUptime AI may respond first to a new record. Without
+    /// it, it never may.
+    pub fn with_first_responder(mut self, first_responder: super::FirstResponder) -> Self {
+        self.first_responder = first_responder;
+        self
+    }
+
     /// Has `run_starter` page the runs of a change at once.
     pub fn with_run_starter(mut self, run_starter: super::RunStarterRelay) -> Self {
         self.run_starter = run_starter;
@@ -52,6 +60,7 @@ impl FollowUpPaging {
             feeds,
             run_feed,
             run_starter: super::RunStarterRelay::default(),
+            first_responder: super::FirstResponder::default(),
         }
     }
 
@@ -69,6 +78,11 @@ impl FollowUpPaging {
         tell_that_no_one_was_paged(&self.pool, &self.service, kind, record, &scheduled)
             .await
             .map_err(|err| err.to_string())?;
+        if let Some(reason) = &scheduled.ai_does_not_hold {
+            let (project_id, record_id) = record;
+            super::tell_why_ai_does_not_hold(&self.service, kind, project_id, record_id, reason)
+                .await;
+        }
         for run_id in scheduled.execution_log_ids {
             self.run_feed
                 .tell_run(run_id, OnCallRunFeedNews::Created)
@@ -81,6 +95,31 @@ impl FollowUpPaging {
                 record.1
             )),
         }
+    }
+
+    /// A new incident or alert, where enough others opened just before it, looks like an outage:
+    /// people take every page that OneUptime AI holds in the project.
+    async fn let_held_pages_go_in_an_outage(
+        &self,
+        kind: TriggeredRecordKind,
+        project_id: Uuid,
+    ) -> Result<(), String> {
+        if !matches!(
+            kind,
+            TriggeredRecordKind::Incident | TriggeredRecordKind::Alert
+        ) {
+            return Ok(());
+        }
+        let released =
+            super::release_ai_holds_in_an_outage(&self.pool, project_id, chrono::Utc::now())
+                .await
+                .map_err(|err| err.to_string())?;
+        for run_id in released {
+            self.run_feed
+                .tell_run(run_id, OnCallRunFeedNews::StartedFromWaiting)
+                .await;
+        }
+        Ok(())
     }
 
     /// Starts the policies of the episode that a grouping rule opened again for a new incident or
@@ -120,15 +159,21 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
             _ => return Ok(()),
         };
         let record = (project_id, record_id);
-        let own =
-            match schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
-                .await
-            {
-                Ok(scheduled) => self.tell_started(kind, record, scheduled).await,
-                Err(error) => Err(error.to_string()),
-            };
+        let scheduled = schedule_on_call_policies_for_new_record(
+            &self.pool,
+            &self.first_responder,
+            kind,
+            project_id,
+            record_id,
+            None,
+        );
+        let own = match scheduled.await {
+            Ok(scheduled) => self.tell_started(kind, record, scheduled).await,
+            Err(error) => Err(error.to_string()),
+        };
         let episode = self.page_reopened_episode(kind, record).await;
-        own.and(episode)
+        let held = self.let_held_pages_go_in_an_outage(kind, project_id).await;
+        own.and(episode).and(held)
     }
 
     async fn draw_runs_of_record(&self, record_type: &str, record_id: Uuid) -> Result<(), String> {

@@ -12,6 +12,7 @@
 //! flap), and an alert episode's reopens are counted, and an alert episode that starts to flap says
 //! so in its feed.
 
+use crate::on_call_world::first_responder;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
@@ -188,7 +189,9 @@ fn service_with(pool: &PgPool, config: PgServiceConfig) -> TestResult<PgService>
         &mut hooks,
         &ModelHookDeps::default().with_postgres(pool.clone()),
     )?;
-    let deps = IncidentsHookDeps::new(false).with_postgres(pool.clone());
+    let deps = IncidentsHookDeps::new(false)
+        .with_postgres(pool.clone())
+        .with_first_responder(first_responder());
     register_model_hooks(&mut hooks, &deps)?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
