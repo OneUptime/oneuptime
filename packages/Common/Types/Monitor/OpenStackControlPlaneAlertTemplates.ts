@@ -1418,7 +1418,7 @@ const ovnNorthdNotActiveTemplate: OpenStackAlertTemplate = {
   name: "OVN Northd Not Active",
   summary: "No ovn-northd in a region is active for 10 minutes.",
   description:
-    "Alert when no ovn-northd in a region reads active for 10 minutes (ovn_northd_status: 1 on the active one, 0 on a standby, and 0 everywhere when OVN's databases have all stopped, which leaves ovn_raft_cluster_leader with no series at all). One incident per region. One stopped member is fine, because a standby takes over. Nothing written to Northbound reaches the machines until one is active. Check `ovs-appctl -t ovn-northd status` on each, and that OVN's databases are running. It waits for a database without a leader, which says so first.",
+    "Alert when no ovn-northd in a region reads active for 10 minutes (ovn_northd_status: 1 on the active one, 0 on a standby, and 0 everywhere when OVN's databases have all stopped, which leaves ovn_raft_cluster_leader with no series at all). One incident per region. One stopped member is fine, because a standby takes over. Nothing written to Northbound reaches the machines until one is active. Check `ovn-appctl -t ovn-northd status` on each, and that OVN's databases are running. It waits for a database without a leader, which says so first.",
   category: "OVN and Open vSwitch",
   severity: "Critical",
   getMonitorStep: (args: OpenStackAlertTemplateArgs): MonitorStep => {
@@ -1438,7 +1438,7 @@ const ovnNorthdNotActiveTemplate: OpenStackAlertTemplate = {
       recoveryCondition: FilterCondition.All,
       words: {
         incidentTitle: "[OpenStack] OVN Northd Not Active",
-        incidentDescription: `No ovn-northd in this region is active, so nothing written to OVN's Northbound database reaches the machines: new ports stay down and changes to networks do not arrive, though what is programmed keeps carrying traffic. Check ovs-appctl -t ovn-northd status on each, and that OVN's databases are running. The incident resolves on its own once one is active again.`,
+        incidentDescription: `No ovn-northd in this region is active, so nothing written to OVN's Northbound database reaches the machines: new ports stay down and changes to networks do not arrive, though what is programmed keeps carrying traffic. Check ovn-appctl -t ovn-northd status on each, and that OVN's databases are running. The incident resolves on its own once one is active again.`,
         criteriaName: "OVN Northd Not Active - none active",
         criteriaDescription:
           "Triggers when no ovn-northd in a region reads active for the whole window.",
