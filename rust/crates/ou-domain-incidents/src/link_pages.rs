@@ -12,17 +12,17 @@
 //!   in a hidden input (never acting on GET so mail scanners cannot acknowledge or escalate);
 //! - Already-acknowledged and already-resolved pages showing who answered and when;
 //! - Observer pages ("Mark as seen") that explicitly never acknowledge the record;
-//! - Pass-on pages with escalation level radio choices (`targetEscalationRuleId`), warnings when
+//! - Pass-on pages with escalation level radio choices (`escalationRuleId`), warnings when
 //!   nobody else is left to page, and an "Acknowledge instead" form;
 //! - Branded HTML confirmation pages on browser form POST (while preserving JSON responses for
 //!   JSON API clients);
 //! - `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every link page response.
 
-use crate::call_keypad::{pass_on_result_sentence, record_acknowledgement};
+use crate::call_keypad::record_acknowledgement;
 use crate::custom_channel_actions::NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE;
 use crate::escalation::{
-    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnLevelChoice, PassOnOutcome,
-    PassOnOutcomeKind, PassOnRefusal, PassOnResult, TriggeredRecordKind,
+    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnReader,
+    PassOnRefusal, PassOnResult, PassOnRuleInfo, PassOnWords, TriggeredRecordKind,
     UserOnCallLogTimelineRecord,
 };
 use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
@@ -33,7 +33,6 @@ use crate::state::{
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::{installation_brand, InstallationBrand};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -63,7 +62,14 @@ const TEST_PAGE_ANSWERED_MESSAGE: &str = "This test page worked: you acknowledge
 const CANT_TAKE_IT: &str = "Can't take it?";
 const ESCALATE: &str = "Escalate";
 const ESCALATE_TO_LABEL: &str = "Escalate to";
-const PICK_LEVEL_SENTENCE: &str = "Pick which level to page immediately, without waiting.";
+const PICK_LEVEL_SENTENCE: &str = "This will immediately page the level you pick, without waiting.";
+/// Why the page asks again: the level picked was not there to page
+/// (`ON_CALL_PAGE_LEVELS_CHANGED_NOTICE`).
+const LEVELS_CHANGED_NOTICE: &str = "The policy's levels have changed, so nothing was escalated.";
+/// The field the form sends the level picked in (`ON_CALL_PAGE_PASS_ON_LEVEL_PARAM`).
+const PASS_ON_LEVEL_FIELD: &str = "escalationRuleId";
+/// Its name in a page that an earlier version drew and that is still open.
+const EARLIER_PASS_ON_LEVEL_FIELD: &str = "targetEscalationRuleId";
 
 /// Escapes HTML special characters so untrusted dynamic strings can never inject markup.
 pub use ou_config::escape::escape_html;
@@ -157,9 +163,19 @@ struct RecordContext {
     answered_by_user_id: Option<String>,
     answered_by_name: Option<String>,
     answered_at: Option<DateTime<Utc>>,
+    /// The time zone of the person the page went to, when they chose one.
+    timezone: Option<String>,
 }
 
 impl RecordContext {
+    /// The words about escalating the page, for the person it went to.
+    fn pass_on_words(&self, now: DateTime<Utc>) -> PassOnWords<'_> {
+        PassOnWords::on_screen(PassOnReader {
+            timezone: self.timezone.as_deref(),
+            now,
+        })
+    }
+
     fn label(&self) -> String {
         if !self.resource_number.is_empty() {
             format!("{} {}", self.notification_type, self.resource_number)
@@ -398,6 +414,7 @@ async fn read_record_context(
         answered_by_user_id,
         answered_by_name,
         answered_at,
+        timezone: state.oncall_store.timezone_of(&item.user_id).await?,
     })
 }
 
@@ -545,25 +562,32 @@ fn render_acknowledge_form(
     )
 }
 
-fn render_pass_on_level_choices(choices: &[PassOnLevelChoice]) -> String {
-    if choices.len() <= 1 {
+/// The levels escalating may page, the next one picked. That one sends no level, as a form without
+/// levels does, so the next level is paged whatever the levels have become since the page was
+/// drawn (`getPassOnFormLevels`).
+fn render_pass_on_level_choices(result: &PassOnResult, words: &PassOnWords<'_>) -> String {
+    if result.level_choices.len() <= 1 {
         return String::new();
     }
     let mut out =
         format!(r#"<fieldset data-testid="pass-on-levels"><legend>{ESCALATE_TO_LABEL}</legend>"#);
-    for (idx, choice) in choices.iter().enumerate() {
-        let checked = if idx == 0 { " checked" } else { "" };
-        let label = if choice.name.trim().is_empty() {
-            format!("Level {}", choice.order)
-        } else {
-            format!("{} (Level {})", choice.name, choice.order)
+    for (idx, choice) in result.level_choices.iter().enumerate() {
+        let level = PassOnRuleInfo {
+            order: choice.order,
+            name: choice.name.clone(),
         };
-        let suffix = if idx == 0 { " - next" } else { "" };
+        let label = words
+            .level(Some(&level), result.rule_count)
+            .unwrap_or(level.name);
+        let (value, checked, suffix) = if idx == 0 {
+            ("", " checked", ", next")
+        } else {
+            (choice.escalation_rule_id.as_str(), "", "")
+        };
         out.push_str(&format!(
-            r#"<label class="radio-opt" data-testid="pass-on-level"><input type="radio" name="targetEscalationRuleId" value="{}"{checked}><span>{}{}</span></label>"#,
-            escape_html(&choice.escalation_rule_id),
+            r#"<label class="radio-opt" data-testid="pass-on-level"><input type="radio" name="{PASS_ON_LEVEL_FIELD}" value="{}"{checked}><span>{}{suffix}</span></label>"#,
+            escape_html(value),
             escape_html(&label),
-            escape_html(suffix)
         ));
     }
     out.push_str("</fieldset>");
@@ -573,10 +597,11 @@ fn render_pass_on_level_choices(choices: &[PassOnLevelChoice]) -> String {
 fn render_pass_on_form(
     item_id: &str,
     token: &str,
-    choices: &[PassOnLevelChoice],
+    result: &PassOnResult,
+    words: &PassOnWords<'_>,
     is_primary: bool,
 ) -> String {
-    let levels_html = render_pass_on_level_choices(choices);
+    let levels_html = render_pass_on_level_choices(result, words);
     let btn_class = if is_primary {
         "btn btn-primary"
     } else {
@@ -708,13 +733,16 @@ fn refusal_heading(refusal: Option<PassOnRefusal>) -> &'static str {
     }
 }
 
-fn pass_on_wording(result: &PassOnResult, record_noun: &str) -> (String, Option<String>) {
-    let translator = ServerTranslator::plain(Some(DEFAULT_LANGUAGE));
-    let sentence = pass_on_result_sentence(result, &translator);
-    let not_paged_again = format!(
-        "You won't be paged again for this {}.",
-        record_noun.to_lowercase()
-    );
+/// What the pages say of escalating, before the button is pressed or after: what it does, then
+/// that the person is not paged again. That it leaves nobody being paged is a warning of its own
+/// (`getPassOnWording`).
+fn pass_on_wording(
+    result: &PassOnResult,
+    ctx: &RecordContext,
+    words: &PassOnWords<'_>,
+) -> (String, Option<String>) {
+    let sentence = words.sentence(result);
+    let not_paged_again = format!("You will not be paged again for this {}.", ctx.noun_lower());
     if result.outcome == PassOnOutcomeKind::PagingStopped {
         return (not_paged_again, Some(sentence));
     }
@@ -873,12 +901,13 @@ pub async fn render_acknowledge_page(
             .pass_on_preview(&item.execution_log_id, &item.user_id)
             .await?;
         if let Some(ref res) = preview {
-            let (explanation, warning) = pass_on_wording(res, &ctx.notification_type);
+            let words = ctx.pass_on_words(state.clock.now());
+            let (explanation, warning) = pass_on_wording(res, &ctx, &words);
             let warn_html = warning
                 .as_deref()
                 .map(|w| render_warning_box(w, "pass-on-warning"))
                 .unwrap_or_default();
-            let form_html = render_pass_on_form(&item.id, token, &res.level_choices, false);
+            let form_html = render_pass_on_form(&item.id, token, res, &words, false);
             format!(
                 r#"<div class="section" data-testid="pass-on"><h3>{CANT_TAKE_IT}</h3><p class="subtitle">{}</p>{warn_html}{form_html}</div>"#,
                 escape_html(&explanation),
@@ -1135,18 +1164,49 @@ pub async fn render_pass_on_page(
         .pass_on_preview_outcome(&item.execution_log_id, &item.user_id)
         .await?;
 
-    let Some(ref res) = preview.result else {
-        return Ok(render_pass_on_outcome_html(&ctx, &preview));
-    };
+    Ok(render_pass_on_question(
+        &item,
+        &ctx,
+        token,
+        &preview,
+        false,
+        state.clock.now(),
+    ))
+}
 
-    let (explanation, warning) = pass_on_wording(res, &ctx.notification_type);
+/// The page that asks before it escalates - or, with nothing to escalate, says why.
+/// `is_asking_again`: the level picked was not there to page, which the page says above the levels
+/// as they are now (`renderPassOnQuestion`).
+fn render_pass_on_question(
+    item: &UserOnCallLogTimelineRecord,
+    ctx: &RecordContext,
+    token: &str,
+    preview: &PassOnOutcome,
+    is_asking_again: bool,
+    now: DateTime<Utc>,
+) -> Response {
+    let Some(res) = &preview.result else {
+        return render_pass_on_outcome_html(ctx, preview, now);
+    };
+    let words = ctx.pass_on_words(now);
+    let (explanation, warning) = pass_on_wording(res, ctx, &words);
     let title = format!("{ESCALATE} {}?", ctx.label_in_sentence());
+    let notice = if res.level_choices.len() > 1 {
+        format!("{LEVELS_CHANGED_NOTICE} Pick a level and escalate again.")
+    } else {
+        LEVELS_CHANGED_NOTICE.to_string()
+    };
+    let notice_html = if is_asking_again {
+        render_warning_box(&notice, "pass-on-notice")
+    } else {
+        String::new()
+    };
     let warn_html = warning
         .as_deref()
         .map(|w| render_warning_box(w, "pass-on-warning"))
         .unwrap_or_default();
-    let details_html = render_record_details(&ctx);
-    let pass_on_form = render_pass_on_form(&item.id, token, &res.level_choices, true);
+    let details_html = render_record_details(ctx);
+    let pass_on_form = render_pass_on_form(&item.id, token, res, &words, true);
     let ack_instead_text = format!("Acknowledge {} instead", ctx.notification_type);
     let ack_instead_form = render_acknowledge_form(
         &item.id,
@@ -1157,68 +1217,46 @@ pub async fn render_pass_on_page(
     );
 
     let inner = format!(
-        r#"<section aria-labelledby="pass-on-heading"><h2 id="pass-on-heading">{}</h2><p class="subtitle">{}</p>{warn_html}{details_html}<div class="mt-6">{pass_on_form}</div><div class="mt-4 center">{ack_instead_form}</div></section>"#,
+        r#"<section aria-labelledby="pass-on-heading"><h2 id="pass-on-heading">{}</h2><p class="subtitle">{}</p>{notice_html}{warn_html}{details_html}<div class="mt-6">{pass_on_form}</div><div class="mt-4 center">{ack_instead_form}</div></section>"#,
         escape_html(&title),
         escape_html(&explanation),
     );
-    Ok(html_link_response(
-        StatusCode::OK,
-        render_page_shell(&title, &inner),
-    ))
+    html_link_response(StatusCode::OK, render_page_shell(&title, &inner))
 }
 
-fn render_pass_on_outcome_html(ctx: &RecordContext, outcome: &PassOnOutcome) -> Response {
-    if outcome.passed_on {
-        let heading = if ctx.title.is_empty() {
-            "Escalated".to_string()
-        } else {
-            format!("Escalated - {}", ctx.title)
+/// What escalating came to, or why it could not (`renderPassOnAnswer`).
+fn render_pass_on_outcome_html(
+    ctx: &RecordContext,
+    outcome: &PassOnOutcome,
+    now: DateTime<Utc>,
+) -> Response {
+    let words = ctx.pass_on_words(now);
+    let (heading, message, warning, is_checked) =
+        match outcome.result.as_ref().filter(|_| outcome.passed_on) {
+            Some(result) => {
+                let (message, warning) = pass_on_wording(result, ctx, &words);
+                let is_checked = warning.is_none();
+                let heading = format!("{} escalated", ctx.notification_type);
+                (heading, message, warning, is_checked)
+            }
+            None => (
+                refusal_heading(outcome.refusal).to_string(),
+                words.answer(outcome, Some(&ctx.label())),
+                None,
+                outcome.refusal == Some(PassOnRefusal::RecordAcknowledged),
+            ),
         };
-        let translator = ServerTranslator::plain(Some(DEFAULT_LANGUAGE));
-        let sentence = outcome
-            .result
-            .as_ref()
-            .map(|res| pass_on_result_sentence(res, &translator))
-            .or_else(|| outcome.sentence.clone())
-            .unwrap_or_else(|| "You escalated this page.".to_string());
-        let warning = outcome
-            .result
-            .as_ref()
-            .filter(|res| res.outcome == PassOnOutcomeKind::PagingStopped)
-            .map(|_| sentence.as_str());
-        let message = if warning.is_some() {
-            format!("You won't be paged again for this {}.", ctx.noun_lower())
-        } else {
-            sentence.clone()
-        };
-        return render_view_message(
-            StatusCode::OK,
-            &heading,
-            &message,
-            warning.is_none(),
-            warning,
-            Some(ctx),
-            None,
-        );
-    }
-
-    let base_heading = refusal_heading(outcome.refusal);
     let heading = if ctx.title.is_empty() {
-        base_heading.to_string()
+        heading
     } else {
-        format!("{base_heading} - {}", ctx.title)
+        format!("{heading} - {}", ctx.title)
     };
-    let message = outcome
-        .sentence
-        .as_deref()
-        .or_else(|| outcome.refusal.map(PassOnRefusal::sentence))
-        .unwrap_or("This page could not be escalated.");
     render_view_message(
         StatusCode::OK,
         &heading,
-        message,
-        outcome.refusal == Some(PassOnRefusal::RecordAcknowledged),
-        None,
+        &message,
+        is_checked,
+        warning.as_deref(),
         Some(ctx),
         None,
     )
@@ -1272,22 +1310,31 @@ pub async fn handle_pass_on_post(
         ));
     }
 
-    let target = fields
-        .get("targetEscalationRuleId")
-        .or_else(|| fields.get("level"))
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
+    let picked = fields
+        .get(PASS_ON_LEVEL_FIELD)
+        .or_else(|| fields.get(EARLIER_PASS_ON_LEVEL_FIELD))
+        .map(|level| level.trim())
+        .filter(|level| !level.is_empty());
 
-    let outcome = state
-        .escalation_engine
-        .pass_on_execution(&item.execution_log_id, &item.user_id, target)
-        .await?;
+    let engine = &state.escalation_engine;
+    let (run_id, user_id) = (&item.execution_log_id, &item.user_id);
+    let mut outcome = engine.pass_on_execution(run_id, user_id, picked).await?;
+    let now = state.clock.now();
 
     if wants_json {
+        let words = ctx.pass_on_words(now);
+        outcome.sentence = Some(words.answer(&outcome, Some(&ctx.label())));
         return Ok(json_link_response(
             &serde_json::to_value(&outcome).map_err(|e| DomainError::Internal(e.to_string()))?,
         ));
     }
+    // The level picked was not there to page: the person is still being paged, and picks again.
+    if let (Some(PassOnRefusal::LevelNotAvailable), Some(token)) = (outcome.refusal, token) {
+        let preview = engine.pass_on_preview_outcome(run_id, user_id).await?;
+        return Ok(render_pass_on_question(
+            &item, &ctx, token, &preview, true, now,
+        ));
+    }
 
-    Ok(render_pass_on_outcome_html(&ctx, &outcome))
+    Ok(render_pass_on_outcome_html(&ctx, &outcome, now))
 }

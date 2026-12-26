@@ -66,12 +66,15 @@ async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestRes
             "policyName": "Primary",
             "rule": { "order": 2, "name": "Level 2" },
             "ruleCount": 2,
+            "pagedNames": [],
+            "stillPagedNames": [],
             "levelChoices": [{ "escalationRuleId": RULE_2, "order": 2, "name": "Level 2" }],
         })
     );
-    assert!(body["pages"][0]["sentence"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        body["pages"][0]["sentence"],
+        "This will immediately page Level\u{a0}2\u{a0}of\u{a0}2, without waiting."
+    );
     let (status, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
     let answer = &body["answers"][0];
@@ -87,9 +90,14 @@ async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestRes
             "policyName": "Primary",
             "rule": { "order": 2, "name": "Level 2" },
             "ruleCount": 2,
+            "pagedNames": ["Someone"],
+            "stillPagedNames": [],
         })
     );
-    assert!(answer["sentence"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        answer["sentence"],
+        "The policy is now paging Level\u{a0}2\u{a0}of\u{a0}2: Someone."
+    );
     assert_eq!(answer["advance"]["executedRuleId"], RULE_2);
     assert_eq!(answer["advance"]["pagedUserIds"], json!([THIRD]));
     let member_page = w
@@ -179,16 +187,12 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
         )
         .await?;
     assert_eq!(body, json!({ "acknowledged": 1 }));
-    // Taken: THIRD's page answered, the run with it - asked of the run by its id.
-    let taken = w
-        .state
-        .escalation_engine
-        .pass_on_execution(&run.id, THIRD, None)
-        .await?;
-    assert_eq!(taken.refusal, Some(PassOnRefusal::RecordAcknowledged));
+    // Taken: THIRD's page answered, the run with it.
+    let (_, body) = w.pass_on(Who::Third, json!({})).await?;
+    assert_eq!(body["answers"][0]["refusal"], "RecordAcknowledged");
     assert_eq!(
-        taken.sentence.as_deref(),
-        Some("It is already acknowledged, so there is nothing to escalate.")
+        body["answers"][0]["sentence"],
+        "It is already acknowledged, so there is nothing to escalate."
     );
 
     // A run that is not there pages nobody; a test page is never passed on.
@@ -211,10 +215,6 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
         .pass_on_execution(&test_run, MEMBER, None)
         .await?;
     assert_eq!(test.refusal, Some(PassOnRefusal::PageOver));
-    assert_eq!(
-        test.sentence.as_deref(),
-        Some("This page is over: the on-call policy has stopped paging.")
-    );
     assert!(w
         .state
         .escalation_engine
@@ -320,6 +320,8 @@ async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> Test
             "policyName": "Primary",
             "rule": { "order": 1, "name": "Level 1" },
             "ruleCount": 2,
+            "pagedNames": [],
+            "stillPagedNames": [],
         })
     );
     let (_, body) = w.pass_on(Who::Third, json!({})).await?;
@@ -353,6 +355,8 @@ async fn passing_on_the_last_level_of_a_policy_that_does_not_repeat_ends_the_run
             "isDirectPage": false,
             "policyName": "Primary",
             "ruleCount": 1,
+            "pagedNames": [],
+            "stillPagedNames": [],
         })
     );
     let (_, body) = w.pass_on(Who::Member, json!({})).await?;

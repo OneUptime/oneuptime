@@ -921,7 +921,7 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
         .post(
             &pass_on,
             Who::Anonymous,
-            json!({ "targetEscalationRuleId": RULE_3 }),
+            json!({ "escalationRuleId": RULE_3 }),
         )
         .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -942,7 +942,7 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
     let (status, body) = w.post_form(&pass_on, format!("pageToken={token}")).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let body_html = body.as_str().ok_or("expected HTML confirmation")?;
-    assert!(body_html.contains("Escalated"), "{body_html}");
+    assert!(body_html.contains("Incident escalated"), "{body_html}");
     assert_eq!(
         w.run(&run.id)
             .await?
@@ -957,7 +957,7 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
         .post(
             &format!("/user-notification-log-timeline/pass-on/{}", third.id),
             Who::Anonymous,
-            json!({ "pageToken": w.page_token(&third.id)?, "targetEscalationRuleId": RULE_3 }),
+            json!({ "pageToken": w.page_token(&third.id)?, "escalationRuleId": RULE_3 }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");

@@ -622,8 +622,8 @@ pub enum PassOnRefusal {
 }
 
 impl PassOnRefusal {
-    /// The refusal as the person reads it (`getOnCallPassOnRefusalSentence`).
-    pub fn sentence(self) -> &'static str {
+    /// The refusal as the person reads it, naming neither the record nor who acknowledged it.
+    pub(crate) fn sentence(self) -> &'static str {
         match self {
             Self::RecordAcknowledged => {
                 "It is already acknowledged, so there is nothing to escalate."
@@ -694,11 +694,12 @@ pub struct PassOnResult {
     /// Total escalation levels in the policy (for `"Level {order} of {count}"`).
     #[serde(default)]
     pub rule_count: usize,
-    /// Display names of people paged on the target level (`NextRulePaged`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// The people paged on the target level (`NextRulePaged`), by name. Always a list: the
+    /// Dashboard counts them.
+    #[serde(default)]
     pub paged_names: Vec<String>,
-    /// Display names of people still being paged on this level (`OthersStillPaged`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// The people still being paged on this level (`OthersStillPaged`), by name. Always a list.
+    #[serde(default)]
     pub still_paged_names: Vec<String>,
     /// Next escalation rule after the current level (for `OthersStillPaged`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -732,90 +733,6 @@ impl Default for PassOnResult {
     }
 }
 
-/// Builds a human-readable English sentence describing [`PassOnResult`] (`getOnCallPassOnSentence`,
-/// `OnCallPagePassOn.ts`).
-pub fn pass_on_result_sentence(result: &PassOnResult) -> String {
-    let level_label = |rule: Option<&PassOnRuleInfo>| -> String {
-        match rule {
-            Some(r) if r.order > 0 => {
-                let count = result.rule_count.max(usize::try_from(r.order).unwrap_or(1));
-                let place = format!("Level {} of {count}", r.order);
-                let name = r.name.trim();
-                let default_name = format!("Level {}", r.order);
-                if name.is_empty() || name.eq_ignore_ascii_case(&default_name) {
-                    place
-                } else {
-                    format!("{name} ({place})")
-                }
-            }
-            _ => "the next level".to_string(),
-        }
-    };
-    let join_names = |names: &[String]| -> String {
-        match names {
-            [] => String::new(),
-            [one] => one.clone(),
-            [init @ .., last] => format!("{} and {last}", init.join(", ")),
-        }
-    };
-    match (result.outcome, result.is_preview) {
-        (PassOnOutcomeKind::NextRulePaged, true) => format!(
-            "This will immediately page {}, without waiting.",
-            level_label(result.rule.as_ref())
-        ),
-        (PassOnOutcomeKind::NextRulePaged, false) => {
-            let label = level_label(result.rule.as_ref());
-            if result.paged_names.is_empty() {
-                format!("Escalated. Paging {label} now.")
-            } else {
-                format!(
-                    "Escalated. Paging {} ({label}) now.",
-                    join_names(&result.paged_names)
-                )
-            }
-        }
-        (PassOnOutcomeKind::PolicyStartedAgain, true) => {
-            "This will start the policy again from its first level immediately.".to_string()
-        }
-        (PassOnOutcomeKind::PolicyStartedAgain, false) => {
-            "Escalated. Starting the policy again from its first level now.".to_string()
-        }
-        (PassOnOutcomeKind::OthersStillPaged, true) => {
-            if result.still_paged_names.is_empty() {
-                "Others on this level are still being paged, so the policy will wait for them."
-                    .to_string()
-            } else {
-                format!(
-                    "{} will keep being paged on this level.",
-                    join_names(&result.still_paged_names)
-                )
-            }
-        }
-        (PassOnOutcomeKind::OthersStillPaged, false) => {
-            if result.still_paged_names.is_empty() {
-                "Escalated. Others on this level are still being paged.".to_string()
-            } else {
-                format!(
-                    "Escalated. {} will keep being paged on this level.",
-                    join_names(&result.still_paged_names)
-                )
-            }
-        }
-        (PassOnOutcomeKind::AlreadyEscalated, true) => {
-            "This page has already escalated to a later level.".to_string()
-        }
-        (PassOnOutcomeKind::AlreadyEscalated, false) => {
-            "You will not be paged again for this. The policy has already moved on.".to_string()
-        }
-        (PassOnOutcomeKind::PagingStopped, true) => {
-            "Nobody else is left to page on this policy.".to_string()
-        }
-        (PassOnOutcomeKind::PagingStopped, false) => {
-            "Escalated. Nobody else is left to page on this policy.".to_string()
-        }
-    }
-}
-
 /// What passing one page on answers (`OnCallPassOnAnswer`): done, with what came of it, or
 /// refused, with why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -832,7 +749,10 @@ pub struct PassOnOutcome {
     /// Why it was not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<PassOnRefusal>,
-    /// The refusal as the person reads it.
+    /// Who acknowledged the record, when that is why it was not and somebody is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_by_name: Option<String>,
+    /// All of it as the person reads it ([`PassOnWords::answer`]), for whoever shows it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence: Option<String>,
     /// How the run moved, when passing on moved it.
@@ -848,7 +768,8 @@ impl PassOnOutcome {
             passed_on: false,
             result: None,
             refusal: Some(refusal),
-            sentence: Some(refusal.sentence().to_string()),
+            acknowledged_by_name: None,
+            sentence: None,
             advance: None,
         }
     }
@@ -973,8 +894,10 @@ pub async fn schedule_layer_inputs(
 mod actions;
 mod execution;
 mod level_wait;
+mod pass_on_words;
 
 use actions::*;
 pub(crate) use level_wait::{minutes_waited, LevelWait};
+pub use pass_on_words::{pass_on_refusal, PassOnReader, PassOnWords};
 pub(crate) use targets::NOT_A_PROJECT_MEMBER_LINE;
 use targets::{NamedTargets, PagedThrough, SkipReason, SkippedTarget, TargetPerson, TargetStep};

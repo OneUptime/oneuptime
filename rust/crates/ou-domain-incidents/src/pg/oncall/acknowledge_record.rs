@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::episode_causes::EPISODE_ACKNOWLEDGED_BY_USER;
+use crate::policy_runs::acknowledgement_clocks::read_acknowledger;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -45,6 +46,17 @@ const fn state_timeline_of(kind: TriggeredRecordKind) -> Option<StateTimeline> {
             state: "alertStateId",
             states: "AlertState",
         },
+        TriggeredRecordKind::TestPage => return None,
+    })
+}
+
+/// The kind of record as the runs' jobs name it. None for a test page, which has no record.
+const fn pending_kind_of(kind: TriggeredRecordKind) -> Option<PendingRecordKind> {
+    Some(match kind {
+        TriggeredRecordKind::Incident => PendingRecordKind::Incident,
+        TriggeredRecordKind::Alert => PendingRecordKind::Alert,
+        TriggeredRecordKind::IncidentEpisode => PendingRecordKind::IncidentEpisode,
+        TriggeredRecordKind::AlertEpisode => PendingRecordKind::AlertEpisode,
         TriggeredRecordKind::TestPage => return None,
     })
 }
@@ -123,14 +135,11 @@ impl PgOnCallStore {
         record_id: &str,
         goes_on_until_answered: bool,
     ) -> Result<bool, DomainError> {
-        let kind = match record_kind {
-            TriggeredRecordKind::Incident => PendingRecordKind::Incident,
-            TriggeredRecordKind::Alert => PendingRecordKind::Alert,
-            TriggeredRecordKind::IncidentEpisode => PendingRecordKind::IncidentEpisode,
-            TriggeredRecordKind::AlertEpisode => PendingRecordKind::AlertEpisode,
-            TriggeredRecordKind::TestPage => return Ok(false),
-        };
-        let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
+        let (Some(kind), Some(project_id), Some(record_id)) = (
+            pending_kind_of(record_kind),
+            uuid_of(project_id),
+            uuid_of(record_id),
+        ) else {
             return Ok(false);
         };
         let stage = read_record_lifecycle_state(&self.pool, project_id, kind, record_id).await?;
@@ -139,5 +148,23 @@ impl PgOnCallStore {
             RecordLifecycleState::Acknowledged => !goes_on_until_answered,
             RecordLifecycleState::Resolved | RecordLifecycleState::Deleted => true,
         })
+    }
+
+    /// See [`OnCallStore::read_acknowledger`].
+    pub(super) async fn read_acknowledger_impl(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        let (Some(kind), Some(project_id), Some(record_id)) = (
+            pending_kind_of(record_kind),
+            uuid_of(project_id),
+            uuid_of(record_id),
+        ) else {
+            return Ok(None);
+        };
+        let who = read_acknowledger(&self.pool, project_id, kind, record_id).await?;
+        Ok(who.map(|who| who.to_string()))
     }
 }
