@@ -380,9 +380,11 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         .to_owned();
 
     let sinch_app_secret = STANDARD.encode(b"sinch-secret-bytes-12345");
+    let amazon = FakeServer::start(vec![Answer::json(200, &json!({}))]).await?;
     let state = Arc::new(
         NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
+            aws_sns_base_url_override: Some(amazon.base.clone()),
             alternative_dispatcher: Arc::new(dispatcher_asking(&providers.base)?),
             alt_callback_secrets: AltProviderCallbackSecrets {
                 aws_webhook_verify_tokens: vec!["aws-tok-99".to_owned()],
@@ -605,6 +607,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     )
     .await?;
     assert_eq!(sub_ok.status, StatusCode::OK);
+    assert_eq!(amazon.hits(), 1);
     // Valid SNS Notification -> updates SmsLog to Delivered
     let notif_ok = post_json(
         &app,
