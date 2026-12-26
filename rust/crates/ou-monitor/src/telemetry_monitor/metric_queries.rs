@@ -18,9 +18,9 @@ use crate::infra_scoping::{
     ch_quote, ch_ts, convert_value_for_legend, default_metric_lookback_seconds,
     extract_group_by_keys, extract_lookback_seconds_with_default, latest_reading_clause,
     load_metric_catalog, longest_bucket_ms, metric_config_for_step, names_services, non_empty_str,
-    of_services, resolve_infra_scope, string_list, FinishedPods, ResolvedInfraScope,
-    DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS, IS_PRESENT,
-    MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS, METRIC_ROW_HAS_VALUE_SQL,
+    of_services, resolve_infra_scope, string_list, table_of_metric, FinishedPods,
+    ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS,
+    IS_PRESENT, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS, METRIC_ROW_HAS_VALUE_SQL,
     SCALAR_ROW_HAS_VALUE_SQL,
 };
 use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
@@ -30,6 +30,7 @@ use crate::retry_hints::judged_criteria;
 use crate::silent_series::ExpectedSeries;
 use crate::step_metrics::view_of_step;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_ch::is_mutable_metric_name;
 use ou_model_hooks::metric_name::stored_metric_name;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -811,7 +812,8 @@ impl TelemetryMonitorEvaluator {
             })
             .await?;
 
-        let arrivals = if step.judges_freshness {
+        // What is corrected is written again, which says nothing of when its data came.
+        let arrivals = if step.judges_freshness && !is_mutable_metric_name(name) {
             self.read_query_arrivals(&ArrivalQuery {
                 where_clauses: &where_clauses,
                 group_by: &group_by,
@@ -875,10 +877,11 @@ impl TelemetryMonitorEvaluator {
         })
     }
 
-    /// Queries ClickHouse `MetricItemV3` using distribution-aware SQL aggregation
+    /// Queries the metric's rows in ClickHouse using distribution-aware SQL aggregation
     /// (weighted mean, stored min/max, weighted histogram quantiles P50/P75/P90/P95/P99)
-    /// and time bucketing (or single `Total` bucket), falling back gracefully to scalar
-    /// SQL only if a minimal test table omits histogram columns.
+    /// and time bucketing (or single `Total` bucket). What OneUptime measures of incidents and
+    /// alerts are plain values, as in the explorer's chart, and so are the rows of a minimal test
+    /// table that omits the columns of histograms.
     async fn query_metric_points_aggregated(
         &self,
         query: &AggregatedMetricQuery<'_>,
@@ -904,33 +907,40 @@ impl TelemetryMonitorEvaluator {
             in_window,
         ];
         let clauses = [&metric_in_window, narrowed_by, of_pods.as_slice()].concat();
+        let table = table_of_metric(project_id, metric_name);
         let rows_read = |has_value: &str| {
-            let latest = reads_latest
-                .then(|| latest_reading_clause(&clauses, has_value, group_by, bucket_secs, now));
+            let latest = reads_latest.then(|| {
+                latest_reading_clause(&table, &clauses, has_value, group_by, bucket_secs, now)
+            });
             clauses.iter().cloned().chain(latest).collect::<Vec<_>>()
         };
+        let scalar_sql = || {
+            let clauses = rows_read(SCALAR_ROW_HAS_VALUE_SQL);
+            build_scalar_metric_sql(
+                &table,
+                &clauses,
+                aggregation_type,
+                group_by,
+                bucket_secs,
+                now,
+            )
+        };
 
-        let dist_sql = build_distribution_metric_sql(
-            metric_name,
-            &rows_read(METRIC_ROW_HAS_VALUE_SQL),
-            aggregation_type,
-            group_by,
-            bucket_secs,
-            now,
-        );
-        let rows = match self.query_rows(&dist_sql).await {
-            Ok(r) => r,
-            Err(err) if is_unknown_column_error(&err) => {
-                let scalar_sql = build_scalar_metric_sql(
-                    &rows_read(SCALAR_ROW_HAS_VALUE_SQL),
-                    aggregation_type,
-                    group_by,
-                    bucket_secs,
-                    now,
-                );
-                self.query_rows(&scalar_sql).await?
+        let rows = if is_mutable_metric_name(metric_name) {
+            self.query_rows(&scalar_sql()).await?
+        } else {
+            let dist_sql = build_distribution_metric_sql(
+                metric_name,
+                &rows_read(METRIC_ROW_HAS_VALUE_SQL),
+                aggregation_type,
+                group_by,
+                bucket_secs,
+                now,
+            );
+            match self.query_rows(&dist_sql).await {
+                Err(err) if is_unknown_column_error(&err) => self.query_rows(&scalar_sql()).await?,
+                rows => rows?,
             }
-            Err(err) => return Err(err),
         };
 
         // The newest rows are read first, so the oldest of a cut read says from when on it is whole.
