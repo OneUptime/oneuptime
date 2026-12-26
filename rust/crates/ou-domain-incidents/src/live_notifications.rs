@@ -11,7 +11,7 @@ mod loading;
 mod on_its_way;
 mod page_call;
 mod page_facts;
-mod test_page_facts;
+pub(crate) mod test_page_facts;
 mod undelivered;
 mod unusable;
 mod waiting;
@@ -125,7 +125,7 @@ struct PushLogEntry<'a> {
 const DEFAULT_SLACK_API_BASE_URL: &str = "https://slack.com/api";
 
 /// The four page rule types evaluated for on-call paging.
-const PAGE_RULE_TYPES: [&str; 4] = [
+pub(crate) const PAGE_RULE_TYPES: [&str; 4] = [
     "When incident on-call policy is executed",
     "When incident episode on-call policy is executed",
     "When alert on-call policy is executed",
@@ -808,6 +808,10 @@ impl LiveNotificationDispatcher {
         page: &LoadedPageRow,
         message: &str,
     ) -> Result<DispatchPageOutcome, sqlx::Error> {
+        if page.lacks_what_it_tests() {
+            self.note_unreadable_test(page).await?;
+            return Ok(DispatchPageOutcome::NotSent);
+        }
         let eval_policy = self.rule_evaluation_policy().await?;
         let switches = self.paging_switches(page.project_id).await?;
         let methods = self

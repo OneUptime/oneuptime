@@ -37,7 +37,7 @@ struct PersonReminded {
 pub(super) async fn readiness_send_setup_reminder(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     assert_credentials_present(&props)?;
@@ -47,7 +47,7 @@ pub(super) async fn readiness_send_setup_reminder(
     if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
         return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
     }
-    let user_ids = people_named(&body)?;
+    let user_ids = people_named(&body.map_or(Value::Null, |Json(body)| body))?;
 
     let now = state.clock.now();
     let store = state.oncall_store.as_ref();
@@ -86,13 +86,14 @@ fn people_named(body: &Value) -> Result<Vec<String>, DomainError> {
             "userIds is required and must be an array of user ids.".to_string(),
         ));
     };
+    let mut seen = HashSet::new();
     let mut user_ids: Vec<String> = Vec::new();
     for named in named {
         let user_id = named.as_str().ok_or_else(|| {
             DomainError::BadData("Every entry in userIds must be a user id string.".to_string())
         })?;
         let user_id = parse_uuid(user_id, "Invalid user ID.")?;
-        if !user_ids.contains(&user_id) {
+        if seen.insert(user_id.clone()) {
             user_ids.push(user_id);
         }
     }

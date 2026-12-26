@@ -773,6 +773,8 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         .await?;
     members.add(PROJ_ID, USER_C).await?;
     members.add_methods(PROJ_ID, USER_A, &["SMS"]).await?;
+    let (severities, _) = inc_store.list_project_severities(PROJ_ID).await?;
+    let severity = severities.first().map(|(id, _)| id);
     let admin = Some((admin_jwt.as_str(), false));
     let member = Some((member_jwt.as_str(), false));
     let apikey = Some((API_KEY_UUID, true));
@@ -1302,7 +1304,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Method::POST,
         "/on-call-test-page/preview",
         admin,
-        Some(json!({ "onCallDutyPolicyId": POL_ID })),
+        Some(json!({ "onCallDutyPolicyId": POL_ID, "recordKind": "Incident", "severityId": severity })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -1311,7 +1313,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Method::POST,
         "/on-call-test-page/page-person",
         admin,
-        Some(json!({ "userId": USER_A, "message": "Check phone" })),
+        Some(json!({ "userId": USER_A, "recordKind": "Incident", "severityId": severity })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -1352,7 +1354,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Method::POST,
         "/on-call-test-page/page-policy",
         admin,
-        Some(json!({ "onCallDutyPolicyId": POL_ID })),
+        Some(json!({ "onCallDutyPolicyId": POL_ID, "recordKind": "Incident", "severityId": severity })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
