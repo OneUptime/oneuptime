@@ -318,6 +318,7 @@ impl TemplateEngine {
                     &[],
                     js::js_trim(first.inner),
                     empty_values.as_deref_mut(),
+                    room,
                 )
             });
         let Some(found) = whole else {
@@ -344,7 +345,8 @@ impl TemplateEngine {
     /// characters and `length` are read too, and an item that is empty,
     /// zero or false is not found, as in Node.
     pub fn deep_find(obj: &JsObject, path: &str) -> Option<JsValue> {
-        deep_find_in(Record::Map(obj), path).map(Found::into_owned)
+        let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
+        deep_find_in(Record::Map(obj), path, &room).map(Found::into_owned)
     }
 
     /// Returns `true` when `path` ran into a `null` value or an out-of-bounds array index
@@ -404,9 +406,10 @@ fn render_template(
         this_element: None,
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-    render
-        .render_each_loops(template, &scope, &mut budget, 0)?
-        .fill(empty_as_blank, room)
+    let rendered = render.render_each_loops(template, &scope, &mut budget, 0)?;
+    // Nothing is left where a name could not be looked up: it is not one that names nothing.
+    room.look_through(0)?;
+    rendered.fill(empty_as_blank, room)
 }
 
 /// What the names in a loop's body are read in (`EachLoopScope`).
@@ -500,9 +503,11 @@ impl Render<'_, '_> {
             position = block_end;
 
             let array_path = js::js_trim(open.inner);
-            let Some(Found::Data(JsValue::Array(items))) =
-                deep_find_in(Record::Spread(&scope.each_path_scope), array_path)
-            else {
+            let Some(Found::Data(JsValue::Array(items))) = deep_find_in(
+                Record::Spread(&scope.each_path_scope),
+                array_path,
+                self.room,
+            ) else {
                 // Not a list: the block renders as nothing.
                 continue;
             };
@@ -604,7 +609,13 @@ impl Render<'_, '_> {
             out.push_text(&text[position..placeholder.start]);
             let path = js::js_trim(placeholder.inner);
             let empty_values = self.empty_values.as_deref_mut();
-            match find_value(&scope.lookup_chain, &scope.items, path, empty_values) {
+            match find_value(
+                &scope.lookup_chain,
+                &scope.items,
+                path,
+                empty_values,
+                self.room,
+            ) {
                 Some(found) => self.write(found, &mut out)?,
                 // Not found: left as written.
                 None => out.push_text(placeholder.text),
@@ -626,9 +637,10 @@ fn find_value<'a>(
     items: &[Rc<str>],
     path: &str,
     empty_values: Option<&mut EmptyValueOptions>,
+    room: &TextRoom,
 ) -> Option<Found<'a>> {
     for candidate in candidates {
-        if let Some(found) = deep_find_in(*candidate, path) {
+        if let Some(found) = deep_find_in(*candidate, path, room) {
             if found.value().is_null() {
                 if let Some(options) = empty_values {
                     options.recorded_empty_paths.push(path.to_string());
@@ -1115,12 +1127,14 @@ impl Found<'_> {
 }
 
 /// `deepFind`: what `path` reads in `root`, each segment read as the own
-/// key of the value at hand (`readOwnValue`).
-fn deep_find_in<'a>(root: Record<'_, 'a>, path: &str) -> Option<Found<'a>> {
+/// key of the value at hand (`readOwnValue`). It finds nothing where there
+/// is no `room` for what is read to find it.
+fn deep_find_in<'a>(root: Record<'_, 'a>, path: &str, room: &TextRoom) -> Option<Found<'a>> {
+    room.look_through(path.len()).ok()?;
     let segments: Vec<&str> = path.split('.').collect();
-    let (mut current, mut next) = deep_find_step(root, &segments, 0)?;
+    let (mut current, mut next) = deep_find_step(root, &segments, 0, room)?;
     while next < segments.len() {
-        (current, next) = deep_find_step(Record::of(&current), &segments, next)?;
+        (current, next) = deep_find_step(Record::of(&current), &segments, next, room)?;
     }
     Some(current)
 }
@@ -1132,13 +1146,18 @@ fn deep_find_step<'a>(
     record: Record<'_, 'a>,
     segments: &[&str],
     index: usize,
+    room: &TextRoom,
 ) -> Option<(Found<'a>, usize)> {
     let key = segments[index];
     if key.is_empty() {
         return None;
     }
+    let look_up = |key: &str| {
+        room.look_through(letters_read(record, key)).ok()?;
+        read_own(record, key)
+    };
     if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-        let Some(Found::Data(JsValue::Array(items))) = read_own(record, &key[..open]) else {
+        let Some(Found::Data(JsValue::Array(items))) = look_up(&key[..open]) else {
             return None;
         };
         let index_text = key.get(open + 1..close).unwrap_or_default();
@@ -1152,9 +1171,22 @@ fn deep_find_step<'a>(
         let item = items.get(position).filter(js::is_truthy)?;
         return Some((Found::Data(item), index + 1));
     }
-    match read_own(record, key) {
+    match look_up(key) {
         Some(found) => Some((found, index + 1)),
-        None => placeholders::find_dotted_key(segments, index, |key| read_own(record, key)),
+        None => placeholders::find_dotted_key(segments, index, look_up),
+    }
+}
+
+/// How many letters [`read_own`] reads for `key`: those of the key, and those of a text whose
+/// length or character it is.
+fn letters_read(record: Record<'_, '_>, key: &str) -> usize {
+    match record {
+        Record::Data(JsValue::String(text))
+            if key == "length" || canonical_index(key).is_some() =>
+        {
+            text.len()
+        }
+        _ => key.len(),
     }
 }
 
@@ -2411,6 +2443,9 @@ mod tests {
             // A loop in a loop has many rounds, also where they write nothing.
             (nested(""), false),
             (nested("{{this}}"), true),
+            // What is read to find a name, whatever is written of it.
+            (json!("{{#each numbers}}{{text.length}}{{/each}}"), false),
+            (json!("{{#each numbers}}{{text.5}}{{/each}}"), true),
             // What a text is once a step has read it as JSON.
             (json!("{{record_text}}"), false),
             (json!("{{record_text}}"), true),
