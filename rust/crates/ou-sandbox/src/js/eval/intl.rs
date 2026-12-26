@@ -483,7 +483,7 @@ impl Evaluator {
             let text = match item {
                 JsValue::Undefined | JsValue::Null => continue,
                 JsValue::Number(number) => self.locale_number(*number, args)?.to_js_string(),
-                JsValue::BigInt(number) => self.locale_bigint(**number, args)?.to_js_string(),
+                JsValue::BigInt(number) => self.locale_bigint(***number, args)?.to_js_string(),
                 JsValue::Native(NativeHandle::Date(time)) => {
                     let time = *time.lock();
                     self.locale_date(time, "toLocaleString", args)?

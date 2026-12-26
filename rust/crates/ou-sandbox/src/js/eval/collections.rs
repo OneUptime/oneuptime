@@ -532,7 +532,7 @@ impl Evaluator {
         match args.first() {
             None | Some(JsValue::Undefined) => {
                 let buffer = self.alloc_zeroed_array_buffer(0)?;
-                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                Ok(JsValue::Native(NativeHandle::TypedArray(Counted::shared(
                     TypedArrayData {
                         kind,
                         buffer,
@@ -560,7 +560,7 @@ impl Evaluator {
                         "RangeError: Invalid typed array length".to_string(),
                     ));
                 }
-                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                Ok(JsValue::Native(NativeHandle::TypedArray(Counted::shared(
                     TypedArrayData {
                         kind,
                         buffer: Arc::clone(buf),
@@ -579,7 +579,7 @@ impl Evaluator {
                 };
                 let byte_len = len.saturating_mul(bpe);
                 let buffer = self.alloc_zeroed_array_buffer(byte_len)?;
-                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                Ok(JsValue::Native(NativeHandle::TypedArray(Counted::shared(
                     TypedArrayData {
                         kind,
                         buffer,
@@ -614,7 +614,7 @@ impl Evaluator {
             kind.write_element(&mut bytes, 0, i, v);
         }
         let buffer = self.alloc_array_buffer(bytes)?;
-        Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+        Ok(JsValue::Native(NativeHandle::TypedArray(Counted::shared(
             TypedArrayData {
                 kind,
                 buffer,
@@ -626,7 +626,7 @@ impl Evaluator {
 
     pub(super) async fn call_typed_array_method(
         &self,
-        ta: &Arc<TypedArrayData>,
+        ta: &Arc<Counted<TypedArrayData>>,
         method: &str,
         args: Vec<JsValue>,
         depth: usize,
@@ -660,7 +660,7 @@ impl Evaluator {
             "subarray" => {
                 let (start, end) = slice_bounds(ta.length, &args, true);
                 let bpe = ta.kind.bytes_per_element();
-                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                Ok(JsValue::Native(NativeHandle::TypedArray(Counted::shared(
                     TypedArrayData {
                         kind: ta.kind,
                         buffer: Arc::clone(&ta.buffer),
@@ -908,7 +908,7 @@ impl Evaluator {
 
     pub(super) fn call_data_view_method(
         &self,
-        dv: &Arc<DataViewData>,
+        dv: &Arc<Counted<DataViewData>>,
         method: &str,
         args: &[JsValue],
         callee: Callee<'_>,
@@ -1354,7 +1354,7 @@ mod tests {
             9, 8,
         ])));
         expect_bytes("from", vec![ab.clone()], &[9, 8]);
-        let ta = JsValue::Native(NativeHandle::TypedArray(Arc::new(TypedArrayData {
+        let ta = JsValue::Native(NativeHandle::TypedArray(Counted::shared(TypedArrayData {
             kind: TypedArrayKind::Uint8,
             buffer: heap::new_array_buffer(vec![10, 20, 30]),
             byte_offset: 1,

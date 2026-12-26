@@ -229,8 +229,7 @@ impl Evaluator {
             let cooked_arr: Vec<JsValue> =
                 cooked.iter().map(|s| JsValue::string(s.clone())).collect();
             let raw_arr: Vec<JsValue> = raw.iter().map(|s| JsValue::string(s.clone())).collect();
-            let mut extra = BTreeMap::new();
-            extra.insert("raw".to_string(), JsValue::array(raw_arr));
+            let extra = [("raw", JsValue::array(raw_arr))];
             let template_obj = JsValue::array_with_extra(cooked_arr, extra);
             let mut call_args = Vec::with_capacity(1 + exprs.len());
             call_args.push(template_obj);
@@ -285,7 +284,7 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         Ok({
-            let cell = SharedCell::new_object(JsObjectData::new());
+            let cell = SharedCell::new_object(JsObjectData::with_room_for(entries.len()));
             for entry in entries {
                 match entry {
                     ObjEntry::Prop(k, e) => {
@@ -381,7 +380,7 @@ impl Evaluator {
                     }
                 },
                 UnaryOp::BitNot => match val {
-                    JsValue::BigInt(b) => JsValue::bigint(!*b),
+                    JsValue::BigInt(b) => JsValue::bigint(!**b),
                     _ => JsValue::Number(f64::from(!to_int32(&val))),
                 },
                 UnaryOp::TypeOf => JsValue::string(val.type_of().to_string()),
@@ -775,12 +774,12 @@ impl Evaluator {
                         || matches!(right, JsValue::String(_)) => {}
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let cmp = match (left, right) {
-                        (JsValue::BigInt(a), JsValue::BigInt(b)) => Some(a.cmp(b)),
+                        (JsValue::BigInt(a), JsValue::BigInt(b)) => Some((***a).cmp(b)),
                         (JsValue::BigInt(a), JsValue::Number(b)) if !b.is_nan() => {
-                            (**a as f64).partial_cmp(b)
+                            (***a as f64).partial_cmp(b)
                         }
                         (JsValue::Number(a), JsValue::BigInt(b)) if !a.is_nan() => {
-                            a.partial_cmp(&(**b as f64))
+                            a.partial_cmp(&(***b as f64))
                         }
                         _ => None,
                     };
@@ -810,6 +809,7 @@ impl Evaluator {
                                 .to_string(),
                         ));
                     };
+                    let (a, b) = (&**a, &**b);
                     let res = match op {
                         BinOp::Add => a.wrapping_add(**b),
                         BinOp::Sub => a.wrapping_sub(**b),
@@ -930,14 +930,14 @@ impl Evaluator {
                                 .lock()
                                 .extra
                                 .as_ref()
-                                .is_some_and(|m| m.contains_key(&key))
+                                .is_some_and(|extra| extra.contains(&key))
                     }
                     JsValue::Native(NativeHandle::TypedArray(ta)) => {
                         key == "length" || array_index(left).is_some_and(|i| i < ta.length)
                     }
                     JsValue::Native(NativeHandle::GlobalThis(weak)) => weak
                         .upgrade()
-                        .is_some_and(|env| key != "this" && env.lock().vars.contains_key(&key)),
+                        .is_some_and(|env| key != "this" && env.lock().vars.contains(&key)),
                     JsValue::Class(class) => class.static_obj.contains_key(&key),
                     JsValue::Function(f) => {
                         key == "name"

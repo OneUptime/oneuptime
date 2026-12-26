@@ -743,16 +743,15 @@ pub(super) fn match_to_js_array(m: RegExpMatch, input: JsValue) -> JsValue {
             None => JsValue::Undefined,
         })
         .collect();
-    let mut extra = BTreeMap::new();
-    extra.insert("index".to_string(), JsValue::Number(m.utf16_index as f64));
-    extra.insert("input".to_string(), input);
-    extra.insert(
-        "groups".to_string(),
-        match m.named_groups {
-            Some(map) => JsValue::object_from_entries(map),
-            None => JsValue::Undefined,
-        },
-    );
+    let groups = match m.named_groups {
+        Some(map) => JsValue::object_from_entries(map),
+        None => JsValue::Undefined,
+    };
+    let extra = [
+        ("index", JsValue::Number(m.utf16_index as f64)),
+        ("input", input),
+        ("groups", groups),
+    ];
     JsValue::array_with_extra(items, extra)
 }
 
@@ -1318,18 +1317,27 @@ pub(super) fn array_index(key: &JsValue) -> Option<usize> {
     }
 }
 
-pub(super) fn json_footprint(value: &Value) -> usize {
-    let own = size_of::<Value>();
+/// Bytes that `value` takes beside its own size.
+fn json_footprint(value: &Value) -> usize {
     match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) => own,
-        Value::String(text) => own.saturating_add(text.len()),
-        Value::Array(items) => items.iter().fold(own, |total, item| {
-            total.saturating_add(json_footprint(item))
-        }),
-        Value::Object(map) => map.iter().fold(own, |total, (key, item)| {
-            total
-                .saturating_add(OBJECT_ENTRY_BYTES + key.len())
-                .saturating_add(json_footprint(item))
-        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(text) => heap::allocated(text.len()),
+        Value::Array(items) => items.iter().map(json_footprint).fold(
+            heap::allocated(size_of_val(&**items)),
+            usize::saturating_add,
+        ),
+        Value::Object(map) => footprint_of_map(map),
     }
+}
+
+/// Bytes that the entries of `map` take: they are held in blocks for eleven, which hold six and
+/// more.
+pub(super) fn footprint_of_map(map: &Map<String, Value>) -> usize {
+    const BLOCK: usize = heap::allocated(12 * size_of::<(String, Value)>());
+    let blocks = map.len().div_ceil(6).saturating_mul(BLOCK);
+    map.iter().fold(blocks, |total, (key, item)| {
+        total
+            .saturating_add(heap::allocated(key.len()))
+            .saturating_add(json_footprint(item))
+    })
 }

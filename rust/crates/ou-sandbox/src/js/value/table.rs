@@ -155,9 +155,9 @@ impl<V> EntryTable<V> {
             return 0;
         }
         let capacity = self.next_capacity();
-        capacity
-            .saturating_mul(size_of::<Entry<V>>())
-            .saturating_add(Self::places_for(capacity).saturating_mul(size_of::<u32>()))
+        let entries = capacity.saturating_mul(size_of::<Entry<V>>());
+        let places = Self::places_for(capacity).saturating_mul(size_of::<u32>());
+        heap::allocated(entries).saturating_add(heap::allocated(places))
     }
 
     /// Bytes the table holds, its keys and values not counted.
@@ -167,7 +167,7 @@ impl<V> EntryTable<V> {
             .capacity()
             .saturating_mul(size_of::<Entry<V>>());
         let places = self.places.capacity().saturating_mul(size_of::<u32>());
-        entries.saturating_add(places)
+        heap::allocated(entries).saturating_add(heap::allocated(places))
     }
 
     /// The capacity [`Self::make_room`] gives a full table: twice what is in
@@ -247,7 +247,7 @@ impl<V> EntryTable<V> {
             JsValue::Number(n) if n.is_nan() => self.hasher.hash_one(f64::NAN.to_bits()),
             // `-0` is `0`.
             JsValue::Number(n) => self.hasher.hash_one((n + 0.0).to_bits()),
-            JsValue::BigInt(n) => self.hasher.hash_one(**n),
+            JsValue::BigInt(n) => self.hasher.hash_one(***n),
             JsValue::Symbol(symbol) => self.hasher.hash_one(symbol.id),
             JsValue::String(text) => self.hasher.hash_one(text.as_str()),
             JsValue::Bytes(bytes) => self.hasher.hash_one(bytes.as_slice()),

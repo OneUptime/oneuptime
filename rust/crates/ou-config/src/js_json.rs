@@ -487,6 +487,16 @@ impl JsObject {
         Self::default()
     }
 
+    /// An empty object with room for so many keys that are no array index, and for no more.
+    pub fn with_room_for(keys: usize) -> Self {
+        let mut object = Self::new();
+        if keys > 0 {
+            let fields = object.fields.get_or_insert_default();
+            fields.named.reserve_exact(keys);
+        }
+        object
+    }
+
     /// The value of an own key.
     pub fn get(&self, key: &str) -> Option<&JsValue> {
         let fields = self.fields.as_ref()?;

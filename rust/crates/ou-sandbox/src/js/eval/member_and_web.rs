@@ -1018,7 +1018,7 @@ pub(super) fn apply_property_descriptor(
 
 pub(super) fn parse_bigint_arg(v: &JsValue) -> Result<i128, SandboxError> {
     match v {
-        JsValue::BigInt(b) => Ok(**b),
+        JsValue::BigInt(b) => Ok(***b),
         JsValue::Bool(b) => Ok(i128::from(*b)),
         JsValue::Number(n) => {
             if !n.is_finite() || n.fract() != 0.0 {

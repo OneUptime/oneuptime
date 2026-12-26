@@ -158,7 +158,7 @@ async fn a_function_changes_an_argument_it_was_given_where_it_is() {
     assert_eq!(reduced.script_error, None);
     assert_eq!(reduced.return_value, json!(2999));
     assert!(
-        reduced.peak_memory_bytes < 450_000,
+        reduced.peak_memory_bytes < 600_000,
         "{}",
         reduced.peak_memory_bytes
     );

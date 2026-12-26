@@ -118,13 +118,7 @@ impl Evaluator {
                             js_json::JsValue::Object(attrs) => Some(Map::from(attrs)),
                             _ => None,
                         });
-                    let kept = attrs.as_ref().map_or(0, |attrs| {
-                        attrs.iter().fold(0, |total: usize, (key, value)| {
-                            total
-                                .saturating_add(OBJECT_ENTRY_BYTES + key.len())
-                                .saturating_add(json_footprint(value))
-                        })
-                    });
+                    let kept = attrs.as_ref().map_or(0, footprint_of_map);
                     self.host.memory.allocate(kept)?;
                     if !self.host.record_metric(&name, val, attrs) {
                         self.host.memory.release(kept);
@@ -154,10 +148,12 @@ impl Evaluator {
                         .then(|| HashInput::of(args.get(1).unwrap_or(&JsValue::Undefined)));
                     let algorithm = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
                     let hasher = host_hasher(&algorithm, key.as_ref());
-                    Ok(JsValue::Native(NativeHandle::Hash(Arc::new(HashState {
-                        key,
-                        data: Mutex::new(HashData::new(hasher)),
-                    }))))
+                    Ok(JsValue::Native(NativeHandle::Hash(Counted::shared(
+                        HashState {
+                            key,
+                            data: Mutex::new(HashData::new(hasher)),
+                        },
+                    ))))
                 }
                 "randomBytes" => Ok(JsValue::Native(NativeHandle::RandomBytes(
                     string_to_number(&args.first().unwrap_or(&JsValue::Undefined).to_js_string()),
@@ -554,9 +550,9 @@ impl Evaluator {
                         let mut keys = self.names_of_places(cell.len())?;
                         keys.push(JsValue::string("length"));
                         if let Some(extra) = cell.lock().extra.as_ref() {
-                            for k in extra.keys() {
+                            for k in extra.names() {
                                 if !is_symbol_property_key(k) {
-                                    keys.push(JsValue::string(k.clone()));
+                                    keys.push(JsValue::string(k.to_string()));
                                 }
                             }
                         }
