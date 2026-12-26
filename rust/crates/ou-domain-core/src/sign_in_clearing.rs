@@ -50,7 +50,7 @@ use ou_workers::executors::sign_in_settings_cleared::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::state::{CoreDomainState, UserRecord};
+use crate::state::{AccountChange, CoreDomainState, UserRecord};
 use crate::users::{
     clear_two_factor_wrong_codes, CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE,
 };
@@ -102,27 +102,6 @@ pub(crate) fn saved_settings_of(user: &UserRecord, now_ms: i64) -> LocalSignInSe
         passkey_and_security_key_count: count(user.webauthn_credentials.len()),
         backup_code_count: count(user.backup_code_hashes.len()),
     }
-}
-
-/// Forgets every way `user` saved to sign in (`LocalSignInClearing.clearPeople`): the
-/// password with any reset or sign-in link sent, every authenticator app, passkey,
-/// security key and backup code, and two-factor authentication turned off. Their
-/// non-SSO sessions are ended explicitly via [`UserStore::end_user_sessions_without_sso`].
-pub(crate) fn clear_saved_settings(user: &mut UserRecord) {
-    user.password_hash = None;
-    user.password_salt = None;
-    user.is_password_generated = false;
-    user.has_local_sign_in = false;
-    user.reset_password_token_hash = None;
-    user.reset_password_expires_at_ms = None;
-    user.magic_link_token_hash = None;
-    user.magic_link_expires_at_ms = None;
-    user.enable_two_factor_auth = false;
-    user.totp_authenticators.clear();
-    user.backup_code_hashes.clear();
-    user.backup_codes_total_count = 0;
-    user.backup_codes_generated_at_ms = None;
-    user.webauthn_credentials.clear();
 }
 
 /// Whether `user` has anything of their own to sign in with at `now_ms`: what the count
@@ -182,7 +161,14 @@ pub(crate) async fn clear_person(
                 CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
             ));
         }
-        forget_saved_settings(state, user).await
+        forget_saved_settings(state, &user, is_master_admin_confirmed)
+            .await?
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "This person's account changed while it was being cleared. Try again."
+                        .to_string(),
+                )
+            })
     })
     .await?;
     tell_of(state, clearer, std::slice::from_ref(&cleared)).await;
@@ -208,7 +194,7 @@ pub(crate) async fn clear_people(
                     continue;
                 };
                 if !user.is_master_admin && has_anything_saved(&user, state.now_ms()) {
-                    cleared.push(forget_saved_settings(state, user).await?);
+                    cleared.extend(forget_saved_settings(state, &user, false).await?);
                 }
             }
             Ok(())
@@ -221,24 +207,30 @@ pub(crate) async fn clear_people(
     Ok(people_cleared)
 }
 
-/// Forgets everything `user` saved, and with it a change of their address that waits for its
-/// link, ends their non-SSO sessions explicitly, and clears their wrong second-step codes.
+/// Forgets everything `user` saved (`LocalSignInClearing.clearPeople`), ends their non-SSO
+/// sessions explicitly, and clears their wrong second-step codes. `None`, with nothing cleared,
+/// when the account is gone, or a master admin's by now and theirs are not included.
 async fn forget_saved_settings(
     state: &CoreDomainState,
-    mut user: UserRecord,
-) -> Result<ClearedPerson, DomainError> {
+    user: &UserRecord,
+    is_master_admin_included: bool,
+) -> Result<Option<ClearedPerson>, DomainError> {
     let user_id = user.id.to_ascii_lowercase();
-    let cleared = saved_settings_of(&user, state.now_ms());
-    clear_saved_settings(&mut user);
-    state.store.end_waiting_email_change(&user_id).await?;
-    state.store.upsert_user(user).await?;
-    let sessions_ended = state.store.end_user_sessions_without_sso(&user_id).await?;
+    let cleared = saved_settings_of(user, state.now_ms());
+    let everything_saved = AccountChange::SavedSettingsCleared {
+        is_master_admin_included,
+    };
+    let store = &state.store;
+    if !store.change_account(&user_id, everything_saved).await? {
+        return Ok(None);
+    }
+    let sessions_ended = store.end_user_sessions_without_sso(&user_id).await?;
     clear_two_factor_wrong_codes(state, &user_id).await;
-    Ok(ClearedPerson {
+    Ok(Some(ClearedPerson {
         user_id,
         cleared,
         sessions_ended,
-    })
+    }))
 }
 
 /// Runs `work` - a read of what these people have, and its clear - while this clear holds each

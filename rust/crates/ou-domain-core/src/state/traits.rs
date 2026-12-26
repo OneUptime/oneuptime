@@ -266,6 +266,66 @@ pub struct PasswordRehash<'a> {
     pub salt: &'a str,
 }
 
+/// Backup codes made together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupCodeSet<'a> {
+    /// Their hashes.
+    pub hashes: &'a [String],
+    /// When they were made, epoch ms.
+    pub made_at_ms: i64,
+}
+
+/// What one action changes of an account ([`UserStore::change_account`]): what the action is
+/// about and nothing else, as the rest may have changed since the account was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountChange<'a> {
+    /// A password of their own. The links sent before and a change of address that waits for its
+    /// link go with the old one, and every session ends: all of it is saved, or nothing.
+    Password {
+        /// Its hash.
+        hash: &'a str,
+        /// Its salt.
+        salt: &'a str,
+        /// What the sessions say they ended for (`revokedReason`).
+        reason: &'a str,
+    },
+    /// The link they choose a password with.
+    PasswordLink {
+        /// The hash of its token.
+        token_hash: &'a str,
+        /// When it stops working, epoch ms.
+        expires_at_ms: i64,
+    },
+    /// A password link that never reached them is taken back. Nothing changes when another link
+    /// took its place since, or a new password ended it.
+    PasswordLinkTakenBack {
+        /// The hash of its token.
+        token_hash: &'a str,
+        /// The link that worked before it, and works again: its token's hash and its end.
+        former: Option<(&'a str, i64)>,
+    },
+    /// Whether they are asked for a second step (`enableTwoFactorAuth`).
+    TwoFactorAuth(bool),
+    /// Every authenticator app, passkey, security key and backup code goes.
+    SecondStepsRemoved,
+    /// Everything they saved to sign in with is forgotten: the password with any reset or sign-in
+    /// link sent and a change of address that waits for its link, every second step, and
+    /// two-factor authentication is turned off.
+    SavedSettingsCleared {
+        /// Whether a master admin's go too: they stay otherwise.
+        is_master_admin_included: bool,
+    },
+    /// An authenticator app showed its first code.
+    AuthenticatorConfirmed {
+        /// The app's ID.
+        app_id: &'a str,
+        /// The backup codes made with it: none for an account that has some.
+        first_codes: BackupCodeSet<'a>,
+    },
+    /// New backup codes, in place of every one they had.
+    BackupCodes(BackupCodeSet<'a>),
+}
+
 /// Users, their sign-in methods and sessions, and API keys.
 #[async_trait]
 pub trait UserStore: Send + Sync {
@@ -273,11 +333,16 @@ pub trait UserStore: Send + Sync {
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError>;
     /// Lists all users.
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
-    /// Inserts or updates a user.
+    /// Inserts a user, or writes the whole account over the one there. An action on somebody's
+    /// account writes what it is about with [`UserStore::change_account`] instead.
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
-    /// Ends a change of `user_id`'s email address that waits for the link sent to the new one:
-    /// that link then confirms nothing.
-    async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError>;
+    /// Changes of `user_id`'s account what `change` is about, and nothing else of it: whether
+    /// that was still there to be changed.
+    async fn change_account(
+        &self,
+        user_id: &str,
+        change: AccountChange<'_>,
+    ) -> Result<bool, DomainError>;
     /// Records in the audit log of each person's projects that their saved sign-in settings
     /// were cleared; nothing on an edition with no audit log.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
@@ -1678,8 +1743,12 @@ mod coverage_push_tests {
         async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
             self.0.upsert_user(user).await
         }
-        async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError> {
-            self.0.end_waiting_email_change(user_id).await
+        async fn change_account(
+            &self,
+            user_id: &str,
+            change: AccountChange<'_>,
+        ) -> Result<bool, DomainError> {
+            self.0.change_account(user_id, change).await
         }
         async fn find_totp_authenticator(
             &self,

@@ -2,6 +2,8 @@
 //! test's store is a database of its own, holding the baseline `oneuptime
 //! migrate` leaves, while it runs (`twin.rs` says how they are kept).
 
+#[path = "../domain/account_changes.rs"]
+mod account_changes;
 #[path = "../domain/channel_verification.rs"]
 mod channel_verification;
 #[path = "../domain/dns_server.rs"]

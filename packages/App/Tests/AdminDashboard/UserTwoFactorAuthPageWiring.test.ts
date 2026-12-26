@@ -649,8 +649,7 @@ describe("User two factor auth request bodies", () => {
 
     expect(signature).not.toContain("body: Bytes");
     expect(handler).not.toContain("parse_json_object");
-    expect(handler).toContain("user.totp_authenticators.clear();");
-    expect(handler).toContain("user.webauthn_credentials.clear();");
+    expect(handler).toContain("AccountChange::SecondStepsRemoved");
   });
 });
 
