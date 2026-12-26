@@ -5,6 +5,7 @@
 //! their chat tools and their webhook (`test_sends`), and their push devices (`push_devices`).
 
 mod api_keys;
+mod method_addresses;
 mod profile_admin;
 mod push_devices;
 mod sign_in_management;
@@ -15,6 +16,7 @@ mod tests;
 mod two_factor_notifications;
 
 use api_keys::*;
+use method_addresses::*;
 pub(crate) use profile_admin::*;
 pub(crate) use push_devices::PushDeviceHooks;
 use push_devices::*;
@@ -463,9 +465,7 @@ pub async fn issue_channel_verification_code(
         ));
     }
 
-    if let Some(reason) = compute_cannot_send_reason(state, &channel).await? {
-        return Err(DomainError::BadData(reason));
-    }
+    assert_code_can_be_sent(state, &channel).await?;
 
     let now_ms = state.now_ms();
     let remaining_secs = resend_retry_after_seconds(
