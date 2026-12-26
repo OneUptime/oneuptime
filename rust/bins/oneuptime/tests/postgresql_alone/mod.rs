@@ -81,8 +81,6 @@ impl Server {
         let mut process = Command::new(env!("CARGO_BIN_EXE_oneuptime"))
             .args(["--role", "all", "--port", &port.to_string()])
             .envs(settings.iter().map(|(name, value)| (*name, value)))
-            // The whole server's futures, in a build without optimizations.
-            .env("RUST_MIN_STACK", (16 * 1024 * 1024).to_string())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
