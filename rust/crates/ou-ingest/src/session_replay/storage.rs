@@ -371,7 +371,8 @@ impl SessionReplayChunkStorage {
         );
         let scrubbed_payload_text: String = match js_json::from_slice::<Value>(&raw_bytes) {
             Ok(Value::Array(mut events)) => {
-                scrub_rrweb_events(&mut events, masking_mode, &mut form_fields);
+                let masking = Masking::new(masking_mode, env.has_hidden_texts);
+                scrub_rrweb_events(&mut events, masking, &mut form_fields);
                 self.memory
                     .add(page, |known: &mut ReplayFormFields| {
                         known.merge(form_fields.clone());
@@ -1157,6 +1158,7 @@ mod tests {
             payload_encoding: "identity".to_string(),
             payload_bytes: 2,
             masking_mode: "MaskSensitiveInputsOnly".to_string(),
+            has_hidden_texts: false,
             consent_state: "NotRequired".to_string(),
             recorder_kind: "rrweb".to_string(),
             recorder_version: "1.0.0".to_string(),
@@ -1359,6 +1361,7 @@ mod tests {
                     payload_encoding: encoding.to_string(),
                     payload_bytes: payload.len(),
                     masking_mode: "MaskSensitiveInputsOnly".to_string(),
+                    has_hidden_texts: false,
                     consent_state: "NotRequired".to_string(),
                     recorder_kind: "rrweb".to_string(),
                     recorder_version: "1.0.0".to_string(),
@@ -1399,7 +1402,7 @@ mod tests {
             !stored_plain.contains("TypedPasswordSecret99!"),
             "typed password leaked to ou-blob: {stored_plain:.200}"
         );
-        assert!(stored_plain.contains("****"));
+        assert!(stored_plain.contains("•••"));
 
         // 2. Gzipped frame forced to offload with EMPTY custom rules -> offloaded blob MUST be
         //    decompressed + masked UTF-8 JSON (never raw gzipped wire bytes with unmasked PII!).
@@ -1420,7 +1423,7 @@ mod tests {
             let stored = String::from_utf8(blob.get(key).await?.to_vec())?;
             assert!(!stored.contains("SuperSecretPassw0rd!"));
             assert!(!stored.contains("TypedPasswordSecret99!"));
-            assert!(stored.contains("****"));
+            assert!(stored.contains("•••"));
         }
 
         // 3. Unsafe sessionId/tabId segments (`..`, `/`, `\`) are sanitized cleanly so
@@ -1476,6 +1479,7 @@ mod tests {
                     payload_encoding: "identity".to_string(),
                     payload_bytes: payload.len(),
                     masking_mode: "MaskSensitiveInputsOnly".to_string(),
+                    has_hidden_texts: false,
                     consent_state: "NotRequired".to_string(),
                     recorder_kind: "dom".to_string(),
                     recorder_version: "1.0.0".to_string(),
@@ -1562,7 +1566,7 @@ mod tests {
             !stored.contains("TypedAfterEvictionSecret!"),
             "active session lost password masking when the memory was full: {stored}"
         );
-        assert!(stored.contains("****"));
+        assert!(stored.contains("•••"));
 
         // 2. Multi-frame aggregate > 32 MiB decompressed cap rejected with PayloadTooLarge (413),
         //    and single-pass decompression populates `decompressed_payload` without re-gunzipping.
