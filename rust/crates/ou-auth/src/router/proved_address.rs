@@ -52,7 +52,6 @@ pub(super) async fn confirm_address_in(
     }
     user.is_email_verified = true;
     store.update_user(&read, user).await?;
-    store.on_email_verified(&user.id).await?;
     Ok(loses_password)
 }
 

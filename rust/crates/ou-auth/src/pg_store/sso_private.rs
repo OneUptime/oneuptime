@@ -2,7 +2,7 @@
 
 use super::identity_store::ACCEPTED_INVITATION_COLUMNS;
 use super::*;
-use crate::joined_and_left::{tell_who_joined_with, MemberJoined};
+use crate::member_set_up::{accepted_invitations_on, put_in_teams_on};
 use ou_db_pg::hooks::create_limit::{self, CreateLimit};
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_db_pg::{announce_insert, announce_update, announce_upsert};
@@ -401,10 +401,6 @@ impl PgIdentityStore {
         if teams.is_empty() {
             return Ok(SsoTeamMembershipOutcome::NoTeams);
         }
-        let was_member = self
-            .user_projects(user_id)
-            .await?
-            .contains(&project.to_string());
         let mut write = self.pool.begin().await.map_err(failed)?;
         if !self.has_room_for(&mut write, project, user).await? {
             return Ok(SsoTeamMembershipOutcome::NoRoom);
@@ -432,6 +428,8 @@ impl PgIdentityStore {
                 memberships.push(membership);
             }
         }
+        let set_up = put_in_teams_on(&mut write, project, user, &memberships);
+        set_up.await.map_err(failed)?;
         write.commit().await.map_err(failed)?;
         for &membership in &memberships {
             announce_insert("TeamMember", &[membership]).await;
@@ -441,27 +439,6 @@ impl PgIdentityStore {
         }
         self.milestones()
             .note_second_member_joined_in_background(project.to_string());
-        if let Err(err) =
-            crate::default_notification_settings::seed_default_notification_settings_for_user(
-                &self.pool, project, user,
-            )
-            .await
-        {
-            tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO team join");
-        }
-        if was_member {
-            for membership in memberships {
-                let joined = MemberJoined {
-                    project_id: project,
-                    user_id: user,
-                    membership_id: Some(membership),
-                };
-                joined.queue(&self.pool).await;
-            }
-        } else {
-            // They hear of all their teams at once.
-            tell_who_joined_with(&self.pool, project, user, &memberships).await;
-        }
         Ok(SsoTeamMembershipOutcome::Added)
     }
 
@@ -504,21 +481,6 @@ impl PgIdentityStore {
                 Err(AuthError::ServiceUnavailable(message))
             }
         }
-    }
-
-    pub(super) async fn pg_on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
-        let Some(user) = id_of(user_id) else {
-            return Ok(());
-        };
-        if let Err(err) = crate::default_notification_settings::seed_default_notification_settings_for_user_all_projects(
-            &self.pool,
-            user,
-        )
-        .await
-        {
-            tracing::warn!(%err, %user, "Failed to seed default notification settings after email verification");
-        }
-        Ok(())
     }
 
     pub(super) async fn pg_user_projects(
@@ -614,6 +576,7 @@ impl PgIdentityStore {
         let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
             return Ok(0);
         };
+        let mut write = self.pool.begin().await.map_err(failed)?;
         let accepted: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember"
                SET "hasAcceptedInvitation" = true,
@@ -627,22 +590,16 @@ impl PgIdentityStore {
         )
         .bind(project)
         .bind(user)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *write)
         .await
         .map_err(failed)?;
+        let set_up = accepted_invitations_on(&mut write, project, user, &accepted);
+        set_up.await.map_err(failed)?;
+        write.commit().await.map_err(failed)?;
         if !accepted.is_empty() {
             announce_update("TeamMember", &accepted, &ACCEPTED_INVITATION_COLUMNS).await;
             self.milestones()
                 .note_second_member_joined_in_background(project.to_string());
-            if let Err(err) =
-                crate::default_notification_settings::seed_default_notification_settings_for_user(
-                    &self.pool, project, user,
-                )
-                .await
-            {
-                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO invitation accept");
-            }
-            tell_who_joined_with(&self.pool, project, user, &accepted).await;
         }
         Ok(accepted.len())
     }

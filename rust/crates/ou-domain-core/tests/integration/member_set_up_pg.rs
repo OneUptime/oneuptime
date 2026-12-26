@@ -1,0 +1,304 @@
+//! Whoever becomes a member of a project by a record that is written, or makes the project, can be
+//! paged there from then on, whatever fails as they do (#18856).
+
+use super::team_memberships_pg::{add, add_team, memberships, object, project_and_team, user};
+use ou_auth::joined_and_left::MEMBER_JOINED_JOB;
+use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
+};
+use ou_domain_core::hooks::register_model_hooks;
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::ProjectStore;
+use ou_testkit::or_skip;
+use serde_json::{json, Value};
+use sqlx::{AssertSqlSafe, PgPool};
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const RULES: &str = "UserNotificationRule";
+const JOBS: &str = "ou_jobs";
+
+/// What somebody has in a project, and the jobs that wait to set them up and to tell them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Has {
+    memberships: i64,
+    rules: i64,
+    settings: i64,
+    set_ups: i64,
+    news: i64,
+}
+
+/// What a member starts with where there is one severity of each kind.
+const ALL: Has = Has {
+    memberships: 1,
+    rules: 6,
+    settings: 55,
+    set_ups: 0,
+    news: 1,
+};
+/// A member whom the job is still to set up.
+const WAITS: Has = Has {
+    memberships: 1,
+    rules: 0,
+    settings: 0,
+    set_ups: 1,
+    news: 0,
+};
+
+async fn has(pool: &PgPool, project: Uuid, person: Uuid) -> TestResult<Has> {
+    let (memberships, rules, settings, set_ups, news) = sqlx::query_as(
+        r#"SELECT (SELECT count(*) FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2
+                     AND "hasAcceptedInvitation"),
+                  (SELECT count(*) FROM "UserNotificationRule"
+                   WHERE "projectId" = $1 AND "userId" = $2),
+                  (SELECT count(*) FROM "UserNotificationSetting"
+                   WHERE "projectId" = $1 AND "userId" = $2),
+                  (SELECT count(*) FROM "ou_jobs" WHERE "payload"->>'jobName' = $3
+                     AND "payload"->'data' @> jsonb_build_object('projectId', $1, 'userId', $2)),
+                  (SELECT count(*) FROM "ou_jobs" WHERE "payload"->>'jobName' = $4
+                     AND "payload"->'data' @> jsonb_build_object('projectId', $1, 'userId', $2))"#,
+    )
+    .bind(project)
+    .bind(person)
+    .bind(SET_UP_JOB)
+    .bind(MEMBER_JOINED_JOB)
+    .fetch_one(pool)
+    .await?;
+    Ok(Has {
+        memberships,
+        rules,
+        settings,
+        set_ups,
+        news,
+    })
+}
+
+/// Has the database refuse new rows of `tables`, as one that has no room left does.
+async fn refuse(pool: &PgPool, tables: &[&str]) -> TestResult {
+    for table in tables {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            r#"CREATE OR REPLACE FUNCTION no_room() RETURNS trigger LANGUAGE plpgsql
+                   AS $$ BEGIN RAISE EXCEPTION 'could not extend file: No space left'; END $$;
+               CREATE TRIGGER no_room BEFORE INSERT ON "{table}"
+                   FOR EACH ROW EXECUTE FUNCTION no_room();"#
+        )))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn take_again(pool: &PgPool, tables: &[&str]) -> TestResult {
+    for table in tables {
+        let drop = format!(r#"DROP TRIGGER no_room ON "{table}""#);
+        sqlx::raw_sql(AssertSqlSafe(drop)).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// Runs the jobs that wait to set them up.
+async fn run_set_up(pool: &PgPool, project: Uuid, person: Uuid) -> TestResult {
+    let members: Vec<Value> = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $3
+             AND "payload"->'data' @> jsonb_build_object('projectId', $1::uuid, 'userId', $2::uuid)
+           RETURNING "payload"->'data'"#,
+    )
+    .bind(project)
+    .bind(person)
+    .bind(SET_UP_JOB)
+    .fetch_all(pool)
+    .await?;
+    for member in members {
+        let member: NewMember = serde_json::from_value(member)?;
+        member.set_up(pool).await?;
+    }
+    Ok(())
+}
+
+fn service(pool: &PgPool) -> TestResult<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks)?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let executor = SqlxPgExecutor::new(pool.clone(), None);
+    Ok(PgService::new(Arc::new(executor), config))
+}
+
+/// A project with one severity of each kind, and a team of it.
+async fn project(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
+    let (project, team) = project_and_team(pool).await?;
+    for table in ["IncidentSeverity", "AlertSeverity"] {
+        sqlx::query(AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("version", "projectId", "name", "slug", "color", "order")
+               VALUES (1, $1, 'Critical', $2, '#dc2626', 1)"#
+        )))
+        .bind(project)
+        .bind(format!("critical-{project}"))
+        .execute(pool)
+        .await?;
+    }
+    Ok((project, team))
+}
+
+/// Somebody, and whether the address of their account is verified.
+async fn person(pool: &PgPool, is_verified: bool) -> TestResult<Uuid> {
+    let person = user(pool).await?;
+    sqlx::query(r#"UPDATE "User" SET "isEmailVerified" = $2 WHERE "_id" = $1"#)
+        .bind(person)
+        .bind(is_verified)
+        .execute(pool)
+        .await?;
+    Ok(person)
+}
+
+/// The ways into a project that a record makes, and the later verification of an address.
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    PutInATeam,
+    /// Two invitations, accepted in one update.
+    BothInvitations,
+    /// They were a member already.
+    AddressVerified,
+}
+
+/// Somebody is a member with all that a page needs to reach them, or not at all, whichever record
+/// makes them one. Who accepts two invitations at once is told once.
+#[tokio::test]
+async fn whoever_a_record_makes_a_member_can_be_paged() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool)?;
+    let users = find_table("User").ok_or("there is no User table")?;
+    for way in [Way::PutInATeam, Way::BothInvitations, Way::AddressVerified] {
+        for fails in [&[][..], &[RULES], &[RULES, JOBS]] {
+            let case = format!("{way:?}, {fails:?} full");
+            let ours = project(&pool).await?;
+            let (acme, person) = (
+                ours.0,
+                person(&pool, !matches!(way, Way::AddressVerified)).await?,
+            );
+            let accept = |filter: Value| {
+                let accepted = object(json!({ "hasAcceptedInvitation": true }));
+                UpdateBy::new(object(filter), accepted, InteractionProps::root())
+            };
+            let mut before = Has::default();
+            let written = match way {
+                Way::PutInATeam => {
+                    refuse(&pool, fails).await?;
+                    add(&service, ours, person, true).await.map(|_| ())
+                }
+                Way::BothInvitations => {
+                    let second = Uuid::new_v4();
+                    add_team(&pool, acme, second).await?;
+                    add(&service, ours, person, false).await?;
+                    add(&service, (acme, second), person, false).await?;
+                    refuse(&pool, fails).await?;
+                    let both = accept(json!({ "projectId": acme, "userId": person }));
+                    let accepted = service.update_by(memberships()?, both).await;
+                    accepted.map(|_| ()).map_err(Into::into)
+                }
+                Way::AddressVerified => {
+                    add(&service, ours, person, true).await?;
+                    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+                        .execute(&pool)
+                        .await?;
+                    before = has(&pool, acme, person).await?;
+                    refuse(&pool, fails).await?;
+                    let verified = object(json!({ "isEmailVerified": true }));
+                    let update = UpdateBy::by_id(person, verified, InteractionProps::root());
+                    let verified = service.update_by(users, update).await;
+                    verified.map(|_| ()).map_err(Into::into)
+                }
+            };
+            take_again(&pool, fails).await?;
+            let memberships = if matches!(way, Way::BothInvitations) {
+                2
+            } else {
+                1
+            };
+            let (all, waits) = (
+                Has { memberships, ..ALL },
+                Has {
+                    memberships,
+                    // Each of the two invitations has a job, which finds what the other wrote.
+                    set_ups: memberships,
+                    ..WAITS
+                },
+            );
+            let found = has(&pool, acme, person).await?;
+            match fails.len() {
+                0 => assert_eq!((written.is_ok(), found), (true, all), "{case}"),
+                1 => {
+                    assert_eq!((written.is_ok(), found), (true, waits), "{case}");
+                    run_set_up(&pool, acme, person).await?;
+                    assert_eq!(has(&pool, acme, person).await?, all, "{case}");
+                }
+                _ => assert_eq!((written.is_ok(), found), (false, before), "{case}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Somebody who makes a project is set up once it has the severities their rules name. What fails
+/// then is done by the job that was queued with their membership.
+#[tokio::test]
+async fn whoever_makes_a_project_can_be_paged_in_it() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool)?;
+    let projects = find_table("Project").ok_or("there is no Project table")?;
+    let mut found = Vec::new();
+    for fails in [&[][..], &[RULES]] {
+        let creator = person(&pool, true).await?;
+        refuse(&pool, fails).await?;
+        let acme = object(json!({ "name": "Acme", "createdByUserId": creator }));
+        let made = service
+            .create(projects, acme, &InteractionProps::root(), Vec::new())
+            .await?;
+        take_again(&pool, fails).await?;
+        let acme = Uuid::parse_str(made.record["_id"].as_str().ok_or("no id")?)?;
+        if !fails.is_empty() {
+            assert_eq!(has(&pool, acme, creator).await?, WAITS);
+            run_set_up(&pool, acme, creator).await?;
+        }
+        found.push(has(&pool, acme, creator).await?);
+    }
+    // A rule for each default severity. No policy pages anybody yet: there is no news.
+    assert!(found[0].rules > ALL.rules);
+    let expected = Has {
+        rules: found[0].rules,
+        news: 0,
+        ..ALL
+    };
+    assert_eq!(found, [expected; 2]);
+    Ok(())
+}
+
+/// The membership the server's own store writes sets them up as it is accepted, and gives nothing
+/// back when it is written again.
+#[tokio::test]
+async fn a_membership_that_is_stored_again_gives_nothing_back() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool)?;
+    let store = PgCoreStore::new(pool.clone());
+    let ours = project(&pool).await?;
+    let person = person(&pool, true).await?;
+    let membership = add(&service, ours, person, false).await?.to_string();
+    let mut member = store.get_team_member(&membership).await?.ok_or("no row")?;
+    member.has_accepted_invitation = true;
+    store.upsert_team_member(member.clone()).await?;
+    assert_eq!(has(&pool, ours.0, person).await?, ALL);
+
+    sqlx::query(r#"DELETE FROM "UserNotificationRule" WHERE "userId" = $1"#)
+        .bind(person)
+        .execute(&pool)
+        .await?;
+    store.upsert_team_member(member).await?;
+    assert_eq!(has(&pool, ours.0, person).await?, Has { rules: 0, ..ALL });
+    Ok(())
+}

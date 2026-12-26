@@ -1,9 +1,11 @@
 //! PostgreSQL row decoders, SSO provider loaders, and private-resource table metadata.
 
 use super::*;
+use crate::member_set_up::verified_address_on;
 use ou_db_pg::check_text_length;
 use ou_db_pg::page_addresses::{custom_domains_of, PageAddresses};
 use ou_db_pg::typed_values::stored_url;
+use sqlx::PgConnection;
 
 /// The ID `text` names, if it is one: a row's `_id` is a UUID, so no row has another.
 pub(super) fn id_of(text: &str) -> Option<Uuid> {
@@ -23,9 +25,10 @@ pub(super) fn check_name(name: &str) -> Result<(), AuthError> {
         .map_err(|refusal| AuthError::BadData(refusal.to_string()))
 }
 
-/// Writes what `changed` changes of the account `read`, and nothing else.
+/// Writes what `changed` changes of the account `read` in `conn`'s transaction, and nothing else;
+/// with an address that is verified now, what its owner starts with in each project they are in.
 pub(super) async fn write_account(
-    executor: impl PgExecutor<'_>,
+    conn: &mut PgConnection,
     read: &UserRecord,
     changed: &UserRecord,
 ) -> Result<(), AuthError> {
@@ -78,7 +81,10 @@ pub(super) async fn write_account(
         .push(r#" WHERE "_id" = "#)
         .push_bind(id)
         .push(r#" AND "deletedAt" IS NULL"#);
-    update.build().execute(executor).await.map_err(failed)?;
+    update.build().execute(&mut *conn).await.map_err(failed)?;
+    if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
+        verified_address_on(conn, id).await.map_err(failed)?;
+    }
     Ok(())
 }
 

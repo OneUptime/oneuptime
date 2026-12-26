@@ -4,7 +4,6 @@
 
 use super::seed::seed_marketplace_project_defaults;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
 use ou_billing::SubscriptionPlan;
 use ou_db_pg::{
     bind_sqlx_params, compile_insert, find_table, DbError, InteractionProps,
@@ -12,7 +11,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::project_defaults::{
     apply_new_project_defaults, apply_server_retention_defaults, seed_project_defaults,
-    DUPLICATE_PROJECT_NAME_MESSAGE,
+    set_up_creator, DUPLICATE_PROJECT_NAME_MESSAGE,
 };
 use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
 use ou_notifications::operator_slack::{OperatorSlackWebhooks, ProjectCreatedNotice};
@@ -168,14 +167,13 @@ impl NewProjects {
         let records = self.records.as_ref();
         let (id, owner) = (project_id.to_string(), owner.to_string());
         let seeded = seed_project_defaults(records, &id, Some(&owner), &self.permissions).await;
-        let settings = seed_default_notification_settings_via_service(records, &id, &owner).await;
+        set_up_creator(records, &id, &owner).await;
         let made = self.with_the_servers_retention(project_id).await;
         if let Ok(Some(project)) = &made {
             self.tell(&id, project);
         }
         for (step, failure) in [
             ("its default records were not made", seeded.err()),
-            ("its owner's notifications were not set up", settings.err()),
             ("nobody was told of it", made.err()),
         ] {
             if let Some(failure) = failure {

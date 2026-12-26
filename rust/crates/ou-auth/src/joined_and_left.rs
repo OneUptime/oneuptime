@@ -1,13 +1,13 @@
 //! Somebody who becomes a member of a project, or of another of its teams, is told which on-call
 //! policies page them from now on; somebody who leaves a team, which no longer do. A job of the
 //! on-call side's decides that and tells them ([`MEMBER_JOINED_JOB`], [`MEMBERS_LEFT_JOB`]). It is
-//! queued here, by whatever changed the membership, once the settings they are told through are
-//! written.
+//! queued here: for whoever joined, with the settings they are told through
+//! ([`crate::member_set_up`]).
 
 use ou_db_pg::job_with_record::JobWithRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -29,11 +29,33 @@ pub struct MemberJoined {
     /// The membership that put them in a team without an invitation. None when they had none
     /// before in the project: they joined it.
     pub membership_id: Option<Uuid>,
+    /// Whether they joined before, and hear of it only now that their address is verified. The
+    /// policies were told as they joined.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_late: bool,
 }
 
 impl MemberJoined {
-    /// Queues the job. They have joined already, so what cannot be queued is logged.
-    pub async fn queue(&self, pool: &PgPool) {
+    /// `user_id` joined the project.
+    pub(crate) const fn project(project_id: Uuid, user_id: Uuid) -> Self {
+        Self {
+            project_id,
+            user_id,
+            membership_id: None,
+            is_late: false,
+        }
+    }
+
+    /// `user_id` was put in a team with `membership_id`.
+    pub(crate) const fn team(project_id: Uuid, user_id: Uuid, membership_id: Uuid) -> Self {
+        Self {
+            membership_id: Some(membership_id),
+            ..Self::project(project_id, user_id)
+        }
+    }
+
+    /// Queues the job in `conn`'s transaction.
+    pub(crate) async fn queue_on(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
         let (project, user) = (self.project_id, self.user_id);
         let with = self
             .membership_id
@@ -44,19 +66,19 @@ impl MemberJoined {
             payload: json!({ "jobName": MEMBER_JOINED_JOB, "data": self }),
             held_for: FOR_THEIR_OTHER_TEAMS,
         };
-        if let Err(error) = queue(pool, &job).await {
-            tracing::error!(%project, %user, %error, "Could not queue what somebody who joined a project is told of its on-call policies");
-        }
+        job.queue_on(conn).await
     }
 }
 
-/// Whether `memberships` of `user`, which were just accepted, are the first they have in
-/// `project`: they join it with them.
-pub async fn joins_with(pool: &PgPool, project: Uuid, user: Uuid, memberships: &[Uuid]) -> bool {
-    if memberships.is_empty() {
-        return false;
-    }
-    let joins: Result<bool, sqlx::Error> = sqlx::query_scalar(
+/// Whether `memberships` of `user`, which are accepted in `conn`'s transaction, are the first they
+/// have in `project`: they join it with them.
+pub(crate) async fn joins_with(
+    conn: &mut PgConnection,
+    project: Uuid,
+    user: Uuid,
+    memberships: &[Uuid],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
         r#"SELECT NOT EXISTS (
                SELECT 1 FROM "TeamMember"
                WHERE "projectId" = $1 AND "userId" = $2 AND "hasAcceptedInvitation" = TRUE
@@ -65,24 +87,8 @@ pub async fn joins_with(pool: &PgPool, project: Uuid, user: Uuid, memberships: &
     .bind(project)
     .bind(user)
     .bind(memberships)
-    .fetch_one(pool)
-    .await;
-    joins.unwrap_or_else(|error| {
-        tracing::error!(%project, %user, %error, "Could not read whether somebody was a member of a project before");
-        false
-    })
-}
-
-/// Tells `user`, whose `memberships` were just accepted, once: when they join `project` with them.
-pub async fn tell_who_joined_with(pool: &PgPool, project: Uuid, user: Uuid, memberships: &[Uuid]) {
-    if joins_with(pool, project, user, memberships).await {
-        let joined = MemberJoined {
-            project_id: project,
-            user_id: user,
-            membership_id: None,
-        };
-        joined.queue(pool).await;
-    }
+    .fetch_one(conn)
+    .await
 }
 
 /// People who left teams of a project, and the escalation rules that name those teams: read at

@@ -158,7 +158,7 @@ impl TwinStore {
         self.postgres.as_ref()
     }
 
-    /// Returns user IDs for which `on_email_verified` was called on the in-memory store.
+    /// The accounts whose address the in-memory store was told is verified, in that order.
     pub fn email_verified_events(&self) -> Vec<String> {
         self.memory.email_verified_events()
     }
@@ -1394,9 +1394,5 @@ impl IdentityStore for TwinStore {
             ));
         }
         self.ready().await?.revoke_private_session(session_id).await
-    }
-
-    async fn on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
-        self.ready().await?.on_email_verified(user_id).await
     }
 }

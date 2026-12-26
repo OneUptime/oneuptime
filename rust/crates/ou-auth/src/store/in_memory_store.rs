@@ -273,6 +273,7 @@ impl IdentityStore for InMemoryIdentityStore {
         user.is_email_verified = true;
         let user = user.clone();
         inner.pending_email_changes.remove(user_id);
+        inner.email_verified_events.push(user.id.clone());
         Ok(Some(ConfirmedEmailChange {
             previous_email,
             user,
@@ -1631,13 +1632,5 @@ impl IdentityStore for InMemoryIdentityStore {
         };
         session.is_revoked = true;
         Ok(true)
-    }
-
-    async fn on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
-        self.inner
-            .write()
-            .email_verified_events
-            .push(user_id.to_string());
-        Ok(())
     }
 }
