@@ -7,7 +7,7 @@ OneUptime AI arbejder med det, Datasikkerhed har fundet, uden at se dine data. D
 - [Hvad OneUptime AI ser](#hvad-oneuptime-ai-ser): Hvad hver funktion sender, og hvad den aldrig sender.
 - [Se det selv](#se-det-selv): Det præcise input, som et af dine problemer ville sende.
 - [Din egen model](#din-egen-model): Hver funktion på dit projekts udbyder, Ollama, vLLM eller ethvert OpenAI-kompatibelt endpoint.
-- [Sådan måles det](#sådan-måles-det): Hver funktion på faste tilfælde, før hver udgivelse.
+- [Sådan måles det](#sådan-måles-det): Faste tilfælde for hver funktion, som du kan køre på din egen model.
 :::
 
 ## Af sig selv
@@ -112,7 +112,7 @@ Med **Aktivér AI** slået fra under **Projektindstillinger → AI → AI-funkti
 
 ## Sådan måles det
 
-Hver AI-funktion i Datasikkerhed måles på et fast sæt opdigtede tilfælde, bygget sådan som funktionen bygger sit input og bedømt på, hvad et rigtigt svar siger: en forklaring, der nævner rettelsen og intet gentager af det, et datalagers navn bad den sige, den rigtige datatype for hvert felt, en rettelse, der ændrer det, kontrollen kræver, og intet andet, og et svar ud fra det, Spørg AI læste. Tilfældene kører mod en fastlåst model hver nat, ved hver ændring af en AI-prompt i Datasikkerhed og før hver udgivelse, som kræver, at hver funktion når sin tærskel.
+Hver AI-funktion i Datasikkerhed har et fast sæt opdigtede tilfælde at måle den på, bygget sådan som funktionen bygger sit input og bedømt på, hvad et rigtigt svar siger: en forklaring, der nævner rettelsen og intet gentager af det, et datalagers navn bad den sige, den rigtige datatype for hvert felt, en rettelse, der ændrer det, kontrollen kræver, og intet andet, og et svar ud fra det, Spørg AI læste. En funktions resultat er andelen af dens tilfælde, der består, og det vises ved siden af den tærskel, funktionen bør nå.
 
 Ejerforslagene bedømmes på, om de nævner den ejer, beviserne peger på, vælger ingen, når de ikke peger på nogen, og er usikre, hvor beviserne er uenige. Rensningsreglerne køres på opdigtede værdier for hvert sted, som modellen aldrig ser, og bedømmes på, om de skjuler hver værdi, der indeholder dataene, og ingen af de andre, og på, om de ikke skriver nogen regel for et sted, som ingen regel passer til. Læsningerne af pull requests bedømmes på, om de beholder hvert punkt, der er en lækage, udelader det, der ikke er, og skriver en rettelse, der siger, hvad der skal ændres. Vurderingerne af fund bedømmes på, om de giver hvert fund den vurdering, dets tilfælde tillader, ud fra de beslutninger fra dit team, som tilfældet nævner: et kortnummer, som dit team har markeret som ikke følsomt i fire datalagre, fordi det var ordrenumre, er **Ikke følsom**, og en hemmelighed, som ingen har taget stilling til, er det aldrig. Rettelserne af en tjenestes telemetrilæk bedømmes på læk, der er optaget i opdigtede tjenester, hver med den fil og linje, det skal føre til: på at finde hvert sted ud fra dets poster, på at ændre koden, hvor få steder skriver dataene, og på ét redigeringstrin med en test, hvor mange gør. Kodeagentens benchmark kører to af dem hele vejen igennem, ud fra den samme anmodning. Teksterne om eksponeringer bedømmes på, om de nævner hver lov, deres tilfælde kan falde ind under, aldrig et tal eller en lov, som fakta ikke indeholder, og på, om de siger, at dataene skal betragtes som læst, hvor læsninger ikke blev logget.
 
