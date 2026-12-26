@@ -849,7 +849,8 @@ where
         return failed_outcome(proof, ScrubProofFailure::ModelUnavailable);
     }
 
-    let caps = TelemetrySampleCaps::for_source(plan.source, None);
+    let caps =
+        TelemetrySampleCaps::for_source(plan.source, Some(setup.limits.max_bytes_per_object));
     let Some(loaded) = load_proof_rows(
         &ProofRowLoadRequest {
             clickhouse,

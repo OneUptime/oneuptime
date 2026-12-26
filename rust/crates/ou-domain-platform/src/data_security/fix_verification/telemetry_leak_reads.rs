@@ -531,7 +531,8 @@ pub async fn find_data_at_places(
             ));
         }
 
-        let caps = TelemetrySampleCaps::for_source(plan.source, None);
+        let caps =
+            TelemetrySampleCaps::for_source(plan.source, Some(setup.limits.max_bytes_per_object));
         let redacted_as = place.redacted_as.as_deref().unwrap_or_default();
         let prefilter = if model.is_some() || !redacted_as.is_empty() {
             None
