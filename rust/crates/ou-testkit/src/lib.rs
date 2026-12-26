@@ -9,6 +9,9 @@
 //! CI sets it, so a service that is missing there fails the run instead of
 //! quietly passing it.
 //!
+//! MySQL and MariaDB are found through `OU_TEST_MYSQL_URLS` (with the feature `mysql`): the URLs
+//! of any number of servers, e.g. `mysql://root:password@127.0.0.1:3306`.
+//!
 //! Every database a fixture creates has a name of its own and is dropped when
 //! the fixture is, so suites run side by side against one server.
 
@@ -21,6 +24,8 @@ mod fresh_mysql;
 mod late_server;
 mod login_role;
 mod mail_server;
+#[cfg(feature = "mysql")]
+mod mysql_database;
 mod silent_relay;
 mod tls_database;
 pub mod tool_schemas;
@@ -36,6 +41,8 @@ pub use fresh_mysql::{FreshMySql, MySqlLogin};
 pub use late_server::LateServer;
 pub use login_role::TestPgRole;
 pub use mail_server::TestMailServer;
+#[cfg(feature = "mysql")]
+pub use mysql_database::{TestMySqlDatabase, MYSQL_URLS_VAR};
 pub use silent_relay::SilentRelay;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -78,6 +85,10 @@ pub enum TestkitError {
     /// PostgreSQL refused a statement or a connection.
     #[error("postgres: {0}")]
     Postgres(#[from] sqlx::Error),
+    /// MySQL or MariaDB refused a statement or a connection.
+    #[cfg(feature = "mysql")]
+    #[error("mysql: {0}")]
+    MySql(sqlx::Error),
     /// ClickHouse refused a statement or could not be reached.
     #[error("clickhouse: {0}")]
     ClickHouse(String),

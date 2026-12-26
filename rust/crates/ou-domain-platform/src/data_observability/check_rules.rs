@@ -419,7 +419,7 @@ pub fn check_custom_sql_for_dialect(
     if sql.encode_utf16().count() > MAX_CUSTOM_SQL_LENGTH {
         return Err(CUSTOM_SQL_TOO_LONG.to_string());
     }
-    let stripped = strip_sql_comments_and_literals_for_dialect(sql, dialect, CUSTOM_SQL_WRITES)?;
+    let stripped = strip_sql_comments_and_literals_for_dialect(sql, dialect)?;
     let without_strings = without_final_semicolon(js_trim(&stripped));
     if without_strings.contains(';') {
         return Err(CUSTOM_SQL_NOT_SINGLE_QUERY.to_string());
@@ -718,19 +718,20 @@ mod tests {
             check_custom_sql("select 'it''s' /* a; */ from `t`"),
             Ok("select 'it''s' /* a; */ from `t`")
         );
-        for refused in [
-            "select 'a\\'b'",
-            "select /*! 1 */",
-            "select /* a /* b */",
-            "select /* open",
-            "select 'open",
-            "select \"open",
-            "select `open",
+        // What cannot be read in one way alone is refused in words of its own.
+        for (refused, why) in [
+            ("select 'a\\'b'", "a backslash"),
+            ("select /*! 1 */", "/*!"),
+            ("select /* a /* b */", "comment inside a comment"),
+            ("select /* open", "does not end"),
+            ("select 'open", "does not end"),
+            ("select \"open", "does not end"),
+            ("select `open", "does not end"),
         ] {
-            assert_eq!(
-                check_custom_sql(refused),
-                Err(CUSTOM_SQL_WRITES.to_string()),
-                "{refused}"
+            let said = check_custom_sql(refused).err();
+            assert!(
+                said.as_ref().is_some_and(|said| said.contains(why)),
+                "{refused}: {said:?}"
             );
         }
         assert_eq!(

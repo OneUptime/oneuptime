@@ -83,7 +83,7 @@ ou-runtime = { workspace = true, features = ["testing"] }
 # A certificate authority of a test's own.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
-ou-testkit.workspace = true
+ou-testkit = { workspace = true, features = ["mysql"] }
 ou-tls = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

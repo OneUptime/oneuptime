@@ -60,7 +60,7 @@ use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
 use ou_database_agent::probe_variable::{
     is_valid_probe_connection_variable, why_a_variable_is_not_read,
 };
-use ou_database_agent::session::connect_mysql;
+use ou_database_agent::session::{connect_mysql, one_mysql_statement};
 use ou_http_kit::connect_to_one_of;
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
