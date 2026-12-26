@@ -403,7 +403,7 @@ fn distribution_and_percentile_queries_propagate_group_by_attribute_keys(
     assert!(pcl_sql.contains("explicitBounds"));
     assert!(pcl_sql.contains("positiveBucketCounts"));
     assert!(
-        pcl_sql.contains("] AS __attr_grp_1, arrayJoin("),
+        pcl_sql.contains("]) AS __attr_grp_1, arrayJoin("),
         "expected inner subquery to extract the keys' values: {pcl_sql}"
     );
     assert!(

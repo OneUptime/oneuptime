@@ -770,6 +770,133 @@ async fn fields_without_a_value_and_long_numbers_are_found() -> TestResult {
     Ok(())
 }
 
+/// A key that a row does not have is read as its resource's, however it is asked for, and a list
+/// of the rows takes the same ones as a chart of them. Node read the row's own key alone.
+#[tokio::test]
+async fn a_filter_reads_the_attributes_of_the_resource() -> TestResult {
+    let (db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let database = db.database();
+    let log = |id: &str, attributes: Value| {
+        json!({
+            "_id": id,
+            "projectId": "p1",
+            "primaryEntityId": "svc-a",
+            "time": "2026-05-14 10:00:00.000000000",
+            "attributeKeys": attributes.as_object().map(|map| map.keys().collect::<Vec<_>>()),
+            "attributes": attributes,
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": "2026-05-14 10:00:00",
+        })
+        .to_string()
+    };
+    let logs = [
+        log("none", json!({ "http.method": "GET" })),
+        log(
+            "own",
+            json!({
+                "service.name": "payments", "resource.service.name": "checkout",
+                "host.cpus": "2", "resource.host.cpus": "8",
+            }),
+        ),
+        log(
+            "resource",
+            json!({ "resource.service.name": "checkout", "resource.host.cpus": "8" }),
+        ),
+    ];
+    client
+        .insert_json_each_row_bytes("LogItemV3Local", logs.join("\n").as_bytes())
+        .await?;
+
+    let generator = StatementGenerator::new(find_ch_table("LogItemV3").ok_or("no logs")?, database);
+    let asked = |operator: &str, value: Value| json!({ "_type": operator, "value": value });
+    for (key, filter, found) in [
+        ("service.name", json!("checkout"), &["resource"][..]),
+        (
+            "service.name",
+            asked("Includes", json!(["checkout", "payments"])),
+            &["own", "resource"],
+        ),
+        (
+            "service.name",
+            asked("NotEqual", json!("checkout")),
+            &["none", "own"],
+        ),
+        (
+            "service.name",
+            asked("IncludesNone", json!(["checkout"])),
+            &["none", "own"],
+        ),
+        (
+            "service.name",
+            asked("Search", json!("HECK")),
+            &["resource"],
+        ),
+        (
+            "service.name",
+            asked("NotContains", json!("heck")),
+            &["none", "own"],
+        ),
+        (
+            "service.name",
+            asked("Wildcard", json!(["check*"])),
+            &["resource"],
+        ),
+        ("service.name", asked("IsNull", json!(null)), &["none"]),
+        (
+            "service.name",
+            asked("NotNull", json!(null)),
+            &["own", "resource"],
+        ),
+        ("host.cpus", asked("GreaterThan", json!(4)), &["resource"]),
+        // Who names the resource asks what it says, whatever the row says itself.
+        (
+            "resource.service.name",
+            json!("checkout"),
+            &["own", "resource"],
+        ),
+    ] {
+        let attributes = as_map(json!({ key: filter }))?;
+        let listed =
+            generator.to_where_statement(&as_map(json!({ "attributes": attributes }))?, None);
+        let mut charted = Statement::new();
+        append_attribute_filters(&mut charted, &attributes, |_| Ok(()))?;
+        for (way, statement) in [("listed", listed), ("charted", Ok(charted))] {
+            let answer = read_ids(&client, database, "LogItemV3", statement).await?;
+            assert_eq!(answer, reads(found), "{way}: {attributes:?}");
+        }
+    }
+
+    // What only a list is asked.
+    for (key, filter, found) in [
+        (
+            "service.name",
+            asked("EqualToOrNull", json!("checkout")),
+            &["none", "resource"][..],
+        ),
+        (
+            "service.name",
+            asked("NotEqualOrNull", json!("checkout")),
+            &["none", "own"],
+        ),
+        (
+            "service.name",
+            asked("IncludesNoneOrNull", json!(["checkout"])),
+            &["none", "own"],
+        ),
+        (
+            "host.cpus",
+            json!({ "_type": "InBetween", "startValue": 4, "endValue": 8 }),
+            &["resource"],
+        ),
+    ] {
+        let query = as_map(json!({ "attributes": { key: filter } }))?;
+        let statement = generator.to_where_statement(&query, None);
+        let answer = read_ids(&client, database, "LogItemV3", statement).await?;
+        assert_eq!(answer, reads(found), "{query:?}");
+    }
+    Ok(())
+}
+
 /// Live ClickHouse verification of `__BoundWatchlist` predicates on
 /// `SecurityEventItemV1` (exact case-insensitive values, wildcards, IPv4/IPv6
 /// CIDR ranges, array columns, map attributes, negation, and

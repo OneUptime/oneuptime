@@ -100,15 +100,9 @@ pub(super) fn push_dimension(
         stmt.push_sql(&format!("toString({field})"));
     } else {
         validate_attribute_key(field)?;
-        push_attribute(stmt, field);
+        stmt.append(&attribute_value(field));
     }
     Ok(())
-}
-
-fn push_attribute(stmt: &mut Statement, key: &str) {
-    stmt.push_sql("attributes[");
-    stmt.push_text_param(key, ParamOptions::plain());
-    stmt.push_sql("]");
 }
 
 /// What a statement calls the fields a chart is split by.
@@ -261,17 +255,17 @@ impl LogMeasure {
             // A log without the attribute has no value of it, and is not one more.
             Self::Values(attribute) => {
                 stmt.push_sql("uniqIf(");
-                push_attribute(stmt, attribute);
-                stmt.push_sql(", mapContains(attributes, ");
-                stmt.push_text_param(attribute, ParamOptions::plain());
-                stmt.push_sql("))");
+                stmt.append(&attribute_value(attribute));
+                stmt.push_sql(", ");
+                stmt.append(&has_attribute(attribute));
+                stmt.push_sql(")");
             }
             Self::Number {
                 aggregate,
                 attribute,
             } => {
                 stmt.push_sql(&format!("{aggregate}(toFloat64OrNull("));
-                push_attribute(stmt, attribute);
+                stmt.append(&attribute_value(attribute));
                 stmt.push_sql("))");
             }
         }
@@ -283,9 +277,9 @@ impl LogMeasure {
         if let Self::Number { attribute, .. } = self {
             // Rows from before there was a list of their keys have an empty one.
             stmt.push_sql(" AND (empty(attributeKeys) OR hasAny(attributeKeys, ");
-            stmt.push_text_array_param(std::slice::from_ref(attribute), ParamOptions::plain());
+            stmt.push_text_array_param(&attribute_keys(attribute), ParamOptions::plain());
             stmt.push_sql(")) AND isFinite(toFloat64OrNull(");
-            push_attribute(stmt, attribute);
+            stmt.append(&attribute_value(attribute));
             stmt.push_sql("))");
         }
     }

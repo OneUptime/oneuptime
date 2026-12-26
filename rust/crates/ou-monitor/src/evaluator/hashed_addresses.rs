@@ -81,6 +81,18 @@ impl LookedFor {
         }
     }
 
+    /// The texts as an array, which an index can be asked for: texts that are only known when the
+    /// statement runs are selected.
+    pub(crate) fn as_array(&self) -> String {
+        let quoted: Vec<String> = self.texts.iter().map(|text| self.quoted(text)).collect();
+        let quoted = quoted.join(", ");
+        if self.holds_token {
+            format!("(SELECT [{quoted}])")
+        } else {
+            format!("[{quoted}]")
+        }
+    }
+
     /// The condition that a column holds one of the texts, in any case.
     pub(crate) fn held_in(&self, column: &str) -> String {
         let held = self.texts.iter().map(|text| {
@@ -194,7 +206,11 @@ mod tests {
 
         let stored = token("today's", ADDRESS);
         let looked_for = hashed(None).among(texts);
-        for statement in [looked_for.listed(), looked_for.held_in("body")] {
+        for statement in [
+            looked_for.listed(),
+            looked_for.as_array(),
+            looked_for.held_in("body"),
+        ] {
             assert!(!statement.contains(ADDRESS) && !statement.contains(&stored));
             for text in ["it's", ADDRESS, &stored] {
                 let written = format!("unhex(identity('{}'))", HEXLOWER.encode(text.as_bytes()));

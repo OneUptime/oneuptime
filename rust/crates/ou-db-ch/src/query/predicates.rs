@@ -841,233 +841,125 @@ impl<'a> StatementGenerator<'a> {
         map_obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        // Node also prunes KubernetesCostAllocationV1.labels on labelKeys
-        // (its mapKeysColumn); that prefilter only skips granules, so leaving
-        // it out reads more and answers the same.
-        let has_attribute_keys =
-            col.key == "attributes" && self.table.find_column("attributeKeys").is_some();
-
         for (map_key, map_entry) in map_obj {
             if map_entry.is_null() {
                 continue;
             }
-            self.append_single_map_entry(
-                stmt,
-                col,
-                map_key,
-                map_entry,
-                has_attribute_keys,
-                table_alias,
-            )?;
+            let key = MapKey::of_column(self.table, col, map_key, table_alias);
+            append_single_map_entry(stmt, &key, map_entry)?;
         }
         Ok(())
     }
+}
 
-    fn append_single_map_entry(
-        &self,
-        stmt: &mut Statement,
-        col: &ChColumnDescriptor,
-        map_key: &str,
-        map_entry: &Value,
-        has_attribute_keys: bool,
-        table_alias: Option<&str>,
-    ) -> Result<(), ClickHouseError> {
-        // Array of operators AND-ed onto one attribute key
-        if let Some(arr) = map_entry.as_array() {
-            if !arr.is_empty() && arr.iter().all(is_query_operator) {
-                for op in arr {
-                    self.append_single_map_entry(
-                        stmt,
-                        col,
-                        map_key,
-                        op,
-                        has_attribute_keys,
-                        table_alias,
-                    )?;
-                }
-                return Ok(());
+fn append_single_map_entry(
+    stmt: &mut Statement,
+    key: &MapKey<'_>,
+    map_entry: &Value,
+) -> Result<(), ClickHouseError> {
+    // Array of operators AND-ed onto one attribute key
+    if let Some(arr) = map_entry.as_array() {
+        if !arr.is_empty() && arr.iter().all(is_query_operator) {
+            for op in arr {
+                append_single_map_entry(stmt, key, op)?;
             }
+            return Ok(());
         }
-
-        if let Some(obj) = map_entry.as_object() {
-            if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
-                if is_query_operator(map_entry) {
-                    return self.append_map_operator_entry(
-                        stmt,
-                        MapOperatorEntry {
-                            col,
-                            map_key,
-                            op_type,
-                            obj,
-                            has_attribute_keys,
-                            table_alias,
-                        },
-                    );
-                }
-            }
-        }
-
-        // Bare map value equality
-        let eq_val = wire_value_to_string(map_entry)?;
-        append_map_key_prefilter(
-            stmt,
-            map_key,
-            has_attribute_keys,
-            eq_val.is_empty(),
-            table_alias,
-        );
-        stmt.push_sql(" AND ");
-        append_map_subscript(stmt, col.key, map_key, table_alias);
-        if is_kept_out_of_plan(&eq_val) {
-            stmt.push_sql(" IN ");
-            stmt.push_hex_set_param(&[eq_val]);
-        } else {
-            stmt.push_sql(" = ");
-            stmt.push_text_param(&eq_val, ParamOptions::plain());
-        }
-        Ok(())
     }
 
-    fn append_map_operator_entry(
-        &self,
-        stmt: &mut Statement,
-        entry: MapOperatorEntry<'_>,
-    ) -> Result<(), ClickHouseError> {
-        let MapOperatorEntry {
-            col,
-            map_key,
-            op_type,
-            obj,
-            has_attribute_keys,
-            table_alias,
-        } = entry;
-        let raw_val = obj.get("value").unwrap_or(&Value::Null);
-        match op_type {
-            "OnWatchlist" | "NotOnWatchlist" => Err(ClickHouseError::BadQuery(
-                "A watchlist is matched only in a search of security events.".to_string(),
-            )),
-            BOUND_WATCHLIST_OP_TYPE => {
-                let mut expr = Statement::new();
-                append_map_subscript(&mut expr, col.key, map_key, table_alias);
-                let negated = obj.get("negated").and_then(Value::as_bool).unwrap_or(false);
-                if !negated {
-                    append_map_key_prefilter(stmt, map_key, has_attribute_keys, false, table_alias);
-                }
-                stmt.push_sql(" AND ");
-                append_bound_watchlist(stmt, &expr, obj, false);
-                Ok(())
+    if let Some(obj) = map_entry.as_object() {
+        if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
+            if is_query_operator(map_entry) {
+                return append_map_operator_entry(stmt, key, op_type, obj);
             }
-            "IsNull" => {
-                stmt.push_sql(" AND ((NOT mapContains(");
-                stmt.push_column_ref(col.key, table_alias);
-                stmt.push_sql(", ");
-                stmt.push_text_param(map_key, ParamOptions::plain());
-                stmt.push_sql(")) OR ");
-                append_map_subscript(stmt, col.key, map_key, table_alias);
-                stmt.push_sql(" = '')");
-                Ok(())
-            }
-            "NotNull" => {
-                append_map_key_prefilter(stmt, map_key, has_attribute_keys, false, table_alias);
-                stmt.push_sql(" AND mapContains(");
-                stmt.push_column_ref(col.key, table_alias);
-                stmt.push_sql(", ");
-                stmt.push_text_param(map_key, ParamOptions::plain());
-                stmt.push_sql(") AND ");
-                append_map_subscript(stmt, col.key, map_key, table_alias);
-                stmt.push_sql(" != ''");
-                Ok(())
-            }
-            "Search" | "StartsWith" | "EndsWith" | "NotContains" => {
-                append_map_text_search(stmt, col.key, map_key, op_type, raw_val, table_alias)
-            }
-            "Wildcard" | "NotWildcard" => append_map_wildcard(
-                stmt,
-                col.key,
-                map_key,
-                op_type == "NotWildcard",
-                raw_val,
-                table_alias,
-            ),
-            "EqualTo" | "NotEqual" | "EqualToOrNull" | "NotEqualOrNull" => append_map_equality(
-                stmt,
-                col.key,
-                map_key,
-                op_type,
-                raw_val,
-                has_attribute_keys,
-                table_alias,
-            ),
-            "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" | "InBetween" => {
-                append_map_numeric_operator(
-                    stmt,
-                    MapNumericOperator {
-                        col_key: col.key,
-                        map_key,
-                        op_type,
-                        raw_val,
-                        obj,
-                        has_attribute_keys,
-                        table_alias,
-                    },
-                )
-            }
-            "Includes" | "IncludesNone" | "IncludesNoneOrNull" => append_map_membership(
-                stmt,
-                col.key,
-                map_key,
-                op_type,
-                raw_val,
-                has_attribute_keys,
-                table_alias,
-            ),
-            // Any other operator is refused. Node compares the
-            // key's value with its text, '[object Object]' for a
-            // list, so it quietly matches nothing.
-            other => Err(ClickHouseError::BadQuery(format!(
-                "Unsupported query operator {other} on map key: {map_key}"
-            ))),
         }
+    }
+
+    append_map_is(stmt, key, wire_value_to_string(map_entry)?);
+    Ok(())
+}
+
+/// Appends that the key's value is `value`.
+fn append_map_is(stmt: &mut Statement, key: &MapKey<'_>, value: String) {
+    key.push_may_be_one_of(stmt, std::slice::from_ref(&value));
+    stmt.push_sql(" AND ");
+    stmt.append(&key.value());
+    if is_kept_out_of_plan(&value) {
+        stmt.push_sql(" IN ");
+        stmt.push_hex_set_param(&[value]);
+    } else {
+        stmt.push_sql(" = ");
+        stmt.push_text_param(&value, ParamOptions::plain());
     }
 }
 
-fn append_map_key_prefilter(
+fn append_map_operator_entry(
     stmt: &mut Statement,
-    map_key: &str,
-    has_attribute_keys: bool,
-    skip: bool,
-    table_alias: Option<&str>,
-) {
-    if !skip && has_attribute_keys {
-        stmt.push_sql(" AND (empty(");
-        stmt.push_column_ref("attributeKeys", table_alias);
-        stmt.push_sql(") OR hasAny(");
-        stmt.push_column_ref("attributeKeys", table_alias);
-        stmt.push_sql(", ");
-        stmt.push_text_array_param(&[map_key.to_string()], ParamOptions::plain());
-        stmt.push_sql("))");
+    key: &MapKey<'_>,
+    op_type: &str,
+    obj: &Map<String, Value>,
+) -> Result<(), ClickHouseError> {
+    let raw_val = obj.get("value").unwrap_or(&Value::Null);
+    match op_type {
+        "OnWatchlist" | "NotOnWatchlist" => Err(ClickHouseError::BadQuery(
+            "A watchlist is matched only in a search of security events.".to_string(),
+        )),
+        BOUND_WATCHLIST_OP_TYPE => {
+            let negated = obj.get("negated").and_then(Value::as_bool).unwrap_or(false);
+            if !negated {
+                key.push_is_listed(stmt);
+            }
+            stmt.push_sql(" AND ");
+            append_bound_watchlist(stmt, &key.value(), obj, false);
+            Ok(())
+        }
+        "IsNull" => {
+            stmt.push_sql(" AND ((NOT ");
+            stmt.append(&key.is_present());
+            stmt.push_sql(") OR ");
+            stmt.append(&key.value());
+            stmt.push_sql(" = '')");
+            Ok(())
+        }
+        "NotNull" => {
+            key.push_is_listed(stmt);
+            stmt.push_sql(" AND ");
+            stmt.append(&key.is_present());
+            stmt.push_sql(" AND ");
+            stmt.append(&key.value());
+            stmt.push_sql(" != ''");
+            Ok(())
+        }
+        "Search" | "StartsWith" | "EndsWith" | "NotContains" => {
+            append_map_text_search(stmt, key, op_type, raw_val)
+        }
+        "Wildcard" | "NotWildcard" => {
+            append_map_wildcard(stmt, key, op_type == "NotWildcard", raw_val)
+        }
+        "EqualTo" | "NotEqual" | "EqualToOrNull" | "NotEqualOrNull" => {
+            append_map_equality(stmt, key, op_type, raw_val)
+        }
+        "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" | "InBetween" => {
+            append_map_numeric_operator(stmt, key, op_type, obj)
+        }
+        "Includes" | "IncludesNone" | "IncludesNoneOrNull" => {
+            append_map_membership(stmt, key, op_type, raw_val)
+        }
+        // Any other operator is refused. Node compares the
+        // key's value with its text, '[object Object]' for a
+        // list, so it quietly matches nothing.
+        other => Err(ClickHouseError::BadQuery(format!(
+            "Unsupported query operator {other} on map key: {}",
+            key.key
+        ))),
     }
-}
-
-fn append_map_subscript(
-    stmt: &mut Statement,
-    col_key: &str,
-    map_key: &str,
-    table_alias: Option<&str>,
-) {
-    stmt.push_column_ref(col_key, table_alias);
-    stmt.push_sql("[");
-    stmt.push_text_param(map_key, ParamOptions::plain());
-    stmt.push_sql("]");
 }
 
 fn append_map_text_search(
     stmt: &mut Statement,
-    col_key: &str,
-    map_key: &str,
+    key: &MapKey<'_>,
     op_type: &str,
     raw_val: &Value,
-    table_alias: Option<&str>,
 ) -> Result<(), ClickHouseError> {
     let raw_text = wire_value_to_string(raw_val)?;
     let escaped = escape_ilike_pattern(&raw_text);
@@ -1081,29 +973,22 @@ fn append_map_text_search(
     } else {
         ParamOptions::plain()
     };
+    let mut matches = Statement::from_sql("v ILIKE ");
+    matches.push_text_param(&pattern, opts);
     stmt.push_sql(if op_type == "NotContains" {
-        " AND NOT arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
+        " AND NOT "
     } else {
-        " AND arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
+        " AND "
     });
-    stmt.push_text_param(map_key, ParamOptions::plain());
-    stmt.push_sql(") AND v ILIKE ");
-    stmt.push_text_param(&pattern, opts);
-    stmt.push_sql(", mapKeys(");
-    stmt.push_column_ref(col_key, table_alias);
-    stmt.push_sql("), mapValues(");
-    stmt.push_column_ref(col_key, table_alias);
-    stmt.push_sql("))");
+    stmt.append(&key.holds(&matches));
     Ok(())
 }
 
 fn append_map_wildcard(
     stmt: &mut Statement,
-    col_key: &str,
-    map_key: &str,
+    key: &MapKey<'_>,
     negated: bool,
     raw_val: &Value,
-    table_alias: Option<&str>,
 ) -> Result<(), ClickHouseError> {
     let globs = extract_glob_texts(raw_val)?;
     if globs.is_empty() {
@@ -1116,65 +1001,37 @@ fn append_map_wildcard(
     }
     let keep = any_kept_out_of_plan(&globs);
     let patterns: Vec<String> = globs.iter().map(|g| glob_to_like_pattern(g)).collect();
-    stmt.push_sql(if negated {
-        " AND NOT arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
-    } else {
-        " AND arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
-    });
-    stmt.push_text_param(map_key, ParamOptions::plain());
-    stmt.push_sql(") AND (");
+    let mut matches = Statement::from_sql("(");
     for (idx, pat) in patterns.iter().enumerate() {
         if idx > 0 {
-            stmt.push_sql(" OR ");
+            matches.push_sql(" OR ");
         }
-        stmt.push_sql("v ILIKE ");
+        matches.push_sql("v ILIKE ");
         let opts = if keep || is_kept_out_of_plan(pat) {
             ParamOptions::keep_out_of_plan()
         } else {
             ParamOptions::plain()
         };
-        stmt.push_text_param(pat, opts);
+        matches.push_text_param(pat, opts);
     }
-    stmt.push_sql("), mapKeys(");
-    stmt.push_column_ref(col_key, table_alias);
-    stmt.push_sql("), mapValues(");
-    stmt.push_column_ref(col_key, table_alias);
-    stmt.push_sql("))");
+    matches.push_sql(")");
+    stmt.push_sql(if negated { " AND NOT " } else { " AND " });
+    stmt.append(&key.holds(&matches));
     Ok(())
 }
 
 fn append_map_equality(
     stmt: &mut Statement,
-    col_key: &str,
-    map_key: &str,
+    key: &MapKey<'_>,
     op_type: &str,
     raw_val: &Value,
-    has_attribute_keys: bool,
-    table_alias: Option<&str>,
 ) -> Result<(), ClickHouseError> {
     let val = wire_value_to_string(raw_val)?;
     match op_type {
-        "EqualTo" => {
-            append_map_key_prefilter(
-                stmt,
-                map_key,
-                has_attribute_keys,
-                val.is_empty(),
-                table_alias,
-            );
-            stmt.push_sql(" AND ");
-            append_map_subscript(stmt, col_key, map_key, table_alias);
-            if is_kept_out_of_plan(&val) {
-                stmt.push_sql(" IN ");
-                stmt.push_hex_set_param(&[val]);
-            } else {
-                stmt.push_sql(" = ");
-                stmt.push_text_param(&val, ParamOptions::plain());
-            }
-        }
+        "EqualTo" => append_map_is(stmt, key, val),
         "NotEqual" => {
             stmt.push_sql(" AND ");
-            append_map_subscript(stmt, col_key, map_key, table_alias);
+            stmt.append(&key.value());
             stmt.push_sql(" != ");
             stmt.push_text_param(
                 &val,
@@ -1191,12 +1048,10 @@ fn append_map_equality(
             } else {
                 "!="
             };
-            stmt.push_sql(" AND (NOT mapContains(");
-            stmt.push_column_ref(col_key, table_alias);
-            stmt.push_sql(", ");
-            stmt.push_text_param(map_key, ParamOptions::plain());
-            stmt.push_sql(") OR ");
-            append_map_subscript(stmt, col_key, map_key, table_alias);
+            stmt.push_sql(" AND (NOT ");
+            stmt.append(&key.is_present());
+            stmt.push_sql(" OR ");
+            stmt.append(&key.value());
             stmt.push_sql(&format!(" {sym} "));
             stmt.push_text_param(&val, ParamOptions::plain());
             stmt.push_sql(")");
@@ -1224,38 +1079,18 @@ struct ColumnRangeOp<'a> {
     table_alias: Option<&'a str>,
 }
 
-struct MapOperatorEntry<'a> {
-    col: &'a ChColumnDescriptor,
-    map_key: &'a str,
-    op_type: &'a str,
-    obj: &'a Map<String, Value>,
-    has_attribute_keys: bool,
-    table_alias: Option<&'a str>,
-}
-
-struct MapNumericOperator<'a> {
-    col_key: &'a str,
-    map_key: &'a str,
-    op_type: &'a str,
-    raw_val: &'a Value,
-    obj: &'a Map<String, Value>,
-    has_attribute_keys: bool,
-    table_alias: Option<&'a str>,
-}
-
 fn append_map_numeric_operator(
     stmt: &mut Statement,
-    op: MapNumericOperator<'_>,
+    key: &MapKey<'_>,
+    op_type: &str,
+    obj: &Map<String, Value>,
 ) -> Result<(), ClickHouseError> {
-    let MapNumericOperator {
-        col_key,
-        map_key,
-        op_type,
-        raw_val,
-        obj,
-        has_attribute_keys,
-        table_alias,
-    } = op;
+    let push_compared = |stmt: &mut Statement, sym: &str, threshold: f64| {
+        stmt.push_sql(" AND toFloat64OrNull(");
+        stmt.append(&key.value());
+        stmt.push_sql(&format!(") {sym} "));
+        stmt.push_param(ChParamType::Double, threshold.to_string());
+    };
     // InBetween and the OrNull forms are read as their
     // names say. Node has no branch for them on a map key:
     // it compares the key's value with the operator's text
@@ -1269,18 +1104,11 @@ fn append_map_numeric_operator(
             .get("includesEnd")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let end_op = if includes_end { "<=" } else { "<" };
-        let start_num = wire_value_to_f64(start_v, map_key)?;
-        let end_num = wire_value_to_f64(end_v, map_key)?;
-        append_map_key_prefilter(stmt, map_key, has_attribute_keys, false, table_alias);
-        stmt.push_sql(" AND toFloat64OrNull(");
-        append_map_subscript(stmt, col_key, map_key, table_alias);
-        stmt.push_sql(") >= ");
-        stmt.push_param(ChParamType::Double, start_num.to_string());
-        stmt.push_sql(" AND toFloat64OrNull(");
-        append_map_subscript(stmt, col_key, map_key, table_alias);
-        stmt.push_sql(&format!(") {end_op} "));
-        stmt.push_param(ChParamType::Double, end_num.to_string());
+        let start_num = wire_value_to_f64(start_v, key.key)?;
+        let end_num = wire_value_to_f64(end_v, key.key)?;
+        key.push_is_listed(stmt);
+        push_compared(stmt, ">=", start_num);
+        push_compared(stmt, if includes_end { "<=" } else { "<" }, end_num);
         return Ok(());
     }
     // A threshold that is no number is refused, as
@@ -1293,23 +1121,17 @@ fn append_map_numeric_operator(
         "LessThan" => "<",
         _ => "<=",
     };
-    let num = wire_value_to_f64(raw_val, map_key)?;
-    append_map_key_prefilter(stmt, map_key, has_attribute_keys, false, table_alias);
-    stmt.push_sql(" AND toFloat64OrNull(");
-    append_map_subscript(stmt, col_key, map_key, table_alias);
-    stmt.push_sql(&format!(") {sym} "));
-    stmt.push_param(ChParamType::Double, num.to_string());
+    let num = wire_value_to_f64(obj.get("value").unwrap_or(&Value::Null), key.key)?;
+    key.push_is_listed(stmt);
+    push_compared(stmt, sym, num);
     Ok(())
 }
 
 fn append_map_membership(
     stmt: &mut Statement,
-    col_key: &str,
-    map_key: &str,
+    key: &MapKey<'_>,
     op_type: &str,
     raw_val: &Value,
-    has_attribute_keys: bool,
-    table_alias: Option<&str>,
 ) -> Result<(), ClickHouseError> {
     let vals = extract_string_list(raw_val)?;
     if vals.is_empty() {
@@ -1320,31 +1142,23 @@ fn append_map_membership(
             // "is none of": a row without the attribute reads
             // '' and passes, as in Node.
             stmt.push_sql(" AND ");
-            append_map_subscript(stmt, col_key, map_key, table_alias);
+            stmt.append(&key.value());
             stmt.push_sql(" NOT IN ");
             stmt.push_text_in_list(&vals, false);
         }
         "IncludesNoneOrNull" => {
-            stmt.push_sql(" AND (NOT mapContains(");
-            stmt.push_column_ref(col_key, table_alias);
-            stmt.push_sql(", ");
-            stmt.push_text_param(map_key, ParamOptions::plain());
-            stmt.push_sql(") OR ");
-            append_map_subscript(stmt, col_key, map_key, table_alias);
+            stmt.push_sql(" AND (NOT ");
+            stmt.append(&key.is_present());
+            stmt.push_sql(" OR ");
+            stmt.append(&key.value());
             stmt.push_sql(" NOT IN ");
             stmt.push_text_in_list(&vals, false);
             stmt.push_sql(")");
         }
         "Includes" => {
-            append_map_key_prefilter(
-                stmt,
-                map_key,
-                has_attribute_keys,
-                vals.iter().any(String::is_empty),
-                table_alias,
-            );
+            key.push_may_be_one_of(stmt, &vals);
             stmt.push_sql(" AND ");
-            append_map_subscript(stmt, col_key, map_key, table_alias);
+            stmt.append(&key.value());
             stmt.push_sql(" IN ");
             stmt.push_text_in_list(&vals, any_kept_out_of_plan(&vals));
         }

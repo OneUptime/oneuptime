@@ -53,6 +53,8 @@ flowchart TB
 
 Un `key:value` suelto cuya clave no es un campo conocido se trata como atributo, así que `k8s.pod:api-0` y `@k8s.pod:api-0` significan lo mismo. El prefijo `@` siempre significa «buscar en los atributos», con una excepción: en el explorador de excepciones, `@type:`, `@service:`, `@env:` y `@class:` siguen filtrando esos campos.
 
+Un atributo que la fila no tiene por sí misma se lee de su recurso, donde OpenTelemetry pone `service.name` y `host.name`. Así, `@service.name:checkout` y `@resource.service.name:checkout` encuentran lo que envió el servicio `checkout`.
+
 El texto que simplemente contiene dos puntos sigue siendo texto: `https://example.com` y `12:30` se buscan como palabras, no se leen como filtros.
 
 ## Coincidencia de valores

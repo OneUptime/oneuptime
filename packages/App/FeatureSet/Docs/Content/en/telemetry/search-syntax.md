@@ -53,6 +53,8 @@ flowchart TB
 
 A bare `key:value` whose key is not a known field is treated as an attribute, so `k8s.pod:api-0` and `@k8s.pod:api-0` mean the same thing. Prefixing with `@` always means "look in the attributes", with one exception: on the Exceptions explorer, `@type:`, `@service:`, `@env:` and `@class:` still filter those fields.
 
+An attribute that a row does not have itself is read from its resource, where OpenTelemetry puts `service.name` and `host.name`. So `@service.name:checkout` and `@resource.service.name:checkout` both find what the `checkout` service sent.
+
 Text that merely happens to contain a colon stays text — `https://example.com` and `12:30` are searched for as words, not read as filters.
 
 ## Matching values

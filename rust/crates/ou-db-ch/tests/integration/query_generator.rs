@@ -378,11 +378,39 @@ fn map_attributes_json_columns_and_attribute_prefilters() -> Result<(), Box<dyn 
     let sql = &res.statement.sql;
     assert!(sql.contains("empty("));
     assert!(sql.contains("hasAny("));
-    assert!(sql.contains("arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("));
+    assert!(sql.contains("arrayExists((k, v) -> (lowerUTF8(k) = lowerUTF8("));
     assert!(sql.contains("mapKeys("));
     assert!(sql.contains("mapValues("));
     assert!(sql.contains("toFloat64OrNull("));
     assert!(sql.contains("NOT mapContains("));
+
+    // A value is looked up in the index of the values also where it may be the row's own or its
+    // resource's. A key of the resource is one key, compared as it is.
+    let exact = |key: &str, value: Value| {
+        let query = as_map(json!({ "attributes": { key: value } }))?;
+        let sql = gen.to_where_statement(&query, None)?.sql;
+        Ok::<_, Box<dyn std::error::Error>>(sql)
+    };
+    let either = exact("service.name", json!("checkout"))?;
+    assert!(either.contains(" AND indexHint(has(mapValues("), "{either}");
+    assert!(either.contains(" AND if(mapContains("), "{either}");
+    let several = json!({"_type": "Includes", "value": ["checkout", "payments"]});
+    let either = exact("service.name", several.clone())?;
+    assert!(
+        either.contains(" AND indexHint(hasAny(mapValues("),
+        "{either}"
+    );
+    // One without the attribute reads as '', which no index holds.
+    let or_none = json!({"_type": "Includes", "value": ["checkout", ""]});
+    for (key, value) in [
+        ("resource.service.name", json!("checkout")),
+        ("resource.service.name", several),
+        ("service.name", or_none),
+        ("service.name", json!("")),
+    ] {
+        let sql = exact(key, value)?;
+        assert!(!sql.contains("indexHint("), "{sql}");
+    }
 
     // Standalone AttributeFilterStatement & AttributeKeyPrefilter helpers
     let mut s = Statement::from_sql("SELECT _id FROM LogItemV3 WHERE 1=1");

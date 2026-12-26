@@ -53,6 +53,8 @@ flowchart TB
 
 Ein bloßes `key:value`, dessen Schlüssel kein bekanntes Feld ist, wird als Attribut behandelt; `k8s.pod:api-0` und `@k8s.pod:api-0` bedeuten also dasselbe. Ein vorangestelltes `@` bedeutet immer „in den Attributen suchen“, mit einer Ausnahme: Im Ausnahmen-Explorer filtern `@type:`, `@service:`, `@env:` und `@class:` weiterhin diese Felder.
 
+Ein Attribut, das eine Zeile nicht selbst hat, wird aus ihrer Ressource gelesen, wo OpenTelemetry `service.name` und `host.name` ablegt. `@service.name:checkout` und `@resource.service.name:checkout` finden also beide, was der Dienst `checkout` gesendet hat.
+
 Text, der nur zufällig einen Doppelpunkt enthält, bleibt Text – `https://example.com` und `12:30` werden als Wörter gesucht, nicht als Filter gelesen.
 
 ## Werte abgleichen
