@@ -830,6 +830,8 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
         json_map(json!({ "_id": host_id, "projectId": project_id, "name": "checkout-1" })),
         false,
     );
+    let team = json_map(json!({ "name": "On call" }));
+    models.seed_record("Team", &project_id, &team_id, team, false);
     models.seed_record(
         "Incident",
         &project_id,

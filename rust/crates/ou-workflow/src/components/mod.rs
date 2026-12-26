@@ -19,7 +19,7 @@ use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -369,6 +369,34 @@ pub struct CalledAnyOf<'a> {
     pub lists: &'a [&'a str],
 }
 
+/// The members of a project among the people named by ID or email address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedMembers {
+    /// Their user IDs, each once, in the order they were named.
+    pub user_ids: Vec<String>,
+    /// The IDs and addresses that are no member's, as they were named.
+    pub unknown: Vec<String>,
+}
+
+impl NamedMembers {
+    /// Those of `named` whose user ID `member` answers, given the ID or the address.
+    pub(crate) fn among<'a>(
+        named: impl Iterator<Item = &'a String>,
+        member: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let mut members = Self::default();
+        let mut seen = BTreeSet::new();
+        for name in named {
+            match member(name) {
+                Some(id) if seen.insert(id.clone()) => members.user_ids.push(id),
+                Some(_) => {}
+                None => members.unknown.push(name.clone()),
+            }
+        }
+        members
+    }
+}
+
 /// What a store that keeps no files says when it is asked for some: never that there are none.
 fn no_files_stored() -> WorkflowError {
     WorkflowError::Internal("The files of records are not stored here.".to_string())
@@ -515,15 +543,18 @@ pub trait BaseModelStore: Send + Sync + Debug {
         Ok(updated)
     }
 
-    /// Resolves project-member user IDs from candidate user UUIDs and email addresses
-    /// (used by `Create One` `ownerUsers` and `Page Users`).
+    /// The project's members among the people with these user IDs and email addresses: the
+    /// owners a Create One step names, and whom a Page Users step pages.
     async fn resolve_project_member_user_ids(
         &self,
         _project_id: &str,
         user_ids: &[String],
-        _emails: &[String],
-    ) -> Result<Vec<String>, WorkflowError> {
-        Ok(user_ids.to_vec())
+        emails: &[String],
+    ) -> Result<NamedMembers, WorkflowError> {
+        Ok(NamedMembers {
+            user_ids: user_ids.to_vec(),
+            unknown: emails.to_vec(),
+        })
     }
 
     /// The pictures the Markdown of `table`'s record `record_id` shows, as the run's caller may

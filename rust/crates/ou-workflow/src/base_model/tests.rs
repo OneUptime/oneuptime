@@ -1,8 +1,10 @@
 //! Expected values are what Node's steps and triggers do with the same
 //! arguments, run against a database holding the same records.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use super::*;
-use crate::components::InMemoryBaseModelStore;
+use crate::components::{InMemoryBaseModelStore, NamedMembers};
 use async_trait::async_trait;
 use ou_db_pg::left_undone::tell;
 
@@ -152,10 +154,11 @@ async fn rows(store: &dyn BaseModelStore) -> Result<Vec<Value>, WorkflowError> {
 }
 
 /// A store that fails whatever it is asked to do, but a delete when `deletes` says how many
-/// records it takes.
+/// records it takes, and a create when `created` counts them.
 #[derive(Debug, Default)]
 struct BrokenStore {
     deletes: Option<usize>,
+    created: Option<AtomicU32>,
 }
 
 fn broken() -> WorkflowError {
@@ -174,6 +177,17 @@ impl BaseModelStore for BrokenStore {
         _: &RunPrincipal,
         _: Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
+        let created = self.created.as_ref().ok_or_else(broken)?;
+        let count = created.fetch_add(1, Relaxed) + 1;
+        Ok(json!({ "_id": uid(count) }))
+    }
+
+    async fn resolve_project_member_user_ids(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &[String],
+    ) -> Result<NamedMembers, WorkflowError> {
         Err(broken())
     }
 
@@ -661,7 +675,10 @@ async fn a_step_takes_its_error_output_when_the_store_fails() {
 /// by Success.
 #[tokio::test]
 async fn a_delete_whose_kept_records_cannot_be_counted_is_a_delete_all_the_same() {
-    let store = BrokenStore { deletes: Some(4) };
+    let store = BrokenStore {
+        deletes: Some(4),
+        ..BrokenStore::default()
+    };
     for action in ["delete-one", "delete-many"] {
         let query = json!({ "query": { "monitorId": uid(7) } });
         let (outcome, logs) = run_on(&store, "MonitorStatusTimeline", action, query).await;
@@ -1205,6 +1222,114 @@ fn columns_are_listed_in_javascript_s_locale_order() {
         names,
         ["_id", "2", "a", "A", "a_", "a1", "ab", "aB", "b", "B"]
     );
+}
+
+/// The members and the teams that Owner Users and Owner Teams name own the record, in whatever
+/// shape an earlier step gives them. The run's log names the others (#18662).
+#[tokio::test]
+async fn a_record_has_the_owners_named_and_the_log_names_who_is_left_out(
+) -> Result<(), WorkflowError> {
+    let store = InMemoryBaseModelStore::default();
+    for (n, project, email) in [
+        (1, PROJECT, "ada@example.com"),
+        (2, PROJECT, "grace@example.com"),
+        (3, OTHER_PROJECT, "alan@example.com"),
+    ] {
+        let user = object(json!({ "email": email }));
+        store.seed_record("User", project, &uid(n), user, false);
+    }
+    for (n, project) in [(11, PROJECT), (12, OTHER_PROJECT)] {
+        let team = object(json!({ "name": "On call" }));
+        store.seed_record("Team", project, &uid(n), team, false);
+    }
+
+    let args = json!({
+        "json": { "title": "The lift is stuck" },
+        "ownerUsers": [
+            typed("ObjectID", &uid(1)),
+            "Grace@Example.com nobody@example.com ada@example.com",
+            { "_id": uid(3) },
+            "Ada"
+        ],
+        "ownerTeams": format!("{}; {}", uid(12), uid(11))
+    });
+    let (outcome, logs) = run_on(&store, "Alert", "create-one", args).await;
+    assert_eq!(outcome["port"], "success", "{logs:?}");
+    assert_eq!(
+        logs,
+        [
+            "Owner Users also held \"Ada\", which is not a user's ID or email address: left out."
+                .to_string(),
+            format!(
+                "Owner Users: no member of this project has the ID or email address \"{}\", \"nobody@example.com\": left out.",
+                uid(3)
+            ),
+            format!(
+                "Owner Teams: no team of this project has the ID \"{}\": left out.",
+                uid(12)
+            ),
+        ]
+    );
+    for (table, column, owners) in [
+        ("AlertOwnerUser", "userId", vec![uid(1), uid(2)]),
+        ("AlertOwnerTeam", "teamId", vec![uid(11)]),
+    ] {
+        let rows = store
+            .find_many(table, &principal(PROJECT), &Map::new(), None, usize::MAX)
+            .await?;
+        let mut held: Vec<&str> = rows.iter().filter_map(|row| row[column].as_str()).collect();
+        held.sort_unstable();
+        assert_eq!(held, owners, "{table}");
+    }
+
+    // Fifty are looked up, and each of them that is not there is named.
+    let teams: Vec<String> = (100..152).map(uid).collect();
+    let args = json!({ "json": { "title": "The lift is stuck" }, "ownerTeams": teams });
+    let (_, logs) = run_on(&store, "Alert", "create-one", args).await;
+    let named: Vec<String> = teams[..50].iter().map(|id| format!("\"{id}\"")).collect();
+    assert_eq!(
+        logs,
+        [
+            "Owner Teams named 52: the first 50 are owners, the rest left out.".to_string(),
+            format!(
+                "Owner Teams: no team of this project has the ID {}: left out.",
+                named.join(", ")
+            ),
+        ]
+    );
+    Ok(())
+}
+
+/// Nobody can say whether the owners named are there: the step fails, and no record is created
+/// without them (#18662).
+#[tokio::test]
+async fn no_record_is_created_while_its_owners_cannot_be_looked_up() {
+    let store = BrokenStore {
+        created: Some(AtomicU32::new(0)),
+        ..BrokenStore::default()
+    };
+    let reason = "the database is down";
+    let record = json!({ "title": "The lift is stuck" });
+    for table in ["Incident", "Alert"] {
+        for (setting, owner) in [
+            ("ownerUsers", "ada@example.com".to_string()),
+            ("ownerTeams", uid(1)),
+        ] {
+            let args = json!({ "json": record, setting: owner });
+            let (outcome, logs) = run_on(&store, table, "create-one", args).await;
+            assert_eq!(outcome, error_port(reason), "{table}: {setting}");
+            assert_eq!(logs, failed_log(reason), "{table}: {setting}");
+        }
+    }
+    assert_eq!(
+        store.created.as_ref().map(|created| created.load(Relaxed)),
+        Some(0)
+    );
+
+    // One that names no owners asks for none.
+    let args = json!({ "json": record, "ownerUsers": "", "ownerTeams": [] });
+    let (outcome, _) = run_on(&store, "Incident", "create-one", args).await;
+    assert_eq!(outcome["port"], "success");
 }
 
 // ------------------------------------------------------------------
