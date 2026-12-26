@@ -254,6 +254,8 @@ A janela é móvel: cada execução que o projeto registra, manual ou por um gat
 
 O executor verifica o prazo antes e depois de cada bloco, e marca uma execução atrasada como **Tempo esgotado** assim que retoma o controle. Ele não consegue interromper um bloco no meio, então os blocos que esperam pela rede têm limites de tempo próprios: uma requisição de Generate Text with AI desiste depois de no máximo 60 segundos, e uma requisição de token OAuth 2.0 depois de 20. Uma espera em um bloco **Pausa** não conta para o tempo de uma execução: a execução é deixada de lado e recebe 2 minutos novos ao acordar.
 
+Um bloco **Executar JavaScript personalizado** pode usar até 128 MB de memória. Um script que precisa de mais de 2 MB pega o restante do que o servidor tem para todos os scripts, 512 MB. Quando outros scripts a estão usando, ele espera até que terminem. A espera não conta para os 5 segundos do bloco, mas conta para os 2 minutos da execução.
+
 ## Limite para chamar outros workflows
 
 O componente **Executar outro fluxo de trabalho** permite que um workflow inicie outro. Para evitar loops em que o workflow A inicia o B, que inicia o A de novo, uma cadeia de workflows que se iniciam uns aos outros é recusada quando voltaria a um workflow que já está nela, ou passaria de 10 workflows de profundidade. O bloco **Executar outro fluxo de trabalho** então toma a saída **Erro**, e o erro mostra a cadeia.
