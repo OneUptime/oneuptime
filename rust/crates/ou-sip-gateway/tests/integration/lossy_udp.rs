@@ -26,14 +26,14 @@ use crate::common::telephone_system::Way::{FromGateway, ToGateway};
 use crate::common::telephone_system::{branch, Fate, Phone, TelephoneSystem, TIMERS};
 use crate::common::{eventually, port_of, post_json, udp, HttpRecorder, TestError, TestResult};
 
-fn voice() -> Arc<TtsEngine> {
+pub(super) fn voice() -> Arc<TtsEngine> {
     Arc::new(TtsEngine::new(TtsEngineConfig {
         engine_preference: TtsPreference::Only(TtsBackendKind::Synthetic),
         ..TtsEngineConfig::default()
     }))
 }
 
-fn client(system: &TelephoneSystem) -> SipClient {
+pub(super) fn client(system: &TelephoneSystem) -> SipClient {
     SipClient::new(system.endpoint(), voice())
 }
 
@@ -91,7 +91,7 @@ async fn times_in_all(system: &TelephoneSystem, kind: &str) -> Result<usize, Tes
 }
 
 /// Whether all of `messages` are one and the same.
-fn is_repeated(messages: &[SipMessage]) -> bool {
+pub(super) fn is_repeated(messages: &[SipMessage]) -> bool {
     messages.windows(2).all(|pair| pair[0] == pair[1])
 }
 
@@ -313,7 +313,7 @@ async fn a_registration_and_a_check_of_the_telephone_system_outlast_a_lost_messa
 
 /// A gateway that answers the callers `system` brings it and asks `oneuptime` what to do with
 /// them, and where it is. It has one port for the sound when `port` names it.
-async fn answering(
+pub(super) async fn answering(
     system: &TelephoneSystem,
     oneuptime: &HttpRecorder,
     port: Option<u16>,
@@ -340,7 +340,7 @@ async fn answering(
 }
 
 /// OneUptime, which has each caller put through to somebody.
-async fn puts_through() -> Result<HttpRecorder, TestError> {
+pub(super) async fn puts_through() -> Result<HttpRecorder, TestError> {
     let oneuptime = HttpRecorder::start().await?;
     oneuptime.respond_with(|_, _| {
         json!([{"action": "dial", "to": "5001", "timeoutSeconds": 20}]).to_string()

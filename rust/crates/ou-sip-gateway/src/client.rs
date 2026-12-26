@@ -15,7 +15,7 @@ use std::time::Duration;
 use rand::RngCore;
 use serde::Serialize;
 use tokio::sync::watch;
-use tokio::time::{sleep, Instant};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -38,6 +38,9 @@ const WAITS_FOR_A_PORT: Duration = Duration::from_secs(60);
 
 /// The same for a call that brings a caller, who is on the line already, to somebody.
 const WAITS_WITH_A_CALLER: Duration = Duration::from_secs(5);
+
+/// For how long a call that pages somebody stays on hold.
+const STAYS_ON_HOLD_FOR: Duration = Duration::from_secs(120);
 
 /// `z9hG4bK` and 8 random bytes in hex: a Via branch.
 pub(crate) fn random_branch() -> String {
@@ -506,7 +509,8 @@ impl SipClient {
             for _ in 0..js::loop_count(js::max(1.0, input.repeat_count.unwrap_or(1.0))) {
                 rtp.stream_pcm16_audio(&pcm_audio, input.frame_interval_ms)
                     .await?;
-                sleep(in_ms(input.dtmf_timeout_ms.unwrap_or(8_000.0))).await;
+                rtp.listens_for(in_ms(input.dtmf_timeout_ms.unwrap_or(8_000.0)))
+                    .await;
             }
             Ok::<_, GatewayError>(())
         };
@@ -515,6 +519,9 @@ impl SipClient {
             spoken = speech => spoken?,
             _ = pressed.wait_for(Option::is_some) => {}
             () = leg.hung_up() => {}
+            () = rtp.is_held_for(STAYS_ON_HOLD_FOR) => {
+                tracing::warn!("Call {call_id} is ended: it was on hold for {} seconds", STAYS_ON_HOLD_FOR.as_secs());
+            }
         }
         let dtmf_digit = pressed.borrow().map(String::from);
         if let (Some(digit), Some(on_dtmf)) = (dtmf_digit.as_ref(), input.on_dtmf.as_ref()) {

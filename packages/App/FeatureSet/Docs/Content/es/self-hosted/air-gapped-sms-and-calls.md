@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > Cada llamada usa dos puertos del rango de audio, así que el rango predeterminado (de 10000 a 10200) alcanza para 101 llamadas a la vez. Cuando se llama a más personas al mismo tiempo, la siguiente llamada espera un puerto hasta un minuto. Después usa cualquier otro puerto libre, y un cortafuegos que solo deja pasar el rango puede dejar la llamada sin sonido. Para ampliar el rango, configura `sipVoiceGateway.rtp.portMin` y `sipVoiceGateway.rtp.portMax`, o `SIP_RTP_PORT_MIN` y `SIP_RTP_PORT_MAX` en `config.env`.
 
+> [!IMPORTANT]
+> Solo tu PBX necesita llegar a los puertos de audio (de 10000 a 10200). Haz que tu cortafuegos los deje pasar solo para su dirección, y para las de tus teléfonos si la PBX hace que envíen el sonido directamente (direct media). La pasarela acepta sonido y teclas solo desde la dirección que la PBX indica para una llamada. Detrás de una traducción de direcciones (NAT), aprende la dirección real una sola vez, al principio de la llamada. Cuando descarta otra cosa, lo dice en su registro, una vez por llamada. Si tu PBX puede cifrar el sonido, configura `SIP_SRTP_MODE=required` en `config.env`, o `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Instalar voces neuronales Piper sin conexión
 
 La imagen de contenedor incluye tanto el binario neuronal **Piper ONNX** (`piper`) como **eSpeak-NG** sin descargas en tiempo de ejecución, de modo que las llamadas de voz funcionan sin conexión desde el primer momento. Para cambiar de eSpeak-NG a voces neuronales multilingües naturales (por ejemplo francés `fr_FR`, alemán `de_DE` o inglés `en_US`), coloque los archivos emparejados `.onnx` y `.onnx.json` en `/voices`:

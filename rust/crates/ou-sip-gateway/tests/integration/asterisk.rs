@@ -12,6 +12,9 @@
 //! - An inbound call Asterisk places to the gateway: the Incoming Call
 //!   Policy webhook is asked, the greeting is spoken, the first responder is
 //!   busy, the second answers and is bridged to the caller.
+//! - A page and an inbound call that go on for longer than 40 seconds, with
+//!   Asterisk's default for direct media: once two phones talk, it has them
+//!   send each other their sound directly.
 //! - The trunk's registration with Asterisk's registrar, the control API's
 //!   OPTIONS check, and the registration taken back on stop.
 //!
@@ -49,6 +52,10 @@ use ou_sip_gateway::verify_gateway_signature;
 const SECRET: &str = "asterisk-e2e-gateway-secret";
 const PBX_USER: &str = "oneuptime";
 const PBX_PASSWORD: &str = "pbx-secret";
+/// One whose calls Asterisk connects as it does by default: with direct media.
+const DIRECT_USER: &str = "oneuptime-direct";
+/// Asterisk stays in between, and sends its sound to where it hears the gateway.
+const THROUGH_ASTERISK: &str = "direct_media = no\nrtp_symmetric = yes\n";
 /// The synthetic voice's tone, and Milliwatt's.
 const VOICE_HZ: f64 = 440.0;
 const MILLIWATT_HZ: f64 = 1004.0;
@@ -164,6 +171,7 @@ const MODULES: &[&str] = &[
     "func_timeout.so",
     "res_clioriginate.so",
     "bridge_simple.so",
+    "bridge_native_rtp.so",
 ];
 
 /// Asterisk, running with a configuration of the test's own.
@@ -251,7 +259,7 @@ impl Asterisk {
             format!(
                 "[{name}]\ntype = endpoint\ncontext = from-oneuptime\ndisallow = all\n\
                  allow = ulaw,alaw\nauth = {name}-auth\nidentify_by = username,auth_username\n\
-                 direct_media = no\nrtp_symmetric = yes\n{extra}\n\
+                 {extra}\n\
                  [{name}-auth]\ntype = auth\nauth_type = userpass\nusername = {name}\n\
                  password = {PBX_PASSWORD}\n\n"
             )
@@ -267,21 +275,39 @@ impl Asterisk {
         );
         pjsip.push_str(&endpoint(
             PBX_USER,
-            "dtmf_mode = rfc4733\naors = oneuptime\n",
+            &format!("{THROUGH_ASTERISK}dtmf_mode = rfc4733\naors = oneuptime\n"),
         ));
         pjsip.push_str("[oneuptime]\ntype = aor\nmax_contacts = 5\nremove_existing = yes\n\n");
-        pjsip.push_str(&endpoint("oneuptime-inband", "dtmf_mode = inband\n"));
+        pjsip.push_str(&endpoint(
+            "oneuptime-inband",
+            &format!("{THROUGH_ASTERISK}dtmf_mode = inband\n"),
+        ));
+        pjsip.push_str(&endpoint(DIRECT_USER, "dtmf_mode = rfc4733\n"));
         pjsip.push_str(&endpoint(
             "oneuptime-srtp",
-            "dtmf_mode = rfc4733\nmedia_encryption = sdes\nmedia_encryption_optimistic = no\n",
+            &format!(
+                "{THROUGH_ASTERISK}dtmf_mode = rfc4733\nmedia_encryption = sdes\n\
+                 media_encryption_optimistic = no\n"
+            ),
+        ));
+        // Phones, which are Asterisk's own: whatever they are called with or call comes back to it.
+        pjsip.push_str(&format!(
+            "[phone]\ntype = endpoint\ncontext = phones\ndisallow = all\nallow = ulaw,alaw\n\
+             dtmf_mode = rfc4733\nidentify_by = username\nfrom_user = phone\naors = phone\n\n\
+             [phone]\ntype = aor\ncontact = sip:127.0.0.1:{udp}\n\n"
         ));
         if let Some(port) = gateway_inbound_port {
-            pjsip.push_str(&format!(
-                "[gateway-in]\ntype = endpoint\ncontext = from-gateway-in\ndisallow = all\n\
-                 allow = ulaw\ndtmf_mode = rfc4733\naors = gateway-in\n\
-                 from_user = +19998887777\ndirect_media = no\n\n\
-                 [gateway-in]\ntype = aor\ncontact = sip:+14155550100@127.0.0.1:{port}\n\n"
-            ));
+            for (name, media) in [
+                ("gateway-in", "direct_media = no\n"),
+                ("gateway-direct", ""),
+            ] {
+                pjsip.push_str(&format!(
+                    "[{name}]\ntype = endpoint\ncontext = from-gateway-in\ndisallow = all\n\
+                     allow = ulaw\ndtmf_mode = rfc4733\naors = {name}\n\
+                     from_user = +19998887777\n{media}\n\
+                     [{name}]\ntype = aor\ncontact = sip:+14155550100@127.0.0.1:{port}\n\n"
+                ));
+            }
         }
         std::fs::write(etc.join("pjsip.conf"), pjsip)?;
 
@@ -303,6 +329,21 @@ impl Asterisk {
                  same => n,Milliwatt()\n\
                  ; 2002: a responder who is busy.\n\
                  exten => 2002,1,Busy(5)\n\
+                 ; 3 and one of the numbers above: the same, at a phone.\n\
+                 exten => _3X.,1,Dial(PJSIP/${{EXTEN:1}}@phone)\n\
+                 \n\
+                 [phones]\n\
+                 ; Records once Asterisk is out of the way: a recording that it began before the\n\
+                 ; two sides send to each other can stay as short as it was then.\n\
+                 exten => _100X,1,Answer()\n \
+                 same => n,Wait(0.5)\n \
+                 same => n,Goto(from-oneuptime,${{EXTEN}},1)\n\
+                 ; 2003: a responder who talks for longer than 40 seconds.\n\
+                 exten => 2003,1,Answer()\n \
+                 same => n,Set(TIMEOUT(absolute)=45)\n \
+                 same => n,Milliwatt()\n\
+                 ; 4000: the on-call number.\n\
+                 exten => 4000,1,Dial(PJSIP/gateway-direct)\n\
                  \n\
                  [from-gateway-in]\n\
                  ; The caller: on the line, recording, until the gateway hangs up.\n\
@@ -367,9 +408,20 @@ impl Asterisk {
         }
     }
 
+    fn whole_log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("console.log")).unwrap_or_default()
+    }
+
+    /// Whether the gateway has answered `times` requests to have its sound elsewhere.
+    fn has_moved_the_sound(&self, times: usize) -> bool {
+        // What the gateway calls its sound when it answers a description.
+        let answers = self.whole_log().matches("s=OneUptime Inbound SIP").count();
+        answers >= times
+    }
+
     /// The end of its log.
     fn log(&self) -> String {
-        let log = std::fs::read_to_string(self.dir.path().join("console.log")).unwrap_or_default();
+        let log = self.whole_log();
         let lines: Vec<&str> = log.lines().collect();
         lines[lines.len().saturating_sub(200)..].join("\n")
     }
@@ -727,32 +779,7 @@ async fn an_inbound_call_from_asterisk_reaches_the_policy_and_is_bridged_to_the_
 
     let inbound_port = free_port()?;
     let asterisk = Asterisk::start(&install, &pki()?, Some(inbound_port)).await?;
-    let inbound = SipInboundServer::new(SipInboundServerConfig {
-        listen_host: Some("127.0.0.1".to_string()),
-        listen_port: inbound_port,
-        transport: SipInboundTransportMode::Udp,
-        local_ip: Some("127.0.0.1".to_string()),
-        allowed_ips: vec!["127.0.0.1".to_string()],
-        incoming_call_webhook_url: format!("{}/voice", hooks.base_url),
-        gateway_secret: Some(SECRET.to_string()),
-        // The responders are dialed through Asterisk.
-        outbound_sip: Some(SipEndpointConfig {
-            pbx_host: "127.0.0.1".to_string(),
-            pbx_port: f64::from(asterisk.udp),
-            transport: SipTransportKind::Udp,
-            username: Some(PBX_USER.to_string()),
-            password: Some(PBX_PASSWORD.to_string()),
-            ..SipEndpointConfig::default()
-        }),
-        rtp_port_min: None,
-        rtp_port_max: None,
-        srtp_mode: Some(SipSrtpMode::Off),
-        frame_interval_ms: None,
-        tts: Arc::new(TtsEngine::new(TtsEngineConfig {
-            engine_preference: synthetic(),
-            ..TtsEngineConfig::default()
-        })),
-    });
+    let inbound = inbound(&hooks, &asterisk, inbound_port, PBX_USER);
     inbound.start().await?;
 
     let originated = asterisk
@@ -815,6 +842,117 @@ async fn an_inbound_call_from_asterisk_reaches_the_policy_and_is_bridged_to_the_
     );
 
     inbound.stop().await;
+    asterisk.stop().await;
+    Ok(())
+}
+
+/// The gateway for incoming calls at `port`, which asks `hooks` what to do with a caller and dials
+/// through `asterisk` as `user`.
+fn inbound(hooks: &HttpRecorder, asterisk: &Asterisk, port: u16, user: &str) -> SipInboundServer {
+    SipInboundServer::new(SipInboundServerConfig {
+        listen_host: Some("127.0.0.1".to_string()),
+        listen_port: port,
+        transport: SipInboundTransportMode::Udp,
+        local_ip: Some("127.0.0.1".to_string()),
+        allowed_ips: vec!["127.0.0.1".to_string()],
+        incoming_call_webhook_url: format!("{}/voice", hooks.base_url),
+        gateway_secret: Some(SECRET.to_string()),
+        // The responders are dialed through Asterisk.
+        outbound_sip: Some(SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_string(),
+            pbx_port: f64::from(asterisk.udp),
+            transport: SipTransportKind::Udp,
+            username: Some(user.to_string()),
+            password: Some(PBX_PASSWORD.to_string()),
+            ..SipEndpointConfig::default()
+        }),
+        rtp_port_min: None,
+        rtp_port_max: None,
+        srtp_mode: Some(SipSrtpMode::Off),
+        frame_interval_ms: None,
+        tts: Arc::new(TtsEngine::new(TtsEngineConfig {
+            engine_preference: synthetic(),
+            ..TtsEngineConfig::default()
+        })),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_is_heard_and_answered_at_a_phone_asterisk_connects_directly() -> TestResult {
+    let Some(install) = install()? else {
+        return Ok(());
+    };
+    let asterisk = Asterisk::start(&install, &pki()?, None).await?;
+    let callbacks = HttpRecorder::start().await?;
+    let (server, url) = gateway().await?;
+    let sip = sip_over("udp", asterisk.udp, DIRECT_USER);
+    let (answer, _) = call(&url, &callbacks, "direct", "31001", sip).await?;
+    assert_eq!(
+        answer["outcome"],
+        "answered",
+        "{answer}\n{}",
+        asterisk.log()
+    );
+    assert_eq!(answer["dtmfDigit"], "1", "{answer}\n{}", asterisk.log());
+    assert!(asterisk.has_moved_the_sound(1), "{}", asterisk.log());
+    let heard = asterisk.heard_after(&[]).await?;
+    assert!(
+        tone_ms(&heard, VOICE_HZ) >= 300,
+        "the phone did not hear the alert ({} ms of it)",
+        tone_ms(&heard, VOICE_HZ)
+    );
+    server.stop().await;
+    asterisk.stop().await;
+    Ok(())
+}
+
+/// Asterisk hangs up after 32 seconds on one who does not answer what it asks inside a call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conversation_asterisk_connects_directly_goes_on_for_longer_than_40_seconds() -> TestResult
+{
+    let Some(install) = install()? else {
+        return Ok(());
+    };
+    let hooks = HttpRecorder::start().await?;
+    let base = hooks.base_url.clone();
+    hooks.respond_with(move |path, _| {
+        match path {
+            "/voice" => json!([
+                {"action": "dial", "to": "32003", "from": "+14155550100", "timeoutSeconds": 10,
+                 "statusCallbackUrl": format!("{base}/dial-status/1")},
+            ]),
+            _ => json!([{"action": "hangup"}]),
+        }
+        .to_string()
+    });
+    let port = free_port()?;
+    let asterisk = Asterisk::start(&install, &pki()?, Some(port)).await?;
+    let gateway = inbound(&hooks, &asterisk, port, DIRECT_USER);
+    gateway.start().await?;
+
+    asterisk
+        .cli("channel originate PJSIP/4000@phone extension s@from-gateway-in")
+        .await;
+    let talked = hooks
+        .wait_for("/dial-status/1", Duration::from_secs(75))
+        .await
+        .ok_or_else(|| format!("the conversation has no end\n{}", asterisk.log()))?;
+    assert_eq!(talked.json["status"], "completed", "{}", talked.json);
+    assert!(
+        talked.json["duration"].as_u64().unwrap_or_default() > 40,
+        "{}\n{}",
+        talked.json,
+        asterisk.log()
+    );
+    // The caller's phone and that of the other one.
+    assert!(asterisk.has_moved_the_sound(3), "{}", asterisk.log());
+    let heard = asterisk.heard_after(&[]).await?;
+    assert!(
+        tone_ms(&heard, MILLIWATT_HZ) >= 40_000,
+        "the caller heard {} ms of the other one",
+        tone_ms(&heard, MILLIWATT_HZ)
+    );
+    gateway.stop().await;
     asterisk.stop().await;
     Ok(())
 }
