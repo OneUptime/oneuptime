@@ -196,22 +196,16 @@ fn host(id: &str, project: &str, hostname: &str) -> HostRecord {
         project_id: project.to_string(),
         hostname: hostname.to_string(),
         cloud_resource_id: None,
-        needs_attention: false,
-        attention_reason: None,
     }
 }
 
-/// A web host that is a cloud VM and needs attention, a database host that
-/// is fine, a host of `OTHER_PROJECT` that is a VM of its own, and a log
-/// session of each project.
+/// A web host that is a cloud VM, a database host, a host of `OTHER_PROJECT`
+/// that is a VM of its own, and a log session of each project.
 fn seed_hosts(fx: &Fixture) {
     let mut web = host(HOST_WEB, PROJECT, "web-1");
     web.cloud_resource_id = Some(VM.to_string());
-    web.needs_attention = true;
-    web.attention_reason = Some("Disk 95% full".to_string());
     let mut other = host(HOST_ELSEWHERE, OTHER_PROJECT, "other-1");
     other.cloud_resource_id = Some(VM_ELSEWHERE.to_string());
-    other.needs_attention = true;
     for record in [web, host(HOST_DB, PROJECT, "db-1"), other] {
         fx.store.insert_host(record);
     }
@@ -2295,26 +2289,6 @@ async fn the_inventory_overview_counts_hosts_devices_and_sites() -> TestResult {
             "hosts": 2,
             "networkDevices": 3,
             "networkSites": 3,
-        })
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn the_hosts_needing_attention_say_why() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_hosts(&fx);
-    let reply = fx
-        .post("/api/host/needs-attention")
-        .by_member()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "hosts": [{ "id": HOST_WEB, "hostname": "web-1", "reason": "Disk 95% full" }],
-            "isTruncated": false,
         })
     );
     Ok(())

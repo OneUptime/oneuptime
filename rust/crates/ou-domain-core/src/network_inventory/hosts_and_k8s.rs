@@ -287,25 +287,10 @@ pub(super) async fn host_needs_attention(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let visible_hosts =
-        rbac::visible_ids_for_caller(&state, "Host", &project_id, &props, None, 20_000).await?;
-    let (mut hosts, is_truncated) = state
-        .store
-        .list_hosts_needing_attention(&project_id)
-        .await?;
-    if let Some(ref allowed) = visible_hosts {
-        hosts.retain(|h| {
-            let id_str = h
-                .get("_id")
-                .or_else(|| h.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            Uuid::parse_str(id_str).is_ok_and(|u| allowed.contains(&u))
-        });
-    }
+    let found = hosts_needing_attention::read(&state, &project_id, &props).await?;
     Ok(Json(json!({
-        "hosts": hosts,
-        "isTruncated": is_truncated,
+        "hosts": found.hosts,
+        "isTruncated": found.is_truncated,
     })))
 }
 
