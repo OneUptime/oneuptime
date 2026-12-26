@@ -117,6 +117,14 @@
                   <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                   <%# Drawn raw, like the page's other strings with markup: every description comes from the locale files, and some hold <code>. -%>
                   <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%- t('pages.masterAdminApis.' + endpoint.key + 'Desc') %></dd>
+                  <% if(endpoint.parameters.length > 0){ %>
+                  <dt class="text-sm text-ink-muted"><%= t('pages.pagination.queryParameters') %></dt>
+                  <dd class="flex flex-wrap items-center gap-2">
+                     <% endpoint.parameters.forEach(function(parameter){ %>
+                     <code class="inline-code"><%= parameter %></code>
+                     <% }) %>
+                  </dd>
+                  <% } %>
                </dl>
             </li>
             <% }) %>
@@ -124,6 +132,11 @@
       </div>
 
       <p class="text-ink-muted leading-relaxed mt-6"><%- t('pages.masterAdminApis.queueNamesBody') %></p>
+      <div class="flex flex-wrap items-center gap-2">
+         <% pageData.queueNames.forEach(function(queue){ %>
+         <code class="inline-code"><%= queue %></code>
+         <% }) %>
+      </div>
 
       <h2 id="editions" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12 pt-8 border-t border-line">
          <%= t('pages.masterAdminApis.editions') %>
@@ -150,8 +163,8 @@
                      clickhouse: { connected: true },
                      redis: { connected: true, usedMemoryInBytes: 52428800, maxMemoryInBytes: 268435456 },
                      queues: {
-                        totalQueues: 4,
-                        healthyQueues: 4,
+                        totalQueues: 13,
+                        healthyQueues: 13,
                         failingQueues: 0,
                         unavailableQueues: 0,
                         failedJobs: 0,

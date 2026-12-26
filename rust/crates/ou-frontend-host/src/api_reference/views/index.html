@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ dir }}" class="h-full antialiased">
+{% include "head.html" %}
+
+<body class="min-h-full bg-canvas text-ink-muted">
+   <a href="#reference-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-accent-contrast">
+      {{ t("ui.skipToContent") }}
+   </a>
+
+   {% include "nav.html" %}
+
+   {% set isConsolePage = page == "model" %}
+   <div class="lg:ps-72">
+      <div class="mx-auto w-full max-w-8xl px-4 pt-14 sm:px-6 lg:px-10">
+
+         <div class="{{ "ref-console-layout" if isConsolePage else "xl:grid xl:grid-cols-[minmax(0,1fr)_14rem] xl:gap-x-10" }}">
+            <div class="min-w-0">
+               <main id="reference-content" tabindex="-1" class="min-w-0 focus:outline-none">
+                  {% include "breadcrumbs.html" %}
+                  {% include view %}
+                  {% include "pager.html" %}
+               </main>
+               {% include "footer.html" %}
+            </div>
+            {% include "toc.html" %}
+         </div>
+      </div>
+   </div>
+
+   {% include "search.html" %}
+   {% include "try_it_drawer.html" %}
+   {% include "scripts.html" %}
+</body>
+
+</html>

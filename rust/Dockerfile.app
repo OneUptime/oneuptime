@@ -296,6 +296,7 @@ COPY --from=frontends /usr/src/app/FeatureSet/Docs/Locales /usr/src/app/FeatureS
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/Static /usr/src/app/FeatureSet/Docs/Static
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/build /usr/src/app/FeatureSet/Docs/build
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/nav.json /usr/src/app/FeatureSet/Docs/nav.json
+COPY --from=frontends /usr/src/app/FeatureSet/APIReference/Locales /usr/src/app/FeatureSet/APIReference/Locales
 COPY --from=frontends /usr/src/app/FeatureSet/APIReference/Static /usr/src/app/FeatureSet/APIReference/Static
 COPY --from=frontends /usr/src/app/FeatureSet/APIReference/build /usr/src/app/FeatureSet/APIReference/build
 # /oneuptime-assets: vendored fonts, highlighter and Tailwind, the brand's

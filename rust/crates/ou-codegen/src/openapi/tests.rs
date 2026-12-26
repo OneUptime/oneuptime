@@ -6,7 +6,7 @@ use axum::http::{header, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use http_body_util::BodyExt;
-use ou_schema_ir::{api_resource_category, CH_TABLES, PG_TABLES};
+use ou_schema_ir::{api_resource_category, CH_TABLES, OPENAPI_SPEC_GROUPS, PG_TABLES};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -561,9 +561,10 @@ async fn the_handler_serves_every_group_when_none_is_named_and_maps_errors() -> 
     let corrupt = get(&router, "/api/openapi/spec", false).await?;
     assert_eq!(corrupt.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
+    let groups: Vec<&str> = OPENAPI_SPEC_GROUPS.iter().map(|group| group.key).collect();
     let expected_unknown_group = format!(
         "Unknown OpenAPI spec group: nope. Choose one or more of: {}.",
-        API_RESOURCE_CATEGORIES.join(", ")
+        groups.join(", ")
     );
     for (err, status, message) in [
         (
@@ -687,8 +688,8 @@ async fn openapi_3_1_and_3_0_determinism_budget_operators_and_http_handler() -> 
     assert!(entity_ops.contains(&"Includes"));
     assert!(!entity_ops.contains(&"NotEqual"));
 
-    // 4. Permission filter & category mapping across all 21 API_RESOURCE_CATEGORIES
-    assert_eq!(API_RESOURCE_CATEGORIES.len(), 21);
+    // 4. Permission filter & category mapping across all 21 groups
+    assert_eq!(OPENAPI_SPEC_GROUPS.len(), 21);
     assert!(should_exclude_api_for_permissions(&[]));
     assert!(should_exclude_api_for_permissions(&[
         "Public",
@@ -1386,7 +1387,7 @@ fn every_pg_create_schema_required_matches_node_model_schema(
 
 /// Verifies `#16156`:
 /// 1. Every table in `PG_TABLES` and `CH_TABLES` matches `ou_schema_ir::api_resource_category`.
-/// 2. Every single group in `API_RESOURCE_CATEGORIES` (including `core`, `cloud-costs`,
+/// 2. Every single group in `OPENAPI_SPEC_GROUPS` (including `core`, `cloud-costs`,
 ///    `data-security`, `data-observability`, and `slos`) produces non-empty OpenAPI paths.
 /// 3. `GET /api/openapi/spec` honors RFC 9110 `Accept-Encoding: gzip;q=0`, emits distinct
 ///    ETags for gzip vs identity, and honors `*`, comma-separated, and `W/` `If-None-Match`.
@@ -1409,7 +1410,7 @@ async fn unified_categories_and_rfc9110_accept_encoding_and_etag() -> TestResult
         );
     }
 
-    for &group in API_RESOURCE_CATEGORIES {
+    for group in OPENAPI_SPEC_GROUPS.iter().map(|group| group.key) {
         let scoped = generate_openapi_spec(&OpenApiBuildOptions {
             groups: Some(BTreeSet::from([group.to_string()])),
             ..OpenApiBuildOptions::default()

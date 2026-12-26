@@ -1,0 +1,112 @@
+<div class="py-8" data-permissions-explorer>
+   <article class="prose">
+      <!-- Hero Section -->
+      <div class="mb-7">
+         <div class="mb-3.5 flex flex-wrap items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
+               </svg>
+               <span>{{ t("pages.permissions.badge") }}</span>
+            </span>
+            <span class="rounded-full border border-line bg-surface-soft px-2.5 py-0.5 text-xs font-medium text-ink-subtle">{{ pageData.total }}</span>
+         </div>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">{{ t("pages.permissions.title") }}</h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]">{{ t("pages.permissions.intro") | safe }}</p>
+      </div>
+
+      <!-- Instant Permission Live Filter -->
+      <div class="not-prose mb-6 rounded-xl border border-line bg-surface p-3.5 shadow-sm">
+         <div class="schema-filter-box">
+            <svg class="h-4 w-4 shrink-0 text-ink-faint" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+               <path stroke-linecap="round" stroke-linejoin="round" d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
+            </svg>
+            <label for="permissions-filter-input" class="sr-only">{{ t("pages.permissions.filterPlaceholder") }}</label>
+            <input id="permissions-filter-input" type="search" data-permissions-filter
+               placeholder="{{ t("pages.permissions.filterPlaceholder") }}"
+               aria-label="{{ t("pages.permissions.filterPlaceholder") }}"
+               autocomplete="off" spellcheck="false"
+               class="schema-filter-box__input">
+            <button type="button" data-permissions-filter-clear hidden
+               aria-label="{{ t("pages.permissions.filterClear") }}"
+               class="ref-nav-filter__clear">
+               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"></path>
+               </svg>
+            </button>
+         </div>
+      </div>
+
+      <!-- Quick Navigation -->
+      <div class="my-6 flex gap-3 rounded-xl border border-accent/25 bg-accent-soft/70 p-4" data-permissions-jump-box>
+         <div class="flex-shrink-0">
+            <svg viewBox="0 0 16 16" aria-hidden="true" class="h-5 w-5 fill-accent stroke-surface">
+               <circle cx="8" cy="8" r="8" stroke-width="0"></circle>
+               <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M6.75 7.75h1.5v3.5"></path>
+               <circle cx="8" cy="4" r=".5" fill="none"></circle>
+            </svg>
+         </div>
+         <div>
+            <p class="mb-2 text-sm font-medium text-accent-strong">{{ t("pages.permissions.jumpToCategory") }}</p>
+            <div class="flex flex-wrap gap-2">
+               {% for group in pageData.permissionGroups %}
+                  <a href="#{{ group.slug }}"
+                     class="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line transition-colors hover:bg-accent-soft hover:text-accent-strong hover:ring-accent/30">
+                     {{ group.group }}
+                     <span class="text-ink-subtle">({{ group.permissions | length }})</span>
+                  </a>
+               {% endfor %}
+            </div>
+         </div>
+      </div>
+
+      <p class="not-prose rounded-xl border border-line bg-surface-soft px-5 py-8 text-center text-sm text-ink-subtle"
+         data-permissions-filter-empty hidden>
+         {{ t("pages.permissions.filterEmpty") }}
+      </p>
+
+      {% for group in pageData.permissionGroups %}
+      <section data-permission-group data-permission-group-name="{{ group.group | lower }}">
+         <h2 id="{{ group.slug }}"
+            class="mt-12 mb-4 scroll-mt-24 text-xl font-semibold text-ink {{ "border-t border-line pt-8" if not loop.first else "" }}">
+            {{ group.group }}
+            <span class="ms-2 inline-flex items-center rounded-full bg-surface-soft px-2.5 py-0.5 align-middle text-xs font-medium text-ink-muted">{{ group.permissions | length }}</span>
+         </h2>
+
+         <div class="overflow-hidden rounded-xl border border-line bg-surface">
+            <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+               {% for perm in group.permissions %}
+                  <li class="m-0 px-5 py-4 transition-colors hover:bg-surface-soft/60"
+                     data-permission-row
+                     data-permission-search="{{ (perm.permission ~ " " ~ perm.title ~ " " ~ perm.description ~ " " ~ group.group) | lower }}"
+                     data-copy-scope>
+                     <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only">{{ t("ui.srName") }}</dt>
+                        <dd><code class="inline-code">{{ perm.permission }}</code></dd>
+                        <dt class="sr-only">{{ t("ui.srType") }}</dt>
+                        <dd class="font-mono text-xs text-ink-subtle">{{ perm.title }}</dd>
+                        <dt class="sr-only">{{ t("ui.copy") }}</dt>
+                        <dd class="ms-auto">
+                           <button type="button" data-copy-button
+                              aria-label="{{ t("ui.copy") }} {{ perm.permission }}"
+                              class="inline-flex items-center gap-1 rounded-md border border-line bg-surface-soft px-2 py-1 text-xs font-medium text-ink-subtle transition-colors hover:border-accent/40 hover:text-ink">
+                              <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                                 <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                              </svg>
+                              <svg class="check-icon hidden h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                              </svg>
+                              <span class="copy-text">{{ t("ui.copy") }}</span>
+                           </button>
+                        </dd>
+                        <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
+                        <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><bdi>{{ perm.description }}</bdi></dd>
+                     </dl>
+                  </li>
+               {% endfor %}
+            </ul>
+         </div>
+      </section>
+      {% endfor %}
+   </article>
+</div>
