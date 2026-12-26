@@ -13,7 +13,8 @@
 //! - once for a record in ten minutes, however many runs ask.
 //!
 //! What it finds is written as a regular read writes it ([`super::changes::record`]), by whoever
-//! finds it first. Nothing here fails: an investigation goes on with the changes that are stored.
+//! finds it first. Nothing here fails: an investigation goes on with the changes that are stored,
+//! and is told whether one may be missing among them. What failed is read again by the next run.
 
 use super::change_window::{LookBack, LookBackPlace, CLOUD_CHANGE_MAX_LOOK_BACK_HOURS};
 use super::changes::{record, ChangeSink};
@@ -40,7 +41,14 @@ const MAX_CONNECTIONS: usize = 5;
 const MAX_RESOURCES: usize = 20;
 /// A record's clouds are read back once in this long.
 const READ_ONCE_IN: Duration = Duration::from_secs(10 * 60);
+/// How long a look back has before another run of the record reads the clouds itself.
+const TIME_TO_READ: Duration = Duration::from_secs(60);
 const READ_ONCE_NAMESPACE: &str = "cloud-change-look-back";
+/// What the shared cache says of a record: its clouds are being read, were read, or were read but
+/// for a part.
+const BEING_READ: &str = "reading";
+const READ: &str = "1";
+const READ_IN_PART: &str = "in part";
 
 /// What a look back reads and writes with.
 #[derive(Clone)]
@@ -94,6 +102,19 @@ pub struct LookBackOutcome {
     pub connections: usize,
     /// How many changes were new, and are stored now.
     pub recorded: usize,
+    /// Whether a change may be missing among the stored ones: a cloud did not tell all that was
+    /// asked, or what it told is not stored yet.
+    pub may_miss_changes: bool,
+}
+
+/// What may be missing among the stored changes after a look back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Missing {
+    Nothing,
+    /// What no other look would find either, such as the older changes of a busy account.
+    Something,
+    /// What failed on the way: another look may bring it in.
+    WhatFailed,
 }
 
 /// Reads what changed in the clouds of a record's resources and stores what is new
@@ -109,7 +130,10 @@ pub async fn read_clouds_of_record(
                 project_id = %about.project_id, record_id = %about.record_id, %error,
                 "What changed in the clouds of a record could not be read for its investigation"
             );
-            LookBackOutcome::default()
+            LookBackOutcome {
+                may_miss_changes: true,
+                ..LookBackOutcome::default()
+            }
         }
     }
 }
@@ -128,33 +152,48 @@ async fn read_back(
     let connections = places_of(&deps.pool, about).await?;
     if connections.is_empty()
         || !is_telemetry_allowed(&deps.pool, &deps.env, about.project_id).await?
-        || !is_first_in_a_while(deps, about.record_id).await
     {
         return Ok(nothing);
     }
+    let key = format!("{READ_ONCE_NAMESPACE}-{}", about.record_id);
+    if let Some(may_miss_changes) = read_by_another_run(deps, &key).await {
+        return Ok(LookBackOutcome {
+            may_miss_changes,
+            ..nothing
+        });
+    }
+    let is_all_asked =
+        connections.len() <= MAX_CONNECTIONS && about.cloud_resource_ids.len() <= MAX_RESOURCES;
     let reads = connections
         .into_iter()
         .take(MAX_CONNECTIONS)
         .map(|(connection_id, places)| async move {
             match read_connection_back(deps, about, connection_id, places).await {
-                Ok(recorded) => recorded,
+                Ok(read) => read,
                 Err(error) => {
                     tracing::warn!(
                         project_id = %about.project_id, %connection_id, %error,
                         "What changed in a cloud connection's accounts could not be read for an investigation"
                     );
-                    None
+                    (None, Missing::WhatFailed)
                 }
             }
         });
-    let recorded: Vec<usize> = futures::future::join_all(reads)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
+    let reads = futures::future::join_all(reads).await;
+    let of_the_rest = if is_all_asked {
+        Missing::Nothing
+    } else {
+        Missing::Something
+    };
+    let missing = reads
+        .iter()
+        .fold(of_the_rest, |most, (_, missing)| most.max(*missing));
+    note(deps, &key, missing).await;
+    let recorded: Vec<usize> = reads.iter().filter_map(|(recorded, _)| *recorded).collect();
     Ok(LookBackOutcome {
         connections: recorded.len(),
         recorded: recorded.iter().sum(),
+        may_miss_changes: missing != Missing::Nothing,
     })
 }
 
@@ -217,34 +256,56 @@ fn add_place(places: &mut Vec<LookBackPlace>, account_id: &str, region: &str) {
     }
 }
 
-/// Whether nobody read the record's clouds back in the last while. A cache that does not answer
-/// lets everybody through.
-async fn is_first_in_a_while(deps: &LookBackDeps, record_id: Uuid) -> bool {
-    let key = format!("{READ_ONCE_NAMESPACE}-{record_id}");
+/// Whether a change may be missing after another run of the record read its clouds back in the
+/// last while, or while it still does. `None` when this run is to read them, as every run does
+/// while the cache does not answer.
+async fn read_by_another_run(deps: &LookBackDeps, key: &str) -> Option<bool> {
     let claimed = deps
         .claims
-        .set_if_absent(&key, "1".to_string(), READ_ONCE_IN);
-    claimed.await.unwrap_or_else(|error| {
-        tracing::warn!(%record_id, %error, "Whether a record's clouds were just read back is not known: they are read");
-        true
-    })
+        .set_if_absent(key, BEING_READ.to_string(), TIME_TO_READ);
+    match claimed.await {
+        Ok(true) => None,
+        Ok(false) => {
+            let says = deps.cache.get(key).await.ok().flatten();
+            Some(says.as_deref() != Some(READ))
+        }
+        Err(error) => {
+            tracing::warn!(key, %error, "Whether a record's clouds were just read back is not known: they are read");
+            None
+        }
+    }
 }
 
-/// Reads one connection's accounts back and stores what is new: how many changes; none for a
-/// connection that is off or gone.
+/// Notes for the other runs of the record what may be missing. The next one reads the clouds
+/// again after something failed.
+async fn note(deps: &LookBackDeps, key: &str, missing: Missing) {
+    let claims = &deps.claims;
+    let read = |says: &str| claims.set_if_changed(key, says.to_string(), READ_ONCE_IN);
+    let noted = match missing {
+        Missing::Nothing => read(READ).await,
+        Missing::Something => read(READ_IN_PART).await,
+        Missing::WhatFailed => claims.delete_if_value(key, BEING_READ).await,
+    };
+    if let Err(error) = noted {
+        tracing::warn!(key, %error, "It could not be noted that a record's clouds were read back");
+    }
+}
+
+/// Reads one connection's accounts back and stores what is new: how many changes, and what may be
+/// missing. A connection that is off or gone is not read, and nothing is missing of it.
 async fn read_connection_back(
     deps: &LookBackDeps,
     about: InvestigatedClouds<'_>,
     connection_id: Uuid,
     places: Vec<LookBackPlace>,
-) -> Result<Option<usize>, String> {
+) -> Result<(Option<usize>, Missing), String> {
     let connection = read_connection(&deps.pool, about.project_id, connection_id);
     let connection = connection.await.map_err(|error| error.to_string())?;
     let Some(mut connection) = connection.filter(|connection| connection.is_enabled) else {
-        return Ok(None);
+        return Ok((None, Missing::Nothing));
     };
     let Some(provider) = normalize_cloud_provider(&connection.provider) else {
-        return Ok(None);
+        return Ok((None, Missing::Nothing));
     };
     let settings = connection
         .settings(
@@ -283,8 +344,15 @@ async fn read_connection_back(
         cache: Some(deps.cache.as_ref()),
         clickhouse: Some(&deps.clickhouse),
     };
-    let written = record(&sink, about.project_id, provider, &read.changes, Utc::now());
-    Ok(Some(written.await.recorded))
+    let written = record(&sink, about.project_id, provider, &read.changes, Utc::now()).await;
+    let missing = if !written.unwritten.is_empty() || !written.being_written.is_empty() {
+        Missing::WhatFailed
+    } else if read.complete {
+        Missing::Nothing
+    } else {
+        Missing::Something
+    };
+    Ok((Some(written.recorded), missing))
 }
 
 #[cfg(test)]
