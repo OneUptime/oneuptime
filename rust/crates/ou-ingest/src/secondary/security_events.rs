@@ -177,14 +177,14 @@ async fn store(
     service_name: &str,
     events: &mut [NormalizedEvent],
 ) -> Result<Vec<Value>, Response> {
-    let now = Utc::now();
-    let service = service_named(state, project, service_name, now).await?;
+    let service = service_named(state, project, service_name, Utc::now()).await?;
     if let Some(threats) = &state.threat_stamps {
         threats.stamp(project, events).await;
     }
+    let arrived_at = Utc::now();
     let rows: Vec<Value> = events
         .iter()
-        .map(|event| build_security_event_row(event, project, &service, now))
+        .map(|event| build_security_event_row(event, project, &service, arrived_at))
         .collect();
     // They judge them once they can be read.
     if let Some(pool) = &state.pg_pool {

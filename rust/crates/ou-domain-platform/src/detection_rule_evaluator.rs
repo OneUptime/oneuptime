@@ -3,7 +3,8 @@
 //!
 //! A scheduled rule judges the security events that ARRIVED since its last run (`createdAt`),
 //! whenever they happened (#10337), up to two minutes behind the clock, so every event stamped by
-//! then is in the table:
+//! then is in the table. While events wait to be stored, on any server, the rules' clock waits
+//! with them ([`Storing`]):
 //!
 //! - A rule that fires on each match judges those events: each group of them fires.
 //! - A rule that counts (a threshold above one, or a distinct count) reads the windows of its
@@ -43,7 +44,7 @@ use crate::detection_reads::{read_date, read_number, read_rows, ArrivedEvents, D
 use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
 };
-use crate::security_arrivals::iso;
+use crate::security_arrivals::{iso, read_storing, stored_too_late, stored_too_late_notice};
 use crate::security_case_ingest::LONGEST_WAIT_FOR_CASES;
 use crate::security_kept_matches::{
     forget, kept_runs, still_said, Failure, Judge, JudgedEvents, KeptRun, Unwritten,
@@ -58,6 +59,7 @@ use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Stat
 use ou_security::sigma::rule_set::describe_timespan;
 use ou_security::sigma::{DetectionRuleDefinition, DetectionRuleHeader, SigmaCorrelationType};
 use ou_security_rules::reader::{is_unread, RuleReader};
+use ou_workers::stored_telemetry::Storing;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -635,6 +637,8 @@ pub(super) struct RunContext<'a> {
     pub(super) ends_at: Instant,
     /// The moment the run judges at.
     pub(super) now: DateTime<Utc>,
+    /// How far what arrived is stored.
+    pub(super) storing: Storing,
 }
 
 impl RunContext<'_> {
@@ -744,6 +748,7 @@ pub async fn evaluate_rule_for_setup_test(
         deadline,
         ends_at: deadline,
         now,
+        storing: Storing::default(),
     };
     let read = RuleRead {
         start: start_time,
@@ -801,7 +806,8 @@ pub async fn evaluate_due_detection_rules(
 ///
 /// # Errors
 ///
-/// When the projects with due rules cannot be read, or ClickHouse is not reachable.
+/// When the projects with due rules cannot be read, or how far what arrived is stored, or
+/// ClickHouse is not reachable.
 pub async fn evaluate_due_detection_rules_with_ai(
     deps: &ExecutorDeps,
     project_llm: Option<&dyn ProjectLlm>,
@@ -814,22 +820,42 @@ pub async fn evaluate_due_detection_rules_with_ai(
         .ok_or("ClickHouse is not reachable; the detection rules cannot be evaluated.")?;
     let started = tokio::time::Instant::now();
     let time = || now + Duration::from_std(started.elapsed()).unwrap_or_default();
+    // How far what arrived is stored, and the rules' clock, which waits while something waits.
+    let look = || async {
+        let storing = read_storing(&deps.pool).await?;
+        let delay = Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS);
+        Ok::<_, String>((storing, storing.clock(time(), delay)))
+    };
     let turns = give_turns(
         "DetectionRuleEvaluator",
         PROJECTS_AT_ONCE,
         started + budget,
-        || projects_with_due_rules(&deps.pool, evaluation_clock(time())),
+        || async {
+            let (_, now) = look().await?;
+            projects_with_due_rules(&deps.pool, evaluation_clock(now)).await
+        },
         |project_id, until| {
-            let context = RunContext {
-                deps,
-                clickhouse,
-                project_llm,
-                encryption_secret: deps.service.encryption_secret().to_string(),
-                deadline: until.into_std(),
-                ends_at: (started + budget).into_std(),
-                now: time(),
-            };
-            async move { evaluate_project_rules(&context, project_id).await }
+            let look = look();
+            async move {
+                let (storing, now) = match look.await {
+                    Ok(looked) => looked,
+                    Err(error) => {
+                        tracing::error!(%project_id, error, "DetectionRuleEvaluator: the project's rules wait for the next turn");
+                        return Turn::default();
+                    }
+                };
+                let context = RunContext {
+                    deps,
+                    clickhouse,
+                    project_llm,
+                    encryption_secret: deps.service.encryption_secret().to_string(),
+                    deadline: until.into_std(),
+                    ends_at: (started + budget).into_std(),
+                    now,
+                    storing,
+                };
+                evaluate_project_rules(&context, project_id).await
+            }
         },
     )
     .await?;
@@ -1099,6 +1125,11 @@ pub(super) async fn record_scheduled_run(
     judgement: &Judgement,
 ) -> Result<(), String> {
     let notice = notice_of(context, rule, judgement).await;
+    let passed = context.storing.passed(judged_until);
+    let too_late = stored_too_late(&context.deps.pool, rule.id, passed, context.now).await?;
+    let too_late = too_late.map(|when| stored_too_late_notice("This run did not judge", when));
+    let notices = [notice, too_late].into_iter().flatten();
+    let notice = notices.reduce(|notice, too_late| format!("{notice} {too_late}"));
     let judged_until = json!(iso(judged_until));
     let mut run = vec![
         ("evaluatingUntil", Value::Null),

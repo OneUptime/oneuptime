@@ -193,12 +193,13 @@ El marcado solo conoce los indicadores que existen cuando llega un evento: los e
 
 ### Cotejados cada minuto
 
-Cada minuto, los indicadores activos de cada feed habilitado se cotejan con los eventos cuya hora de evento cae desde la comprobación anterior del feed. Así se atrapa la inteligencia que llegó después de que se marcara un evento.
+Cada minuto, los indicadores activos de cada feed habilitado se cotejan con los eventos que llegaron desde la comprobación anterior del feed, hasta hace medio minuto, aunque ocurrieran hasta un día antes. Así se atrapa la inteligencia que llegó después de que se marcara un evento.
 
-- La primera comprobación cubre los últimos 15 minutos. Tras una caída, la siguiente comprobación recupera como mucho las últimas 24 horas.
-- Cada ventana se comprueba una vez. La inteligencia que llega después de comprobarse su ventana solo se aplica a eventos posteriores.
+- La primera comprobación cubre los últimos 15 minutos. Tras una caída, las comprobaciones recuperan como mucho las últimas 24 horas.
+- Cada evento se comprueba una vez. La inteligencia que llega después solo se aplica a eventos posteriores.
 - Una comprobación que falla, porque no se pueden leer sus eventos o no se puede escribir un caso, una alerta o un incidente, se repite cada minuto y no abre nada dos veces. Lo que se rechaza tres veces, o sigue fallando al cabo de una hora, se abandona, y el **Error de la última coincidencia** del feed dice durante un día qué falta.
-- Un evento que llega tarde, con una hora anterior a la comprobación anterior, se sigue marcando al llegar, pero no se coteja.
+- Un evento que llega más de un día después de ocurrir se marca al llegar, pero no se coteja.
+- Mientras los eventos que llegaron esperan a guardarse, las comprobaciones esperan con ellos, igual que las ejecuciones de las reglas de detección: consulta [Eventos de seguridad](/docs/telemetry/security-events).
 - Cada comprobación registra cada valor de indicador coincidente como un Detection Finding, hasta 10.000 por feed. Se abren alertas, incidentes y casos para los 100 valores vistos en más eventos; el resto comparte un caso sobre el feed, y el **Error de la última coincidencia** del feed dice cuántos coincidieron.
 
 ### Qué hace una coincidencia

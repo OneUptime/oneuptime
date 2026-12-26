@@ -149,6 +149,7 @@ mod status_page_undelivered_report;
 mod status_page_uptime_figures;
 mod status_page_uptime_pg;
 mod status_pages_maintenance_forms;
+mod stored_late_pg_ch;
 mod subscriber_confirmation_links_pg;
 mod subscriber_contacts_pg;
 mod subscriber_language_and_templates;

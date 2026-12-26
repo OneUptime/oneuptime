@@ -484,7 +484,7 @@ describe("Your logs", () => {
     expect(screen.queryByTestId("security-logs-source-skipped")).toBeNull();
   });
 
-  test("a check that fell more than a day behind names the logs it skipped", async () => {
+  test("checks that did not read everything say when what they left out arrived", async () => {
     const from: string = "2026-10-17T06:00:00.000Z";
     const to: string = "2026-10-18T12:00:00.000Z";
     stored = [
@@ -505,9 +505,9 @@ describe("Your logs", () => {
     expect(
       screen.getByTestId("security-logs-source-skipped"),
     ).toHaveTextContent(
-      `The checks fell more than a day behind and skipped the logs that arrived between ${OneUptimeDate.getDateAsLocalFormattedString(
+      `The checks did not read everything that arrived between ${OneUptimeDate.getDateAsLocalFormattedString(
         new Date(from),
-      )} and ${OneUptimeDate.getDateAsLocalFormattedString(new Date(to))}.`,
+      )} and ${OneUptimeDate.getDateAsLocalFormattedString(new Date(to))}: OneUptime had fallen too far behind.`,
     );
     // It caught up to the present: nothing left part way.
     expect(

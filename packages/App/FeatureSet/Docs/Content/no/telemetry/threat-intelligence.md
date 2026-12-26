@@ -193,12 +193,13 @@ Merkingen kjenner bare indikatorene som finnes når en hendelse kommer inn: hend
 
 ### Sammenlignet hvert minutt
 
-Hvert minutt sammenlignes de aktive indikatorene til hver aktiverte feed med hendelsene der hendelsestidspunktet ligger etter feedens forrige sjekk. Det fanger opp etterretning som kom etter at en hendelse ble merket.
+Hvert minutt sammenlignes de aktive indikatorene til hver aktiverte feed med hendelsene som har kommet inn siden feedens forrige sjekk, frem til for et halvt minutt siden, også når de skjedde opptil et døgn tidligere. Det fanger opp etterretning som kom etter at en hendelse ble merket.
 
-- Den første sjekken dekker de siste 15 minuttene. Etter et avbrudd tar neste sjekk igjen høyst de siste 24 timene.
-- Hvert vindu sjekkes én gang. Etterretning som kommer etter at vinduet er sjekket, gjelder bare for senere hendelser.
+- Den første sjekken dekker de siste 15 minuttene. Etter et avbrudd tar sjekkene igjen høyst de siste 24 timene.
+- Hver hendelse sjekkes én gang. Etterretning som kommer etter det, gjelder bare for senere hendelser.
 - En sjekk som mislykkes fordi hendelsene ikke kan leses, eller fordi en sak, et varsel eller en hendelse ikke kan skrives, gjøres på nytt hvert minutt og åpner ingenting to ganger. Det som avvises tre ganger, eller fortsatt mislykkes etter en time, gis opp, og feedens **Siste samsvarsfeil** sier i et døgn hva som mangler.
-- En hendelse som kommer sent, med et tidspunkt fra før forrige sjekk, merkes fortsatt når den kommer inn, men sammenlignes ikke.
+- En hendelse som kommer inn mer enn et døgn etter at den skjedde, merkes når den kommer inn, men sammenlignes ikke.
+- Mens hendelser som har kommet inn, venter på å bli lagret, venter sjekkene med dem, slik deteksjonsreglenes kjøringer gjør: se [Sikkerhetshendelser](/docs/telemetry/security-events).
 - Hver sjekk registrerer hver indikatorverdi som traff, som et Detection Finding, opptil 10 000 per feed. Varsler, hendelser og saker åpnes for de 100 verdiene som finnes i flest hendelser; resten deler én sak om feeden, og feedens **Siste samsvarsfeil** sier hvor mange som traff.
 
 ### Hva et treff gjør

@@ -44,12 +44,13 @@ const TURNED_ON: [(&str, &str); 7] = [
     ("siem", "SecurityEventItemV1"),
     ("feed", "SecurityEventItemV1"),
 ];
-/// Where the last turn of what is turned on is kept.
-const LAST_TURNS: [(&str, &str); 4] = [
-    ("SecurityLogSource", "lastScannedAt"),
-    ("SecurityTelemetrySource", "lastScannedAt"),
-    ("SecurityEventDestination", "lastAttemptAt"),
-    ("ThreatIntelFeed", "lastEvaluatedAt"),
+/// Where the last turn of what is turned on is kept, and how many seconds before it at most: a
+/// feed keeps up to when the events came that its check read.
+const LAST_TURNS: [(&str, &str, i64); 4] = [
+    ("SecurityLogSource", "lastScannedAt", 0),
+    ("SecurityTelemetrySource", "lastScannedAt", 0),
+    ("SecurityEventDestination", "lastAttemptAt", 0),
+    ("ThreatIntelFeed", "lastEvaluatedAt", 31),
 ];
 
 fn ago(seconds: i64) -> DateTime<Utc> {
@@ -138,7 +139,7 @@ async fn turn_on(pool: &PgPool, what: &str) -> TestResult<Uuid> {
 
 /// Makes `at` the last turn of everything that is turned on.
 async fn last_turn_was(pool: &PgPool, at: DateTime<Utc>) -> TestResult {
-    for (table, column) in LAST_TURNS {
+    for (table, column, _) in LAST_TURNS {
         let update = format!(r#"UPDATE "{table}" SET "{column}" = $1"#);
         sqlx::query(sqlx::AssertSqlSafe(update))
             .bind(at)
@@ -151,10 +152,10 @@ async fn last_turn_was(pool: &PgPool, at: DateTime<Utc>) -> TestResult {
 /// The projects that had a turn since `since`.
 async fn had_a_turn(pool: &PgPool, since: DateTime<Utc>) -> TestResult<BTreeSet<Uuid>> {
     let mut projects = BTreeSet::new();
-    for (table, column) in LAST_TURNS {
+    for (table, column, seconds) in LAST_TURNS {
         let read = format!(r#"SELECT "projectId" FROM "{table}" WHERE "{column}" >= $1"#);
         let of_the_table: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(read))
-            .bind(since)
+            .bind(since - TimeDelta::seconds(seconds))
             .fetch_all(pool)
             .await?;
         projects.extend(of_the_table);

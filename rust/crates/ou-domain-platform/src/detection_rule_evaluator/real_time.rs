@@ -31,6 +31,7 @@ use ou_security_rules::real_time::{
     counts_in_windows, enqueue, enqueue_handover, Candidate, JobRule, RealTimeJob, TimeRange,
     MAX_ATTEMPTS, MAX_LOOKS,
 };
+use ou_workers::stored_telemetry::Storing;
 use ou_workers::ExecutorDeps;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -653,6 +654,7 @@ async fn judge_job(
         deadline,
         ends_at: deadline,
         now: Utc::now(),
+        storing: Storing::default(),
     };
     let of_try = (&context, this_try);
     let mut judged = Judged::default();

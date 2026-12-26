@@ -25,6 +25,8 @@ import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import SecurityTelemetrySource from "../../../Models/DatabaseModels/SecurityTelemetrySource";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
+import OneUptimeDate from "../../../Types/Date";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
   SecurityTelemetrySignal,
@@ -441,6 +443,40 @@ describe("Your OneUptime data - Network flows and OneUptime's own probes", () =>
         `security-telemetry-source-own-probe-traffic-${FLOWS}`,
       ),
     ).toBeNull();
+  });
+});
+
+describe("Your OneUptime data - what the checks did not read", () => {
+  test("each source that is on says when it arrived", async () => {
+    const lastScanResult: JSONObject = {
+      skippedBacklog: true,
+      skippedFrom: "2026-10-17T06:00:00.000Z",
+      skippedTo: "2026-10-18T12:00:00.000Z",
+    };
+    stored = [
+      source(SecurityTelemetrySourceKind.Traces, { lastScanResult }),
+      source(SecurityTelemetrySourceKind.NetworkFlows),
+      source(SecurityTelemetrySourceKind.RumSessions, {
+        isEnabled: false,
+        lastScanResult,
+      }),
+    ];
+    await renderCard();
+
+    const said: Array<HTMLElement> = screen.getAllByTestId(
+      /^security-telemetry-source-skipped-/,
+    );
+    expect(said).toHaveLength(1);
+    const local: (at: string) => string = (at: string): string => {
+      return OneUptimeDate.getDateAsLocalFormattedString(new Date(at));
+    };
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-skipped-${SecurityTelemetrySourceKind.Traces}`,
+      ),
+    ).toHaveTextContent(
+      `The checks did not read everything that arrived between ${local("2026-10-17T06:00:00.000Z")} and ${local("2026-10-18T12:00:00.000Z")}: OneUptime had fallen too far behind.`,
+    );
   });
 });
 
