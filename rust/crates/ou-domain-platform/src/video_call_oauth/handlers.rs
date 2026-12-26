@@ -21,6 +21,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::table_permission::{assert_may_change_every_record, ModelPermissions};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError};
 use ou_notifications::chat_members::{member_props, ChatRefusal};
+use ou_notifications::video_calls::{hold_video_call_sign_in, video_call_sign_in_key};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -709,6 +710,15 @@ pub(super) async fn connect_with_sign_in(
     let user_uuid = Uuid::parse_str(&record.user_id)
         .map_err(|_| "Invalid user ID in OAuth state.".to_string())?;
 
+    // A refresh of the account's old sign-in may be under way: it would store its tokens over the
+    // new ones.
+    let sign_in_key = video_call_sign_in_key(
+        provider.db_value(),
+        Some(&account_id),
+        reconnect_id.unwrap_or(project_uuid),
+    );
+    let lock = hold_video_call_sign_in(pool, &sign_in_key).await;
+
     let existing_id: Option<Uuid> = if let Some(target_id) = reconnect_id {
         let row = sqlx::query(
             r#"SELECT "_id", "provider", "authMethod"
@@ -827,6 +837,9 @@ pub(super) async fn connect_with_sign_in(
     .execute(pool)
     .await;
 
+    if let Some(lock) = lock {
+        lock.release().await;
+    }
     Ok(saved_id)
 }
 

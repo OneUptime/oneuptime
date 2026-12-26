@@ -1503,6 +1503,25 @@ fn shared_lock_name(sign_in_key: &str) -> String {
     format!("{VIDEO_CALL_OAUTH_LOCK_NAMESPACE}:{hash:016x}")
 }
 
+/// Waits for a refresh of the sign-in `sign_in_key` that is under way, and lets no other begin
+/// before the lock is released: a new sign-in is saved in between. None when the lock cannot be
+/// had, and the new sign-in is saved all the same.
+pub async fn hold_video_call_sign_in(pool: &PgPool, sign_in_key: &str) -> Option<SharedLock> {
+    let held = SharedLock::wait_for(
+        pool,
+        &shared_lock_name(sign_in_key),
+        DEFAULT_VIDEO_CALL_LOCK_ACQUIRE_TIMEOUT,
+    )
+    .await;
+    let reason = match held {
+        Ok(Some(lock)) => return Some(lock),
+        Ok(None) => "others held it all the time".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!("Saving the video call sign-in {sign_in_key} without its lock: {reason}");
+    None
+}
+
 async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
     let parsed = Url::parse(raw_url).map_err(|err| format!("Invalid URL: {err}"))?;
     let host = parsed
