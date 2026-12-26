@@ -933,6 +933,14 @@ impl RecordHooks {
             )
             .await;
 
+            // Only an incident's feed says what has its rules run again.
+            let what_changed = match self.record {
+                Record::Incident => {
+                    changed_in_words(changes.severity_changed, changes.labels_changed)
+                }
+                Record::Alert => None,
+            };
+
             if affects_on_call_or_owner_rules {
                 match reevaluate_waiting_runs_on_record_change_with_feed(
                     pool,
@@ -976,6 +984,7 @@ impl RecordHooks {
                             Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                             proj_uuid,
                             rec_id,
+                            what_changed,
                             now,
                         )
                         .await
@@ -990,8 +999,10 @@ impl RecordHooks {
                         }
                     }
                 }
+                let record = (proj_uuid, rec_id);
                 if let Err(err) =
-                    apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id).await
+                    apply_owner_rules_again(pool, ctx.service, rule_kind, record, what_changed)
+                        .await
                 {
                     tracing::error!(
                         record_id = %rec_id,
@@ -1085,7 +1096,7 @@ impl RecordHooks {
             Record::Alert => ReminderRecordKind::Alert,
         };
         or_logged(
-            apply_label_rules(pool, rule_kind, proj_uuid, rec_uuid).await,
+            apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
             0,
             &format!("Label rules failed in {}.onCreateSuccess", names.service),
         );
@@ -1200,6 +1211,9 @@ impl RecordHooks {
                         &scheduled.immediate_execution_log_ids,
                     )
                     .await;
+                    let (kind, did) = (TriggeredRecordKind::Incident, &scheduled.rules_did);
+                    let record = (proj_uuid, rec_uuid);
+                    tell_on_call_rules(pool, ctx.service, kind, record, did).await;
                     tell_runs_created(
                         run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                         &scheduled.execution_log_ids,
@@ -1318,6 +1332,9 @@ impl RecordHooks {
                             &scheduled.immediate_execution_log_ids,
                         )
                         .await;
+                        let (kind, did) = (TriggeredRecordKind::Alert, &scheduled.rules_did);
+                        let record = (proj_uuid, rec_uuid);
+                        tell_on_call_rules(pool, ctx.service, kind, record, did).await;
                         tell_runs_created(
                             run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                             &scheduled.execution_log_ids,

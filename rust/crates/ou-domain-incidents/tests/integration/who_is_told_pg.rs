@@ -926,7 +926,7 @@ async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_r
 }
 
 /// A rule of `table` of `project`, named `name`, with its columns as `columns` sets them.
-async fn add_record_rule(
+pub(crate) async fn add_record_rule(
     pool: &PgPool,
     table: &str,
     project: Uuid,
@@ -955,7 +955,12 @@ async fn add_record_rule(
 }
 
 /// A row of a rule's link table.
-async fn link(pool: &PgPool, table: &str, columns: (&str, &str), ids: (Uuid, Uuid)) -> TestResult {
+pub(crate) async fn link(
+    pool: &PgPool,
+    table: &str,
+    columns: (&str, &str),
+    ids: (Uuid, Uuid),
+) -> TestResult {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("{}", "{}") VALUES ($1, $2)"#,
         columns.0, columns.1
