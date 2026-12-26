@@ -140,9 +140,13 @@ impl BillingPaymentMethodHooks {
             runtime.cache.clone(),
             runtime.plans.clone(),
         );
-        let _ = payg
+        let kept = payg
             .keep_payment_method(project_id, !methods.is_empty(), read_started_at)
             .await;
+        or_logged(
+            kept,
+            format_args!("Whether project {project_id} has a payment method could not be written"),
+        );
         payg.invalidate(project_id).await;
         Ok(())
     }

@@ -5,6 +5,7 @@ use super::*;
 use crate::billing::{
     BillingError, BillingProvider, LiveUsageAuthorization, MeteredPaymentCheck, SubscriptionPlans,
 };
+use crate::server::or_logged;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 use ou_cache::CacheBackend;
@@ -341,7 +342,13 @@ impl PgPayAsYouGoService {
                 .has_payment_methods(cid)
                 .await
                 .map_err(billing_err_str)?;
-            let _ = self.keep_payment_method(project_id, has_pm, now).await;
+            let kept = self.keep_payment_method(project_id, has_pm, now).await;
+            or_logged(
+                kept,
+                format_args!(
+                    "Whether project {project_id} has a payment method could not be written"
+                ),
+            );
             return Ok(if has_pm {
                 PaygVerdict::PaymentMethod
             } else {
