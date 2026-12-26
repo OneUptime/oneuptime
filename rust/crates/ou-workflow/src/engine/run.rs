@@ -100,6 +100,8 @@ struct WorkflowRunState<'a> {
     deadline: Instant,
     log_id: String,
     is_resume: bool,
+    /// The step the run waited at and comes back to (`RequestApproval`).
+    waited_at: Option<String>,
     resume: Option<ResumeState>,
     withhold_global: bool,
     variables: Vec<WorkflowVariable>,
@@ -445,6 +447,7 @@ impl<'a> WorkflowRunState<'a> {
             deadline,
             log_id,
             is_resume: resume.is_some(),
+            waited_at: None,
             resume,
             withhold_global,
             variables,
@@ -516,6 +519,11 @@ impl<'a> WorkflowRunState<'a> {
     ) -> Result<(), WorkflowError> {
         if let Some(resume) = self.resume.take() {
             self.pending_stack = resume.pending_stack;
+            // A step that waits to run again was the last to run, and is the next. After any other,
+            // as Sleep, the next has not run yet.
+            let last = self.trace.last().map(|step| &step.node_id);
+            let next = self.pending_stack.front();
+            self.waited_at = next.filter(|next| Some(*next) == last).cloned();
             self.executed_components = resume.executed_components.into_iter().collect();
             self.unhandled_step_failures = resume.unhandled_step_failures;
             for (node_id, returned) in resume.component_return_values {
@@ -929,7 +937,7 @@ impl<'a> WorkflowRunState<'a> {
             workflow_name: Some(&self.workflow.name),
             workflow_log_id: &self.log_id,
             node_id: &node.id,
-            is_resume: self.is_resume,
+            is_resume: self.waited_at.as_ref() == Some(&node.id),
             started_by_user_id: self.log_record.started_by_user_id.as_deref(),
             remaining_workflow_ms: remaining_ms,
             script_timeout_ms: self.engine.config.script_timeout_ms,

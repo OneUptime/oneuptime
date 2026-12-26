@@ -189,6 +189,70 @@ async fn an_approved_request_resumes_its_run_at_once() -> Result<(), Box<dyn std
     Ok(())
 }
 
+/// Two people approve one after the other, and the run sleeps before it asks the second.
+#[tokio::test]
+async fn an_approval_that_comes_after_a_wait_is_asked_for() -> Result<(), Box<dyn std::error::Error>>
+{
+    let ask = |title: &str| {
+        json!({
+            "title": title,
+            "summary": "Roll out 1.5",
+            "requested-by-user-id": REQUESTER,
+        })
+    };
+    let mut asks_after_waits = approval_workflow(true);
+    asks_after_waits.graph = WorkflowGraph {
+        nodes: vec![
+            node("t", "manual", true, json!({})),
+            node("nap", "sleep", false, json!({ "seconds": 5 })),
+            node("one", "request-approval", false, ask("Deploy")),
+            node("two", "request-approval", false, ask("Tell customers")),
+            node("yes", "log", false, json!({ "value": "went ahead" })),
+        ],
+        edges: vec![
+            edge("t", "success", "nap"),
+            edge("nap", "out", "one"),
+            edge("one", "approved", "two"),
+            edge("two", "approved", "yes"),
+        ],
+    };
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    store.upsert_workflow(asks_after_waits);
+
+    engine.execute(start(false)).await?;
+    for (step, approver) in [("one", FIRST), ("two", SECOND)] {
+        let next = queue.pop_front().ok_or("no job that goes on")?;
+        let run = engine.execute(next.request).await?;
+        assert_eq!(run.workflow_status, WorkflowStatus::Waiting, "{step}");
+        // The job for when the time to answer is over.
+        assert!(queue.pop_front().is_some(), "{step}");
+        let approval_id = format!("{}:{step}", run.id);
+        let decided = engine
+            .decide_approval(decision(&approval_id, approver, true))
+            .await?;
+        assert_eq!(decided.status, ApprovalStatus::Approved, "{step}");
+    }
+    let last = queue.pop_front().ok_or("no job that goes on")?;
+    let done = engine.execute(last.request).await?;
+    assert_eq!(done.workflow_status, WorkflowStatus::Success);
+    assert!(done.logs.contains("went ahead"), "{}", done.logs);
+
+    // One whose request is gone when the run comes back to it is over all the same.
+    let slept = engine.execute(start(false)).await?;
+    let asks = queue.pop_front().ok_or("no job after the sleep")?;
+    engine.execute(asks.request).await?;
+    let timeout = queue.pop_front().ok_or("no job for the wait's end")?;
+    let elsewhere = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let over = elsewhere.execute(timeout.request).await?;
+    assert_eq!(over.id, slept.id);
+    assert_eq!(over.workflow_status, WorkflowStatus::Success);
+    let gone = "Approval request timed out and expired before a decision was recorded.";
+    assert!(over.logs.contains(gone), "{}", over.logs);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_rejected_test_run_resumes_as_a_test_run() -> Result<(), Box<dyn std::error::Error>> {
     let store = Arc::new(InMemoryWorkflowStore::default());
