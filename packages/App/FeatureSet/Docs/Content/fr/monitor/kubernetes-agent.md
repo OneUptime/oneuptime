@@ -490,16 +490,15 @@ Un agent APM qui se charge via `LD_PRELOAD` est dans les mêmes pods : voir [Age
 :::
 
 :::details Un seul lecteur de journaux ne suffit pas pour le cluster (mode api)
-Répartissez les namespaces entre plusieurs releases, chacune installée avec ses propres règles de namespaces :
+Augmentez le nombre de lecteurs de journaux. Ils se répartissent les pods, donc les journaux de chaque pod sont lus, et envoyés, par un seul d'entre eux :
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Augmenter `logs.api.replicas` ajoute des lecteurs, mais chacun lit chaque namespace autorisé, donc vous devez quand même répartir les namespaces pour éviter les doublons.
+Un lecteur de journaux lit quelques milliers de conteneurs. Changez leur nombre avec ce réglage, pas avec `kubectl scale` : chaque lecteur est un Deployment à part, et tous les pods d'un même Deployment lisent la même chose.
 :::
 
 ## Étapes suivantes

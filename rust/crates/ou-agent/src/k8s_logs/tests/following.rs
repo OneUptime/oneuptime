@@ -508,6 +508,50 @@ async fn a_pod_can_opt_out_and_in_again() -> TestResult {
     tailing.stop().await
 }
 
+#[tokio::test]
+async fn two_tailers_share_the_pods_and_each_line_arrives_once() -> TestResult {
+    let (cluster, oneuptime) = started().await?;
+    let names: Vec<String> = (0..12).map(|number| format!("web-{number}")).collect();
+    for name in &names {
+        cluster.run(name);
+        cluster.write_at(name, now_nanos() - 30 * SECOND, "INFO one");
+    }
+    let tailer = |index: &str, since: &str| {
+        let env = [
+            ("SHARD_INDEX", index),
+            ("SHARD_COUNT", "2"),
+            ("SINCE_SECONDS_ON_START", since),
+        ];
+        Tailing::start(&cluster, &oneuptime, quick(), &env)
+    };
+    let (first, second) = (tailer("0", "60")?, tailer("1", "60")?);
+    for name in &names {
+        oneuptime.expect(name, &["INFO one"]).await?;
+    }
+
+    // Nobody reads for one that is away, and it goes on with its own pods when it is back.
+    second.stop().await?;
+    for name in &names {
+        cluster.write(name, "INFO two");
+    }
+    let has_two = |name: &&String| oneuptime.of_pod(name).len() == 2;
+    let share = 5;
+    eventually("the first tailer reads on", || {
+        names.iter().filter(has_two).count() == share
+    })
+    .await?;
+    a_while().await;
+    assert_eq!(names.iter().filter(has_two).count(), share);
+    let second = tailer("1", "10")?;
+    for name in &names {
+        oneuptime.expect(name, &["INFO one", "INFO two"]).await?;
+    }
+    a_while().await;
+    assert_eq!(oneuptime.arrived().len(), 2 * names.len());
+    first.stop().await?;
+    second.stop().await
+}
+
 /// The chart's test `pod-log-namespaces_test.yaml` says what it makes of each of these rules.
 #[tokio::test]
 async fn the_rules_of_the_chart_say_whose_lines_arrive() -> TestResult {

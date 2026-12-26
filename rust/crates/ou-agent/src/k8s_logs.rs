@@ -3,7 +3,7 @@
 //!
 //! - Config from env (`ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`/`ONEUPTIME_API_KEY`,
 //!   `CLUSTER_NAME`, `ONEUPTIME_LABELS`, `NAMESPACE_INCLUDE`, `NAMESPACE_EXCLUDE`,
-//!   `NODE_OS_INCLUDE`, `AGENT_NAMESPACE`, `AGENT_LABEL_SELECTOR`, `BATCH_MAX_RECORDS`,
+//!   `NODE_OS_INCLUDE`, `SHARD_INDEX`, `SHARD_COUNT`, `AGENT_NAMESPACE`, `AGENT_LABEL_SELECTOR`, `BATCH_MAX_RECORDS`,
 //!   `BATCH_MAX_MS`, `LOG_RECOMBINE_*`, `MIN_SEVERITY`, `SINCE_SECONDS_ON_START`)
 //! - One watch of all pods ([`cluster`]) says which containers there are; what is in scope
 //!   ([`roster`]) gets a reader of its own ([`tail`]), so that a node that does not answer
@@ -40,6 +40,7 @@ use async_trait::async_trait;
 use ou_config::EnvSource;
 use rand::Rng;
 use regex_automata::meta::Regex;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -134,6 +135,8 @@ pub struct K8sLogsConfig {
     pub namespace_exclude: Vec<String>,
     /// Lowercased `kubernetes.io/os` allowlist (empty = all).
     pub node_os_include: Vec<String>,
+    /// The pods that are this tailer's own (`SHARD_INDEX` of `SHARD_COUNT`, default all).
+    pub share: PodShare,
     /// Optional agent namespace for self-exclusion.
     pub agent_namespace: String,
     /// Agent pod label selector for self-exclusion (default `"app.kubernetes.io/part-of=oneuptime"`).
@@ -203,6 +206,7 @@ impl K8sLogsConfig {
                     .collect()
             })
             .unwrap_or_default();
+        let share = PodShare::from_env(env)?;
         let agent_namespace = env.get_non_empty("AGENT_NAMESPACE").unwrap_or_default();
         let agent_label_selector = env
             .get_non_empty("AGENT_LABEL_SELECTOR")
@@ -242,6 +246,7 @@ impl K8sLogsConfig {
             namespace_include,
             namespace_exclude,
             node_os_include,
+            share,
             agent_namespace,
             agent_label_selector,
             batch_max_records,
@@ -305,6 +310,45 @@ pub fn compile_namespace_glob(pattern: &str) -> Option<Regex> {
         .collect::<Vec<_>>()
         .join(".*");
     Regex::new(&format!("^(?:{source})$")).ok()
+}
+
+/// Which pods a tailer reads, where several share a cluster's pods among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PodShare {
+    /// Which of them it is, counted from zero.
+    index: u64,
+    count: u64,
+}
+
+impl PodShare {
+    fn from_env(env: &EnvSource) -> Result<Self, ConfigError> {
+        let invalid = |key: &str, reason: String| ConfigError::InvalidValue {
+            key: key.to_string(),
+            reason,
+        };
+        let number = |key: &str, default: u64| match env.get_non_empty(key) {
+            Some(text) => text
+                .parse::<u64>()
+                .map_err(|error| invalid(key, error.to_string())),
+            None => Ok(default),
+        };
+        let (index, count) = (number("SHARD_INDEX", 0)?, number("SHARD_COUNT", 1)?);
+        // With another number in its place, it would read what another one reads.
+        if index >= count {
+            let reason = format!("it is {index}, and counts {count} log tailers from 0");
+            return Err(invalid("SHARD_INDEX", reason));
+        }
+        Ok(Self { index, count })
+    }
+
+    /// Whether the pod with this UID is one of them. It follows from the UID alone, whatever the
+    /// other tailers do: every pod has one reader, also while others start, stop or move.
+    fn has(self, pod_uid: &str) -> bool {
+        let digest = Sha256::digest(pod_uid);
+        let first_bytes = digest.iter().take(8);
+        let number = first_bytes.fold(0u64, |number, byte| (number << 8) | u64::from(*byte));
+        number % self.count == self.index
+    }
 }
 
 /// Namespace include/exclude glob filter matching `NamespaceFilter.ts`.
