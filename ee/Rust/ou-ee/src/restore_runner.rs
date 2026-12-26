@@ -7,7 +7,8 @@
 //! 3. Restore PostgreSQL: into a new database beside the live one.
 //! 4. Restore ClickHouse: the live telemetry set aside, the backup's restored.
 //! 5. Switch over: the restored PostgreSQL takes the live one's name, and knows the backup it
-//!    came from, which was still running then, as the finished one it is.
+//!    came from, which was still running then, as the finished one it is, and a restore that
+//!    was running then as one that is over.
 //! 6. Upgrade the restored data: schema migrations, ClickHouse's tables and views, the cached
 //!    permissions, and whose backup settings stay (#13068).
 //! 7. Clean up: the data set aside goes once a backup of it exists.
@@ -85,6 +86,10 @@ impl RestoreState {
             .unwrap_or_default()
     }
 }
+
+/// What the row of a restore says that the restored data takes for a running one: the backup was
+/// the one taken before it.
+const ENDED_AFTER_THE_BACKUP: &str = "The data was restored from a backup that was made before this ended, so how it ended is not known here.";
 
 /// How many cached permission sets are deleted side by side.
 const CLEARED_AT_ONCE: usize = 32;
@@ -231,6 +236,9 @@ impl BackupRunner<'_> {
                 self.turn_off_backups_to_another_destination(read_from.as_deref())
                     .await,
             );
+        }
+        if state.postgres_switched {
+            self.list_backups_after_a_stop(read_from.as_deref()).await;
         }
         let message = said.join(" ");
         let is_cancelled = stop == RunStop::Cancelled;
@@ -610,9 +618,23 @@ impl BackupRunner<'_> {
         if let Err(err) = listed {
             tracing::warn!("Backups: the restored data could not be told that its backup is finished; the list of backups is refreshed at the end of the restore. {err}");
         }
-        // This run's row is written there again.
-        restore.recorder.reattach().await?;
+        // Nor is another restore running that this data says is: it took the backup first.
+        let ended = sqlx::query(
+            r#"UPDATE "BackupRun"
+               SET status = 'cancelled', "finishedAt" = NOW(), error = $2, steps = NULL,
+                   "updatedAt" = NOW()
+               WHERE kind <> 'backup' AND status IN ('queued', 'running') AND _id <> $1"#,
+        )
+        .bind(restore.recorder.identity().id)
+        .bind(ENDED_AFTER_THE_BACKUP)
+        .execute(self.store.pool())
+        .await;
+        if let Err(err) = ended {
+            tracing::warn!("Backups: the restored data could not be told that the restore it says is running has ended. {err}");
+        }
+        // This run's row is written there again, and says from the start that it switched.
         restore.save_state().await;
+        restore.recorder.reattach().await?;
         Ok((own, None))
     }
 
@@ -764,7 +786,23 @@ impl BackupRunner<'_> {
                     .await,
             );
         }
+        self.list_backups_after_a_stop(read_from).await;
         Ok(said.join(" "))
+    }
+
+    /// Lists the backups at the destination after a restore that stopped once PostgreSQL was
+    /// switched over, as its end would have: the restored data knows none made since its own,
+    /// such as the one taken before the restore. Not when its settings lead somewhere else.
+    async fn list_backups_after_a_stop(&self, read_from: Option<&str>) {
+        let Ok(destination) = self.destination("restore").await else {
+            return;
+        };
+        if read_from != Some(destination.fingerprint().as_str()) {
+            return;
+        }
+        if let Err(err) = sync_catalog(self.store.pool(), &destination).await {
+            tracing::warn!("Backups: the list of backups could not be refreshed after a restore that stopped: {err} Use Find backups.");
+        }
     }
 }
 
