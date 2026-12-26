@@ -8,8 +8,8 @@ use std::sync::Arc;
 use ou_ai::ai_rules::{mcp_server_allowance, RuleEntity};
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::{
-    may_use_servers, servers_for_answer, ExternalMcpAccess, McpChanges, McpPurpose, McpRunToolkit,
-    McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
+    may_use_servers, servers_for_answer, ExternalMcpAccess, McpChanges, McpChatApp, McpPurpose,
+    McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use ou_ai::setup_actions::ToolRefusal;
 use ou_ai::store::memory::InMemoryProject;
@@ -390,6 +390,59 @@ async fn an_answer_uses_the_servers_only_for_who_may_read_them() -> TestResult {
     // A project without servers is told nothing of them.
     let none = servers_for_answer(&access, OTHER_PROJECT, true, chat(), None).await;
     assert!(none.toolkit.is_none() && none.instructions.is_none());
+    Ok(())
+}
+
+/// `#19218`: a question about a server that is turned off is answered with that, in a
+/// conversation, in a chat app and in an AI step of a runbook, whether another server is on or
+/// not.
+#[tokio::test]
+async fn a_server_that_is_turned_off_is_named() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let access = f.access()?;
+    for name in ["grafana", "aws"] {
+        f.add_server(PROJECT, name, false).await?;
+    }
+    let chat = || McpPurpose::Chat(McpChanges::WithApproval);
+    let slack = McpChatApp {
+        name: "Slack".to_string(),
+        ask_ai_url: "https://oneuptime.example/dashboard/p1/ai/chat".to_string(),
+    };
+    let places = [
+        (chat(), "the person asks"),
+        (McpPurpose::ChatApp(slack), "the person asks"),
+        (McpPurpose::RunbookStep, "the step's instructions ask"),
+    ];
+    let off = "Turned off for OneUptime AI (Let OneUptime AI use this server is off on its page): aws, grafana";
+    for (place, _) in &places {
+        let told = servers_for_answer(&access, PROJECT, true, place.clone(), None).await;
+        assert!(told.toolkit.is_some(), "{place:?}");
+        let told = told.instructions.unwrap_or_default();
+        assert!(
+            told.contains("- kagent: Kubernetes tools\n") && told.ends_with(&format!("\n{off}.")),
+            "{place:?}: {told}"
+        );
+    }
+
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(f.server)
+        .execute(&f.pool)
+        .await?;
+    for (place, asks) in places {
+        let told = servers_for_answer(&access, PROJECT, true, place, None).await;
+        assert!(told.toolkit.is_none(), "{asks}");
+        assert_eq!(told.instructions, Some(format!("# External MCP servers\n{off}, kagent.\nYou cannot use them: when {asks} about one, or for one of its tools, say that it is turned off for OneUptime AI, and that a Project Admin can turn it on on the server's page.")));
+    }
+
+    // Who may not read the servers is told no name, and another project nothing.
+    let refused = servers_for_answer(&access, PROJECT, false, chat(), None).await;
+    let refused = refused.instructions.unwrap_or_default();
+    assert!(
+        refused.contains("the person asking may not use them") && !refused.contains("grafana"),
+        "{refused}"
+    );
+    let other = servers_for_answer(&access, OTHER_PROJECT, true, chat(), None).await;
+    assert_eq!(other.instructions, None);
     Ok(())
 }
 

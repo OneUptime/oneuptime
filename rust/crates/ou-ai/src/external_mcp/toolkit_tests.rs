@@ -681,3 +681,52 @@ async fn a_change_is_refused_where_nobody_can_approve_it() -> TestResult {
     }
     Ok(())
 }
+
+/// `#19218`: an AI step of a runbook reads with the servers' tools and changes nothing, as nobody
+/// approves a call there. It is told so, and what somebody can do instead.
+#[tokio::test]
+async fn an_ai_step_of_a_runbook_only_reads_and_is_told_so() -> TestResult {
+    let step = toolkit_for(McpPurpose::RunbookStep).await?;
+    let addendum = step.addendum();
+    for told in [
+        "you can read with their tools during this runbook step:\n- kagent\nCall list_mcp_tools to see a server's tools that read",
+        "\nThis is a runbook AI step, where OneUptime AI only reads: use only the tools list_mcp_tools shows, the ones marked [reads only].",
+        "a Project Admin can mark a read-only tool on the server's Tools card, or a responder can run changes via Ask AI (with approval) or a subsequent runbook step.\n",
+    ] {
+        assert!(addendum.contains(told), "{told}: {addendum}");
+    }
+    let tools = step.tools();
+    let offered: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(offered, [LIST_MCP_TOOLS, CALL_MCP_TOOL]);
+    let call_tool =
+        "Call one tool marked [reads only] of one of the project's external MCP servers (kagent).";
+    assert!(tools[1].description.starts_with(call_tool));
+
+    let listed = step.execute(LIST_MCP_TOOLS, &Map::new()).await.text;
+    assert!(
+        listed.contains("- read_pods [reads only] - Read pod status\n")
+            && !listed.contains("restart_pod"),
+        "{listed}"
+    );
+    let hidden = "(3 more tools may change something, and cannot be used in a runbook AI step.)";
+    assert!(listed.contains(hidden), "{listed}");
+    let (mut tools, _) = step.tools_of(&step.servers[0]).await?;
+    tools.retain(|tool| !tool.only_reads());
+    let none = "\nIt offers no tool marked read-only, so none can be used in a runbook AI step.\n";
+    let described = step.describe("kagent", &tools, 0);
+    assert!(described.contains(none), "{described}");
+
+    let changed_since = "was marked read-only by a Project Admin, but its server has changed it since, so it may change something";
+    for (tool, why) in [
+        ("restart_pod", "may change something"),
+        ("drain_node", "may change something"),
+        ("lapsed_tool", changed_since),
+    ] {
+        let refused = step.execute(CALL_MCP_TOOL, &calling(tool)).await;
+        assert!(!refused.success, "{tool}");
+        assert_eq!(refused.text, format!("Refused: {tool} on kagent {why}, and a runbook AI step only reads. Nothing was sent. Use a tool marked [reads only]."));
+    }
+    let read = step.execute(CALL_MCP_TOOL, &calling("read_pods")).await;
+    assert!(read.success, "{}", read.text);
+    Ok(())
+}

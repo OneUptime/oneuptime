@@ -10,7 +10,7 @@ use ou_ai::agentic::{
     ToolCallInterruption, ToolExecutionOutcome, UnavailableObservabilityExecutor,
 };
 use ou_ai::external_mcp::toolkit::{
-    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance,
+    servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpPurpose, McpRunToolkit,
 };
 use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use ou_ai::run_readers::RunReaders;
@@ -345,38 +345,23 @@ impl AiBackedRunbookStepExecutor {
         let previous_steps_context =
             include_previous_steps.then(|| build_previous_steps_context(ctx.previous_steps));
 
-        // Load read-only External MCP tools for the project when runtime access is configured.
-        let mcp_toolkit: Option<Arc<McpRunToolkit>> = if let Some(access) =
-            self.runtime.as_ref().and_then(|rt| rt.external_mcp.clone())
-        {
-            match McpRunToolkit::for_run(
-                access,
-                ctx.project_id,
-                &McpServerAllowance::Every,
-                McpPurpose::Investigation,
-            )
-            .await
-            {
-                Ok(Some(toolkit)) => Some(Arc::new(toolkit)),
-                Ok(None) => None,
-                Err(err) => {
-                    tracing::warn!(
-                        project_id = %ctx.project_id,
-                        error = %err,
-                        "Runbook AI step: could not load External MCP servers; continuing without them"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        let mcp_extra_tools = mcp_toolkit
+        // The project's MCP servers, for the tools that read.
+        let access = self
+            .runtime
             .as_ref()
-            .map(|toolkit| read_only_mcp_tools(toolkit))
+            .and_then(|runtime| runtime.external_mcp.as_ref());
+        let mcp = match access {
+            Some(access) => {
+                let purpose = McpPurpose::RunbookStep;
+                servers_for_answer(access, ctx.project_id, true, purpose, None).await
+            }
+            None => AnswerMcpServers::default(),
+        };
+        let mcp_extra_tools = mcp
+            .toolkit
+            .as_deref()
+            .map(read_only_mcp_tools)
             .unwrap_or_default();
-        let mcp_instructions = mcp_toolkit.as_ref().map(|tk| tk.addendum());
 
         let custom_system_prompt = step
             .payload
@@ -392,7 +377,7 @@ impl AiBackedRunbookStepExecutor {
             ctx.runbook_name,
             trigger_context.as_deref(),
             previous_steps_context.as_deref(),
-            mcp_instructions.as_deref(),
+            mcp.instructions.as_deref(),
             enable_toolbox,
             validated_output_schema.is_some(),
         );
@@ -445,7 +430,7 @@ impl AiBackedRunbookStepExecutor {
         if let Some(runtime) = &self.runtime {
             runner = runner.with_run_limits_source(Arc::clone(&runtime.run_limits));
         }
-        if let Some(toolkit) = mcp_toolkit {
+        if let Some(toolkit) = mcp.toolkit {
             runner = runner.with_external_mcp(Arc::new(RunbookMcpExecutor {
                 toolkit,
                 cancellation: cancellation.clone(),
