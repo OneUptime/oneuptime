@@ -308,12 +308,12 @@ struct CriteriaOverSeries<'a> {
     /// `false` outside the criteria's active hours: it is only said to have been left out.
     is_active: bool,
     /// What the monitor's log says of the criteria: what it made of the first series that met
-    /// it, or of the first one judged when none did.
+    /// it, or, when none did, of the first one it could not be judged on, or of the first.
     result: Option<MonitorEvaluationCriteriaResult>,
     hits: Vec<SeriesHit>,
     /// Why it is met although the check has no series at all, when it is.
     met_without_series: Option<String>,
-    /// Whether it might be met on a series whose checks could not be read.
+    /// Whether it might be met on a series whose earlier checks or weeks could not be read.
     is_undecided: bool,
 }
 
@@ -343,7 +343,8 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
 impl CriteriaOverSeries<'_> {
     /// Takes down what the criteria made of one more series: `hit` when the series met it.
     fn add(&mut self, judged: JudgedCriteria, hit: Option<SeriesHit>) {
-        if self.result.is_none() || (hit.is_some() && self.hits.is_empty()) {
+        let says_more = hit.is_some() || (judged.is_undecided && !self.is_undecided);
+        if self.result.is_none() || (says_more && self.hits.is_empty()) {
             self.result = Some(judged.result);
         }
         self.hits.extend(hit);

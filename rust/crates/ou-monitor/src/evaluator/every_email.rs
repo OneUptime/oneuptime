@@ -205,7 +205,7 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         fingerprints: &[String],
     ) -> Vec<Option<RememberedReply>> {
-        let Some(cache) = &self.email_replies else {
+        let Some(cache) = &self.cache else {
             return Vec::new();
         };
         let keys: Vec<String> = fingerprints
@@ -243,7 +243,7 @@ impl PgMonitorEvaluator {
     /// Remembers what the reply with this fingerprint was added to. Best effort: without the
     /// cache, a second delivery of the reply is added again.
     async fn remember_reply(&self, monitor_id: Uuid, fingerprint: &str, added_to: &[&EmailRecord]) {
-        let Some(cache) = &self.email_replies else {
+        let Some(cache) = &self.cache else {
             return;
         };
         let ids = |kind: RecordKind| {
