@@ -195,6 +195,8 @@ Uden Group By er den samme monitor én skalar: forespørgslen samler alle værte
 
 Hver advarsel pr. gruppe følger sin egen gruppe. Når vært A falder under tærsklen igen, løses dens advarsel af sig selv, og advarslen for vært B forbliver åben, indtil vært B kommer sig. Når én gruppe kommer sig, lukker det aldrig en anden gruppes advarsel.
 
+En gruppe, der intet sender, har ikke rettet sig. Når dens labels nævner en vært, en klynge, en database eller en anden ressource på OneUptimes lister, og der intet høres fra den ressource, mens andre rapporterer, forbliver dens advarsel åben, og monitoren beholder den status, den har fået fra gruppen. Evalueringen i monitorens logfiler nævner ressourcen og siger, siden hvornår den har været tavs. Advarslen løses, når ressourcen rapporterer igen og er i orden, når den arkiveres, eller når den har været tavs i 24 timer. En gruppe, der ophører, mens dens ressource stadig rapporterer, som en slettet pod eller en afmonteret disk, løses af sig selv. Med **Hvis ingen data** sat til **Treat As Zero** tæller en tavs gruppe som 0, så dens advarsel løses, medmindre også 0 opfylder kriteriet.
+
 ### Mange grupper på én gang
 
 Et tjek åbner et kriteriums advarsel for højst 50 grupper og dets hændelse for højst 50. Når flere grupper kommer over tærsklen på én gang, som når en node går ned med alle sine pods, får de første 50 deres egen, og der åbnes én advarsel (eller hændelse) mere for resten: titlen siger, hvor mange grupper den står for, og beskrivelsen nævner dem. Mens den er åben, åbner de grupper intet af deres eget, og den løses, så snart ingen af dem er over tærsklen længere. En gruppe, der kommer over tærsklen senere, får sin egen, som enhver gruppe.

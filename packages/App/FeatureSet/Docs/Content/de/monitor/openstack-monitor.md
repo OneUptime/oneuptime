@@ -783,7 +783,7 @@ Ein Monitor, den Sie nicht aus einer Vorlage erstellen, startet mit zwei Kriteri
 | 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage Daten hat | Setzt den Monitor auf **Betriebsbereit**. |
 
 > [!IMPORTANT]
-> Ein Wert von `0` sind Daten, sodass eine Metrik, die oft null ist, etwa Neustarts oder Fehler, den Monitor nicht offline setzt. Um bei einem Wert zu benachrichtigen, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Wenn gar keine Daten eintreffen und kein Kriterium zutrifft, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst nichts empfing, sind nie keine Daten: Eine Prüfung, deren Fenster sie enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+> Ein Wert von `0` sind Daten, sodass eine Metrik, die oft null ist, etwa Neustarts oder Fehler, den Monitor nicht offline setzt. Um bei einem Wert zu benachrichtigen, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Wenn gar keine Daten eintreffen und kein Kriterium zutrifft, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Dasselbe gilt für eine einzelne Ressource, die verstummt, während andere berichten, bis sie wieder berichtet, archiviert wird oder 24 Stunden lang still war. Zeit, in der OneUptime selbst nichts empfing, sind nie keine Daten: Eine Prüfung, deren Fenster sie enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
 
 ## Terraform
 

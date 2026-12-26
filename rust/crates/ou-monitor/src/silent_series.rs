@@ -9,6 +9,9 @@
 //! that was switched off for good ages out of that, and does not alert for ever. The devices of
 //! an IoT fleet are registered by hand: each is expected until its credential is turned off. One
 //! that is new since the window ended was not there to report in it.
+//!
+//! [`last_heard`] has the other half: what a monitor acts on already is not over because nothing
+//! is heard of it any more.
 
 use crate::criteria_types::{extra_check_on, monitor_type};
 use crate::infra_scoping::AbsenceKind;
@@ -20,6 +23,10 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
+
+mod last_heard;
+
+pub(crate) use last_heard::{labels_of_resources, NamedResource, Registry, SilentSeries};
 
 /// How long a resource is expected to report again after it last did
 /// (`HOST_ABSENCE_EXPECTED_WINDOW_MINUTES`).
@@ -230,15 +237,37 @@ impl ExpectedSeries {
 /// Whether a criteria says what missing data means: nobody would hear of a silent series that no
 /// criteria asks about (`monitorStepOptsIntoNoDataDetection`).
 fn asks_about_missing_data(criteria: &Map<String, Value>) -> bool {
-    items(criteria.get("filters")).iter().any(|filter| {
-        let policy = filter.pointer("/metricMonitorOptions/onNoDataPolicy");
-        filter.get("checkOn").and_then(Value::as_str) == Some(extra_check_on::METRIC_VALUE)
-            && (filter.get("filterType").and_then(Value::as_str) == Some("Is Empty")
-                || matches!(
-                    policy.and_then(Value::as_str),
-                    Some("Trigger" | "Treat As Zero")
-                ))
+    conditions_on_a_metric(criteria).any(says_what_missing_data_means)
+}
+
+/// Whether a criteria says itself what becomes of a series that nothing is heard of: each of its
+/// conditions on a metric does. "Is Not Empty" says nothing of what is missing.
+pub(crate) fn judges_silence(criteria: &Map<String, Value>) -> bool {
+    let mut conditions = conditions_on_a_metric(criteria).peekable();
+    conditions.peek().is_some()
+        && conditions.all(|one| {
+            says_what_missing_data_means(one) && filter_type(one) != Some("Is Not Empty")
+        })
+}
+
+fn conditions_on_a_metric(criteria: &Map<String, Value>) -> impl Iterator<Item = &Value> {
+    let conditions = items(criteria.get("filters")).iter();
+    conditions.filter(|condition| {
+        condition.get("checkOn").and_then(Value::as_str) == Some(extra_check_on::METRIC_VALUE)
     })
+}
+
+fn filter_type(condition: &Value) -> Option<&str> {
+    condition.get("filterType").and_then(Value::as_str)
+}
+
+fn says_what_missing_data_means(condition: &Value) -> bool {
+    let policy = condition.pointer("/metricMonitorOptions/onNoDataPolicy");
+    filter_type(condition) == Some("Is Empty")
+        || matches!(
+            policy.and_then(Value::as_str),
+            Some("Trigger" | "Treat As Zero")
+        )
 }
 
 #[cfg(test)]

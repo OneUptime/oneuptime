@@ -783,7 +783,7 @@ En monitor som du inte bygger från en mall startar med två kriterier:
 | 2 | Kontrollera om _monitornamn_ är online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
 
 > [!IMPORTANT]
-> Värdet `0` är data, så ett mätvärde som ofta är noll, till exempel omstarter eller fel, gör inte monitorn offline. Om du vill larma på ett värde, utgå från en mall eller lägg till ett kriterium med en tröskel. När ingen data kommer in alls och inget kriterium stämmer behåller monitorn sin status och öppna incidenter förblir öppna: tystnad är inte återhämtning. Tid då OneUptime självt inte tog emot något är aldrig ingen data: en kontroll vars fönster innehåller den väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+> Värdet `0` är data, så ett mätvärde som ofta är noll, till exempel omstarter eller fel, gör inte monitorn offline. Om du vill larma på ett värde, utgå från en mall eller lägg till ett kriterium med en tröskel. När ingen data kommer in alls och inget kriterium stämmer behåller monitorn sin status och öppna incidenter förblir öppna: tystnad är inte återhämtning. Detsamma gäller en enskild resurs som tystnar medan andra rapporterar, tills den rapporterar igen, arkiveras eller har varit tyst i 24 timmar. Tid då OneUptime självt inte tog emot något är aldrig ingen data: en kontroll vars fönster innehåller den väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
 
 ## Terraform
 
