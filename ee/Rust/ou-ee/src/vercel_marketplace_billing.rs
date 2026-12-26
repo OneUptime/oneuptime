@@ -34,8 +34,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::LockRequest;
 use ou_crypto::decrypt_with_rotation;
-use ou_domain_core::pg_store::PgCoreStore;
-use ou_domain_core::state::ProjectStore;
+use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService};
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -543,10 +542,11 @@ impl VercelBilling<'_> {
     /// nothing: the invoices of the months that have ended are sent from where its last
     /// invoice stopped, the running totals are this month's whole, and an uninstalled
     /// team's final invoice is tried again every hour of Vercel's 24. The projects of ended
-    /// resources wait for a run that has time left for them. An installation whose billing
-    /// failed does not stop the others.
+    /// resources, deleted from `records`, wait for a run that has time left for them. An
+    /// installation whose billing failed does not stop the others.
     pub async fn run_all(
         &self,
+        records: &PgService,
         job_name: &str,
         deadline: &JobDeadline,
     ) -> Result<MarketplaceRunResult, String> {
@@ -565,7 +565,7 @@ impl VercelBilling<'_> {
             billing_failed,
             |installation| async move {
                 let billed = if installation.status == INSTALLATION_DELETE_PENDING {
-                    self.finish_deletion(&installation).await
+                    self.finish_deletion(records, &installation).await
                 } else {
                     self.bill_installation(&installation).await
                 };
@@ -575,7 +575,8 @@ impl VercelBilling<'_> {
         )
         .await;
         // Each project is deleted only while the run has time left.
-        self.delete_projects_of_ended_resources(deadline).await?;
+        self.delete_projects_of_ended_resources(records, deadline)
+            .await?;
         Ok(result)
     }
 
@@ -623,8 +624,12 @@ impl VercelBilling<'_> {
 
     /// [`Self::finish_deletion`], as soon as the team uninstalled; the hourly job carries on
     /// with what it could not do.
-    pub async fn finish_deletion_now(&self, installation: &VercelInstallation) {
-        if let Err(err) = self.finish_deletion(installation).await {
+    pub async fn finish_deletion_now(
+        &self,
+        records: &PgService,
+        installation: &VercelInstallation,
+    ) {
+        if let Err(err) = self.finish_deletion(records, installation).await {
             tracing::error!(
                 "Uninstalling Vercel installation {} did not finish now; the hourly billing job carries on. {err}",
                 installation.installation_id
@@ -699,20 +704,28 @@ impl VercelBilling<'_> {
     /// used since its last hourly report is billed, the invoices still owed sent - the final
     /// one for the month so far - and Vercel told billing is finalized. Then the installation
     /// is `Deleted` and its token forgotten.
-    pub async fn finish_deletion(&self, installation: &VercelInstallation) -> Result<(), String> {
+    pub async fn finish_deletion(
+        &self,
+        records: &PgService,
+        installation: &VercelInstallation,
+    ) -> Result<(), String> {
         let locked = self.lock_installation(installation, INSTALLATION_DELETE_PENDING);
         let Some((lock, current)) = locked.await? else {
             return Ok(());
         };
-        let result = self.finish_deletion_locked(current).await;
+        let result = self.finish_deletion_locked(records, current).await;
         self.marketplace.release(lock).await;
         result
     }
 
-    async fn finish_deletion_locked(&self, mut current: VercelInstallation) -> Result<(), String> {
+    async fn finish_deletion_locked(
+        &self,
+        records: &PgService,
+        mut current: VercelInstallation,
+    ) -> Result<(), String> {
         for purchase in self.list_purchases(&current.installation_id).await? {
             if purchase.status != Some(PurchaseStatus::Cancelled) || purchase.project_id.is_some() {
-                self.deprovision(&purchase).await?;
+                self.deprovision(records, &purchase).await?;
             }
         }
         let now = Utc::now();
@@ -1158,9 +1171,13 @@ impl VercelBilling<'_> {
     /// The resource is gone from Vercel - deleted there, or OneUptime uninstalled
     /// (`deprovision`): stop taking its telemetry, bill what it used since the last hourly
     /// report (before its project goes, while it can still be priced), end the purchase, and
-    /// delete the project and the records of its connected Vercel projects. Done again, it
-    /// does only what is left.
-    pub async fn deprovision(&self, purchase: &MarketplacePurchase) -> Result<(), String> {
+    /// delete the project from `records`, the server's with every table's hooks, and what is
+    /// known of its connected Vercel projects. Done again, it does only what is left.
+    pub async fn deprovision(
+        &self,
+        records: &PgService,
+        purchase: &MarketplacePurchase,
+    ) -> Result<(), String> {
         self.stop_telemetry(purchase).await;
         if purchase.status != Some(PurchaseStatus::Cancelled) {
             if purchase.status == Some(PurchaseStatus::Active) && purchase.project_id.is_some() {
@@ -1185,7 +1202,7 @@ impl VercelBilling<'_> {
         .await
         .map_err(said)?;
         match purchase.project_id {
-            Some(project_id) => self.delete_project(project_id).await,
+            Some(project_id) => self.delete_project(records, project_id).await,
             None => Ok(()),
         }
     }
@@ -1299,6 +1316,7 @@ impl VercelBilling<'_> {
     /// gets it deleted now.
     async fn delete_projects_of_ended_resources(
         &self,
+        records: &PgService,
         deadline: &JobDeadline,
     ) -> Result<(), String> {
         let rows = sqlx::query(select_purchases!(
@@ -1316,7 +1334,7 @@ impl VercelBilling<'_> {
             if deadline.has_passed() {
                 return Ok(());
             }
-            if let Err(err) = self.delete_project(project_id).await {
+            if let Err(err) = self.delete_project(records, project_id).await {
                 tracing::error!(
                     "Could not delete project {project_id} of ended Vercel resource {}. {err}",
                     purchase.external_subscription_id
@@ -1326,21 +1344,18 @@ impl VercelBilling<'_> {
         Ok(())
     }
 
-    /// The resource's project (`deleteProject`), recorded as deleted from Vercel once it is
-    /// gone, its data with it as on any project's delete; the purchase then names none.
-    async fn delete_project(&self, project_id: Uuid) -> Result<(), String> {
-        let store = PgCoreStore::new(self.marketplace.pool.clone());
-        let project = store.get_project(&project_id.to_string()).await;
-        if let Some(project) = project.map_err(said)? {
-            sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
-                .bind(project_id)
-                .execute(self.marketplace.pool)
-                .await
-                .map_err(said)?;
-            let why = Some(DELETED_FROM_VERCEL_REASON);
-            let recorded = store.record_deleted_project(&project, why, None).await;
-            recorded.map_err(said)?;
-        }
+    /// The resource's project (`deleteProject`), deleted like one that is deleted in the
+    /// Dashboard, and for that reason; the purchase then names none, also where the project was
+    /// gone already.
+    async fn delete_project(&self, records: &PgService, project_id: Uuid) -> Result<(), String> {
+        let projects = find_table("Project").ok_or(DbError::NotFound("Project".to_string()));
+        let mut delete = DeleteBy::by_id(project_id, InteractionProps::root());
+        delete.misc_data_props.insert(
+            "deletionReason".to_string(),
+            json!(DELETED_FROM_VERCEL_REASON),
+        );
+        let deleted = records.delete_by(projects.map_err(said)?, delete).await;
+        deleted.map_err(said)?;
         sqlx::query(
             r#"UPDATE "MarketplaceSubscription" SET "projectId" = NULL, "updatedAt" = NOW()
                WHERE "projectId" = $1"#,

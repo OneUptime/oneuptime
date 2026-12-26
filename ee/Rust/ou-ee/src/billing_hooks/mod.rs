@@ -59,6 +59,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+mod deleted_project;
 mod payment_and_invoice;
 mod project_and_limits;
 mod seats_and_monitors;

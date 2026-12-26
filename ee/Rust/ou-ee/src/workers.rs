@@ -40,6 +40,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::SsrfPolicy;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
@@ -57,6 +58,9 @@ use uuid::Uuid;
 pub struct EnterpriseJobContext {
     /// PostgreSQL pool.
     pub pool: PgPool,
+    /// The server's records, with every table's hooks: what a job deletes for a person goes
+    /// like what they delete themselves.
+    pub records: Arc<PgService>,
     /// Distributed lock (Valkey when configured, local fallback otherwise).
     pub lock: Arc<dyn DistributedLock>,
     /// Environment settings.
@@ -132,7 +136,9 @@ impl EnterpriseJobContext {
             Arc::clone(&governance_store),
             Arc::clone(&semaphore),
         ));
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
         Self {
+            records: Arc::new(PgService::new(executor, PgServiceConfig::without_key())),
             pool,
             lock: lock.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64))),
             env,
@@ -155,6 +161,13 @@ impl EnterpriseJobContext {
             dashboard_url: String::new(),
             backups,
         }
+    }
+
+    /// Replaces the records, which are written straight into the database without it.
+    #[must_use]
+    pub fn with_records(mut self, records: Arc<PgService>) -> Self {
+        self.records = records;
+        self
     }
 
     /// Replaces the outbound self-hosted Kubernetes marketplace transport.
@@ -616,7 +629,8 @@ impl EnterpriseJobExecutor {
                     encryption_secret: secret.as_deref().unwrap_or("secret"),
                     previous_encryption_secret: previous.as_deref(),
                 };
-                let run = billing.run_all(spec.name, &ctx.deadline).await;
+                let run = billing.run_all(&self.ctx.records, spec.name, &ctx.deadline);
+                let run = run.await;
                 let run = run.map_err(job_err)?;
                 let done = run.started - run.failed;
                 ctx.report.partial(

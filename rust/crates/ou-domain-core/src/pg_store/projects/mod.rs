@@ -11,7 +11,7 @@ pub use products_onboarding::{
 };
 
 use self::helpers::*;
-use super::{at, count4, failed, id_of, int4, nonempty, PgCoreStore, SYSTEM_ACTOR};
+use super::{at, count4, failed, id_of, int4, nonempty, PgCoreStore};
 use crate::state::{
     LegacyChecklistCounts, MemberOnboardingState, ProjectPlanLimits, ProjectRecord, ProjectStore,
     ProjectWelcomeChecklistRow, TeamMemberRecord, TeamRecord, WelcomeChecklistMutation,
@@ -500,47 +500,6 @@ impl ProjectStore for PgCoreStore {
         .fetch_one(&self.pool)
         .await
         .map_err(failed)
-    }
-
-    async fn record_deleted_project(
-        &self,
-        project: &ProjectRecord,
-        deletion_reason: Option<&str>,
-        deleted_by_user_id: Option<&str>,
-    ) -> Result<(), DomainError> {
-        let Some(pid) = id_of(&project.id) else {
-            return Ok(());
-        };
-        let deleter = deleted_by_user_id.and_then(id_of);
-        let slug = Slug::get_slug(nonempty(&project.name).unwrap_or("project"), Some(100));
-        sqlx::query(
-            r#"INSERT INTO "DeletedProject"
-               ("_id", "projectId", "projectName", "projectSlug", "projectDeletedAt",
-                "deletionReason", "projectDeletedByUserId", "planName",
-                "paymentProviderPlanId", "paymentProviderCustomerId",
-                "paymentProviderSubscriptionId", "paymentProviderSubscriptionStatus",
-                "paymentProviderSubscriptionSeats", "trialEndsAt",
-                "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, now(), now())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(pid)
-        .bind(&project.name)
-        .bind(&slug)
-        .bind(deletion_reason)
-        .bind(deleter)
-        .bind(project.plan.as_str())
-        .bind(&project.payment_provider_plan_id)
-        .bind(&project.payment_provider_customer_id)
-        .bind(&project.payment_provider_subscription_id)
-        .bind(&project.payment_provider_subscription_status)
-        .bind(project.payment_provider_subscription_seats)
-        .bind(project.trial_ends_at_ms.and_then(at))
-        .bind(SYSTEM_ACTOR)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
     }
 
     async fn update_billing_invoice_status(
