@@ -5,6 +5,7 @@
 
 mod acknowledge_record;
 mod execution_logs;
+mod page_messages;
 mod paging_ladder;
 mod policies_schedules;
 mod readiness_ladder;
@@ -14,6 +15,7 @@ pub(crate) use policies_schedules::{
     get_schedule_ids_off_on_holiday_calendars, mark_schedules_for_roster_refresh,
     mark_schedules_off_on_holiday_calendars,
 };
+pub(crate) use readiness_ladder::{mask_identifier, MaskedIdentifierKind};
 pub(crate) use rows::rotation_of;
 
 pub(super) use super::{
@@ -40,7 +42,7 @@ pub(super) use crate::schedule_math::{
 pub(super) use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
-    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
+    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PageMessage,
     PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
     PagingPolicy, PersonInWords, ProjectReadinessSettings, ReadinessCoverageCellRecord,
     ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
@@ -1052,6 +1054,13 @@ impl OnCallStore for PgOnCallStore {
         execution_log_id: &str,
     ) -> Result<Vec<UserOnCallLogTimelineRecord>, DomainError> {
         self.list_notifications_of_run_impl(execution_log_id).await
+    }
+
+    async fn list_page_messages(
+        &self,
+        run: &ExecutionLogRecord,
+    ) -> Result<Vec<PageMessage>, DomainError> {
+        self.list_page_messages_impl(&run.id).await
     }
 
     async fn upsert_user_on_call_log_timeline(

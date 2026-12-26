@@ -168,8 +168,8 @@ async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> 
     for who in [Who::Responder, Who::Admin, Who::Viewer, Who::Member] {
         let (status, body) = w.get(&uri, who).await?;
         assert_eq!(status, StatusCode::OK, "{who:?}: {body}");
-        assert_eq!(body["executionLog"]["id"], run.as_str());
-        assert_eq!(body["executionLog"]["startedByUserId"], ADMIN);
+        assert_eq!(body["executionLogId"], run.as_str());
+        assert_eq!(body["kind"], "Member");
     }
     let (status, body) = w.get(&uri, Who::Editor).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);

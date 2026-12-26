@@ -1,11 +1,13 @@
 //! `OnCallTestPageAPI` (including Fire Drills).
 
+use super::test_page_result::{names_of_people, record_kind_of, severity_name_of, TestPageSummary};
 use super::*;
 use crate::call_keypad::record_acknowledgement;
 use crate::escalation::direct_page::DIRECT_PAGE_PAGING_STARTED_MESSAGE;
 use crate::escalation::{
     page_not_sent_message, TEST_PAGE_REACHED_NOBODY_MESSAGE, TEST_PAGE_SENT_TO_ONE_MESSAGE,
 };
+use crate::fire_drill::{fire_drill_failure_record, fire_drill_policy_too_soon_message};
 use crate::state::DispatchPageOutcome;
 use ou_db_pg::{find_table, DbError};
 use request::{person_sent, policy_sent, TestedPage};
@@ -735,13 +737,22 @@ pub(super) async fn fire_drill_start(
         );
     }
 
+    let too_soon: Vec<String> = failure
+        .event
+        .policies
+        .iter()
+        .map(|policy| {
+            fire_drill_policy_too_soon_message(&policy.name, POLICY_LIMIT_INTERVAL_SECS as f64)
+        })
+        .collect();
     let limit_keys: Vec<TestPageLimitKey<'_>> = policies
         .iter()
-        .map(|pol| TestPageLimitKey {
+        .zip(&too_soon)
+        .map(|(pol, too_soon_message)| TestPageLimitKey {
             namespace: POLICY_LIMIT_NAMESPACE,
             id: pol.id.as_str(),
             interval_secs: POLICY_LIMIT_INTERVAL_SECS,
-            too_soon_message: ON_CALL_TEST_PAGE_POLICY_TOO_SOON_MESSAGE,
+            too_soon_message,
         })
         .collect();
     claim_test_page_limits(&state, &project_id, &limit_keys, state.clock.now()).await?;
@@ -783,11 +794,14 @@ pub(super) async fn fire_drill_start(
         exec_ids.push(log.id);
     }
 
+    let kept = fire_drill_failure_record(failure);
     let drill = FireDrillRecord {
         id: Uuid::new_v4().to_string(),
         project_id,
         monitor_id: mid,
         event_key,
+        criteria_name: kept.criteria_name,
+        declared_after_minutes: kept.declared_after_minutes,
         started_by_user_id: caller_id,
         started_at: state.clock.now(),
         execution_log_ids: exec_ids,
@@ -805,74 +819,6 @@ pub(super) async fn fire_drill_start(
         "startedAt": drill.started_at,
         "executionLogIds": drill.execution_log_ids,
     })))
-}
-
-/// Maps an [`ExecutionLogRecord`] to Dashboard's `OnCallTestPageStatus` enum string
-/// (`OnCallTestPage.ts:438-447`).
-pub(super) fn test_page_status_of(log: &ExecutionLogRecord) -> &'static str {
-    if log.acknowledged_at.is_some() {
-        return "Acknowledged";
-    }
-    match log.status {
-        OnCallDutyPolicyStatus::Scheduled
-        | OnCallDutyPolicyStatus::Started
-        | OnCallDutyPolicyStatus::Executing
-        | OnCallDutyPolicyStatus::Waiting => "Paging",
-        OnCallDutyPolicyStatus::Error => "Failed",
-        OnCallDutyPolicyStatus::ExecutionCompleted
-        | OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified => "Ended",
-    }
-}
-
-/// Builds Dashboard's `OnCallTestPageResultSummary` for one execution log (`OnCallTestPage.ts:813`).
-pub(super) async fn build_test_page_result_summary(
-    state: &IncidentsDomainState,
-    log: &ExecutionLogRecord,
-) -> Result<Value, DomainError> {
-    let policy_name = if log.on_call_duty_policy_id.trim().is_empty() {
-        None
-    } else {
-        state
-            .oncall_store
-            .get_policy(&log.on_call_duty_policy_id)
-            .await?
-            .map(|p| p.name)
-    };
-    let ack_name = if let Some(ref uid) = log.acknowledged_by_user_id {
-        state
-            .oncall_store
-            .resolve_user_profiles(&log.project_id, std::slice::from_ref(uid))
-            .await
-            .ok()
-            .and_then(|map| map.get(&uid.to_lowercase()).cloned())
-            .and_then(|p| p.name.or(p.email))
-    } else {
-        None
-    };
-    let ack_after = log
-        .acknowledged_at
-        .map(|at| (at - log.created_at).num_seconds().max(0));
-    let mut obj = serde_json::Map::new();
-    obj.insert("executionLogId".to_string(), json!(log.id));
-    if !log.on_call_duty_policy_id.trim().is_empty() {
-        obj.insert("policyId".to_string(), json!(log.on_call_duty_policy_id));
-    }
-    if let Some(name) = policy_name {
-        obj.insert("policyName".to_string(), json!(name));
-    }
-    obj.insert("status".to_string(), json!(test_page_status_of(log)));
-    obj.insert("startedAt".to_string(), json!(log.created_at));
-    obj.insert(
-        "endsAt".to_string(),
-        json!(log.created_at + Duration::minutes(15)),
-    );
-    if let Some(name) = ack_name {
-        obj.insert("acknowledgedByName".to_string(), json!(name));
-    }
-    if let Some(secs) = ack_after {
-        obj.insert("acknowledgedAfterSeconds".to_string(), json!(secs));
-    }
-    Ok(Value::Object(obj))
 }
 
 /// `GET /on-call-test-page/fire-drill/last/:monitorId`: the monitor's last drill
@@ -911,29 +857,32 @@ pub(super) async fn fire_drill_last(
     {
         return Ok(json_no_cache(&json!({ "fireDrill": null })));
     }
-    let starter_name = state
-        .oncall_store
-        .resolve_user_profiles(&project_id, std::slice::from_ref(&last.started_by_user_id))
-        .await
-        .ok()
-        .and_then(|m| m.get(&last.started_by_user_id.to_lowercase()).cloned())
-        .and_then(|p| p.name.or(p.email))
-        .unwrap_or_default();
-    let mut runs = Vec::with_capacity(last.execution_log_ids.len());
-    let mut walks_escalation = false;
-    for eid in &last.execution_log_ids {
-        if let Some(log) = state.oncall_store.get_execution_log(eid).await? {
-            if log.walks_escalation {
-                walks_escalation = true;
-            }
-            runs.push(build_test_page_result_summary(&state, &log).await?);
-        }
+    let store = &state.oncall_store;
+    let mut tests = Vec::with_capacity(last.execution_log_ids.len());
+    for id in &last.execution_log_ids {
+        tests.extend(store.get_execution_log(id).await?);
     }
-    let record_kind = if last.event_key.contains(":Alert:") {
-        "Alert"
-    } else {
-        "Incident"
-    };
+    let acknowledged_by = tests
+        .iter()
+        .map(|test| test.acknowledged_by_user_id.as_deref());
+    let named = acknowledged_by.chain([Some(last.started_by_user_id.as_str())]);
+    let mut people = names_of_people(store.as_ref(), named).await;
+    let mut runs = Vec::with_capacity(tests.len());
+    for test in &tests {
+        let messages = store.list_page_messages(test).await?;
+        runs.push(TestPageSummary::of(&state, test, &messages, &people).await?);
+    }
+    let starter_name = people
+        .remove(&last.started_by_user_id.to_lowercase())
+        .unwrap_or_default();
+    let mut failure = json!({ "criteriaName": last.criteria_name });
+    if let Some(first) = tests.first() {
+        failure["recordKind"] = json!(record_kind_of(first));
+        failure["severityName"] = json!(severity_name_of(&state, first).await?);
+    }
+    if let Some(minutes) = last.declared_after_minutes {
+        failure["declaredAfterMinutes"] = json!(minutes);
+    }
     Ok(json_no_cache(&json!({
         "fireDrill": {
             "fireDrillId": last.id,
@@ -944,12 +893,8 @@ pub(super) async fn fire_drill_last(
             "startedByUserId": last.started_by_user_id,
             "startedByName": starter_name,
             "startedAt": last.started_at,
-            "walksEscalation": walks_escalation,
-            "failure": {
-                "criteriaName": last.event_key,
-                "recordKind": record_kind,
-                "severityName": "Critical",
-            },
+            "walksEscalation": tests.iter().any(|test| test.walks_escalation),
+            "failure": failure,
             "runs": runs,
             "executionLogIds": last.execution_log_ids,
         }
