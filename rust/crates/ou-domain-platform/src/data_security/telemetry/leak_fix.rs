@@ -275,15 +275,17 @@ fn issue_of_finding<'a>(
     None
 }
 
+/// The issues of these stores that `reader` may read, with the leaks that each of them is about.
 async fn read_leaks_of_stores(
-    pool: &PgPool,
+    deps: &TelemetryLeakFixDeps<'_>,
     project_id: Uuid,
     stores: &[StoreRow],
-    now: DateTime<Utc>,
+    reader: &InteractionProps,
 ) -> Result<(Vec<IssueRow>, Vec<ServiceLeakFinding>), DbError> {
     if stores.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    let (pool, now) = (deps.pool, deps.now);
     let store_ids: Vec<Uuid> = stores.iter().map(|s| s.id).collect();
     let issue_rows = sqlx::query(
         r#"SELECT "_id", "title", "checkId", "riskScore", "status", "resolution", "dataStoreId"
@@ -305,7 +307,7 @@ async fn read_leaks_of_stores(
     .await
     .map_err(db_err)?;
 
-    let issues: Vec<IssueRow> = issue_rows
+    let mut issues: Vec<IssueRow> = issue_rows
         .into_iter()
         .filter_map(|r| {
             Some(IssueRow {
@@ -335,6 +337,11 @@ async fn read_leaks_of_stores(
             })
         })
         .collect();
+    let table = find_table("DataSecurityIssue")
+        .ok_or_else(|| DbError::Database("DataSecurityIssue table missing".to_string()))?;
+    let ids: Vec<Uuid> = issues.iter().map(|issue| issue.id).collect();
+    let readable = deps.service.ids_read_among(table, &ids, reader).await?;
+    issues.retain(|issue| readable.contains(&issue.id));
     if issues.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -788,6 +795,16 @@ pub async fn plan_service(
     project_id: Uuid,
     service_id: Uuid,
 ) -> Result<Vec<TelemetryLeakFixPlan>, DbError> {
+    plan_service_for(deps, project_id, service_id, &InteractionProps::root()).await
+}
+
+/// The fixes for one service of the leaks whose issues `reader` may read.
+async fn plan_service_for(
+    deps: &TelemetryLeakFixDeps<'_>,
+    project_id: Uuid,
+    service_id: Uuid,
+    reader: &InteractionProps,
+) -> Result<Vec<TelemetryLeakFixPlan>, DbError> {
     let row = sqlx::query(
         r#"SELECT "_id", "name" FROM "Service"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -843,7 +860,7 @@ pub async fn plan_service(
         return Ok(Vec::new());
     }
 
-    let (issues, findings) = read_leaks_of_stores(deps.pool, project_id, &stores, deps.now).await?;
+    let (issues, findings) = read_leaks_of_stores(deps, project_id, &stores, reader).await?;
     plan_owner(
         deps,
         project_id,
@@ -865,6 +882,17 @@ pub async fn plan_rum_application(
     deps: &TelemetryLeakFixDeps<'_>,
     project_id: Uuid,
     rum_application_id: Uuid,
+) -> Result<Vec<TelemetryLeakFixPlan>, DbError> {
+    let root = InteractionProps::root();
+    plan_rum_application_for(deps, project_id, rum_application_id, &root).await
+}
+
+/// The fixes for one RUM application of the leaks whose issues `reader` may read.
+async fn plan_rum_application_for(
+    deps: &TelemetryLeakFixDeps<'_>,
+    project_id: Uuid,
+    rum_application_id: Uuid,
+    reader: &InteractionProps,
 ) -> Result<Vec<TelemetryLeakFixPlan>, DbError> {
     let row = sqlx::query(
         r#"SELECT "_id", "name", "appIdentifier" FROM "RumApplication"
@@ -944,7 +972,7 @@ pub async fn plan_rum_application(
         return Ok(Vec::new());
     }
 
-    let (issues, findings) = read_leaks_of_stores(deps.pool, project_id, &stores, deps.now).await?;
+    let (issues, findings) = read_leaks_of_stores(deps, project_id, &stores, reader).await?;
     let owner_name = if name.is_empty() {
         app_identifier.clone()
     } else {
@@ -1234,7 +1262,8 @@ pub async fn to_plan_json(
     Ok(Value::Object(obj))
 }
 
-/// Plans Fix with AI for a single telemetry issue (`TelemetryLeakFix.planForIssue`).
+/// Plans Fix with AI for a single telemetry issue (`TelemetryLeakFix.planForIssue`), with the
+/// other leaks of its service or application that the caller may read.
 pub async fn plan_for_issue(
     deps: &TelemetryLeakFixDeps<'_>,
     project_id: Uuid,
@@ -1289,9 +1318,9 @@ pub async fn plan_for_issue(
 
     let is_application = owner_kind == TelemetryLeakFixOwnerKind::RumApplication;
     let plans = if is_application {
-        plan_rum_application(deps, project_id, owner_id).await?
+        plan_rum_application_for(deps, project_id, owner_id, props).await?
     } else {
-        plan_service(deps, project_id, owner_id).await?
+        plan_service_for(deps, project_id, owner_id, props).await?
     };
 
     let issue_id_str = issue_id.to_string().to_lowercase();

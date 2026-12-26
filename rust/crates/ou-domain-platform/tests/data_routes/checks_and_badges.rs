@@ -4,7 +4,7 @@ use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use axum::http::StatusCode;
 use ou_db_pg::{find_table, InteractionProps};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// A database of the project, and a check of one of its tables, not due for a day.
@@ -756,6 +756,113 @@ checks:
     let (status, _) = platform.post(&anon, "/checks/apply", json!({})).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    Ok(())
+}
+
+/// A permission limited to a label reaches the tables of the databases that have it, with those
+/// tables' checks: a file of checks is judged by those, and prunes among those.
+#[tokio::test]
+async fn a_file_of_checks_keeps_to_the_tables_that_its_caller_reaches() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let team = Uuid::new_v4().to_string();
+    let everywhere = platform.member("DataObservabilityMember").await?;
+    let (limited, _) = platform
+        .member_with(&[("DataObservabilityMember", &[team.clone()][..])])
+        .await?;
+    let (shop, people) = (Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{team}', 1, '{{project}}', 'shop', 'shop', '#111111')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind")
+                   VALUES ('{shop}', 1, '{{project}}', 'shop-pg', 'manual:{shop}', 'PostgreSQL'),
+                          ('{people}', 1, '{{project}}', 'people-pg', 'manual:{people}', 'PostgreSQL')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ('{shop}', '{team}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "dataStoreName",
+                                            "assetKey", "schemaName", "name", "columns")
+                   VALUES (1, '{{project}}', '{shop}', 'shop-pg', 'public.orders', 'public', 'orders',
+                           '[{{"name":"id","dataType":"integer"}}]'::jsonb),
+                          (1, '{{project}}', '{people}', 'people-pg', 'public.staff', 'public', 'staff',
+                           '[{{"name":"id","dataType":"integer"}}]'::jsonb)"#
+            ),
+        ])
+        .await?;
+    let rows_of = |name: &str, table: &str| {
+        format!("  - name: {name}\n    table: {table}\n    type: Row Count\n    every: 60\n")
+    };
+    let of_orders = format!("checks:\n{}", rows_of("Rows", "public.orders"));
+    let of_staff = format!("checks:\n{}", rows_of("Rows", "public.staff"));
+    let of_both = format!("{of_orders}{}", rows_of("Rows", "public.staff"));
+    let made = platform
+        .ask(&everywhere, "/checks/apply", json!({ "manifest": of_both }))
+        .await?;
+    assert_eq!(
+        made["created"],
+        json!(["public.orders: Rows", "public.staff: Rows"]),
+        "{made}"
+    );
+
+    // What a file with neither of them would delete.
+    let neither = format!("checks:\n{}", rows_of("Other", "public.orders"));
+    let dry = json!({ "manifest": neither, "isDryRun": true, "shouldPrune": true });
+    let told = platform
+        .ask(&everywhere, "/checks/apply", dry.clone())
+        .await?;
+    let mut removed: Vec<&str> = told["removed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    removed.sort_unstable();
+    assert_eq!(removed, ["public.orders: Rows", "public.staff: Rows"]);
+    let told = platform.ask(&limited, "/checks/apply", dry).await?;
+    assert_eq!(told["created"], json!(["public.orders: Other"]), "{told}");
+    assert_eq!(told["removed"], json!(["public.orders: Rows"]), "{told}");
+
+    // A table that they do not reach is not watched, for them.
+    let told = platform
+        .ask(&limited, "/checks/apply", json!({ "manifest": of_staff }))
+        .await?;
+    assert_eq!(
+        told["errors"],
+        json!(["public.staff: Rows: no watched table is called public.staff."]),
+        "{told}"
+    );
+    assert_eq!(told["unchanged"], json!([]), "{told}");
+
+    // The file of their own tables leaves the other checks where they are.
+    let applied = platform
+        .ask(
+            &limited,
+            "/checks/apply",
+            json!({ "manifest": of_orders, "shouldPrune": true }),
+        )
+        .await?;
+    assert_eq!(
+        applied["unchanged"],
+        json!(["public.orders: Rows"]),
+        "{applied}"
+    );
+    assert_eq!(applied["removed"], json!([]), "{applied}");
+    assert_eq!(
+        platform
+            .read(
+                r#"SELECT count(*)::int AS c FROM "DataCheck"
+                   WHERE "isManagedByFile" = true AND "deletedAt" IS NULL"#
+            )
+            .await?,
+        vec![json!({ "c": 2 })]
+    );
     Ok(())
 }
 
