@@ -1598,6 +1598,12 @@ async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_ta
                 "name": "env",
                 "type": "TelemetryAttribute",
                 "attributeKey": "deployment.env"
+            },
+            {
+                "id": "var-region",
+                "name": "region",
+                "type": "TelemetryAttribute",
+                "attributeKey": "cloud.region"
             }
         ],
         "components": [
@@ -1887,12 +1893,13 @@ async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_ta
         .execute(&format!("DROP TABLE `{}`.SloHistory", ch_client.database()))
         .await?;
 
+    // The values of `deployment.env` are kept since they were read.
     let attr_err = send_json(
         &router,
         Method::POST,
         &format!("/api/dashboard/attribute-values/{dash_id}"),
         &[],
-        &json!({ "attributeKey": "deployment.env", "telemetryType": "Metric" }),
+        &json!({ "attributeKey": "cloud.region", "telemetryType": "Metric" }),
     )
     .await?;
     assert_eq!(attr_err.status, StatusCode::INTERNAL_SERVER_ERROR);

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
+use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::telemetry_api::VariableValues;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
@@ -367,6 +369,40 @@ async fn a_list_asked_again_does_not_reach_clickhouse() -> TestResult {
         reads.push(mock.request_count() - before);
     }
     assert_eq!(reads, [1, 0, 1]);
+    Ok(())
+}
+
+/// The pickers of a public dashboard ask ClickHouse what the same pickers ask it signed in, and
+/// once for those who open the dashboard at the same time or within five minutes (#20422).
+#[tokio::test]
+async fn a_public_dashboards_pickers_make_the_read_of_the_signed_in_ones() -> TestResult {
+    let mock = MockClickHouse::start(a_row).await?;
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig::new(&mock.url))?;
+    let values = VariableValues::new(SnappedWindowCache::default());
+    let now = Utc::now();
+    for scope in [None, Some("Host")] {
+        let ask = || values.of_attribute(&clickhouse, TEST_TENANT_ID, "http.route", scope, now);
+        let (first, at_the_same_time) = tokio::join!(ask(), ask());
+        for found in [first, at_the_same_time, ask().await] {
+            assert_eq!(found?, ["/pay"]);
+        }
+        let public: Vec<String> = mock.requests.lock().drain(..).collect();
+        assert_eq!(public.len(), 1, "{scope:?}");
+
+        let body = json!({
+            "attributeKey": "http.route",
+            "resourceScope": scope,
+            "startTime": now - Duration::days(1),
+            "endTime": now,
+        });
+        let path = "/telemetry/metrics/get-attribute-values";
+        list(&mock.router()?, path, Some(body)).await?;
+        let signed_in: Vec<String> = mock.requests.lock().drain(..).collect();
+        let statements = |requests: &[String]| -> Vec<String> {
+            requests.iter().map(|raw| inlined_statement(raw)).collect()
+        };
+        assert_eq!(statements(&public), statements(&signed_in), "{scope:?}");
+    }
     Ok(())
 }
 

@@ -4,8 +4,10 @@
 
 use super::*;
 use crate::kept_lists::{
-    list_budget, whole_list, FoundList, Keep, ReadWindow, SortedBy, LOOKUP, PROJECT_LIST,
+    list_budget, whole_list, FoundList, Keep, KeptLists, ReadWindow, SortedBy, LOOKUP, PROJECT_LIST,
 };
+use crate::scope::SnappedWindowCache;
+use ou_db_ch::ClickHouseClient;
 
 /// The most attributes a list names (`ATTRIBUTE_KEYS_LIMIT`). The pages take a shorter list for
 /// all there are.
@@ -16,6 +18,9 @@ const MAX_VALUES: usize = 100;
 
 /// The most rows with the attribute that they are taken from (`ROWS_WITH_KEY_LIMIT`).
 const MAX_ROWS_WITH_ATTRIBUTE: usize = 10_000;
+
+/// Without a time range, the values of the last day are offered.
+const VALUES_LOOKBACK_HOURS: i64 = 24;
 
 /// Of a longer range, the values of its newest week are offered.
 const MAX_VALUES_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
@@ -135,11 +140,26 @@ fn append_dashboard_resource_scope_filter(
 
 /// The rows of a signal that a list is made from.
 struct ListedRows<'a> {
-    state: &'a AnalyticsApiState,
+    client: &'a ClickHouseClient,
+    lists: &'a KeptLists,
     sig: SignalSpec,
-    req: &'a ScopedSignalRequest,
+    project_id: &'a str,
+    /// The services whose rows may be read.
+    services: &'a TelemetryServiceFilter,
     /// The metric whose points they are, where one is named, by the name it is stored under.
     metric: Option<String>,
+}
+
+/// The values that are asked for of an attribute.
+struct AskedValues<'a> {
+    attribute: &'a str,
+    /// The kind of resource whose telemetry they are taken from, where only one's is.
+    resource_scope: Option<DashboardResourceScopeSpec>,
+    /// What each of them holds; empty for all.
+    search: &'a str,
+    hashed: Option<&'a HashedAddressContext>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
 }
 
 impl<'a> ListedRows<'a> {
@@ -147,9 +167,11 @@ impl<'a> ListedRows<'a> {
         let metric = req.body.get("metricName").and_then(Value::as_str);
         let is_of_metrics = sig.table == SIG_METRIC.table;
         Self {
-            state,
+            client: &state.client,
+            lists: &state.lists,
             sig,
-            req,
+            project_id: &req.project_id,
+            services: &req.service_filter,
             metric: metric
                 .map(stored_metric_name)
                 .filter(|name| is_of_metrics && !name.is_empty()),
@@ -173,22 +195,19 @@ impl<'a> ListedRows<'a> {
 
     /// Adds the table and its `WHERE`: the rows of `window` the caller may read.
     fn append_to(&self, stmt: &mut Statement, window: ReadWindow) {
-        let Self {
-            state, sig, req, ..
-        } = self;
-        stmt.push_identifier(state.client.database());
+        let sig = self.sig;
+        stmt.push_identifier(self.client.database());
         stmt.push_sql(".");
         stmt.push_identifier(sig.table);
         stmt.push_sql(" WHERE projectId = ");
-        stmt.push_param(ChParamType::String, req.project_id.clone());
+        stmt.push_param(ChParamType::String, self.project_id);
         append_window(stmt, sig.ts_col, window);
         stmt.push_sql(" AND retentionDate >= now()");
         if let Some(metric) = &self.metric {
             stmt.push_sql(" AND name = ");
             stmt.push_text_param(metric, ParamOptions::plain());
         }
-        req.service_filter
-            .append_to_statement(stmt, sig.resource_col);
+        self.services.append_to_statement(stmt, sig.resource_col);
     }
 
     /// [`Self::append_to`] for the measurements of `name`, each as it was last written, with
@@ -205,14 +224,12 @@ impl<'a> ListedRows<'a> {
              argMax(retentionDate, version) AS retentionDate, \
              argMax(isDeleted, version) AS isDeleted FROM "
         ));
-        stmt.push_identifier(self.state.client.database());
+        stmt.push_identifier(self.client.database());
         stmt.push_sql(".MutableMetricItem WHERE projectId = ");
-        stmt.push_param(ChParamType::String, self.req.project_id.clone());
+        stmt.push_param(ChParamType::String, self.project_id);
         stmt.push_sql(" AND name = ");
         stmt.push_text_param(name, ParamOptions::plain());
-        self.req
-            .service_filter
-            .append_to_statement(stmt, "primaryEntityId");
+        self.services.append_to_statement(stmt, "primaryEntityId");
         stmt.push_sql(
             " GROUP BY projectId, name, primaryEntityId, primaryEntityType, metricPointId) \
              WHERE isDeleted = false AND retentionDate >= now()",
@@ -232,10 +249,10 @@ impl<'a> ListedRows<'a> {
     ) -> Result<Vec<String>, AnalyticsApiError> {
         question["table"] = json!(self.sig.table);
         question["metric"] = json!(self.metric);
-        question["scope"] = self.req.service_filter.cache_key();
+        question["scope"] = self.services.cache_key();
         let read = || async {
-            let client = &self.state.client;
-            let rows = client
+            let rows = self
+                .client
                 .query_statement_json_values(&statement(), &settings)
                 .await?;
             let texts = rows.iter().filter_map(|row| row.get(column)?.as_str());
@@ -251,9 +268,138 @@ impl<'a> ListedRows<'a> {
                 is_complete: false,
             })
         };
-        let project = &self.req.project_id;
-        let list = self.state.lists.list(keep, project, &question, read);
+        let list = self.lists.list(keep, self.project_id, &question, read);
         Ok(list.await?.entries)
+    }
+
+    /// Up to 100 values of an attribute, from a sample of the rows of the time asked for. A value
+    /// seldom used may be missing from it: the list is a shortcut, and any value can be typed.
+    async fn values(&self, asked: AskedValues<'_>) -> Result<Vec<String>, AnalyticsApiError> {
+        let AskedValues {
+            attribute,
+            resource_scope,
+            search,
+            hashed,
+            ..
+        } = asked;
+        let window = ReadWindow {
+            start_ms: asked.start.timestamp_millis(),
+            end_ms: asked.end.timestamp_millis(),
+        }
+        .widened(Keep::Values);
+        let window = ReadWindow {
+            start_ms: window.start_ms.max(window.end_ms - MAX_VALUES_WINDOW_MS),
+            ..window
+        };
+        let append_value = |stmt: &mut Statement| {
+            stmt.push_sql("attributes[");
+            stmt.push_text_param(attribute, ParamOptions::plain());
+            stmt.push_sql("]");
+        };
+        let append_wanted = |stmt: &mut Statement| {
+            append_dashboard_resource_scope_filter(stmt, resource_scope);
+            stmt.push_sql(" AND ");
+            append_value(stmt);
+            stmt.push_sql(" != '' AND lengthUTF8(");
+            append_value(stmt);
+            stmt.push_sql(&format!(") <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
+            if !search.is_empty() {
+                stmt.push_sql(" AND ");
+                append_attr_ilike_with_hashed(stmt, attribute, search, hashed);
+            }
+        };
+        let statement = || {
+            let mut stmt = Statement::from_sql("SELECT DISTINCT ");
+            if let Some(name) = self.measurement() {
+                append_value(&mut stmt);
+                stmt.push_sql(" AS attributeValue FROM ");
+                self.append_measurements_to(&mut stmt, name, "attributes", window);
+                append_wanted(&mut stmt);
+                stmt.push_sql(" ORDER BY attributeValue");
+            } else {
+                stmt.push_sql("attributeValue FROM ");
+                // Not sorted: ClickHouse stops as soon as it has as many rows, or values, as it
+                // may.
+                window.append_newest_first(&mut stmt, self.sorted_by(), |stmt, part, parts| {
+                    stmt.push_sql("SELECT ");
+                    append_value(stmt);
+                    stmt.push_sql(" AS attributeValue FROM ");
+                    self.append_to(stmt, part);
+                    stmt.push_sql(" AND ");
+                    stmt.append(&rows_with_attribute(attribute));
+                    append_wanted(stmt);
+                    stmt.push_sql(&format!(" LIMIT {}", MAX_ROWS_WITH_ATTRIBUTE / parts));
+                });
+            }
+            stmt.push_sql(&format!(" LIMIT {MAX_VALUES}"));
+            stmt
+        };
+        let settings = match self.measurement() {
+            Some(_) => whole_list(),
+            None => list_budget(LOOKUP),
+        };
+        let question = json!({
+            "list": "attribute values",
+            "window": [window.start_ms, window.end_ms],
+            "attribute": attribute,
+            "search": search,
+            "resourceScope": resource_scope.map(|scope| scope.identity_attribute_key),
+            "isHashed": hashed.is_some(),
+        });
+        let column = "attributeValue";
+        self.kept(Keep::Values, question, settings, column, statement)
+            .await
+    }
+}
+
+/// What the pickers of a public dashboard's Telemetry Attribute variables offer: the values that
+/// they offer somebody signed in who may read all of the project's metrics. They are read once for
+/// those who ask at the same time, and kept for five minutes.
+#[derive(Debug, Clone)]
+pub struct VariableValues {
+    lists: KeptLists,
+}
+
+impl VariableValues {
+    /// Keeps them in `cache`.
+    pub fn new(cache: SnappedWindowCache) -> Self {
+        Self {
+            lists: KeptLists::new(cache),
+        }
+    }
+
+    /// Up to 100 values that `attribute` has in the metrics of `project_id` in the day before
+    /// `now`; of a variable with a Resource Type (`resource_scope`), on that type's telemetry.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such attribute or type, and when ClickHouse does not answer in time.
+    pub async fn of_attribute(
+        &self,
+        client: &ClickHouseClient,
+        project_id: &str,
+        attribute: &str,
+        resource_scope: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, AnalyticsApiError> {
+        validate_attribute_key(attribute)?;
+        let rows = ListedRows {
+            client,
+            lists: &self.lists,
+            sig: SIG_METRIC,
+            project_id,
+            services: &TelemetryServiceFilter::default(),
+            metric: None,
+        };
+        rows.values(AskedValues {
+            attribute,
+            resource_scope: parse_dashboard_resource_scope(Some(&json!(resource_scope)))?,
+            search: "",
+            hashed: None,
+            start: now - ChronoDuration::hours(VALUES_LOOKBACK_HOURS),
+            end: now,
+        })
+        .await
     }
 }
 
@@ -314,17 +460,22 @@ async fn run_signal_attributes(
     Ok(Json(json!({ "attributes": attributes })).into_response())
 }
 
-/// `/telemetry/<signal>/get-attribute-values`: up to 100 values of one attribute, from a sample
-/// of the rows of the time range on screen, or of the last day. A value seldom used may be
-/// missing from it: the list is a shortcut, and any value can be typed.
+/// `/telemetry/<signal>/get-attribute-values`: values of one attribute, in the time range on
+/// screen or in the last day.
 async fn run_signal_attribute_values(
     state: Arc<AnalyticsApiState>,
     headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req =
-        prepare_signal_request_with_default_hours(&state, &headers, raw_body, sig, 24).await?;
+    let req = prepare_signal_request_with_default_hours(
+        &state,
+        &headers,
+        raw_body,
+        sig,
+        VALUES_LOOKBACK_HOURS,
+    )
+    .await?;
     let text = |name: &str| req.body.get(name).and_then(Value::as_str);
     let attribute = text("attributeKey")
         .filter(|key| !key.is_empty())
@@ -336,81 +487,15 @@ async fn run_signal_attribute_values(
             "startTime must not be after endTime".into(),
         ));
     }
-    let search = text("searchText").map(str::trim).unwrap_or_default();
-
-    let rows = ListedRows::of(&state, sig, &req);
-    let window = ReadWindow {
-        start_ms: req.start.timestamp_millis(),
-        end_ms: req.end.timestamp_millis(),
-    }
-    .widened(Keep::Values);
-    let window = ReadWindow {
-        start_ms: window.start_ms.max(window.end_ms - MAX_VALUES_WINDOW_MS),
-        ..window
-    };
-    let hashed = req.hashed_addresses.as_ref();
-    let append_value = |stmt: &mut Statement| {
-        stmt.push_sql("attributes[");
-        stmt.push_text_param(attribute, ParamOptions::plain());
-        stmt.push_sql("]");
-    };
-    let append_wanted = |stmt: &mut Statement| {
-        append_dashboard_resource_scope_filter(stmt, resource_scope);
-        stmt.push_sql(" AND ");
-        append_value(stmt);
-        stmt.push_sql(" != '' AND lengthUTF8(");
-        append_value(stmt);
-        stmt.push_sql(&format!(") <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
-        if !search.is_empty() {
-            stmt.push_sql(" AND ");
-            append_attr_ilike_with_hashed(stmt, attribute, search, hashed);
-        }
-    };
-    let statement = || {
-        let mut stmt = Statement::from_sql("SELECT DISTINCT ");
-        if let Some(name) = rows.measurement() {
-            append_value(&mut stmt);
-            stmt.push_sql(" AS attributeValue FROM ");
-            rows.append_measurements_to(&mut stmt, name, "attributes", window);
-            append_wanted(&mut stmt);
-            stmt.push_sql(" ORDER BY attributeValue");
-        } else {
-            stmt.push_sql("attributeValue FROM ");
-            // Not sorted: ClickHouse stops as soon as it has as many rows, or values, as it may.
-            window.append_newest_first(&mut stmt, rows.sorted_by(), |stmt, part, parts| {
-                stmt.push_sql("SELECT ");
-                append_value(stmt);
-                stmt.push_sql(" AS attributeValue FROM ");
-                rows.append_to(stmt, part);
-                stmt.push_sql(" AND ");
-                stmt.append(&rows_with_attribute(attribute));
-                append_wanted(stmt);
-                stmt.push_sql(&format!(" LIMIT {}", MAX_ROWS_WITH_ATTRIBUTE / parts));
-            });
-        }
-        stmt.push_sql(&format!(" LIMIT {MAX_VALUES}"));
-        stmt
-    };
-    let settings = match rows.measurement() {
-        Some(_) => whole_list(),
-        None => list_budget(LOOKUP),
-    };
-    let question = json!({
-        "list": "attribute values",
-        "window": [window.start_ms, window.end_ms],
-        "attribute": attribute,
-        "search": search,
-        "resourceScope": resource_scope.map(|scope| scope.identity_attribute_key),
-        "isHashed": hashed.is_some(),
-    });
-    let values = rows
-        .kept(
-            Keep::Values,
-            question,
-            settings,
-            "attributeValue",
-            statement,
-        )
+    let values = ListedRows::of(&state, sig, &req)
+        .values(AskedValues {
+            attribute,
+            resource_scope,
+            search: text("searchText").map(str::trim).unwrap_or_default(),
+            hashed: req.hashed_addresses.as_ref(),
+            start: req.start,
+            end: req.end,
+        })
         .await?;
     Ok(Json(json!({ "values": values })).into_response())
 }
