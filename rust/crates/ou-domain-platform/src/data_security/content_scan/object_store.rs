@@ -1,6 +1,7 @@
 //! Cloud object store content sampler (Node's `Content/ObjectStoreSampler.ts`,
 //! `DataSecurityRunner.sampleStorageAccount`, and the S3, Azure Blob, and GCS readers).
 
+use super::findings::{password_fields_of, PASSWORD_FIELDS_KEY};
 use super::model_files::classify_content_with_model_async;
 use super::sampler::ContentScanResult;
 use super::setup::{ScanLimits, ScanSetup};
@@ -12,12 +13,14 @@ use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings
 use ou_data_classifier::finding_tally::{MAX_COUNTED_DISTINCT_VALUES, MAX_MASKED_SAMPLES};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, ScanTurns, CONTENT_STORE_KEY};
+use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
 use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
     UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
 };
 use ou_data_classifier::FieldClassification;
+use ou_database_agent::js::utf16_prefix;
 use ou_database_agent::rows::js_date_parse;
 use ou_domain_core::cloud_savings::aws::{error_code, send_aws_rest, sign_in};
 use ou_domain_core::cloud_savings::azure::{is_guid, is_tenant, send_azure_http, sign_in_for};
@@ -30,7 +33,8 @@ use ou_domain_core::cloud_savings::xml::{read_child, read_tag, read_tags};
 use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use reqwest::Method;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Objects listed per sampled object (`LISTING_FACTOR`).
 pub const LISTING_FACTOR: usize = 10;
@@ -44,8 +48,10 @@ pub const REREAD_AFTER_DAYS: i64 = 7;
 /// Maximum etag entries remembered in `contentScanState` (`MAX_STATE_ENTRIES`).
 pub const MAX_STATE_ENTRIES: usize = 2_000;
 const MAX_STATE_KEY_LENGTH: usize = 512;
+/// The password fields kept of one object, and the longest name one is kept by.
+const MAX_PASSWORD_FIELDS_PER_OBJECT: usize = 5;
+const MAX_PASSWORD_FIELD_LENGTH: usize = 200;
 const MAX_WARNINGS: usize = 50;
-const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
 const MAX_READ_LOG_ENTRIES: usize = 200;
 const MAX_ERROR_LENGTH: usize = 200;
 /// Separator between object pattern and field location (`LOCATION_SEPARATOR`).
@@ -127,6 +133,8 @@ pub struct ObjectStoreListPage {
     pub objects: Vec<ObjectStoreObject>,
     /// Continuation token / marker for the next page.
     pub next_token: Option<String>,
+    /// Keys of the objects that are there but cannot be read, as they are archived.
+    pub archived: Vec<String>,
 }
 
 /// Abstract read-only cloud object store reader (`ObjectStoreReader`).
@@ -151,6 +159,8 @@ struct StateEntry {
     etag: String,
     read_at_ms: i64,
     model_pending: bool,
+    /// Its fields that hold passwords as they were typed.
+    password_fields: Vec<String>,
 }
 
 fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, StateEntry> {
@@ -170,6 +180,7 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
                         etag: etag.clone(),
                         read_at_ms: 0,
                         model_pending: false,
+                        password_fields: Vec::new(),
                     },
                 );
             }
@@ -190,6 +201,7 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
                             etag: etag.to_string(),
                             read_at_ms,
                             model_pending,
+                            password_fields: password_fields_of(Some(obj)),
                         },
                     );
                 }
@@ -360,6 +372,24 @@ struct ListedObjectGroups {
     is_complete: bool,
 }
 
+impl ListedObjectGroups {
+    /// Which of the objects read earlier are gone: those not listed. A store lists its objects by
+    /// name, so that one after the last of an unfinished list may still be there.
+    fn is_gone(&self) -> impl Fn(&str) -> bool + '_ {
+        let last = self.listed_keys.iter().max().map(String::as_str);
+        move |key: &str| {
+            !self.listed_keys.contains(key)
+                && (self.listing_finished || last.is_some_and(|last| key < last))
+        }
+    }
+}
+
+fn is_object_excluded(key: &str, normalized_exclusions: &[String]) -> bool {
+    normalized_exclusions
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
 async fn list_and_group_objects(
     reader: &dyn ObjectStoreReader,
     normalized_exclusions: &[String],
@@ -422,10 +452,7 @@ async fn list_and_group_objects(
                 continue;
             }
             listed_keys.insert(object.key.clone());
-            if normalized_exclusions
-                .iter()
-                .any(|prefix| object.key.starts_with(prefix))
-            {
+            if is_object_excluded(&object.key, normalized_exclusions) {
                 continue;
             }
             let pattern = to_path_pattern(&object.key);
@@ -454,6 +481,7 @@ async fn list_and_group_objects(
             }
             group.objects.push(object);
         }
+        listed_keys.extend(page.archived);
 
         next_token = page.next_token;
         if next_token.is_none() {
@@ -566,15 +594,28 @@ pub async fn sample_object_store(
     previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
 ) -> ContentScanResult {
-    sample_object_store_inner(reader, exclusions, previous_state, setup, true).await
+    let mut result =
+        sample_container(reader, exclusions, previous_state, setup, MAX_STATE_ENTRIES).await;
+    add_model_warnings(&mut result, setup);
+    result
 }
 
-async fn sample_object_store_inner(
+/// Says in the warnings of a scan what the model did not read.
+fn add_model_warnings(result: &mut ContentScanResult, setup: &ScanSetup) {
+    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+        if result.warnings.len() < MAX_WARNINGS && !result.warnings.contains(&warning) {
+            result.warnings.push(warning);
+        }
+    }
+}
+
+/// Samples one bucket or container, whose state keeps `max_entries` of its objects.
+async fn sample_container(
     reader: &dyn ObjectStoreReader,
     exclusions: &[String],
     previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
-    emit_model_warnings: bool,
+    max_entries: usize,
 ) -> ContentScanResult {
     let mut result = ContentScanResult {
         is_complete: true,
@@ -599,20 +640,16 @@ async fn sample_object_store_inner(
     let now_ms = Utc::now().timestamp_millis();
     let reread_ms = Duration::days(REREAD_AFTER_DAYS).num_milliseconds();
 
-    let ListedObjectGroups {
-        mut ordered,
-        listed_keys,
-        listing_finished,
-        is_complete: listing_complete,
-    } = list_and_group_objects(reader, &normalized_exclusions, limits, &mut warn).await;
-    if !listing_complete {
+    let mut listed =
+        list_and_group_objects(reader, &normalized_exclusions, limits, &mut warn).await;
+    if !listed.is_complete {
         result.is_complete = false;
     }
 
     // 2. Round-robin picks across patterns (SAMPLES_PER_PATTERN rounds).
     let max_objects = limits.max_objects;
     let (picks, unchanged_keys) = pick_round_robin_samples(
-        &mut ordered,
+        &mut listed.ordered,
         &previous,
         max_objects,
         now_ms,
@@ -620,7 +657,8 @@ async fn sample_object_store_inner(
         setup.model.is_some(),
     );
 
-    let unsampled = ordered
+    let unsampled = listed
+        .ordered
         .iter()
         .filter(|g| g.picked == 0 && g.cursor < g.objects.len())
         .count();
@@ -635,7 +673,7 @@ async fn sample_object_store_inner(
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut findings = FindingsAcc::new();
     let mut pattern_stats: HashMap<usize, (usize, f64)> = HashMap::new();
-    let mut plaintext_password_fields: Vec<String> = Vec::new();
+    let mut password_fields: BTreeSet<String> = BTreeSet::new();
     let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
     let mut shadow_counts = ShadowCounts::new();
     let mut read_now: HashMap<String, StateEntry> = HashMap::new();
@@ -708,6 +746,7 @@ async fn sample_object_store_inner(
                         etag: etag.clone(),
                         read_at_ms: Utc::now().timestamp_millis(),
                         model_pending: false,
+                        password_fields: Vec::new(),
                     },
                 );
             }
@@ -741,7 +780,7 @@ async fn sample_object_store_inner(
                 }
             }
         }
-        let pattern = &ordered[group_idx].pattern;
+        let pattern = &listed.ordered[group_idx].pattern;
         for w in classification.warnings {
             warn(format!("{pattern}: {w}"));
         }
@@ -764,13 +803,19 @@ async fn sample_object_store_inner(
         if let Some(ref sc) = classification.shadow_counts {
             merge_shadow_counts(&mut shadow_counts, sc, &prefix);
         }
-        for field in classification.plaintext_password_fields {
-            let path = format!("{pattern}{LOCATION_SEPARATOR}{field}");
-            if plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS
-                && !plaintext_password_fields.contains(&path)
-            {
-                plaintext_password_fields.push(path);
-            }
+        let its_password_fields: Vec<String> = classification
+            .plaintext_password_fields
+            .iter()
+            .take(MAX_PASSWORD_FIELDS_PER_OBJECT)
+            .map(|field| utf16_prefix(field, MAX_PASSWORD_FIELD_LENGTH).to_string())
+            .collect();
+        password_fields.extend(
+            its_password_fields
+                .iter()
+                .map(|field| format!("{prefix}{field}")),
+        );
+        if let Some(entry) = read_now.get_mut(&object.key) {
+            entry.password_fields = its_password_fields;
         }
         result.rows_read += classification.record_count as u64;
         let scale = if is_truncated && classification.record_count > 1 && !bytes.is_empty() {
@@ -786,14 +831,21 @@ async fn sample_object_store_inner(
     let mut estimated_records = 0.0f64;
     for (group_idx, (read_count, sensitive_records)) in pattern_stats {
         if read_count > 0 {
-            let group_total = ordered[group_idx].objects.len().max(1) as f64;
+            let group_total = listed.ordered[group_idx].objects.len().max(1) as f64;
             estimated_records += sensitive_records * (group_total / (read_count as f64));
         }
     }
 
-    if emit_model_warnings {
-        for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
-            warn(warning);
+    let entries = next_entries(previous, read_now, &unchanged_keys, &listed, max_entries);
+    for (key, entry) in &entries {
+        if !entry.password_fields.is_empty() && !is_object_excluded(key, &normalized_exclusions) {
+            let pattern = to_path_pattern(key);
+            password_fields.extend(
+                entry
+                    .password_fields
+                    .iter()
+                    .map(|field| format!("{pattern}{LOCATION_SEPARATOR}{field}")),
+            );
         }
     }
 
@@ -803,46 +855,43 @@ async fn sample_object_store_inner(
         result.shadow_counts = shadow_counts;
     }
     result.fingerprints = fingerprints.fingerprints();
-    result.plaintext_password_fields = plaintext_password_fields;
+    result.plaintext_password_fields = password_fields
+        .into_iter()
+        .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
+        .collect();
     result.warnings = warnings;
     result.estimated_records = (result.objects_read > 0).then(|| estimated_records.round() as i64);
-    result.next_state = Some(build_next_state(
-        &previous,
-        &read_now,
-        &unchanged_keys,
-        &listed_keys,
-        listing_finished,
-    ));
+    result.next_state = Some(state_of(entries));
     result
 }
 
-fn build_next_state(
-    previous: &HashMap<String, StateEntry>,
-    read_now: &HashMap<String, StateEntry>,
+/// What the next scan knows of the objects: those read now, and those read earlier that are still
+/// there. The ones with passwords stay first, as these count until they are read again.
+fn next_entries(
+    previous: HashMap<String, StateEntry>,
+    read_now: HashMap<String, StateEntry>,
     unchanged_keys: &HashSet<String>,
-    listed_keys: &HashSet<String>,
-    listing_finished: bool,
-) -> Map<String, Value> {
-    let mut entries: Vec<(String, StateEntry)> = read_now
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
+    listed: &ListedObjectGroups,
+    max_entries: usize,
+) -> Vec<(String, StateEntry)> {
+    let is_gone = listed.is_gone();
+    let kept: Vec<(String, StateEntry)> = previous
+        .into_iter()
+        .filter(|(key, _)| !read_now.contains_key(key) && !is_gone(key))
         .collect();
-    for (key, entry) in previous {
-        if read_now.contains_key(key) {
-            continue;
-        }
-        if listing_finished && !listed_keys.contains(key) {
-            continue;
-        }
-        entries.push((key.clone(), entry.clone()));
-    }
-    entries.sort_by(|a, b| {
-        b.1.read_at_ms.cmp(&a.1.read_at_ms).then_with(|| {
-            usize::from(unchanged_keys.contains(&b.0))
-                .cmp(&usize::from(unchanged_keys.contains(&a.0)))
-        })
+    let mut entries: Vec<(String, StateEntry)> = read_now.into_iter().chain(kept).collect();
+    entries.sort_by_key(|(key, entry)| {
+        (
+            entry.password_fields.is_empty(),
+            Reverse(entry.read_at_ms),
+            !unchanged_keys.contains(key),
+        )
     });
-    entries.truncate(MAX_STATE_ENTRIES);
+    entries.truncate(max_entries);
+    entries
+}
+
+fn state_of(entries: Vec<(String, StateEntry)>) -> Map<String, Value> {
     let mut etags = Map::new();
     for (key, entry) in entries {
         let iso = DateTime::from_timestamp_millis(entry.read_at_ms)
@@ -854,23 +903,17 @@ fn build_next_state(
         if entry.model_pending {
             obj.insert("modelPending".to_string(), json!(true));
         }
+        if !entry.password_fields.is_empty() {
+            obj.insert(
+                PASSWORD_FIELDS_KEY.to_string(),
+                json!(entry.password_fields),
+            );
+        }
         etags.insert(key, Value::Object(obj));
     }
     let mut out = Map::new();
     out.insert("etags".to_string(), Value::Object(etags));
     out
-}
-
-fn cap_object_store_state(state: Option<Map<String, Value>>, max_entries: usize) -> Option<Value> {
-    let mut state = state?;
-    if let Some(Value::Object(etags)) = state.get("etags") {
-        let mut kept = Map::new();
-        for (k, v) in etags.iter().take(max_entries) {
-            kept.insert(k.clone(), v.clone());
-        }
-        state.insert("etags".to_string(), Value::Object(kept));
-    }
-    Some(Value::Object(state))
 }
 
 /// Samples up to 10 containers of an Azure Storage Account and merges them into one store result
@@ -908,21 +951,21 @@ pub async fn sample_storage_account(
         let container_prev = prev_containers
             .and_then(|m| m.get(container.as_str()))
             .and_then(Value::as_object);
-        let part =
-            sample_object_store_inner(reader.as_ref(), exclusions, container_prev, setup, false)
-                .await;
+        let part = sample_container(
+            reader.as_ref(),
+            exclusions,
+            container_prev,
+            setup,
+            entries_per_container,
+        )
+        .await;
         let prefix = format!("{container}/");
         merge_into(&mut merged, &part, &prefix);
-        if let Some(capped) = cap_object_store_state(part.next_state, entries_per_container) {
-            next_containers.insert(container.clone(), capped);
+        if let Some(state) = part.next_state {
+            next_containers.insert(container.clone(), Value::Object(state));
         }
     }
-
-    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
-        if merged.warnings.len() < MAX_WARNINGS && !merged.warnings.contains(&warning) {
-            merged.warnings.push(warning);
-        }
-    }
+    add_model_warnings(&mut merged, setup);
 
     merged.is_complete = merged.is_complete && containers.len() <= MAX_CONTAINERS_PER_ACCOUNT;
     if !sampled.is_empty() {
@@ -972,7 +1015,9 @@ fn merge_into(target: &mut ContentScanResult, part: &ContentScanResult, prefix: 
     }
     for field in &part.plaintext_password_fields {
         if target.plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS {
-            target.plaintext_password_fields.push(field.clone());
+            target
+                .plaintext_password_fields
+                .push(format!("{prefix}{field}"));
         }
     }
     target.is_complete = target.is_complete && part.is_complete;
@@ -1100,6 +1145,7 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
         let xml = answer.text();
         let encoded = read_tag(&xml, "EncodingType") == "url";
         let mut objects = Vec::new();
+        let mut archived = Vec::new();
         for item in read_tags(&xml, "Contents") {
             let written = read_child(&item, "Key");
             let key = if encoded {
@@ -1108,7 +1154,11 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
                 written
             };
             let storage_class = read_child(&item, "StorageClass").to_uppercase();
-            if key.is_empty() || UNREADABLE_S3_STORAGE_CLASSES.contains(&storage_class.as_str()) {
+            if key.is_empty() {
+                continue;
+            }
+            if UNREADABLE_S3_STORAGE_CLASSES.contains(&storage_class.as_str()) {
+                archived.push(key);
                 continue;
             }
             let size = read_child(&item, "Size").parse::<u64>().unwrap_or(0);
@@ -1127,6 +1177,7 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
         Ok(ObjectStoreListPage {
             objects,
             next_token: (is_truncated && !next.is_empty()).then_some(next),
+            archived,
         })
     }
 
@@ -1406,6 +1457,7 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
         Ok(ObjectStoreListPage {
             objects,
             next_token: (!next.is_empty()).then_some(next),
+            archived: Vec::new(),
         })
     }
 
@@ -1567,6 +1619,7 @@ impl ObjectStoreReader for GcsObjectStoreReader {
         Ok(ObjectStoreListPage {
             objects,
             next_token: next,
+            archived: Vec::new(),
         })
     }
 
@@ -2057,6 +2110,7 @@ mod tests {
                         },
                     ],
                     next_token: Some("1".to_string()),
+                    archived: Vec::new(),
                 }),
                 Ok(ObjectStoreListPage {
                     objects: vec![
@@ -2092,6 +2146,7 @@ mod tests {
                         },
                     ],
                     next_token: None,
+                    archived: Vec::new(),
                 }),
             ],
             bodies,
@@ -2171,6 +2226,7 @@ mod tests {
                     },
                 ],
                 next_token: None,
+                archived: Vec::new(),
             })],
             bodies: two_bodies,
             list_delay_ms: 0,
@@ -2221,6 +2277,7 @@ mod tests {
                             etag: Some(format!("etag-{container}")),
                         }],
                         next_token: None,
+                        archived: Vec::new(),
                     })],
                     bodies: map,
                     list_delay_ms: 0,
@@ -2496,6 +2553,114 @@ mod tests {
         assert!(gcs.read_object_start("denied.csv", 10).await.is_err());
 
         server.abort();
+        Ok(())
+    }
+
+    /// A bucket of files, each with its version and what it holds, or why nobody can read it. The
+    /// list of them ends after `listed`, with an error.
+    fn bucket(
+        files: &[(&str, &str, Result<&str, &str>)],
+        archived: &[&str],
+        listed: Option<&str>,
+    ) -> FakeObjectReader {
+        let objects = files
+            .iter()
+            .filter(|(key, ..)| listed.is_none_or(|last| *key <= last))
+            .map(|(key, version, held)| ObjectStoreObject {
+                key: key.to_string(),
+                size_in_bytes: held.map_or(10, str::len) as u64,
+                last_modified: None,
+                etag: Some(version.to_string()),
+            })
+            .collect();
+        let page = ObjectStoreListPage {
+            objects,
+            next_token: listed.map(|_| "1".to_string()),
+            archived: archived.iter().map(ToString::to_string).collect(),
+        };
+        let body = |held: &Result<&str, &str>| match held {
+            Ok(held) => Ok(held.as_bytes().to_vec()),
+            Err(why) => Err(why.to_string()),
+        };
+        FakeObjectReader {
+            desc: "s3://bucket".to_string(),
+            pages: vec![Ok(page), Err("AccessDenied".to_string())],
+            bodies: files
+                .iter()
+                .map(|(key, _, held)| (key.to_string(), body(held)))
+                .collect(),
+            list_delay_ms: 0,
+            read_delay_ms: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn passwords_count_until_their_file_is_read_without_them() -> TestResult {
+        const PLAIN: &str = "name,password\nann,sunflower 7\nbob,tulip 8\n";
+        const HASHED: &str = "name,password\nann,0123456789abcdef0123456789abcdef\n";
+        const FILE: &str = "m/users.csv";
+        let known = ["m/users.csv › password"];
+        let soon = Utc::now() + Duration::minutes(5);
+        let past = Utc::now() - Duration::minutes(1);
+        let setup = |deadline| make_setup(10, 4_096, 100_000, deadline, None, false);
+        let same = bucket(&[(FILE, "1", Ok(PLAIN))], &[], None);
+        let first = sample_object_store(&same, &[], None, &setup(soon)).await;
+        assert_eq!(first.plaintext_password_fields, known);
+        let state = first.next_state.as_ref();
+
+        // It has not changed, cannot be read, is archived, or was not listed: the time was over, or
+        // the list ended before it.
+        let other = [("a.csv", "1", Ok(HASHED))];
+        for (bucket, deadline) in [
+            (bucket(&[(FILE, "1", Ok(PLAIN))], &[], None), soon),
+            (bucket(&[(FILE, "2", Err("denied"))], &[], None), soon),
+            (bucket(&[], &[FILE], None), soon),
+            (bucket(&[(FILE, "2", Ok(HASHED))], &[], None), past),
+            (bucket(&other, &[], Some("a.csv")), soon),
+        ] {
+            let scan = sample_object_store(&bucket, &[], state, &setup(deadline)).await;
+            assert_eq!(scan.plaintext_password_fields, known, "{:?}", scan.warnings);
+            let kept = scan.next_state.as_ref();
+            let late = sample_object_store(&bucket, &[], kept, &setup(past)).await;
+            assert_eq!(late.plaintext_password_fields, known);
+        }
+
+        // It was read without them, or is gone: also from a list that ended after where it was.
+        let other = [("z.csv", "1", Ok(HASHED))];
+        for bucket in [
+            bucket(&[(FILE, "2", Ok(HASHED))], &[], None),
+            bucket(&[], &[], None),
+            bucket(&other, &[], Some("z.csv")),
+        ] {
+            let scan = sample_object_store(&bucket, &[], state, &setup(soon)).await;
+            assert!(scan.plaintext_password_fields.is_empty(), "{scan:?}");
+        }
+
+        // The exclusions leave it out. Without them it counts again, though it is not read again.
+        let lines = ["m/".to_string()];
+        let excluded = sample_object_store(&same, &lines, state, &setup(soon)).await;
+        assert!(excluded.plaintext_password_fields.is_empty());
+        let state = excluded.next_state.as_ref();
+        let back = sample_object_store(&same, &[], state, &setup(soon)).await;
+        assert_eq!(back.objects_read, 0);
+        assert_eq!(back.plaintext_password_fields, known);
+
+        // The files of a storage account are named with their container.
+        let mut state = None;
+        for objects_read in [1, 0] {
+            let account = sample_storage_account(
+                &["shop".to_string()],
+                &[],
+                state.as_ref(),
+                &setup(soon),
+                |_| Ok(Box::new(bucket(&[(FILE, "1", Ok(PLAIN))], &[], None))),
+            )
+            .await?;
+            assert_eq!(account.objects_read, objects_read);
+            let known = ["shop/m/users.csv › password"];
+            assert_eq!(account.plaintext_password_fields, known);
+            state = account.next_state;
+        }
         Ok(())
     }
 }

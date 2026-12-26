@@ -25,6 +25,9 @@ use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
 use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, ScanTurns, CONTENT_STORE_KEY};
+use ou_data_classifier::password_hashes::{
+    keep_unread_password_fields, MAX_PLAINTEXT_PASSWORD_FIELDS,
+};
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
@@ -56,7 +59,6 @@ const SEARCH_PAGE_SIZE: usize = 100;
 const MAX_CONSECUTIVE_FAILURES: usize = 5;
 const MAX_WARNINGS: usize = 50;
 const MAX_READ_LOG_ENTRIES: usize = 200;
-const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
 const LOCATION_SEPARATOR: &str = " › ";
 
 const SKIPPED_SEARCH_TYPES: [&str; 17] = [
@@ -197,6 +199,9 @@ struct IndexGroup {
     mapping_index: String,
     documents: u64,
     timestamp_field: Option<String>,
+    /// Whether any of its indices is open: a closed one keeps its documents, but shows them to
+    /// nobody.
+    is_open: bool,
 }
 
 fn is_backing_index(name: &str) -> bool {
@@ -315,13 +320,13 @@ fn group_indices(indices: &[ListedIndex], data_streams: &[ListedDataStream]) -> 
             mapping_index: newest.name.clone(),
             documents: backing.iter().map(|i| i.documents).sum(),
             timestamp_field: Some(stream.timestamp_field.clone()),
+            is_open: true,
         });
     }
 
     let mut patterns: HashMap<String, Vec<&ListedIndex>> = HashMap::new();
     for index in indices {
         if in_stream.contains(&index.name)
-            || !index.is_open
             || index.name.starts_with('.')
             || is_backing_index(&index.name)
         {
@@ -334,6 +339,8 @@ fn group_indices(indices: &[ListedIndex], data_streams: &[ListedDataStream]) -> 
     }
 
     for (pattern, mut members) in patterns {
+        let is_open = members.iter().any(|index| index.is_open);
+        members.retain(|index| index.is_open || !is_open);
         members.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)
@@ -348,8 +355,13 @@ fn group_indices(indices: &[ListedIndex], data_streams: &[ListedDataStream]) -> 
             name: pattern,
             target: chosen.name.clone(),
             mapping_index: chosen.name.clone(),
-            documents: members.iter().map(|i| i.documents).sum(),
+            documents: if is_open {
+                members.iter().map(|i| i.documents).sum()
+            } else {
+                0
+            },
             timestamp_field: None,
+            is_open,
         });
     }
 
@@ -798,6 +810,8 @@ async fn build_search_http_client(
     })
 }
 
+/// What the cluster says of itself, and its index groups. The scan `is_complete` no more when it
+/// did not list all of them.
 async fn connect_and_list_search_groups(
     http: &Client,
     connection: &SearchConnection,
@@ -864,7 +878,24 @@ async fn connect_and_list_search_groups(
                     let sp = serde_json::from_str::<Value>(&sb).ok();
                     read_data_streams(sp.as_ref())
                 }
-                _ => Vec::new(),
+                // One that knows no data streams, or shows none to this user.
+                Ok((code, _)) if code < 500 && code != 429 => Vec::new(),
+                failed => {
+                    *is_complete = false;
+                    let why = match failed {
+                        Ok((code, body)) => format_search_http_error(code, &body),
+                        Err(SearchGetError::Timeout(e) | SearchGetError::Transport(e)) => e,
+                        Err(SearchGetError::TooLarge) => "response too large".to_string(),
+                    };
+                    push_warning(
+                        warnings,
+                        format!(
+                            "Could not list the indices: the data streams are missing ({})",
+                            clean(&why)
+                        ),
+                    );
+                    Vec::new()
+                }
             };
             group_indices(&indices, &data_streams)
         }
@@ -951,8 +982,10 @@ fn is_search_field_excluded(
 
 /// How the sample of an index group ended.
 enum GroupSample {
-    /// As it should, or with an error that a warning tells.
-    Over,
+    /// With documents of it read.
+    Read,
+    /// With none: after an error that a warning tells, or because the cluster gave none.
+    Unread,
     /// At a limit of the scan, after some of its documents.
     Cut,
     /// At a limit of the scan, before any of them.
@@ -993,7 +1026,7 @@ async fn sample_single_search_group(
                 warnings,
                 format!("Could not sample {}: {}", group.name, clean(&e)),
             );
-            return GroupSample::Over;
+            return GroupSample::Unread;
         }
         _ => MappedFields::default(),
     };
@@ -1015,7 +1048,7 @@ async fn sample_single_search_group(
     let room = TextRoom::of_megabytes(MAX_VALUES_MB);
     let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
     let mut read_error: Option<String> = None;
-    let mut ended = GroupSample::Over;
+    let mut ended = GroupSample::Read;
 
     while sources.len() < wanted {
         if Utc::now() >= deadline || result.bytes_read >= ctx.setup.limits.max_bytes_total {
@@ -1122,7 +1155,7 @@ async fn sample_single_search_group(
             warnings,
             format!("Could not sample {}: {}", group.name, clean(&err)),
         );
-        return GroupSample::Over;
+        return GroupSample::Unread;
     }
 
     sources.truncate(wanted);
@@ -1133,7 +1166,7 @@ async fn sample_single_search_group(
         result.read_log.push(group.name.clone());
     }
     if sources.is_empty() {
-        return ended;
+        return GroupSample::Unread;
     }
 
     let mut collector = FieldCollector::new(FieldCollectorLimits {
@@ -1224,24 +1257,17 @@ pub async fn sample_search_store(
         .map_err(|err| format!("Could not read the connection: {err}"))?;
     let secrets = search_connection_secrets(connection_string, &connection);
 
+    let mut result = ContentScanResult::before_reading(previous_state);
     if Utc::now() >= setup.limits.deadline {
-        return Ok(ContentScanResult {
-            warnings: vec!["The scan reached its time limit before it could connect.".to_string()],
-            is_complete: false,
-            next_state: previous_state.cloned(),
-            ..ContentScanResult::default()
-        });
+        result.is_complete = false;
+        result.warnings =
+            vec!["The scan reached its time limit before it could connect.".to_string()];
+        return Ok(result);
     }
 
     // Hold the target host to the egress guard and pin its approved addresses.
     let http = build_search_http_client(&connection, guard, &secrets).await?;
 
-    let mut result = ContentScanResult {
-        is_complete: true,
-        // A scan that reads no index leaves the next one where it was to go on.
-        next_state: previous_state.cloned(),
-        ..ContentScanResult::default()
-    };
     let mut warnings: Vec<String> = Vec::new();
     let mut is_complete = true;
 
@@ -1270,24 +1296,28 @@ pub async fn sample_search_store(
         .await,
     );
 
-    if groups.is_empty() {
+    if groups.is_empty() && !is_complete {
         result.warnings = warnings;
-        result.is_complete = is_complete;
+        result.is_complete = false;
         return Ok(result);
     }
+    let known_password_fields = std::mem::take(&mut result.plaintext_password_fields);
+    let is_all_listed = is_complete;
+    let listed: HashSet<String> = groups.iter().map(|group| group.name.clone()).collect();
 
     let exclusion_lines: Vec<String> = exclusions
         .iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let mut eligible: Vec<IndexGroup> = groups
+    let mut chosen: Vec<IndexGroup> = groups
         .into_iter()
         .filter(|g| !is_search_group_excluded(g, &exclusion_lines))
         .collect();
-    let eligible_count = eligible.len();
-    eligible.sort_by_key(|g| i32::from(g.documents == 0));
-    let chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
+    chosen.sort_by_key(|group| (!group.is_open, group.documents == 0));
+    let eligible_count = chosen.iter().filter(|group| group.is_open).count();
+    let left_out = chosen.split_off(eligible_count.min(setup.limits.max_tables));
+    let mut is_unread = vec![true; chosen.len()];
     let mut turns = ScanTurns::new(
         chosen.iter().map(|group| group.name.clone()).collect(),
         setup.model.as_ref(),
@@ -1339,6 +1369,7 @@ pub async fn sample_search_store(
         }
         if group.documents == 0 {
             acc.consecutive_failures = 0;
+            is_unread[turn] = false;
             continue;
         }
         match sample_single_search_group(
@@ -1351,8 +1382,12 @@ pub async fn sample_search_store(
         )
         .await
         {
-            GroupSample::Over => {}
-            GroupSample::Cut => is_cut = true,
+            GroupSample::Read => is_unread[turn] = false,
+            GroupSample::Unread => {}
+            GroupSample::Cut => {
+                is_unread[turn] = false;
+                is_cut = true;
+            }
             GroupSample::NotReached => {
                 is_cut = true;
                 break;
@@ -1367,6 +1402,27 @@ pub async fn sample_search_store(
         }
     }
 
+    let unread: Vec<&IndexGroup> = chosen
+        .iter()
+        .zip(is_unread)
+        .filter_map(|(group, is_unread)| is_unread.then_some(group))
+        .chain(&left_out)
+        .collect();
+    let is_unread = |field: &str| {
+        field
+            .split_once(LOCATION_SEPARATOR)
+            .is_some_and(
+                |(name, path)| match unread.iter().find(|group| group.name == name) {
+                    Some(group) => !is_search_field_excluded(group, path, &exclusion_lines),
+                    None => !is_all_listed && !listed.contains(name),
+                },
+            )
+    };
+    keep_unread_password_fields(
+        &mut acc.plaintext_password_fields,
+        &known_password_fields,
+        is_unread,
+    );
     for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
         push_warning(&mut warnings, warning);
     }
@@ -1391,6 +1447,7 @@ pub async fn sample_search_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_security::content_scan::findings::PASSWORD_FIELDS_KEY;
     use crate::data_security::content_scan::setup::{finder_of, ScanLimits};
     use async_trait::async_trait;
     use axum::extract::{Path, Query, State};
@@ -1667,7 +1724,10 @@ mod tests {
                 created_at: 100,
             },
         ];
-        let groups = group_indices(&all_indices, &streams);
+        let mut groups = group_indices(&all_indices, &streams);
+        let closed = groups.remove(1);
+        assert!(!closed.is_open);
+        assert_eq!((closed.name.as_str(), closed.documents), ("closed-idx", 0));
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].name, "app-events");
         assert_eq!(groups[0].mapping_index, ".ds-app-events-000002");
@@ -1813,6 +1873,7 @@ mod tests {
             mapping_index: "orders-2026".to_string(),
             documents: 10,
             timestamp_field: None,
+            is_open: true,
         };
         assert!(is_search_group_excluded(&grp, &["orders-*".to_string()]));
         assert!(!is_search_group_excluded(&grp, &["users-*".to_string()]));
@@ -2684,6 +2745,139 @@ mod tests {
         let known = ou_testkit::ScanWarnings::read()?;
         let warning = &result.warnings[0];
         assert_eq!(known.key_of(warning), Some("searchDocumentsOutOfMemory"));
+        Ok(())
+    }
+
+    /// A password as it should be kept.
+    const HASHED: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A cluster, and how a scan of it goes.
+    #[derive(Clone)]
+    struct Cluster {
+        /// The name and the status of an index, and the password in its one document. The cluster
+        /// fails to read an index without it.
+        indices: Vec<(&'static str, &'static str, Option<&'static str>)>,
+        /// How it answers when it is asked for its data streams.
+        streams: StatusCode,
+        exclusions: &'static str,
+        max_tables: usize,
+        max_bytes: u64,
+    }
+
+    impl Cluster {
+        /// One more scan: the fields that are known to hold passwords after it.
+        async fn scan(&self, state: &mut Map<String, Value>) -> Result<Vec<String>, String> {
+            let listed: Vec<Value> = self
+                .indices
+                .iter()
+                .map(|(name, status, _)| {
+                    let documents = (*status == "open").then_some(1);
+                    json!({ "index": name, "status": status, "docs.count": documents })
+                })
+                .collect();
+            let listed = Value::Array(listed).to_string();
+            let (streams, indices) = (self.streams, self.indices.clone());
+            let read = move |Path(index): Path<String>| {
+                let held = indices.iter().find(|(name, ..)| *name == index);
+                let password = held.and_then(|(_, _, password)| *password);
+                let hit = json!({ "_source": { "password": password } });
+                let answer = match password {
+                    Some(_) => (StatusCode::OK, json!({ "hits": { "hits": [hit] } })),
+                    None => (StatusCode::BAD_GATEWAY, json!({ "error": "no shard" })),
+                };
+                async move { (answer.0, answer.1.to_string()) }
+            };
+            let app = Router::new()
+                .route("/", get(|| async { "{}" }))
+                .route("/_cat/indices", get(move || async move { listed }))
+                .route("/_data_stream", get(move || async move { streams }))
+                .route("/{index}/_search", get(read));
+            let (addr, server) = spawn_router(app).await?;
+            let soon = Utc::now() + ChronoDuration::minutes(5);
+            let scan = sample_search_store(
+                "Elasticsearch",
+                &format!("http://{addr}"),
+                &LocalhostGuard,
+                "Private",
+                &[self.exclusions.to_string()],
+                Some(state),
+                &make_setup(self.max_tables, 10, self.max_bytes, soon, false, false),
+            )
+            .await?;
+            server.abort();
+            *state = scan.next_state.unwrap_or_default();
+            let mut fields = scan.plaintext_password_fields;
+            state.insert(PASSWORD_FIELDS_KEY.to_string(), json!(fields));
+            fields.sort_unstable();
+            Ok(fields)
+        }
+    }
+
+    #[tokio::test]
+    async fn passwords_count_until_their_index_is_read_without_them() -> Result<(), String> {
+        let mut cluster = Cluster {
+            indices: vec![
+                ("accounts", "open", Some("sunflower 7")),
+                ("billing", "open", Some(HASHED)),
+                ("customers", "open", Some("tulip 8")),
+            ],
+            streams: StatusCode::NOT_FOUND,
+            exclusions: "",
+            max_tables: 10,
+            max_bytes: 10,
+        };
+        let mut state = Map::new();
+        for known in [
+            &["accounts › password"][..],
+            // The index with them is left to a later scan.
+            &["accounts › password"][..],
+            &["accounts › password", "customers › password"][..],
+        ] {
+            assert_eq!(cluster.scan(&mut state).await?, known);
+        }
+
+        // They are hashed, and the scan that comes to their index sees it.
+        cluster.indices[0].2 = Some(HASHED);
+        let left = ["customers › password"];
+        assert_eq!(cluster.scan(&mut state).await?, left);
+
+        // No room, a limit on the indices, and one that cannot be read or was closed.
+        cluster.max_bytes = 100_000;
+        let changed = |change: fn(&mut Cluster)| {
+            let mut changed = cluster.clone();
+            change(&mut changed);
+            changed
+        };
+        for cluster in [
+            changed(|cluster| cluster.max_bytes = 0),
+            changed(|cluster| cluster.max_tables = 1),
+            changed(|cluster| cluster.indices[2].2 = None),
+            changed(|cluster| cluster.indices[2].1 = "close"),
+        ] {
+            assert_eq!(cluster.scan(&mut state).await?, left);
+        }
+
+        // It is read without them, is gone, or is left out by the exclusions.
+        for cluster in [
+            changed(|cluster| cluster.indices[2].2 = Some(HASHED)),
+            changed(|cluster| cluster.indices.truncate(2)),
+            changed(|cluster| cluster.exclusions = "cust*"),
+            changed(|cluster| {
+                cluster.exclusions = "customers.password";
+                cluster.max_bytes = 0;
+            }),
+        ] {
+            let known = cluster.scan(&mut state.clone()).await?;
+            assert!(known.is_empty(), "{known:?}");
+        }
+
+        // A data stream is there while the cluster cannot say which it has.
+        let stream = json!(["app-logs › password"]);
+        let mut state = Map::from_iter([(PASSWORD_FIELDS_KEY.to_string(), stream)]);
+        let busy = changed(|cluster| cluster.streams = StatusCode::SERVICE_UNAVAILABLE);
+        let known = ["app-logs › password", "customers › password"];
+        assert_eq!(busy.scan(&mut state).await?, known);
+        assert_eq!(cluster.scan(&mut state).await?, left);
         Ok(())
     }
 }

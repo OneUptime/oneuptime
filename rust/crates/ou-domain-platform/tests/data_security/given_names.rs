@@ -33,14 +33,19 @@ pub struct Account {
     pub clouds: Clouds,
     /// The buckets it was asked about.
     asked: Arc<Mutex<BTreeSet<String>>>,
+    file: Arc<Mutex<File>>,
     server: JoinHandle<()>,
 }
+
+/// The file in the bucket: how many times it was written, and what it holds, when it is there.
+type File = (u32, Option<&'static str>);
 
 impl Account {
     /// An account whose bucket holds `csv` in one file, or nothing.
     pub async fn start(csv: Option<&'static str>) -> TestResult<Self> {
         let asked = Arc::new(Mutex::new(BTreeSet::new()));
-        let buckets = Arc::clone(&asked);
+        let file = Arc::new(Mutex::new((1, csv)));
+        let (buckets, held) = (Arc::clone(&asked), Arc::clone(&file));
         let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: String| {
             let bucket = uri
                 .path()
@@ -50,7 +55,7 @@ impl Account {
             if let Some(bucket) = bucket {
                 buckets.lock().insert(bucket.to_string());
             }
-            let answer = answer(&method, &uri, &body, csv);
+            let answer = answer(&method, &uri, &body, *held.lock());
             async move { answer }
         });
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -61,8 +66,15 @@ impl Account {
         Ok(Self {
             clouds: Clouds::local(&base, test_aws_keys())?,
             asked,
+            file,
             server,
         })
+    }
+
+    /// Somebody writes the file of the bucket anew.
+    pub fn write(&self, csv: &'static str) {
+        let mut file = self.file.lock();
+        *file = (file.0 + 1, Some(csv));
     }
 
     /// The buckets it was asked about since this was called last.
@@ -111,7 +123,7 @@ impl Drop for Account {
     }
 }
 
-fn answer(method: &Method, uri: &Uri, body: &str, csv: Option<&str>) -> (StatusCode, String) {
+fn answer(method: &Method, uri: &Uri, body: &str, (times, csv): File) -> (StatusCode, String) {
     let asks_for = |part: &str| {
         uri.query()
             .unwrap_or_default()
@@ -130,7 +142,7 @@ fn answer(method: &Method, uri: &Uri, body: &str, csv: Option<&str>) -> (StatusC
     } else if is_storage && asks_for("list-type") {
         let file = csv.map_or_else(String::new, |csv| {
             let size = csv.len();
-            format!("<Contents><Key>{FILE}</Key><Size>{size}</Size><ETag>\"etag-1\"</ETag><StorageClass>STANDARD</StorageClass></Contents>")
+            format!("<Contents><Key>{FILE}</Key><Size>{size}</Size><ETag>\"etag-{times}\"</ETag><StorageClass>STANDARD</StorageClass></Contents>")
         });
         let listed =
             format!("<ListBucketResult><IsTruncated>false</IsTruncated>{file}</ListBucketResult>");
