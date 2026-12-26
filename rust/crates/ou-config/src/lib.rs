@@ -655,6 +655,18 @@ impl EnvSource {
         self.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new())
     }
 
+    /// Whether this server orders the certificates of custom domains itself
+    /// (`issuesFreeCustomDomainCertificates`). Where it does not, they are up to the
+    /// installation's own proxy.
+    pub fn issues_free_custom_domain_certificates(&self) -> bool {
+        self.get("LETS_ENCRYPT_ACCOUNT_KEY")
+            .is_some_and(|key| !key.trim().is_empty())
+            || self.get("PROVISION_SSL") == Some("true")
+            || self
+                .get("CUSTOM_DOMAIN_CERTIFICATES")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("letsencrypt"))
+    }
+
     /// Parses an enum string against a list of allowed lowercase values.
     pub fn parse_enum<'a>(
         &self,

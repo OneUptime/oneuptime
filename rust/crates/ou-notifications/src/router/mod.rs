@@ -168,6 +168,9 @@ pub struct NotificationRouterState {
     pub twilio_webhook_auth_token: Option<String>,
     pub twilio_callback_token: Option<String>,
     pub twilio_public_base_url: String,
+    /// The certificates of custom domains are issued here, and not left to a proxy: a status
+    /// page is read at its domain once that has one.
+    pub issues_free_custom_domain_certificates: bool,
     /// Checks Twilio's SMS status, call status and answering machine callbacks against the
     /// accounts their messages and calls went out on, and logs and counts each refusal for
     /// OneUptime Health (`findTwilioAccountThatSigned`, `TwilioCallbackRefusalLog`,
@@ -391,6 +394,7 @@ impl NotificationRouterState {
             twilio_webhook_auth_token: None,
             twilio_callback_token: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
+            issues_free_custom_domain_certificates: false,
             twilio_status_callback_checks: None,
             twilio_api_base_url_override: None,
             sms_delivery_wait: SmsDeliveryWait::default(),

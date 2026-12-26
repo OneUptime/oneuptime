@@ -7,6 +7,7 @@ pub use status_forms::*;
 use super::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::page_addresses::CustomDomain;
 use ou_db_pg::DbError;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
@@ -260,6 +261,17 @@ pub struct StatusPageDomainRecord {
     pub is_ssl_provisioned: bool,
     /// Whether it has a certificate of its own (`isCustomCertificate`).
     pub is_custom_certificate: bool,
+}
+
+impl From<&StatusPageDomainRecord> for CustomDomain {
+    fn from(domain: &StatusPageDomainRecord) -> Self {
+        Self {
+            full_domain: domain.full_domain.clone(),
+            is_ssl_provisioned: domain.is_ssl_provisioned,
+            is_custom_certificate: domain.is_custom_certificate,
+            is_cname_verified: domain.is_cname_verified,
+        }
+    }
 }
 
 /// A secret Node keeps hashed (a `HashedString` column and its salt column).

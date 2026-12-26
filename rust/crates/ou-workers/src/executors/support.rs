@@ -22,6 +22,7 @@ use ou_config::{should_block_private_addresses, EnvSource};
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{DbError, InteractionProps, PgService};
@@ -577,6 +578,12 @@ impl ExecutorDeps {
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
         format!("{protocol}://{}", host.trim_end_matches('/'))
+    }
+
+    /// Where this installation serves its status pages, as messages name them.
+    pub fn page_addresses(&self) -> PageAddresses {
+        let issues_certificates = self.env.issues_free_custom_domain_certificates();
+        PageAddresses::new(&self.public_base_url(), issues_certificates)
     }
 }
 

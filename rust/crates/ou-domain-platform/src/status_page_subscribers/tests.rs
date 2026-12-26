@@ -1423,7 +1423,11 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
     // 4. resolve_status_page_base_url & resolve_status_page_logo_url
     let state = PlatformDomainState::in_memory();
     let mut policy = StatusPageSubscriberPolicy {
-        status_page_url: "https://status.acme.test/".into(),
+        domains: vec![crate::state::StatusPageDomainRecord {
+            full_domain: "status.acme.test".into(),
+            is_ssl_provisioned: true,
+            ..Default::default()
+        }],
         logo_url: Some("https://cdn.acme.test/logo.png".into()),
         ..StatusPageSubscriberPolicy::default()
     };
@@ -1435,13 +1439,11 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
         resolve_status_page_logo_url(&state, &policy).as_deref(),
         Some("https://cdn.acme.test/logo.png")
     );
-    policy.status_page_url = "/custom-status".into();
     policy.logo_url = Some("/img/logo.png".into());
-    assert!(resolve_status_page_base_url(&state, &policy, "sp-1").ends_with("/custom-status"));
     assert!(resolve_status_page_logo_url(&state, &policy)
         .unwrap_or_default()
         .ends_with("/img/logo.png"));
-    policy.status_page_url = String::new();
+    policy.domains.clear();
     policy.logo_url = Some("img/bare.png".into());
     assert!(resolve_status_page_base_url(&state, &policy, "sp-1").ends_with("/status-page/sp-1"));
     assert!(resolve_status_page_logo_url(&state, &policy)

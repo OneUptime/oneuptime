@@ -18,6 +18,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::{DbError, PgService};
 use ou_wire::ExceptionCode;
 use serde::Serialize;
@@ -232,10 +233,14 @@ impl<'a> Asked<'a> {
                 (declared, _) => declared.unwrap_or_default(),
             };
             let titles: Vec<&str> = pages.iter().map(|page| page.title.as_str()).collect();
+            let addresses = PageAddresses::new(
+                self.state.twilio_public_base_url.trim(),
+                self.state.issues_free_custom_domain_certificates,
+            );
             let writer = Writer {
                 pool,
                 mail: self.mail()?,
-                base_url: self.state.twilio_public_base_url.trim(),
+                addresses: &addresses,
                 project_id,
                 incident: &incident,
                 affected_status_pages: &titles.join(", "),

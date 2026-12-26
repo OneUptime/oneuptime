@@ -1,6 +1,7 @@
 //! PostgreSQL row decoders, SSO provider loaders, and private-resource table metadata.
 
 use super::*;
+use ou_db_pg::page_addresses::{custom_domains_of, PageAddresses};
 use ou_db_pg::typed_values::stored_url;
 
 /// The ID `text` names, if it is one: a row's `_id` is a UUID, so no row has another.
@@ -942,42 +943,6 @@ pub(super) fn private_session_of(
     })
 }
 
-/// A custom domain a page may be linked by (`CustomDomainForLink`).
-pub(super) struct CustomDomain {
-    full_domain: String,
-    is_ssl_provisioned: bool,
-    is_custom_certificate: bool,
-    is_cname_verified: bool,
-}
-
-/// The domain a page is linked by, if any (`UsableCustomDomain.pick`): one
-/// whose certificate is in, else one with its own certificate whose name
-/// points here, else - where this server orders no certificates itself -
-/// one whose name points here.
-pub(super) fn usable_custom_domain(
-    domains: &[CustomDomain],
-    issues_free_certificates: bool,
-) -> Option<&CustomDomain> {
-    let named: Vec<&CustomDomain> = domains
-        .iter()
-        .filter(|d| !d.full_domain.is_empty())
-        .collect();
-    named
-        .iter()
-        .find(|d| d.is_ssl_provisioned)
-        .or_else(|| {
-            named
-                .iter()
-                .find(|d| d.is_custom_certificate && d.is_cname_verified)
-        })
-        .or_else(|| {
-            (!issues_free_certificates)
-                .then(|| named.iter().find(|d| d.is_cname_verified))
-                .flatten()
-        })
-        .copied()
-}
-
 impl PgIdentityStore {
     /// The address a page is reached at (`getStatusPageURL`,
     /// `getPublicDashboardUrl`, `getPublicFormUrl`): its usable custom
@@ -989,43 +954,14 @@ impl PgIdentityStore {
         resource_id: Uuid,
         fallback_path: &str,
     ) -> Result<String, AuthError> {
-        let sql = format!(
-            r#"SELECT "fullDomain", "isSslProvisioned", "isCustomCertificate", "isCnameVerified"
-               FROM "{domains_table}" WHERE "{owner}" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC"#
+        let kept_in = (domains_table, owner);
+        let domains = custom_domains_of(&self.pool, kept_in, &[resource_id]).await;
+        let domains = domains.map_err(failed)?.remove(&resource_id);
+        let addresses = PageAddresses::new(
+            &format!("{}{}", self.protocol.as_prefix(), self.host),
+            self.issues_free_custom_domain_certificates,
         );
-        let mut domains = Vec::new();
-        for row in sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(resource_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?
-        {
-            let read = || -> Result<CustomDomain, sqlx::Error> {
-                Ok(CustomDomain {
-                    full_domain: row.try_get("fullDomain")?,
-                    is_ssl_provisioned: row.try_get("isSslProvisioned")?,
-                    is_custom_certificate: row.try_get("isCustomCertificate")?,
-                    is_cname_verified: row.try_get("isCnameVerified")?,
-                })
-            };
-            domains.push(read().map_err(failed)?);
-        }
-        if let Some(domain) =
-            usable_custom_domain(&domains, self.issues_free_custom_domain_certificates)
-        {
-            let protocol = if domain.is_ssl_provisioned || domain.is_custom_certificate {
-                "https://"
-            } else {
-                self.protocol.as_prefix()
-            };
-            return Ok(format!("{protocol}{}", domain.full_domain));
-        }
-        Ok(format!(
-            "{}{}{fallback_path}",
-            self.protocol.as_prefix(),
-            self.host
-        ))
+        Ok(addresses.address_of(&domains.unwrap_or_default(), fallback_path))
     }
     /// Reads server email settings and `serverSendingHealth` from `GlobalConfig`.
     pub(super) async fn read_server_email_config(

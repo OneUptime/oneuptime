@@ -41,6 +41,7 @@ pub mod named_records;
 pub mod node_takeover;
 pub mod on_call_run_feed;
 pub mod owned_scope;
+pub mod page_addresses;
 mod parent_write;
 mod parts_of_parents;
 pub mod password_file;

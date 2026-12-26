@@ -52,6 +52,8 @@ struct Server {
     project: Uuid,
     mail: Arc<MailService>,
     post: Arc<PostOffice>,
+    /// It issues the certificates of custom domains itself.
+    issues_certificates: bool,
 }
 
 impl Server {
@@ -82,6 +84,7 @@ impl Server {
             project,
             mail,
             post,
+            issues_certificates: false,
         };
         for (id, name) in [(project, "shop"), (server.other_project()?, "others")] {
             let row = json!({ "_id": id, "version": 1, "name": name, "slug": name });
@@ -107,6 +110,7 @@ impl Server {
     fn state(&self) -> NotificationRouterState {
         NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            issues_free_custom_domain_certificates: self.issues_certificates,
             mail_service: Some(Arc::clone(&self.mail)),
             ..NotificationRouterState::default()
         }
@@ -300,9 +304,15 @@ impl Server {
         &self,
         kind: SubscriberNotificationJobKind,
     ) -> Result<Vec<Posted>, Box<dyn Error>> {
+        let certificates = if self.issues_certificates {
+            "letsencrypt"
+        } else {
+            ""
+        };
         let env = [
             ("HOST", "oneuptime.example.com"),
             ("HTTP_PROTOCOL", "https"),
+            ("CUSTOM_DOMAIN_CERTIFICATES", certificates),
         ];
         let deps = ExecutorDeps::new(
             self.pool.clone(),
@@ -768,6 +778,59 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
         ours(NOTE_CREATED),
     );
     assert_eq!(halfway["templateChoice"], choice);
+    Ok(())
+}
+
+/// #18866: it is live once it has a certificate, and where the installation issues none, once its
+/// record is found.
+#[tokio::test]
+async fn a_preview_links_to_the_custom_domain_of_a_page_once_it_is_live() -> TestResult {
+    let Some(mut shop) = Shop::new().await? else {
+        return Ok(());
+    };
+    let form = declaring(json!({
+        "title": "Checkout is down",
+        "incidentSeverityId": shop.severity,
+        "monitorIds": shop.monitors,
+    }));
+    let declared = json!({
+        "title": "Checkout is down",
+        "incidentSeverityId": shop.severity,
+        "currentIncidentStateId": shop.state,
+        "monitors": shop.monitors.map(|id| json!({ "_id": id })),
+        "customFields": {},
+    });
+    let on_oneuptime = format!("{PUBLIC_BASE}/status-page/{}", shop.own);
+    let on_its_domain = "https://status.shop.example";
+    for (issues_certificates, has_record, has_certificate, address) in [
+        (false, false, false, on_oneuptime.as_str()),
+        (true, true, false, on_oneuptime.as_str()),
+        (false, true, false, on_its_domain),
+        (true, true, true, on_its_domain),
+    ] {
+        shop.server.issues_certificates = issues_certificates;
+        let server = &shop.server;
+        sqlx::query(
+            r#"UPDATE "StatusPageDomain" SET "isCnameVerified" = $1, "isSslProvisioned" = $2"#,
+        )
+        .bind(has_record)
+        .bind(has_certificate)
+        .execute(&server.pool)
+        .await?;
+        let preview = server.preview(&form).await?;
+        let html = text(page_of(&preview, shop.own)?, "html")?;
+        let link = format!(r#"<a href="{address}">Details</a>"#);
+        assert!(html.contains(&link), "{link} is not in {html}");
+
+        // The email that the job sends leads to the same place.
+        let incident = server.incident(declared.clone()).await?;
+        let sent = server
+            .told_by_the_job(SubscriberNotificationJobKind::IncidentCreated)
+            .await?;
+        let not_declared = |html: &str| html.replace(&format!("/incidents/{incident}"), "");
+        shop.assert_told_as_previewed(&form, &preview, &sent, not_declared)
+            .await?;
+    }
     Ok(())
 }
 

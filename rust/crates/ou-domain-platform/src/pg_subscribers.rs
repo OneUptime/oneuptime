@@ -529,15 +529,6 @@ impl PgPlatformStore {
                       p."planName",
                       p."paymentProviderSubscriptionStatus",
                       p."paymentProviderMeteredSubscriptionStatus",
-                      (SELECT d."fullDomain"
-                         FROM "StatusPageDomain" d
-                        WHERE d."statusPageId" = sp."_id"
-                          AND d."deletedAt" IS NULL
-                          AND d."isCnameVerified" = true
-                          AND (COALESCE(d."isSslProvisioned", false) = true
-                               OR COALESCE(d."isCustomCertificate", false) = true)
-                        ORDER BY d."createdAt" ASC
-                        LIMIT 1) AS "customDomain",
                       (SELECT COUNT(*)::bigint
                          FROM "StatusPageSubscriber" s
                         WHERE s."projectId" = sp."projectId"
@@ -556,6 +547,10 @@ impl PgPlatformStore {
         let Some(row) = row else {
             return Ok(None);
         };
+        let domains = self
+            .domains_of("StatusPageDomain", "statusPageId", page_uuid)
+            .await
+            .map_err(failed)?;
         let allowed_raw: Option<String> = row
             .try_get("allowedSubscriberEmailDomains")
             .map_err(failed)?;
@@ -577,14 +572,7 @@ impl PgPlatformStore {
         // regular and metered subscriptions.
         let is_subscription_unpaid = !is_subscription_status_active(sub_status.as_deref())
             || !is_subscription_status_active(metered_sub_status.as_deref());
-        let custom_domain: Option<String> = row.try_get("customDomain").map_err(failed)?;
         let id_str = id_text(&row, "_id").map_err(failed)?;
-        let status_page_url = match custom_domain {
-            Some(dom) if !dom.trim().is_empty() => format!("https://{}", dom.trim()),
-            // Leave empty when no custom domain is configured so handlers resolve
-            // the full `{http_protocol}://{host}/status-page/{id}` URL from config.
-            _ => String::new(),
-        };
         let logo_file_id: Option<Uuid> = row.try_get("logoFileId").map_err(failed)?;
         let logo_url = logo_file_id.map(|_| format!("/status-page-api/logo/{id_str}"));
         let smtp_config_id = row
@@ -610,7 +598,7 @@ impl PgPlatformStore {
             status_page_id: id_str,
             project_id: id_text(&row, "projectId").map_err(failed)?,
             page_title: row.try_get("pageTitle").map_err(failed)?,
-            status_page_url,
+            domains,
             is_archived: row.try_get("isArchived").map_err(failed)?,
             is_project_blocked: row.try_get("isProjectBlocked").map_err(failed)?,
             show_subscriber_page_on_status_page: row
