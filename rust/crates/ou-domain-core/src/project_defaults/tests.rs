@@ -1,5 +1,31 @@
 use super::*;
+use ou_security::log_parsers::access_log_format::{
+    read_access_log_format, MAX_ACCESS_LOG_FORMAT_LENGTH,
+};
+use ou_security::log_parsers::client_address_trust::{
+    MAX_TRUSTED_PROXIES, MAX_TRUSTED_PROXIES_TEXT_LENGTH,
+};
 use sqlx::postgres::PgPoolOptions;
+
+/// What `rule` keeps of `text`, given for `column`.
+fn kept(
+    rule: fn(&mut PgRow) -> Result<(), DbError>,
+    column: &str,
+    text: &str,
+) -> Result<Option<Value>, DbError> {
+    let mut row = PgRow::new();
+    row.insert(column.to_string(), json!(text));
+    rule(&mut row)?;
+    Ok(row.get(column).cloned())
+}
+
+fn kept_trusted_proxies(text: &str) -> Result<Option<Value>, DbError> {
+    kept(
+        apply_security_trusted_proxy_rules,
+        "securityTrustedProxies",
+        text,
+    )
+}
 
 #[test]
 fn ai_daily_limits_refuse_zero_with_enable_ai_guidance() {
@@ -302,30 +328,36 @@ fn security_risk_auto_response_ai_hold_and_trusted_proxy_rules() {
     hold.insert("securityCaseAiHoldMinutes".to_string(), json!(15));
     assert!(apply_security_case_ai_hold_rules(&mut hold, false).is_ok());
 
-    // Trusted proxy entry parser
-    assert_eq!(
-        parse_trusted_proxy_entry("203.0.113.7"),
-        Ok(("203.0.113.7".to_string(), false))
-    );
-    assert_eq!(
-        parse_trusted_proxy_entry("203.0.113.7/24"),
-        Ok(("203.0.113.0/24".to_string(), false))
-    );
-    assert_eq!(
-        parse_trusted_proxy_entry("10.0.0.1/0"),
-        Ok(("0.0.0.0/0".to_string(), true))
-    );
-    assert!(parse_trusted_proxy_entry("203.0.113.7/33").is_err());
-    assert_eq!(
-        parse_trusted_proxy_entry("2001:db8::1/32"),
-        Ok(("2001:db8::/32".to_string(), false))
-    );
-    assert_eq!(
-        parse_trusted_proxy_entry("2001:db8::1/0"),
-        Ok(("::/0".to_string(), true))
-    );
-    assert!(parse_trusted_proxy_entry("2001:db8::1/129").is_err());
-    assert!(parse_trusted_proxy_entry("not-an-ip").is_err());
+    // One entry of Trusted Proxies, as it is kept or refused
+    for (entry, written) in [
+        ("203.0.113.7", "203.0.113.7"),
+        ("203.0.113.7/24", "203.0.113.0/24"),
+        ("2001:db8::1/32", "2001:db8::/32"),
+    ] {
+        assert_eq!(
+            kept_trusted_proxies(entry),
+            Ok(Some(json!(written))),
+            "{entry}"
+        );
+    }
+    for (entry, refusal) in [
+        ("10.0.0.1/0", "0.0.0.0/0 covers too much"),
+        ("2001:db8::1/0", "::/0 covers too much"),
+        (
+            "203.0.113.7/33",
+            "\"203.0.113.7/33\" is not an IP address or a range",
+        ),
+        (
+            "2001:db8::1/129",
+            "\"2001:db8::1/129\" is not an IP address or a range",
+        ),
+        ("not-an-ip", "\"not-an-ip\" is not an IP address or a range"),
+    ] {
+        assert!(
+            kept_trusted_proxies(entry).is_err_and(|error| error.to_string().contains(refusal)),
+            "{entry}"
+        );
+    }
 
     // Trusted proxy field rules
     let mut tp = PgRow::new();
@@ -374,6 +406,74 @@ fn security_risk_auto_response_ai_hold_and_trusted_proxy_rules() {
         tp.get("securityTrustedProxies"),
         Some(&json!("203.0.113.7\n203.0.113.0/24"))
     );
+}
+
+/// The server read Trusted Proxies by rules of its own, and refused what its form had taken.
+#[test]
+fn trusted_proxies_are_read_as_the_scans_read_them() {
+    for (text, written) in [
+        (
+            "203.0.113.7 203.0.113.8;198.51.100.0/24\t192.0.2.1",
+            "203.0.113.7\n203.0.113.8\n198.51.100.0/24\n192.0.2.1",
+        ),
+        // Nobody's on the internet, so never too broad to be a proxy's.
+        ("fc00::/7, fe80::/10", "fc00::/7\nfe80::/10"),
+        // One address, written in two ways.
+        ("::ffff:203.0.113.7 203.0.113.7", "203.0.113.7"),
+    ] {
+        assert_eq!(
+            kept_trusted_proxies(text),
+            Ok(Some(json!(written))),
+            "{text}"
+        );
+    }
+}
+
+/// A format was saved that no line can be read by, and one refused that can.
+#[test]
+fn an_access_log_format_is_kept_exactly_when_a_line_can_be_read_by_it() {
+    let kept_format = |text: &str| {
+        kept(
+            apply_security_access_log_format_rules,
+            "securityAccessLogFormat",
+            text,
+        )
+    };
+    for format in [
+        "log_format main '${remote_addr} - \"$request\" $status';",
+        // Without quotes around it, an apostrophe opens none.
+        "$remote_addr the client's request \"$request\" $status",
+    ] {
+        assert!(
+            read_access_log_format(format).is_ok_and(|read| read.is_some()),
+            "{format}"
+        );
+        assert_eq!(
+            kept_format(&format!("  {format}\n")),
+            Ok(Some(json!(format))),
+            "{format}"
+        );
+    }
+    for (format, refusal) in [
+        (
+            "log_format main '$remote_addr $http_x_forwarded_for$http_user_agent';",
+            "OneUptime can't tell where $http_x_forwarded_for ends in your log format. Put it in quotes, as \"$http_x_forwarded_for\".",
+        ),
+        (
+            "log_format main '$remote_addr$http_user_agent \"$request\"';",
+            "OneUptime can't tell where $remote_addr ends in your log format. Put it in quotes, as \"$remote_addr\".",
+        ),
+        (
+            "# $remote_addr is the load balancer's\nlog_format main '$status $request';",
+            "Your log format must log the address that connected, $remote_addr, so OneUptime can tell whether it was a proxy you trust.",
+        ),
+    ] {
+        assert_eq!(
+            kept_format(format),
+            Err(DbError::BadData(refusal.to_string())),
+            "{format}"
+        );
+    }
 }
 
 #[test]

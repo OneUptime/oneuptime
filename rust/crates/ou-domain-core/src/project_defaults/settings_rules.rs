@@ -2,7 +2,11 @@
 
 use super::*;
 use ou_model_hooks::js;
-pub(super) use ou_security::log_parsers::access_log_format::MAX_ACCESS_LOG_FORMAT_LENGTH;
+use ou_security::log_parsers::access_log_format::get_access_log_format_error;
+use ou_security::log_parsers::client_address_trust::{
+    is_too_broad_to_trust, read_trusted_proxy_list, MAX_TRUSTED_PROXIES,
+    MAX_TRUSTED_PROXIES_TEXT_LENGTH,
+};
 
 // ============================================================================
 // Project creation defaults & settings validation rules (`ProjectService.ts`)
@@ -152,8 +156,8 @@ pub(super) const MAX_SECURITY_CASE_AI_HOLD_MINUTES: i64 = 30;
 pub(super) const AUDIT_LOG_MIN_RETENTION_DAYS: i64 = 7;
 pub(super) const AUDIT_LOG_MAX_RETENTION_DAYS: i64 = 180;
 pub(super) const CALL_MESSAGE_TEMPLATE_MAX_LENGTH: usize = 500;
-pub(super) const MAX_TRUSTED_PROXIES: usize = 500;
-pub(super) const MAX_TRUSTED_PROXIES_TEXT_LENGTH: usize = 64 * 1024;
+/// The longest entry of Trusted Proxies that a refusal repeats (`MAX_QUOTED_ENTRY_LENGTH`).
+const MAX_QUOTED_PROXY_LENGTH: usize = 60;
 pub(super) const MAX_DEFAULT_TABLE_COLUMNS_TABLES: usize = 500;
 pub(super) const MAX_TABLE_KEY_LENGTH: usize = 200;
 pub(super) const MAX_TABLE_LAYOUT_COLUMN_IDS: usize = 300;
@@ -787,228 +791,91 @@ pub(super) fn apply_security_case_ai_hold_rules(
     Ok(())
 }
 
-pub(super) fn parse_trusted_proxy_entry(raw: &str) -> Result<(String, bool), ()> {
-    let trimmed = raw.trim();
-    if let Some((addr_str, prefix_str)) = trimmed.split_once('/') {
-        let ip: IpAddr = addr_str.trim().parse().map_err(|_| ())?;
-        let prefix: u8 = prefix_str.trim().parse().map_err(|_| ())?;
-        match ip {
-            IpAddr::V4(v4) => {
-                if prefix > 32 {
-                    return Err(());
-                }
-                let mask = if prefix == 0 {
-                    0u32
-                } else {
-                    !0u32 << (32 - prefix)
-                };
-                let net = std::net::Ipv4Addr::from(u32::from(v4) & mask);
-                let too_broad = prefix < 8;
-                Ok((format!("{net}/{prefix}"), too_broad))
-            }
-            IpAddr::V6(v6) => {
-                if prefix > 128 {
-                    return Err(());
-                }
-                let mask = if prefix == 0 {
-                    0u128
-                } else {
-                    !0u128 << (128 - prefix)
-                };
-                let net = std::net::Ipv6Addr::from(u128::from(v6) & mask);
-                let too_broad = prefix < 16;
-                Ok((format!("{net}/{prefix}"), too_broad))
-            }
-        }
-    } else {
-        let ip: IpAddr = trimmed.parse().map_err(|_| ())?;
-        Ok((ip.to_string(), false))
-    }
-}
-
+/// The proxies a project trusts to name a client (`applySecurityTrustedProxyRules`): read as the
+/// scans read them, so what the form takes is saved, each address and range once, a line each. What
+/// follows a `#` is a person's remark.
 pub(super) fn apply_security_trusted_proxy_rules(data: &mut PgRow) -> Result<(), DbError> {
-    let Some(raw) = data.get("securityTrustedProxies").cloned() else {
-        return Ok(());
+    let text = match data.get("securityTrustedProxies") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(text)) => text,
+        Some(_) => {
+            return Err(DbError::BadData(
+                "Trusted Proxies must be text: one IP address or range a line.".to_string(),
+            ));
+        }
     };
-    if raw.is_null() {
-        return Ok(());
-    }
-    let Some(text) = raw.as_str() else {
-        return Err(DbError::BadData(
-            "Trusted Proxies must be text: one IP address or range a line.".to_string(),
-        ));
-    };
-    if text.len() > MAX_TRUSTED_PROXIES_TEXT_LENGTH {
+    if js::length(text) > MAX_TRUSTED_PROXIES_TEXT_LENGTH {
         return Err(DbError::BadData(
             "Trusted Proxies is too long. Use ranges, such as 203.0.113.0/24, for a block of addresses.".to_string(),
         ));
     }
-
-    let mut normalized: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for line in text.lines() {
-        let without_comment = line.split('#').next().unwrap_or(line);
-        for part in without_comment.split(',') {
-            let entry = part.trim();
-            if entry.is_empty() {
-                continue;
-            }
-            match parse_trusted_proxy_entry(entry) {
-                Err(()) => {
-                    let quoted: String = if entry.chars().count() > 60 {
-                        let prefix: String = entry.chars().take(59).collect();
-                        format!("{prefix}…")
-                    } else {
-                        entry.to_string()
-                    };
-                    return Err(DbError::BadData(format!(
-                        "\"{quoted}\" is not an IP address or a range. Write an address, such as 203.0.113.7, or a range, such as 203.0.113.0/24."
-                    )));
-                }
-                Ok((canon, true)) => {
-                    return Err(DbError::BadData(format!(
-                        "{canon} covers too much of the internet to be a proxy. List your proxy's own addresses or ranges, such as 203.0.113.0/24."
-                    )));
-                }
-                Ok((canon, false)) => {
-                    if seen.insert(canon.clone()) {
-                        normalized.push(canon);
-                    }
-                }
-            }
-        }
+    let without_remarks = text
+        .split(['\n', '\r'])
+        .map(|line| line.split('#').next().unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let list = read_trusted_proxy_list(&without_remarks);
+    if let Some(entry) = list.invalid.first() {
+        let quoted = if js::length(entry) > MAX_QUOTED_PROXY_LENGTH {
+            format!("{}…", js::slice(entry, MAX_QUOTED_PROXY_LENGTH - 1))
+        } else {
+            entry.clone()
+        };
+        return Err(DbError::BadData(format!(
+            "\"{quoted}\" is not an IP address or a range. Write an address, such as 203.0.113.7, or a range, such as 203.0.113.0/24."
+        )));
     }
-
-    if normalized.len() > MAX_TRUSTED_PROXIES {
+    if let Some(block) = list
+        .blocks
+        .iter()
+        .find(|block| is_too_broad_to_trust(block))
+    {
+        return Err(DbError::BadData(format!(
+            "{} covers too much of the internet to be a proxy. List your proxy's own addresses or ranges, such as 203.0.113.0/24.",
+            block.text
+        )));
+    }
+    if list.blocks.len() > MAX_TRUSTED_PROXIES {
         return Err(DbError::BadData(format!(
             "Trusted Proxies can hold {MAX_TRUSTED_PROXIES} addresses and ranges. Use ranges, such as 203.0.113.0/24, for a block of addresses."
         )));
     }
-
-    if normalized.is_empty() {
-        data.insert("securityTrustedProxies".to_string(), Value::Null);
+    let kept = list
+        .blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let kept = if kept.is_empty() {
+        Value::Null
     } else {
-        data.insert(
-            "securityTrustedProxies".to_string(),
-            Value::String(normalized.join("\n")),
-        );
-    }
+        Value::String(kept)
+    };
+    data.insert("securityTrustedProxies".to_string(), kept);
     Ok(())
 }
 
+/// A project's nginx `log_format` (`applySecurityAccessLogFormatRules`), kept as given. What reads
+/// the access logs by it says whether it can, so none is stored that it would then take for none.
 pub(super) fn apply_security_access_log_format_rules(data: &mut PgRow) -> Result<(), DbError> {
-    let Some(raw) = data.get("securityAccessLogFormat").cloned() else {
-        return Ok(());
+    let format = match data.get("securityAccessLogFormat") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(text)) => js::trim(text).to_string(),
+        Some(_) => {
+            return Err(DbError::BadData(
+                "Your access log format must be text: an nginx log_format.".to_string(),
+            ));
+        }
     };
-    if raw.is_null() {
-        return Ok(());
+    if let Some(problem) = get_access_log_format_error(&format) {
+        return Err(DbError::BadData(problem));
     }
-    let Some(text) = raw.as_str() else {
-        return Err(DbError::BadData(
-            "Your access log format must be text: an nginx log_format.".to_string(),
-        ));
+    let kept = if format.is_empty() {
+        Value::Null
+    } else {
+        Value::String(format)
     };
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        data.insert("securityAccessLogFormat".to_string(), Value::Null);
-        return Ok(());
-    }
-    if js::length(trimmed) > MAX_ACCESS_LOG_FORMAT_LENGTH {
-        return Err(DbError::BadData(format!(
-            "Your log format is too long. OneUptime reads one of up to {MAX_ACCESS_LOG_FORMAT_LENGTH} characters."
-        )));
-    }
-    let haproxy_words = [
-        "log-format ",
-        "option httplog",
-        "option httpslog",
-        "%ci",
-        "%[src",
-        "%{+Q}r",
-        "%ST",
-        "%tsc",
-    ];
-    if !trimmed.contains('$') && haproxy_words.iter().any(|w| trimmed.contains(w)) {
-        return Err(DbError::BadData(
-            "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.".to_string(),
-        ));
-    }
-
-    // Check unclosed quotes matching nginx directive quoting.
-    let chars: Vec<char> = trimmed.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '#' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            let quote = ch;
-            i += 1;
-            let mut closed = false;
-            while i < chars.len() {
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == quote {
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(DbError::BadData(
-                    "A quote in your log format never closes. Paste it as your nginx.conf writes it.".to_string(),
-                ));
-            }
-            continue;
-        }
-        i += 1;
-    }
-
-    // Extract $variable names.
-    let mut vars: Vec<String> = Vec::new();
-    let bytes = trimmed.as_bytes();
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if bytes[pos] == b'$' {
-            let start = pos + 1;
-            let mut end = start;
-            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-                end += 1;
-            }
-            if end > start {
-                vars.push(trimmed[start..end].to_string());
-                pos = end;
-                continue;
-            }
-        }
-        pos += 1;
-    }
-
-    if vars.is_empty() {
-        return Err(DbError::BadData(
-            "This is no nginx log format: it names no field, such as $remote_addr.".to_string(),
-        ));
-    }
-    if !vars
-        .iter()
-        .any(|v| v == "remote_addr" || v == "realip_remote_addr")
-    {
-        return Err(DbError::BadData(
-            "Your log format must log the address that connected, $remote_addr, so OneUptime can tell whether it was a proxy you trust.".to_string(),
-        ));
-    }
-
-    data.insert(
-        "securityAccessLogFormat".to_string(),
-        Value::String(trimmed.to_string()),
-    );
+    data.insert("securityAccessLogFormat".to_string(), kept);
     Ok(())
 }
 
