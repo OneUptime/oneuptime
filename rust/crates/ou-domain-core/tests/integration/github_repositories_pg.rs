@@ -160,9 +160,11 @@ async fn a_repository_that_cannot_be_written_keeps_no_other_out() -> TestResult 
     )
     .execute(&acme.pool)
     .await?;
+    // One that a try later may take is an error once the others are in, and one whose name can
+    // never be kept is passed over (#18860).
     let too_long = "r".repeat(101);
     let names = [too_long.as_str(), "stuck", "web", "api"];
-    assert_eq!(acme.import(&names).await?, (1, 1, 2));
+    assert!(acme.import(&names).await.is_err());
     let on = |rows: Vec<(String, Uuid, Option<String>)>| {
         rows.into_iter()
             .map(|(name, _, installation)| (name, installation.unwrap_or_default()))
@@ -177,6 +179,9 @@ async fn a_repository_that_cannot_be_written_keeps_no_other_out() -> TestResult 
             row("web", INSTALLATION),
         ]
     );
+    let names = [too_long.as_str(), "web", "shop"];
+    assert_eq!(acme.import(&names).await?, (1, 0, 2));
+    assert_eq!(acme.take_out(&["shop"]).await?, 1);
 
     sqlx::query(r#"ALTER TABLE "CodeRepository" DISABLE TRIGGER stuck"#)
         .execute(&acme.pool)
@@ -185,7 +190,7 @@ async fn a_repository_that_cannot_be_written_keeps_no_other_out() -> TestResult 
     sqlx::query(r#"ALTER TABLE "CodeRepository" ENABLE TRIGGER stuck"#)
         .execute(&acme.pool)
         .await?;
-    assert_eq!(acme.take_out(&["stuck", "web"]).await?, 1);
+    assert!(acme.take_out(&["stuck", "web"]).await.is_err());
     assert_eq!(
         on(acme.repositories().await?),
         [row("api", INSTALLATION), row("stuck", INSTALLATION)]
