@@ -311,8 +311,8 @@ impl WorkspaceMessaging for InviteTrackingRelay {
             .await;
     }
 
-    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
-        self.inner.start_video_calls_for_record(record).await;
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.inner.start_video_calls_for_record(record).await
     }
 
     async fn refresh_kept_message_blocks(

@@ -1,6 +1,6 @@
 //! What a change of a record sets off: the pages of policies that its on-call rules page only now,
-//! and of runs that waited until now (#17704), the new times of an incident's SLA, and those of its
-//! reminders (#17757).
+//! and of runs that waited until now (#17704), the video calls that a rule asks for only now, the
+//! new times of an incident's SLA, and those of its reminders (#17757).
 //!
 //! The server that writes the change does it at once. In one write with the change it queues a job
 //! that does the same, and takes it back when all of it is done. Where the database does not answer
@@ -24,7 +24,10 @@ use crate::rules::{recalculate_sla_for_incident, refresh_reminder_schedule, Remi
 use crate::state::{DomainError, EpisodeKind};
 use chrono::Utc;
 use ou_db_pg::job_with_record::JobWithRecord;
-use ou_workers::consumers::record_created_follow_up::RECORD_CHANGED_PAGING_JOB;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_workers::consumers::record_created_follow_up::{
+    queue_video_calls, RECORD_CHANGED_PAGING_JOB,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -146,6 +149,9 @@ impl RecordChange {
                 self.record_id,
             );
             done = waiting.await.map(start);
+            if kind == TriggeredRecordKind::Incident {
+                done = self.ask_for_video_calls(pool).await.and(done);
+            }
         }
         if let Changed::SeverityOrLabels { severity, labels } = self.changed {
             let held = release_ai_holds_on_record_change(
@@ -175,6 +181,18 @@ impl RecordChange {
             done = self.refresh_reminders(feed.pool).await.and(done);
         }
         done
+    }
+
+    /// Has the video calls started that rules ask for on the incident as it is now.
+    async fn ask_for_video_calls(&self, pool: &PgPool) -> Result<(), DomainError> {
+        let incident = WorkspaceRecord::new(
+            self.project_id.to_string(),
+            WorkspaceEventType::Incident,
+            self.record_id.to_string(),
+        );
+        queue_video_calls(pool, &incident)
+            .await
+            .map_err(|error| DomainError::Internal(error.to_string()))
     }
 
     /// Moves the SLA of an incident that is not resolved to the rule that asks for its severity.
