@@ -18,7 +18,7 @@
 //! ([`crate::code_fix::insight_fix_routing`]), on the scan after it.
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -476,6 +476,7 @@ const PRODUCTS: [Product; 6] = [
 ];
 
 /// Who works on an insight.
+#[derive(Clone, Copy)]
 enum WorkedOnBy {
     /// Its product's own AI, as the product's rules say.
     Product(&'static Product),
@@ -483,6 +484,17 @@ enum WorkedOnBy {
     AiInsights,
     /// Nobody: what looks for it is switched off.
     Nobody,
+}
+
+impl WorkedOnBy {
+    /// Its name: each has places of its own for the triages it starts.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Product(product) => Some(product.trigger),
+            Self::AiInsights => Some("AI Insights"),
+            Self::Nobody => None,
+        }
+    }
 }
 
 /// A project's switches, as the triage reads them.
@@ -645,9 +657,10 @@ const MAX_AGE_DAYS: i64 = 7;
 const MAX_FAILED_TRIAGES: i64 = 3;
 /// How many insights one statement reads.
 const INSIGHTS_PER_PAGE: i64 = 50;
-/// How many triages that started by themselves a project may have on their way at a time
-/// (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`); the others follow as those end. An insight that needs
-/// none now, or may have none, takes none of the places.
+/// How many triages that started by themselves each product of a project, and AI Insights, may
+/// have on their way at a time (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`); the others follow as those
+/// end. An insight that needs none now, or may have none, takes none of the places, nor does the
+/// first triage of what AI Insights found: the scan that finds it starts it.
 const MAX_TRIAGES_ON_THEIR_WAY: i64 = 50;
 
 /// The service an insight was found in, of a row that has it as `serviceId`, `serviceName` and
@@ -714,29 +727,59 @@ pub(crate) async fn code_repositories_of_triage(
 const UNTRIAGED: &str = r#"i."projectId" = $1 AND i.status IN ('ActionRequired', 'FixOpened')
               AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL"#;
 
-/// How many insights no triage has finished, and how many of them have one on its way.
-async fn count_untriaged(
+/// The insights that one of those who work on them has no finished triage of.
+struct Share {
+    worker: WorkedOnBy,
+    insight_types: Vec<String>,
+    untriaged: i64,
+    /// How many triages it may still start.
+    places: i64,
+}
+
+/// The insights no triage has finished, by who works on them. Those that nobody works on are in
+/// no share.
+async fn untriaged_shares(
     pool: &PgPool,
     project_id: Uuid,
+    switches: &Switches,
     now: DateTime<Utc>,
-) -> Result<(i64, i64), sqlx::Error> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*), COUNT(*) FILTER (WHERE r.status::text <> ALL($3))
+) -> Result<BTreeMap<&'static str, Share>, sqlx::Error> {
+    let counts: Vec<(String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT i."insightType"::text, COUNT(*), COUNT(*) FILTER (WHERE r.status::text <> ALL($3))
              FROM "AIInsight" i
              LEFT JOIN "AIRun" r ON r."_id" = i."triageAiRunId" AND r."deletedAt" IS NULL
-            WHERE {UNTRIAGED}"#
+            WHERE {UNTRIAGED}
+            GROUP BY 1"#
     )))
     .bind(project_id)
     .bind(now - Duration::days(MAX_AGE_DAYS))
     .bind(&TERMINAL_RUN_STATUSES[..])
-    .fetch_one(pool)
-    .await
+    .fetch_all(pool)
+    .await?;
+    let mut shares = BTreeMap::new();
+    for (insight_type, untriaged, on_their_way) in counts {
+        let worker = switches.who_works_on(&insight_type)?;
+        let Some(name) = worker.name() else {
+            continue;
+        };
+        let share = shares.entry(name).or_insert_with(|| Share {
+            worker,
+            insight_types: Vec::new(),
+            untriaged: 0,
+            places: MAX_TRIAGES_ON_THEIR_WAY,
+        });
+        share.insight_types.push(insight_type);
+        share.untriaged += untriaged;
+        share.places -= on_their_way;
+    }
+    Ok(shares)
 }
 
-/// A page of them, the most severe first, after the first `offset`.
+/// A page of those of these types, the most severe first, after the first `offset`.
 async fn untriaged_insights(
     pool: &PgPool,
     project_id: Uuid,
+    insight_types: &[String],
     now: DateTime<Utc>,
     offset: i64,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
@@ -754,7 +797,7 @@ async fn untriaged_insights(
                   ARRAY(SELECT "labelId" FROM "ServiceLabel" WHERE "serviceId" = s."_id") AS "labelIds"
              FROM "AIInsight" i
              LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
-            WHERE {UNTRIAGED}
+            WHERE {UNTRIAGED} AND i."insightType"::text = ANY($6)
             ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
                      i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
             LIMIT $3 OFFSET $4"#
@@ -764,6 +807,7 @@ async fn untriaged_insights(
     .bind(INSIGHTS_PER_PAGE)
     .bind(offset)
     .bind(&TERMINAL_RUN_STATUSES[..])
+    .bind(insight_types)
     .fetch_all(pool)
     .await
 }
@@ -815,6 +859,7 @@ fn rank_by_impact(insights: &mut [sqlx::postgres::PgRow]) {
 ///   of the product say: all of it with no rule set up, else what a matching rule
 ///   investigates, after the rule's wait.
 /// - What AI Insights works on is triaged until three triages failed.
+/// - Each product, and AI Insights, has places of its own ([`MAX_TRIAGES_ON_THEIR_WAY`]).
 pub async fn start_waiting_triages(
     starter: &InvestigationStarter<'_>,
     project_id: Uuid,
@@ -827,17 +872,53 @@ pub async fn start_waiting_triages(
         return Ok(0);
     }
     let now = Utc::now();
-    let mut rules: HashMap<&'static str, Vec<TelemetryRule>> = HashMap::new();
-    let (untriaged, on_their_way) = count_untriaged(pool, project_id, now).await?;
-    let mut places = (MAX_TRIAGES_ON_THEIR_WAY - on_their_way).max(0);
     let mut queued = 0;
+    for (name, share) in untriaged_shares(pool, project_id, &switches, now).await? {
+        let look = start_triages_of(starter, project_id, &switches, now, &share).await?;
+        queued += look.queued;
+        if look.left > 0 {
+            tracing::info!(%project_id, worker = name, left = look.left, "AI insights: as many triages are on their way as there may be at a time; a later look comes to the insights that are left");
+        }
+        if look.is_stopped {
+            break;
+        }
+    }
+    Ok(queued)
+}
+
+/// What a look at one share came to.
+#[derive(Default)]
+struct Look {
+    queued: u64,
+    /// How many insights it did not come to, for want of a place.
+    left: i64,
+    /// Whether something stops every triage of the project.
+    is_stopped: bool,
+}
+
+/// Starts the triages that the insights of one share wait for.
+async fn start_triages_of(
+    starter: &InvestigationStarter<'_>,
+    project_id: Uuid,
+    switches: &Switches,
+    now: DateTime<Utc>,
+    share: &Share,
+) -> Result<Look, sqlx::Error> {
+    let pool = starter.pool;
+    let is_ai_insights = matches!(share.worker, WorkedOnBy::AiInsights);
+    let mut rules: HashMap<&'static str, Vec<TelemetryRule>> = HashMap::new();
+    let mut look = Look::default();
+    let mut places = share.places;
     let mut looked_at = 0;
-    while places > 0 {
-        let mut page = untriaged_insights(pool, project_id, now, looked_at).await?;
+    while places > 0 || is_ai_insights {
+        let mut page =
+            untriaged_insights(pool, project_id, &share.insight_types, now, looked_at).await?;
         let is_last = (page.len() as i64) < INSIGHTS_PER_PAGE;
         rank_by_impact(&mut page);
         for insight in page {
-            if places == 0 {
+            let is_started: bool = insight.try_get("isStarted")?;
+            let takes_a_place = is_started || !is_ai_insights;
+            if !is_ai_insights && places <= 0 {
                 break;
             }
             looked_at += 1;
@@ -851,10 +932,14 @@ pub async fn start_waiting_triages(
                 continue;
             }
             let insight_type: String = insight.try_get("insightType")?;
-            let llm_provider_id = match switches.who_works_on(&insight_type)? {
+            let llm_provider_id = match share.worker {
                 WorkedOnBy::Nobody => continue,
                 WorkedOnBy::AiInsights => {
                     if insight.try_get::<i64, _>("failed")? >= MAX_FAILED_TRIAGES {
+                        continue;
+                    }
+                    if takes_a_place && places <= 0 {
+                        look.left += 1;
                         continue;
                     }
                     None
@@ -863,7 +948,7 @@ pub async fn start_waiting_triages(
                     let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
                     let is_found =
                         now - last_seen <= Duration::minutes(2 * product.scan_every_minutes);
-                    if insight.try_get::<bool, _>("isStarted")? || !is_found {
+                    if is_started || !is_found {
                         continue;
                     }
                     let rules = match rules.entry(product.trigger) {
@@ -894,26 +979,26 @@ pub async fn start_waiting_triages(
             };
             match enqueue_insight_triage(starter, insight_id, llm_provider_id).await? {
                 Ok(_) => {
-                    queued += 1;
-                    places -= 1;
+                    look.queued += 1;
+                    places -= i64::from(takes_a_place);
                 }
                 // What stops one for the project stops the next one too.
                 Err(refusal) if refusal != INSIGHT_TRIAGE_RUNNING => {
                     tracing::debug!(%project_id, %insight_id, "AI insights: no triage was started: {}", refusal.message);
-                    return Ok(queued);
+                    look.is_stopped = true;
+                    return Ok(look);
                 }
                 Err(_) => {}
             }
         }
-        if is_last && places > 0 {
-            return Ok(queued);
+        if is_last {
+            break;
         }
     }
-    let left = untriaged - looked_at;
-    if left > 0 {
-        tracing::info!(%project_id, left, "AI insights: as many triages are on their way as a project may have at a time; a later look comes to the insights that are left");
+    if !is_ai_insights && places <= 0 {
+        look.left = share.untriaged - looked_at;
     }
-    Ok(queued)
+    Ok(look)
 }
 
 /// `POST /ai-insight/triage-try-again` (`InsightTriage.tryAgain`): the insight triaged again,
