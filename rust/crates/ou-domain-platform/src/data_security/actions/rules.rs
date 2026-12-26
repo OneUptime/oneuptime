@@ -32,6 +32,7 @@ use ou_database_agent::js::{utf16_len, utf16_prefix};
 use ou_db_pg::{find_table, DbError, PgRow};
 use ou_model_hooks::linear_pattern::linear_regexp;
 use ou_model_hooks::resource_rules::{matches_rule, ruled_resource};
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use ou_wire::ExceptionCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -673,11 +674,12 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
     if !label_ids.is_empty() {
         select.insert("labels".to_string(), json!({ "_id": true }));
     }
+    let evaluation = RuleEvaluation::of("a data store rule, in a preview", Some(ctx.project_id));
     for store in read_stores(ctx, select).await? {
         let Some(id) = row_uuid(&store, "_id") else {
             continue;
         };
-        if matches_rule(kind, &rule, &store) {
+        if evaluation.matches(|| matches_rule(kind, &rule, &store)) {
             preview.matched.push(PreviewStore {
                 id,
                 name: row_str(&store, "name").unwrap_or_else(|| id.to_string()),

@@ -11,8 +11,10 @@
 //! them, and what they are matched against comes from outside - so a pattern means here what it
 //! means in every other rule, and what it meant in Node.
 
+use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
 use ou_model_hooks::rule_patterns;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 /// Longest subject a pattern is matched against (`MAX_PATTERN_SUBJECT_LENGTH`): SNMP display
 /// strings top out at 255 octets.
@@ -406,7 +408,7 @@ pub fn criteria_matches(
 }
 
 /// A text condition (`matchesTextOperator`), compared without case; patterns by
-/// `matches_pattern`.
+/// `matches_pattern`. One whose pattern gave no answer holds neither way.
 pub fn matches_text_operator(
     actual: Option<&str>,
     expected: &str,
@@ -423,7 +425,9 @@ pub fn matches_text_operator(
         RuleCriteriaOperator::StartsWith => actual_lower.starts_with(&expected_lower),
         RuleCriteriaOperator::EndsWith => actual_lower.ends_with(&expected_lower),
         RuleCriteriaOperator::MatchesPattern => matches_pattern(actual, expected),
-        RuleCriteriaOperator::DoesNotMatchPattern => !matches_pattern(actual, expected),
+        RuleCriteriaOperator::DoesNotMatchPattern => {
+            answered(|| matches_pattern(actual, expected)) == Some(false)
+        }
         _ => false,
     }
 }
@@ -612,21 +616,36 @@ pub enum AutoImportHostEvaluation {
     NotMatched,
 }
 
-/// `AutoImportRuleMatcher.evaluateHost`: exclusions first, then the import rules that match.
+/// `AutoImportRuleMatcher.evaluateHost`: exclusions first, then the import rules that match. An
+/// exclusion that may match, as its pattern gave no answer, vetoes the host too: a later run can
+/// still import it.
 pub fn evaluate_auto_import_host(
+    project_id: Uuid,
     rules: &[AutoImportRuleCandidate],
     host: &DiscoveredHostFacts,
 ) -> AutoImportHostEvaluation {
+    let evaluation = RuleEvaluation::of("NetworkDeviceAutoImportRule", Some(project_id));
+    evaluate_host(&evaluation, rules, host)
+}
+
+fn evaluate_host(
+    evaluation: &RuleEvaluation<'_>,
+    rules: &[AutoImportRuleCandidate],
+    host: &DiscoveredHostFacts,
+) -> AutoImportHostEvaluation {
+    let matches = |rule: &AutoImportRuleCandidate| {
+        evaluation.ask(|| answered(|| auto_import_rule_matches_host(rule, host)))
+    };
     if let Some(index) = rules
         .iter()
-        .position(|rule| rule.is_exclusion && auto_import_rule_matches_host(rule, host))
+        .position(|rule| rule.is_exclusion && matches(rule) != Some(false))
     {
         return AutoImportHostEvaluation::Excluded(index);
     }
     let matched: Vec<usize> = rules
         .iter()
         .enumerate()
-        .filter(|(_, rule)| !rule.is_exclusion && auto_import_rule_matches_host(rule, host))
+        .filter(|(_, rule)| !rule.is_exclusion && matches(rule) == Some(true))
         .map(|(index, _)| index)
         .collect();
     if matched.is_empty() {
@@ -738,6 +757,48 @@ mod tests {
     }
 
     #[test]
+    fn an_exclusion_without_an_answer_vetoes_the_host() {
+        let by_name = |pattern: &str, is_exclusion: bool| AutoImportRuleCandidate {
+            sys_name_pattern: Some(pattern.to_string()),
+            is_exclusion,
+            ..AutoImportRuleCandidate::default()
+        };
+        let by_address = AutoImportRuleCandidate {
+            ip_match_target: Some("10.0.0.0/24".to_string()),
+            ..AutoImportRuleCandidate::default()
+        };
+        let rules = [by_address, by_name("^print", false), by_name("^core", true)];
+        let printer = host("10.0.0.5", Some("printer-5"), Some(true));
+        assert_eq!(
+            evaluate_auto_import_host(Uuid::nil(), &rules, &printer),
+            AutoImportHostEvaluation::Imported(vec![0, 1])
+        );
+        // No pattern has an answer any more: of the rules that import, only the address counts.
+        let evaluation = RuleEvaluation::without_time();
+        assert_eq!(
+            evaluate_host(&evaluation, &rules, &printer),
+            AutoImportHostEvaluation::Excluded(2)
+        );
+        assert_eq!(
+            evaluate_host(&evaluation, &rules[..2], &printer),
+            AutoImportHostEvaluation::Imported(vec![0])
+        );
+        for operator in [
+            RuleCriteriaOperator::MatchesPattern,
+            RuleCriteriaOperator::DoesNotMatchPattern,
+        ] {
+            let holds = |name: &str| {
+                matches_text_operator(Some(name), "^core", operator, |actual, pattern| {
+                    rule_pattern_matches(actual, Some(pattern))
+                })
+            };
+            assert_ne!(holds("core-1"), holds("printer-5"));
+            assert!(!evaluation.matches(|| holds("core-1")));
+            assert!(!evaluation.matches(|| holds("printer-5")));
+        }
+    }
+
+    #[test]
     fn exclusions_veto_ping_only_hosts_too() {
         let import = AutoImportRuleCandidate {
             ip_match_target: Some("10.0.0.0/24".to_string()),
@@ -752,12 +813,12 @@ mod tests {
         let rules = [import.clone(), exclusion];
         let printer = host("10.0.0.5", None, Some(false));
         assert_eq!(
-            evaluate_auto_import_host(&rules, &printer),
+            evaluate_auto_import_host(Uuid::nil(), &rules, &printer),
             AutoImportHostEvaluation::Excluded(1)
         );
         let phone = host("10.0.0.6", None, Some(false));
         assert_eq!(
-            evaluate_auto_import_host(&rules, &phone),
+            evaluate_auto_import_host(Uuid::nil(), &rules, &phone),
             AutoImportHostEvaluation::Imported(vec![0])
         );
         // Without the opt-in a ping-only host is not imported; an SNMP one, or one from an old

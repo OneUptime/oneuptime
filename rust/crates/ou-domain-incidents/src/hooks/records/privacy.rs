@@ -11,7 +11,7 @@ use super::*;
 use crate::hooks::feeds::extract_relation_ids;
 use crate::rules::{
     apply_privacy_rules, plan_privacy_rules, privacy_rule_record, DraftRuleRecord, PrivacyOfNew,
-    PRIVACY_RULES_APPLIED,
+    PrivateBy, PRIVACY_RULES_APPLIED, PRIVACY_RULES_UNCHECKED,
 };
 use ou_db_pg::heap_future::boxed;
 use ou_model_hooks::feed::has_feed_item;
@@ -29,7 +29,12 @@ pub(super) async fn ask_privacy_rules(
 ) {
     // Only the rules say what they do, never the request.
     let misc = &mut create_by.misc_data_props;
-    for said_by_server in [PRIVACY_RULES_APPLIED, PRIVACY_RULES_UNREAD, IS_LAST_TRY] {
+    for said_by_server in [
+        PRIVACY_RULES_APPLIED,
+        PRIVACY_RULES_UNCHECKED,
+        PRIVACY_RULES_UNREAD,
+        IS_LAST_TRY,
+    ] {
         misc.remove(said_by_server);
     }
     let is_private = create_by
@@ -38,7 +43,7 @@ pub(super) async fn ask_privacy_rules(
         .filter(|value| !value.is_null())
         .is_some_and(|value| to_stored_boolean(Some(value)) != Some(false));
     let privacy = match (pool, draft_of(create_by)) {
-        _ if is_private => PrivacyOfNew::Rules(Vec::new()),
+        _ if is_private => PrivacyOfNew::Rules(PrivateBy::default()),
         (Some(pool), Some(draft)) => boxed(|| PrivacyOfNew::of_draft(pool, kind, draft)).await,
         _ => return,
     };
@@ -160,17 +165,15 @@ impl NewRecord<'_> {
     async fn settle(&self, on_create: &mut OnCreate, created: &mut PgRow) -> Result<(), DbError> {
         if is_privacy_open(&on_create.create_by) {
             let is_last_try = is_last_try(&on_create.create_by);
-            let names = self.ask_again(is_last_try, created).await?;
+            let by = self.ask_again(is_last_try, created).await?;
             let misc = &mut on_create.create_by.misc_data_props;
             misc.remove(PRIVACY_RULES_UNREAD);
-            PrivacyOfNew::Rules(names).hand_on(misc);
+            PrivacyOfNew::Rules(by).hand_on(misc);
             record_follow_up::keep_misc_data(self.pool, self.record, misc).await;
         }
         let props = &on_create.create_by.props;
-        let misc = &on_create.create_by.misc_data_props;
-        let applied = misc.get(PRIVACY_RULES_APPLIED);
-        match applied.and_then(|names| Vec::<String>::deserialize(names).ok()) {
-            Some(names) => self.tell_applied(&names, props).await,
+        match PrivateBy::handed_on(&on_create.create_by.misc_data_props) {
+            Some(by) => self.tell_applied(&by, props).await,
             // Written by an earlier version, which asks the rules after that.
             None if self.is_resumed => self.apply(created, props).await,
             None => Ok(()),
@@ -178,22 +181,22 @@ impl NewRecord<'_> {
     }
 
     /// Asks the rules that could not be read when the record was written, and opens the record to
-    /// the project when none of them makes it private: the names of those that do. When they cannot
-    /// be read the last time either, it stays private, and its feed says why.
+    /// the project when none of them makes it private: answers those that do. When they cannot be
+    /// read the last time either, it stays private, and its feed says why.
     async fn ask_again(
         &self,
         is_last_try: bool,
         created: &mut PgRow,
-    ) -> Result<Vec<String>, DbError> {
+    ) -> Result<PrivateBy, DbError> {
         let (_, rule_kind) = self.kinds;
         let record = (self.project_id, self.record_id);
         match plan_privacy_rules(self.pool, rule_kind, record, None, true).await {
             Ok(plan) => {
-                let names = plan.map(|plan| plan.matched).unwrap_or_default();
-                if names.is_empty() {
+                let by = plan.map(|plan| plan.by).unwrap_or_default();
+                if by.is_empty() {
                     self.open(created).await?;
                 }
-                Ok(names)
+                Ok(by)
             }
             Err(error) if is_last_try => {
                 tracing::error!(
@@ -208,7 +211,7 @@ impl NewRecord<'_> {
                 );
                 let root = InteractionProps::root();
                 feeds::write_feed_entry(self.ctx.service, self.entry(said, RED_500), &root).await;
-                Ok(Vec::new())
+                Ok(PrivateBy::default())
             }
             Err(error) => Err(DbError::Database(error.to_string())),
         }
@@ -241,19 +244,20 @@ impl NewRecord<'_> {
         Ok(())
     }
 
-    /// The entry of the record's feed that names the rules that made it private, written once.
-    async fn tell_applied(
-        &self,
-        names: &[String],
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
+    /// The entry of the record's feed that names the rules that made it private.
+    async fn tell_applied(&self, by: &PrivateBy, props: &InteractionProps) -> Result<(), DbError> {
         let (_, rule_kind) = self.kinds;
-        let entry = (!names.is_empty())
-            .then(|| privacy_rule_record(rule_kind, names))
-            .flatten();
-        let Some((_, said)) = entry else {
+        if by.is_empty() {
             return Ok(());
-        };
+        }
+        match privacy_rule_record(rule_kind, by) {
+            Some((_, said)) => self.tell(said, props).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Writes an entry of the record's feed once.
+    async fn tell(&self, said: String, props: &InteractionProps) -> Result<(), DbError> {
         if self.is_resumed && self.has_told(&said).await? {
             return Ok(());
         }
@@ -266,10 +270,11 @@ impl NewRecord<'_> {
         let applied = apply_privacy_rules(self.pool, rule_kind, self.project_id, self.record_id)
             .await
             .map_err(|error| DbError::Database(error.to_string()))?;
-        if !applied.rule_names.is_empty() {
-            created.insert("isPrivate".to_string(), Value::Bool(true));
-        }
-        self.tell_applied(&applied.rule_names, props).await
+        let Some(said) = applied.feed_markdown else {
+            return Ok(());
+        };
+        created.insert("isPrivate".to_string(), Value::Bool(true));
+        self.tell(said, props).await
     }
 
     async fn has_told(&self, said: &str) -> Result<bool, DbError> {

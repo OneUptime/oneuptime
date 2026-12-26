@@ -46,6 +46,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_db_pg::{find_table, InteractionProps, PgRow};
+use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -466,22 +467,27 @@ fn rule_text(rule: &PgRow, column: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `matchRules`: the rules that match the issue, as the decision reads them.
-pub fn match_rules(rules: &[PgRow], issue: &RuleIssue) -> Vec<RuleFacts> {
-    rules
-        .iter()
-        .filter(|rule| rule_matches(rule, issue))
-        .map(|rule| RuleFacts {
-            id: rule_text(rule, "_id"),
-            name: rule_text(rule, "name"),
-            llm_provider_id: rule_text(rule, "llmProviderId"),
-            works: WORKS.map(|work| {
-                rule.get(work.column())
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            }),
-        })
-        .collect()
+/// `matchRules`: the project's rules, with those that match the issue, as the decision reads them.
+/// `None` when one more may match, as its pattern gave no answer: nothing is done that it may keep
+/// out, as when they cannot be read.
+pub fn match_rules(project_id: Uuid, rules: &[PgRow], issue: &RuleIssue) -> Option<RulesRead> {
+    let evaluation = RuleEvaluation::of("AutoRemediationRule", Some(project_id));
+    let (matching, left_out) =
+        evaluation.part(rules, |rule| answered(|| rule_matches(rule, issue)));
+    let facts = |rule: &PgRow| RuleFacts {
+        id: rule_text(rule, "_id"),
+        name: rule_text(rule, "name"),
+        llm_provider_id: rule_text(rule, "llmProviderId"),
+        works: WORKS.map(|work| {
+            rule.get(work.column())
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }),
+    };
+    left_out.is_empty().then(|| RulesRead {
+        rules_set_up: !rules.is_empty(),
+        matching: matching.into_iter().map(facts).collect(),
+    })
 }
 
 /// `getDailyLimitReached`: whether OneUptime AI already worked on as many of the store's - or
@@ -820,10 +826,7 @@ async fn evaluate(
     let plan = decide_work(
         true,
         true,
-        rules.map(|rules| RulesRead {
-            rules_set_up: !rules.is_empty(),
-            matching: match_rules(&rules, &facts),
-        }),
+        rules.and_then(|rules| match_rules(project_id, &rules, &facts)),
         Some(issue.severity.as_str()),
     );
     let skipped = match plan.skip {
@@ -905,6 +908,37 @@ async fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While one rule may match, what the others allow is not done: it may keep that out.
+    #[test]
+    fn a_rule_without_an_answer_counts_as_rules_that_cannot_be_read() {
+        let rule = |service_name_pattern: Option<&str>| {
+            PgRow::from_iter([(
+                "serviceNamePattern".to_string(),
+                json!(service_name_pattern),
+            )])
+        };
+        let rules = [rule(None), rule(Some("b(?=a)(?:a?){900}"))];
+        let read = |rules: &[PgRow], service_name: &str| {
+            let issue = RuleIssue {
+                service_name: service_name.to_string(),
+                ..RuleIssue::default()
+            };
+            match_rules(Uuid::nil(), rules, &issue)
+        };
+        let matching = |service_name: &str| {
+            read(&rules, service_name).map(|read| (read.rules_set_up, read.matching.len()))
+        };
+        assert_eq!(matching("checkout"), Some((true, 1)));
+        assert_eq!(matching("ba"), Some((true, 2)));
+        // The pattern takes longer on this name than a pattern may.
+        let long = format!("b{}", "a".repeat(6_000));
+        assert_eq!(matching(&long), None);
+        let plan = decide_work(true, true, read(&rules, &long), None);
+        assert_eq!(plan.skip, Some(Skip::RulesUnreadable));
+        let plan = decide_work(true, true, read(&rules[..1], &long), None);
+        assert_eq!(plan.skip, None);
+    }
 
     #[test]
     fn actions_match_owner_and_telemetry_checks() {

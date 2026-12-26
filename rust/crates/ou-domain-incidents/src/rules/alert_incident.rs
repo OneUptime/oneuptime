@@ -468,6 +468,7 @@ async fn find_matching_alert_incident_rule(
     )
     .await?;
 
+    let evaluation = RuleEvaluation::of("AlertIncidentRule", Some(subject.project_id));
     for row in rules {
         let rid: Uuid = row
             .try_get("_id")
@@ -500,7 +501,7 @@ async fn find_matching_alert_incident_rule(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(&filter, &subject) {
+        if evaluation.matches(|| matches_rule(&filter, &subject)) {
             return Ok(Some((subject, row)));
         }
     }

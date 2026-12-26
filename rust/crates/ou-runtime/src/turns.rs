@@ -4,6 +4,7 @@
 //! nothing meanwhile. So such work divides itself: the pages, the health checks and the renewal of
 //! a job's lease that wait for the same thread have their turn between two of its parts.
 
+use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
@@ -77,6 +78,57 @@ impl WorkTime {
     }
 }
 
+/// The time that several pieces of work share: that of the threads which do them.
+#[derive(Debug)]
+pub struct SharedTime {
+    longest: Mutex<Duration>,
+    /// How long they have worked. One that took more than there was takes it from what is added.
+    worked: Mutex<Duration>,
+}
+
+impl SharedTime {
+    /// So much for all of them together.
+    pub fn of(longest: Duration) -> Self {
+        Self {
+            longest: Mutex::new(longest),
+            worked: Mutex::new(Duration::ZERO),
+        }
+    }
+
+    /// How much of it is left.
+    pub fn left(&self) -> Duration {
+        let longest = *self.longest.lock();
+        longest.saturating_sub(*self.worked.lock())
+    }
+
+    /// Adds to it, also for the piece that is done now, whose time is `now`.
+    pub fn add(&self, more: Duration, now: &mut WorkTime) {
+        {
+            let mut longest = self.longest.lock();
+            *longest = longest.saturating_add(more);
+        }
+        now.longest = self.left();
+    }
+
+    /// Whether its pieces took longer than a turn, with the one that is done now, whose time is
+    /// `now`.
+    pub fn is_long(&self, now: &WorkTime) -> bool {
+        self.worked.lock().saturating_add(now.since.elapsed()) >= TURN
+    }
+
+    /// Does one piece, which is told how long it may take. What its thread worked on it is gone
+    /// for the others.
+    pub fn work<T>(&self, piece: impl FnOnce(WorkTime) -> T) -> T {
+        let time = WorkTime::up_to(self.left());
+        let before = worked_by_this_thread();
+        let done = piece(time);
+        let on_it = worked_by_this_thread().saturating_sub(before);
+        let mut worked = self.worked.lock();
+        *worked = worked.saturating_add(on_it);
+        done
+    }
+}
+
 #[cfg(unix)]
 fn worked_by_this_thread() -> Duration {
     let worked = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
@@ -133,6 +185,30 @@ mod tests {
     #[tokio::test]
     async fn a_runtime_of_one_thread_does_the_work_itself() {
         assert_eq!(set_apart(|| 1), 1);
+    }
+
+    #[test]
+    fn pieces_of_work_share_their_time() {
+        let time = SharedTime::of(3 * TURN);
+        assert!(!time.work(|mut time| time.is_over()));
+        time.work(|mut now| {
+            while !now.is_over() {
+                std::hint::spin_loop();
+            }
+            assert!(time.is_long(&now));
+        });
+        assert!(time.work(|now| time.is_long(&now)));
+        // The next piece has none left, and what is added makes up for what was taken too much.
+        assert!(time.work(|mut time| time.is_over()));
+        let is_over_with = |more| {
+            time.work(|mut now| {
+                time.add(more, &mut now);
+                now.is_over()
+            })
+        };
+        assert!(is_over_with(Duration::from_nanos(1)));
+        assert!(!is_over_with(Duration::from_secs(60)));
+        assert!(time.left() > Duration::from_secs(1));
     }
 
     #[test]

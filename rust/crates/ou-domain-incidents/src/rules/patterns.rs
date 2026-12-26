@@ -6,28 +6,31 @@
 //! the same text another way, `\b` as a backspace, so a rule it was asked about paged nobody
 //! (#17436).
 //!
-//! An answer is `None` when a pattern was stopped, as one built to take longer than a pattern may:
-//! the text may match it. Such a rule does nothing, but for a privacy rule, which hides the record.
+//! An answer is `None` when a pattern was stopped, as one built to take longer than a pattern may,
+//! or not asked, as the rules of its kind had no time left for the record ([`RuleEvaluation`]): the
+//! text may match it. Such a rule does nothing, but for a privacy rule, which hides the record.
+//!
+//! [`RuleEvaluation`]: ou_model_hooks::rule_evaluation::RuleEvaluation
 
 use ou_model_hooks::rule_matching::text_pattern;
-use ou_model_hooks::rule_patterns::{is_valid_regex, test_regex};
+use ou_model_hooks::rule_patterns::{ask_regex, NoAnswer};
 use serde_json::Value;
 
-/// Whether one of the answers is yes; `None` when one that was stopped may have been.
-pub(super) fn any(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
-    let mut was_stopped = false;
+/// Whether one of the answers is yes; `None` when one that is missing may have been.
+pub(crate) fn any(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    let mut one_is_missing = false;
     for answer in answers {
         match answer {
             Some(true) => return Some(true),
             Some(false) => {}
-            None => was_stopped = true,
+            None => one_is_missing = true,
         }
     }
-    (!was_stopped).then_some(false)
+    (!one_is_missing).then_some(false)
 }
 
-/// Whether every answer is yes; `None` when only a stopped one may not have been.
-pub(super) fn all(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+/// Whether every answer is yes; `None` when only a missing one may not have been.
+pub(crate) fn all(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     any(answers.into_iter().map(|answer| answer.map(|yes| !yes))).map(|one_is_no| !one_is_no)
 }
 
@@ -37,12 +40,16 @@ fn matches_pattern(text: &str, pattern: &str) -> Option<bool> {
     if text.is_empty() {
         return Some(false);
     }
-    if let Some(answer) = test_regex(pattern, text) {
-        return Some(answer);
+    let no_answer = match ask_regex(pattern, text) {
+        Ok(matches) => return Some(matches),
+        Err(no_answer) => no_answer,
+    };
+    // The rules that were not asked are logged together, not one by one.
+    if no_answer != NoAnswer::NotAsked {
+        let was_stopped = no_answer == NoAnswer::Stopped;
+        tracing::warn!(pattern, was_stopped, "a rule's pattern gave no answer");
     }
-    let was_stopped = is_valid_regex(pattern);
-    tracing::warn!(pattern, was_stopped, "a rule's pattern gave no answer");
-    (!was_stopped).then_some(false)
+    (no_answer == NoAnswer::CannotRun).then_some(false)
 }
 
 /// Whether each text matches the pattern of its column, where the rule sets one.

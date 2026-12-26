@@ -214,6 +214,7 @@ pub(crate) async fn apply_chosen_label_rules(
     let mut labels_to_add: Vec<Uuid> = Vec::new();
     let mut seen: HashSet<Uuid> = subject.label_ids.clone();
     let mut inherit_flags = [false; 6]; // mon, host, k8s, docker, svc, podman
+    let evaluation = RuleEvaluation::of(spec.rule_table, Some(subject.project_id));
 
     for row in rows {
         let rule_id: Uuid = row
@@ -254,7 +255,7 @@ pub(crate) async fn apply_chosen_label_rules(
             ..LegacyRuleFilter::default()
         };
 
-        if !matches_rule(&filter, &subject) {
+        if !evaluation.matches(|| matches_rule(&filter, &subject)) {
             continue;
         }
         outcome.matched = true;
@@ -478,21 +479,88 @@ pub struct PrivacyRulesApplied {
     pub feed_markdown: Option<String>,
 }
 
-/// The feed line of a record a privacy rule made private (`RuleFeedMarkdown.executedLine` and the
-/// engines' sentence): `🔒 **Incident Privacy Rule executed:** **Payroll**`, then who may still
-/// see it.
-fn privacy_rule_feed_markdown(spec: &PrivacyRuleTableSpec, rule_names: &[String]) -> String {
-    let plural = if rule_names.len() > 1 { "s" } else { "" };
-    let rules = rule_names
-        .iter()
-        .map(|name| format!("**{}**", ou_markdown::escape::escape_markdown_inline(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
+/// The feed line of a record a privacy rule made private (`RuleFeedMarkdown.executedLine`,
+/// `notCheckedInFullLine` and the engines' sentence): `🔒 **Incident Privacy Rule executed:**
+/// **Payroll**`, or `not checked in full` and why it counts, then who may still see the record.
+fn privacy_rule_feed_markdown(spec: &PrivacyRuleTableSpec, by: &PrivateBy) -> String {
+    let names = by.that_apply();
+    let is_one = names.len() == 1;
+    let kind = format!("{}{}", spec.rule_kind_words, if is_one { "" } else { "s" });
+    let in_bold = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("**{}**", ou_markdown::escape::escape_markdown_inline(name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let said = if by.matching.is_empty() {
+        let (shown, others) = names.split_at(names.len().min(MOST_UNCHECKED_NAMED));
+        let more = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" and {} more", others.len())
+        };
+        let (its, it) = if is_one {
+            ("Its", "it")
+        } else {
+            ("Their", "they")
+        };
+        format!(
+            "**{kind} not checked in full:** {}{more}. {its} patterns needed more work than one check may take, so {it} counted as matching.",
+            in_bold(shown)
+        )
+    } else {
+        format!("**{kind} executed:** {}", in_bold(names))
+    };
     format!(
-        "🔒 **{kind}{plural} executed:** {rules}\n\n{record} has been marked **private** — visible only to its owners, Project Admins, and Project Owners.",
-        kind = spec.rule_kind_words,
+        "🔒 {said}\n\n{record} has been marked **private** — visible only to its owners, Project Admins, and Project Owners.",
         record = spec.record_words,
     )
+}
+
+/// How many rules that were not checked in full a feed line names.
+const MOST_UNCHECKED_NAMED: usize = 5;
+
+/// What privacy rules say of a record: the names of those that make it private, in the order they
+/// were saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PrivateBy {
+    /// The rules that match it.
+    pub(crate) matching: Vec<String>,
+    /// Those that may, as their patterns gave no answer. They count as matching.
+    pub(crate) unchecked: Vec<String>,
+}
+
+impl PrivateBy {
+    /// Whether no rule makes the record private.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.that_apply().is_empty()
+    }
+
+    /// Those that the record's feed names (`getPrivacyRulesThatApply`): the ones that match or,
+    /// when none does, the ones that were not checked in full.
+    fn that_apply(&self) -> &[String] {
+        if self.matching.is_empty() {
+            &self.unchecked
+        } else {
+            &self.matching
+        }
+    }
+
+    /// What [`PrivacyOfNew::hand_on`] kept in a create's `misc` data.
+    pub(crate) fn handed_on(misc: &Map<String, Value>) -> Option<Self> {
+        let names = |key: &str| -> Option<Vec<String>> {
+            let names = misc.get(key)?.as_array()?;
+            names
+                .iter()
+                .map(|name| name.as_str().map(str::to_string))
+                .collect()
+        };
+        Some(Self {
+            matching: names(PRIVACY_RULES_APPLIED)?,
+            unchecked: names(PRIVACY_RULES_UNCHECKED).unwrap_or_default(),
+        })
+    }
 }
 
 /// Which privacy rules make a record private (Node's `*PrivacyRuleEngineService.planRules`):
@@ -501,9 +569,8 @@ fn privacy_rule_feed_markdown(spec: &PrivacyRuleTableSpec, rule_names: &[String]
 pub(crate) struct PrivacyRulePlan {
     /// Whether the record is private already.
     pub(crate) is_private: bool,
-    /// The names of the rules that match it, in the order they were saved: a rule that cannot
-    /// be checked in full counts as matching.
-    pub(crate) matched: Vec<String>,
+    /// The rules that make it so.
+    pub(crate) by: PrivateBy,
 }
 
 /// A project's enabled privacy rules of one kind, in the order they were saved, to be matched
@@ -511,8 +578,8 @@ pub(crate) struct PrivacyRulePlan {
 pub(crate) struct PrivacyRules {
     project_id: Uuid,
     rule_table: &'static str,
-    /// Each rule's id, its name and what it asks.
-    rules: Vec<(Uuid, String, LegacyRuleFilter)>,
+    /// Each rule's name and what it asks.
+    rules: Vec<(String, LegacyRuleFilter)>,
 }
 
 impl PrivacyRules {
@@ -611,7 +678,7 @@ impl PrivacyRules {
                     ..LegacyRuleFilter::default()
                 };
                 let name = text(row, "name").unwrap_or_else(|| "Unnamed Rule".to_string());
-                (rule_id, name, filter)
+                (name, filter)
             })
             .collect();
         Ok(Some(Self {
@@ -621,26 +688,17 @@ impl PrivacyRules {
         }))
     }
 
-    /// The names of the rules that match `subject`. One that cannot be checked in full counts as
-    /// matching.
-    pub(crate) fn matching(&self, subject: &RuleSubject) -> Vec<String> {
-        let matches = |rule_id: &Uuid, filter: &LegacyRuleFilter| {
-            ask_rule(filter, subject).unwrap_or_else(|| {
-                tracing::warn!(
-                    project_id = %self.project_id,
-                    record_id = %subject.record_id,
-                    rule = %rule_id,
-                    "{} could not be checked in full; it counts as matching",
-                    self.rule_table
-                );
-                true
-            })
+    /// Those that make `subject` private.
+    pub(crate) fn ask(&self, subject: &RuleSubject) -> PrivateBy {
+        let (matching, unchecked) = RuleEvaluation::of(self.rule_table, Some(self.project_id))
+            .part(&self.rules, |(_, filter)| ask_rule(filter, subject));
+        let names = |rules: Vec<&(String, LegacyRuleFilter)>| {
+            rules.into_iter().map(|(name, _)| name.clone()).collect()
         };
-        self.rules
-            .iter()
-            .filter(|(rule_id, _, filter)| matches(rule_id, filter))
-            .map(|(_, name, _)| name.clone())
-            .collect()
+        PrivateBy {
+            matching: names(matching),
+            unchecked: names(unchecked),
+        }
     }
 }
 
@@ -678,42 +736,43 @@ pub(crate) async fn plan_privacy_rules(
     if is_private && !plans_private {
         return Ok(Some(PrivacyRulePlan {
             is_private,
-            matched: Vec::new(),
+            by: PrivateBy::default(),
         }));
     }
     let subject = load_rule_subject(pool, kind, project_id, record_id).await?;
     Ok(subject.map(|subject| PrivacyRulePlan {
         is_private,
-        matched: rules.matching(&subject),
+        by: rules.ask(&subject),
     }))
 }
 
-/// The names of the project's privacy rules of `kind` that match `draft`.
-async fn privacy_rules_matching_draft(
+/// Which of the project's privacy rules of `kind` make `draft` private.
+async fn ask_about_draft(
     pool: &PgPool,
     kind: RuleRecordKind,
     draft: DraftRuleRecord,
-) -> Result<Vec<String>, DomainError> {
+) -> Result<PrivateBy, DomainError> {
     let Some(rules) = PrivacyRules::read(pool, kind, draft.project_id, None).await? else {
-        return Ok(Vec::new());
+        return Ok(PrivateBy::default());
     };
     let subject = draft_rule_subject(pool, draft).await?;
-    Ok(rules.matching(&subject))
+    Ok(rules.ask(&subject))
 }
 
 /// What a project's privacy rules say of a record that is not written yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrivacyOfNew {
-    /// The names of the rules that make it private: none, and it stays as its create has it.
-    Rules(Vec<String>),
+    /// The rules that make it private: none, and it stays as its create has it.
+    Rules(PrivateBy),
     /// They could not be read. The record is private until they can be: its create asks again,
     /// and then its follow-up job does.
     Unread,
 }
 
 /// Where a create keeps the names of the privacy rules that make its record private, for the
-/// record's feed.
+/// record's feed: those that match it, and those that were not checked in full.
 pub(crate) const PRIVACY_RULES_APPLIED: &str = "privacyRulesApplied";
+pub(crate) const PRIVACY_RULES_UNCHECKED: &str = "privacyRulesNotCheckedInFull";
 
 impl PrivacyOfNew {
     /// Asks the rules of `kind` about `draft`.
@@ -723,15 +782,12 @@ impl PrivacyOfNew {
         draft: DraftRuleRecord,
     ) -> Self {
         let project_id = draft.project_id;
-        Self::of(
-            privacy_rules_matching_draft(pool, kind, draft).await,
-            project_id,
-        )
+        Self::of(ask_about_draft(pool, kind, draft).await, project_id)
     }
 
-    /// The names of the rules that `matching` holds, or that they could not be read.
-    pub(crate) fn of(matching: Result<Vec<String>, DomainError>, project_id: Uuid) -> Self {
-        matching.map_or_else(
+    /// What the rules say, or that they could not be read.
+    pub(crate) fn of(asked: Result<PrivateBy, DomainError>, project_id: Uuid) -> Self {
+        asked.map_or_else(
             |error| {
                 tracing::error!(
                     %project_id,
@@ -746,15 +802,18 @@ impl PrivacyOfNew {
 
     /// Whether the record is private by them.
     pub(crate) fn is_private(&self) -> bool {
-        !matches!(self, Self::Rules(names) if names.is_empty())
+        !matches!(self, Self::Rules(by) if by.is_empty())
     }
 
     /// Hands it to the steps of the record's create that follow its write, in the create's `misc`
     /// data, which its follow-up job keeps too.
     pub(crate) fn hand_on(self, misc: &mut Map<String, Value>) {
         match self {
-            Self::Rules(names) => {
-                misc.insert(PRIVACY_RULES_APPLIED.to_string(), json!(names));
+            Self::Rules(by) => {
+                misc.insert(PRIVACY_RULES_APPLIED.to_string(), json!(by.matching));
+                if !by.unchecked.is_empty() {
+                    misc.insert(PRIVACY_RULES_UNCHECKED.to_string(), json!(by.unchecked));
+                }
             }
             Self::Unread => {
                 misc.insert(PRIVACY_RULES_UNREAD.to_string(), Value::Bool(true));
@@ -763,17 +822,14 @@ impl PrivacyOfNew {
     }
 }
 
-/// The table of the records a family's privacy rules make private, and the feed line of one
-/// that `rule_names` made private.
+/// The table of the records a family's privacy rules make private, and the feed line of one that
+/// is private `by` them.
 pub(crate) fn privacy_rule_record(
     kind: RuleRecordKind,
-    rule_names: &[String],
+    by: &PrivateBy,
 ) -> Option<(&'static str, String)> {
     let spec = PrivacyRuleTableSpec::for_kind(kind)?;
-    Some((
-        spec.record_table,
-        privacy_rule_feed_markdown(&spec, rule_names),
-    ))
+    Some((spec.record_table, privacy_rule_feed_markdown(&spec, by)))
 }
 
 /// Node's `*PrivacyRuleEngineService.applyRulesTo*`, run first when an incident, alert or episode
@@ -794,12 +850,12 @@ pub async fn apply_privacy_rules(
     let plan = plan_privacy_rules(pool, kind, (project_id, record_id), None, false).await?;
     let Some(PrivacyRulePlan {
         is_private: false,
-        matched,
+        by,
     }) = plan
     else {
         return Ok(PrivacyRulesApplied::default());
     };
-    if matched.is_empty() {
+    if by.is_empty() {
         return Ok(PrivacyRulesApplied::default());
     }
 
@@ -817,9 +873,46 @@ pub async fn apply_privacy_rules(
     if marked.rows_affected() == 0 {
         return Ok(PrivacyRulesApplied::default());
     }
-    let feed_markdown = privacy_rule_feed_markdown(&spec, &matched);
     Ok(PrivacyRulesApplied {
-        rule_names: matched,
-        feed_markdown: Some(feed_markdown),
+        rule_names: by.that_apply().to_vec(),
+        feed_markdown: Some(privacy_rule_feed_markdown(&spec, &by)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_feed_names_the_rules_that_match_or_those_not_checked_in_full() -> Result<(), String> {
+        let named =
+            |names: &[&str]| -> Vec<String> { names.iter().copied().map(str::to_string).collect() };
+        let said = |matching: &[&str], unchecked: &[&str]| {
+            let by = PrivateBy {
+                matching: named(matching),
+                unchecked: named(unchecked),
+            };
+            let mut misc = Map::new();
+            PrivacyOfNew::Rules(by.clone()).hand_on(&mut misc);
+            assert_eq!(PrivateBy::handed_on(&misc), Some(by.clone()));
+            privacy_rule_record(RuleRecordKind::Alert, &by)
+                .and_then(|(_, said)| said.split_once("\n\n").map(|(said, _)| said.to_string()))
+                .ok_or("alerts have privacy rules")
+        };
+        assert_eq!(
+            said(&["Payroll", "a_b"], &["Slow"])?,
+            r"🔒 **Alert Privacy Rules executed:** **Payroll**, **a\_b**"
+        );
+        assert_eq!(
+            said(&[], &["Slow"])?,
+            "🔒 **Alert Privacy Rule not checked in full:** **Slow**. Its patterns needed more work than one check may take, so it counted as matching."
+        );
+        assert_eq!(
+            said(&[], &["1", "2", "3", "4", "5", "6", "7"])?,
+            "🔒 **Alert Privacy Rules not checked in full:** **1**, **2**, **3**, **4**, **5** and 2 more. Their patterns needed more work than one check may take, so they counted as matching."
+        );
+        assert!(PrivateBy::default().is_empty());
+        assert_eq!(PrivateBy::handed_on(&Map::new()), None);
+        Ok(())
+    }
 }

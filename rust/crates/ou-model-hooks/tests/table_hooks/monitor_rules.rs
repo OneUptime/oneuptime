@@ -523,6 +523,67 @@ async fn an_slos_older_label_list_becomes_a_rule() -> TestResult {
     Ok(())
 }
 
+/// That the rules put these monitors on the page and in the SLO, and no others.
+async fn assert_placed(site: &Site, slo: Uuid, names: &[&str]) -> TestResult {
+    assert_eq!(site.by_rule().await?, names);
+    let measured = measured(site, slo).await?;
+    let measured: Vec<String> = measured.into_iter().map(|(name, _)| name).collect();
+    assert_eq!(measured, names);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_stays_where_it_is_while_a_rules_pattern_has_no_answer() -> TestResult {
+    let site = ou_testkit::or_skip!(Site::start().await?);
+    let api = &site.api;
+    // It has an answer for a short text. On the long one it is stopped.
+    let pattern = "b(?=a)(?:a?){900}";
+    let long = format!("b{}", "a".repeat(6_000));
+    let slo = slo(&site, json!({})).await?;
+    let rule_of = |column: &str, id: Uuid| {
+        let mut rule = json!({
+            "name": "Described", "isEnabled": true, "monitorDescriptionPattern": pattern,
+        });
+        rule[column] = json!(id);
+        rule
+    };
+    let page_rule = api
+        .added(PAGE_RULE, rule_of("statusPageId", site.page))
+        .await?;
+    let slo_rule = api
+        .added(SLO_RULE, rule_of("serviceLevelObjectiveId", slo))
+        .await?;
+    let described = |name: &str, text: &str| {
+        let data = json!({ "name": name, "monitorType": "Manual", "description": text });
+        async move { api.added("monitor", data).await }
+    };
+    let matched = described("matched", "ba").await?;
+    assert_placed(&site, slo, &["matched"]).await?;
+
+    // No answer neither takes a monitor off nor puts one on: not when the monitor changes, and
+    // not when the rule does, whose options what it put on follows.
+    site.edited("monitor", matched, json!({ "description": long }))
+        .await?;
+    described("another", &long).await?;
+    assert_placed(&site, slo, &["matched"]).await?;
+    site.edited(PAGE_RULE, page_rule, json!({ "showUptimePercent": false }))
+        .await?;
+    site.edited(SLO_RULE, slo_rule, json!({ "name": "By description" }))
+        .await?;
+    assert_placed(&site, slo, &["matched"]).await?;
+    let hidden: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPageResource"
+           WHERE NOT "showUptimePercent" AND "deletedAt" IS NULL"#,
+    )
+    .fetch_one(&api.pool)
+    .await?;
+    assert_eq!(hidden, 1);
+
+    site.edited("monitor", matched, json!({ "description": "down" }))
+        .await?;
+    assert_placed(&site, slo, &[]).await
+}
+
 /// A monitor added with no labels of its own, given one by a monitor label rule, still goes on
 /// the status page and into the SLO whose monitor rules ask for that label: its label rules run
 /// before they place it, as `MonitorService.onCreateSuccess` ran them (#14664).

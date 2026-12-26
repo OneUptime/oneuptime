@@ -58,8 +58,8 @@ impl<'a> From<&'a RuleSubject> for AskedRecord<'a> {
     }
 }
 
-/// Whether a rule's conditions hold of a record, all or any of them; `None` when a pattern that was
-/// stopped leaves it open ([`super::patterns`]). A rule without conditions is for every record.
+/// Whether a rule's conditions hold of a record, all or any of them; `None` when a pattern without
+/// an answer leaves it open ([`super::patterns`]). A rule without conditions is for every record.
 ///
 /// What they ask of a monitor is asked of one monitor at a time, as the docs say: "its name contains
 /// api" and "its labels have any of Production" need one that is both, not one of each (#17648).

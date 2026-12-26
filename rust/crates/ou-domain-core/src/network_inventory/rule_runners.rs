@@ -19,6 +19,7 @@ use crate::DomainError;
 use axum::Json;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, PgRow as DbPgRow};
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -179,6 +180,7 @@ pub(super) async fn execute_site_assignment_rule_pg(
     let mut claimed_higher = 0usize;
     let mut devices_failed = 0usize;
     let mut touched_sites: HashSet<Uuid> = HashSet::new();
+    let evaluation = RuleEvaluation::of("NetworkSiteAssignmentRule", Some(pid));
 
     for dr in device_rows.into_iter().take(MAX_DEVICES_PER_RULE_RUN) {
         devices_evaluated += 1;
@@ -199,7 +201,7 @@ pub(super) async fn execute_site_assignment_rule_pg(
             dns_name: dns_name.as_deref(),
         };
 
-        if !target_rule.rule.matches(&target) {
+        if !evaluation.matches(|| target_rule.rule.matches(&target)) {
             continue;
         }
         devices_matched += 1;
@@ -213,10 +215,12 @@ pub(super) async fn execute_site_assignment_rule_pg(
             continue;
         }
 
-        let winner_id = rules
-            .iter()
-            .find(|candidate| !candidate.disabled && candidate.rule.matches(&target))
-            .map(|candidate| candidate.id);
+        let winner = evaluation.work(|| {
+            rules
+                .iter()
+                .find(|candidate| !candidate.disabled && candidate.rule.matches(&target))
+        });
+        let winner_id = winner.map(|candidate| candidate.id);
         if winner_id != Some(rule_uuid) {
             claimed_higher += 1;
             continue;
@@ -485,6 +489,7 @@ pub(super) async fn execute_label_rule_pg(
     let mut devices_labeled = 0usize;
     let mut labels_attached = 0usize;
     let mut labels_failed = 0usize;
+    let evaluation = RuleEvaluation::of("NetworkDeviceLabelRule", Some(pid));
 
     for (did, name, desc) in page_devices {
         devices_evaluated += 1;
@@ -494,7 +499,9 @@ pub(super) async fn execute_label_rule_pg(
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
 
-        if !label_rule_matches_device(&candidate, &name, &desc, &existing_set) {
+        if !evaluation
+            .matches(|| label_rule_matches_device(&candidate, &name, &desc, &existing_set))
+        {
             continue;
         }
         devices_matched += 1;

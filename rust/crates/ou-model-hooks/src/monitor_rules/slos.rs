@@ -4,8 +4,9 @@
 //!
 //! The SLO records which of its monitors its rules attached (`autoAddedMonitors`), and only
 //! those are ever detached: one a person attached stays through every sync, the one that runs
-//! when the last rule is deleted included. An SLO that is off or archived is synced like any
-//! other, so that it starts from the right monitors when it is turned on again.
+//! when the last rule is deleted included. One stays too, or stays away, while its rules'
+//! patterns give no answer about it ([`RuleEvaluation`]). An SLO that is off or archived is synced
+//! like any other, so that it starts from the right monitors when it is turned on again.
 
 use super::{
     candidates, filled_text, has_conditions, id_of, ids_of, records_of, row, rows, select,
@@ -16,6 +17,7 @@ use crate::feed::{
     GRAY_500, GREEN_500,
 };
 use crate::rule_criteria::{self, operator};
+use crate::rule_evaluation::{answered, RuleEvaluation};
 use crate::rule_matching::RuleQuestions;
 use crate::service_references::table_named;
 use crate::{js, DashboardUrl};
@@ -218,6 +220,11 @@ impl Asks {
     }
 }
 
+/// Whether one of an SLO's rules matches the monitor; `None` when one of them may.
+fn one_matches(evaluation: &RuleEvaluation<'_>, rules: &[Asks], monitor: &PgRow) -> Option<bool> {
+    evaluation.ask(|| answered(|| rules.iter().any(|rule| rule.are_met(monitor))))
+}
+
 impl Asked {
     fn is_met(&self, monitor: &PgRow) -> bool {
         match self {
@@ -312,8 +319,14 @@ impl SloMonitors {
             let texts = ["name", "description", TYPE_COLUMN];
             monitors =
                 candidates(service, "Monitor", &project, &MATCHED_BY, &asking, &texts).await?;
-            let asks: Vec<Asks> = asking.iter().map(Asks::of).collect();
-            monitors.retain(|monitor| asks.iter().any(|ask| ask.are_met(monitor)));
+            let evaluation = RuleEvaluation::of(RULES, Uuid::try_parse(&project).ok());
+            let asks: Vec<Asks> = evaluation.work(|| asking.iter().map(Asks::of).collect());
+            let by_rule = ids_of(slo.get("autoAddedMonitors"));
+            monitors.retain(|monitor| {
+                one_matches(&evaluation, &asks, monitor).unwrap_or_else(|| {
+                    id_of(monitor, "_id").is_some_and(|monitor| by_rule.contains(&monitor))
+                })
+            });
         }
         let matched = monitors
             .iter()
@@ -406,13 +419,16 @@ impl SloMonitors {
             "projectId": project,
             "_id": { "_type": "Includes", "value": asked },
         });
+        let evaluation = RuleEvaluation::of(RULES, Uuid::try_parse(&project).ok());
         for slo in rows(service, "ServiceLevelObjective", query, &slo_select()).await? {
             let Some(slo_id) = id_of(&slo, "_id") else {
                 continue;
             };
-            let is_matched = rules_of
-                .get(&slo_id)
-                .is_some_and(|rules| rules.iter().any(|rule| Asks::of(rule).are_met(&monitor)));
+            let rules = rules_of.get(&slo_id).map(Vec::as_slice).unwrap_or_default();
+            let asks: Vec<Asks> = evaluation.work(|| rules.iter().map(Asks::of).collect());
+            let Some(is_matched) = one_matches(&evaluation, &asks, &monitor) else {
+                continue;
+            };
             let mut matched: BTreeSet<String> =
                 ids_of(slo.get("autoAddedMonitors")).into_iter().collect();
             if is_matched {

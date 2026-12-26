@@ -9,6 +9,7 @@ use crate::js;
 use crate::linear_pattern::{
     describe_pattern_problem_reason, linear_regexp, LinearRefusal, PatternProblemReason,
 };
+use crate::rule_evaluation::{in_time, note_unanswered};
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use serde_json::Value;
@@ -21,25 +22,51 @@ pub const MAX_QUOTED_PATTERN_LENGTH: usize = 500;
 /// out at 253 characters.
 pub const MAX_WILDCARD_LENGTH: usize = 253;
 
-/// `RulePatternMatchUtil.testRegex`: whether `value` matches `pattern` as a regular expression,
-/// without regard to case, in time that grows with the value alone. The first match answers it,
-/// whatever comes after. `None` for a pattern that cannot run, and for one built to take longer
-/// than a pattern may.
-pub fn test_regex(pattern: &str, value: &str) -> Option<bool> {
-    let regex = linear_regexp(pattern, "i").ok()?;
-    let first = regex.match_ranges_up_to(value, 1).ok()?;
-    Some(!first.is_empty())
+/// Why a pattern says nothing about a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// It is no regular expression, or one that cannot run: no text matches it.
+    CannotRun,
+    /// It was stopped, as one built to take longer than a pattern may. The text may match it.
+    Stopped,
+    /// It was not asked: the rules of its kind had no time left for the record
+    /// ([`RuleEvaluation`](crate::rule_evaluation::RuleEvaluation)). The text may match it.
+    NotAsked,
 }
 
-/// `RulePatternMatchUtil.isValidRegex`: a regular expression the rule engines can run.
+/// Whether `value` matches `pattern` as a regular expression, without regard to case, in time that
+/// grows with the value alone. The first match answers it, whatever comes after.
+pub fn ask_regex(pattern: &str, value: &str) -> Result<bool, NoAnswer> {
+    let asked = in_time(Some(value), || {
+        let regex = linear_regexp(pattern, "i").map_err(|_| NoAnswer::CannotRun)?;
+        let first = regex.match_ranges_up_to(value, 1);
+        first
+            .map(|first| !first.is_empty())
+            .map_err(|_| NoAnswer::Stopped)
+    });
+    let answer = asked.unwrap_or(Err(NoAnswer::NotAsked));
+    if matches!(answer, Err(NoAnswer::Stopped | NoAnswer::NotAsked)) {
+        note_unanswered();
+    }
+    answer
+}
+
+/// `RulePatternMatchUtil.testRegex`: [`ask_regex`], `None` for a pattern without an answer.
+pub fn test_regex(pattern: &str, value: &str) -> Option<bool> {
+    ask_regex(pattern, value).ok()
+}
+
+/// `RulePatternMatchUtil.isValidRegex`: a regular expression the rule engines can run. Once the
+/// rules of a kind have no time left for a record, theirs count as such: they are not read any
+/// more, and have no answer.
 pub fn is_valid_regex(pattern: &str) -> bool {
-    linear_regexp(pattern, "i").is_ok()
+    in_time(None, || linear_regexp(pattern, "i").is_ok()).unwrap_or(true)
 }
 
 /// `RulePatternMatchUtil.getRegexProblemReason`: why a regular expression cannot run, or `None`
 /// when it can - or when it is no regular expression at all.
 pub fn regex_problem_reason(pattern: &str) -> Option<PatternProblemReason> {
-    match linear_regexp(pattern, "i") {
+    match in_time(None, || linear_regexp(pattern, "i"))? {
         Err(LinearRefusal::Problem(reason)) => Some(reason),
         Ok(_) | Err(LinearRefusal::Syntax(_)) => None,
     }
@@ -298,5 +325,10 @@ mod tests {
         assert_eq!(test_regex(r"^(?=.*\bweb\b)", &long), Some(false));
         let slow = format!("b{}", "a".repeat(6_000));
         assert_eq!(test_regex("b(?=a)(?:a?){900}", &slow), None);
+        assert_eq!(
+            ask_regex("b(?=a)(?:a?){900}", &slow),
+            Err(NoAnswer::Stopped)
+        );
+        assert_eq!(ask_regex("[unclosed", "api"), Err(NoAnswer::CannotRun));
     }
 }

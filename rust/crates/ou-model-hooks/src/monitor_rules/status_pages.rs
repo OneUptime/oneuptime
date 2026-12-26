@@ -4,13 +4,15 @@
 //!
 //! A resource names the rule that put it on its page, and only those are ever moved or taken
 //! off: one a person added is neither adopted when it matches nor removed when it stops, and
-//! nothing is listed twice.
+//! nothing is listed twice. While a rule's patterns give no answer about a monitor
+//! ([`RuleEvaluation`]), the rule leaves it on the page, or off it.
 
 use super::{
     after, assert_asks_something, bad, candidates, id_of, row, rows, select, writes_any, MatchedBy,
     Unconditional,
 };
 use crate::feed::columns;
+use crate::rule_evaluation::{answered, RuleEvaluation};
 use crate::rule_matching::RuleQuestions;
 use crate::rule_patterns::{Matched, RulePatternHooks};
 use crate::service_references::table_named;
@@ -142,8 +144,9 @@ impl Changed {
 /// How much of a rule's membership a sync settles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part<'a> {
-    /// All of it, the resources it owns brought back in line with it.
-    Whole,
+    /// All of it, the resources it owns brought back in line with it; but whether these records
+    /// come off, which the rule may match.
+    Whole { but: &'a [String] },
     /// Whether this record comes off.
     Off(&'a str),
     /// Whether the record asked about goes on.
@@ -171,13 +174,13 @@ impl PageRules {
         let Some(project) = id_of(&rule, "projectId") else {
             return Ok(Changed::default());
         };
-        let matched = if rule.get("isEnabled") == Some(&Value::Bool(true)) {
+        let (matched, open) = if rule.get("isEnabled") == Some(&Value::Bool(true)) {
             self.matches_of(service, &project, &rule).await?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let changed = self
-            .write(service, &rule, &matched, Part::Whole, by)
+            .write(service, &rule, &matched, Part::Whole { but: &open }, by)
             .await?;
         // What this rule let go may still be matched by another rule of the page.
         for record in &changed.released {
@@ -222,13 +225,18 @@ impl PageRules {
         let query = json!({ "projectId": project, "isEnabled": true });
         let rules = rows(service, self.table, query, &self.rule_select()).await?;
         let record = [record];
+        let evaluation = RuleEvaluation::of(self.table, Uuid::try_parse(&project).ok());
+        let answers: Vec<Option<bool>> = rules
+            .iter()
+            .map(|rule| evaluation.ask(|| self.does_match(&self.questions(rule), &record[0])))
+            .collect();
         let mut changes = Vec::new();
         let mut all_synced = Ok(());
         // Off every page first, then on: a rule that still matches what another lets go must
         // find it gone, whatever order the rules come in.
         for (part, matches) in [(Part::Off(&record_id), false), (Part::On, true)] {
-            for rule in &rules {
-                if self.does_match(&self.questions(rule), &record[0]) != matches {
+            for (rule, answer) in rules.iter().zip(&answers) {
+                if *answer != Some(matches) {
                     continue;
                 }
                 let matched = if matches { &record[..] } else { &[] };
@@ -298,21 +306,23 @@ impl PageRules {
         RuleQuestions::of(rule, &self.matched_by.columns(), false)
     }
 
-    fn does_match(&self, questions: &RuleQuestions, record: &PgRow) -> bool {
-        questions.matches(&|rule| {
-            Some(self.matched_by.ask(rule) && self.matched_by.are_met(rule, record))
-        }) == Some(true)
+    /// Whether a rule that asks `questions` matches the record; `None` when it may.
+    fn does_match(&self, questions: &RuleQuestions, record: &PgRow) -> Option<bool> {
+        let are_met =
+            |rule: &PgRow| Some(self.matched_by.ask(rule) && self.matched_by.are_met(rule, record));
+        answered(|| questions.matches(&are_met) == Some(true))
     }
 
-    /// The records of `project` that `rule` matches.
+    /// The records of `project` that `rule` matches, and the ids of those that it may match.
     async fn matches_of(
         &self,
         service: &PgService,
         project: &str,
         rule: &PgRow,
-    ) -> Result<Vec<PgRow>, DbError> {
+    ) -> Result<(Vec<PgRow>, Vec<String>), DbError> {
+        let mut open = Vec::new();
         if !super::has_conditions(rule) && !self.matched_by.ask(rule) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), open));
         }
         let mut records = candidates(
             service,
@@ -323,9 +333,16 @@ impl PageRules {
             self.texts,
         )
         .await?;
-        let questions = self.questions(rule);
-        records.retain(|record| self.does_match(&questions, record));
-        Ok(records)
+        let evaluation = RuleEvaluation::of(self.table, Uuid::try_parse(project).ok());
+        let questions = evaluation.work(|| self.questions(rule));
+        records.retain(|record| {
+            let answer = evaluation.ask(|| self.does_match(&questions, record));
+            if answer.is_none() {
+                open.extend(id_of(record, "_id"));
+            }
+            answer == Some(true)
+        });
+        Ok((records, open))
     }
 
     /// Writes the difference between what `rule` matches, `matched`, and what it has on its
@@ -374,7 +391,7 @@ impl PageRules {
             let is_the_rules = id_of(resource, self.rule_column).as_ref() == Some(&rule_id);
             let is_matched = matched_ids.contains(&record);
             let may_come_off = match part {
-                Part::Whole => true,
+                Part::Whole { but } => !but.contains(&record),
                 Part::Off(only) => only == record,
                 Part::On => false,
             };
@@ -386,7 +403,7 @@ impl PageRules {
                 changed.released.push(record);
                 continue;
             }
-            if is_the_rules && is_matched {
+            if is_the_rules {
                 kept.push((id, resource));
             }
             on_page.insert(record);
@@ -405,7 +422,7 @@ impl PageRules {
             }
         }
 
-        if part == Part::Whole {
+        if matches!(part, Part::Whole { .. }) {
             let in_line = in_line_with(rule);
             for (id, resource) in kept {
                 if in_line_with(resource) != in_line {

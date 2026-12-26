@@ -33,7 +33,9 @@ use uuid::Uuid;
 pub(crate) use self::covered_alerts::CoveredAlerts;
 use self::covered_series::alert_number;
 pub(crate) use self::covered_series::Opening;
-use crate::ai_rules::{investigation_rules, InvestigationRule, RuleEntity, RuleSubject};
+use crate::ai_rules::{
+    investigation_rules, matching_rules, InvestigationRule, RuleEntity, RuleSubject,
+};
 use crate::investigation_start::{add_run, enqueue_investigation, InvestigationToQueue};
 use crate::run_queue::QueueingSkip;
 use crate::run_readers::everyone_reads_alike;
@@ -379,7 +381,8 @@ impl<'p> Newcomer<'p> {
         })
     }
 
-    /// Those of `rules` that the alert matches; `None` when it is gone.
+    /// Those of `rules` that the alert matches; `None` when it is gone, or may match another of
+    /// them.
     async fn rules_of(
         &self,
         rules: &[InvestigationRule],
@@ -387,12 +390,11 @@ impl<'p> Newcomer<'p> {
     ) -> Result<Option<BTreeSet<Uuid>>, sqlx::Error> {
         let project_id = self.run.project_id;
         let alert = RuleSubject::load(self.pool, project_id, RuleEntity::Alert, alert_id).await?;
-        Ok(alert.map(|alert| {
-            rules
-                .iter()
-                .filter(|rule| rule.conditions.matches(&alert))
-                .map(|rule| rule.id)
-                .collect()
+        Ok(alert.and_then(|alert| {
+            let (matching, left_out) = matching_rules(rules, &alert);
+            left_out
+                .is_empty()
+                .then(|| matching.iter().map(|rule| rule.id).collect())
         }))
     }
 }
