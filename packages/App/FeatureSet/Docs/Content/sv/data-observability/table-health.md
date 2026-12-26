@@ -63,7 +63,7 @@ Varje rad bär `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptim
 
 ## Oanvända tabeller
 
-Varje motor som räknar läsningar visar när varje tabell senast lästes: PostgreSQL:s skanningar, MySQL:s performance_schema, SQL Servers seeks, scans och lookups, och frågehistoriken i Redshift, ClickHouse och Databricks. En läsning som syns i dina tjänsters databasspans räknas också.
+Varje motor som räknar läsningar visar när varje tabell senast lästes: PostgreSQL:s skanningar, MySQL:s performance_schema, SQL Servers seeks, scans och lookups, och frågehistoriken i Redshift, ClickHouse och Databricks. En läsning som syns i dina tjänsters databasspans räknas också. De prover som Datasäkerhet tar på en tabell räknas inte.
 
 **Oanvända tabeller** listar de tabeller som ingen har läst på 90 dagar, de största först, med när var och en senast skrevs till: en tabell som fortfarande skrivs till men aldrig läses kostar sina skrivningar och sin lagring. En räknare på 0 vid en tabells första insamling betyder att den inte har lästs sedan motorns statistik startade, så en oanvänd tabell visas som oanvänd från början.
 

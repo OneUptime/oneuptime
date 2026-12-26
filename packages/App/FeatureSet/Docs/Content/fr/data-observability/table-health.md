@@ -63,7 +63,7 @@ Chaque ligne porte `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneu
 
 ## Tables inutilisées
 
-Chaque moteur qui compte les lectures indique quand chaque table a été lue pour la dernière fois : les parcours de PostgreSQL, le performance_schema de MySQL, les recherches, parcours et lookups de SQL Server, et l'historique des requêtes de Redshift, ClickHouse et Databricks. Une lecture vue dans les spans de base de données de vos services compte aussi.
+Chaque moteur qui compte les lectures indique quand chaque table a été lue pour la dernière fois : les parcours de PostgreSQL, le performance_schema de MySQL, les recherches, parcours et lookups de SQL Server, et l'historique des requêtes de Redshift, ClickHouse et Databricks. Une lecture vue dans les spans de base de données de vos services compte aussi. Les échantillons que Sécurité des données prélève dans une table ne comptent pas.
 
 **Tables inutilisées** liste les tables que personne n'a lues depuis 90 jours, les plus volumineuses en premier, avec le moment où chacune a été écrite pour la dernière fois : une table toujours écrite mais jamais lue coûte ses écritures et son stockage. Un compteur à 0 lors de la première collecte d'une table signifie qu'elle n'a pas été lue depuis le démarrage des statistiques du moteur : une table inutilisée apparaît donc comme inutilisée dès le départ.
 

@@ -69,6 +69,7 @@ pub mod metric_rows;
 pub mod mongo_checks;
 pub mod overview;
 pub mod owed_metrics;
+pub mod own_reads;
 pub mod personal_data_columns;
 pub mod pipeline_schedule;
 pub mod pipeline_schedule_check;

@@ -25,16 +25,16 @@ use uuid::Uuid;
 const BOTH: &[&str] = &["orders", "refunds"];
 
 /// A project with a database that is watched.
-struct Shop {
-    pool: PgPool,
-    service: PgService,
+pub(crate) struct Shop {
+    pub(crate) pool: PgPool,
+    pub(crate) service: PgService,
     writer: RecordingWriter,
-    project: Uuid,
-    store: Uuid,
+    pub(crate) project: Uuid,
+    pub(crate) store: Uuid,
     _postgres: ou_testkit::TestPgDatabase,
 }
 
-async fn shop() -> TestResult<Option<Shop>> {
+pub(crate) async fn shop() -> TestResult<Option<Shop>> {
     let Some((postgres, pool)) = database().await? else {
         return Ok(None);
     };
@@ -57,7 +57,7 @@ async fn shop() -> TestResult<Option<Shop>> {
 }
 
 /// An hour of the day on which the tests collect.
-fn hour(hour: u32) -> DateTime<Utc> {
+pub(crate) fn hour(hour: u32) -> DateTime<Utc> {
     at(&format!("2026-12-20T{hour:02}:00:00Z"))
 }
 
@@ -66,7 +66,7 @@ fn object(value: Value) -> Map<String, Value> {
 }
 
 /// What a collection reads of `tables` at `time`, the same each time.
-fn snapshot(time: u32, tables: &[&str], is_complete: bool) -> TableHealthSnapshot {
+pub(crate) fn snapshot(time: u32, tables: &[&str], is_complete: bool) -> TableHealthSnapshot {
     let table = |name: &str| CollectedTable {
         schema: "public".to_string(),
         name: name.to_string(),
@@ -106,7 +106,7 @@ impl Shop {
         Ok(run(&self.pool, &change).await?)
     }
 
-    async fn collect(&self, mut snapshot: TableHealthSnapshot) -> TestResult {
+    pub(crate) async fn collect(&self, mut snapshot: TableHealthSnapshot) -> TestResult {
         let ctx = IngestContext {
             pool: &self.pool,
             service: &self.service,

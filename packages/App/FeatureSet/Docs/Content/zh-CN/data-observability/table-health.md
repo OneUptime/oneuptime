@@ -63,7 +63,7 @@
 
 ## 未使用的表
 
-每个统计读取的引擎都会说明每个表最后一次被读取的时间：PostgreSQL 的扫描、MySQL 的 performance_schema、SQL Server 的查找、扫描和键查找，以及 Redshift、ClickHouse 和 Databricks 的查询历史。在你的服务的数据库 Span 中看到的读取也会计入。
+每个统计读取的引擎都会说明每个表最后一次被读取的时间：PostgreSQL 的扫描、MySQL 的 performance_schema、SQL Server 的查找、扫描和键查找，以及 Redshift、ClickHouse 和 Databricks 的查询历史。在你的服务的数据库 Span 中看到的读取也会计入。数据安全对表的抽样不计入。
 
 **未使用的表** 列出 90 天内无人读取的表，最大的排在前面，并显示每个表最后一次被写入的时间：仍在写入却从未被读取的表，白白耗费写入和存储成本。表在首次采集时计数器为 0，意味着自引擎的统计信息开始以来它从未被读取，因此未使用的表从一开始就会显示为未使用。
 
