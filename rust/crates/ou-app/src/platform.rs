@@ -28,7 +28,7 @@ use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::status_page_subscribers::LiveSubscriberNotifier;
 use ou_domain_platform::status_pages_forms::{
-    notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
+    tell_form_followers_of_state_change, FormFollowUpStateChangeInput,
 };
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
@@ -232,25 +232,12 @@ impl FormFollowUpStateChangeNotifier for PlatformFormFollowUpStateChangeNotifier
         record_id: &str,
         state_id: &str,
     ) {
-        if let Err(err) = notify_form_followers_of_state_change(
-            &self.0,
-            FormFollowUpStateChangeInput {
-                project_id: project_id.to_owned(),
-                record_type: record_type.to_owned(),
-                record_id: record_id.to_owned(),
-                state_id: state_id.to_owned(),
-            },
-        )
-        .await
-        {
-            tracing::warn!(
-                project_id,
-                record_type,
-                record_id,
-                state_id,
-                error = %err,
-                "Failed to notify public form followers of state change"
-            );
-        }
+        let change = FormFollowUpStateChangeInput {
+            project_id: project_id.to_owned(),
+            record_type: record_type.to_owned(),
+            record_id: record_id.to_owned(),
+            state_id: state_id.to_owned(),
+        };
+        tell_form_followers_of_state_change(&self.0, change).await;
     }
 }
