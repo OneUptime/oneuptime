@@ -367,6 +367,8 @@ La vista della conversazione legge i messaggi di una chiamata da, in quest'ordin
 
 Quando lo span di una chiamata non contiene il prompt o la risposta, vengono letti dai record di log che portano gli id di traccia e di span della chiamata: gli stessi eventi, inviati sul segnale dei log, con il nome nell'attributo `event.name` del record o nel suo campo del nome dell'evento. Un record con l'id della traccia e senza id di span va all'unica chiamata al modello della traccia, o alla chiamata durante la quale è stato inviato, e resta fuori quando non è una sola chiamata. Ciò che registra lo span ha la precedenza, quindi una chiamata registrata in entrambi i modi mostra ogni messaggio una volta.
 
+I messaggi del modello in `gen_ai.output.messages` che non dicono perché sono terminati sono i pezzi di una sola risposta e compaiono come una sola. Quando un client ha tagliato un prompt o una risposta, come fa Gemini CLI dopo 10.000 caratteri, la conversazione mostra i messaggi prima del taglio e dice che il resto manca.
+
 ## Risoluzione dei problemi
 
 :::details Gli account dei provider sono collegati, ma Conversazioni e Chiamate sono vuote

@@ -54,6 +54,7 @@ export function getLlmReplayMarkerTone(
       return "tool";
     case LlmTranscriptStepType.Activity:
     case LlmTranscriptStepType.Instructions:
+    case LlmTranscriptStepType.HistoryCutOff:
       return "activity";
     case LlmTranscriptStepType.AssistantMessage:
     case LlmTranscriptStepType.SilentAnswer:

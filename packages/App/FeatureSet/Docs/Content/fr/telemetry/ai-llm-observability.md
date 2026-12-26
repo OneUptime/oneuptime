@@ -367,6 +367,8 @@ La vue de conversation lit les messages d'un appel, dans cet ordre, depuis :
 
 Quand le span d'un appel ne contient pas de prompt ou pas de réponse, ils sont lus dans les enregistrements de journal qui portent les identifiants de trace et de span de l'appel : les mêmes événements, envoyés par le signal des journaux, nommés dans l'attribut `event.name` de l'enregistrement ou dans son champ de nom d'événement. Un enregistrement qui porte l'identifiant de la trace mais aucun identifiant de span va au seul appel de modèle de la trace, ou à l'appel pendant lequel il a été envoyé, et il est écarté quand ce n'est pas un seul appel. Ce que le span enregistre l'emporte, si bien qu'un appel enregistré des deux façons montre chaque message une seule fois.
 
+Les messages du modèle dans `gen_ai.output.messages` qui ne disent pas pourquoi ils se sont arrêtés sont les morceaux d'une seule réponse et s'affichent comme une seule. Quand un client a coupé un prompt ou une réponse, comme le fait Gemini CLI au-delà de 10 000 caractères, la conversation montre les messages qui précèdent la coupure et indique que le reste manque.
+
 ## Dépannage
 
 :::details Des comptes de fournisseurs sont connectés, mais Conversations et Appels sont vides

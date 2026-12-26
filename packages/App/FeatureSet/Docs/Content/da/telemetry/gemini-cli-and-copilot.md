@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` eller `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | Ingen | Headere på hver eksport: et objekt i filen, `key=value`-par eller JSON i variablen |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | Sætter model, tokens og indhold på spans |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Sætter prompttekst i loghændelser |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Sætter teksten fra prompts i loghændelser og, med `traces` slået til, teksten fra prompts og svar på spans |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | Ingen | Skriver i stedet telemetri til en fil, så du kan se, hvad der ville blive sendt |
 
 Kommandolinjeflag vinder over variablerne `GEMINI_TELEMETRY_*`, som vinder over standardvariablerne `OTEL_EXPORTER_OTLP_*`, som vinder over `settings.json`. Gemini CLI læser også `OTEL_EXPORTER_OTLP_HEADERS`, så en header, du allerede har angivet til andre værktøjer, også når frem til den.
@@ -149,7 +149,7 @@ Se [OpenTelemetry](/docs/telemetry/open-telemetry) for at køre en collector.
 | `gemini_cli.session.count` | Startede sessioner |
 | `gemini_cli.lines.changed` | Linjer, agenten ændrede |
 
-Dens loghændelser omfatter `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` og `gemini_cli.file_operation`. Hver metrik og loghændelse bærer `session.id`, `installation.id`, `active_approval_mode` og, når nogen er logget ind, `user.email`. Dens spans bærer sessionens ID som `gen_ai.conversation.id`, så en hel Gemini CLI-session vises som én samtale under **Samtaler**, uanset hvor mange traces den brugte.
+Dens loghændelser omfatter `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` og `gemini_cli.file_operation`. Hver metrik og loghændelse bærer `session.id`, `installation.id`, `active_approval_mode` og, når nogen er logget ind, `user.email`. Dens spans bærer sessionens ID som `gen_ai.conversation.id`, så en hel Gemini CLI-session vises som én samtale under **Samtaler**, uanset hvor mange traces den brugte. Med `logPrompts` slået til viser samtalen også, hvad der blev sagt. Gemini CLI sender kun de første 10.000 tegn af chatten med hvert kald, så en lang session kan mangle et senere spørgsmål, og samtalen siger hvor. Hvert spørgsmål står i loghændelserne `gemini_cli.user_prompt`.
 
 Metrikkerne er almindelige OpenTelemetry-metrikker: vis en hvilken som helst af dem i et diagram på et dashboard, eller advar på en med en [Metrik-monitor](/docs/monitor/metrics-monitor).
 

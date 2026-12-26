@@ -50,6 +50,33 @@ impl Session {
         json!({ "attributes": key_values(own.as_object().unwrap_or(&Map::new())) })
     }
 
+    /// A span of the session: its number and that of the span around it, its operation, its first
+    /// and its last second, and what it says beside them.
+    fn span(
+        &self,
+        trace: &str,
+        (id, around, operation, from, to): (u64, u64, &str, i64, i64),
+        more: &Value,
+    ) -> Value {
+        let mut attributes = Map::from_iter([
+            ("gen_ai.operation.name".to_string(), json!(operation)),
+            ("gen_ai.agent.name".to_string(), json!("gemini-cli")),
+            ("gen_ai.conversation.id".to_string(), json!(self.id)),
+        ]);
+        attributes.extend(more.as_object().cloned().unwrap_or_default());
+        json!({
+            "traceId": trace,
+            "spanId": format!("{id:016x}"),
+            "parentSpanId": if around == 0 { String::new() } else { format!("{around:016x}") },
+            "name": operation,
+            "kind": 1,
+            "startTimeUnixNano": nanoseconds(self.asked + Duration::seconds(from)),
+            "endTimeUnixNano": nanoseconds(self.asked + Duration::seconds(to)),
+            "attributes": key_values(&attributes),
+            "status": { "code": 1 },
+        })
+    }
+
     /// What Gemini CLI does for one question: it asks the model, which has an agent look; the
     /// agent asks the model too, reads a file, and the model refuses its next call.
     fn spans(&self) -> Value {
@@ -65,43 +92,20 @@ impl Session {
         let refused = json!({ "gen_ai.request.model": "gemini-2.5-flash-lite" });
         let tool = |name: &str| json!({ "gen_ai.tool.name": name, "gen_ai.tool.call_id": name });
         let half = self.tokens / 2;
-        // Each span's place, the span around it, its operation and its first and last second.
-        let spans: Vec<Value> = [
-            (1, 0, "user_prompt", 0, 60, json!({})),
-            (2, 1, "llm_call", 1, 5, model_call(self.tokens, 1_000)),
-            (3, 1, "schedule_tool_calls", 5, 40, json!({})),
-            (4, 3, "tool_call", 5, 40, tool("invoke_agent")),
-            (5, 4, "agent_call", 6, 39, json!({})),
-            (6, 5, "llm_call", 7, 8, model_call(half, 500)),
-            (7, 5, "tool_call", 9, 10, tool("read_file")),
-            (8, 5, "llm_call", 11, 12, refused),
+        let mut spans: Vec<Value> = [
+            ((1, 0, "user_prompt", 0, 60), json!({})),
+            ((2, 1, "llm_call", 1, 5), model_call(self.tokens, 1_000)),
+            ((3, 1, "schedule_tool_calls", 5, 40), json!({})),
+            ((4, 3, "tool_call", 5, 40), tool("invoke_agent")),
+            ((5, 4, "agent_call", 6, 39), json!({})),
+            ((6, 5, "llm_call", 7, 8), model_call(half, 500)),
+            ((7, 5, "tool_call", 9, 10), tool("read_file")),
+            ((8, 5, "llm_call", 11, 12), refused),
         ]
-        .into_iter()
-        .map(|(id, around, operation, from, to, more)| {
-            let mut attributes = Map::from_iter([
-                ("gen_ai.operation.name".to_string(), json!(operation)),
-                ("gen_ai.agent.name".to_string(), json!("gemini-cli")),
-                ("gen_ai.conversation.id".to_string(), json!(self.id)),
-            ]);
-            attributes.extend(more.as_object().cloned().unwrap_or_default());
-            let failed = id == 8;
-            json!({
-                "traceId": trace,
-                "spanId": format!("{id:016x}"),
-                "parentSpanId": if around == 0 { String::new() } else { format!("{around:016x}") },
-                "name": operation,
-                "kind": 1,
-                "startTimeUnixNano": nanoseconds(self.asked + Duration::seconds(from)),
-                "endTimeUnixNano": nanoseconds(self.asked + Duration::seconds(to)),
-                "attributes": key_values(&attributes),
-                "status": if failed {
-                    json!({ "code": 2, "message": "Quota exceeded" })
-                } else {
-                    json!({ "code": 1 })
-                },
-            })
-        })
+        .iter()
+        .map(|(place, more)| self.span(&trace, *place, more))
         .collect();
+        spans[7]["status"] = json!({ "code": 2, "message": "Quota exceeded" });
         json!({ "resource": self.resource(), "scopeSpans": [{ "spans": spans }] })
     }
 
@@ -262,5 +266,158 @@ async fn a_session_is_one_conversation_with_its_answers_and_its_person_s_spend()
     let router = analytics_router(Arc::new(state));
     let expected = BTreeMap::from([row("", [24, 10_500_000, 4_500, 10_518])]);
     assert_eq!(usage_of_people(&router).await?, expected);
+    Ok(())
+}
+
+/// What Gemini CLI sends of a value once the prompts are on: its JSON, or 10,000 characters of it.
+fn sent(value: &Value) -> String {
+    let whole = value.to_string();
+    let length = whole.len();
+    match whole.char_indices().nth(10_000) {
+        Some((end, _)) => format!("{}...[TRUNCATED: original length {length}]", &whole[..end]),
+        None => whole,
+    }
+}
+
+fn said(role: &str, parts: &Value) -> Value {
+    json!({ "role": role, "parts": parts })
+}
+
+/// A session with the prompts on: a question, for which the model has a file read that is longer
+/// than what Gemini CLI sends of a chat, and another question.
+fn session_with_prompts() -> Value {
+    let session = Session::of("session-4", None, 0);
+    let poem = "A line of the poem. ".repeat(520);
+    // Where the model asks for the file, and where it is read, the tool's name is in the id.
+    let asked = |id: &str| json!({ "id": id, "name": "read_file", "args": { "path": "poem.txt" } });
+    let read = |id: &str| json!({ "id": id, "name": "read_file", "response": { "output": poem } });
+    let long_id = "read_file__call-1";
+    let request = json!({ "callId": long_id, "name": "read_file", "args": { "path": "poem.txt" } });
+    let run = json!({
+        "status": "success",
+        "request": request,
+        "response": {
+            "callId": long_id,
+            "responseParts": [{ "functionResponse": read(long_id) }],
+        },
+    });
+    let model_call = |history: &[Value], pieces: Value| {
+        let answer: Value = pieces
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|part| said("model", &json!([part])))
+            .chain([Value::Null])
+            .collect();
+        json!({
+            "gen_ai.request.model": "gemini-2.5-flash-lite",
+            "gen_ai.system_instructions": json!("Be brief.\nBe kind.").to_string(),
+            "gen_ai.input.messages": sent(&json!(history)),
+            "gen_ai.output.messages": sent(&answer),
+        })
+    };
+    let chat = [
+        said(
+            "user",
+            &json!([{ "text": "Today is Friday." }, { "text": "What is \"poem.txt\" about?" }]),
+        ),
+        said(
+            "model",
+            &json!([{ "text": "Let me read it." }, { "functionCall": asked("call-1") }]),
+        ),
+        said("user", &json!([{ "functionResponse": read("call-1") }])),
+        said("model", &json!([{ "text": "It is about the sea." }])),
+        said("user", &json!([{ "text": "Who wrote it?" }])),
+    ];
+    let first = model_call(
+        &chat[..1],
+        json!([
+            { "text": "I have ", "thought": true },
+            { "text": "to read it.", "thought": true },
+            { "text": "Let me " },
+            { "text": "read it." },
+            { "functionCall": asked(long_id) },
+            { "text": "" },
+        ]),
+    );
+    let second = model_call(
+        &chat[..3],
+        json!([{ "text": "It is about" }, { "text": " " }, { "text": "the sea." }]),
+    );
+    let third = model_call(
+        &chat,
+        json!([{ "text": "It does " }, { "text": "not say." }]),
+    );
+    let scheduled = json!({
+        "gen_ai.input.messages": sent(&json!([request])),
+        "gen_ai.output.messages": sent(&json!([run])),
+    });
+    let tool = json!({
+        "gen_ai.tool.name": "read_file",
+        "gen_ai.tool.call_id": long_id,
+        "gen_ai.input.messages": sent(&request),
+        "gen_ai.output.messages": sent(&run),
+    });
+    let nothing = json!({});
+    let traces = [Uuid::new_v4(), Uuid::new_v4()].map(|trace| trace.simple().to_string());
+    let spans: Vec<Value> = [
+        (0, (1, 0, "user_prompt", 0, 20), &nothing),
+        (0, (2, 1, "system_prompt", 0, 1), &nothing),
+        (0, (3, 1, "llm_call", 1, 5), &first),
+        (0, (4, 1, "schedule_tool_calls", 5, 7), &scheduled),
+        (0, (5, 4, "tool_call", 5, 7), &tool),
+        (0, (6, 1, "llm_call", 8, 12), &second),
+        (1, (7, 0, "user_prompt", 30, 40), &nothing),
+        (1, (8, 7, "llm_call", 31, 35), &third),
+    ]
+    .into_iter()
+    .map(|(trace, place, more)| session.span(&traces[trace], place, more))
+    .collect();
+    json!({ "resource": session.resource(), "scopeSpans": [{ "spans": spans }] })
+}
+
+#[tokio::test]
+async fn a_session_with_its_prompts_on_reads_as_the_chat_it_was() -> TestResult {
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let spans = json!({ "resourceSpans": [session_with_prompts()] });
+    assert_eq!(send_request(&ch, project, TRACES, &spans).await?, 8);
+
+    let path = "/telemetry/llm/conversation";
+    let body = answer_of(
+        &router_of(ch, project),
+        path,
+        json!({ "key": "c:session-4" }),
+    )
+    .await?;
+    let steps = body["transcript"]["steps"].as_array().ok_or("no steps")?;
+    let shown: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            let [kind, tool, text] =
+                ["type", "toolName", "text"].map(|key| step[key].as_str().unwrap_or_default());
+            let says = if tool.is_empty() { text } else { tool };
+            (kind, says, step["cutOff"].as_bool())
+        })
+        .collect();
+    let question = "Today is Friday.\n\nWhat is \"poem.txt\" about?";
+    assert_eq!(
+        shown,
+        [
+            ("user", question, Some(false)),
+            ("assistant", "Let me read it.", Some(false)),
+            ("tool_call", "read_file", Some(false)),
+            ("tool_result", "read_file", Some(true)),
+            ("history_cut_off", "", Some(false)),
+            ("assistant", "It is about the sea.", Some(false)),
+            // The next question is in the part of the chat that was not sent.
+            ("history_cut_off", "", Some(false)),
+            ("assistant", "It does not say.", Some(false)),
+        ]
+    );
+    assert_eq!(steps[1]["reasoning"], "I have to read it.");
+    let result = steps[3]["text"].as_str().unwrap_or_default();
+    assert!(result.contains("A line of the poem. A line") && !result.contains("TRUNCATED"));
+    assert_eq!(body["transcript"]["instructions"], "Be brief.\nBe kind.");
     Ok(())
 }

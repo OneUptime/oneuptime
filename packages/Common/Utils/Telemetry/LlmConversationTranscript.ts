@@ -93,6 +93,8 @@ export enum LlmTranscriptStepType {
   Failure = "failure",
   // A model call whose content was not recorded.
   SilentAnswer = "silent_answer",
+  // The app sent only the start of a call's chat history.
+  HistoryCutOff = "history_cut_off",
 }
 
 export interface LlmTranscriptCallMeta {
@@ -135,6 +137,8 @@ export interface LlmTranscriptStep {
    * carries no meta of its own.
    */
   fromHistory: boolean;
+  // The app sent only the start of the message that this step ends.
+  cutOff?: boolean | undefined;
 }
 
 export interface LlmTranscript {
