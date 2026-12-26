@@ -144,3 +144,116 @@ async fn issues_one_module_made_are_one_group_to_the_end() -> TestResult {
         .is_empty());
     Ok(())
 }
+
+/// The company's name, which most stores have in theirs, is what made none of them. The groups of
+/// it that were made before go, but for one that a fix was made of, which keeps what is resolved.
+#[tokio::test]
+async fn groups_of_a_word_that_most_stores_have_are_taken_apart() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    h.run(&[
+        r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "provider", "region")
+           SELECT 1, '{project}', name, name, 'AWS S3 Bucket', 'aws', 'eu-west-1'
+           FROM (VALUES ('acme-invoices'), ('acme-photos'), ('acme-hr-documents'),
+                        ('acme-static-site-ap'), ('acme-static-site-eu'), ('acme-static-site-us')) AS stores(name)"#,
+        r#"INSERT INTO "DataSecurityIssueGroup" ("version", "projectId", "groupKey", "checkId", "cause",
+               "facts", "issueCount", "openIssueCount", "groupedAt")
+           SELECT 1, '{project}', check_id || '|aws|name:acme-*', check_id, 'NamePattern',
+                  jsonb_build_object('cause', 'NamePattern', 'checkId', check_id, 'pattern', 'acme-*'), 6, 5, NOW()
+           FROM (VALUES ('access-not-logged'), ('public-read')) AS checks(check_id)"#,
+        r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey", "checkId", "title",
+               "severity", "status", "dataSecurityIssueGroupId")
+           SELECT 1, '{project}', store."_id", store."name" || made."checkId", made."checkId", made."checkId", 'High',
+                  CASE store."name" WHEN 'acme-photos' THEN 'Resolved' ELSE 'Open' END, made."_id"
+           FROM "DataStore" store CROSS JOIN "DataSecurityIssueGroup" made"#,
+        r#"INSERT INTO "DataSecurityAiProposal" ("version", "projectId", "dataSecurityIssueGroupId", "kind",
+               "work", "safety", "title", "planKey", "planFingerprint", "autonomy", "status", "plan")
+           SELECT 1, '{project}', made."_id", 'FixGroup', 'x', 'x', 'x', made."checkId", 'x', 'x',
+                  CASE made."checkId" WHEN 'public-read' THEN 'Applied' ELSE 'Proposed' END,
+                  jsonb_build_object('issueIds', (SELECT jsonb_agg("_id") FROM "DataSecurityIssue"
+                                                  WHERE "dataSecurityIssueGroupId" = made."_id"))
+           FROM "DataSecurityIssueGroup" made"#,
+    ])
+    .await?;
+    group(&h).await?;
+
+    let mut held: Vec<Value> = h
+        .read(GROUPS)
+        .await?
+        .iter()
+        .map(|made| json!([made["groupKey"], made["issueCount"], made["openIssueCount"]]))
+        .collect();
+    held.sort_by_key(Value::to_string);
+    let expected = [
+        json!(["access-not-logged|aws|name:*-site-*", 3, 3]),
+        json!(["public-read|aws|name:*-site-*", 3, 3]),
+        json!(["public-read|aws|name:acme-*", 1, 0]),
+    ];
+    assert_eq!(held, expected);
+    // The fix that was made stays on record. The one that waited expired, and its issues say so.
+    let left = h
+        .read(r#"SELECT "status" FROM "DataSecurityAiProposal""#)
+        .await?;
+    assert_eq!(texts(&left, "status"), ["Applied"]);
+    let told = h
+        .read(
+            r#"SELECT feed."dataSecurityIssueFeedEventType" AS "type" FROM "DataSecurityIssueFeed" feed
+                 JOIN "DataSecurityIssue" issue ON issue."_id" = feed."dataSecurityIssueId"
+                 WHERE issue."checkId" = 'access-not-logged'"#,
+        )
+        .await?;
+    assert_eq!(texts(&told, "type"), ["AiProposalExpired"; 6]);
+
+    // Grouped again, it stays as it is.
+    group(&h).await?;
+    assert_eq!(h.read(GROUPS).await?.len(), 3);
+    Ok(())
+}
+
+/// Near the limit, a store that comes or goes leaves the group as it is: no issue leaves it, and
+/// none is told anything.
+#[tokio::test]
+async fn a_group_stays_while_one_store_comes_and_goes() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    h.run(&[
+        r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "provider", "region")
+           SELECT 1, '{project}', name, name, 'AWS S3 Bucket', 'aws', 'eu-west-1'
+           FROM (VALUES ('acme-invoices'), ('acme-photos'), ('ledger'), ('payroll')) AS stores(name)"#,
+        r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey", "checkId", "title",
+               "severity", "status")
+           SELECT 1, '{project}', "_id", "name", 'access-not-logged', 'access-not-logged', 'High', 'Open'
+           FROM "DataStore" WHERE "name" LIKE 'acme-%'"#,
+    ])
+    .await?;
+    group(&h).await?;
+    let made = h.read(GROUPS).await?;
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0]["groupKey"], "access-not-logged|aws|name:acme-*");
+    assert_eq!(made[0]["openIssueCount"], 2);
+
+    for change in [
+        r#"UPDATE "DataStore" SET "isArchived" = true WHERE "name" = 'ledger'"#,
+        r#"UPDATE "DataStore" SET "isArchived" = false WHERE "name" = 'ledger'"#,
+        r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "provider", "region")
+           VALUES (1, '{project}', 'acme-photos-2', 'acme-photos-2', 'AWS S3 Bucket', 'aws', 'eu-west-1')"#,
+        r#"UPDATE "DataStore" SET "isArchived" = true WHERE "name" = 'acme-photos-2'"#,
+    ] {
+        h.run(&[change]).await?;
+        group(&h).await?;
+        assert_eq!(h.read(GROUPS).await?, made, "{change}");
+    }
+    let told = h
+        .read(r#"SELECT "_id" FROM "DataSecurityIssueFeed""#)
+        .await?;
+    assert!(told.is_empty(), "{told:?}");
+
+    // Once all of the names have the word, it goes.
+    h.run(&[r#"UPDATE "DataStore" SET "isArchived" = true WHERE "name" IN ('ledger', 'payroll')"#])
+        .await?;
+    group(&h).await?;
+    assert!(h.read(GROUPS).await?.is_empty());
+    Ok(())
+}

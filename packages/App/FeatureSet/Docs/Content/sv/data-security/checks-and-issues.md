@@ -250,7 +250,7 @@ Fakta bildar en grupp, aldrig OneUptime AI. Problem från en kontroll, på datal
 | Vem som skapade dem | Identiteten som skapade dem enligt molnets ändringslogg, för datalager vars taggar inte nämner något som skapade dem |
 | Ett namnmönster | En del av deras namn som få andra datalager har, som `static-site-*` |
 
-En grupp har minst två problem, ett problem finns i högst en grupp, och ett problem stannar i sin grupp så länge dess datalager delar gruppens fakta. Medan **Arbeta med nya problem** är påslaget under **Datasäkerhet → AI** namnger OneUptime AI varje grupp utifrån dess fakta, som ”modulen static-site stänger av åtkomstloggar”, och ett namn som säger något som dess fakta inte säger behålls inte. Annars får en grupp namn efter sitt fakta.
+En grupp har minst två problem, ett problem finns i högst en grupp, och ett problem stannar i sin grupp så länge dess datalager delar gruppens fakta. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Medan **Arbeta med nya problem** är påslaget under **Datasäkerhet → AI** namnger OneUptime AI varje grupp utifrån dess fakta, som ”modulen static-site stänger av åtkomstloggar”, och ett namn som säger något som dess fakta inte säger behålls inte. Annars får en grupp namn efter sitt fakta.
 
 **Åtgärda orsaken** på en grupp säger vad den ändrar, vad den utelämnar och varför, innan något ändras:
 

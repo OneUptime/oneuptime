@@ -11,8 +11,9 @@
 //!    resolved issue keeps its group, so the group says how many are fixed; a group whose last open
 //!    issue resolved says when, and is open again if one reopens.
 //! 3. A group nothing holds any more - fewer than two issues of any status, and no fix of its own -
-//!    is deleted; what OneUptime AI proposed for one with no open issue left, and still waits,
-//!    expires.
+//!    is deleted. So is one of a word that clearly too many of the project's stores have in their
+//!    names to tell what made them, whatever it holds, unless a fix was made of it. What OneUptime
+//!    AI proposed for a group with no open issue left, and still waits, expires.
 //!
 //! OneUptime AI names each open group after it ([`super::ai::group_naming`]), looks up the code
 //! declaring its stores in the project's repositories (`ou_code_host::declared_code`), and
@@ -21,6 +22,7 @@
 
 use super::ai::dossier::declared_code_kind_name;
 use super::ai::group_timelines::{expire_waiting_for_group, GroupProposalExpiry};
+use super::grouping::CommonWords;
 use super::grouping::{
     cause_tags, creator_identity, distinct_ids, group_issues, managed_as_code, stack_name,
     GroupCode, GroupDraft, GroupFacts, GroupIssue, GroupStore, Tags, CREATE_OPERATIONS,
@@ -197,7 +199,23 @@ impl Grouper<'_> {
                     .map(|group| group.group_key.clone()),
             })
             .collect();
-        let drafts = group_issues(&grouped, &stores);
+        let common = self
+            .read_common_words(project_id, !(issues.is_empty() && groups.is_empty()))
+            .await
+            .map_err(failed)?;
+        let ungrouped = self
+            .read_ungrouped(project_id, &groups, &common)
+            .await
+            .map_err(failed)?;
+        let is_due =
+            |group: &&Group| group.open_issue_count > 0 || ungrouped.get(&group.id) == Some(&false);
+        for group in groups.values().filter(is_due) {
+            if ungrouped.contains_key(&group.id) {
+                let why = GroupProposalExpiry::NoLongerGrouped;
+                self.expire_waiting(project_id, group, now, why).await;
+            }
+        }
+        let drafts = group_issues(&grouped, &stores, &common);
         let by_key: HashMap<String, Uuid> = groups
             .values()
             .map(|group| (group.group_key.clone(), group.id))
@@ -260,18 +278,15 @@ impl Grouper<'_> {
             }
         }
         // A group that had open issues before is counted again: its last may have resolved.
-        touched.extend(
-            groups
-                .values()
-                .filter(|group| group.open_issue_count > 0)
-                .map(|group| group.id),
-        );
+        touched.extend(groups.values().filter(is_due).map(|group| group.id));
         let counts = self.count(project_id, &touched).await.map_err(failed)?;
         for group in touched.iter().filter_map(|id| groups.get(id)) {
             let (all, open) = counts.get(&group.id).copied().unwrap_or((0, 0));
-            if usize::try_from(all).unwrap_or(0) < MIN_ISSUES_PER_GROUP
-                && group.code_task_id.is_none()
-            {
+            let is_kept = ungrouped.get(&group.id).copied().unwrap_or_else(|| {
+                group.code_task_id.is_some()
+                    || usize::try_from(all).unwrap_or(0) >= MIN_ISSUES_PER_GROUP
+            });
+            if !is_kept {
                 self.delete(project_id, group.id).await?;
                 outcome.deleted += 1;
                 outcome.changed_group_ids.retain(|id| *id != group.id);
@@ -282,22 +297,34 @@ impl Grouper<'_> {
                 outcome.open_groups += 1;
                 outcome.open_group_ids.push(group.id);
             } else if group.open_issue_count > 0 {
-                // What still waited is no longer needed, and each issue it was for says so.
-                expire_waiting_for_group(
-                    self.service,
-                    self.pool,
-                    project_id,
-                    group.id,
-                    None,
-                    now,
-                    GroupProposalExpiry::NoLongerNeeded,
-                    None,
-                    false,
-                )
-                .await;
+                let why = GroupProposalExpiry::NoLongerNeeded;
+                self.expire_waiting(project_id, group, now, why).await;
             }
         }
         Ok(outcome)
+    }
+
+    /// What still waits for a group expires, and each issue it was for says so. One that names
+    /// stores alone is for those issues that are in the group by then.
+    async fn expire_waiting(
+        &self,
+        project_id: Uuid,
+        group: &Group,
+        now: DateTime<Utc>,
+        why: GroupProposalExpiry,
+    ) {
+        expire_waiting_for_group(
+            self.service,
+            self.pool,
+            project_id,
+            group.id,
+            None,
+            now,
+            why,
+            None,
+            false,
+        )
+        .await;
     }
 
     fn code_for(
@@ -467,6 +494,60 @@ impl Grouper<'_> {
         .bind(MAX_GROUPS_READ)
         .fetch_all(self.pool)
         .await
+    }
+
+    /// The words that too many of the project's stores have in their names, read only where there
+    /// is something to group.
+    async fn read_common_words(
+        &self,
+        project_id: Uuid,
+        is_needed: bool,
+    ) -> Result<CommonWords, sqlx::Error> {
+        if !is_needed {
+            return Ok(CommonWords::default());
+        }
+        let stores: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT COALESCE("provider", ''), COALESCE("name", '') FROM "DataStore"
+               WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(self.pool)
+        .await?;
+        let names = stores
+            .iter()
+            .map(|(provider, name)| (provider.as_str(), name.as_str()));
+        Ok(CommonWords::of(names))
+    }
+
+    /// The groups of a word that is clearly one of them, made before it was, and whether a fix was
+    /// made of each: a pull request, or a change that was approved.
+    async fn read_ungrouped(
+        &self,
+        project_id: Uuid,
+        groups: &BTreeMap<Uuid, Group>,
+        common: &CommonWords,
+    ) -> Result<HashMap<Uuid, bool>, sqlx::Error> {
+        let mut ungrouped: HashMap<Uuid, bool> = groups
+            .values()
+            .filter(|group| common.is_fact_of(&group.group_key))
+            .map(|group| (group.id, group.code_task_id.is_some()))
+            .collect();
+        if ungrouped.is_empty() {
+            return Ok(ungrouped);
+        }
+        let ids: Vec<Uuid> = ungrouped.keys().copied().collect();
+        let approved: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "dataSecurityIssueGroupId" FROM "DataSecurityAiProposal"
+               WHERE "projectId" = $1 AND "dataSecurityIssueGroupId" = ANY($2)
+                 AND "status" NOT IN ('Proposed', 'Proving', 'Dismissed', 'Expired')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(self.pool)
+        .await?;
+        ungrouped.extend(approved.into_iter().map(|id| (id, true)));
+        Ok(ungrouped)
     }
 
     /// Each open issue one mistake can have made: itself, its check, its store and its group. An
