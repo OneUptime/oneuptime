@@ -775,6 +775,7 @@ En webbapplikationsbrandvägg framför OneUptime, som den från Cloudflare eller
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI:n](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Jämför varje namn fram till snedstrecket: versionen efter det ändras med varje utgåva. Vem som helst kan skicka de här namnen, så låt regeln bara hoppa över kontrollerna av botar och webbläsare; OneUptime kontrollerar själv varje programs nyckel. OpenTelemetry Collectors och SDK:er skickar egna namn, och det en sond [skickar vidare åt andra system](/docs/probe/incoming-request-ingress) behåller avsändarens `User-Agent`.
 

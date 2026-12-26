@@ -775,6 +775,7 @@ En webapplikationsfirewall foran OneUptime, såsom Cloudflares eller AWS WAF, ka
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI'en](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Sammenlign hvert navn frem til skråstregen: versionen efter den ændrer sig med hver udgivelse. Alle kan sende disse navne, så lad kun reglen springe tjekkene for bots og browsere over; OneUptime kontrollerer selv hvert programs nøgle. OpenTelemetry Collectors og SDK'er sender deres egne navne, og det, en sonde [sender videre for andre systemer](/docs/probe/incoming-request-ingress), beholder afsenderens `User-Agent`.
 

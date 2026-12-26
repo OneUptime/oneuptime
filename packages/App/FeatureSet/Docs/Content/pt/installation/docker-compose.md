@@ -775,6 +775,7 @@ Um firewall de aplicação web na frente do OneUptime, como o da Cloudflare ou o
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | A [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | O [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Compare cada nome até a barra: a versão depois dela muda a cada lançamento. Qualquer pessoa pode enviar esses nomes, então faça a regra pular só as verificações de bots e navegadores; o próprio OneUptime verifica a chave de cada programa. OpenTelemetry Collectors e SDKs enviam nomes próprios, e o que uma sonda [repassa para outros sistemas](/docs/probe/incoming-request-ingress) mantém o `User-Agent` de quem enviou.
 

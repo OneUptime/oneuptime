@@ -225,7 +225,7 @@ En miljøvariabel eller et flag erstatter kontekstens værdi. `env | grep ONEUPT
 :::
 
 :::details Adressen svarede, men ikke som OneUptime gør
-`Error: https://... answered with a web page, not as OneUptime does.` betyder, at noget andet svarede på kommandoen: et andet websted eller en proxy foran OneUptime, der først kræver login. OneUptime så aldrig kommandoen, så intet blev gemt, ændret eller slettet, og exitkoden er `1`. Kontrollér URL'en med `oneuptime whoami`. Hvis en proxy kræver login, så lad CLI'ens anmodninger komme igennem uden: nøglen i dem siger, hvem der sendte dem.
+`Error: https://... answered with a web page, not as OneUptime does.` betyder, at noget andet svarede på kommandoen: et andet websted eller en proxy foran OneUptime, der først kræver login. OneUptime så aldrig kommandoen, så intet blev gemt, ændret eller slettet, og exitkoden er `1`. Kontrollér URL'en med `oneuptime whoami`. Hvis en proxy kræver login, så lad CLI'ens anmodninger komme igennem uden: nøglen i dem siger, hvem der sendte dem. Med `API error (502)`, `(503)` eller `(504)` før adressen fik en proxy foran OneUptime intet svar fra den: OneUptime er måske ved at starte eller er stoppet. Prøv igen om et minut.
 :::
 
 :::details Serverens certifikat blev ikke accepteret

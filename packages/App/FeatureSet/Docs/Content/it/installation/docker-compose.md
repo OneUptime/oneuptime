@@ -775,6 +775,7 @@ Un firewall per applicazioni web davanti a OneUptime, come quello di Cloudflare 
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | La [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | Il [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Confronta ogni nome fino alla barra: la versione che la segue cambia a ogni rilascio. Chiunque può inviare questi nomi, quindi fai saltare alla regola solo i controlli su bot e browser; la chiave di ogni programma la controlla OneUptime stesso. Gli OpenTelemetry Collector e gli SDK inviano nomi propri, e ciò che una sonda [inoltra per altri sistemi](/docs/probe/incoming-request-ingress) mantiene lo `User-Agent` del mittente.
 

@@ -225,7 +225,7 @@ Una variabile d'ambiente o un flag sostituisce il valore del contesto. `env | gr
 :::
 
 :::details L'indirizzo ha risposto, ma non come fa OneUptime
-`Error: https://... answered with a web page, not as OneUptime does.` significa che qualcos'altro ha risposto al comando: un altro sito web, oppure un proxy davanti a OneUptime che chiede prima di accedere. OneUptime non ha mai visto il comando, quindi nulla è stato salvato, modificato o eliminato, e il codice di uscita è `1`. Controlla l'URL con `oneuptime whoami`. Se un proxy chiede di accedere, lascia passare senza accesso le richieste della CLI: la chiave che contengono dice chi le ha inviate.
+`Error: https://... answered with a web page, not as OneUptime does.` significa che qualcos'altro ha risposto al comando: un altro sito web, oppure un proxy davanti a OneUptime che chiede prima di accedere. OneUptime non ha mai visto il comando, quindi nulla è stato salvato, modificato o eliminato, e il codice di uscita è `1`. Controlla l'URL con `oneuptime whoami`. Se un proxy chiede di accedere, lascia passare senza accesso le richieste della CLI: la chiave che contengono dice chi le ha inviate. Con `API error (502)`, `(503)` o `(504)` prima dell'indirizzo, un proxy davanti a OneUptime non ha ricevuto risposta: OneUptime potrebbe essere in avvio o fermo. Riprova tra un minuto.
 :::
 
 :::details Il certificato del server non è stato accettato

@@ -22,7 +22,7 @@ use clap::{Args, Subcommand};
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use serde_json::{json, Map, Value};
 
-use crate::http::{ask, Request};
+use crate::http::{ask, own_name, Request};
 use crate::in_container_diagnose::{
     run_address_check, run_diagnose_bundle, run_external_address, run_otlp_grpc,
     run_server_findings, OtlpGrpcArgs,
@@ -304,6 +304,7 @@ pub fn date_line(at: DateTime<Utc>) -> String {
 /// this server reaches it. Without one, prints why, and exits 1.
 pub async fn run_fetch(url: &str, timeout: Duration, out: &mut dyn Write) -> i32 {
     let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .user_agent(own_name())
         .redirect(reqwest::redirect::Policy::limited(FETCH_MAX_REDIRECTS))
         .timeout(timeout)
         .build();

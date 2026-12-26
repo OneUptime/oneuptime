@@ -11,7 +11,7 @@ use crate::governance::KubectlPosture;
 use crate::kubectl_policy::js_trim;
 use crate::server_api::RunnerCapabilitySet;
 use crate::step_dirs::{default_temp_dir, node_temp_dir};
-use ou_config::{EnvSource, EVERY_ADDRESS};
+use ou_config::{EnvSource, BUILD_VERSION, EVERY_ADDRESS};
 use ou_http_kit::TrustRoots;
 use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
@@ -270,8 +270,8 @@ pub struct RunnerConfig {
     /// The cluster the Kubernetes agent's Runner was installed for
     /// (`ONEUPTIME_KUBERNETES_CLUSTER_NAME`, as Node's).
     pub cluster_identifier: Option<String>,
-    /// The version the Runner reports on its heartbeat (`APP_VERSION`, else
-    /// `1.0.0`, as Node's `RUNNER_VERSION`).
+    /// The version the Runner reports on its heartbeat: `APP_VERSION`, which
+    /// its image sets, else the release it was built from.
     #[serde(default = "default_runner_version")]
     pub runner_version: String,
     /// `ONEUPTIME_RUNNER_SHARED` says `true`: the shared Runner of earlier
@@ -395,7 +395,7 @@ fn default_github_api_url() -> String {
 }
 
 fn default_runner_version() -> String {
-    "1.0.0".to_string()
+    BUILD_VERSION.to_string()
 }
 
 fn default_otlp_service_name() -> String {
@@ -571,10 +571,7 @@ impl RunnerConfig {
             warnings.push(KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING.to_string());
         }
 
-        let runner_version = env
-            .get("APP_VERSION")
-            .filter(|version| !version.is_empty())
-            .map_or_else(default_runner_version, str::to_string);
+        let runner_version = env.app_version();
         let telemetry = parse_runner_telemetry_from_env(env, &runner_version, &mut warnings);
 
         // Node's `parseRunnerSandboxConfigFromEnv`: parse all `ONEUPTIME_RUNNER_SANDBOX_*`

@@ -31,7 +31,7 @@ use crate::doctor::server::{
     products_findings_with_words, server_findings_with_words, unchecked_checks_of,
     unchecked_groups_of, ServerWords,
 };
-use crate::http::{ask, Asked, Request};
+use crate::http::{ask, own_name, Asked, Request};
 use crate::in_container::{
     app_port, read_container_cluster_key, EnvLookup, DOCTOR_MAX_BODY_BYTES, DOCTOR_PATH,
     DOCTOR_TIMEOUT, SUPPORT_BUNDLE_MAX_BODY_BYTES, SUPPORT_BUNDLE_PATH, SUPPORT_BUNDLE_TIMEOUT,
@@ -1020,7 +1020,10 @@ async fn check_external_reachability(
     // The certificate is looked at above.
     let (check, roots) = (CertificateCheck::Skipped, TrustRoots::of_process());
     let client = through_the_outbound_proxy(with_roots(reqwest::Client::builder(), check, &roots));
-    let client = match client.timeout(Duration::from_secs(10)).build() {
+    let client = client
+        .user_agent(own_name())
+        .timeout(Duration::from_secs(10));
+    let client = match client.build() {
         Ok(c) => c,
         Err(err) => {
             say_ext(

@@ -1657,7 +1657,16 @@ async fn serve_everywhere(
     content_type: &'static str,
     body: &'static str,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let answer = move || async move { ([("content-type", content_type)], body) };
+    serve_everywhere_with(StatusCode::OK, content_type, body).await
+}
+
+/// A server that answers every request with `status` and `body`.
+async fn serve_everywhere_with(
+    status: StatusCode,
+    content_type: &'static str,
+    body: &'static str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let answer = move || async move { (status, [("content-type", content_type)], body) };
     let app = Router::new().fallback(answer);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
@@ -1741,6 +1750,95 @@ async fn an_answer_that_is_not_oneuptimes_fails_every_command(
     let runtime = env_runtime(dir.path(), &page)?;
     assert!(!runtime.config.path()?.exists());
     assert!(!std::path::Path::new(&export).exists());
+    Ok(())
+}
+
+/// A failure that comes with a web page is told in one line, with what to do about it. The page
+/// is not printed, and its words choose neither the hint nor the exit code. Stand-in: a proxy
+/// sends these when OneUptime does not answer it.
+#[tokio::test]
+async fn a_failure_that_is_a_web_page_is_told_without_the_page(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const PAGE: &str =
+        "<html>\r\n<head><title>Error</title></head>\r\n<body>API key not found</body></html>\r\n";
+    const CHECK: &str = "Check the address: it is the one you open OneUptime at, such as https://oneuptime.com. If a proxy in front of it asks for a sign-in, let the CLI's requests through without one.";
+    const WAIT: &str = "The proxy in front of OneUptime got no answer from it: OneUptime may be starting or stopped. Try again in a minute.";
+    let dir = tempdir()?;
+    for (status, content_type, hint) in [
+        (StatusCode::BAD_REQUEST, "text/html", CHECK),
+        (StatusCode::UNAUTHORIZED, "text/html; charset=utf-8", CHECK),
+        (StatusCode::NOT_FOUND, "text/plain", CHECK),
+        (StatusCode::INTERNAL_SERVER_ERROR, "text/html", CHECK),
+        (StatusCode::BAD_GATEWAY, "text/html", WAIT),
+        (StatusCode::SERVICE_UNAVAILABLE, "Text/HTML", WAIT),
+        (StatusCode::GATEWAY_TIMEOUT, "text/html", WAIT),
+    ] {
+        let base_url = serve_everywhere_with(status, content_type, PAGE).await?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        for tokens in [
+            &["incident", "create", "--title", "Checkout down"][..],
+            &["incident", "list"],
+        ] {
+            assert_fails(
+                &rt,
+                tokens,
+                CliExitCode::GeneralError,
+                &format!(
+                    "API error ({}): {base_url} answered with a web page, not as OneUptime does.\n{hint}",
+                    status.as_u16()
+                ),
+            )
+            .await;
+        }
+    }
+
+    // The doctor's health check too, which only warns.
+    let page = Reply {
+        status: StatusCode::BAD_GATEWAY,
+        ..Reply::text(PAGE)
+    };
+    let (base_url, _fake) = spawn_doctor_fake(
+        Reply::ok(json!({ "version": "18.7.0" })),
+        Reply::ok(json!({ "data": [], "count": 0 })),
+        Some(page),
+    )
+    .await?;
+    let out = run_cli(
+        &args(&["oneuptime", "doctor"]),
+        &env_runtime(dir.path(), &base_url)?,
+    )
+    .await;
+    let told = format!(
+        "Admin doctor returned HTTP 502: {base_url} answered with a web page, not as OneUptime does."
+    );
+    assert!(out.stdout.contains(&told), "{}", out.stdout);
+    assert!(!out.stdout.contains("<html>"), "{}", out.stdout);
+    Ok(())
+}
+
+/// JSON that a server calls a web page is still OneUptime's error, and an empty page has nothing
+/// to say.
+#[tokio::test]
+async fn a_failure_in_json_says_what_it_says_whatever_it_is_called(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    for (body, told) in [
+        (
+            r#"{"message":"The project is suspended."}"#,
+            "The project is suspended.",
+        ),
+        ("", "Unknown error"),
+    ] {
+        let base_url =
+            serve_everywhere_with(StatusCode::PAYMENT_REQUIRED, "text/html", body).await?;
+        let out = run_cli(
+            &args(&["oneuptime", "incident", "list"]),
+            &env_runtime(dir.path(), &base_url)?,
+        )
+        .await;
+        let said = format!("API error (402): {told}");
+        assert!(out.stderr.starts_with(&said), "{}", out.stderr);
+    }
     Ok(())
 }
 

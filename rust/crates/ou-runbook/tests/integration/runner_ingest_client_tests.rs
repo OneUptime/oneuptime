@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     Json, Router,
 };
-use ou_config::EnvSource;
+use ou_config::{EnvSource, BUILD_VERSION};
 use ou_runbook::{
     JobHeartbeatOutcome, RunbookStepType, RunnerConfig, RunnerIngestClient, RunnerJobOrigin,
     RunnerJobResult,
@@ -202,10 +202,12 @@ async fn the_heartbeat_has_what_a_global_runner_logged_as_node_sends_it() -> Tes
     Ok(())
 }
 
+/// A Runner started without its image has no `APP_VERSION`: it reports the release it was built
+/// from, not one that never was.
 #[test]
-fn the_runner_version_is_app_version_as_in_node() -> TestResult {
+fn the_runner_version_is_app_version_else_the_release_it_was_built_from() -> TestResult {
     let mut env = EnvSource::new();
-    assert_eq!(RunnerConfig::from_env(&env)?.runner_version, "1.0.0");
+    assert_eq!(RunnerConfig::from_env(&env)?.runner_version, BUILD_VERSION);
     env.set("APP_VERSION", "18.8.0");
     assert_eq!(RunnerConfig::from_env(&env)?.runner_version, "18.8.0");
     Ok(())
