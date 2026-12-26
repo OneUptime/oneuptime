@@ -1,6 +1,7 @@
 //! How a device's MQTT session begins and ends, over TCP and over WebSocket, and what OneUptime
 //! then says of the device.
 
+use crate::logged::Logged;
 use futures::{SinkExt as _, StreamExt as _};
 use ou_ingest::auth::{
     IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState,
@@ -505,5 +506,65 @@ async fn a_reading_is_of_the_device_of_its_topic_whatever_it_says() -> TestResul
         }
     }
     assert!(server.rows("pump-9").is_empty());
+    Ok(())
+}
+
+/// MQTT has no answer that says that a publish is not taken, so the log says it, and why.
+#[tokio::test]
+async fn a_publish_that_is_dropped_is_confirmed_and_the_log_says_why() -> TestResult {
+    let (log, _listening) = Logged::start();
+    let server = Server::start(LONG).await?;
+    let mut clients = Vec::new();
+    for (client_id, credentials) in [("gateway", KEY), ("pump-2", DEVICE)] {
+        let mut client = server.reach(Way::Tcp).await?;
+        let sign_in = sign_in(client_id, credentials, 60);
+        assert_eq!(client.ask(&sign_in).await?, Some(ACCEPTED));
+        clients.push(client);
+    }
+    let many = (0..101).map(|number| (format!("metric_{number}"), json!(number)));
+    let many = json!({ "metrics": many.collect::<Value>() }).to_string();
+    let dropped = [
+        (0, "zigbee2mqtt/bridge/state", "1", "Unsupported topic."),
+        (
+            0,
+            "oneuptime/plant/pump-1/temp",
+            "21.5",
+            "Unsupported topic.",
+        ),
+        (
+            0,
+            "oneuptime/plant/pump-1/telemetry",
+            many.as_str(),
+            "Telemetry payload carries 101 metrics; the maximum per publish is 100.",
+        ),
+        (
+            0,
+            "oneuptime/plant/pump-1/status",
+            "maybe",
+            "Status payload must be",
+        ),
+        (
+            1,
+            "oneuptime/plant/pump-1/status",
+            "online",
+            r#"The credential is scoped to fleet "plant", device "pump-2"."#,
+        ),
+    ];
+    for (client, topic, payload, why) in dropped {
+        let publish = MqttPacket::Publish {
+            topic: topic.to_string(),
+            qos: 1,
+            packet_id: Some(1),
+            payload: payload.as_bytes().to_vec(),
+        };
+        assert_eq!(clients[client].ask(&publish).await?, Some(TAKEN));
+        let line = format!(r#"MQTT: dropped publish to "{topic}": {why}"#);
+        assert_eq!(log.with(&line).len(), 1, "{line}: {:?}", log.lines());
+    }
+    assert_eq!(log.with("MQTT: dropped publish").len(), dropped.len());
+    assert!(server.buffer.rows_for_table("MetricItemV3").is_empty());
+    for secret in [KEY.1, DEVICE.1] {
+        assert!(log.with(secret).is_empty());
+    }
     Ok(())
 }

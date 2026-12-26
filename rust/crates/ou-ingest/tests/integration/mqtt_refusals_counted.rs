@@ -72,7 +72,7 @@ async fn publish(
     payload: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let publish = MqttPacket::Publish {
-        topic: "oneuptime/sensors/gw-1/metrics".to_string(),
+        topic: "oneuptime/sensors/gw-1/telemetry".to_string(),
         qos: 1,
         packet_id: Some(packet_id),
         payload: payload.to_vec(),

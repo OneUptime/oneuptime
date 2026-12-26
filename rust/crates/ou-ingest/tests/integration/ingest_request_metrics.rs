@@ -236,7 +236,7 @@ async fn each_mqtt_publish_is_a_request_and_each_connected_client_is_counted() -
     // A reading taken, and one with nothing in it: dropped, as MQTT cannot refuse it.
     for (id, payload) in [(1u16, &b"21.5"[..]), (2, &b""[..])] {
         let publish = MqttPacket::Publish {
-            topic: "oneuptime/fleet/dev/temp".to_string(),
+            topic: "oneuptime/fleet/dev/metrics/temp".to_string(),
             qos: 1,
             packet_id: Some(id),
             payload: payload.to_vec(),

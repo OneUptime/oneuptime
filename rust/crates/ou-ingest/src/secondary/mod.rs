@@ -48,10 +48,10 @@ pub(super) use crate::otlp_bridge::{
 };
 pub(super) use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp, decode_pyroscope_profile,
-    decompress_pyroscope_if_needed, kubernetes_cost_retention, mqtt_payload_to_otlp_metrics,
-    resolve_kubernetes_cluster_id, unpack_pyroscope_upload, wrap_scope_logs, PyroscopeDecodeError,
-    PyroscopeDecodeInput, MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-    MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, PYROSCOPE_TOO_LARGE_MESSAGE,
+    decompress_pyroscope_if_needed, kubernetes_cost_retention, resolve_kubernetes_cluster_id,
+    unpack_pyroscope_upload, wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput,
+    MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+    PYROSCOPE_TOO_LARGE_MESSAGE,
 };
 pub(super) use crate::secondary_stores::{
     DedupClaimOutcome, DedupNamespace, DATA_PIPELINE_METRICS,
