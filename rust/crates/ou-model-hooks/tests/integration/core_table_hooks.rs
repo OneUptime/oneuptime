@@ -31,6 +31,7 @@ use ou_model_hooks::runbook_access::{
     check_may_start, reaches_runbook, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
     RUNBOOK_BLOCKED_IN_SET_UP_MESSAGE, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
 };
+use ou_model_hooks::runbook_execution::RUN_STARTS_WITH_ITS_RUNBOOK_MESSAGE;
 use ou_model_hooks::runner::BUNDLED_GLOBAL_RUNNER_ID;
 use ou_model_hooks::telemetry_exception::GROUP_FINGERPRINTS_GENERATION_NAMESPACE;
 use ou_model_hooks::telemetry_source_map::{inflate_source_map_brotli, TelemetrySourceMapHooks};
@@ -1489,6 +1490,54 @@ async fn runbook_execution_and_runner_job_privacy_and_pending_hints() -> TestRes
         assert_eq!(counted.count, sees as u64);
     }
 
+    Ok(())
+}
+
+/// Whoever may start a runbook is told how it is done when they create a run as a record. What
+/// OneUptime starts is written.
+#[tokio::test]
+async fn a_run_created_as_a_record_is_answered_with_how_a_runbook_is_started() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let runs = table("RunbookExecution")?;
+    let runbook_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Restart', 'restart')"#,
+    )
+    .bind(runbook_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+    let mut run = row(json!({
+        "projectId": h.project_id.to_string(),
+        "runbookId": runbook_id.to_string(),
+        "runbookNameSnapshot": "Restart",
+        "stepExecutions": [],
+    }));
+
+    for caller in [owner_props(&h), member_props(&h, h.other_user_id, &[])] {
+        let refused = h.service.create(runs, run.clone(), &caller, vec![]).await;
+        assert!(
+            matches!(&refused, Err(DbError::BadData(why)) if why == RUN_STARTS_WITH_ITS_RUNBOOK_MESSAGE),
+            "{refused:?}"
+        );
+    }
+    let written = r#"SELECT count(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#;
+    let count: i64 = sqlx::query_scalar(written)
+        .bind(runbook_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 0);
+
+    run.insert("status".to_string(), json!("Scheduled"));
+    h.service
+        .create(runs, run, &InteractionProps::root(), vec![])
+        .await?;
+    let count: i64 = sqlx::query_scalar(written)
+        .bind(runbook_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 1);
     Ok(())
 }
 

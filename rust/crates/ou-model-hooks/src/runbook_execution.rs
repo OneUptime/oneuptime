@@ -12,14 +12,17 @@ use crate::runbook_step_ids::write_step_ids_of_a_run;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::{
-    find_table, CarryForward, DbError, HookContext, InteractionProps, ModelHooks, OnFind, OnUpdate,
-    PgRow, PgService, RecordChange, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
+    OnCreate, OnFind, OnUpdate, PgRow, PgService, RecordChange, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 /// Terminal statuses of a `RunbookExecution`.
 pub const TERMINAL_STATUSES: &[&str] = &["Completed", "Failed", "TimedOut", "Cancelled"];
+
+/// What a request is told that creates a run as a record.
+pub const RUN_STARTS_WITH_ITS_RUNBOOK_MESSAGE: &str = "A runbook execution starts with its runbook, so it cannot be created as a record. To start a runbook, send POST /runbook/run/RUNBOOK_ID, or click Run Now on the runbook.";
 
 /// Returns `true` if `status` is one of `RunbookExecution`'s terminal states.
 pub fn is_terminal_status(status: &str) -> bool {
@@ -104,6 +107,22 @@ impl ModelHooks for RunbookExecutionHooks {
             }
         }
         Ok(rows)
+    }
+
+    /// The name, the steps and the status of a run are OneUptime's to write, so a caller's create
+    /// has none of them: it is told how a runbook is started. Node asks for the name.
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let props = &create_by.props;
+        if props.is_root || props.is_master_admin {
+            return Ok(OnCreate::new(create_by));
+        }
+        Err(DbError::BadData(
+            RUN_STARTS_WITH_ITS_RUNBOOK_MESSAGE.to_string(),
+        ))
     }
 
     async fn on_before_update(
