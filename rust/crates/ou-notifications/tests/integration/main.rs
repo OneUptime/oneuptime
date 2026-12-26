@@ -13,7 +13,6 @@ mod support;
 mod telephony_support;
 
 mod account_mailer;
-mod admin_email_users;
 mod alt_provider_dispatch_and_callbacks;
 mod alternative_telephony;
 mod asked_again;
@@ -59,6 +58,7 @@ mod email_store;
 mod email_template_goldens;
 mod email_transports;
 mod email_words_goldens;
+mod emails_to_all_users_pg;
 mod every_email_is_sent;
 mod expo_push;
 mod expo_push_fit;

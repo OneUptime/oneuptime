@@ -46,6 +46,7 @@ pub mod email_settings;
 pub mod email_store;
 pub mod email_templates;
 pub mod email_words;
+pub mod emails_to_all_users;
 pub mod handlebars;
 pub(crate) mod installation_brand;
 pub mod matrix_markdown;

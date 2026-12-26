@@ -25,6 +25,13 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/admin/email/sent-to-all-users",
+      "callers": [
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/More/EmailsToAllUsersCard.tsx"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/admin/health/actions/adopt-encryption-secret",
       "callers": [

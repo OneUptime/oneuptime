@@ -191,9 +191,10 @@ backup_dumps_installed_version() {
 
 # What pg_dump leaves out of a backup while OneUptime runs (#17692): the rows
 # of its own queue, when each workflow with a schedule runs next, and what the
-# server keeps of its work under way. By the time the backup is restored all
-# of it has run, and would run again. With OneUptime stopped, as for a move to
-# another server, nothing is left out: what waits has not run yet.
+# server keeps of its work under way, such as who still has to get an email to
+# all users. By the time the backup is restored all of it has run, and would
+# run again. With OneUptime stopped, as for a move to another server, nothing
+# is left out: what waits has not run yet.
 # `oneuptime backup` (ou-ops) and the Enterprise Edition's backups leave out
 # the same tables.
 backup_dump_left_out() {
@@ -207,7 +208,8 @@ backup_dump_left_out() {
     for table in ou_jobs ou_job_dead_letters ou_job_list_items ou_cron_leases \
         ou_incoming_request_lists ou_incoming_requests \
         ou_kept_values ou_kept_members ou_copied_values ou_waiting_telemetry \
-        ou_stored_telemetry ou_workflow_schedules; do
+        ou_stored_telemetry ou_workflow_schedules \
+        ou_emails_to_all_users_readers; do
         printf -- '--exclude-table-data=public.%s ' "$table"
     done
 }

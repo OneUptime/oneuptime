@@ -41,7 +41,6 @@ use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks
 use ou_notifications::remediation_approval::{
     RemediationApprovalPresses, RemediationPress, RemediationPressOutcome,
 };
-use ou_notifications::router::admin_email::PgUserEmails;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
     notification_router, read_push_relay_server_enabled, EmailEventSecrets, NotificationRouterState,
@@ -390,7 +389,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     );
     let state = NotificationRouterState {
         mail_service: Some(mail),
-        user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
         twilio_public_base_url: context.config.base_url(),
         issues_free_custom_domain_certificates: env.issues_free_custom_domain_certificates(),
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
