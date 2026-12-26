@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
+use crate::compose::{compose, words};
 use crate::console::Console;
 use crate::dumps::{day_of_month, disk_space, human_size};
-use crate::runner::{Command, Input, Output, Runner};
+use crate::install::Install;
+use crate::runner::{Command, Finished, Input, Output, Runner};
 use crate::settings::Environment;
 
 /// Security Events' vaults, never saved nor restored.
@@ -955,6 +957,60 @@ pub fn record_value(record_path: &Path, key: &str) -> Option<String> {
     contents
         .lines()
         .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+}
+
+/// `program`, run in the install's clickhouse container.
+fn run_in_container(install: &Install, runner: &dyn Runner, program: &[&str]) -> Finished {
+    let mut args = words(&["exec", "-T", "clickhouse"]);
+    args.extend(words(program));
+    runner.run(&compose(&install.folder, &install.env, &args))
+}
+
+/// `backup_clickhouse_forget`: deletes the native backup that the record in `ch_folder`, the
+/// ClickHouse folder of a deleted dump, says ClickHouse wrote in its own volume. One kept
+/// elsewhere, in S3 or on a disk, is left to where it is kept. ClickHouse asked at a URL
+/// (`is_at_url`) runs no `rm`, so then it says what is left, and where.
+pub fn forget_native_backup(
+    install: &Install,
+    runner: &dyn Runner,
+    is_at_url: bool,
+    ch_folder: &Path,
+    console: &mut Console<'_>,
+) {
+    let Some(destination) = record_value(&ch_folder.join("native-backup.txt"), "destination")
+    else {
+        return;
+    };
+    let Some(path) = file_backup_folder(&destination) else {
+        return;
+    };
+    if is_at_url {
+        console.say(&format!("Its native ClickHouse backup, {destination}, was not deleted: ClickHouse is asked at a URL (--clickhouse-url), and only the server it runs on can delete it. Delete {path} there."));
+        return;
+    }
+    let deleted = run_in_container(install, runner, &["rm", "-rf", "--", &path]);
+    console.relay(&deleted.stderr);
+    if deleted.succeeded() {
+        console.say(&format!(
+            "Deleted its native ClickHouse backup, {destination}."
+        ));
+    } else {
+        console.say(&format!("Could not delete its native ClickHouse backup, {destination}: delete it with docker compose exec clickhouse rm -rf {path}"));
+    }
+}
+
+/// Says that there is no native backup at `destination`, when that is a place in ClickHouse's own
+/// volume and holds none. A backup is a folder with `.backup` in it, or an archive
+/// (`File('clickhouse.zip')`).
+pub fn missing_native_backup(
+    install: &Install,
+    runner: &dyn Runner,
+    destination: &str,
+) -> Option<String> {
+    let path = file_backup_folder(destination)?;
+    let inside = format!("{path}/.backup");
+    let looked = run_in_container(install, runner, &["test", "-f", &inside, "-o", "-f", &path]);
+    (!looked.succeeded()).then(|| format!("There is no native ClickHouse backup at {destination}: ClickHouse's {path} holds none. See what is there with docker compose exec clickhouse ls /var/lib/clickhouse/backups"))
 }
 
 /// `backup_offsite_native_stays`: when a native backup stays on the server

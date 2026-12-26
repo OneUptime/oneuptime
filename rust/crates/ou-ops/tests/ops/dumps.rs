@@ -274,6 +274,7 @@ fn pruning_says_what_it_could_not_delete() -> TestResult {
         &locked,
         7,
         "db-2026-12-12T1200Z-v1.backup",
+        &|_, _| {},
         &mut terminal.console(),
     );
     fs::set_permissions(
@@ -291,6 +292,7 @@ fn pruning_says_what_it_could_not_delete() -> TestResult {
         &locked,
         7,
         "db-2026-12-12T1200Z-v1.backup",
+        &|_, _| {},
         &mut terminal.console(),
     );
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700))?;

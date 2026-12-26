@@ -18,8 +18,8 @@ use tokio::task::JoinHandle;
 
 use crate::clickhouse::{
     databases_there, drop_database, export_holds_tables, is_name, is_native_destination,
-    native_restore, record_value, resolve_restore_destination, restore_export,
-    shown_native_destination, switch, switch_back, ClickHouse, Switched,
+    missing_native_backup, native_restore, record_value, resolve_restore_destination,
+    restore_export, shown_native_destination, switch, switch_back, ClickHouse, Switched,
 };
 use crate::compose::{compose, words};
 use crate::console::Console;

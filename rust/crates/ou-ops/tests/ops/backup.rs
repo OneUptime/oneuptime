@@ -116,6 +116,94 @@ async fn it_keeps_the_days_config_env_says() -> TestResult {
     Ok(())
 }
 
+/// #19240: ClickHouse keeps a `File(...)` backup in its own volume, where nothing but this
+/// deletes it.
+#[tokio::test]
+async fn a_deleted_dump_takes_its_native_clickhouse_backup_with_it() -> TestResult {
+    let records = [
+        (
+            "2026-11-01T0000Z-v18.6.0",
+            "engine=File\ndestination=File('clickhouse-2026-11-01T0000Z-v18.6.0/')\n",
+        ),
+        ("2026-11-02T0000Z-v18.6.0", "engine=S3\n"),
+        (
+            "2026-11-03T0000Z-v18.6.0",
+            "engine=Disk\ndestination=Disk('backups', 'a')\n",
+        ),
+        (
+            "2026-11-04T0000Z-v18.6.0",
+            "engine=File\ndestination=File('../a')\n",
+        ),
+        // Made less than BACKUP_KEEP_DAYS days ago: kept, with its native backup.
+        (
+            "2026-12-10T0000Z-v18.7.0",
+            "engine=File\ndestination=File('clickhouse-2026-12-10T0000Z-v18.7.0/')\n",
+        ),
+    ];
+    let path = "/var/lib/clickhouse/backups/clickhouse-2026-11-01T0000Z-v18.6.0";
+    let its = "its native ClickHouse backup, File('clickhouse-2026-11-01T0000Z-v18.6.0/')";
+    let not_running = "service \"clickhouse\" is not running";
+    for (world, url, said_of_it, warned, removals) in [
+        (World::with(&[]), None, format!("Deleted {its}."), "", 1),
+        (
+            World::with(&[("exec -T clickhouse rm", failed(1, not_running))]),
+            None,
+            format!("Could not delete {its}: delete it with docker compose exec clickhouse rm -rf {path}"),
+            not_running,
+            1,
+        ),
+        (
+            World::with(&[]),
+            Some("http://127.0.0.1:1".to_string()),
+            format!("Its native ClickHouse backup, File('clickhouse-2026-11-01T0000Z-v18.6.0/'), was not deleted: ClickHouse is asked at a URL (--clickhouse-url), and only the server it runs on can delete it. Delete {path} there."),
+            "",
+            0,
+        ),
+    ] {
+        let folder = install("")?;
+        let backups = folder.path().join("Backups");
+        for (name, record) in records {
+            let export = backups.join(format!("clickhouse-{name}"));
+            fs::create_dir_all(&export)?;
+            fs::write(export.join("native-backup.txt"), record)?;
+            fs::write(backups.join(format!("db-{name}.backup")), "x")?;
+        }
+        let given = BackupArgs {
+            clickhouse_url: url,
+            ..args(folder.path())
+        };
+        let (code, terminal) = backup(&given, &world, &[]).await;
+        assert_eq!(code, 0, "{}{}", terminal.said(), terminal.warned());
+        let said = terminal.said();
+        assert!(
+            said.contains(&format!("Deleted db-2026-11-01T0000Z-v18.6.0.backup: from more than BACKUP_KEEP_DAYS (14) days before this backup.\n{said_of_it}\nDeleted clickhouse-2026-11-01T0000Z-v18.6.0, its ClickHouse export.\n")),
+            "{said}"
+        );
+        assert_eq!(said.matches("native ClickHouse backup").count(), 1, "{said}");
+        assert_eq!(terminal.warned().trim_end(), warned);
+        let removed: Vec<String> = world
+            .seen
+            .borrow()
+            .iter()
+            .filter(|shown| shown.contains("clickhouse rm "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            removed,
+            vec![format!("docker compose exec -T clickhouse rm -rf -- {path}"); removals]
+        );
+        assert_eq!(
+            ou_ops::dumps::names_in(&backups),
+            vec![
+                "clickhouse-2026-12-10T0000Z-v18.7.0",
+                "db-2026-12-10T0000Z-v18.7.0.backup",
+                NAME
+            ]
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn it_says_why_a_backup_failed() -> TestResult {
     let cases: [(&[(&str, Finished)], &str); 3] = [

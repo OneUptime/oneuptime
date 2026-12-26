@@ -340,8 +340,16 @@ pub fn have_room(
 }
 
 /// `backup_dumps_prune`: the dumps backup.sh made more than `days` days
-/// before `kept`, and their ClickHouse exports, deleted.
-pub fn prune(folder: &Path, days: i64, kept: &str, console: &mut Console<'_>) {
+/// before `kept`, and their ClickHouse exports, deleted. `forget` is given
+/// each dump's ClickHouse folder before that goes: a native backup it records
+/// is deleted too.
+pub fn prune(
+    folder: &Path,
+    days: i64,
+    kept: &str,
+    forget: &dyn Fn(&Path, &mut Console<'_>),
+    console: &mut Console<'_>,
+) {
     let cutoff = day_of(&made_at(folder, kept)) - days;
     let names = names_in(folder);
     let of_kind = |ending: &str| {
@@ -374,17 +382,19 @@ pub fn prune(folder: &Path, days: i64, kept: &str, console: &mut Console<'_>) {
         console.say(&format!(
             "Deleted {name}: from more than BACKUP_KEEP_DAYS ({days}) days before this backup."
         ));
+        if name != dump {
+            continue;
+        }
         let export = clickhouse_folder(&dump);
         let export_path = folder.join(&export);
-        if name == dump && export_path.is_dir() {
+        forget(&export_path, console);
+        if export_path.is_dir() {
             console.say(&match fs::remove_dir_all(&export_path) {
                 Ok(()) => format!("Deleted {export}, its ClickHouse export."),
                 Err(_) => format!("Could not delete {export}, its ClickHouse export."),
             });
         }
-        if name == dump {
-            let _ = fs::remove_dir_all(folder.join(format!("{export}.partial")));
-        }
+        let _ = fs::remove_dir_all(folder.join(format!("{export}.partial")));
     }
 }
 
