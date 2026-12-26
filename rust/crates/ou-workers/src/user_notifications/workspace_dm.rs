@@ -122,10 +122,9 @@ impl ChannelDispatcher {
         .await
     }
 
-    /// [`Self::send_workspace_dm`], sending pre-built Slack Block Kit / Microsoft Teams Adaptive
-    /// Card payloads (such as approval buttons) when `dm_blocks` is provided, and keeping the sent
-    /// message in `"WorkspaceLiveMessage"` when `dm_blocks.live_message_key` is set so later
-    /// refreshes edit it in place.
+    /// [`Self::send_workspace_dm`], sending the message `dm_blocks` holds for the workspace (such
+    /// as one with approval buttons), and keeping where it landed in `"WorkspaceLiveMessage"` when
+    /// `dm_blocks.live_message_key` is set so later refreshes edit it in place.
     pub async fn send_workspace_dm_with_blocks(
         &self,
         workspace_type: &str,
@@ -214,7 +213,7 @@ impl ChannelDispatcher {
                     .await
             }
             "Mattermost" => {
-                self.dispatch_mattermost_dm(project_id, target_channel_or_user, markdown_message)
+                self.dispatch_mattermost_dm(project_id, payload, &mut kept_dm_target)
                     .await
             }
             other => Err(NotSent::for_good(format!(
@@ -231,9 +230,8 @@ impl ChannelDispatcher {
             }
         };
 
-        // Keep sent interactive Slack / Microsoft Teams DMs in `WorkspaceLiveMessage` so
-        // `refresh_playbook_approvals` edits every DM copy in place once someone decides
-        // (`WorkspaceSecurityPlaybookApprovalMessages.keepDirectMessage`).
+        // A sent message with buttons is kept, so that every copy can be edited in place once
+        // someone decides (`WorkspaceSecurityPlaybookApprovalMessages.keepDirectMessage`).
         if sent {
             if let (Some(custom), Some(target)) = (dm_blocks, kept_dm_target) {
                 self.record_kept_live_dm(project_id, workspace_type, custom, target, about)
@@ -572,13 +570,20 @@ impl ChannelDispatcher {
     async fn dispatch_mattermost_dm(
         &self,
         project_id: Uuid,
-        person: &str,
-        markdown_message: &str,
+        payload: &WorkspaceDmPayload<'_>,
+        kept_dm_target: &mut Option<(String, String, Option<String>, Option<String>)>,
     ) -> Result<Option<String>, NotSent> {
+        let WorkspaceDmPayload {
+            target_channel_or_user,
+            markdown_message,
+            dm_blocks,
+            ..
+        } = *payload;
+        let with_buttons = dm_blocks.and_then(|blocks| blocks.mattermost.as_ref());
         let auth = self
             .project_connection(project_id, WorkspaceType::Mattermost)
             .await?;
-        let (url, token, _) = auth
+        let (url, token, team) = auth
             .mattermost_credentials()
             .ok_or_else(|| cannot_post_as_bot_reason(WorkspaceType::Mattermost, true))
             .map_err(NotSent::for_good)?;
@@ -601,7 +606,7 @@ impl ChannelDispatcher {
                 id_in(&me.outside().await?).ok_or_else(|| not_readable("bot account"))?
             }
         };
-        let members = json!([bot, person]);
+        let members = json!([bot, target_channel_or_user]);
         let direct = server.call(
             policy,
             Method::POST,
@@ -610,9 +615,21 @@ impl ChannelDispatcher {
         );
         let channel = id_in(&direct.outside().await?)
             .ok_or_else(|| not_readable("direct message channel"))?;
-        let post = json!({ "channel_id": channel, "message": markdown_message });
+        let post = match with_buttons {
+            Some(message) => message.post_in(&channel, team.as_deref().unwrap_or_default()),
+            None => json!({ "channel_id": channel, "message": markdown_message }),
+        };
         let posted = server.call(policy, Method::POST, "/api/v4/posts", Some(&post));
-        Ok(id_in(&posted.outside().await?))
+        let post_id = id_in(&posted.outside().await?);
+        if let (Some(_), Some(post_id)) = (with_buttons, &post_id) {
+            *kept_dm_target = Some((
+                channel,
+                post_id.clone(),
+                Some(auth.workspace_project_id),
+                None,
+            ));
+        }
+        Ok(post_id)
     }
 
     async fn record_kept_live_dm(

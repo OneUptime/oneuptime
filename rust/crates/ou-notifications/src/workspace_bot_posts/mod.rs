@@ -894,6 +894,44 @@ fn mattermost_post(
     post
 }
 
+/// A direct message to somebody in Mattermost (`MattermostUtil.sendDirectMessageToUser`). A press
+/// in a direct message names no team, so its buttons are signed once the channel it goes to is
+/// known, and hold in that channel alone.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MattermostDirectMessage {
+    blocks: Vec<PostBlock>,
+    /// The line its notification shows.
+    notification_text: String,
+    /// Where a press of a button is sent.
+    interactive_url: String,
+    token_signing_key: String,
+}
+
+impl fmt::Debug for MattermostDirectMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MattermostDirectMessage")
+            .field("blocks", &self.blocks)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MattermostDirectMessage {
+    /// What is posted in the direct message channel `channel_id`, through a connection whose
+    /// team is `team_id`.
+    pub fn post_in(&self, channel_id: &str, team_id: &str) -> Value {
+        let signing = MattermostSigning {
+            team_id,
+            channel_id: Some(channel_id),
+            interactive_url: &self.interactive_url,
+            token_signing_key: &self.token_signing_key,
+        };
+        let text = Some(self.notification_text.as_str());
+        let mut post = mattermost_post(&self.blocks, &[], text, Some(&signing));
+        post["channel_id"] = json!(channel_id);
+        post
+    }
+}
+
 /// A message as a Matrix event says it (`MatrixUtil.toMatrixEventBody`).
 fn matrix_message(
     blocks: &[PostBlock],
@@ -1118,6 +1156,26 @@ impl WorkspaceBotPosts {
         }
         let fallback = self.service.encryption_secret().trim();
         (!fallback.is_empty()).then(|| fallback.to_owned())
+    }
+
+    /// `blocks` as a direct message in Mattermost, whose buttons `token_signing_key` signs.
+    pub fn mattermost_direct_message(
+        &self,
+        blocks: Vec<PostBlock>,
+        notification_text: &str,
+        token_signing_key: &str,
+    ) -> MattermostDirectMessage {
+        MattermostDirectMessage {
+            blocks,
+            notification_text: notification_text.to_owned(),
+            interactive_url: self.mattermost_interactive_url(),
+            token_signing_key: token_signing_key.to_owned(),
+        }
+    }
+
+    /// Where Mattermost sends a press of a button.
+    fn mattermost_interactive_url(&self) -> String {
+        format!("{}/mattermost/interactive", self.interactive_api_base)
     }
 
     /// What tells a project's owners and admins that its connection stopped taking posts: the
