@@ -84,7 +84,7 @@ Un'installazione self-hosted ha il proprio host al posto di `oneuptime.com`.
 `[*]` legge ogni avviso di una notifica, quindi una notifica di tre avvisi può aprire tre incidenti. Di una notifica si leggono al massimo tanti avvisi quanti ne indica **Numero massimo di incidenti per richiesta** (`100` se non lo cambi). Quando più di 50 di loro hanno bisogno di un nuovo incidente insieme, i primi 50 ricevono il proprio, e per gli altri si apre un incidente in più: la descrizione li elenca, e si risolve con l'ultimo di loro. Lo `status` di ciascun avviso decide cosa succede al suo incidente: quando un avviso di una notifica si risolve e due scattano ancora, si chiude solo l'incidente dell'avviso risolto. Vedi [Ricevere avvisi da un altro sistema](/docs/monitor/incoming-request-monitor#ricevere-avvisi-da-un-altro-sistema) per cosa fa ogni impostazione.
 
 > [!WARNING]
-> Raggruppa per un valore che cambia da un avviso all'altro all'interno di una notifica. Il `fingerprint` di Alertmanager è un hash dell'intero insieme di etichette di un avviso, quindi cambia sempre. Un'etichetta nel `group_by` della tua route non cambia mai: è ciò che mette gli avvisi in una stessa notifica. Raggruppare per `requestBody.alerts[*].labels.alertname` con la route qui sotto riunisce ogni avviso di una notifica in un solo incidente, che prende lo stato del primo avviso.
+> Raggruppa per un valore che è proprio di ogni avviso. Il `fingerprint` di Alertmanager lo è: è un hash dell'intero insieme di etichette di un avviso. Gli avvisi che condividono un valore, come `requestBody.alerts[*].labels.alertname`, condividono un incidente. Resta aperto finché uno di essi nella notifica è ancora attivo. Ma OneUptime valuta ogni notifica da sola: con la route qui sotto, che invia ogni `instance` in una notifica propria, il rientro su un server risolve l'incidente mentre l'avviso è ancora attivo su un altro. Raggruppa per un'etichetta simile solo quando la tua route mette in una stessa notifica tutti gli avvisi che la condividono.
 
 Su un cloud OpenStack, collega il monitor anche al cloud. Le impostazioni di un monitor di richieste in arrivo non nominano alcun cloud, quindi i suoi incidenti arriverebbero in **Incidenti** e non sul cloud. Apri **Panoramica → Risorse collegate** del monitor e aggiungi il cloud OpenStack: ogni incidente compare allora anche nella pagina **Incidenti** di quel cloud. [OpenStack per strumento di distribuzione](/docs/telemetry/openstack-deployment-tools) ha il receiver per ogni strumento che esegue un Alertmanager, nel punto da cui quello strumento lo legge.
 
@@ -265,7 +265,6 @@ Quando l'avviso watchdog non arriva da dieci minuti, il monitor watchdog va offl
 - Verifica che nessun ricevitore imposti `send_resolved: false`: in quel caso Alertmanager non invia mai un rientro.
 - L'incidente del criterio ha bisogno di **Risoluzione automatica dell'incidente**, in **Altri campi**.
 - **Campo che segnala il ripristino** deve essere `requestBody.alerts[*].status`, e **Valore che indica il ripristino** esattamente `resolved`. Il confronto distingue maiuscole e minuscole.
-- Gli avvisi di una notifica oltre **Numero massimo di incidenti per richiesta** non vengono letti affatto, quindi anche i loro rientri vanno persi.
 - Un rientro saltato perché troppe notifiche erano in attesa (vedi sotto) lascia il suo incidente aperto per sempre: Alertmanager ripete gli avvisi che scattano, ma mai un rientro. Risolvi quell'incidente a mano.
 :::
 
@@ -282,7 +281,7 @@ Un riferimento a un campo che la notifica non ha viene lasciato com'è scritto, 
 :::
 
 :::details Troppi incidenti
-Raggruppa la tua route per meno etichette, o aumenta `group_interval`, così Alertmanager invia insieme gli avvisi correlati. Abbassare **Numero massimo di incidenti per richiesta** limita gli incidenti di una notifica, ma gli avvisi oltre il limite non vengono letti, quindi anche i loro rientri vanno persi.
+Raggruppa la tua route per meno etichette, o aumenta `group_interval`, così Alertmanager invia insieme gli avvisi correlati. Abbassare **Numero massimo di incidenti per richiesta** limita gli incidenti di una notifica, ma gli avvisi attivi oltre il limite non ne aprono nessuno, quindi nessuno viene avvertito.
 :::
 
 :::details Una raffica di notifiche

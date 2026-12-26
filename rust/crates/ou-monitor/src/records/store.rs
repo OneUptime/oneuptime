@@ -349,14 +349,18 @@ impl MonitorRecords {
         check: Option<CheckToKeep<'_>>,
     ) -> Result<Resolution, RecordsError> {
         let (mut pass, open) = self.start_resolving(kind, resolving, check).await?;
+        // Each criteria reads its own recoveries.
+        let recovered = recoveries.fingerprints_by_criteria_id.iter();
+        let recovered: HashMap<&str, HashSet<&str>> = recovered
+            .map(|(id, series)| (id.as_str(), series.iter().map(String::as_str).collect()))
+            .collect();
         for record in open {
-            // Each criteria reads its own recoveries.
             let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
             let whole_monitor = &recoveries.whole_monitor_criteria_ids;
             let left = if record.series_fingerprint.is_some() {
-                let recovered = recoveries.fingerprints_by_criteria_id.get(criteria_id);
+                let recovered = recovered.get(criteria_id);
                 after_recoveries(&record, |series| {
-                    recovered.is_some_and(|recovered| recovered.iter().any(|one| one == series))
+                    recovered.is_some_and(|recovered| recovered.contains(series))
                 })
             } else if whole_monitor.iter().any(|one| one == criteria_id) {
                 AfterRecoveries::Recovered

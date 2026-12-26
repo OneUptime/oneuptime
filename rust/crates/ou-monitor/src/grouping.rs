@@ -18,7 +18,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Sentinel fingerprint for whole-monitor (non-grouped) evaluation.
 pub const WHOLE_MONITOR_FINGERPRINT: &str = "__all__";
-/// Default cardinality cap for distinct grouping keys extracted from a single payload.
+/// How many values of one request open an incident, unless the criteria's `maxKeysPerPayload`
+/// says otherwise.
 const DEFAULT_MAX_KEYS_PER_PAYLOAD: usize = 100;
 /// Where a path names every element of a list.
 const ARRAY_WILDCARD: &str = "[*]";
@@ -50,28 +51,24 @@ pub fn compute_series_fingerprint(labels: &Map<String, Value>) -> String {
     hex
 }
 
-/// One extracted grouping key from an incoming webhook payload.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GroupingItem {
-    /// Deterministic 16-char SHA-256 hex fingerprint (`seriesFingerprint`).
-    pub fingerprint: String,
-    /// Label map (`{ [label_key]: key_value }`) exposed to templates.
-    pub labels: Map<String, Value>,
-    /// Extracted raw scalar key value.
-    pub key_value: String,
-    /// True when the payload classifies this key as resolved/recovered.
-    pub is_resolved: bool,
+/// A value that a request has at a criteria's grouping path.
+struct GroupedValue {
+    text: String,
+    /// Whether every part of the request with this value says that it has recovered.
+    is_resolved: bool,
 }
 
-/// Result of scanning an incoming request body against a criteria's `incidentGrouping`.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct GroupingScan {
-    /// Distinct extracted keys, capped at `maxKeysPerPayload`.
-    pub items: Vec<GroupingItem>,
-    /// Number of payload parts with no value at `groupByJSONPath` that are firing.
-    pub firing_without_value: usize,
-    /// Number of payload parts with no value at `groupByJSONPath` that reported recovered.
-    pub recovered_without_value: usize,
+/// What a request says under a criteria's `incidentGrouping`.
+#[derive(Default)]
+struct GroupingScan {
+    /// What the values are called in templates.
+    label_key: String,
+    /// Each value once, in the order of the request.
+    values: Vec<GroupedValue>,
+    /// How many parts of the request that fire have no value.
+    firing_without_value: usize,
+    /// How many that have recovered have none.
+    recovered_without_value: usize,
 }
 
 /// A per-key match that should open an incident/alert scoped to `fingerprint`.
@@ -97,7 +94,12 @@ pub enum GroupingDecision {
         root_cause_note: Option<String>,
     },
     /// Act once per firing key (`seriesFingerprint`).
-    PerKeys(Vec<PerKeyMatch>),
+    PerKeys {
+        /// The first that fire, at most `maxKeysPerPayload` of them.
+        matches: Vec<PerKeyMatch>,
+        /// How many more fire.
+        left_out: usize,
+    },
     /// Open nothing new (all keys recovered, or background re-read of a non-silence criteria).
     NoNew,
 }
@@ -182,31 +184,37 @@ pub fn decide_for_matched_criteria(
 
     let body = request_body_object(request);
     let scan = scan_request_body(body.as_ref(), grouping);
+    let most = grouping
+        .get("maxKeysPerPayload")
+        .and_then(Value::as_u64)
+        .filter(|&most| most > 0)
+        .and_then(|most| usize::try_from(most).ok())
+        .unwrap_or(DEFAULT_MAX_KEYS_PER_PAYLOAD);
 
-    let firing_items: Vec<&GroupingItem> =
-        scan.items.iter().filter(|item| !item.is_resolved).collect();
-
-    if !firing_items.is_empty() {
-        let matches = firing_items
-            .into_iter()
-            .map(|item| {
-                let root_cause = FeedMarkdown::template(
-                    &["Incoming request matched grouping key `", "`."],
-                    &[MarkdownArg::Text(&item.key_value)],
-                )
-                .into_string();
-                PerKeyMatch {
-                    criteria_id: criteria_id.clone(),
-                    fingerprint: item.fingerprint.clone(),
-                    labels: item.labels.clone(),
-                    root_cause,
-                }
-            })
-            .collect();
-        return GroupingDecision::PerKeys(matches);
+    let mut firing = scan.values.iter().filter(|value| !value.is_resolved);
+    let matches: Vec<PerKeyMatch> = firing
+        .by_ref()
+        .take(most)
+        .map(|value| {
+            let labels = scan.labels_of(value);
+            let root_cause = FeedMarkdown::template(
+                &["Incoming request matched grouping key `", "`."],
+                &[MarkdownArg::Text(&value.text)],
+            );
+            PerKeyMatch {
+                criteria_id: criteria_id.clone(),
+                fingerprint: compute_series_fingerprint(&labels),
+                labels,
+                root_cause: root_cause.into_string(),
+            }
+        })
+        .collect();
+    if !matches.is_empty() {
+        let left_out = firing.count();
+        return GroupingDecision::PerKeys { matches, left_out };
     }
 
-    if !scan.items.is_empty() {
+    if !scan.values.is_empty() {
         return GroupingDecision::NoNew;
     }
 
@@ -252,25 +260,21 @@ pub fn collect_recoveries(
         let scan = scan_request_body(body.as_ref(), grouping);
         let criteria_id = stored_id(criteria.get("id"));
 
-        for item in &scan.items {
-            if !item.is_resolved {
-                continue;
-            }
-            all_fps.insert(item.fingerprint.clone());
-            if let Some(ref cid) = criteria_id {
-                let entry = by_criteria.entry(cid.clone()).or_default();
-                if !entry.contains(&item.fingerprint) {
-                    entry.push(item.fingerprint.clone());
-                }
-            }
-        }
+        let recovered = scan.values.iter().filter(|value| value.is_resolved);
+        let recovered: Vec<String> = recovered
+            .map(|value| compute_series_fingerprint(&scan.labels_of(value)))
+            .collect();
+        all_fps.extend(recovered.iter().cloned());
 
-        if let Some(ref cid) = criteria_id {
+        if let Some(cid) = criteria_id {
             if matched_criteria_id == Some(cid.as_str())
                 && scan.firing_without_value == 0
                 && scan.recovered_without_value > 0
             {
                 whole_monitor.insert(cid.clone());
+            }
+            if !recovered.is_empty() {
+                by_criteria.entry(cid).or_default().extend(recovered);
             }
         }
     }
@@ -302,33 +306,23 @@ fn scan_request_body(
         scan.count_without_value(is_request_recovered);
         return scan;
     };
-    let label_key = label_key_from_path(path);
-    let mut seen = HashSet::new();
+    scan.label_key = label_key_from_path(path);
+    let mut places = HashMap::new();
 
     let Some((list, rest)) = split_at_wildcard(path) else {
         let value = deep_find(&body, path);
-        scan.add(&label_key, value, is_request_recovered, &mut seen);
+        scan.add(value, is_request_recovered, &mut places);
         return scan;
     };
     let Some(elements) = elements_at(&body, list).filter(|elements| !elements.is_empty()) else {
         scan.count_without_value(is_request_recovered);
         return scan;
     };
-    let max_keys = grouping
-        .get("maxKeysPerPayload")
-        .and_then(Value::as_u64)
-        .filter(|&n| n > 0)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(DEFAULT_MAX_KEYS_PER_PAYLOAD);
-    for element in elements {
-        if scan.items.len() >= max_keys {
-            break;
-        }
+    for element in &elements {
         let is_recovered = recovery
             .as_ref()
-            .is_some_and(|sign| sign.is_in_part(&element, is_request_recovered));
-        let value = in_element(&element, rest);
-        scan.add(&label_key, value, is_recovered, &mut seen);
+            .is_some_and(|sign| sign.is_in_part(element, is_request_recovered));
+        scan.add(in_element(element, rest), is_recovered, &mut places);
     }
     scan
 }
@@ -342,29 +336,24 @@ impl GroupingScan {
         }
     }
 
-    /// Adds what a part of the request has at the path; of a value that is there twice, the
-    /// first counts.
-    fn add(
-        &mut self,
-        label_key: &str,
-        value: Option<Json>,
-        is_resolved: bool,
-        seen: &mut HashSet<String>,
-    ) {
-        let Some(key_value) = value.as_ref().and_then(scalar_text) else {
+    /// Adds what a part of the request has at the path. `places` says where each value stands:
+    /// one that is there several times fires while one of its parts does.
+    fn add(&mut self, value: Option<Json>, is_resolved: bool, places: &mut HashMap<String, usize>) {
+        let Some(text) = value.as_ref().and_then(scalar_text) else {
             self.count_without_value(is_resolved);
             return;
         };
-        let labels = Map::from_iter([(label_key.to_string(), Value::String(key_value.clone()))]);
-        let fingerprint = compute_series_fingerprint(&labels);
-        if seen.insert(fingerprint.clone()) {
-            self.items.push(GroupingItem {
-                fingerprint,
-                labels,
-                key_value,
-                is_resolved,
-            });
+        if let Some(known) = places.get(&text).and_then(|&at| self.values.get_mut(at)) {
+            known.is_resolved &= is_resolved;
+            return;
         }
+        places.insert(text.clone(), self.values.len());
+        self.values.push(GroupedValue { text, is_resolved });
+    }
+
+    /// The label a value gives its incident.
+    fn labels_of(&self, value: &GroupedValue) -> Map<String, Value> {
+        Map::from_iter([(self.label_key.clone(), Value::String(value.text.clone()))])
     }
 }
 

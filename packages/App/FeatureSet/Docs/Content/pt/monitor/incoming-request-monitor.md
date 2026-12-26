@@ -367,7 +367,7 @@ O agrupamento pertence ao critério em que está ligado. Os outros critérios do
 
 Os caminhos precisam começar com o prefixo literal `requestBody.`. Um caminho sem ele, como `alerts[*].labels.alertname`, não encontra valor em nenhuma solicitação. O invólucro `{{ }}` é opcional: `requestBody.status` e `{{requestBody.status}}` se comportam igual.
 
-- `[*]` se expande sobre um array: um incidente por valor **distinto**. Dois elementos que dão o mesmo valor se fundem em um único incidente, e o estado dele (disparado/resolvido) vem do **primeiro** elemento correspondente. **Só o primeiro `[*]` de um caminho é um curinga**; `requestBody.groups[*].alerts[*].name` não corresponde a nada.
+- `[*]` se expande sobre um array: um incidente por valor **distinto**. Elementos com o mesmo valor compartilham um incidente: ele abre e continua aberto enquanto **algum** deles ainda estiver disparado, e é resolvido quando **todos** os do payload se recuperaram. **Só o primeiro `[*]` de um caminho é um curinga**; `requestBody.groups[*].alerts[*].name` não corresponde a nada.
 - `[0]` e `[last]` selecionam um único elemento, e podem vir depois de um `[*]`.
 - Valores de objeto e de array, strings vazias e valores nulos são ignorados. `0` e `false` são chaves válidas.
 - O corpo precisa ser um objeto JSON; um payload cujo nível superior é um array não é agrupado.
@@ -393,7 +393,7 @@ Um alerta que você mesmo adiciona a um critério também começa com **Resolver
 
 Uma recuperação resolve apenas os incidentes e alertas do critério que a lê: aquele cujos **Campo que sinaliza a recuperação** e **Valor que significa recuperado** correspondem ao payload. Os incidentes e alertas de outro critério para o mesmo valor continuam abertos, e os de um critério que deixa esses campos em branco são resolvidos manualmente.
 
-**Máximo de incidentes por requisição** limita a extração, não só a criação. As chaves além do limite também ficam invisíveis para a recuperação, então, em um payload com mais chaves distintas que o limite, um alerta que informe `resolved` além dele não vai fechar o incidente dele.
+**Máximo de incidentes por requisição** limita quantos valores de um payload podem abrir um incidente: os primeiros que estão disparados, na ordem do payload. Um valor conta uma vez, não importa quantos elementos o tenham. Valores que se recuperaram não contam, e os incidentes deles são resolvidos onde quer que estejam no payload. Quando há mais valores disparados, nada novo abre para os demais, e o cartão **Resumo do monitor** diz quantos são.
 
 > [!NOTE]
 > Um monitor com um critério que agrupa por um campo do payload avalia cada requisição que recebe, uma de cada vez e na ordem em que chegaram, então uma rajada de alertas e recuperações abre e resolve o incidente e o alerta de cada valor. Até 1.000 requisições, ou 16 MB delas, esperam para ser avaliadas; além disso, as mais antigas em espera são puladas, e o cartão **Resumo do monitor** diz quantas. Ele também indica o limite atingido, e uma instalação auto-hospedada pode alterar os dois: veja [Notas para instalações auto-hospedadas](#notas-para-instalações-auto-hospedadas). Um monitor sem agrupamento avalia apenas a mais recente das requisições que o esperam.
