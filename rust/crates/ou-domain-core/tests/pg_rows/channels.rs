@@ -1132,3 +1132,91 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
     ));
     Ok(())
 }
+
+/// A code that did not go out is taken off its row, and only that code: a newer one stays, and a
+/// row that is gone is not made again.
+#[tokio::test]
+async fn verification_codes_that_did_not_go_out_are_taken_off_alone() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    people(&pool).await?;
+    let store = store(&pool);
+    for (kind, table, address_column, row, address) in [
+        (
+            VerificationChannelKind::Email,
+            "UserEmail",
+            "email",
+            EMAIL,
+            "ada@example.com",
+        ),
+        (
+            VerificationChannelKind::Sms,
+            "UserSMS",
+            "phone",
+            SMS,
+            "+15551230100",
+        ),
+        (
+            VerificationChannelKind::Call,
+            "UserCall",
+            "phone",
+            CALL,
+            "+15551230101",
+        ),
+        (
+            VerificationChannelKind::WhatsApp,
+            "UserWhatsApp",
+            "phone",
+            WHATSAPP,
+            "+15551230102",
+        ),
+        (
+            VerificationChannelKind::IncomingCallNumber,
+            "UserIncomingCallNumber",
+            "phone",
+            INCOMING,
+            "+15551230103",
+        ),
+    ] {
+        let digest = compute_verification_code_digest(SECRET, row, "123456");
+        NodeChannel {
+            table,
+            address_column,
+            row,
+            user: USER,
+            address,
+            code: &digest,
+            expires: Some("2026-01-01T00:15:00Z"),
+            created: "2026-01-01T00:00:00Z",
+        }
+        .write(&pool)
+        .await?;
+        let before = store.get_notification_channel(kind, row).await?;
+        let mut expected = before.ok_or("the row that was just written")?;
+
+        let newer = compute_verification_code_digest(SECRET, row, "654321");
+        for (row, code) in [(row, &newer), (MISSING, &digest)] {
+            assert!(!store.take_off_verification_code(kind, row, code).await?);
+        }
+        let same = store.get_notification_channel(kind, row).await?;
+        assert_eq!(
+            serde_json::to_value(&same)?,
+            serde_json::to_value(&expected)?
+        );
+
+        assert!(store.take_off_verification_code(kind, row, &digest).await?);
+        expected.verification_code_digest = None;
+        expected.verification_code_expires_at_ms = None;
+        let after = store.get_notification_channel(kind, row).await?;
+        assert_eq!(
+            serde_json::to_value(&after)?,
+            serde_json::to_value(&expected)?
+        );
+        assert!(!store.take_off_verification_code(kind, row, &digest).await?);
+    }
+    assert!(
+        !store
+            .take_off_verification_code(VerificationChannelKind::Sms, "not-a-uuid", "a code")
+            .await?
+    );
+    Ok(())
+}

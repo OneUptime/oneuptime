@@ -81,6 +81,25 @@ impl ChannelStore for InMemoryCoreStore {
         })
     }
 
+    async fn take_off_verification_code(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        digest: &str,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.inner.write();
+        let Some(channel) = guard
+            .notification_channels
+            .get_mut(&(kind, id.to_ascii_lowercase()))
+            .filter(|channel| channel.verification_code_digest.as_deref() == Some(digest))
+        else {
+            return Ok(false);
+        };
+        channel.verification_code_digest = None;
+        channel.verification_code_expires_at_ms = None;
+        Ok(true)
+    }
+
     async fn get_telegram_channel(
         &self,
         id: &str,

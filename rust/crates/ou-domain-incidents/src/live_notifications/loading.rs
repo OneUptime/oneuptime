@@ -6,7 +6,6 @@ use super::{
     LoadedPageRow, PageContent, RuleScope, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
 };
 use ou_db_pg::enterprise_features::custom_channels_are_active;
-use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
 use ou_notifications::custom_channel::{
     CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
     DEFAULT_MQTT_TOPIC_TEMPLATE,
@@ -15,7 +14,6 @@ use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, FallbackChannelPolicy,
     NotificationChannel, UserNotificationMethod, UserRuleEvaluationPolicy, WorkspacePlatform,
 };
-use ou_notifications::voice_sms::{get_call_voice_for_language, get_spoken_call_voice};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -564,58 +562,14 @@ impl LiveNotificationDispatcher {
         page: &LoadedPageRow,
         message: &str,
     ) -> Result<PageContent, sqlx::Error> {
-        let project_row: Option<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "name", "callVoice" FROM "Project"
+        let project_name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(page.project_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (project_name, project_call_voice) =
-            project_row.unwrap_or_else(|| ("OneUptime".to_string(), None));
-
-        let user_lang_raw: Option<String> = sqlx::query_scalar(
-            r#"SELECT "language" FROM "User"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(page.user_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .flatten();
-        let user_language = user_lang_raw
-            .as_deref()
-            .and_then(to_supported_language)
-            .unwrap_or(DEFAULT_LANGUAGE)
-            .to_string();
-
-        let gc_voice_row: Option<(Option<String>, bool)> = sqlx::query_as(
-            r#"SELECT "twilioCallVoice", COALESCE("letProjectsChooseCallVoice", TRUE)
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await?;
-        let (global_call_voice, let_projects_choose) = gc_voice_row.unwrap_or((None, true));
-        let chosen_voice = if let_projects_choose {
-            project_call_voice
-                .as_deref()
-                .and_then(|v| get_spoken_call_voice(Some(v)))
-                .or_else(|| {
-                    global_call_voice
-                        .as_deref()
-                        .and_then(|v| get_spoken_call_voice(Some(v)))
-                })
-        } else {
-            global_call_voice
-                .as_deref()
-                .and_then(|v| get_spoken_call_voice(Some(v)))
-        }
-        .and_then(|chosen| {
-            get_call_voice_for_language(Some(chosen), Some(&user_language))
-                .or(Some(chosen))
-                .map(|c| c.value.to_string())
-        });
+        let project_name = project_name.unwrap_or_else(|| "OneUptime".to_string());
 
         let exec_meta: Option<ExecutionMetaRow> = sqlx::query_as(
             r#"SELECT "pageAgainNumber", "pageMessage", COALESCE("isObserverPage", FALSE), "triggeredByUserId"
@@ -644,8 +598,6 @@ impl LiveNotificationDispatcher {
 
         let mut content = PageContent {
             project_name,
-            user_language,
-            call_voice: chosen_voice,
             record_number: String::new(),
             number: None,
             number_with_prefix: None,

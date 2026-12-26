@@ -1474,8 +1474,6 @@ impl LoadedPageRow {
 #[derive(Debug, Clone, Default)]
 struct PageContent {
     project_name: String,
-    user_language: String,
-    call_voice: Option<String>,
     record_number: String,
     /// The record's number on its own, and with the project's prefix.
     number: Option<i32>,

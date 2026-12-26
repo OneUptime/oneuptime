@@ -502,6 +502,14 @@ pub trait ChannelStore: Send + Sync {
         id: &str,
         max_attempts: u32,
     ) -> Result<FailedAttemptIncrement, DomainError>;
+    /// Takes the code `digest` off a verifiable notification channel, for it did not go out:
+    /// whether the channel still had it.
+    async fn take_off_verification_code(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        digest: &str,
+    ) -> Result<bool, DomainError>;
     /// Fetches a Telegram channel row.
     async fn get_telegram_channel(
         &self,
