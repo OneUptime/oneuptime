@@ -18,6 +18,7 @@ import {
   CloudConnectionPasteResult,
   readCloudConnectionPaste,
 } from "Common/Types/CloudConnection/CloudConnectionPaste";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 
 /*
  * The connection form's values, read the way the API stores them - kept
@@ -223,6 +224,31 @@ export function readCloudConnectionForm(
 }
 
 /*
+ * Whether the form signs in elsewhere than the saved connection does: its
+ * credentials are asked for again there.
+ */
+export function isCloudConnectionMoved(data: {
+  definition: CloudConnectionDefinition;
+  values: JSONObject;
+  connection?: CloudConnection | undefined;
+  fallbackMethod?: CloudConnectionAuthMethod | undefined;
+}): boolean {
+  if (!data.connection?.id) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "CloudConnection",
+    saved: data.connection.config || {},
+    changed: readCloudConnectionForm(
+      data.definition,
+      data.values,
+      data.fallbackMethod,
+    ).config,
+  });
+}
+
+/*
  * The body for POST /cloud-connection/test: the unsaved settings on
  * create, or the connection and the form's edits on edit.
  */
@@ -255,11 +281,12 @@ export function cloudConnectionTestBody(data: {
 
 /*
  * The required fields of the method still empty. On edit a secret is
- * never missing: the stored one is kept.
+ * missing only where the form signs in elsewhere: the stored one is kept.
  */
 export function getMissingCloudConnectionFields(data: {
   definition: CloudConnectionDefinition;
   values: JSONObject;
+  // Whether the stored credentials serve what the form holds.
   isEditing: boolean;
   fallbackMethod?: CloudConnectionAuthMethod | undefined;
 }): Array<CloudConnectionField> {

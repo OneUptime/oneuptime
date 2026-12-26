@@ -42,7 +42,7 @@ Open **Producten → AI / LLM → Koppelen**. Klik onder **De AI-tools van je be
 
 ### Plak de inloggegevens
 
-Vul bij **Inloggegevens** in wat de tool vraagt. Geheimen worden versleuteld opgeslagen en nooit meer getoond.
+Vul bij **Inloggegevens** in wat de tool vraagt. Geheimen worden versleuteld opgeslagen en nooit meer getoond. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de tenant of de cloud ervan wordt er opnieuw om gevraagd.
 
 ### Kies wie mag lezen
 

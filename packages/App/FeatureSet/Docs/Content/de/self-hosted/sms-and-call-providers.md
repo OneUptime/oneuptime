@@ -69,7 +69,7 @@ Verwenden Sie auf der Seite **Test-SMS senden** und **Testanruf starten**, um di
 
 ### Projektbezogene Überschreibungen
 
-Projekte können eigene Zugangsdaten für SMS- oder Sprachanbieter verwenden, ohne andere Projekte auf demselben Server zu beeinflussen. Öffnen Sie **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle**, fügen Sie eine Anbieterkonfiguration hinzu und legen Sie **Verwenden für** auf **Nur SMS**, **Nur Anrufe** oder **Anrufe und SMS** fest.
+Projekte können eigene Zugangsdaten für SMS- oder Sprachanbieter verwenden, ohne andere Projekte auf demselben Server zu beeinflussen. Öffnen Sie **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle**, fügen Sie eine Anbieterkonfiguration hinzu und legen Sie **Verwenden für** auf **Nur SMS**, **Nur Anrufe** oder **Anrufe und SMS** fest. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ## Umgebungs- und Helm-Überschreibungen
 

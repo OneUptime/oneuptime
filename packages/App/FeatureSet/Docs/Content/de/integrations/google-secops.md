@@ -248,7 +248,7 @@ Legen Sie in Google Cloud ein Dienstkonto in dem Projekt an, an das Ihre SecOps-
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Google SecOps unter **SIEM** und klicken Sie auf **Weiter**. Wählen Sie die **Region**, tragen Sie den **Ressourcenname der Instanz** wie beim Connector oben ein und fügen Sie den Schlüssel in **JSON des Dienstkontos** ein.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Google SecOps unter **SIEM** und klicken Sie auf **Weiter**. Wählen Sie die **Region**, tragen Sie den **Ressourcenname der Instanz** wie beim Connector oben ein und fügen Sie den Schlüssel in **JSON des Dienstkontos** ein. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden
 

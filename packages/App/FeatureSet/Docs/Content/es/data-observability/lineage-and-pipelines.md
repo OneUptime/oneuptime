@@ -105,7 +105,7 @@ El impacto real de los datos malos es el panel que alguien abre. En **Paneles de
 
 Hightouch y Census son herramientas de ETL inverso: una sincronización que copia una tabla en un CRM depende de esa tabla igual que un panel, así que se lee del mismo modo y se nombra en las alertas de la tabla.
 
-Solo se leen los nombres y enlaces de los paneles, las tablas que consultan y, en Power BI, quién los abre y cómo fueron sus actualizaciones: nunca sus datos.
+Solo se leen los nombres y enlaces de los paneles, las tablas que consultan y, en Power BI, quién los abre y cómo fueron sus actualizaciones: nunca sus datos. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Vistas y actualizaciones en Power BI
 

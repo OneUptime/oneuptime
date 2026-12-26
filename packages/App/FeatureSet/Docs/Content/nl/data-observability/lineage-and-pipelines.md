@@ -105,7 +105,7 @@ De echte impact van slechte gegevens is het dashboard dat iemand opent. Voeg ond
 
 Hightouch en Census zijn reverse-ETL-tools: een synchronisatie die een tabel naar een CRM kopieert, hangt van die tabel af zoals een dashboard dat doet, dus ze wordt op dezelfde manier gelezen en genoemd bij de waarschuwingen van de tabel.
 
-Alleen de namen en links van dashboards, de tabellen die ze opvragen en, voor Power BI, wie ze opent en hoe hun vernieuwingen verliepen, worden gelezen: nooit hun gegevens.
+Alleen de namen en links van dashboards, de tabellen die ze opvragen en, voor Power BI, wie ze opent en hoe hun vernieuwingen verliepen, worden gelezen: nooit hun gegevens. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Weergaven en vernieuwingen in Power BI
 

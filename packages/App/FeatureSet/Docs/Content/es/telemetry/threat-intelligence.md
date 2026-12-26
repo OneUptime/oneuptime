@@ -79,7 +79,7 @@ En uno o dos minutos, la fila del feed muestra **Último sondeo**, y **Resumen d
 | **Gravedad del incidente** | Como **Gravedad de la alerta**, para los incidentes. |
 | **Escribir un hallazgo de detección al coincidir** | Activado por defecto: cada coincidencia escribe un hallazgo en el flujo de eventos. |
 
-Los tokens, las claves y las contraseñas de un feed se cifran y no vuelven a mostrarse después de guardarlos. Para cambiarlos, elige **Actualizar credenciales** en la fila del feed y elige **Token bearer**, **Usuario y contraseña** o **Sin inicio de sesión**, que borra lo almacenado: tu elección sustituye el inicio de sesión del feed, así que guardar un token borra una contraseña guardada, y al revés. Una lista no ofrece token. En un feed de CrowdSec, **Actualizar credenciales** pide solo una nueva **Clave de API del bouncer**, y su siguiente sondeo vuelve a leer todas las decisiones.
+Los tokens, las claves y las contraseñas de un feed se cifran y no vuelven a mostrarse después de guardarlos. Para cambiarlos, elige **Actualizar credenciales** en la fila del feed y elige **Token bearer**, **Usuario y contraseña** o **Sin inicio de sesión**, que borra lo almacenado: tu elección sustituye el inicio de sesión del feed, así que guardar un token borra una contraseña guardada, y al revés. Una lista no ofrece token. En un feed de CrowdSec, **Actualizar credenciales** pide solo una nueva **Clave de API del bouncer**, y su siguiente sondeo vuelve a leer todas las decisiones. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Cómo se consulta un feed
 

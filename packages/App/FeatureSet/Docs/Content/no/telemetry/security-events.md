@@ -253,7 +253,7 @@ Den lagres som en informativ hendelse, `oneuptime-probe-traffic`, som navngir so
 
 ### Koble til et sikkerhetsprodukt
 
-**Tilkoblinger** henter data fra et sikkerhetsprodukt for deg og importerer de nye postene som sikkerhetshendelser. En tilkobling inneholder produktets innstillinger og en kryptert legitimasjon; en worker henter fra den med intervallet du angir, og hopper over poster den allerede har importert.
+**Tilkoblinger** henter data fra et sikkerhetsprodukt for deg og importerer de nye postene som sikkerhetshendelser. En tilkobling inneholder produktets innstillinger og en kryptert legitimasjon; en worker henter fra den med intervallet du angir, og hopper over poster den allerede har importert. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres serveren, regionen eller tenanten, må den oppgis på nytt.
 
 | Produkt | Importerer | Oppsettveiledning |
 | --- | --- | --- |

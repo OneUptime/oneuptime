@@ -69,7 +69,7 @@ Under **Autentisering** skriver du inn et **Brukernavn** og et **Passord**, elle
 Klikk på **Opprett Datakilde**, og deretter på **Test** i raden. OneUptime kobler til med opplysningene du har oppgitt, og forteller om det fungerte, eller hva som gikk galt.
 :::
 
-For å endre en datakilde senere åpner du den fra listen. **Rediger** på **Data Source Details** endrer alt unntatt hemmelighetene; **Oppdater påloggingsinformasjon** erstatter passordet, tokenet eller headerne og lar feltene du lar stå tomme, være som de var; **Test** sjekker den på nytt.
+For å endre en datakilde senere åpner du den fra listen. **Rediger** på **Data Source Details** endrer alt unntatt hemmelighetene; **Oppdater påloggingsinformasjon** erstatter passordet, tokenet eller headerne og lar feltene du lar stå tomme, være som de var; **Test** sjekker den på nytt. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres typen, URL-en eller databasens vert eller port, må den oppgis på nytt.
 
 ## Bruk den i en widget
 

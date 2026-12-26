@@ -253,7 +253,7 @@ Den gemmes som en informativ hændelse, `oneuptime-probe-traffic`, der navngiver
 
 ### Forbind et sikkerhedsprodukt
 
-**Forbindelser** henter data fra et sikkerhedsprodukt for dig og importerer dets nye poster som sikkerhedsbegivenheder. En forbindelse indeholder produktets indstillinger og en krypteret legitimation; en worker henter fra den med det interval, du angiver, og springer poster over, som den allerede har importeret.
+**Forbindelser** henter data fra et sikkerhedsprodukt for dig og importerer dets nye poster som sikkerhedsbegivenheder. En forbindelse indeholder produktets indstillinger og en krypteret legitimation; en worker henter fra den med det interval, du angiver, og springer poster over, som den allerede har importeret. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres serveren, regionen eller lejeren, skal den indtastes igen.
 
 | Produkt | Importerer | Opsætningsvejledning |
 | --- | --- | --- |

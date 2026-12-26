@@ -69,7 +69,7 @@ Usa **Invia SMS di prova** e **Fai una chiamata di prova** nella pagina per veri
 
 ### Sostituzioni per progetto
 
-I progetti possono utilizzare le proprie credenziali per i provider SMS o vocali senza influire sugli altri progetti sullo stesso server. Apri **Impostazioni del progetto > Notifiche > Canali di notifica**, aggiungi una configurazione del provider e imposta **Usa per** su **Solo SMS**, **Solo chiamate** o **Chiamate e SMS**.
+I progetti possono utilizzare le proprie credenziali per i provider SMS o vocali senza influire sugli altri progetti sullo stesso server. Apri **Impostazioni del progetto > Notifiche > Canali di notifica**, aggiungi una configurazione del provider e imposta **Usa per** su **Solo SMS**, **Solo chiamate** o **Chiamate e SMS**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ## Sostituzioni tramite variabili d'ambiente e Helm
 

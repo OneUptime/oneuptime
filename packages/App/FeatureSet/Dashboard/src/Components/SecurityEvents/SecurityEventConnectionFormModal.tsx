@@ -32,6 +32,7 @@ import Field, {
 } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -57,6 +58,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 
 export const PROVIDER_STEP_ID: string = "provider";
 export const CONNECTION_STEP_ID: string = "connection";
@@ -443,6 +445,28 @@ function withoutRemovedSecrets(secrets: JSONObject): JSONObject {
 }
 
 /*
+ * Whether the form reads another address than the saved connection does: its
+ * credentials are asked for again there.
+ */
+export function isConnectionMoved(data: {
+  values: JSONObject;
+  connection?: SecurityEventConnection | undefined;
+}): boolean {
+  if (!data.connection?.id) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "SecurityEventConnection",
+    saved: data.connection.config || {},
+    changed: readSecurityEventConnectionForm(
+      data.values,
+      data.connection.provider,
+    ).config,
+  });
+}
+
+/*
  * The body for POST /security-event-connection/test. Unsaved settings on
  * create; on edit the connection id plus the edits, so blank secrets keep
  * the stored values and a secret sent as null is tested as removed (the API
@@ -601,11 +625,13 @@ export function connectionTestNeedsSecretsMessage(
 /*
  * Why "Test these settings" cannot run yet, or undefined when it can. A saved
  * connection is tested with its stored secrets, so a blank input there is
- * never missing.
+ * missing only at another address.
  */
 export function connectionTestDisabledReason(data: {
   values: JSONObject;
   connection?: SecurityEventConnection | undefined;
+  // The form holds the credentials alone, so the address is the saved one.
+  credentialsOnly?: boolean | undefined;
   // With one, the reason is in the reader's language.
   translator?: Translator | undefined;
 }): string | undefined {
@@ -620,7 +646,10 @@ export function connectionTestDisabledReason(data: {
       : CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE;
   }
 
-  if (data.connection?.id) {
+  if (
+    data.connection?.id &&
+    (data.credentialsOnly || !isConnectionMoved(data))
+  ) {
     return undefined;
   }
 
@@ -764,6 +793,7 @@ const InlineSettingsTest: FunctionComponent<InlineSettingsTestProps> = (
       disabledReason={connectionTestDisabledReason({
         values: props.values,
         connection: props.connection,
+        credentialsOnly: props.credentialsOnly,
         translator,
       })}
       settingsKey={settingsKey}
@@ -1063,28 +1093,18 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
 
     definition.secretFields.forEach(
       (field: ConnectorField, index: number): void => {
-        fields.push({
+        const asked: Field<JSONObject> = {
           field: { [secretFieldName(definition.provider, field.key)]: true },
           title: field.title,
-          description: isEditing
-            ? translator.translateTemplate(
-                "{{description}} Leave blank to keep the stored value.",
-                { description: translatableTerm(field.description) },
-              )
-            : field.description,
+          description: field.description,
           stepId: CREDENTIALS_STEP_ID,
           fieldType: secretFieldTypeFor(field),
           ...(field.isAdvanced
             ? { collapsibleSection: credentialsAdvancedSection }
             : {}),
           ...(field.type === "pem" ? { disableSpellCheck: true } : {}),
-          // Stored secrets can never be read back, so editing never requires them.
-          required: isEditing ? false : field.required,
-          ...(isEditing
-            ? { placeholder: translationKey("Unchanged") }
-            : field.placeholder
-              ? { placeholder: field.placeholder }
-              : {}),
+          required: field.required,
+          ...(field.placeholder ? { placeholder: field.placeholder } : {}),
           showIf: isSelected(definition),
           ...(index === 0
             ? {
@@ -1105,7 +1125,44 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
                 },
               }
             : {}),
-        });
+        };
+
+        // Stored secrets can never be read back: blank keeps one.
+        const kept: Field<JSONObject> = {
+          ...asked,
+          description: translator.translateTemplate(
+            "{{description}} Leave blank to keep the stored value.",
+            { description: translatableTerm(field.description) },
+          ),
+          required: false,
+          placeholder: translationKey("Unchanged"),
+        };
+
+        if (!isEditing) {
+          fields.push(asked);
+        } else if (credentialsOnly) {
+          fields.push(kept);
+        } else {
+          fields.push(
+            ...credentialOnEdit<JSONObject>({
+              kept,
+              asked,
+              isMoved: (values: FormValues<JSONObject>): boolean => {
+                return isConnectionMoved({
+                  values: values as JSONObject,
+                  connection: props.connection,
+                });
+              },
+              isRemoved: (values: FormValues<JSONObject>): boolean => {
+                return (
+                  (values as JSONObject)[
+                    removeSecretFieldName(definition.provider, field.key)
+                  ] === true
+                );
+              },
+            }),
+          );
+        }
 
         /*
          * Only an optional secret can be removed: deleting a required one

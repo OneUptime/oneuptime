@@ -79,7 +79,7 @@ Binnen een minuut of twee toont de rij van de feed **Laatst opgevraagd**, en **S
 | **Ernst van incident** | Zoals **Ernst van waarschuwing**, voor incidenten. |
 | **Detection Finding schrijven bij overeenkomst** | Standaard aan: elke match schrijft een bevinding in de gebeurtenisstroom. |
 
-De tokens, sleutels en wachtwoorden van een feed worden versleuteld en na het opslaan nooit meer getoond. Om ze te wijzigen, kies je **Inloggegevens bijwerken** in de rij van de feed en daarna **Bearer-token**, **Gebruikersnaam en wachtwoord** of **Niet aanmelden**, dat wist wat is opgeslagen: je keuze vervangt de aanmelding van de feed, dus het opslaan van een token wist een opgeslagen wachtwoord, en omgekeerd. Een lijst biedt geen token. Bij een CrowdSec-feed vraagt **Inloggegevens bijwerken** alleen om een nieuwe **Bouncer-API-sleutel**, en zijn volgende ophaalronde leest elke beslissing opnieuw.
+De tokens, sleutels en wachtwoorden van een feed worden versleuteld en na het opslaan nooit meer getoond. Om ze te wijzigen, kies je **Inloggegevens bijwerken** in de rij van de feed en daarna **Bearer-token**, **Gebruikersnaam en wachtwoord** of **Niet aanmelden**, dat wist wat is opgeslagen: je keuze vervangt de aanmelding van de feed, dus het opslaan van een token wist een opgeslagen wachtwoord, en omgekeerd. Een lijst biedt geen token. Bij een CrowdSec-feed vraagt **Inloggegevens bijwerken** alleen om een nieuwe **Bouncer-API-sleutel**, en zijn volgende ophaalronde leest elke beslissing opnieuw. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Hoe een feed wordt opgehaald
 

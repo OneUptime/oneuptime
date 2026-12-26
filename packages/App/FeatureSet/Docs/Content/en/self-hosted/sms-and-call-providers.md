@@ -69,7 +69,7 @@ Use **Send Test SMS** and **Make Test Call** on the page to confirm end-to-end d
 
 ### Per-Project Overrides
 
-Projects can bring their own SMS or voice provider credentials without affecting other projects on the same server. Open **Project Settings > Notifications > Notification Channels**, add a provider configuration, and assign **Use For** to **SMS Only**, **Calls Only**, or **Calls and SMS**.
+Projects can bring their own SMS or voice provider credentials without affecting other projects on the same server. Open **Project Settings > Notifications > Notification Channels**, add a provider configuration, and assign **Use For** to **SMS Only**, **Calls Only**, or **Calls and SMS**. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ## Environment and Helm Overrides
 

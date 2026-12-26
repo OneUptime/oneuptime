@@ -105,7 +105,7 @@ The real impact of bad data is the dashboard someone opens. Under **BI Dashboard
 
 Hightouch and Census are reverse ETL tools: a sync that copies a table into a CRM depends on that table as a dashboard does, so it is read the same way and named on the table's alerts.
 
-Only dashboards' names and links, the tables they query, and for Power BI who opens them and how their refreshes went, are read: never their data.
+Only dashboards' names and links, the tables they query, and for Power BI who opens them and how their refreshes went, are read: never their data. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Views and refreshes in Power BI
 

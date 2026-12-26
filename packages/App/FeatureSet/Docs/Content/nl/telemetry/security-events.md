@@ -253,7 +253,7 @@ Het wordt bewaard als informatieve gebeurtenis, `oneuptime-probe-traffic`, die d
 
 ### Een beveiligingsproduct koppelen
 
-**Verbindingen** bevraagt een beveiligingsproduct voor je en importeert zijn nieuwe records als beveiligingsgebeurtenissen. Een verbinding bevat de instellingen van het product en een versleutelde referentie; een worker bevraagt haar met het interval dat je instelt en slaat records over die hij al importeerde.
+**Verbindingen** bevraagt een beveiligingsproduct voor je en importeert zijn nieuwe records als beveiligingsgebeurtenissen. Een verbinding bevat de instellingen van het product en een versleutelde referentie; een worker bevraagt haar met het interval dat je instelt en slaat records over die hij al importeerde. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de server, de regio of de tenant wordt er opnieuw om gevraagd.
 
 | Product | Importeert | Installatiegids |
 | --- | --- | --- |

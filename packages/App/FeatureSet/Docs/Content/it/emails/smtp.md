@@ -57,7 +57,7 @@ Nel passaggio **Mittente**, inserisci l'**Email mittente** e il **Nome mittente*
 
 ### Salvare e inviare un'e-mail di prova
 
-Salva la configurazione. Una volta salvata una configurazione di progetto, **Invia e-mail di prova** sulla sua riga verifica che funzioni. Serve l'autorizzazione ad aggiungere configurazioni SMTP: **Proprietario del progetto**, **Amministratore del progetto**, oppure **Create SMTP Config** e **Read SMTP Config** in un ruolo personalizzato. Su OneUptime Cloud serve anche il piano **Growth**, come per aggiungere una configurazione. Per chiunque altro il pulsante è bloccato, e il suo tooltip dice cosa serve.
+Salva la configurazione. Una volta salvata una configurazione di progetto, **Invia e-mail di prova** sulla sua riga verifica che funzioni. Serve l'autorizzazione ad aggiungere configurazioni SMTP: **Proprietario del progetto**, **Amministratore del progetto**, oppure **Create SMTP Config** e **Read SMTP Config** in un ruolo personalizzato. Su OneUptime Cloud serve anche il piano **Growth**, come per aggiungere una configurazione. Per chiunque altro il pulsante è bloccato, e il suo tooltip dice cosa serve. Le credenziali salvate della configurazione di un progetto vengono inviate solo al server per cui sono state inserite: cambiare il nome host, la porta o l'URL del token le richiede di nuovo.
 
 La prova chiede un indirizzo **E-mail** a cui inviare, inizialmente il tuo. Controlla che il messaggio arrivi.
 :::

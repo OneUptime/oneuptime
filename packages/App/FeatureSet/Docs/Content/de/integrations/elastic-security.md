@@ -154,7 +154,7 @@ OneUptime kann das, was es findet, auch an Elasticsearch senden, als Dokumente i
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Elastic Security unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Elasticsearch-URL** ein, den Elasticsearch-Endpunkt des Deployments und nicht den von Kibana, und fügen Sie den Schlüssel in **API-Schlüssel** ein. **Datenstrom** ist optional: Bleibt er leer, gehen die Dokumente nach `logs-oneuptime.security-default`, den Elasticsearch beim ersten Schreiben anlegt.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Elastic Security unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Elasticsearch-URL** ein, den Elasticsearch-Endpunkt des Deployments und nicht den von Kibana, und fügen Sie den Schlüssel in **API-Schlüssel** ein. **Datenstrom** ist optional: Bleibt er leer, gehen die Dokumente nach `logs-oneuptime.security-default`, den Elasticsearch beim ersten Schreiben anlegt. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden und das Senden starten
 
