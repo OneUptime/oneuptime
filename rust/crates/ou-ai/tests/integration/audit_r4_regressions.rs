@@ -1471,6 +1471,7 @@ async fn a4_t8_09_scrub_data_security_finding_enforces_scrub_impact_guard() -> T
     );
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props: owner_props,
         service: Arc::clone(&pg_service),
         pool: pool.clone(),

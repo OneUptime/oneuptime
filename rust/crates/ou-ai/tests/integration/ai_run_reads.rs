@@ -37,7 +37,7 @@ const SECRET: &str = concat!("ai-", "run-", "reads-", "secret");
 /// The longest one request may take before the test gives up on it.
 const ASK_BOUND: Duration = Duration::from_secs(60);
 
-fn api_on(pool: &PgPool) -> TestResult<Router> {
+pub(crate) fn api_on(pool: &PgPool) -> TestResult<Router> {
     let mut hooks = PgHookRegistry::new();
     ou_ai::hooks::register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
     let settings = PgAuthSettings {
@@ -67,12 +67,12 @@ fn api_on(pool: &PgPool) -> TestResult<Router> {
 }
 
 /// Rows written as Node writes them.
-struct Rows<'a> {
-    pool: &'a PgPool,
+pub(crate) struct Rows<'a> {
+    pub(crate) pool: &'a PgPool,
 }
 
 impl Rows<'_> {
-    async fn project(&self) -> TestResult<Uuid> {
+    pub(crate) async fn project(&self) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
@@ -84,7 +84,7 @@ impl Rows<'_> {
         Ok(id)
     }
 
-    async fn person(&self, is_master_admin: bool) -> TestResult<Uuid> {
+    pub(crate) async fn person(&self, is_master_admin: bool) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin")
@@ -100,7 +100,7 @@ impl Rows<'_> {
     }
 
     /// `user`, on a team of `project` of their own that is given `permission`.
-    async fn member(&self, project: Uuid, user: Uuid, permission: &str) -> TestResult {
+    pub(crate) async fn member(&self, project: Uuid, user: Uuid, permission: &str) -> TestResult {
         let team = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Team', $3)"#,
@@ -133,7 +133,7 @@ impl Rows<'_> {
         Ok(())
     }
 
-    async fn signed_in(&self, user: Uuid, is_master_admin: bool) -> TestResult<String> {
+    pub(crate) async fn signed_in(&self, user: Uuid, is_master_admin: bool) -> TestResult<String> {
         let session = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
@@ -163,7 +163,7 @@ impl Rows<'_> {
     }
 
     /// An incident of `project`, private or not, owned by `owner`.
-    async fn incident(
+    pub(crate) async fn incident(
         &self,
         project: Uuid,
         is_private: bool,
@@ -273,7 +273,7 @@ impl Rows<'_> {
     }
 }
 
-async fn ask(
+pub(crate) async fn ask(
     api: &Router,
     method: Method,
     uri: &str,
@@ -304,7 +304,7 @@ async fn ask(
 }
 
 /// The ids a list answered, sorted.
-fn listed(body: &Value) -> Vec<String> {
+pub(crate) fn listed(body: &Value) -> Vec<String> {
     let mut ids: Vec<String> = body["data"]
         .as_array()
         .map(|rows| {

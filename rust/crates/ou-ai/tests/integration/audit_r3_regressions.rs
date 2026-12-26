@@ -1180,6 +1180,7 @@ async fn r3_t5_04_fix_data_security_issue_with_ai_runs_code_task_gate_and_enqueu
     // 1. Without code_tasks wired, OperationalAction fails closed — zero bare AIRun rows created!
     let unwired_ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props: owner_props.clone(),
         service: Arc::clone(&db),
         pool: pool.clone(),

@@ -62,6 +62,9 @@ use words::{CardWords, Sentence};
 pub struct SetupActionContext {
     /// The project the request is for.
     pub project_id: Uuid,
+    /// The conversation it is asked for in (`ToolContext.conversationId`); none outside Ask
+    /// AI's chat.
+    pub conversation: Option<ConversationSoFar>,
     /// The person, as the request authenticated them, pinned to the project.
     pub props: InteractionProps,
     /// The app's service, its hooks registered: every read and create as the person.
@@ -94,6 +97,18 @@ pub struct SetupActionContext {
     /// The projects' AI service, which an investigation is started for; none while the server
     /// has none.
     pub project_llm: Option<Arc<dyn ProjectLlm>>,
+}
+
+/// The conversation an action is asked for in, with what the answer being written has read and
+/// shown so far. What its earlier answers did is on their messages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConversationSoFar {
+    /// The conversation.
+    pub id: Uuid,
+    /// What the answer cites.
+    pub citations: Vec<Value>,
+    /// The lists and cards it shows.
+    pub widgets: Vec<Value>,
 }
 
 impl std::fmt::Debug for SetupActionContext {

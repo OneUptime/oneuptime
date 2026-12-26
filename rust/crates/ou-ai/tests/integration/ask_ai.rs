@@ -4,6 +4,7 @@
 //! service (`ProjectLlm`) with the provider asked for, never the server's static provider.
 
 mod mcp_changes;
+mod pull_requests;
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;

@@ -349,6 +349,44 @@ impl AskAiStore {
         }))
     }
 
+    /// The incident and the alert under whose investigation a conversation is asked: none for a
+    /// conversation of one person's.
+    pub(crate) async fn thread_subject(
+        &self,
+        id: Uuid,
+    ) -> Result<(Option<Uuid>, Option<Uuid>), DbError> {
+        sqlx::query_as(r#"SELECT "incidentId", "alertId" FROM "AIConversation" WHERE "_id" = $1"#)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AIConversation"))
+    }
+
+    /// What the newest `limit` messages of a conversation cite, and the lists and cards they
+    /// show.
+    pub(crate) async fn citations_and_widgets(
+        &self,
+        conversation_id: Uuid,
+        limit: i64,
+    ) -> Result<(Vec<Value>, Vec<Value>), DbError> {
+        let messages: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "citations", "widgets" FROM "AIConversationMessage"
+               WHERE "conversationId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC, "_id" DESC
+               LIMIT $2"#,
+        )
+        .bind(conversation_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        let (citations, widgets): (Vec<_>, Vec<_>) = messages
+            .into_iter()
+            .map(|(citations, widgets)| (list_of(citations), list_of(widgets)))
+            .unzip();
+        Ok((citations.concat(), widgets.concat()))
+    }
+
     /// A new conversation of `user_id`'s, made by `creator`, titled and set as its first message
     /// asks.
     pub async fn create_conversation(

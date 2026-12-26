@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::ask_ai::carried_records::CarriedRecords;
 use crate::record_actions::record_action;
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
@@ -67,6 +68,8 @@ pub struct PgClickHouseToolExecutor {
     pub(super) clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     pub(super) caller: ToolCallerContext,
     pub(super) timeout: Duration,
+    /// The incidents and alerts a pull request it opens carries, which its record names.
+    pub(super) carried_records: CarriedRecords,
     /// What the tools that set things up create records with.
     pub(super) writer: Option<ToolRecordWriter>,
     /// The resources whose telemetry the person the tools run for may read, by telemetry
@@ -190,6 +193,7 @@ impl PgClickHouseToolExecutor {
             clickhouse,
             caller,
             timeout: TOOL_EXECUTION_TIMEOUT,
+            carried_records: CarriedRecords::default(),
             writer: None,
             telemetry_scopes: None,
             cloud_live_reader: None,
@@ -462,6 +466,14 @@ impl PgClickHouseToolExecutor {
         enterprise_features: Option<Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>>,
     ) -> Self {
         self.enterprise_features = enterprise_features;
+        self
+    }
+
+    /// A pull request it opens carries `records`: only people who may read each of them read
+    /// what OneUptime keeps of it.
+    #[must_use]
+    pub(crate) fn with_carried_records(mut self, records: CarriedRecords) -> Self {
+        self.carried_records = records;
         self
     }
 

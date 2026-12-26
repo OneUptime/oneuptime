@@ -92,6 +92,7 @@ async fn operational_actions_always_ask_rules_prepare_check_and_execute_error_pa
     root_props.tenant_id = Some(project_id.to_string());
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props: root_props,
         service: Arc::clone(&service),
         pool: pool.clone(),
