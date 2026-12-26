@@ -10,6 +10,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::last_checks::TIMES_OF_LAST_CHECKS;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -416,7 +417,8 @@ pub async fn read_monitor_log_retention_days(pool: &PgPool) -> i64 {
 }
 
 /// Persists a probe's latest check response into `"MonitorProbe"."lastMonitoringLog"`
-/// keyed by `step_id`, updates `"lastPingAt"`, and records the check time in `"lastCheckTimes"`.
+/// keyed by `step_id`, updates `"lastPingAt"`, and keeps when it was checked and how long the
+/// answer took in `"lastCheckTimes"`, for the Monitors list (`ou_db_pg::last_checks`).
 ///
 /// It is kept as the probe sent it, for a monitor that keeps no response content too: what the
 /// probes agree on is judged from it again. People read it as the monitor's logs would keep it
@@ -440,32 +442,33 @@ pub async fn persist_probe_last_monitoring_log(
     } else {
         step_id
     };
-    let check_time_val = Value::String(now.to_rfc3339());
-    sqlx::query(
+    let check_times = json!({
+        "monitoredAt": stored_check.get("monitoredAt"),
+        "responseTimeInMs": stored_check.get("responseTimeInMs"),
+    });
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "MonitorProbe"
            SET "lastMonitoringLog" = jsonb_set(
-                   COALESCE("lastMonitoringLog", '{}'::jsonb),
+                   COALESCE("lastMonitoringLog", '{{}}'::jsonb),
                    ARRAY[$3::text],
                    $4::jsonb,
                    true
                ),
-               "lastCheckTimes" = jsonb_set(
-                   COALESCE("lastCheckTimes", '{}'::jsonb),
-                   ARRAY[$3::text],
-                   $5::jsonb,
-                   true
-               ),
+               "lastCheckTimes" = CASE
+                   WHEN jsonb_typeof("lastCheckTimes") = 'object' THEN "lastCheckTimes"
+                   ELSE COALESCE({TIMES_OF_LAST_CHECKS}, '{{}}'::jsonb)
+               END || jsonb_build_object($3::text, $5::jsonb),
                "lastPingAt" = $6,
                "updatedAt" = CURRENT_TIMESTAMP
            WHERE "monitorId" = $1
              AND "probeId" = $2
-             AND "deletedAt" IS NULL"#,
-    )
+             AND "deletedAt" IS NULL"#
+    )))
     .bind(monitor_id)
     .bind(probe_id)
     .bind(step_key)
     .bind(stored_check)
-    .bind(check_time_val)
+    .bind(check_times)
     .bind(now)
     .execute(pool)
     .await?;
