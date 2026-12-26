@@ -165,6 +165,24 @@ impl ComponentDescriptor {
     pub fn takes_empty_values(&self, arg_id: &str) -> bool {
         self.table_name.is_none() && self.empty_value_argument_ids.iter().any(|id| id == arg_id)
     }
+
+    /// Whether the step reads the text of `arg_id` as JSON itself, where a list or an object is
+    /// written in it. The arguments in `json_argument_ids` are read before the step gets them.
+    /// `arguments` are the step's own.
+    pub(crate) fn reads_json_text(&self, arg_id: &str, arguments: &Map<String, Value>) -> bool {
+        match (self.id.as_str(), arg_id) {
+            // The headers of an API step, and the records of a Create Many step.
+            (_, "request-headers" | "json-array")
+            | ("for-each", "items")
+            | ("switch", "cases")
+            | ("text-to-json", "text") => true,
+            ("transform-data", "input") => {
+                let operation = arguments.get("operation").and_then(Value::as_str);
+                operation.is_some_and(|operation| operation.trim().eq_ignore_ascii_case("join"))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Result returned by executing one workflow component.

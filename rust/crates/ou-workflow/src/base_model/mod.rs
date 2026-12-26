@@ -1077,7 +1077,7 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
             false,
             &["json"],
         );
-        // Its JSON Array is a list of JSON, which Node does not fill in as JSON.
+        // Its JSON Array is a list of JSON, which the step reads itself.
         mk(
             "create-many",
             "Create Many",

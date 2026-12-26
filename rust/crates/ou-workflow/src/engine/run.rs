@@ -959,8 +959,11 @@ impl<'a> WorkflowRunState<'a> {
             let is_empty = |written: &str, path: &str| fields.is_empty(written, path);
             let takes_empty = step.desc.takes_empty_values(id);
             let mut empty = takes_empty.then(|| EmptyValueOptions::new(&is_empty));
-            let filled =
-                TemplateEngine::render_value(storage, written, is_json, empty.as_mut(), room);
+            let filled = if step.desc.reads_json_text(id, &step.node.arguments) {
+                TemplateEngine::render_json_text(storage, written, empty.as_mut(), room)
+            } else {
+                TemplateEngine::render_value(storage, written, is_json, empty.as_mut(), room)
+            };
             let empty = each_once(empty.into_iter().flat_map(|of| of.recorded_empty_paths));
             let empty = empty
                 .into_iter()
