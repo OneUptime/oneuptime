@@ -740,7 +740,7 @@ Een lifecycle-run rapporteert eens per 30 minuten, en een sjabloon leest meerder
 
 Stilte is geen herstel. Een oordeel ouder dan twee en een half interval wordt niet meer herhaald, en ook niets meer zodra de sonde stopt, zodat een open incident open blijft in plaats van als opgelost te gelden.
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+Zolang Keystone geen token uitgeeft, kan een controle de catalogus niet lezen, en juist die noemt de regio's en services van de cloud. `openstack_check_token_success` is dan 0 voor elke regio die de catalogus het laatst noemde of, als nog geen enkele controle een token heeft gehad, voor elke regio in de inventaris van de cloud. Zolang er geen regio bekend is, is het één reeks zonder `openstack.region.name`, die één incident opent. Een service die niet antwoordde, blijft op 0 staan en een certificaat blijft aftellen, dus wat ervoor open is, blijft open tot een controle weer een token heeft.
 
 ### Voortbouwen op deze reeksen
 
