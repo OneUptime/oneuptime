@@ -153,7 +153,7 @@ Un `200` con `{"text": "Success", "code": 0}` indica che l'evento è stato accet
 
 ### Cosa diventa un evento
 
-- **Un log**, con il suo `time` come timestamp. Un evento stringa diventa il corpo; per un evento oggetto, il corpo è `message`, `msg`, `log`, `line` o `text`, e gli altri campi sono attributi.
+- **Un log**, con il suo `time` come timestamp. Un evento stringa diventa il corpo; per un evento oggetto, il corpo è `message`, `msg`, `log`, `line` o `text`, e gli altri campi sono attributi. Una riga JSON di un container, che il driver Docker mette in `line` come oggetto, viene letta allo stesso modo: il suo messaggio è il corpo, il suo `level` è il livello del log, e gli altri campi sono attributi come `line.order`.
 - **I suoi metadati restano:** `host` è l'host, e `source`, `sourcetype` e `index` vengono mantenuti come `com.splunk.source`, `com.splunk.sourcetype` e `com.splunk.index`. `host`, `source`, `sourcetype` e `index` nella query string completano ciò che un evento omette.
 - **I suoi campi sono attributi.** Un campo `service.name` indica il servizio, e lo stesso fa il campo `service` di un log.
 - **Gli eventi di metrica** (`"event": "metric"`, con `metric_name` e `_value`, oppure campi `metric_name:<name>`) vengono salvati come metriche, mai come log.
