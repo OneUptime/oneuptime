@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime læser kun, og kun fra den adresse, du angiver.** Det kalder kun den OnCall-API-URL, du indsætter, højst én gang i sekundet, og holder sig dermed inden for Grafana OnCalls grænse på 300 forespørgsler pr. token på fem minutter. Når Grafana OnCall beder det om at sætte farten ned, venter det og prøver igen.
 - **Adressen kontrolleres før hver forespørgsel.** OneUptime kalder aldrig den maskine, det kører på, eller en metadatatjeneste i skyen, og følger aldrig en omdirigering. I OneUptime Cloud skal adressen desuden være offentlig og begynde med `https://`. Et selvhostet OneUptime kan også læse et Grafana OnCall på dit eget netværk, medmindre dets administrator har slået det fra, som beskrevet i [Private Network Access](/docs/self-hosted/private-network-access).
 - **Intet oprettes, før du starter importen.** Forhåndsvisningen viser for hvert element, om det er nyt, allerede findes i OneUptime (og bruges som det er), er overført af en tidligere import, eller hvorfor det ikke kan overføres.
-- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra Grafana OnCall-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i Grafana OnCall, og kun de nye oprettes.
+- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra Grafana OnCall-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i Grafana OnCall, og kun de nye oprettes. Det, som en tidligere import ikke kunne gøre færdigt, tilbydes igen, og importen tilføjer det, der mangler.
 
 ## Før du begynder
 

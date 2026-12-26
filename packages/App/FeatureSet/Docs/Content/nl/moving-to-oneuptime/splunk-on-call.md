@@ -21,7 +21,7 @@ flowchart TB
 - **De sleutel wordt één keer gebruikt.** Hij wordt samen met de API-ID versleuteld bewaard zolang OneUptime uw account uitleest en verwijderd zodra het uitlezen klaar is, of het nu gelukt is of niet. Hij wordt nooit meer getoond en nooit in een log geschreven.
 - **OneUptime leest alleen.** Het roept alleen de API van Splunk On-Call aan, `api.victorops.com`. Splunk On-Call beantwoordt elke soort verzoek hooguit twee keer per seconde, dus OneUptime houdt dat tempo aan, en als Splunk On-Call vraagt om het rustiger aan te doen, wacht het en probeert het opnieuw.
 - **Er wordt niets aangemaakt voordat u de import start.** Het voorbeeld laat voor elk item zien of het nieuw is, al in OneUptime staat (en wordt gebruikt zoals het is), door een eerdere import is overgenomen, of waarom het niet kan worden overgenomen.
-- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het Splunk On-Call-ID. Voer de import opnieuw uit nadat u in Splunk On-Call personen of rotaties hebt toegevoegd, en alleen de nieuwe worden aangemaakt.
+- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het Splunk On-Call-ID. Voer de import opnieuw uit nadat u in Splunk On-Call personen of rotaties hebt toegevoegd, en alleen de nieuwe worden aangemaakt. Wat een eerdere import niet kon afmaken, wordt opnieuw aangeboden, en de import voegt toe wat ontbreekt.
 
 ## Voordat u begint
 

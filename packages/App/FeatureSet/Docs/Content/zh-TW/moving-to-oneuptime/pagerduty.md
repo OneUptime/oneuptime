@@ -21,7 +21,7 @@ flowchart TB
 - **金鑰只使用一次。** OneUptime 讀取你的帳戶期間，金鑰會加密保存；讀取一結束，無論成功與否，金鑰都會立即刪除。它不會再次顯示，也不會寫入任何記錄檔。
 - **OneUptime 只讀取。** 它只呼叫 PagerDuty 自己的 REST API：`api.pagerduty.com`，歐洲帳戶則是 `api.eu.pagerduty.com`。當 PagerDuty 要求放慢速度時，它會等待後再試。
 - **在你開始匯入之前，不會建立任何內容。** 預覽會為每一項顯示：它是新的、已在 OneUptime 中（並按原樣使用）、已由先前的匯入帶入，或者無法匯入的原因。
-- **再次執行絕不會重複建立。** OneUptime 會依 PagerDuty ID 記住每次匯入帶入的內容。在 PagerDuty 中新增人員或排程後再次執行，只會建立新的內容。
+- **再次執行絕不會重複建立。** OneUptime 會依 PagerDuty ID 記住每次匯入帶入的內容。在 PagerDuty 中新增人員或排程後再次執行，只會建立新的內容。先前的匯入未能完成的內容會再次提供，匯入會補上缺少的部分。
 
 ## 開始之前
 

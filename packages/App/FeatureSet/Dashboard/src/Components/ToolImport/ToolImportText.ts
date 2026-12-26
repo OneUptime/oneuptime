@@ -20,6 +20,7 @@ import {
   ToolImportAction,
   ToolImportItemSummary,
   ToolImportOutcome,
+  ToolImportPlanItem,
 } from "Common/Types/ToolImport/ToolImportPlan";
 import ToolImportResourceKind, {
   isToolImportResourceKind,
@@ -162,6 +163,16 @@ export const TOOL_IMPORT_ACTION_LABELS: Record<ToolImportAction, string> = {
   [ToolImportAction.Skip]: translationKey("Not brought over"),
 };
 
+// The same on what an earlier import began and could not finish.
+export const TOOL_IMPORT_UNFINISHED_LABEL: string =
+  translationKey("Unfinished");
+
+export function getToolImportActionLabel(item: ToolImportPlanItem): string {
+  return item.action === ToolImportAction.Create && item.existingRecordId
+    ? TOOL_IMPORT_UNFINISHED_LABEL
+    : TOOL_IMPORT_ACTION_LABELS[item.action];
+}
+
 /*
  * The badge on an item in the report. "Created" is the import outcome's
  * own key (ImportResultWords), never the date column's "Created"; the
@@ -267,6 +278,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   [ToolImportNoteCode.AlreadyImported]: translationKey(
     "An earlier import brought this over.",
   ),
+  [ToolImportNoteCode.UnfinishedStays]: translationKey(
+    "An earlier import could not finish this. Check it in OneUptime.",
+  ),
   [ToolImportNoteCode.StateMatchedToCreated]: translationKey(
     "OneUptime starts every incident in {{state}}.",
   ),
@@ -278,6 +292,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   ),
   [ToolImportNoteCode.ImportedBeforeDeletedSince]: translationKey(
     "An earlier import brought this over and it was deleted since, so it will be created again.",
+  ),
+  [ToolImportNoteCode.UnfinishedIsCompleted]: translationKey(
+    "An earlier import could not finish this, so this import adds what is missing.",
   ),
   [ToolImportNoteCode.TurnedOffInSource]: translationKey(
     "It is turned off in {{tool}}, so it starts unticked.",
@@ -407,6 +424,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   ),
   [ToolImportNoteCode.ScheduleLeftOut]: translationKey(
     "The schedule {{name}} is not being brought over, so it is left out.",
+  ),
+  [ToolImportNoteCode.ScheduleUnfinished]: translationKey(
+    "The schedule {{name}} is not finished, so pages may reach nobody at times. Check it in OneUptime, or run the import again.",
   ),
   [ToolImportNoteCode.CustomFieldOptionsTrimmed]: translationKey(
     "Only its first {{count}} options come over.",

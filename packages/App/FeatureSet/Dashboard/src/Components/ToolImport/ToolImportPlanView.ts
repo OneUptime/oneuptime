@@ -172,7 +172,7 @@ export function getLeftOutReferences(data: {
     seen.add(key);
 
     const isLeftOut: boolean = referenced.isSelectable
-      ? !data.selection.has(key)
+      ? !data.selection.has(key) && !referenced.existingRecordId
       : referenced.action === ToolImportAction.Skip;
 
     if (isLeftOut) {

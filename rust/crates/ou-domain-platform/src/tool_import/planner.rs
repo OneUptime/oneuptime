@@ -84,6 +84,8 @@ pub struct ProjectState {
     pub subscriber_emails_by_status_page_id: HashMap<String, HashSet<String>>,
     /// The names of each on-call schedule's layers, by the schedule's id.
     pub layer_names_by_schedule_id: HashMap<String, Vec<String>>,
+    /// The ids of the on-call schedules each on-call policy pages, by the policy's id.
+    pub schedule_ids_by_policy_id: HashMap<String, HashSet<String>>,
 }
 
 /// How many more of a kind the project's plan has room for, and its limit
@@ -173,6 +175,14 @@ pub fn normalize_import_name(name: &str) -> String {
         .join(" ")
         .to_lowercase()
 }
+
+/// Kinds with parts that an import goes on with where an earlier one stopped.
+const FINISHED_KINDS: [Kind; 4] = [
+    Kind::Team,
+    Kind::Service,
+    Kind::OnCallSchedule,
+    Kind::OnCallPolicy,
+];
 
 /// Kinds where the project may hold only one record of a name.
 const UNIQUE_NAME_KINDS: [Kind; 5] = [
@@ -836,6 +846,85 @@ impl PlanBuilder<'_> {
             .find(|record| record.kind == kind && record.source_id == source_id)
     }
 
+    /// All that earlier imports made of one item: a schedule may have become several.
+    fn all_previous(&self, kind: Kind, source_id: &str) -> Vec<&PreviousRecord> {
+        let key = group_source_id_key(source_id);
+        self.state
+            .previous_records
+            .iter()
+            .filter(|record| {
+                record.kind == kind
+                    && group_source_id_key(&record.source_id) == key
+                    && is_group_source_id_of(&record.source_id, source_id)
+            })
+            .collect()
+    }
+
+    /// Whether an earlier import could not finish an item that is there: a part
+    /// of it is unfinished or was never made, or it is a policy without the
+    /// schedule that was unfinished then.
+    fn is_unfinished(&self, item: &ToolImportPlanItem) -> bool {
+        if !FINISHED_KINDS.contains(&item.kind) {
+            return false;
+        }
+        let previous = self.all_previous(item.kind, &item.source_id);
+        let is_part_unfinished = previous
+            .iter()
+            .any(|record| record.still_exists && !record.is_complete);
+        is_part_unfinished
+            || item.summary.schedule_count.unwrap_or(1) > previous.len()
+            || self.lacks_a_schedule(item)
+    }
+
+    /// Whether a policy that is there does not page a schedule that it pages in
+    /// the tool and that this import goes on with, or not all it will be then.
+    fn lacks_a_schedule(&self, policy: &ToolImportPlanItem) -> bool {
+        if policy.kind != Kind::OnCallPolicy {
+            return false;
+        }
+        let paged = policy
+            .existing_record_id
+            .as_ref()
+            .and_then(|id| self.state.schedule_ids_by_policy_id.get(id));
+        self.items
+            .iter()
+            .filter(|item| {
+                item.kind == Kind::OnCallSchedule
+                    && item.action == ToolImportAction::Create
+                    && policy.references.contains(&item.key)
+            })
+            .any(|schedule| {
+                let Some(first) = &schedule.existing_record_id else {
+                    return false;
+                };
+                let others = schedule.additional_record_ids.iter().flatten();
+                let is_paged = std::iter::once(first)
+                    .chain(others)
+                    .any(|id| paged.is_some_and(|paged| paged.contains(id)));
+                let made = self.all_previous(schedule.kind, &schedule.source_id).len();
+                !is_paged || schedule.summary.schedule_count.unwrap_or(1) > made
+            })
+    }
+
+    /// An item that is there from an earlier import: used as it is, or gone on
+    /// with when that import could not finish it.
+    fn plan_what_is_there(&self, item: &mut ToolImportPlanItem) {
+        item.action = ToolImportAction::AlreadyImported;
+        if !self.is_unfinished(item) {
+            item.reason = Some(note(NoteCode::AlreadyImported));
+            return;
+        }
+        if let Some(refusal) = self.access.create_refusals.get(&item.kind) {
+            item.reason = Some(note(NoteCode::UnfinishedStays));
+            item.notes.push(refusal.clone());
+            return;
+        }
+        item.action = ToolImportAction::Create;
+        item.is_selectable = true;
+        item.is_selected_by_default = true;
+        item.notes.push(note(NoteCode::UnfinishedIsCompleted));
+    }
+
     fn new_item(
         &self,
         kind: Kind,
@@ -1200,28 +1289,18 @@ impl PlanBuilder<'_> {
             data.references,
         );
         let index = self.items.len();
+        let mut others: Vec<String> = Vec::new();
         if let Some(previous) = self.previous(data.kind, data.source_id).cloned() {
+            others = self
+                .all_previous(data.kind, data.source_id)
+                .into_iter()
+                .filter(|record| record.still_exists && record.source_id != data.source_id)
+                .map(|record| record.record_id.clone())
+                .collect();
             if previous.still_exists {
-                item.action = ToolImportAction::AlreadyImported;
-                item.existing_record_id = Some(previous.record_id.clone());
-                item.reason = Some(note(NoteCode::AlreadyImported));
-                let key = group_source_id_key(data.source_id);
-                let others: Vec<String> = self
-                    .state
-                    .previous_records
-                    .iter()
-                    .filter(|record| {
-                        record.kind == data.kind
-                            && group_source_id_key(&record.source_id) == key
-                            && is_group_source_id_of(&record.source_id, data.source_id)
-                            && record.still_exists
-                            && record.source_id != data.source_id
-                    })
-                    .map(|record| record.record_id.clone())
-                    .collect();
-                if !others.is_empty() {
-                    item.additional_record_ids = Some(others);
-                }
+                item.existing_record_id = Some(previous.record_id);
+                item.additional_record_ids = (!others.is_empty()).then_some(others);
+                self.plan_what_is_there(&mut item);
                 self.items.push(item);
                 return index;
             }
@@ -1290,6 +1369,8 @@ impl PlanBuilder<'_> {
             .entry(data.kind)
             .or_default()
             .insert(planned_key, item.key.clone());
+        // What it became besides the one that was deleted stays, and is not made twice.
+        item.additional_record_ids = (!others.is_empty()).then_some(others);
         item.action = ToolImportAction::Create;
         item.is_selectable = true;
         item.is_selected_by_default = true;
@@ -2528,5 +2609,160 @@ mod tests {
         assert_eq!(said(2.0, &[(3.0, &["u1"])]), waits(2.0));
         // With nobody to page there is no first page.
         assert_eq!(said(0.0, &[(5.0, &["u2"]), (3.0, &["u2"])]), Vec::new());
+    }
+
+    // ---- What an earlier import could not finish.
+
+    /// What an earlier import made: its kind, its id in the tool, the record's id, and whether it
+    /// was finished.
+    type Made = (Kind, &'static str, &'static str, bool);
+
+    const TEAM: Made = (Kind::Team, "t1", "team", true);
+    /// The two schedules that "Platform" becomes.
+    const FIRST: Made = (Kind::OnCallSchedule, "s1", "one", true);
+    const SECOND: Made = (Kind::OnCallSchedule, "s1#2", "two", true);
+    const POLICY: Made = (Kind::OnCallPolicy, "p1", "policy", true);
+
+    fn unfinished((kind, source_id, record_id, _): Made) -> Made {
+        (kind, source_id, record_id, false)
+    }
+
+    /// The plan of a team, a schedule that becomes two, and a policy that pages it, in a project
+    /// where earlier imports made `made` and the policy pages the schedules `paged`.
+    fn planned_again(made: &[Made], paged: &[&str], access: &Access) -> ToolImportPlan {
+        let mut snapshot = steps_of_one_rotation(&[&["r-primary", "r-weekend"]]);
+        snapshot.teams.push(ImportedTeam {
+            source_id: "t1".into(),
+            name: "Ops".into(),
+            description: None,
+            member_source_ids: Vec::new(),
+            notes: Vec::new(),
+        });
+        let mut state = ProjectState::default();
+        for (kind, source_id, record_id, is_complete) in made {
+            state.previous_records.push(PreviousRecord {
+                kind: *kind,
+                source_id: (*source_id).into(),
+                record_id: (*record_id).into(),
+                is_complete: *is_complete,
+                still_exists: true,
+            });
+        }
+        let paged = paged.iter().map(|id| (*id).to_string()).collect();
+        state
+            .schedule_ids_by_policy_id
+            .insert("policy".into(), paged);
+        build_plan(&snapshot, &state, access)
+    }
+
+    #[test]
+    fn what_an_earlier_import_could_not_finish_is_offered_again() {
+        // Whether the import goes on with the team, the schedule and the policy.
+        let goes_on_with = |made: &[Made], paged: &[&str]| {
+            let plan = planned_again(made, paged, &Access::default());
+            [TEAM, FIRST, POLICY].map(|(kind, source_id, record_id, _)| {
+                let item = found(&plan, kind, source_id);
+                assert_eq!(item.existing_record_id.as_deref(), Some(record_id));
+                let is_offered = item.action == ToolImportAction::Create;
+                let says_so = item.notes.contains(&note(NoteCode::UnfinishedIsCompleted));
+                assert_eq!(says_so, is_offered);
+                assert_eq!(item.is_selectable, is_offered);
+                assert_eq!(item.is_selected_by_default, is_offered);
+                if !is_offered {
+                    assert_eq!(item.action, ToolImportAction::AlreadyImported);
+                    assert_eq!(item.reason, Some(note(NoteCode::AlreadyImported)));
+                }
+                is_offered
+            })
+        };
+        let both = ["one", "two"];
+        let (team, schedule) = ([true, false, false], [false, true, false]);
+        assert_eq!(
+            goes_on_with(&[TEAM, FIRST, SECOND, POLICY], &both),
+            [false; 3]
+        );
+        assert_eq!(
+            goes_on_with(&[unfinished(TEAM), FIRST, SECOND, POLICY], &both),
+            team
+        );
+        assert_eq!(
+            goes_on_with(&[TEAM, unfinished(FIRST), SECOND, POLICY], &both),
+            schedule
+        );
+        assert_eq!(
+            goes_on_with(&[TEAM, FIRST, unfinished(SECOND), POLICY], &both),
+            schedule
+        );
+        assert_eq!(
+            goes_on_with(&[TEAM, FIRST, SECOND, unfinished(POLICY)], &both),
+            [false, false, true]
+        );
+        // The second of the two was never made, so the policy cannot page it yet.
+        assert_eq!(
+            goes_on_with(&[TEAM, FIRST, POLICY], &["one"]),
+            [false, true, true]
+        );
+        // The policy came over without the schedule, which was unfinished then.
+        assert_eq!(
+            goes_on_with(&[TEAM, unfinished(FIRST), SECOND, POLICY], &[]),
+            [false, true, true]
+        );
+        // Somebody took a finished schedule off the policy: it stays off.
+        assert_eq!(
+            goes_on_with(&[TEAM, FIRST, SECOND, POLICY], &[]),
+            [false; 3]
+        );
+    }
+
+    #[test]
+    fn the_schedules_that_one_became_are_known_to_the_next_import() {
+        let made = [FIRST, unfinished(SECOND)];
+        let plan = planned_again(&made, &[], &Access::default());
+        let schedule = found(&plan, Kind::OnCallSchedule, "s1");
+        assert_eq!(schedule.existing_record_id.as_deref(), Some("one"));
+        assert_eq!(
+            schedule.additional_record_ids,
+            Some(vec!["two".to_string()])
+        );
+
+        // When the first was deleted since, the second is not made twice.
+        let mut state = ProjectState::default();
+        for ((kind, source_id, record_id, is_complete), still_exists) in
+            [(FIRST, false), (SECOND, true)]
+        {
+            state.previous_records.push(PreviousRecord {
+                kind,
+                source_id: source_id.into(),
+                record_id: record_id.into(),
+                is_complete,
+                still_exists,
+            });
+        }
+        let snapshot = steps_of_one_rotation(&[&["r-primary"]]);
+        let plan = build_plan(&snapshot, &state, &Access::default());
+        let schedule = found(&plan, Kind::OnCallSchedule, "s1");
+        assert_eq!(schedule.action, ToolImportAction::Create);
+        assert_eq!(schedule.existing_record_id, None);
+        assert_eq!(
+            schedule.additional_record_ids,
+            Some(vec!["two".to_string()])
+        );
+        assert!(schedule
+            .notes
+            .contains(&note(NoteCode::ImportedBeforeDeletedSince)));
+    }
+
+    #[test]
+    fn what_may_not_be_finished_stays_as_it_is_and_says_so() {
+        let refusal = note_with(NoteCode::NeedsPlan, [("plan", NoteValue::from("Growth"))]);
+        let mut access = Access::default();
+        access.create_refusals.insert(Kind::Team, refusal.clone());
+        let plan = planned_again(&[unfinished(TEAM)], &[], &access);
+        let team = found(&plan, Kind::Team, "t1");
+        assert_eq!(team.action, ToolImportAction::AlreadyImported);
+        assert_eq!(team.existing_record_id.as_deref(), Some("team"));
+        assert_eq!(team.reason, Some(note(NoteCode::UnfinishedStays)));
+        assert_eq!(team.notes, vec![refusal]);
+        assert!(!team.is_selectable && !team.is_selected_by_default);
     }
 }
