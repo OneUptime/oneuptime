@@ -21,7 +21,7 @@ use ou_testkit::TestPgDatabase;
 use scim::{service, Refreshed};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -316,6 +316,53 @@ impl Scene {
         .await?)
     }
 
+    /// The newest entry of the log `table`: how the request ended, what is said of it, and the
+    /// details.
+    async fn logged(&self, table: &str) -> TestResult<(String, String, Value)> {
+        let sql = format!(
+            r#"SELECT status, "statusMessage", "logBody" FROM "{table}"
+               WHERE "projectId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#
+        );
+        let (status, said, details): (String, String, String) =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(self.project)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok((status, said, serde_json::from_str(&details)?))
+    }
+
+    /// The steps the log has of these operations of a `PATCH` of `user`.
+    async fn steps_of(&self, user: Uuid, operations: Value) -> TestResult<Vec<String>> {
+        self.patched(user, operations).await?;
+        let (status, _, details) = self.logged("ProjectSCIMLog").await?;
+        assert_eq!(status, "Success");
+        Ok(steps(&details))
+    }
+
+    /// Turns a switch of the project's connection.
+    async fn switch(&self, column: &str, is_on: bool) -> TestResult {
+        let sql = format!(r#"UPDATE "ProjectSCIM" SET "{column}" = $2 WHERE _id = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(self.connection)
+            .bind(is_on)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Asks for an access token as a connection's client does.
+    async fn token(&self, form: String) -> TestResult<(StatusCode, Value)> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/scim/oauth/token")
+            .header("content-type", "application/x-www-form-urlencoded");
+        let answer = self.app.clone().oneshot(request.body(Body::from(form))?);
+        let answer = answer.await?;
+        let status = answer.status();
+        let bytes = answer.into_body().collect().await?.to_bytes();
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+
     fn was_refreshed(&self, user: Uuid) -> bool {
         let built = self.refreshed.0.lock();
         built.contains(&(user.to_string(), self.project.to_string()))
@@ -323,6 +370,18 @@ impl Scene {
 }
 
 type LogRow = (String, String, i32, String);
+
+/// What a request did, step by step, as the details of its entry in the log have it.
+fn steps(details: &Value) -> Vec<String> {
+    let steps = details["executionSteps"].as_array().into_iter().flatten();
+    let steps = steps.filter_map(Value::as_str);
+    steps.map(str::to_string).collect()
+}
+
+/// A `PATCH` that switches somebody on or off.
+fn switched(is_active: bool) -> Value {
+    json!([{ "op": "replace", "path": "active", "value": is_active }])
+}
 
 /// The hosted service, or a server of the Enterprise Edition in the days it runs without a license.
 fn licensed(is_hosted: bool) -> Arc<LicenseProvider> {
@@ -914,6 +973,588 @@ async fn the_log_has_every_request() -> TestResult {
         row("DeleteUser", "DELETE", 204, "ada@acme.test"),
     ];
     assert_eq!(log, expected);
+    Ok(())
+}
+
+/// The details of an entry say what was done to somebody and what was not: which teams they came
+/// into or left, and why they are still in one.
+#[tokio::test]
+async fn the_log_says_step_by_step_what_was_done_to_a_person() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (ops, help) = (
+        scene.team("Ops", false).await?,
+        scene.team("Help", false).await?,
+    );
+    scene.default_team(ops).await?;
+    scene.default_team(help).await?;
+    let ada = json!({ "userName": "ada@acme.test", "displayName": "Ada" });
+    let ada = scene.created(ada).await?;
+    let (status, said, details) = scene.logged("ProjectSCIMLog").await?;
+    assert_eq!(
+        (status.as_str(), said.as_str()),
+        ("Success", "User provisioned")
+    );
+    let expected = [
+        "The person signs in to OneUptime with ada@acme.test.",
+        r#"Added the user to the team "Help"."#,
+        r#"Added the user to the team "Ops"."#,
+    ];
+    assert_eq!(steps(&details), expected);
+    let who = json!({ "userId": ada, "email": "ada@acme.test", "name": "Ada", "active": true });
+    assert_eq!(details["userDetails"], who);
+
+    let nothing_new = "Nothing of what the identity provider sent of the user is new.";
+    let is_switched = "New in what the identity provider sent of the user: active.";
+    let out = [
+        r#"Took the user out of the team "Help"."#,
+        r#"Took the user out of the team "Ops"."#,
+    ];
+    assert_eq!(scene.steps_of(ada, json!([])).await?, [nothing_new]);
+    let left = scene.steps_of(ada, switched(false)).await?;
+    assert_eq!(left, [is_switched, out[0], out[1]]);
+    let again = scene.steps_of(ada, switched(false)).await?;
+    assert_eq!(
+        again,
+        [nothing_new, "There was no team to take the user out of."]
+    );
+    scene.join(ada, ops, true).await?;
+    let back = [
+        is_switched,
+        r#"Added the user to the team "Help"."#,
+        r#"The user is in the team "Ops" already."#,
+    ];
+    assert_eq!(scene.steps_of(ada, switched(true)).await?, back);
+
+    // A connection that removes nobody says that nobody was removed.
+    scene.switch("autoDeprovisionUsers", false).await?;
+    let kept = scene.steps_of(ada, switched(false)).await?;
+    let nobody =
+        "Auto-deprovisioning is off for this connection, so nothing is taken from the user.";
+    assert_eq!(kept, [is_switched, nobody]);
+    assert_eq!(scene.teams_of(ada).await?, ["Help", "Ops"]);
+    let path = format!("Users/{ada}");
+    let (code, refused) = scene.ask(Method::DELETE, &path, None).await?;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let (status, said, details) = scene.logged("ProjectSCIMLog").await?;
+    assert_eq!(
+        (status.as_str(), json!(said)),
+        ("Error", refused["detail"].clone())
+    );
+    assert_eq!(steps(&details), [format!("Stopped: {said}")]);
+    assert_eq!(details["userDetails"], json!({ "userId": ada }));
+
+    scene.switch("autoDeprovisionUsers", true).await?;
+    scene.ask(Method::DELETE, &path, None).await?;
+    let (_, _, details) = scene.logged("ProjectSCIMLog").await?;
+    let gone = "The connection has no record of the user any more. Their OneUptime account stays.";
+    assert_eq!(steps(&details), [out[0], out[1], gone]);
+    let who = json!({ "userId": ada, "email": "ada@acme.test" });
+    assert_eq!(details["userDetails"], who);
+    let idle = json!({ "userName": "grace@acme.test", "active": false });
+    scene.created(idle).await?;
+    let (_, _, details) = scene.logged("ProjectSCIMLog").await?;
+    let expected = [
+        "The person signs in to OneUptime with grace@acme.test.",
+        "The identity provider created the user as inactive, so they are added to no team.",
+    ];
+    assert_eq!(steps(&details), expected);
+    Ok(())
+}
+
+/// The log says that an account may not have taken a new address, name or number, in the same
+/// words whether it did or not: which of the two would tell whether the person's account is used
+/// elsewhere. On the hosted service, where no account ever takes an address, it says so.
+#[tokio::test]
+async fn the_log_says_what_an_account_may_not_have_taken() -> TestResult {
+    for (is_hosted, has, of_address) in [
+        (
+            false,
+            "new@acme.test",
+            "The SCIM user keeps the new address",
+        ),
+        (
+            true,
+            "ada@acme.test",
+            "Email change not applied to the OneUptime account",
+        ),
+    ] {
+        let setup = Setup {
+            is_hosted,
+            plan: "Scale",
+            ..Setup::default()
+        };
+        let Some(scene) = Scene::new(setup).await? else {
+            return Ok(());
+        };
+        scene.account("Other", "taken@acme.test").await?;
+        let ada = scene
+            .created(json!({ "userName": "ada@acme.test" }))
+            .await?;
+        let change = |address: &str, name: &str, number: &str| {
+            json!([
+                { "op": "replace", "path": "userName", "value": address },
+                { "op": "replace", "path": "displayName", "value": name },
+                { "op": "replace", "path": "phoneNumbers",
+                  "value": [{ "type": "work", "value": number }] },
+            ])
+        };
+        let taken = scene
+            .steps_of(ada, change("new@acme.test", "Ada", "+15550100"))
+            .await?;
+        let begins = [
+            "New in what the identity provider sent of the user: displayName, phoneNumbers, userName.",
+            of_address,
+            "The SCIM user keeps the new name the identity provider sent.",
+            "The SCIM user keeps the new phone number the identity provider sent.",
+        ];
+        assert_eq!(taken.len(), begins.len(), "{taken:?}");
+        for (step, begin) in taken.iter().zip(begins) {
+            assert!(step.starts_with(begin), "{step}");
+        }
+        let change = change("taken@acme.test", "Ada L", "+15550101");
+        assert_eq!(scene.steps_of(ada, change.clone()).await?, taken);
+        assert_eq!(scene.address_of(ada).await?, has);
+        let again = scene.steps_of(ada, change).await?;
+        let nothing_new = "Nothing of what the identity provider sent of the user is new.";
+        assert_eq!(again, [nothing_new]);
+
+        if is_hosted {
+            // Below the plan SCIM needs, only the deactivation is done.
+            sqlx::query(r#"UPDATE "Project" SET "planName" = 'Free' WHERE _id = $1"#)
+                .bind(scene.project)
+                .execute(&scene.pool)
+                .await?;
+            let out = json!([
+                { "op": "replace", "path": "active", "value": false },
+                { "op": "replace", "path": "displayName", "value": "Mallory" },
+            ]);
+            let out = scene.steps_of(ada, out).await?;
+            assert!(out[0].starts_with("The project's plan does not include SCIM"));
+            assert_eq!(out[1..], ["There was no team to take the user out of."]);
+        }
+    }
+    Ok(())
+}
+
+/// With Push Groups, the log says that somebody waits in "Unassigned" until a group takes them,
+/// and what each push did to a team and its members.
+#[tokio::test]
+async fn the_log_says_what_a_pushed_group_did() -> TestResult {
+    let setup = Setup {
+        pushes_groups: true,
+        ..Setup::default()
+    };
+    let Some(scene) = Scene::new(setup).await? else {
+        return Ok(());
+    };
+    let made_by_hand = scene.team("ops", false).await?;
+    let ada = scene
+        .created(json!({ "userName": "ada@acme.test" }))
+        .await?;
+    let (_, _, details) = scene.logged("ProjectSCIMLog").await?;
+    let expected = [
+        "The person signs in to OneUptime with ada@acme.test.",
+        r#"The connection puts nobody into a team itself, so the user waits in "Unassigned" until they are given one."#,
+        r#"Added the user to the team "Unassigned"."#,
+    ];
+    assert_eq!(steps(&details), expected);
+
+    let (group, nobody) = (format!("Groups/{made_by_hand}"), Uuid::new_v4());
+    let pushed = json!({ "displayName": "Ops", "members": members(&[ada, nobody]) });
+    let named =
+        |name: &str, ids: &[Uuid]| Some(json!({ "displayName": name, "members": members(ids) }));
+    let out = json!({ "Operations": [
+        { "op": "remove", "path": format!(r#"members[value eq "{ada}"]"#) },
+    ] });
+    let requests = [
+        (
+            Method::POST,
+            "Groups",
+            Some(pushed),
+            vec![
+                r#"The team "ops" has the group's name, so it is the group from now on."#,
+                r#"Renamed the team "ops" to "Ops"."#,
+                "Members to add: 2. Added: 1, in the team already: 0, left out because the connection has no such user: 1.",
+                r#"Members who do not wait in "Unassigned" any more: 1."#,
+            ],
+        ),
+        (
+            Method::PATCH,
+            group.as_str(),
+            Some(json!({ "Operations": [] })),
+            vec!["Nothing in the request changes the group's name or its members."],
+        ),
+        (
+            Method::PATCH,
+            group.as_str(),
+            Some(out),
+            vec!["Members taken out of the team: 1."],
+        ),
+        (
+            Method::PUT,
+            group.as_str(),
+            named("Operations", &[ada]),
+            vec![
+                r#"Renamed the team "Ops" to "Operations"."#,
+                "Members who stay in the team: 0, taken out of it: 0.",
+                "Members to add: 1. Added: 1, in the team already: 0, left out because the connection has no such user: 0.",
+            ],
+        ),
+        (
+            Method::DELETE,
+            group.as_str(),
+            None,
+            vec![r#"Took all members (1) out of the team "Operations", and deleted it."#],
+        ),
+        (
+            Method::POST,
+            "Groups",
+            named("Sales", &[]),
+            vec![r#"Made the team "Sales"."#],
+        ),
+    ];
+    for (method, path, body, expected) in requests {
+        let (code, answer) = scene.ask(method.clone(), path, body).await?;
+        assert!(code.is_success(), "{method} {path}: {answer}");
+        let (status, _, details) = scene.logged("ProjectSCIMLog").await?;
+        assert_eq!(status, "Success");
+        assert_eq!(steps(&details), expected, "{method} {path}");
+        if method == Method::PUT {
+            let which =
+                json!({ "groupId": made_by_hand, "displayName": "Operations", "memberCount": 1 });
+            assert_eq!(details["groupDetails"], which);
+        }
+    }
+
+    let decided = "Push Groups is on for this connection: the identity provider's groups decide which teams the user is in.";
+    let left = scene.steps_of(ada, switched(false)).await?;
+    let is_switched = "New in what the identity provider sent of the user: active.";
+    assert_eq!(left, [is_switched, decided]);
+    let path = format!("Users/{ada}");
+    scene.ask(Method::DELETE, &path, None).await?;
+    let (_, _, details) = scene.logged("ProjectSCIMLog").await?;
+    let expected = [
+        decided,
+        "There was no team to take the user out of.",
+        "The connection has no record of the user any more. Their OneUptime account stays.",
+    ];
+    assert_eq!(steps(&details), expected);
+    Ok(())
+}
+
+/// A status page's connection says in its own log what it did to a user.
+#[tokio::test]
+async fn the_log_says_what_was_done_to_a_status_pages_user() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (_, connection) = scene.status_page().await?;
+    let users = format!("{connection}/Users");
+    let described = || Some(json!({ "userName": "ada@acme.test" }));
+    let (_, ada) = scene.ask_at(Method::POST, &users, described()).await?;
+    let ada = ada["id"].as_str().ok_or("no id")?.to_string();
+    let path = format!("{users}/{ada}");
+    let (_, _, details) = scene.logged("StatusPageSCIMLog").await?;
+    assert_eq!(steps(&details), ["Added ada@acme.test to the status page."]);
+    assert_eq!(details["userDetails"]["userId"], json!(ada));
+
+    let patch = |operations: Value| Some(json!({ "Operations": operations }));
+    let address = json!([{ "op": "replace", "path": "userName", "value": "new@acme.test" }]);
+    let removes = |is_on: bool| {
+        let pool = &scene.pool;
+        async move {
+            sqlx::query(r#"UPDATE "StatusPageSCIM" SET "autoDeprovisionUsers" = $1"#)
+                .bind(is_on)
+                .execute(pool)
+                .await
+        }
+    };
+    removes(false).await?;
+    for (method, uri, body, expected) in [
+        (
+            Method::POST,
+            &users,
+            described(),
+            "ada@acme.test is a user of the status page already.",
+        ),
+        (
+            Method::PATCH,
+            &path,
+            patch(address),
+            "The user's address was ada@acme.test, and is new@acme.test now.",
+        ),
+        (
+            Method::PATCH,
+            &path,
+            patch(switched(true)),
+            "The request changes nothing: of a status page's user, only the address is kept.",
+        ),
+        (
+            Method::PATCH,
+            &path,
+            patch(switched(false)),
+            "Auto-deprovisioning is off for this connection, so nothing is taken from the user.",
+        ),
+    ] {
+        let (code, answer) = scene.ask_at(method, uri, body).await?;
+        assert!(code.is_success(), "{answer}");
+        let (status, _, details) = scene.logged("StatusPageSCIMLog").await?;
+        assert_eq!(status, "Success");
+        assert_eq!(steps(&details), [expected]);
+    }
+    removes(true).await?;
+    let (code, _) = scene.ask_at(Method::DELETE, &path, None).await?;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    let (_, _, details) = scene.logged("StatusPageSCIMLog").await?;
+    let gone = "The user may not read the status page any more, and is signed out of it.";
+    assert_eq!(steps(&details), [gone]);
+    let who = json!({ "userId": ada, "email": "new@acme.test" });
+    assert_eq!(details["userDetails"], who);
+    Ok(())
+}
+
+/// A Bulk request some of whose operations failed is a warning that says how many, and its steps
+/// say what each operation did, why one failed and how many were not run.
+#[tokio::test]
+async fn a_bulk_request_with_failed_operations_is_a_warning() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let nobody = format!("/Users/{}", Uuid::new_v4());
+    let add = |address: &str| json!({ "method": "POST", "path": "/Users", "data": { "userName": address } });
+    let bulk = |operations: Value, limit: Value| {
+        let mut bulk = json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+            "Operations": operations,
+        });
+        if !limit.is_null() {
+            bulk["failOnErrors"] = limit;
+        }
+        Some(bulk)
+    };
+    let three = json!([
+        add("ada@acme.test"),
+        { "method": "PATCH", "path": nobody, "data": { "Operations": switched(false) } },
+        { "method": "DELETE", "path": nobody },
+    ]);
+    let (code, answer) = scene
+        .ask(Method::POST, "Bulk", bulk(three.clone(), json!(1)))
+        .await?;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    let why = answer["Operations"][1]["response"]["detail"].as_str();
+    let (status, said, details) = scene.logged("ProjectSCIMLog").await?;
+    assert_eq!(
+        (status.as_str(), said.as_str()),
+        ("Warning", "Processed 2 operations with 1 errors")
+    );
+    let counts = json!({
+        "totalOperations": 3, "successfulOperations": 1, "failedOperations": 1, "failOnErrors": 1,
+    });
+    assert_eq!(details["additionalContext"], counts);
+    let expected = [
+        "Operation 1: POST /Users".to_string(),
+        "The person signs in to OneUptime with ada@acme.test.".to_string(),
+        r#"The connection puts nobody into a team itself, so the user waits in "Unassigned" until they are given one."#.to_string(),
+        r#"Added the user to the team "Unassigned"."#.to_string(),
+        format!("Operation 2: PATCH {nobody}"),
+        format!("Operation 2 failed: {}", why.ok_or("no reason")?),
+        "Stopped here, as failOnErrors asks. Operations not run: 1.".to_string(),
+    ];
+    assert_eq!(steps(&details), expected);
+
+    let one = bulk(json!([add("grace@acme.test")]), Value::Null);
+    scene.ask(Method::POST, "Bulk", one).await?;
+    let (status, said, details) = scene.logged("ProjectSCIMLog").await?;
+    assert_eq!(
+        (status.as_str(), said.as_str()),
+        ("Success", "Processed 1 operations with 0 errors")
+    );
+    let counts = json!({ "totalOperations": 1, "successfulOperations": 1, "failedOperations": 0 });
+    assert_eq!(details["additionalContext"], counts);
+
+    // A status page's connection, where every operation failed.
+    let (_, connection) = scene.status_page().await?;
+    let two = bulk(json!([add("nobody"), three[2]]), Value::Null);
+    let uri = format!("{connection}/Bulk");
+    scene.ask_at(Method::POST, &uri, two).await?;
+    let (status, said, _) = scene.logged("StatusPageSCIMLog").await?;
+    assert_eq!(
+        (status.as_str(), said.as_str()),
+        ("Warning", "Processed 2 operations with 2 errors")
+    );
+    Ok(())
+}
+
+/// An identity provider asks for somebody before it adds them: that nobody is there is what it
+/// wants to know, and no error. A change of somebody who is not there is one. The entry of a list
+/// says what was asked for.
+#[tokio::test]
+async fn a_lookup_that_finds_nobody_is_no_error() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (_, connection) = scene.status_page().await?;
+    let own = format!("/scim/v2/{}", scene.connection);
+    let nobody = Uuid::new_v4();
+    let change = json!({ "Operations": switched(false) });
+    for (log, base, kinds) in [
+        ("ProjectSCIMLog", &own, &["Users", "Groups"][..]),
+        ("StatusPageSCIMLog", &connection, &["Users"][..]),
+    ] {
+        for kind in kinds {
+            let uri = format!("{base}/{kind}/{nobody}");
+            for (method, body, expected) in [
+                (Method::GET, None, "Success"),
+                (Method::DELETE, None, "Success"),
+                (Method::PATCH, Some(change.clone()), "Error"),
+            ] {
+                let (code, answer) = scene.ask_at(method.clone(), &uri, body).await?;
+                assert_eq!(code, StatusCode::NOT_FOUND, "{method} {uri}");
+                let (status, said, _) = scene.logged(log).await?;
+                assert_eq!(
+                    (status.as_str(), &json!(said)),
+                    (expected, &answer["detail"])
+                );
+            }
+        }
+        let expression = r#"userName eq "ada@acme.test""#;
+        let uri = format!("{base}/Users{}&startIndex=1&count=50", filter(expression));
+        let (code, answer) = scene.ask_at(Method::GET, &uri, None).await?;
+        assert_eq!((code, &answer["totalResults"]), (StatusCode::OK, &json!(0)));
+        let (status, _, details) = scene.logged(log).await?;
+        assert_eq!(status, "Success");
+        let asked = json!({ "filter": expression, "startIndex": 1, "count": 50 });
+        assert_eq!(details["queryParameters"], asked);
+        scene
+            .ask_at(Method::GET, &format!("{base}/Users"), None)
+            .await?;
+        let (_, _, details) = scene.logged(log).await?;
+        assert_eq!(details["queryParameters"], Value::Null);
+    }
+    Ok(())
+}
+
+/// A connection whose client secret expired gets no access token, and provisioning stops. Its log
+/// says why, and has every token that was given; the client is told one sentence for every secret
+/// that is not good, and one of no connection leaves no entry.
+#[tokio::test]
+async fn each_request_for_an_access_token_is_in_the_log_with_its_reason() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (_, page) = scene.status_page().await?;
+    let page = page.rsplit('/').next().ok_or("no connection")?.to_string();
+    let mut told = BTreeSet::new();
+    for (table, client) in [
+        ("ProjectSCIM", scene.connection.to_string()),
+        ("StatusPageSCIM", page),
+    ] {
+        let log = format!("{table}Log");
+        let secrets = |newest: &'static str| {
+            let (pool, client) = (&scene.pool, client.clone());
+            async move {
+                let sql = format!(
+                    r#"UPDATE "{table}"
+                       SET "oauthClientSecretHash" = $2, "oauthClientSecretExpiresAt" = $3::timestamptz,
+                           "oauthPreviousClientSecretHash" = $4,
+                           "oauthPreviousClientSecretExpiresAt" = '2026-01-02T03:04:05Z'
+                       WHERE _id = $1::uuid"#
+                );
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(client)
+                    .bind(ScimConnectionConfig::hash_secret("newest"))
+                    .bind(newest)
+                    .bind(ScimConnectionConfig::hash_secret("former"))
+                    .execute(pool)
+                    .await
+            }
+        };
+        let expired = |at: &str| {
+            format!("Refused: The client secret expired on {at} UTC. Make a new one for this connection, and enter it in your identity provider.")
+        };
+        for (grant, secret, newest, code, expected) in [
+            (
+                "client_credentials",
+                "newest",
+                None,
+                StatusCode::UNAUTHORIZED,
+                "Refused: This connection has no client secret. Make one, and enter it in your identity provider.".to_string(),
+            ),
+            (
+                "client_credentials",
+                "newest",
+                Some("2999-01-01T00:00:00Z"),
+                StatusCode::OK,
+                "Issued an access token for 60 minutes.".to_string(),
+            ),
+            (
+                "client_credentials",
+                "former",
+                None,
+                StatusCode::UNAUTHORIZED,
+                expired("2026-01-02 at 03:04"),
+            ),
+            (
+                "client_credentials",
+                "wrong",
+                None,
+                StatusCode::UNAUTHORIZED,
+                "Refused: The client secret is not one of this connection's. Enter the newest one in your identity provider, or make a new one.".to_string(),
+            ),
+            (
+                "password",
+                "newest",
+                None,
+                StatusCode::BAD_REQUEST,
+                "Refused: SCIM connections take the client_credentials grant only.".to_string(),
+            ),
+            (
+                "client_credentials",
+                "newest",
+                Some("2026-03-04T05:06:07Z"),
+                StatusCode::UNAUTHORIZED,
+                expired("2026-03-04 at 05:06"),
+            ),
+        ] {
+            if let Some(newest) = newest {
+                secrets(newest).await?;
+            }
+            let form = format!("grant_type={grant}&client_id={client}&client_secret={secret}");
+            let (answered, answer) = scene.token(form).await?;
+            assert_eq!(answered, code, "{answer}");
+            if code == StatusCode::UNAUTHORIZED {
+                told.insert(answer["error_description"].to_string());
+            }
+            let (status, said, details) = scene.logged(&log).await?;
+            let ended = if code == StatusCode::OK { "Success" } else { "Error" };
+            assert_eq!((status.as_str(), said.as_str()), (ended, expected.as_str()));
+            assert_eq!(steps(&details), [expected]);
+            assert!(!details.to_string().contains(secret), "{details}");
+        }
+        let form = format!(
+            "grant_type=client_credentials&client_id={}&client_secret=newest",
+            Uuid::new_v4()
+        );
+        let (code, answer) = scene.token(form).await?;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        told.insert(answer["error_description"].to_string());
+        let sql = format!(
+            r#"SELECT "operationType", "httpMethod", "httpStatusCode", "requestPath"
+                 FROM "{log}" ORDER BY "createdAt""#
+        );
+        let entries: Vec<LogRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&scene.pool)
+            .await?;
+        let expected = [401, 200, 401, 401, 400, 401].map(|code| {
+            let texts = ["IssueAccessToken", "POST", "/scim/oauth/token"].map(str::to_string);
+            let [operation, method, path] = texts;
+            (operation, method, code, path)
+        });
+        assert_eq!(entries, expected);
+    }
+    assert_eq!(told.len(), 1, "{told:?}");
     Ok(())
 }
 
