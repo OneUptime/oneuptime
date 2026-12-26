@@ -230,7 +230,7 @@ La valeur de chaque attribut de Group By est une [variable de modèle](/docs/mon
 - Jusqu'à 10 attributs. Chaque combinaison distincte de leurs valeurs forme un groupe.
 - Un journal qui ne porte pas un attribut de Group By est compté sous une **valeur vide** pour celui-ci ; les journaux sans l'attribut forment donc leur propre groupe, dont l'alerte ne nomme aucune valeur pour lui. Si toutes les alertes arrivent sans valeur de groupe, vérifiez la clé de l'attribut : un pipeline de journaux avec un préfixe cible enregistre `con_name` sous `sophos.con_name`.
 - Les valeurs de groupe de plus de 256 caractères sont tronquées à 256.
-- Au plus **100 groupes** sont évalués par vérification : les 100 qui ont le plus de journaux. Quand davantage correspondent, les autres sont ignorés pour cette vérification et un avertissement est journalisé – resserrez les filtres du moniteur pour les couvrir.
+- **Chaque groupe est évalué à chaque vérification**, jusqu'à 10 000 groupes. Quand davantage correspondent, la vérification prend d'abord les groupes dont une alerte ou un incident est ouvert, puis ceux qui ont le plus de journaux. Pour les autres, rien ne s'ouvre ni ne se résout à cette vérification, et le journal du moniteur indique combien ils sont. Resserrez alors les filtres du moniteur, ou regroupez par des attributs qui ont moins de valeurs.
 
 ### L'évaluation des critères diffère
 

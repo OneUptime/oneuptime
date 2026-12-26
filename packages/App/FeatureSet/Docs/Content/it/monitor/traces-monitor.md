@@ -107,7 +107,7 @@ Con **Raggruppa per attributi** impostato, il monitor conta gli span corrisponde
 
 Un dispositivo che smette di inviare span non lascia nella finestra alcuno span con cui formare un gruppo. Perciò un monitor raggruppato la cui regola può corrispondere anche senza alcuno span, come **Meno di** `1`, conta come 0 anche ogni gruppo che ha inviato span nella settimana precedente la finestra e nessuno in essa. Un gruppo silenzioso da più di quella settimana esce dal conteggio, e il suo avviso si risolve.
 
-Quando nessuno dei gruppi invia uno span, è l'intera app a essere rimasta in silenzio, non un dispositivo: nessun gruppo avvisa, e gli avvisi aperti restano aperti finché non arrivano span. Un monitor non raggruppato, come **App Stopped Reporting**, avvisa in questo caso. In un controllo vengono valutati al massimo 100 gruppi, prima quelli silenziosi.
+Quando nessuno dei gruppi invia uno span, è l'intera app a essere rimasta in silenzio, non un dispositivo: nessun gruppo avvisa, e gli avvisi aperti restano aperti finché non arrivano span. Un monitor non raggruppato, come **App Stopped Reporting**, avvisa in questo caso. Ogni gruppo viene valutato a ogni controllo, fino a 10.000 che hanno inviato span e 10.000 che sono rimasti in silenzio. Quando sono di più, per gli altri in quel controllo nulla si apre né si risolve, e il log del monitor dice quanti sono: restringete i filtri del monitor o raggruppate per attributi con meno valori.
 
 ## Criteri
 

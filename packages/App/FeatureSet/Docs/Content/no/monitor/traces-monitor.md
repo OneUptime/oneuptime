@@ -107,7 +107,7 @@ Når **Grupper etter attributter** er angitt, teller monitoren de samsvarende sp
 
 En enhet som slutter å sende spans, etterlater ingen span i vinduet som en gruppe kan lages av. Derfor teller en gruppert monitor med en regel som kan samsvare når det ikke er noen spans, for eksempel **Færre enn** `1`, også som 0 hver gruppe som sendte spans i uken før vinduet, men ingen i det. En gruppe som har vært stille lenger enn den uken, faller ut, og varselet dens løses.
 
-Når ingen av gruppene sender et span, har hele appen blitt stille, ikke én enhet: ingen gruppe varsler, og de åpne varslene forblir åpne til det kommer spans. En ugruppert monitor, for eksempel **App Stopped Reporting**, varsler om det. Høyst 100 grupper vurderes i én sjekk, de stille først.
+Når ingen av gruppene sender et span, har hele appen blitt stille, ikke én enhet: ingen gruppe varsler, og de åpne varslene forblir åpne til det kommer spans. En ugruppert monitor, for eksempel **App Stopped Reporting**, varsler om det. Hver gruppe vurderes ved hver sjekk, opptil 10 000 som har sendt spans, og 10 000 som har blitt stille. Er det flere, åpnes eller løses ingenting for resten i den sjekken, og loggen til monitoren sier hvor mange de er: snevre inn monitorens filtre, eller grupper etter attributter med færre verdier.
 
 ## Kriterier
 

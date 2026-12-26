@@ -107,7 +107,7 @@ Quand **Regrouper par attributs** est défini, le moniteur compte les spans corr
 
 Un appareil qui cesse d'envoyer des spans ne laisse dans la fenêtre aucun span dont faire un groupe. Un moniteur regroupé dont la règle peut correspondre en l'absence de span, comme **Moins de** `1`, compte donc aussi pour 0 chaque groupe qui a envoyé des spans dans la semaine précédant la fenêtre et aucun dans celle-ci. Un groupe silencieux depuis plus longtemps que cette semaine disparaît, et son alerte se résout.
 
-Quand aucun des groupes n'envoie de span, c'est toute l'application qui s'est tue, pas un appareil : aucun groupe n'alerte, et les alertes ouvertes restent ouvertes jusqu'à l'arrivée de spans. Un moniteur non regroupé, comme **App Stopped Reporting**, alerte dans ce cas. Au plus 100 groupes sont évalués à chaque vérification, les silencieux en premier.
+Quand aucun des groupes n'envoie de span, c'est toute l'application qui s'est tue, pas un appareil : aucun groupe n'alerte, et les alertes ouvertes restent ouvertes jusqu'à l'arrivée de spans. Un moniteur non regroupé, comme **App Stopped Reporting**, alerte dans ce cas. Chaque groupe est évalué à chaque vérification, jusqu'à 10 000 qui ont envoyé des spans et 10 000 qui se sont tus. Quand il y en a davantage, rien ne s'ouvre ni ne se résout pour les autres à cette vérification, et le journal du moniteur indique combien ils sont : resserrez les filtres du moniteur, ou regroupez par des attributs qui ont moins de valeurs.
 
 ## Critères
 
