@@ -4,10 +4,11 @@
 use ou_auth::HttpProtocol;
 use ou_config::EnvSource;
 use ou_domain_core::server_config::{
-    cname_record_target_of, cname_target_of_host, parse_int_env_var,
+    cname_record_target_of, cname_target_of_host, parse_int_env_var, SendingEnvironment,
     SHIPPED_CNAME_RECORD_PLACEHOLDER, UNKNOWN_VERSION,
 };
 use ou_domain_core::{CoreDomainConfig, ServerSettings};
+use serde_json::{json, Value};
 
 /// The server's own settings, its secret made at run time.
 fn server() -> ServerSettings {
@@ -397,6 +398,35 @@ fn the_call_voices_settings_say_what_is_wrong_with_them() {
         billed.call_voice_problems,
         ["GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it."]
     );
+}
+
+/// The Admin Dashboard is told of the variables the server sends with as Node's server tells it,
+/// for each environment of the fixture, whose answers `RustSendingEnvironmentGuard.test.ts` holds
+/// to Node's code (#17302). A password, a key or a token, all of which start with "the-" there,
+/// is in none of them.
+#[test]
+fn what_the_environment_sends_with_is_told_as_node_tells_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/sending_environment.json"))?;
+    for channel in ["email", "twilio"] {
+        for case in fixture[channel].as_array().ok_or("no cases")? {
+            let environment = case["environment"].as_object().ok_or("no environment")?;
+            let pairs = environment
+                .iter()
+                .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?)));
+            let is_billing_enabled = case["isBillingEnabled"] == json!(true);
+            let told =
+                SendingEnvironment::from_env(&EnvSource::from_pairs(pairs), is_billing_enabled);
+            let answer = match channel {
+                "email" => told.email,
+                _ => told.twilio,
+            };
+            assert_eq!(answer, case["answer"], "{channel}: {}", case["name"]);
+            assert!(!answer.to_string().contains("the-"), "{answer}");
+        }
+    }
+    Ok(())
 }
 
 /// Which of the VAPID keys the environment sets (Node's

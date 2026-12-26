@@ -5,6 +5,12 @@
 use crate::state::CoreDomainConfig;
 use ou_auth::HttpProtocol;
 use ou_config::{js, ConfigWarning, EnvSource};
+use ou_notifications::email_settings::{
+    server_email_environment_answer, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::telephony_config::server_twilio_environment_answer;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Node's `parseIntEnvVar`, which `ou_config` keeps for every reader.
@@ -120,7 +126,9 @@ impl CoreDomainConfig {
     ///   for the setup checklist's browser push and HTTPS rows, and what is
     ///   wrong with `GLOBAL_TWILIO_CALL_VOICE` and
     ///   `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` ([`call_voice_problems`]),
-    ///   which it says beside SMS and calls.
+    ///   which it says beside SMS and calls;
+    /// - the `GLOBAL_EMAIL_` and `GLOBAL_TWILIO_` variables, which the Admin Dashboard shows in
+    ///   place of the saved email settings and Twilio account ([`SendingEnvironment`]).
     ///
     /// Whether master admins must sign in with two-factor authentication is
     /// no setting: it is read from `GlobalConfig` whenever it is asked, as
@@ -188,6 +196,7 @@ impl CoreDomainConfig {
             browser_push_keys: crate::state::BrowserPushKeys::from_env(env),
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::from_env(env),
             call_voice_problems: call_voice_problems(env, billing_enabled),
+            sending_environment: SendingEnvironment::from_env(env, billing_enabled),
             open_source_deployment_webhook_url: set(env.get("OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL"))
                 .map(ToString::to_string),
             operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::from_lookup(
@@ -202,40 +211,112 @@ const CALL_VOICE_SETTING: &str = "GLOBAL_TWILIO_CALL_VOICE";
 /// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE`, which lets projects choose theirs.
 const LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING: &str = "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE";
 
-/// What is wrong with the settings of the server's call voice, by the
-/// variable's name (Node's `readCallVoice` and `readLetProjectsChooseCallVoice`,
-/// #11064, #11462): a voice OneUptime does not offer, and a switch that is
-/// neither true nor false - or set on a server that bills its projects for
-/// calls, which ignores it. Calls still go out, so the setup checklist says
-/// each beside SMS and calls, whatever they stand at.
-pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<String> {
-    let mut problems = Vec::new();
-    let voice = js::trim(env.get(CALL_VOICE_SETTING).unwrap_or_default());
-    if !voice.is_empty() && !crate::project_defaults::CALL_VOICE_VALUES.contains(&voice) {
-        problems.push(format!(
+/// A setting of the server's call voice, as its variable says it.
+struct CallVoiceSetting<T> {
+    /// Whether the variable sets it: the one saved in the Admin Dashboard is not used then.
+    is_set: bool,
+    value: T,
+    /// What is wrong with it, by the variable's name.
+    problem: Option<String>,
+}
+
+/// The voice of the server's calls (Node's `readCallVoice`, #11064): none for one that
+/// OneUptime does not offer.
+fn read_call_voice(env: &EnvSource) -> CallVoiceSetting<Option<&str>> {
+    let written = js::trim(env.get(CALL_VOICE_SETTING).unwrap_or_default());
+    let value =
+        Some(written).filter(|voice| crate::project_defaults::CALL_VOICE_VALUES.contains(voice));
+    let problem = (!written.is_empty() && value.is_none()).then(|| {
+        format!(
             "{CALL_VOICE_SETTING}: \"{}\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of {}, or leave it empty to choose the voice in the Admin Dashboard.",
-            ou_db_pg::typed_values::refused_value(voice),
+            ou_db_pg::typed_values::refused_value(written),
             crate::project_defaults::CALL_VOICE_VALUES.join(", "),
-        ));
+        )
+    });
+    CallVoiceSetting {
+        is_set: !written.is_empty(),
+        value,
+        problem,
     }
-    let choose = js::trim(
+}
+
+/// Whether projects choose the voice of their calls (Node's `readLetProjectsChooseCallVoice`,
+/// #11462): they do not while it is neither true nor false. A server that bills its projects for
+/// calls ignores it.
+fn read_let_projects_choose_call_voice(
+    env: &EnvSource,
+    is_billing_enabled: bool,
+) -> CallVoiceSetting<bool> {
+    let written = js::trim(
         env.get(LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING)
             .unwrap_or_default(),
     );
-    if choose.is_empty() {
-        return problems;
-    }
-    if is_billing_enabled {
-        problems.push(format!(
+    let problem = match written.to_lowercase().as_str() {
+        "" => None,
+        _ if is_billing_enabled => Some(format!(
             "{LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING} is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it."
-        ));
-    } else if !matches!(choose.to_lowercase().as_str(), "true" | "false") {
-        problems.push(format!(
+        )),
+        "true" | "false" => None,
+        _ => Some(format!(
             "{LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING}: \"{}\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.",
-            ou_db_pg::typed_values::refused_value(choose),
-        ));
+            ou_db_pg::typed_values::refused_value(written),
+        )),
+    };
+    let is_set = !written.is_empty() && !is_billing_enabled;
+    CallVoiceSetting {
+        is_set,
+        value: is_set && written.to_lowercase() == "true",
+        problem,
     }
-    problems
+}
+
+/// What is wrong with the settings of the server's call voice, by the variable's name. Calls
+/// still go out, so the setup checklist says each beside SMS and calls, whatever they stand at.
+pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<String> {
+    let voice = read_call_voice(env).problem;
+    let choose = read_let_projects_choose_call_voice(env, is_billing_enabled).problem;
+    voice.into_iter().chain(choose).collect()
+}
+
+/// What the Admin Dashboard is told of the environment variables the server sends with, in place
+/// of the settings saved there: without a password, a key or a token, only whether each is set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendingEnvironment {
+    /// `ServerEmailEnvironmentAnswer`.
+    pub email: Value,
+    /// `ServerTwilioEnvironmentAnswer`: the account, and the two settings of the call voice,
+    /// which are set apart from it.
+    pub twilio: Value,
+}
+
+impl SendingEnvironment {
+    /// What is told of the variables of `env`.
+    pub fn from_env(env: &EnvSource, is_billing_enabled: bool) -> Self {
+        let email: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+            .iter()
+            .filter_map(|name| Some((name.to_string(), env.get(name)?.to_string())))
+            .collect();
+        let mut twilio = server_twilio_environment_answer(env);
+        let voice = read_call_voice(env);
+        let choose = read_let_projects_choose_call_voice(env, is_billing_enabled);
+        for (key, value) in [
+            ("isCallVoiceSetByEnvironment", json!(voice.is_set)),
+            ("callVoice", json!(voice.value)),
+            ("callVoiceProblem", json!(voice.problem)),
+            (
+                "isLetProjectsChooseCallVoiceSetByEnvironment",
+                json!(choose.is_set),
+            ),
+            ("letProjectsChooseCallVoice", json!(choose.value)),
+            ("letProjectsChooseCallVoiceProblem", json!(choose.problem)),
+        ] {
+            twilio[key] = value;
+        }
+        Self {
+            email: server_email_environment_answer(&email),
+            twilio,
+        }
+    }
 }
 
 /// A value JavaScript's `value || fallback` keeps: one that is set and not
