@@ -20,7 +20,7 @@
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_security_connectors::ConnectorTransport;
 use ou_telemetry::project_retention::ProjectRetention;
@@ -58,6 +58,9 @@ pub const LLM_CONNECTION_DEFAULT_INTERVAL_MINUTES: i64 = 15;
 const WORKER_QUEUE: &str = "Worker";
 /// How many due connections one statement claims.
 const DUE_BATCH_SIZE: i64 = 200;
+/// How many names of a telemetry service are tried, the connection's own and the numbered ones,
+/// before one is told apart by a random suffix.
+const NUMBERED_SERVICE_NAMES: u32 = 25;
 
 /// After a failure the next read waits at least this long (`RETRY_AFTER_FAILURE_MS`).
 const RETRY_AFTER_FAILURE_MINUTES: i64 = 15;
@@ -470,30 +473,42 @@ async fn ensure_telemetry_service(
     let base_name = Some(connection.name.trim())
         .filter(|name| !name.is_empty())
         .unwrap_or(default_name);
-    let name = pick_telemetry_service_name(stores.pool, connection.project_id, base_name).await?;
     let table = find_table("Service").ok_or_else(|| "No table is named Service.".to_string())?;
-    let shown_name = if connection.name.is_empty() {
-        name.as_str()
-    } else {
-        connection.name.as_str()
+    let mut first = 1;
+    let (created, name) = loop {
+        let (number, name) =
+            pick_telemetry_service_name(stores.pool, connection.project_id, base_name, first)
+                .await?;
+        let shown_name = if connection.name.is_empty() {
+            name.as_str()
+        } else {
+            connection.name.as_str()
+        };
+        let mut data = Map::new();
+        data.insert(
+            "projectId".to_string(),
+            json!(connection.project_id.to_string()),
+        );
+        data.insert("name".to_string(), json!(name));
+        data.insert(
+            "description".to_string(),
+            json!(format!(
+                "What the AI connection \"{shown_name}\" brings in."
+            )),
+        );
+        match stores
+            .service
+            .create(table, data, &InteractionProps::root(), Vec::new())
+            .await
+        {
+            Ok(created) => break (created, name),
+            // Another connection read at the same moment took it, or a deleted service has it.
+            Err(DbError::NameTaken { .. }) if number <= NUMBERED_SERVICE_NAMES => {
+                first = number + 1;
+            }
+            Err(error) => return Err(format!("Its telemetry service could not be made: {error}")),
+        }
     };
-    let mut data = Map::new();
-    data.insert(
-        "projectId".to_string(),
-        json!(connection.project_id.to_string()),
-    );
-    data.insert("name".to_string(), json!(name));
-    data.insert(
-        "description".to_string(),
-        json!(format!(
-            "What the AI connection \"{shown_name}\" brings in."
-        )),
-    );
-    let created = stores
-        .service
-        .create(table, data, &InteractionProps::root(), Vec::new())
-        .await
-        .map_err(|error| format!("Its telemetry service could not be made: {error}"))?;
     let service_id = uuid_at(&created.record, "_id")
         .ok_or_else(|| "The telemetry service made has no id.".to_string())?;
     sqlx::query(r#"UPDATE "LlmObservabilityConnection" SET "serviceId" = $2 WHERE "_id" = $1"#)
@@ -505,24 +520,26 @@ async fn ensure_telemetry_service(
     Ok((service_id, name, true))
 }
 
-/// A service name the project does not have yet: the base, then the base numbered up to 25,
-/// then the base and a random suffix (`pickTelemetryServiceName`).
+/// A service name the project does not have yet, and its number: the base, then the base numbered
+/// from two on, then the base and a random suffix (`pickTelemetryServiceName`). Those before the
+/// `first` are left out.
 async fn pick_telemetry_service_name(
     pool: &PgPool,
     project_id: Uuid,
     base_name: &str,
-) -> Result<String, String> {
+    first: u32,
+) -> Result<(u32, String), String> {
     let base: String = base_name.trim().chars().take(90).collect();
     let base = if base.is_empty() {
         "AI".to_string()
     } else {
         base
     };
-    for index in 1..=25 {
-        let candidate = if index == 1 {
+    for number in first..=NUMBERED_SERVICE_NAMES {
+        let candidate = if number == 1 {
             base.clone()
         } else {
-            format!("{base} {index}")
+            format!("{base} {number}")
         };
         let taken: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "Service"
@@ -535,7 +552,7 @@ async fn pick_telemetry_service_name(
         .await
         .map_err(|error| error.to_string())?;
         if taken.is_none() {
-            return Ok(candidate);
+            return Ok((number, candidate));
         }
     }
     let suffix: String = Uuid::new_v4()
@@ -544,7 +561,7 @@ async fn pick_telemetry_service_name(
         .chars()
         .take(8)
         .collect();
-    Ok(format!("{base} {suffix}"))
+    Ok((NUMBERED_SERVICE_NAMES + 1, format!("{base} {suffix}")))
 }
 
 /// How long the service keeps metrics, in days (`resolveTelemetryRetentionInDays` for metrics).
