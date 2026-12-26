@@ -7,6 +7,7 @@ use crate::on_call_world::{
     signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_delivery_ledger::as_last_attempt;
 use ou_domain_incidents::escalation::EscalationEngine;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::PgOnCallStore;
@@ -24,6 +25,7 @@ use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::state::{ManualClock, NotificationDispatcher, OnCallStore};
 use ou_model_hooks::record_entries::RecordFeeds;
+use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
 use ou_workers::RecordOnCallPolicyStarter;
 use serde_json::json;
 use sqlx::PgPool;
@@ -409,6 +411,17 @@ async fn a_policy_that_could_not_be_started_is_started_by_the_next_try() -> Test
     assert!(failed.is_err(), "{failed:?}");
     let runs = w.runs(Kind::Incident, incident).await?;
     assert!(runs.is_empty(), "{runs:?}");
+    // They count as runs that did not start once no attempt is left.
+    let did_not_start = || {
+        ON_CALL_POLICY_START_FAILURE_COUNT.sum_of(&[
+            ("on_call.page.role", "responder"),
+            ("notification.trigger.type", "incident"),
+        ])
+    };
+    assert_eq!(did_not_start(), 0.0);
+    let failed = as_last_attempt(start()).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(did_not_start(), 2.0);
 
     run_sql(&w, &format!(r#"DROP TRIGGER refuse ON "{RUNS}""#)).await?;
     for _ in 0..2 {

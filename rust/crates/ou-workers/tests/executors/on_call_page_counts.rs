@@ -78,7 +78,7 @@ async fn counted(
 ) -> Result<DeliveryFacts, Box<dyn std::error::Error>> {
     let mut read = DeliveryFacts::default();
     for _ in 0..50 {
-        read = facts(&ledger.read_last_hour(Utc::now()).await?, Utc::now());
+        read = facts(&ledger.read(Utc::now()).await?, Utc::now());
         if done(&read) {
             break;
         }

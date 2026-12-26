@@ -22,6 +22,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow};
+use ou_delivery_ledger::as_last_attempt;
 use ou_model_hooks::created_entries::created_entry;
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -86,6 +87,16 @@ impl RecordCreatedFollowUpConsumer {
 #[async_trait]
 impl WorkerJobHandler for RecordCreatedFollowUpConsumer {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        if ctx.is_last_attempt() {
+            as_last_attempt(self.follow_up(&ctx)).await
+        } else {
+            self.follow_up(&ctx).await
+        }
+    }
+}
+
+impl RecordCreatedFollowUpConsumer {
+    async fn follow_up(&self, ctx: &WorkerJobContext) -> Result<(), HandlerError> {
         let data = unwrap_data(&ctx.payload);
         match self.kind {
             FollowUpHandlerKind::RecordCreated => {

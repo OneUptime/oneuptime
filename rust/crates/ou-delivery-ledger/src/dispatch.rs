@@ -8,7 +8,8 @@
 //! provider said later ([`count_delivery`], `recordDelivery`), an email its
 //! recipient marked as spam ([`count_complaint`], `recordComplaint`), and an
 //! on-call policy run that never started ([`count_policy_run_not_started`],
-//! `OnCallPolicyStartFailures.report`).
+//! `OnCallPolicyStartFailures.report`). A run that a later attempt of the
+//! record's job may start is not counted yet ([`is_last_attempt`]).
 //!
 //! Each is counted at once in the ledger this process installed
 //! ([`crate::install`]), never waited for, and never failing what it counts. A
@@ -19,6 +20,7 @@
 //! it paged someone on call, how it went, where a chat message went and which
 //! custom channel took it ([`ou_runtime::app_metrics::notification`]).
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use ou_runtime::app_metrics::notification;
@@ -481,6 +483,24 @@ pub fn count_complaint(
         None,
         project_id,
     );
+}
+
+tokio::task_local! {
+    /// Set while a job makes the last of its attempts.
+    static LAST_ATTEMPT: ();
+}
+
+/// Makes the last `attempt` of a job that starts what a record's server could
+/// not: what fails in it is tried by nothing later ([`is_last_attempt`]).
+pub async fn as_last_attempt<F: Future>(attempt: F) -> F::Output {
+    LAST_ATTEMPT.scope((), attempt).await
+}
+
+/// Whether what fails now is tried by nothing later. The on-call policy runs of
+/// a record are started as it is created or changed, and by its job after that:
+/// one that the job's last attempt cannot start either did not start.
+pub fn is_last_attempt() -> bool {
+    LAST_ATTEMPT.try_with(|()| ()).is_ok()
 }
 
 /// An on-call policy run a new record was to start that never started, so it

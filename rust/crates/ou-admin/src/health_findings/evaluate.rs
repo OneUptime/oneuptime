@@ -449,9 +449,9 @@ impl PgInstallationHealthFindings {
                 let now = Utc::now();
                 let read = async {
                     ledger
-                        .read_last_hour(now)
+                        .read(now)
                         .await
-                        .map(|minutes| delivery_facts(&minutes, now))
+                        .map(|read| delivery_facts(&read, now))
                 };
                 Some(within_deadline(read).await)
             }),

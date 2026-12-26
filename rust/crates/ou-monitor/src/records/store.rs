@@ -1168,7 +1168,11 @@ impl MonitorRecords {
                 self.run_feed
                     .tell_run(run_id, OnCallRunFeedNews::Created)
                     .await;
-            } else {
+            } else if let Err(error) = &scheduled {
+                tracing::error!(
+                    "On-call policy {policy_id} could not be started for {} {record_id}: it paged nobody about it. {error}",
+                    kind.noun()
+                );
                 // A run that never started pages nobody: counted for OneUptime Health >
                 // Delivery and Admin Health, and for whoever runs OneUptime
                 // (`OnCallPolicyStartFailures.report`): a policy a record holds pages as
