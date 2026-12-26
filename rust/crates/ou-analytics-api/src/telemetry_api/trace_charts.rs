@@ -69,7 +69,7 @@ pub(super) async fn traces_analytics(
         ChartType::Table => chart.table().await?,
         ChartType::TimeSeries => {
             let minutes = chart_bucket_minutes(&req);
-            let timezone = bucket_timezone_opt(&req.body, minutes);
+            let timezone = bucket_timezone(&req.body, minutes)?;
             let points = chart.over_time(minutes, timezone.as_deref()).await?;
             if let Some(timezone) = timezone {
                 answer.insert("bucketTimezone".into(), json!(timezone));
