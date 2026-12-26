@@ -3,10 +3,11 @@
 //! says of each device is written on the device it is; the clients plugged into a switch are put
 //! on the list with the port they are on; and what the read did, where the next one carries on
 //! and when, are written on the connection, as Node's `NetworkControllerReadRunner` does. A key
-//! Meraki refuses is said on the connection.
+//! Meraki refuses is said on the connection. A read whose job is told to stop keeps what it has,
+//! and the next one goes on from there.
 
-use crate::support::{keyless, AnyError, TestResult};
-use axum::extract::State;
+use crate::support::{deps, keyless, AnyError, TestResult};
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -17,9 +18,13 @@ use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_domain_core::network_controller::meraki::MerakiEndpoint;
 use ou_domain_core::network_controller::runner::{ControllerReader, ReadOutcome};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -28,11 +33,67 @@ const ORGANIZATION: &str = "549236";
 const APPLIANCE: &str = "Q2MX-0001";
 const SWITCH: &str = "Q2SW-0001";
 const PRINTER_MAC: &str = "00:11:22:33:44:55";
+const UPLINK_USAGE: &str = "/appliance/uplinks/usage/byNetwork";
+/// How long a read that is told to stop may go on: a request it still waited for would take a
+/// minute.
+const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The fake dashboard: the requests it was sent, and whether it refuses the key.
+/// The fake dashboard: the requests it was sent, whether it refuses the key, and when the job
+/// that reads it is told to stop.
 struct Meraki {
-    requests: Mutex<Vec<String>>,
+    requests: Mutex<Vec<Uri>>,
     refuses: bool,
+    stop: Mutex<Option<Stop>>,
+}
+
+/// `job` is told to stop as the `nth` request to a path that ends in `path` arrives, which is
+/// never answered.
+struct Stop {
+    path: &'static str,
+    nth: usize,
+    job: JobDeadline,
+}
+
+impl Meraki {
+    fn stop_at(&self, path: &'static str, nth: usize) -> JobDeadline {
+        let job = JobDeadline::none();
+        *self.stop.lock() = Some(Stop {
+            path,
+            nth,
+            job: job.clone(),
+        });
+        job
+    }
+
+    /// Takes note of a request, and whether the job is told to stop now.
+    fn is_the_last(&self, uri: &Uri) -> bool {
+        self.requests.lock().push(uri.clone());
+        let mut stop = self.stop.lock();
+        let Some(next) = stop.as_mut().filter(|stop| uri.path().ends_with(stop.path)) else {
+            return false;
+        };
+        next.nth = next.nth.saturating_sub(1);
+        if next.nth > 0 {
+            return false;
+        }
+        next.job
+            .end(DeadlineReason::Shutdown("the server stops".to_string()));
+        *stop = None;
+        true
+    }
+
+    /// Where the windows of uplink usage asked for begin, since the first `before` requests.
+    fn usage_asked_from(&self, before: usize) -> Result<Vec<DateTime<Utc>>, AnyError> {
+        let mut starts = Vec::new();
+        for uri in self.requests.lock().iter().skip(before) {
+            if uri.path().ends_with(UPLINK_USAGE) {
+                let Query(asked) = Query::<HashMap<String, String>>::try_from_uri(uri)?;
+                let start = asked.get("t0").ok_or("a window begins somewhere")?;
+                starts.push(DateTime::parse_from_rfc3339(start)?.with_timezone(&Utc));
+            }
+        }
+        Ok(starts)
+    }
 }
 
 fn devices() -> Value {
@@ -51,8 +112,10 @@ fn devices() -> Value {
 }
 
 async fn answer(State(meraki): State<Arc<Meraki>>, uri: Uri, headers: HeaderMap) -> Response {
+    if meraki.is_the_last(&uri) {
+        return std::future::pending().await;
+    }
     let path = uri.path().to_string();
-    meraki.requests.lock().push(path.clone());
     let allowed = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -103,6 +166,7 @@ async fn serve(refuses: bool) -> Result<(Arc<Meraki>, String), AnyError> {
     let meraki = Arc::new(Meraki {
         requests: Mutex::new(Vec::new()),
         refuses,
+        stop: Mutex::new(None),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -220,7 +284,10 @@ async fn a_read_stores_the_traffic_the_devices_and_the_clients_meraki_tells_of()
         meraki: Some(MerakiEndpoint::fixed(&origin)),
     };
 
-    let ReadOutcome::Ran(summary) = reader.run(site.connection, now).await? else {
+    let outcome = reader
+        .run(site.connection, now, &JobDeadline::none())
+        .await?;
+    let ReadOutcome::Ran(summary) = outcome else {
         return Err("the read ran".into());
     };
     assert_eq!(summary.failure_kind, None, "{summary:?}");
@@ -233,7 +300,7 @@ async fn a_read_stores_the_traffic_the_devices_and_the_clients_meraki_tells_of()
         .requests
         .lock()
         .iter()
-        .any(|path| path == "/api/v1/networks/N1/clients"));
+        .any(|uri| uri.path() == "/api/v1/networks/N1/clients"));
 
     // The appliance's uplink traffic, filed under the network device it is.
     let stored: Vec<Value> = clickhouse
@@ -365,7 +432,10 @@ async fn a_key_meraki_refuses_is_said_on_the_connection() -> TestResult {
         meraki: Some(MerakiEndpoint::fixed(&origin)),
     };
 
-    let ReadOutcome::Ran(summary) = reader.run(site.connection, now).await? else {
+    let outcome = reader
+        .run(site.connection, now, &JobDeadline::none())
+        .await?;
+    let ReadOutcome::Ran(summary) = outcome else {
         return Err("the read ran".into());
     };
     assert_eq!(summary.status.as_str(), "failed");
@@ -403,5 +473,192 @@ async fn a_key_meraki_refuses_is_said_on_the_connection() -> TestResult {
         ))
         .await?;
     assert_eq!(rows.first().map(|row| row["n"].clone()), Some(json!("0")));
+    Ok(())
+}
+
+/// What the connection says of its reads.
+struct Said {
+    last_error: Option<String>,
+    last_pulled_at: Option<i64>,
+    next_pull_at: Option<i64>,
+    /// Where the next read of the uplinks begins.
+    uplink_cursor: Option<DateTime<Utc>>,
+}
+
+async fn said(pool: &PgPool, connection: Uuid) -> Result<Said, AnyError> {
+    let row = sqlx::query(
+        r#"SELECT "lastError", "lastPulledAt", "nextPullAt", "pullState"
+           FROM "NetworkControllerConnection" WHERE "_id" = $1"#,
+    )
+    .bind(connection)
+    .fetch_one(pool)
+    .await?;
+    let at = |column: &str| -> Result<Option<i64>, AnyError> {
+        let at: Option<DateTime<Utc>> = row.try_get(column)?;
+        Ok(at.map(|at| at.timestamp()))
+    };
+    let state: Option<Value> = row.try_get("pullState")?;
+    let cursor = state.and_then(|state| state["uplinkCursor"].as_str().map(str::to_string));
+    Ok(Said {
+        last_error: row.try_get("lastError")?,
+        last_pulled_at: at("lastPulledAt")?,
+        next_pull_at: at("nextPullAt")?,
+        uplink_cursor: cursor
+            .map(|cursor| DateTime::parse_from_rfc3339(&cursor))
+            .transpose()?
+            .map(|cursor| cursor.with_timezone(&Utc)),
+    })
+}
+
+/// The windows of uplink traffic stored for the project: how many rows, of how many windows.
+async fn uplink_windows_stored(
+    clickhouse: &ClickHouseClient,
+    project: Uuid,
+) -> Result<(u64, u64), AnyError> {
+    let rows: Vec<Value> = clickhouse
+        .query_json_rows::<Value>(&format!(
+            "SELECT toString(count()) AS n, toString(uniqExact(windowStartAt)) AS windows \
+             FROM NetworkTrafficUsageV1 WHERE projectId = '{project}' AND kind = 'uplink'"
+        ))
+        .await?;
+    let row = rows.first().ok_or("a count")?;
+    let number =
+        |key: &str| -> Result<u64, AnyError> { Ok(row[key].as_str().ok_or("a number")?.parse()?) };
+    Ok((number("n")?, number("windows")?))
+}
+
+/// The server shuts down, or the job loses its time, while Meraki works on the uplinks' third
+/// window: that answer is not waited for. The two windows read are stored, what Meraki said of the
+/// devices is recorded, and the connection says no error; a minute later the next read begins with
+/// the third window.
+#[tokio::test]
+async fn a_read_told_to_stop_keeps_what_it_has_and_the_next_goes_on_from_there() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(traffic_store().await?);
+    let site = site(&db).await?;
+    let (meraki, origin) = serve(false).await?;
+    let env = EnvSource::default();
+    let reader = ControllerReader {
+        pool: &pool,
+        clickhouse: Some(&clickhouse),
+        env: &env,
+        meraki: Some(MerakiEndpoint::fixed(&origin)),
+    };
+
+    let now = Utc::now();
+    let job = meraki.stop_at(UPLINK_USAGE, 3);
+    let outcome =
+        tokio::time::timeout(STOPS_WITHIN, reader.run(site.connection, now, &job)).await??;
+    let ReadOutcome::Ran(summary) = outcome else {
+        return Err("the read has something to keep".into());
+    };
+    assert_eq!(summary.status.as_str(), "partial", "{summary:?}");
+    assert_eq!((summary.uplink_windows, summary.rows_written), (2, 2));
+    assert_eq!(
+        uplink_windows_stored(&clickhouse, site.project).await?,
+        (2, 2)
+    );
+    let details: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "discoveredDetails" FROM "NetworkDevice" WHERE "_id" = $1"#)
+            .bind(site.switch)
+            .fetch_one(&pool)
+            .await?;
+    let details = details.ok_or("the switch has a reading")?;
+    assert_eq!(
+        details["controller"]["values"]["firmwareVersion"],
+        "switch-15-21"
+    );
+    let stopped = said(&pool, site.connection).await?;
+    assert_eq!(stopped.last_error, None);
+    assert_eq!(stopped.last_pulled_at, Some(now.timestamp()));
+    assert_eq!(
+        stopped.next_pull_at,
+        Some((now + Duration::minutes(1)).timestamp())
+    );
+    let asked = meraki.usage_asked_from(0)?;
+    let [_, _, third] = asked.as_slice() else {
+        return Err(format!("three windows were asked for: {asked:?}").into());
+    };
+    assert_eq!(stopped.uplink_cursor.as_ref(), Some(third));
+
+    let before = meraki.requests.lock().len();
+    let outcome = reader
+        .run(
+            site.connection,
+            now + Duration::minutes(1),
+            &JobDeadline::none(),
+        )
+        .await?;
+    let ReadOutcome::Ran(summary) = outcome else {
+        return Err("the next read ran".into());
+    };
+    assert_eq!(summary.failure_kind, None, "{summary:?}");
+    assert!(summary.uplink_windows > 0, "{summary:?}");
+    assert_eq!(meraki.usage_asked_from(before)?.first(), Some(third));
+    let windows = 2 + summary.uplink_windows;
+    assert_eq!(
+        uplink_windows_stored(&clickhouse, site.project).await?,
+        (windows, windows)
+    );
+    Ok(())
+}
+
+/// Told to stop before Meraki has said what the organization has, a read did not fail: what the
+/// connection says of the read before stays, and it is read again in a minute.
+#[tokio::test]
+async fn a_read_told_to_stop_at_its_start_is_no_failure() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(traffic_store().await?);
+    let site = site(&db).await?;
+    let (meraki, origin) = serve(false).await?;
+    let env = EnvSource::default();
+    let reader = ControllerReader {
+        pool: &pool,
+        clickhouse: Some(&clickhouse),
+        env: &env,
+        meraki: Some(MerakiEndpoint::fixed(&origin)),
+    };
+
+    let now = Utc::now();
+    let job = meraki.stop_at("/devices", 1);
+    let outcome =
+        tokio::time::timeout(STOPS_WITHIN, reader.run(site.connection, now, &job)).await??;
+    assert_eq!(outcome, ReadOutcome::Stopped);
+    let stopped = said(&pool, site.connection).await?;
+    assert_eq!(stopped.last_error, None);
+    assert_eq!(stopped.last_pulled_at, None);
+    assert_eq!(
+        stopped.next_pull_at,
+        Some((now + Duration::minutes(1)).timestamp())
+    );
+    Ok(())
+}
+
+/// The job hears of the server's shutdown: once that has begun it asks Meraki for nothing.
+#[tokio::test]
+async fn the_job_stops_as_the_server_shuts_down() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(traffic_store().await?);
+    let site = site(&db).await?;
+    let deps = deps(&pool)
+        .with_clickhouse(clickhouse)
+        .with_env(EnvSource::default());
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_core::register_executors(&mut registry, &deps);
+    let spec = find_job_spec("NetworkControllerConnection:Read", false)
+        .ok_or("the catalog has the job")?;
+    let shutdown = JobDeadline::none();
+    shutdown.end(DeadlineReason::Shutdown("the server stops".to_string()));
+    let ctx = WorkerJobContext::new(
+        spec.name,
+        spec.queue,
+        json!({ "networkControllerConnectionId": site.connection, "projectId": site.project }),
+        JobDeadline::none(),
+    )
+    .with_shutdown(shutdown);
+
+    let done = registry.resolve(spec).execute(spec, &ctx).await?;
+    assert!(done.summary.starts_with("Stopped "), "{}", done.summary);
+    assert_eq!(said(&pool, site.connection).await?.last_error, None);
     Ok(())
 }

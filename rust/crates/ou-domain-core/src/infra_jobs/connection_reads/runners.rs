@@ -960,10 +960,18 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                     env: &self.deps.env,
                     meraki: None,
                 };
-                Ok(match reader.run(cid, now).await.map_err(failed)? {
+                let deadline = ctx.deadline_or_shutdown();
+                let outcome = reader.run(cid, now, &deadline).await.map_err(failed)?;
+                Ok(match outcome {
                     ReadOutcome::Skipped => JobExecutionResult {
                         records_processed: 0,
                         summary: format!("Skipped NetworkControllerConnection:Read for {cid}."),
+                    },
+                    ReadOutcome::Stopped => JobExecutionResult {
+                        records_processed: 0,
+                        summary: format!(
+                            "Stopped NetworkControllerConnection:Read for {cid} before it read anything: it is read in a minute."
+                        ),
                     },
                     ReadOutcome::Ran(summary) => JobExecutionResult {
                         records_processed: summary.rows_written,
