@@ -10,7 +10,7 @@ use crate::license::{
 use async_trait::async_trait;
 use aws_lc_rs::{digest, hmac};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{AppendHeaders, IntoResponse, Response};
+use axum::response::{AppendHeaders, Html, IntoResponse, Response};
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Timelike, Utc};
 use ou_app::licensing::EnterpriseMarketplaceBillingState;
 use ou_auth::crypto_tokens::BuiltCookie;
@@ -720,6 +720,8 @@ pub enum MarketplaceTokenRefusal {
     Refused(&'static str),
     /// The marketplace could not be asked, or its answer was not understood.
     Failed,
+    /// This server does not sell through the marketplace.
+    NotSold,
 }
 
 /// Resolves a buyer's token with the marketplace that issued it, before anything
@@ -811,17 +813,41 @@ pub(crate) fn claim_key(headers: &HeaderMap) -> Option<String> {
     marketplace_claim_key(&extract_claim_cookie(headers)?)
 }
 
-/// Node's message page (`MarketplaceAPI.renderMessage`) for a buyer whose token a
-/// marketplace did not resolve: `400`, with a way back to OneUptime.
+/// The page of a buyer who arrived without a purchase OneUptime can set up: what to do next, and
+/// a way to OneUptime (`MarketplaceAPI.renderMessage`).
 pub(crate) fn refused_arrival(title: &str, message: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        format!(
-            "<html><body><h1>{title}</h1><p>{message}</p><p><a href=\"/\">Go to OneUptime</a></p></body></html>"
-        ),
+    buyer_page(StatusCode::BAD_REQUEST, title, message)
+}
+
+/// The page of a buyer whose marketplace this server does not sell through
+/// (`MarketplaceAPI.renderNotAvailable`).
+pub(crate) fn not_sold_here(marketplace: CloudMarketplaceKind) -> Response {
+    let name = marketplace.display_name();
+    buyer_page(
+        StatusCode::NOT_FOUND,
+        &format!("{name} is not available here"),
+        &format!("This OneUptime server does not sell through {name}."),
     )
-        .into_response()
+}
+
+fn buyer_page(status: StatusCode, title: &str, message: &str) -> Response {
+    let page = format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+body {{ margin: 0; padding: 3rem 1rem; font: 1rem/1.5 system-ui, sans-serif; background: #f3f4f6; color: #111827; }}
+main {{ max-width: 36rem; margin: 0 auto; padding: 1.5rem; border-radius: 0.5rem; background: #ffffff; }}
+h1 {{ margin: 0; font-size: 1.25rem; }}
+</style>
+</head>
+<body><main><h1>{title}</h1><p>{message}</p><p><a href="/">Go to OneUptime</a></p></main></body>
+</html>"#
+    );
+    (status, Html(page)).into_response()
 }
 
 /// The `Set-Cookie` headers of a waiting purchase: the claim token's, then the marker's.

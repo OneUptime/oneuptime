@@ -12,8 +12,8 @@ use crate::cloud_marketplace_inbound::{
 };
 use crate::cloud_marketplace_usage::{report_unreleased, CloudMarketplaceBilling};
 use crate::marketplace::{
-    claim_key, constant_time_secret_eq, is_foreign_page_request, posted_token, refused_arrival,
-    removed_purchase_cookies, CloudMarketplaceKind, MarketplacePurchaseResolver,
+    claim_key, constant_time_secret_eq, is_foreign_page_request, not_sold_here, posted_token,
+    refused_arrival, removed_purchase_cookies, CloudMarketplaceKind, MarketplacePurchaseResolver,
     MarketplaceTokenRefusal, PendingMarketplaceClaim, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT,
     NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN, PROJECT_USAGE_READ_PERMISSIONS,
     USAGE_NOT_YOURS,
@@ -302,16 +302,17 @@ fn bearer_token(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
+const OPEN_FROM_AWS: &str = "Open OneUptime from AWS Marketplace";
+const OPEN_FROM_GOOGLE_CLOUD: &str = "Open OneUptime from Google Cloud Marketplace";
+
 async fn pg_aws_register_get(State(state): State<Arc<PgCloudMarketplaceState>>) -> Response {
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_sold_here(CloudMarketplaceKind::Aws);
     }
-    (
-        StatusCode::BAD_REQUEST,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        "<html><body><h1>AWS Marketplace Registration</h1><p>Please open this page from AWS Marketplace.</p></body></html>",
+    refused_arrival(
+        OPEN_FROM_AWS,
+        "This page is where AWS Marketplace sends you after you subscribe to OneUptime. Open the subscription in AWS Marketplace and choose Set up your account.",
     )
-        .into_response()
 }
 
 async fn pg_aws_register_post(
@@ -320,10 +321,13 @@ async fn pg_aws_register_post(
     body: Bytes,
 ) -> Result<Response, Response> {
     if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(not_sold_here(CloudMarketplaceKind::Aws));
     }
     let Some(token) = posted_token(&headers, &body, "x-amzn-marketplace-token") else {
-        return Ok(StatusCode::BAD_REQUEST.into_response());
+        return Ok(refused_arrival(
+            OPEN_FROM_AWS,
+            "We did not receive your AWS Marketplace subscription. Open the subscription in AWS Marketplace and choose Set up your account.",
+        ));
     };
     let purchase = match state
         .purchase_resolver
@@ -331,12 +335,15 @@ async fn pg_aws_register_post(
         .await
     {
         Ok(purchase) => purchase,
+        Err(MarketplaceTokenRefusal::NotSold) => {
+            return Ok(not_sold_here(CloudMarketplaceKind::Aws));
+        }
         Err(refusal) => {
             let (title, try_again) = AWS_NOT_SET_UP;
             let words = match refusal {
                 MarketplaceTokenRefusal::Refused(words) => words,
                 MarketplaceTokenRefusal::NotLive => "This link from AWS Marketplace has expired. Open the subscription in AWS Marketplace and choose Set up your account again.",
-                MarketplaceTokenRefusal::Failed => try_again,
+                _ => try_again,
             };
             return Ok(refused_arrival(title, words));
         }
@@ -388,19 +395,28 @@ async fn pg_azure_landing_handler(
     Query(q): Query<PgAzureLandingQuery>,
 ) -> Result<Response, Response> {
     if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(not_sold_here(CloudMarketplaceKind::Azure));
     }
     let is_signed_in = caller.public_route_user_id().await?.is_some();
     let Some(token) = q.token.filter(|t| !t.trim().is_empty()) else {
-        return Ok(StatusCode::BAD_REQUEST.into_response());
+        return Ok(refused_arrival(
+            "Open OneUptime from the Azure portal",
+            "This page is where Microsoft sends you after you buy OneUptime. Open your SaaS subscription in the Azure portal or in Microsoft 365 admin center and select Configure account.",
+        ));
     };
-    let Ok(purchase) = state
+    let purchase = match state
         .purchase_resolver
         .resolve(CloudMarketplaceKind::Azure, &token)
         .await
-    else {
-        let (title, words) = AZURE_NOT_SET_UP;
-        return Ok(refused_arrival(title, words));
+    {
+        Ok(purchase) => purchase,
+        Err(MarketplaceTokenRefusal::NotSold) => {
+            return Ok(not_sold_here(CloudMarketplaceKind::Azure));
+        }
+        Err(_) => {
+            let (title, words) = AZURE_NOT_SET_UP;
+            return Ok(refused_arrival(title, words));
+        }
     };
     let page = if !is_signed_in && state.microsoft_sign_in_configured {
         "/identity/microsoft/sign-in"
@@ -482,14 +498,12 @@ async fn pg_azure_webhook_handler(
 
 async fn pg_gcp_signup_get(State(state): State<Arc<PgCloudMarketplaceState>>) -> Response {
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_sold_here(CloudMarketplaceKind::GoogleCloud);
     }
-    (
-        StatusCode::BAD_REQUEST,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        "<html><body><h1>Google Cloud Marketplace</h1><p>Please open this page from Google Cloud Marketplace.</p></body></html>",
+    refused_arrival(
+        OPEN_FROM_GOOGLE_CLOUD,
+        "This page is where Google Cloud Marketplace sends you after you buy OneUptime. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime.",
     )
-        .into_response()
 }
 
 async fn pg_gcp_signup_post(
@@ -498,10 +512,13 @@ async fn pg_gcp_signup_post(
     body: Bytes,
 ) -> Result<Response, Response> {
     if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(not_sold_here(CloudMarketplaceKind::GoogleCloud));
     }
     let Some(token) = posted_token(&headers, &body, "x-gcp-marketplace-token") else {
-        return Ok(StatusCode::BAD_REQUEST.into_response());
+        return Ok(refused_arrival(
+            OPEN_FROM_GOOGLE_CLOUD,
+            "We did not receive your Google Cloud Marketplace purchase. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime.",
+        ));
     };
     let purchase = match state
         .purchase_resolver
@@ -509,11 +526,14 @@ async fn pg_gcp_signup_post(
         .await
     {
         Ok(purchase) => purchase,
+        Err(MarketplaceTokenRefusal::NotSold) => {
+            return Ok(not_sold_here(CloudMarketplaceKind::GoogleCloud));
+        }
         Err(refusal) => {
             let (title, try_again) = GOOGLE_CLOUD_NOT_SET_UP;
             let words = match refusal {
                 MarketplaceTokenRefusal::NotLive => "This link from Google Cloud Marketplace has expired. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again.",
-                MarketplaceTokenRefusal::Refused(_) | MarketplaceTokenRefusal::Failed => try_again,
+                _ => try_again,
             };
             return Ok(refused_arrival(title, words));
         }

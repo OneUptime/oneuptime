@@ -93,7 +93,7 @@ use crate::oidc::{
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
     generate_passkey_authentication_options, generate_registration_options,
-    generate_security_key_authentication_options, is_valid_b64url_32,
+    generate_security_key_authentication_options, is_valid_b64url_32, read_passkey_login_cookie,
     verify_authentication_assertion, verify_registration_response, AuthenticationAssertionPayload,
     ChallengeStore, MobilePasskeyEnrolment, MobilePasskeyExchangeRequest, MobilePasskeyLogin,
     MobilePasskeyRequest, RegistrationResponsePayload, RelyingPartyConfig,
