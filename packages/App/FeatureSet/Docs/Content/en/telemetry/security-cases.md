@@ -56,6 +56,8 @@ Each of these can also be granted on its own, from creating a case to approving 
 
 Every source opens cases by default, except entity risk on projects created before it existed, which turn on **Risk Cases** first ([Entity Risk](/docs/telemetry/security-entity-risk)). A connection opens cases for **High and above** unless you choose another level; the alerts below it are still imported as events. **Your logs** does the same for the threats in your logs.
 
+When more threats arrive at once than can open cases right away, the most severe open theirs first and the others wait. OneUptime goes through them minute by minute, and **Connections** says how many still wait and since when, under a product's **Health** or on **Your logs**. At most 10,000 wait for one connection or for **Your logs**: the least severe beyond that open no case and are kept as events only. Of the alerts a product already had when you connected it, only the 200 most severe open cases.
+
 ### How detections are grouped
 
 A detection is about an entity: the value its rule groups by, such as the IP address of a brute-force rule, or the indicator a threat intelligence match names. A detection without one stands alone.

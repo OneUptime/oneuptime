@@ -56,6 +56,8 @@ Ognuna di queste azioni si può anche concedere singolarmente, dalla creazione d
 
 Ogni origine apre casi per impostazione predefinita, tranne il rischio delle entità nei progetti creati prima che esistesse: lì attiva prima **Casi di rischio** ([Rischio delle entità](/docs/telemetry/security-entity-risk)). Una connessione apre casi per **Alta e superiori** a meno che tu non scelga un altro livello; gli avvisi al di sotto vengono comunque importati come eventi. **I tuoi log** fa lo stesso per le minacce nei tuoi log.
 
+Quando arrivano insieme più minacce di quante possano aprire subito un caso, le più gravi aprono il loro per prime e le altre attendono. OneUptime le smaltisce minuto per minuto, e **Connessioni** indica quante sono ancora in attesa e da quando, sotto l'**Integrità** di un prodotto o in **I tuoi log**. Ne attendono al massimo 10.000 per una connessione o per **I tuoi log**: oltre, le meno gravi non aprono alcun caso e restano solo come eventi. Degli avvisi che un prodotto aveva già quando lo hai connesso, solo i 200 più gravi aprono casi.
+
 ### Come vengono raggruppati i rilevamenti
 
 Un rilevamento riguarda un'entità: il valore per cui raggruppa la sua regola, come l'indirizzo IP di una regola sugli attacchi a forza bruta, o l'indicatore nominato da una corrispondenza di threat intelligence. Un rilevamento senza entità resta a sé.

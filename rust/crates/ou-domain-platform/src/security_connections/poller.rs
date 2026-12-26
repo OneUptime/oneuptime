@@ -20,6 +20,7 @@ use crate::security_event_dedupe::{
     find_existing_event_uids, lookup_of, DedupeError, DedupeSource, LookupOptions,
 };
 use crate::security_event_rows::{build_security_event_row, telemetry_service_from_name};
+use crate::security_threats_waiting::WAITING_FOR_CASE_KEY;
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::LockRequest;
 use ou_db_ch::insert_refusals::of_kept_rows;
@@ -320,7 +321,9 @@ async fn write_outcome(
             });
             sqlx::query(
                 r#"UPDATE "SecurityEventConnection"
-                   SET "lastPolledAt" = $2, "lastPollResult" = $3, "lastError" = $4,
+                   SET "lastPolledAt" = $2, "lastError" = $4,
+                       "lastPollResult" = $3 || jsonb_strip_nulls(jsonb_build_object(
+                           $8::text, "lastPollResult"->$8)),
                        "cursor" = COALESCE($5, "cursor"),
                        "lastSuccessfulPollAt" = COALESCE($6, "lastSuccessfulPollAt"),
                        "lastEventIngestedAt" = COALESCE($7, "lastEventIngestedAt"),
@@ -334,6 +337,8 @@ async fn write_outcome(
             .bind(cursor.map(iso))
             .bind(result.complete.then_some(completed_at))
             .bind(ingested_at)
+            // How many alerts wait for their cases is written with the cases.
+            .bind(WAITING_FOR_CASE_KEY)
             .execute(&runs.deps.pool)
             .await
         }
