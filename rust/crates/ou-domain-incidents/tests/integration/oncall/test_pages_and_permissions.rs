@@ -422,7 +422,8 @@ async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> T
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["userId"], THIRD);
+    assert_eq!(body["kind"], "Member");
+    assert_eq!(body["people"][0]["userId"], THIRD);
 
     // Anyone tests themselves.
     let (status, body) = w

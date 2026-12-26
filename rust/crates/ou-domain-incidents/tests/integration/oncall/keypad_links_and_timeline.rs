@@ -446,15 +446,10 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
     assert_eq!(admin_prev["events"].as_array().map(Vec::len), Some(1));
     assert_eq!(admin_prev["policies"][0]["policyId"], POLICY);
     assert_eq!(admin_prev["policies"][0]["mayTest"], true);
-    assert_eq!(
-        admin_prev["policies"][0]["firstLevelUserIds"],
-        json!([MEMBER])
-    );
-    assert_eq!(admin_prev["policies"][0]["walkLevels"][0]["ruleId"], RULE_2);
-    assert_eq!(
-        admin_prev["policies"][0]["walkLevels"][0]["userIds"],
-        json!([THIRD])
-    );
+    let shown = &admin_prev["policies"][0]["preview"];
+    assert_eq!(shown["people"][0]["userId"], MEMBER);
+    assert_eq!(shown["walkLevels"][0]["order"], 2);
+    assert_eq!(shown["walkLevels"][0]["people"][0]["userId"], THIRD);
 
     // Viewer can read monitor & policies, so preview succeeds with mayTest=false and omits responders!
     let (status, viewer_prev) = w
@@ -467,9 +462,7 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
     assert_eq!(status, StatusCode::OK, "{viewer_prev}");
     assert_eq!(viewer_prev["policies"][0]["policyId"], POLICY);
     assert_eq!(viewer_prev["policies"][0]["mayTest"], false);
-    assert!(viewer_prev["policies"][0]
-        .get("firstLevelUserIds")
-        .is_none());
+    assert!(viewer_prev["policies"][0].get("preview").is_none());
 
     // Start with walksEscalation=false -> Level 1 only: it waits there for an answer, past the
     // level's own wait, and does not page Level 2.

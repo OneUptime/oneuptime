@@ -1,6 +1,7 @@
 //! On-call readiness evaluation and paging ladder storage for [`PgOnCallStore`].
 
 use super::*;
+use crate::who_is_told::people::read_fallback_picks;
 
 impl PgOnCallStore {
     pub(super) async fn get_user_readiness_impl(
@@ -86,9 +87,9 @@ impl PgOnCallStore {
         user_id: &str,
         record_kind: &str,
         severity_id: Option<&str>,
-    ) -> Result<Option<TestPageUserPagingRules>, DomainError> {
+    ) -> Result<TestPageUserPagingRules, DomainError> {
         let (Some(project_id), Some(user_id)) = (uuid_of(project_id), uuid_of(user_id)) else {
-            return Ok(Some(TestPageUserPagingRules::default()));
+            return Ok(TestPageUserPagingRules::default());
         };
         let sev_uuid = severity_id.and_then(uuid_of);
         let is_alert = record_kind.eq_ignore_ascii_case("Alert");
@@ -100,7 +101,7 @@ impl PgOnCallStore {
                 "incidentSeverityId",
             )
         };
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let mut rules = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT COALESCE("isOptOut", false) AS is_opt_out,
                       COALESCE("notifyAfterMinutes", 0) AS notify_after_minutes,
                       "userEmailId", "userSmsId", "userCallId", "userPushId",
@@ -122,22 +123,13 @@ impl PgOnCallStore {
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-
-        let mut has_non_opt_out_rule = false;
-        let mut has_opt_out_rule = false;
-        for row in &rows {
-            if row.try_get::<bool, _>("is_opt_out").unwrap_or(false) {
-                has_opt_out_rule = true;
-            } else {
-                has_non_opt_out_rule = true;
-            }
-        }
-        if !has_non_opt_out_rule {
-            return Ok(Some(TestPageUserPagingRules {
-                has_rule: false,
-                is_opted_out: has_opt_out_rule,
-                methods: Vec::new(),
-            }));
+        let is_any = !rules.is_empty();
+        rules.retain(|row| !row.try_get::<bool, _>("is_opt_out").unwrap_or(false));
+        if is_any && rules.is_empty() {
+            return Ok(TestPageUserPagingRules {
+                is_opted_out: true,
+                ..TestPageUserPagingRules::default()
+            });
         }
 
         let allow_unverified_admin_phone: bool = sqlx::query_scalar(
@@ -151,37 +143,62 @@ impl PgOnCallStore {
         .map_err(failed)?
         .unwrap_or(false);
 
-        let personal = self
+        // Where each method of theirs goes, and whether a page may use it.
+        let mut methods_by_id: HashMap<(String, Uuid), (String, bool)> = HashMap::new();
+        let mut verified_channels: BTreeSet<String> = BTreeSet::new();
+        for (_, id, channel, _, address, is_verified, is_added_by_admin, _) in self
             .load_readiness_personal_methods(project_id, &[user_id])
-            .await?;
-        let mut method_index: HashMap<(String, Uuid), (String, bool)> = HashMap::new();
-        for (_, mid, channel, _, raw_ident, is_verified, is_added_by_admin, mask_kind) in personal {
-            let kind = match mask_kind.as_str() {
-                "email" => MaskedIdentifierKind::Email,
-                "phone" => MaskedIdentifierKind::Phone,
-                _ => MaskedIdentifierKind::Handle,
-            };
-            let usable = is_verified
+            .await?
+        {
+            let is_usable = is_verified
                 || (allow_unverified_admin_phone
                     && is_added_by_admin
                     && matches!(channel.as_str(), "SMS" | "Call"));
-            method_index.insert(
-                (channel, mid),
-                (mask_identifier(raw_ident.as_deref(), kind), usable),
-            );
+            if is_usable {
+                verified_channels.insert(channel.clone());
+            }
+            methods_by_id.insert((channel, id), (address.unwrap_or_default(), is_usable));
         }
-
-        if custom_channels_are_active(self.enterprise_features.as_ref()) {
-            let custom_rows: Vec<(Uuid, String)> = sqlx::query_as(
-                r#"SELECT "_id", "name" FROM "CustomNotificationChannel"
-                   WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
+        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
+        if custom_channels_active {
+            let custom_channels: Vec<(Uuid, String, bool)> = sqlx::query_as(
+                r#"SELECT "_id", "name", "isEnabled" FROM "CustomNotificationChannel"
+                   WHERE "deletedAt" IS NULL"#,
             )
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?;
-            for (cid, cname) in custom_rows {
-                method_index.insert(("Custom Channel".to_string(), cid), (cname, true));
+            for (id, name, is_enabled) in custom_channels {
+                methods_by_id.insert(("Custom Channel".to_string(), id), (name, is_enabled));
             }
+        }
+        let method = |channel: &str, id: Uuid, notify_after_minutes: i32| {
+            let (address, is_verified) = methods_by_id.get(&(channel.to_string(), id))?;
+            Some(TestPagePreviewRuleMethod {
+                channel: channel.to_string(),
+                address: address.clone(),
+                notify_after_minutes,
+                is_verified: *is_verified,
+            })
+        };
+
+        if rules.is_empty() {
+            let picks = read_fallback_picks(
+                &self.pool,
+                project_id,
+                user_id,
+                allow_unverified_admin_phone,
+                custom_channels_active,
+            )
+            .await?;
+            return Ok(TestPageUserPagingRules {
+                fallback: picks
+                    .iter()
+                    .filter_map(|pick| method(pick.channel.as_str(), uuid_of(&pick.method_id)?, 0))
+                    .collect(),
+                verified_channels: verified_channels.into_iter().collect(),
+                ..TestPageUserPagingRules::default()
+            });
         }
 
         const RULE_METHOD_COLS: [(&str, &str); 11] = [
@@ -197,35 +214,19 @@ impl PgOnCallStore {
             ("userTelegramId", "Telegram"),
             ("userWebhookId", "Webhook"),
         ];
-
         let mut methods = Vec::new();
-        for row in &rows {
-            if row.try_get::<bool, _>("is_opt_out").unwrap_or(false) {
-                continue;
-            }
+        for row in &rules {
             let notify_after = row.try_get::<i32, _>("notify_after_minutes").unwrap_or(0);
-            for (col, channel) in RULE_METHOD_COLS {
-                let Some(mid) = row.try_get::<Option<Uuid>, _>(col).ok().flatten() else {
-                    continue;
-                };
-                if let Some((masked_identifier, is_verified)) =
-                    method_index.get(&(channel.to_string(), mid))
-                {
-                    methods.push(TestPagePreviewRuleMethod {
-                        channel: channel.to_string(),
-                        masked_identifier: masked_identifier.clone(),
-                        notify_after_minutes: notify_after,
-                        is_verified: *is_verified,
-                    });
-                }
-            }
+            methods.extend(RULE_METHOD_COLS.iter().filter_map(|(column, channel)| {
+                let id = row.try_get::<Option<Uuid>, _>(*column).ok().flatten()?;
+                method(channel, id, notify_after)
+            }));
         }
-
-        Ok(Some(TestPageUserPagingRules {
+        Ok(TestPageUserPagingRules {
             has_rule: true,
-            is_opted_out: false,
             methods,
-        }))
+            ..TestPageUserPagingRules::default()
+        })
     }
 
     pub(super) async fn upsert_user_readiness_impl(
