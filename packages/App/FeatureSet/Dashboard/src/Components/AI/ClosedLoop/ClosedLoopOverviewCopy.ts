@@ -63,7 +63,7 @@ export const CLOSED_LOOP_COPY: {
   noLanesYetTitle: string;
   noLanesYetDescription: string;
   demotedBadge: string;
-  cappedBadge: string;
+  heldBadgeTemplate: string;
   verifiedStreakCount: PluralTemplate;
   samplePullRequestsCount: PluralTemplate;
   laneVerifiedRateTemplate: string;
@@ -76,6 +76,7 @@ export const CLOSED_LOOP_COPY: {
   cannotLoosenNotEarnedTooltip: string;
   cannotManageTooltip: string;
   autonomyUpdatedToastTemplate: string;
+  autonomyLetGoToastTemplate: string;
   moreSettingsDescription: string;
   safetyGuardsTitle: string;
   safetyGuardsDescription: string;
@@ -158,14 +159,14 @@ export const CLOSED_LOOP_COPY: {
   openRepositoriesLink: translationKey("Open Repositories"),
   autonomyTitle: translationKey("Earned Autonomy"),
   autonomyDescription: translationKey(
-    "Each fix lane earns higher autonomy from verified production outcomes and stays within earned limits.",
+    "The project's settings and AI rules decide which fixes OneUptime AI starts on its own. Tighten a lane to hold it back: at Level 0, people ask for every pull request; at Level 1, people repair failing CI.",
   ),
   noLanesYetTitle: translationKey("No autonomy lanes yet"),
   noLanesYetDescription: translationKey(
     "Connect a code repository and merge verified AI fixes to build earned autonomy.",
   ),
   demotedBadge: translationKey("Demoted"),
-  cappedBadge: translationKey("Capped"),
+  heldBadgeTemplate: translationKey("Held at {{level}}"),
   verifiedStreakCount: {
     one: "{{count}} verified streak",
     other: "{{count}} verified streak",
@@ -194,6 +195,7 @@ export const CLOSED_LOOP_COPY: {
     "Project Owner, Project Admin, or Edit Project permission is required to change autonomy.",
   ),
   autonomyUpdatedToastTemplate: translationKey("{{lane}} updated to {{level}}"),
+  autonomyLetGoToastTemplate: translationKey("{{lane}} is no longer held"),
   moreSettingsDescription: translationKey(
     "Safety guards, SLO deployment gates, runner sandbox status, and related configuration pages.",
   ),

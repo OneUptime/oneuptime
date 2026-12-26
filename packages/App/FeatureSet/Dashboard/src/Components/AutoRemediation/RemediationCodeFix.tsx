@@ -21,7 +21,10 @@ import CodeBlockerNotice from "../Code/CodeBlockerNotice";
 import CodeRepositorySearchField from "../Code/CodeRepositorySearchField";
 import { CODE_TASK_HIDDEN_SENTENCE } from "../Code/CodeTaskHiddenCopy";
 import { TELEMETRY_AI_FIX_COPY } from "../TelemetryAi/TelemetryAiFixCopy";
-import { AUTOMATIC_REMEDIATION_SETTINGS_PAGES } from "../AiAccess/AutomaticRemediationNote";
+import {
+  AUTOMATIC_REMEDIATION_SETTINGS_PAGES,
+  AutomaticRemediationSwitch,
+} from "../AiAccess/AutomaticRemediationNote";
 import { AUTOMATIC_REMEDIATION_SETTINGS_LINKS } from "../AiAccess/AutomaticRemediationLine";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -77,6 +80,33 @@ const AI_RULES_LINK_TEXT: Record<RemediationTryAgainSignal, string> = {
   incident: translationKey("Incident AI rules"),
   alert: translationKey("Alert AI rules"),
 };
+
+// The link to the levels people hold kinds of fix at, by its page's own name.
+const AUTONOMY_LINK_TEXT: string = translationKey("Autonomy");
+
+/*
+ * The page where people change what held the pull request back, and what
+ * the link to it says.
+ */
+function getReasonLink(
+  blocker: AutomaticCodeFixBlocker,
+  signal: RemediationTryAgainSignal,
+): { page: PageMap; text: string } {
+  if (blocker === AutomaticCodeFixBlocker.HeldAtManual) {
+    return { page: PageMap.AI_INSIGHTS_CLOSED_LOOP, text: AUTONOMY_LINK_TEXT };
+  }
+
+  const kind: AutomaticRemediationSwitch =
+    signal === "incident" ? "incidents" : "alerts";
+
+  return {
+    page: AUTOMATIC_REMEDIATION_SETTINGS_PAGES[kind],
+    text:
+      blocker === AutomaticCodeFixBlocker.FixOff
+        ? AUTOMATIC_REMEDIATION_SETTINGS_LINKS[kind]
+        : AI_RULES_LINK_TEXT[signal],
+  };
+}
 
 const LINK_CLASS_NAME: string =
   "min-w-0 break-words rounded text-sm font-medium leading-6 text-indigo-600 hover:text-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
@@ -400,33 +430,22 @@ const RemediationCodeFix: FunctionComponent<ComponentProps> = (
         : null;
 
     if (reasons && blocker && !quieter) {
-      const settingsLink: ReactElement | null =
-        REMEDIATION_CODE_FIX_REASONS_WITH_SETTINGS_LINK.includes(blocker) ? (
-          <Link
-            to={RouteUtil.populateRouteParams(
-              RouteMap[
-                AUTOMATIC_REMEDIATION_SETTINGS_PAGES[
-                  props.signal === "incident" ? "incidents" : "alerts"
-                ]
-              ] as Route,
-            )}
-            className={LINK_CLASS_NAME}
-            dataTestId="remediation-code-fix-settings"
-          >
-            <ArrowGluedText
-              text={
-                translator.translateText(
-                  blocker === AutomaticCodeFixBlocker.FixOff
-                    ? AUTOMATIC_REMEDIATION_SETTINGS_LINKS[
-                        props.signal === "incident" ? "incidents" : "alerts"
-                      ]
-                    : AI_RULES_LINK_TEXT[props.signal],
-                ) || ""
-              }
-              arrowTestId="remediation-code-fix-link-arrow"
-            />
-          </Link>
-        ) : null;
+      const link: { page: PageMap; text: string } | null =
+        REMEDIATION_CODE_FIX_REASONS_WITH_SETTINGS_LINK.includes(blocker)
+          ? getReasonLink(blocker, props.signal)
+          : null;
+      const settingsLink: ReactElement | null = link ? (
+        <Link
+          to={RouteUtil.populateRouteParams(RouteMap[link.page] as Route)}
+          className={LINK_CLASS_NAME}
+          dataTestId="remediation-code-fix-settings"
+        >
+          <ArrowGluedText
+            text={translator.translateText(link.text) || ""}
+            arrowTestId="remediation-code-fix-link-arrow"
+          />
+        </Link>
+      ) : null;
 
       quieter = (
         <div className="space-y-1">

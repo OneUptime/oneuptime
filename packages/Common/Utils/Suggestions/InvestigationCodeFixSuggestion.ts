@@ -95,6 +95,8 @@ export enum AutomaticCodeFixBlocker {
   PullRequestOff = "PullRequestOff",
   // No connected repository the AI rules allow.
   NoRepository = "NoRepository",
+  // People hold this kind of fix at Level 0 on AI Insights > Autonomy.
+  HeldAtManual = "HeldAtManual",
   // OneUptime AI already opened its share of fix pull requests today.
   DailyLimit = "DailyLimit",
   /*
