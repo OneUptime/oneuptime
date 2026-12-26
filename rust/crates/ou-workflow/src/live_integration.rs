@@ -1181,10 +1181,12 @@ impl LiveIntegrationBackend {
         enc.unwrap_or_else(|| env.encryption_secret_or_default())
     }
 
+    /// `time_left` is as [`Self::post_to_chat_webhook`] takes it.
     async fn execute_teams(
         &self,
         project_id: &str,
         args: &Map<String, Value>,
+        time_left: Option<Duration>,
     ) -> Result<Value, WorkflowError> {
         let text = required_str(args, &["text", "message"])?;
 
@@ -1230,11 +1232,16 @@ impl LiveIntegrationBackend {
         }
         let title = optional_str(args, &["title"]);
         let card = build_teams_workflow_adaptive_card(title.as_deref(), &text);
-        self.post_to_chat_webhook("Microsoft Teams", &webhook_url, &card, None)
+        self.post_to_chat_webhook("Microsoft Teams", &webhook_url, &card, time_left)
             .await
     }
 
-    async fn execute_discord(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
+    /// `time_left` is as [`Self::post_to_chat_webhook`] takes it.
+    async fn execute_discord(
+        &self,
+        args: &Map<String, Value>,
+        time_left: Option<Duration>,
+    ) -> Result<Value, WorkflowError> {
         let raw_text = required_str(args, &["text", "message", "content"])?;
         let text = fit_text_to_length(&raw_text, DISCORD_MAX_MESSAGE_CHARS);
         let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
@@ -1243,7 +1250,8 @@ impl LiveIntegrationBackend {
                 "Discord webhook URL must be https://discord.com/api/webhooks/... or https://discordapp.com/api/webhooks/...".to_owned(),
             ));
         }
-        self.post_to_chat_webhook("Discord", &webhook_url, &json!({ "content": text }), None)
+        let message = json!({ "content": text });
+        self.post_to_chat_webhook("Discord", &webhook_url, &message, time_left)
             .await
     }
 
@@ -1620,9 +1628,9 @@ impl IntegrationBackend for LiveIntegrationBackend {
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
             "slack-send-message-to-channel" => self.execute_slack(project_id, args, None).await,
             "microsoft-teams-send-message-to-channel" => {
-                self.execute_teams(project_id, args).await
+                self.execute_teams(project_id, args, None).await
             }
-            "discord-send-message-to-channel" => self.execute_discord(args).await,
+            "discord-send-message-to-channel" => self.execute_discord(args, None).await,
             "telegram-send-message-to-chat" => self.execute_telegram(args).await,
             "send-webhook" | "outgoing-webhook" | "webhook-send" => {
                 self.execute_webhook(args).await
@@ -1714,12 +1722,17 @@ impl IntegrationBackend for LiveIntegrationBackend {
                 .await
             }
             _ => {
+                let time_left = Some(Duration::from_millis(ctx.remaining_workflow_ms));
                 let answer = match component_id {
                     "send-email" => self.email_sender().send(args, ctx.logs).await,
                     "slack-send-message-to-channel" => {
-                        let time_left = Duration::from_millis(ctx.remaining_workflow_ms);
-                        self.execute_slack(ctx.project_id, args, Some(time_left))
-                            .await
+                        self.execute_slack(ctx.project_id, args, time_left).await
+                    }
+                    "microsoft-teams-send-message-to-channel" => {
+                        self.execute_teams(ctx.project_id, args, time_left).await
+                    }
+                    "discord-send-message-to-channel" => {
+                        self.execute_discord(args, time_left).await
                     }
                     _ => {
                         self.execute_integration(component_id, ctx.project_id, args)
