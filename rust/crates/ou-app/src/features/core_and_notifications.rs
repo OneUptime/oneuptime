@@ -57,6 +57,7 @@ use ou_security::{
     OnCallCalendarFeedRateLimitConfig, RateLimitStore, VerificationCodeRateLimit,
     VerificationCodeRateLimitConfig, WrongClusterKeyLimit,
 };
+use ou_workers::queues::QueueName;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -158,12 +159,14 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
         Some(runner) => state.with_migrations_runner(runner.clone()),
         None => state,
     };
-    // The scheduled jobs, where this process runs the background jobs' code.
-    let jobs = context
-        .workers
-        .map(|runtime| crate::workers::scheduled_job_records(runtime, context.datastores));
-    let state = match jobs {
-        Some(jobs) => state.with_scheduled_jobs(jobs),
+    // The queues and the scheduled jobs, where this process runs the background jobs' code.
+    let state = match context.workers {
+        Some(runtime) => state
+            .with_queues_worked_here(runtime.driven_queues().into_iter().map(QueueName::as_str))
+            .with_scheduled_jobs(crate::workers::scheduled_job_records(
+                runtime,
+                context.datastores,
+            )),
         None => state,
     };
     // What the update check stored, for what lies between this release and a newer one.

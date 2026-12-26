@@ -85,6 +85,7 @@ pub mod probe_scheduling;
 pub mod probe_work_refusals;
 pub mod process_health;
 pub mod process_registry;
+pub mod queue_health;
 pub mod raised_log_level_audit;
 mod read_replica;
 pub mod realtime_connections;
@@ -143,8 +144,10 @@ use crate::health_findings::{
     parse_self_heartbeat_host, HealthThresholds, PgInstallationHealthFindings,
 };
 use crate::ingress_certificates::IngressCertificatesState;
+use crate::instance_capacity_read::queue_jobs_run_by;
 use crate::master_admin_auth::{require_master_admin_or_api_key, require_master_admin_session};
 use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
+use crate::queue_health::QueueWorkers;
 use crate::status_health::{
     InstallationHealthFindings, StatusHealthReader, STATUS_HEALTH_TIMEOUT_MS,
 };
@@ -171,6 +174,7 @@ pub struct AdminState {
     config_snapshot: Arc<AdminConfigSnapshot>,
     health_thresholds: HealthThresholds,
     monitored_queues: Vec<String>,
+    queues_worked_here: Vec<String>,
     self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
     /// What the Delivery page's counts are kept under in Valkey: "" for the
@@ -260,6 +264,10 @@ pub struct HealthSettings {
     /// own (`WORKER_QUEUES=-critical`, #12914): the Capacity page words their
     /// Workers setting as the critical workers'.
     pub critical_worker_queues: Vec<String>,
+    /// Whether telemetry writers store the telemetry (`TELEMETRY_WRITER_URL`).
+    pub has_telemetry_writers: bool,
+    /// The Helm release, which its deployments are named after.
+    pub release: Option<String>,
     /// How the server was installed, as the Capacity plan reads it: what the
     /// Helm chart told the app, or how `npm start` ran it (#12915).
     pub plan_install: capacity_plan::PlanInstall,
@@ -293,6 +301,8 @@ impl Default for HealthSettings {
             telemetry_refused_from_percent: valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             are_queue_workers_off: false,
             critical_worker_queues: Vec::new(),
+            has_telemetry_writers: false,
+            release: None,
             plan_install: capacity_plan::PlanInstall::default(),
             trusted_proxy_hops: 1,
             is_billing_enabled: false,
@@ -345,12 +355,26 @@ impl HealthSettings {
                 &mut warnings,
             ),
             critical_worker_queues: capacity_plan::left_to_critical_workers(env),
+            has_telemetry_writers: env.get_non_empty("TELEMETRY_WRITER_URL").is_some(),
+            release: queue_health::release_name(env),
             plan_install: capacity_plan::PlanInstall::from_env(env),
             trusted_proxy_hops: u32::try_from(
                 ou_security::client_ip::ClientIpResolver::from_env(env).trusted_proxy_hops,
             )
             .unwrap_or(u32::MAX),
             is_billing_enabled: env.parse_bool("BILLING_ENABLED", false, true, &mut warnings),
+        }
+    }
+
+    /// Who works the queues on this install, as a process knows it that takes
+    /// jobs from `worked_here`.
+    fn queue_workers(&self, worked_here: &[String]) -> QueueWorkers {
+        QueueWorkers {
+            run_by: queue_jobs_run_by(&self.app_role, self.are_queue_workers_off),
+            worked_here: worked_here.to_vec(),
+            critical_queues: self.critical_worker_queues.clone(),
+            release: self.release.clone(),
+            has_telemetry_writers: self.has_telemetry_writers,
         }
     }
 }
@@ -371,6 +395,7 @@ pub fn server_health_evaluator(
     let mut evaluator = PgInstallationHealthFindings::new(pool)
         .with_thresholds(HealthThresholds::default())
         .with_monitored_queues(health_findings::MONITORED_QUEUES)
+        .with_queue_workers(settings.queue_workers(&[]))
         .with_self_heartbeat_host(
             env.get_non_empty("SELF_HEARTBEAT_URL")
                 .as_deref()
@@ -498,6 +523,7 @@ impl AdminState {
             config_snapshot: Arc::new(AdminConfigSnapshot::from_env(&default_env)),
             health_thresholds: HealthThresholds::default(),
             monitored_queues: Vec::new(),
+            queues_worked_here: Vec::new(),
             self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
             delivery_ledger_prefix: Arc::from(""),
@@ -805,6 +831,17 @@ impl AdminState {
         self
     }
 
+    /// The queues this process takes jobs from, for the fix of one that no
+    /// server works or that the workers are behind on.
+    pub fn with_queues_worked_here<I, S>(mut self, queues: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.queues_worked_here = queues.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Returns the extracted host from `SELF_HEARTBEAT_URL`, if configured.
     pub fn self_heartbeat_host(&self) -> Option<&str> {
         self.self_heartbeat_host.as_deref()
@@ -994,6 +1031,7 @@ impl AdminState {
             .with_network_check_store(self.network_check.clone())
             .with_thresholds(self.health_thresholds.clone())
             .with_monitored_queues(self.monitored_queues.clone())
+            .with_queue_workers(self.health_settings.queue_workers(&self.queues_worked_here))
             .with_self_heartbeat_host(self.self_heartbeat_host.clone())
             .with_install_kind(self.health_settings.install_kind)
             .with_enterprise_edition(self.health_settings.is_enterprise_edition)

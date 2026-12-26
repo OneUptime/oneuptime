@@ -818,11 +818,27 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert!(ah_body["products"]["switchableCount"].as_u64().unwrap_or(0) > 0);
     assert_eq!(ah_body["areScheduledBackupsOn"], false);
 
-    // 2. Degraded state: enqueue 2 jobs -> more than the backlog limit of 1 (worth a look).
-    for i in 0..2 {
-        jobs.enqueue(&EnqueueJob::new("Workflow", json!({ "n": i })))
-            .await?;
-    }
+    // 2. The workers are behind on two queues: each is a finding of its own, by how long its
+    // oldest job has waited, the parts of MonitorIngest as that queue (worth a look). Jobs that
+    // came a moment ago are no backlog, however many (the limit of jobs is 1 here).
+    jobs.heartbeat_queue_workers(
+        &["Workflow", "Runbook", "MonitorIngest"],
+        "w-a",
+        Some("18.7.0"),
+        Duration::from_secs(90),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+           VALUES ('Workflow', '{}', 'queued', NOW() - INTERVAL '25 minutes'),
+                  ('Workflow', '{}', 'queued', NOW()),
+                  ('incoming-email', '{}', 'queued', NOW() - INTERVAL '3 minutes'),
+                  ('MonitorIngest', '{}', 'queued', NOW()),
+                  ('Runbook', '{}', 'queued', NOW()),
+                  ('Runbook', '{}', 'queued', NOW())"#,
+    )
+    .execute(&pool)
+    .await?;
     let router_warn = make_router(Arc::clone(&clickhouse));
     let (ah_status, _, ah_body) = send(
         &router_warn,
@@ -834,35 +850,110 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     .await?;
     assert_eq!(ah_status, StatusCode::OK);
     assert_eq!(ah_body["status"], "degraded");
-    assert_eq!(ah_body["queues"]["queued"], 2);
+    assert_eq!(ah_body["queues"]["queued"], 6);
+    assert_eq!(ah_body["queues"]["byQueue"]["MonitorIngest"]["queued"], 2);
+    let of_the_queues = |body: &Value| -> Vec<(String, String, String)> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        body["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| text(&finding["id"]).contains("queue-"))
+            .map(|finding| {
+                (
+                    text(&finding["id"]),
+                    text(&finding["level"]),
+                    text(&finding["sentence"]),
+                )
+            })
+            .collect()
+    };
+    let is_behind = |queue: &str, level: &str, sentence: &str| {
+        (
+            format!("queue-backlog-{queue}"),
+            level.to_string(),
+            sentence.to_string(),
+        )
+    };
+    assert_eq!(
+        of_the_queues(&ah_body),
+        [
+            is_behind(
+                "Workflow",
+                "warn",
+                "The oldest job in the Workflow queue has waited 25 minutes (2 waiting), so the workers are behind."
+            ),
+            is_behind(
+                "MonitorIngest",
+                "warn",
+                "The oldest job in the MonitorIngest queue has waited 3 minutes (2 waiting), so the workers are behind."
+            ),
+        ],
+        "{ah_body}"
+    );
     let backlog = ah_body["findings"]
         .as_array()
-        .and_then(|f| f.iter().find(|f| f["id"] == "queue-backlog"))
-        .ok_or("expected queue-backlog finding")?;
-    assert_eq!(backlog["level"], "warn");
+        .and_then(|f| f.iter().find(|f| f["id"] == "queue-backlog-Workflow"))
+        .ok_or("expected the Workflow queue's finding")?;
     assert_eq!(backlog["title"], "Background jobs");
-    assert_eq!(
-        backlog["sentence"],
-        "2 jobs are waiting in the Workflow queue, so the workers are behind."
-    );
     assert_eq!(backlog["values"]["queue"], "Workflow");
-    assert!(backlog["fixSentence"].is_string());
+    // This server's app runs the background jobs itself, and the install could not be told.
+    assert!(
+        backlog["fixSentence"]
+            .as_str()
+            .is_some_and(|fix| !fix.is_empty() && !fix.contains("{{")),
+        "{backlog}"
+    );
     // Warn does not fail external /status/health (matches Node judgeStatusHealth).
     let (sh_status, _, sh_body) =
         send(&router_warn, Method::GET, "/status/health", &[], None).await?;
     assert_eq!(sh_status, StatusCode::OK);
     assert_eq!(sh_body["status"], "ok");
 
-    // 3. A backlog is worth a look, never something to fix: /status/health stays ok.
-    for i in 2..4 {
-        jobs.enqueue(&EnqueueJob::new("Workflow", json!({ "n": i })))
-            .await?;
-    }
+    // 3. Jobs that have waited an hour are something to fix, and /status/health says so; a
+    // queue in which jobs wait and that no server works is named.
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+           VALUES ('Workflow', '{}', 'queued', NOW() - INTERVAL '61 minutes'),
+                  ('AIInvestigation', '{}', 'queued', NOW())"#,
+    )
+    .execute(&pool)
+    .await?;
     let router_more = make_router(Arc::clone(&clickhouse));
+    let (_, _, ah_body) = send(
+        &router_more,
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let found = of_the_queues(&ah_body);
+    assert_eq!(
+        found.first(),
+        Some(&is_behind(
+            "Workflow",
+            "fix",
+            "The oldest job in the Workflow queue has waited 1 hour (3 waiting), so the workers are behind."
+        )),
+        "{ah_body}"
+    );
+    assert!(
+        found.contains(&(
+            "no-queue-workers".to_string(),
+            "warn".to_string(),
+            "No server takes jobs from these queues: AIInvestigation. Their jobs wait, and none runs."
+                .to_string()
+        )),
+        "{ah_body}"
+    );
     let (sh_status, _, sh_body) =
         send(&router_more, Method::GET, "/status/health", &[], None).await?;
-    assert_eq!(sh_status, StatusCode::OK);
-    assert_eq!(sh_body["status"], "ok");
+    assert_eq!(sh_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sh_body["status"], "degraded");
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&pool)
+        .await?;
 
     // 4. Unreachable ClickHouse -> clickhouse-unreachable Fix finding!
     let mut bad_ch_cfg = ClickHouseConfig::new("http://127.0.0.1:1");
@@ -2853,6 +2944,14 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
             .iter()
             .any(|f| f["id"] == "scheduled-jobs-overdue"),
         "expected scheduled-jobs-overdue finding: {health2}"
+    );
+    // On-call paging's oldest job has waited past its two minutes.
+    assert!(
+        findings2.iter().any(|f| f["id"] == "queue-backlog-WorkerCritical"
+            && f["level"] == "warn"
+            && f["sentence"]
+                == "The oldest job in the WorkerCritical queue has waited 8 minutes (1 waiting), so the workers are behind."),
+        "expected the WorkerCritical queue's finding: {health2}"
     );
     assert!(
         findings2
