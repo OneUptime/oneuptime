@@ -386,7 +386,6 @@ async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestR
         unread_access: UnreadAccess::default(),
         size_in_bytes: Some(5_000_000_000),
         object_count: Some(12),
-        last_activity_at: None,
     };
     let connection_row = format!(
         r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "isEnabled")
@@ -474,7 +473,6 @@ async fn a_read_that_could_not_tell_keeps_what_is_known_of_a_store() -> TestResu
         unread_access: UnreadAccess::default(),
         size_in_bytes: None,
         object_count: None,
-        last_activity_at: None,
     };
     let record = async |read: CloudStoreRead, day: &str| {
         record_cloud_reads(&h.deps, h.project, connection, "aws", &[read], at(day)).await

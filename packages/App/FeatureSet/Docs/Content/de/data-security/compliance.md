@@ -40,7 +40,7 @@ Der Geltungsbereich eines Datenspeichers ergibt sich aus den darin gefundenen Da
 
 ```mermaid title="Wie über eine Anforderung entschieden wird"
 flowchart TB
-    start["Eine Anforderung<br/>des Rahmenwerks"] --> evaluated{"Wurde ein abgedeckter Datenspeicher<br/>gelesen oder gescannt?"}
+    start["Eine Anforderung<br/>des Rahmenwerks"] --> evaluated{"Können ihre Prüfungen einen<br/>abgedeckten Datenspeicher beurteilen?"}
     evaluated -->|"Nein"| none["Nicht bewertet"]
     evaluated -->|"Ja"| open{"Liegt ein offenes Problem<br/>ihrer Prüfungen an einem<br/>abgedeckten Datenspeicher?"}
     open -->|"Ja"| failing["Nicht erfüllt"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Eine Anforderung ist erfüllt**, wenn kein offenes Problem der ihr zugeordneten Prüfungen an einem Datenspeicher im Geltungsbereich des Rahmenwerks liegt, und **nicht erfüllt**, wenn eines dort liegt.
-- **Sie ist nicht bewertet**, solange bei keinem Datenspeicher im Geltungsbereich die Konfiguration gelesen oder der Inhalt gescannt wurde.
+- **Sie ist nicht bewertet**, solange bei keinem Datenspeicher im Geltungsbereich die Konfiguration gelesen oder der Inhalt gescannt wurde oder keine ihrer Prüfungen bei diesen Datenspeichern etwas feststellen kann. GDPR Artikel 5(1)(e), Speicherbegrenzung, ist nicht bewertet, bis einer Ihrer Dienste bei der Nutzung eines Datenspeichers im Geltungsbereich gesehen wurde.
 - **Zwei Anforderungen erfüllt Datensicherheit selbst**: GDPR Artikel 30, Verzeichnis von Verarbeitungstätigkeiten, und ISO 27001 A.5.12, Klassifizierung von Informationen. Sie sind erfüllt, sobald jeder Datenspeicher im Geltungsbereich gelesen oder gescannt wurde, und nicht erfüllt, solange einer es nicht wurde.
 - **Sie ist ausgeschaltet**, wenn jeder Datenspeicher im Geltungsbereich zu einer Ressource gehört, die die Anforderung ausgeschaltet hat (siehe [Auf der Seite einer Ressource](#auf-der-seite-einer-ressource)).
 - **Die Bewertung** ist der Anteil der bewerteten Anforderungen eines Rahmenwerks, die erfüllt sind, als ganzer Prozentwert: Eine ausgeschaltete Anforderung zählt weder dafür noch dagegen. Ein Rahmenwerk, bei dem nichts bewertet wurde, hat keine Bewertung.

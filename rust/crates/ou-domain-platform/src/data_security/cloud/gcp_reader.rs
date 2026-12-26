@@ -1065,7 +1065,6 @@ fn bucket_store(
         unread_access,
         size_in_bytes: None,
         object_count: None,
-        last_activity_at: None,
     }
 }
 
@@ -1251,7 +1250,6 @@ fn sql_instance_store(
         unread_access,
         size_in_bytes: None,
         object_count: None,
-        last_activity_at: None,
     }
 }
 
@@ -1396,7 +1394,6 @@ fn dataset_store(
         unread_access,
         size_in_bytes: None,
         object_count: None,
-        last_activity_at: None,
     }
 }
 

@@ -40,7 +40,7 @@ A store's scope comes from the data found in it, so it changes as the scans find
 
 ```mermaid title="How one requirement is decided"
 flowchart TB
-    start["A requirement of<br/>the framework"] --> evaluated{"Has any store in scope<br/>been read or scanned?"}
+    start["A requirement of<br/>the framework"] --> evaluated{"Can its checks judge<br/>any store in scope?"}
     evaluated -->|"No"| none["Not evaluated"]
     evaluated -->|"Yes"| open{"Does an open issue of<br/>its checks sit on a<br/>store in scope?"}
     open -->|"Yes"| failing["Failing"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **A requirement passes** when no open issue of the checks mapped to it sits on a store in the framework's scope, and **fails** when one does.
-- **It is not evaluated** while no store in scope has had its configuration read or its content scanned.
+- **It is not evaluated** while no store in scope has had its configuration read or its content scanned, or while none of its checks can tell for the stores that have. GDPR Article 5(1)(e), storage limitation, is not evaluated until one of your services has been seen using a store in scope.
 - **Two requirements are met by Data Security itself**: GDPR Article 30, records of processing activities, and ISO 27001 A.5.12, classification of information. They pass once every store in scope has been read or scanned, and fail while one has not.
 - **It is turned off** when every store in scope belongs to a resource that turned the requirement off (see [On a resource's page](#on-a-resources-page)).
 - **The score** is the share of a framework's evaluated requirements that pass, as a whole percentage: one turned off counts neither way. A framework with nothing evaluated has no score.

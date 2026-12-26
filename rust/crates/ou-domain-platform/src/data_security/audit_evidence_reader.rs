@@ -550,11 +550,13 @@ pub async fn read_audit_evidence(
         Option<Value>,
         Option<Value>,
         bool,
+        bool,
     );
     let raw_stores: Vec<RawStoreRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "kind", "cloudResourceId", "serviceId", "databaseServerId",
                   "dataTypeIds", "subjectCountries",
-                  ("configurationReadAt" IS NOT NULL OR "contentScannedAt" IS NOT NULL) AS "isEvaluated"
+                  ("configurationReadAt" IS NOT NULL OR "contentScannedAt" IS NOT NULL) AS "isEvaluated",
+                  ("lastActivityAt" IS NOT NULL) AS "isLastUseKnown"
            FROM "DataStore"
            WHERE "projectId" = $1 AND COALESCE("isArchived", false) = false AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT $2"#,
@@ -567,7 +569,19 @@ pub async fn read_audit_evidence(
 
     let mut store_rows: Vec<StoreRow> = Vec::new();
     let mut store_names: HashMap<String, String> = HashMap::new();
-    for (id, name, kind, cloud_id, svc_id, db_id, dt_ids, countries, is_evaluated) in raw_stores {
+    for (
+        id,
+        name,
+        kind,
+        cloud_id,
+        svc_id,
+        db_id,
+        dt_ids,
+        countries,
+        is_evaluated,
+        is_last_use_known,
+    ) in raw_stores
+    {
         if is_declared_kind(&kind) {
             continue;
         }
@@ -580,6 +594,7 @@ pub async fn read_audit_evidence(
             data_type_ids: texts_of(dt_ids),
             subject_countries: texts_of(countries),
             is_evaluated,
+            is_last_use_known,
         });
     }
 

@@ -339,3 +339,52 @@ async fn each_framework_is_scored_over_its_stores_less_what_their_resources_turn
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn storage_limitation_is_not_evaluated_until_a_service_is_seen_using_a_store() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let admin = platform.member("ProjectAdmin").await?;
+    platform
+        .run(&[
+            r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind",
+                   "dataTypeIds", "contentScannedAt")
+               VALUES (1, '{project}', 'orders', 'a', 'PostgreSQL', '["email-address"]', now())"#,
+        ])
+        .await?;
+    // The store was read. The one check of this requirement needs to know when it was last used:
+    // until then neither the score nor the audit evidence says that the requirement is met.
+    for (last_use, status) in [("NULL", "Not evaluated"), ("now()", "Passing")] {
+        platform
+            .run(&[&format!(
+                r#"UPDATE "DataStore" SET "lastActivityAt" = {last_use}"#
+            )])
+            .await?;
+        let (code, compliance) = platform
+            .post_api(&admin, "/data-security/compliance", json!({}))
+            .await?;
+        assert_eq!(code, StatusCode::OK, "{compliance}");
+        let gdpr = framework(&compliance, "GDPR")?;
+        assert_eq!(requirement(gdpr, "Art. 5(1)(e)")?["status"], status);
+        assert_eq!(requirement(gdpr, "Art. 5(1)(c)")?["status"], "Passing");
+        let (code, evidence) = platform
+            .post_api(
+                &admin,
+                "/data-security/audit-evidence",
+                json!({ "framework": "GDPR", "periodInDays": 90 }),
+            )
+            .await?;
+        assert_eq!(code, StatusCode::OK, "{evidence}");
+        let evidence = requirement(&evidence, "Art. 5(1)(e)")?;
+        assert_eq!(evidence["status"], status);
+        assert_eq!(
+            evidence["summary"]
+                .as_str()
+                .map(|words| words.contains("pass on every store in scope")),
+            Some(status == "Passing"),
+            "{evidence}"
+        );
+    }
+    Ok(())
+}

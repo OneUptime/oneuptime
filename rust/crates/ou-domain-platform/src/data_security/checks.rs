@@ -662,7 +662,7 @@ pub struct CheckInput<'a> {
     pub is_public_by_design: bool,
     /// Whether it has an owner.
     pub has_owner: bool,
-    /// When it was last read or written, when that is known.
+    /// When a service was last seen using it, when that can be told.
     pub last_activity_at: Option<DateTime<Utc>>,
     /// How many identities can read it, when access was read.
     pub reader_count: Option<usize>,
@@ -1004,7 +1004,9 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
             Some(at) => {
                 let idle_days = (input.now - at).num_milliseconds().div_euclid(86_400_000);
                 if idle_days >= 90 {
-                    fail(format!("No activity for {idle_days} days."))
+                    fail(format!(
+                        "No service was seen using it for {idle_days} days."
+                    ))
                 } else {
                     CheckResult::Pass
                 }

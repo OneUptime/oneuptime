@@ -40,7 +40,7 @@ Hvilke rammeverk et datalager omfattes av, følger av dataene som er funnet i de
 
 ```mermaid title="Slik avgjøres ett krav"
 flowchart TB
-    start["Et krav i<br/>rammeverket"] --> evaluated{"Er noe datalager i omfanget<br/>lest eller skannet?"}
+    start["Et krav i<br/>rammeverket"] --> evaluated{"Kan kontrollene vurdere<br/>noe datalager i omfanget?"}
     evaluated -->|"Nei"| none["Ikke evaluert"]
     evaluated -->|"Ja"| open{"Ligger et åpent problem fra<br/>kontrollene dets på et<br/>datalager i omfanget?"}
     open -->|"Ja"| failing["Ikke oppfylt"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Et krav er oppfylt** når ingen åpne problemer fra kontrollene som er knyttet til det, ligger på et datalager i rammeverkets omfang, og **ikke oppfylt** når ett gjør det.
-- **Det er ikke evaluert** så lenge ingen datalagre i omfanget har fått konfigurasjonen lest eller innholdet skannet.
+- **Det er ikke evaluert** så lenge ingen datalagre i omfanget har fått konfigurasjonen lest eller innholdet skannet, eller ingen av kontrollene kan avgjøre noe for dem som har det. GDPR artikkel 5(1)(e), lagringsbegrensning, er ikke evaluert før en av tjenestene dine er sett bruke et datalager i omfanget.
 - **To krav oppfylles av Datasikkerhet selv**: GDPR artikkel 30, protokoll over behandlingsaktiviteter, og ISO 27001 A.5.12, klassifisering av informasjon. De er oppfylt når hvert datalager i omfanget er lest eller skannet, og ikke oppfylt så lenge ett ikke er det.
 - **Det er slått av** når hvert datalager i omfanget tilhører en ressurs som har slått av kravet (se [På siden til en ressurs](#på-siden-til-en-ressurs)).
 - **Scoren** er andelen av rammeverkets evaluerte krav som er oppfylt, som en hel prosent: et krav som er slått av, teller verken for eller mot. Et rammeverk der ingenting er evaluert, har ingen score.
