@@ -16,10 +16,10 @@
 //!   Auto-run, run at once; and the decisions that resume the turn.
 //! - `carried_records`: the incidents and alerts a pull request opened from a conversation
 //!   carries, which only people who may read every one of them read.
-//! - `prompt`, `history`, `page_context`, `tools`, `tool_choice`, `test_page` and `store`: what
-//!   the model is told, what it is shown of earlier messages, the page a question is asked on,
-//!   the tools a person is offered and those of them a question needs, a test page sent from an
-//!   answer, and the rows.
+//! - `prompt`, `history`, `page_context`, `tools`, `tool_choice`, `test_page`, `test_page_notes`
+//!   and `store`: what the model is told, what it is shown of earlier messages, the page a
+//!   question is asked on, the tools a person is offered and those of them a question needs, a
+//!   test page sent from an answer and what became of it, and the rows.
 
 pub mod actions;
 pub(crate) mod carried_records;
@@ -32,6 +32,7 @@ pub mod records_seen;
 pub(crate) mod routes;
 pub mod store;
 pub mod test_page;
+mod test_page_notes;
 mod tool_choice;
 pub mod tools;
 pub mod turn;

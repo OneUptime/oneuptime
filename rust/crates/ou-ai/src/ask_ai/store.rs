@@ -1100,6 +1100,7 @@ impl AskAiStore {
                     author: reader.is_none().then(|| {
                         author_name(text("userName").as_deref(), text("userEmail").as_deref())
                     }),
+                    test_page_note: None,
                 }
             })
             .collect();
