@@ -19,7 +19,7 @@ use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::ClientLike;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_config::EnvSource;
+use ou_config::{ClickHouseReadEndpoint, EnvSource};
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{AuditEvent, WorkflowRunAsAudit};
 use ou_ee::license::{
@@ -379,6 +379,47 @@ async fn an_export_is_sent_up_to_twenty_batches_a_run_and_the_rest_the_next() ->
     let (third, _) = run_job(&job).await?;
     assert_eq!(third.records_processed, 0);
     assert_eq!(receiver.batches().len(), 21);
+    Ok(())
+}
+
+/// An export goes on from the last entry it read, so it reads where the audit log is written, also
+/// where other reads go to a copy (`CLICKHOUSE_READ_HOST`), which may lack the newest (#20441).
+#[tokio::test]
+async fn an_export_reads_where_the_audit_log_is_written() -> TestResult {
+    let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let project = insert_project(&pool, "Enterprise").await?;
+    let kept_until = now + ChronoDuration::days(30);
+    let recorded_at = now - ChronoDuration::minutes(10);
+    record_entries(&ch, project, 3, recorded_at, kept_until).await?;
+    let receiver = Receiver::answering(200);
+    let url = serve(receiver.clone()).await?;
+    let (id, starts_at) = (Uuid::new_v4(), now - ChronoDuration::hours(1));
+    let export = insert_export(&pool, id, Some(project), webhook(&url), starts_at).await?;
+
+    let server = db.server();
+    let ch = ClickHouseClient::new(ClickHouseConfig {
+        database: db.database().to_string(),
+        username: server.username.clone(),
+        password: server.password.clone(),
+        // Nobody answers there.
+        read_endpoint: Some(ClickHouseReadEndpoint {
+            url: "http://127.0.0.1:1".to_string(),
+            username: String::new(),
+            password: String::new(),
+        }),
+        ..ClickHouseConfig::new(server.base_url.clone())
+    })?;
+    let license = license(now - ChronoDuration::days(1));
+    let (run, failed) = run_job(&executor(&pool, &ch, EnvSource::new(), license)).await?;
+    assert!(!failed, "{}", run.summary);
+    assert_eq!(receiver.batches(), vec![3]);
+    assert_eq!(state_of(&pool, export).await?, (3, None, 0));
     Ok(())
 }
 
