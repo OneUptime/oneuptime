@@ -221,14 +221,9 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
-        "rust/crates/ou-sandbox/src/js/regexp.rs",
-        2,
-        "a JavaScript regular expression, translated: what linear_regexp runs",
-    ),
-    (
-        "rust/crates/ou-sandbox/src/js/regexp_linear.rs",
+        "rust/crates/ou-sandbox/src/js/regexp_automaton.rs",
         1,
-        "a JavaScript regular expression without its look-arounds",
+        "a JavaScript regular expression, read as one: what linear_regexp runs",
     ),
     (
         "rust/crates/ou-security/src/connector_normalizers/crowdsec_scenarios.rs",

@@ -73,6 +73,29 @@ async fn an_expression_counts_as_long_as_the_script_holds_it() {
     assert_eq!(shared.return_value, json!(5000));
 }
 
+/// Each part of a pattern is written once for `regex-automata`, and none of one with more parts
+/// than fit into an automaton.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn compiling_a_long_expression_takes_little_more_than_is_counted_for_it(
+) -> std::io::Result<()> {
+    let compile = |part: &str, count: usize| {
+        format!("return new RegExp({part:?}.repeat({count})).source.length;")
+    };
+    run(&compile("a.", 10)).await;
+    let before = ou_testkit::most_memory_kb()?;
+    for part in [".", r"\d", r"\S", "[^]", "a?", "|", "(a)", r"[^\w-]"] {
+        for length in [40_000, 80_000, 200_000] {
+            let compiled = run(&compile(part, length / part.len())).await;
+            assert_eq!(compiled.script_error, None, "{part}");
+        }
+    }
+    // With what the allocator keeps for the thread of each script. It used to be over 500 MB.
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert!(took < 200_000, "{took} kB");
+    Ok(())
+}
+
 /// The matches of a global expression are used one after the other: all of them at once would be
 /// many times as large as the text.
 #[cfg(target_os = "linux")]
