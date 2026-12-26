@@ -107,6 +107,7 @@ mod teams_world;
 mod two_at_once_pg;
 mod undelivered_levels_pg;
 mod unreadable_rows_pg;
+mod unsaved_parts_pg;
 mod until_answered_pg;
 mod user_overrides_pg;
 mod video_calls_rules_pg;

@@ -218,7 +218,7 @@ impl ModelHooks for EpisodeTimelineHooks {
             (StateTransitionSideEffects::default(), false)
         };
 
-        lifecycle::apply_state_change_side_effects(
+        let unsaved = lifecycle::apply_state_change_side_effects(
             ctx,
             lifecycle::SavedStateChange {
                 kind: names.kind,
@@ -231,6 +231,7 @@ impl ModelHooks for EpisodeTimelineHooks {
             },
         )
         .await;
+        on_create.shortfall = unsaved.into_answer();
 
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(ep_uuid), Ok(state_uuid)) = (

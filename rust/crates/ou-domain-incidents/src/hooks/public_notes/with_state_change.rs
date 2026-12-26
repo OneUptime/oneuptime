@@ -62,14 +62,14 @@ pub(in crate::hooks) async fn is_told_by_its_note(
 }
 
 /// Posts the public note `change` came with, as whoever made the change and with the state its
-/// messages name.
+/// messages name. An error is why it could not be posted.
 pub(in crate::hooks) async fn post_note_of_change(
     ctx: HookContext<'_>,
     change: &SavedStateChange<'_>,
     posted_at: Value,
-) {
+) -> Result<(), DbError> {
     let (Some(spec), Some(note)) = (spec_of(change.kind), &change.effects.public_note) else {
-        return;
+        return Ok(());
     };
     let asked = &change.create_by.data;
     let is_told = asked.get("shouldStatusPageSubscribersBeNotified") == Some(&Value::Bool(true));
@@ -94,7 +94,7 @@ pub(in crate::hooks) async fn post_note_of_change(
         Err(error) => Err(error),
     };
     let Err(error) = posted else {
-        return;
+        return Ok(());
     };
     tracing::error!(
         table = spec.table,
@@ -105,7 +105,7 @@ pub(in crate::hooks) async fn post_note_of_change(
     );
     // The change was saved as told by its note: without it, it tells subscribers itself.
     if asked.get("subscriberNotificationStatus") != Some(&json!("Success")) {
-        return;
+        return Err(error);
     }
     let tells_itself = object([
         ("subscriberNotificationStatus", json!("Pending")),
@@ -130,4 +130,5 @@ pub(in crate::hooks) async fn post_note_of_change(
             "Status page subscribers were not told of a state change"
         );
     }
+    Err(error)
 }
