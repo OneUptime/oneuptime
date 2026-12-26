@@ -1,6 +1,8 @@
 //! Telemetry metrics, exceptions, and pprof profile export handlers.
 
 use super::*;
+use ou_base_api::WithText;
+use ou_wire::order_as_written;
 
 // ============================================================================
 // Metrics Endpoints
@@ -670,7 +672,7 @@ pub(super) async fn exceptions_monitor_preview_list(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Query(q): Query<PreviewListQuery>,
-    Json(b): Json<Value>,
+    WithText(Json(b), text): WithText<Json<Value>>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_EXCEPTION, 1).await?;
     let caller_query = req
@@ -790,7 +792,8 @@ pub(super) async fn exceptions_monitor_preview_list(
     }
 
     let select = extract_select_columns(table, req.body.get("select"));
-    let sort = extract_sort_columns(table, req.body.get("sort"));
+    let mut sort = extract_sort_columns(table, req.body.get("sort"));
+    order_as_written(&mut sort, &text, &["sort"]);
     let compiled = gen.to_find_statement(&FindRequest {
         query,
         select,

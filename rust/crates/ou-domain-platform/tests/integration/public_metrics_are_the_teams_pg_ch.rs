@@ -2,7 +2,7 @@
 //! aggregation, asked signed in (`POST /metrics/aggregate`) and by a visitor
 //! (`POST /dashboard/metrics-aggregate/:id`), for every kind of metric, over an hour and a week.
 
-use crate::common::{self, send_json, TestResult};
+use crate::common::{self, send, send_json, TestResult};
 use async_trait::async_trait;
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
@@ -382,6 +382,30 @@ async fn a_visitors_points_come_in_the_teams_order_and_with_its_top_series() -> 
     let (team, visitor) = dashboard.answers(&asked).await?;
     assert_eq!(visitor, team);
     assert_eq!(visitor["data"][0]["timestamp"], json!(expected[59]));
+
+    // By several columns: by the one the chart names first.
+    let two_columns = json!({ "sort": { "time": "DESC", "value": "ASC" } });
+    let asked = dashboard.chart(("requests.total", "Max"), hour, two_columns);
+    let by_value_first = asked.to_string().replace(
+        r#"{"time":"DESC","value":"ASC"}"#,
+        r#"{"value":"ASC","time":"DESC"}"#,
+    );
+    let visitors = format!("/api/dashboard/metrics-aggregate/{}", dashboard.id);
+    for (router, uri) in [
+        (&dashboard.team, "/metrics/aggregate"),
+        (&dashboard.visitor, visitors.as_str()),
+    ] {
+        let by_time = send_json(router, Method::POST, uri, &[], &asked).await?;
+        assert_eq!(by_time.json()?["data"][0]["timestamp"], json!(expected[0]));
+        let json_body = [("content-type", "application/json")];
+        let body = Some(by_value_first.clone().into_bytes());
+        let by_value = send(router, Method::POST, uri, &json_body, body).await?;
+        // The values grow with the time.
+        assert_eq!(
+            by_value.json()?["data"][0]["timestamp"],
+            json!(expected[59])
+        );
+    }
 
     let top_series = json!({
         "groupByAttributeKeys": ["http.method"],

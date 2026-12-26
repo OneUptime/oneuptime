@@ -46,6 +46,7 @@ mod scope_and_cache;
 mod session_replay_access;
 mod session_replay_reads;
 mod sidebar_counts;
+mod sort_order;
 mod telemetry_api;
 mod telemetry_lists;
 mod trace_charts;

@@ -57,6 +57,7 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_wire::HEADER_MULTI_TENANT;
+use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -387,7 +388,7 @@ async fn send_router_json(
     router: &axum::Router,
     uri: &str,
     headers: &[(&str, &str)],
-    payload: &Value,
+    payload: &(impl serde::Serialize + ?Sized),
 ) -> TestResult<(StatusCode, Value)> {
     let mut builder = Request::builder()
         .method(Method::POST)
@@ -580,6 +581,21 @@ async fn active_incidents_list_and_count_live_pg_parity() -> TestResult {
     assert_eq!(rows[0]["incidentSeverity"]["name"], "Critical");
     assert_eq!(rows[0]["monitors"][0]["name"], "Primary API");
     assert_eq!(rows[1]["_id"], inc_acked.to_string());
+
+    // Sorted by several columns, by the one the request names first.
+    let by_title_first = RawValue::from_string(
+        r#"{ "select": { "_id": true }, "sort": { "title": "ASC", "incidentNumber": "ASC" } }"#
+            .to_string(),
+    )?;
+    let (_, by_title) = send_router_json(
+        &router,
+        "/incident/active/get-list",
+        &headers,
+        &by_title_first,
+    )
+    .await?;
+    assert_eq!(by_title["data"][0]["_id"], inc_acked.to_string());
+    assert_eq!(by_title["data"][1]["_id"], inc_unack.to_string());
 
     // 2. "Not acknowledged" filter (`currentIncidentState: { isCreatedState: true }`) works in PG!
     let (status_unack, body_unack) = send_router_json(

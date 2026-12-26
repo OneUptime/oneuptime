@@ -4,7 +4,7 @@ use super::*;
 use ou_config::each_once;
 use ou_db_pg::PgRow;
 use ou_security::request_body::BodyRefusal;
-use ou_wire::WireError;
+use ou_wire::{keys_as_written, WireError};
 use std::cell::Cell;
 
 // ============================================================================
@@ -79,85 +79,6 @@ pub(super) fn named_fields(body: &Map<String, Value>, part: &str) -> Map<String,
         .map(|first| ("0".to_string(), first))
         .into_iter()
         .collect()
-}
-
-/// Extracts top-level keys of `"sort"` in their exact JSON wire order so multi-key
-/// sorts (e.g. `{"order":"ASC","createdAt":"ASC"}`) do not get re-ordered alphabetically
-/// by `serde_json::Map`'s `BTreeMap`.
-pub(super) fn extract_sort_keys(bytes: &Bytes) -> Option<Vec<String>> {
-    struct SortKeyCollector;
-    impl<'de> serde::de::Visitor<'de> for SortKeyCollector {
-        type Value = Vec<String>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a JSON object")
-        }
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::MapAccess<'de>,
-        {
-            let mut keys = Vec::new();
-            while let Some((k, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
-                keys.push(k);
-            }
-            Ok(keys)
-        }
-    }
-
-    struct OrderedSortKeys(Vec<String>);
-    impl<'de> Deserialize<'de> for OrderedSortKeys {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            deserializer
-                .deserialize_map(SortKeyCollector)
-                .map(OrderedSortKeys)
-        }
-    }
-
-    struct RootVisitor;
-    impl<'de> serde::de::Visitor<'de> for RootVisitor {
-        type Value = Option<Vec<String>>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a JSON object")
-        }
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::MapAccess<'de>,
-        {
-            let mut found = None;
-            while let Some(key) = map.next_key::<String>()? {
-                if key == "sort" {
-                    found = map
-                        .next_value::<Option<OrderedSortKeys>>()
-                        .ok()
-                        .flatten()
-                        .map(|o| o.0);
-                } else {
-                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                }
-            }
-            Ok(found)
-        }
-    }
-
-    struct Root(Option<Vec<String>>);
-    impl<'de> Deserialize<'de> for Root {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            deserializer.deserialize_map(RootVisitor).map(Root)
-        }
-    }
-
-    if bytes.is_empty() {
-        return None;
-    }
-    serde_json::from_slice::<Root>(bytes)
-        .ok()
-        .and_then(|r| r.0)
-        .filter(|keys| !keys.is_empty())
 }
 
 pub(super) fn json_response(
@@ -609,7 +530,6 @@ pub(super) async fn handle_get_list(
     // the read answers each record's `_id`, and a table's hooks add what they read to it.
     let mut select = Some(named_fields(&body, "select"));
     let sort = Some(named_fields(&body, "sort")).filter(|sort| !sort.is_empty());
-    let sort_keys = extract_sort_keys(&raw_body);
 
     let readable_only = parse_bool_param(&qp, &body, "readableColumnsOnly");
     if readable_only {
@@ -629,7 +549,7 @@ pub(super) async fn handle_get_list(
     let mut find_by = FindBy::new(query.clone(), props.clone());
     find_by.select = select;
     find_by.sort = sort;
-    find_by.sort_keys = sort_keys;
+    find_by.sort_keys = Some(keys_as_written(&raw_body, &["sort"]));
     find_by.skip = pagination.skip;
     find_by.limit = pagination.limit;
 
