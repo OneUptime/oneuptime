@@ -124,8 +124,9 @@ pub use ai_executors::{
 };
 pub use monitor_and_video::requeue_waiting_workflows_on_boot;
 use monitor_and_video::{
-    register_monitor_raw_ingest_consumers, register_wave4_executors, snmp_trap_history,
-    MonitorRawIngestConsumers, NetworkDeviceStalePollsExecutor,
+    recover_waiting_workflows, register_monitor_raw_ingest_consumers, register_wave4_executors,
+    snmp_trap_history, MonitorRawIngestConsumers, NetworkDeviceStalePollsExecutor,
+    LOOKED_AGAIN_AFTER,
 };
 
 /// Lease key for `ServerAlerts:Standby` (`InstanceHealthLock`).
@@ -704,14 +705,7 @@ pub(crate) async fn start_with(
                 Arc::new(ServerProductsGate(server_products.clone())),
             )),
         )
-        .after(
-            composition
-                .datastores
-                .cache
-                .as_deref()
-                .cloned()
-                .map(NodeWorkers::on),
-        ),
+        .after(node_workers(composition)),
     );
 
     let monitors = build_monitor_stack(MonitorStackInputs {
@@ -907,9 +901,7 @@ pub(crate) async fn start_with(
     runtime
         .open_boot_gate(true, clickhouse)
         .map_err(not_started)?;
-    if let Err(err) = requeue_waiting_workflows_on_boot(&pool, queue.as_ref()).await {
-        tracing::warn!(error = %err, "failed to recover Waiting workflows on worker boot");
-    }
+    start_recovery_of_waiting_workflows(composition, &pool, &queue);
     let jobs_share = composition.datastores.connection_shares(env);
     let max_jobs = jobs_share.queue_job_connections.saturating_sub(2).max(1);
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
@@ -927,6 +919,36 @@ pub(crate) async fn start_with(
         shutting_down(composition.gate.clone()),
     ));
     Ok(BackgroundJobs { runtime, driver })
+}
+
+/// The workers of a Node.js release that may still run beside this server, where `composition` is
+/// connected to the Valkey they would use.
+fn node_workers(composition: &Composition) -> Option<NodeWorkers> {
+    let valkey = composition.datastores.cache.as_deref()?;
+    Some(NodeWorkers::on(valkey.clone()))
+}
+
+/// Has the workflow runs that sleep without a job go on ([`recover_waiting_workflows`]), beside the
+/// workers: neither many of them nor a database that fails for a moment holds those back.
+fn start_recovery_of_waiting_workflows(
+    composition: &Composition,
+    pool: &PgPool,
+    queue: &Arc<PgQueueBackend>,
+) {
+    let node_workers = node_workers(composition);
+    let node_has_stopped = async move {
+        match node_workers {
+            Some(node_workers) => node_workers.gone().await,
+            None => false,
+        }
+    };
+    tokio::spawn(recover_waiting_workflows(
+        pool.clone(),
+        Arc::clone(queue),
+        LOOKED_AGAIN_AFTER,
+        node_has_stopped,
+        shutting_down(composition.gate.clone()),
+    ));
 }
 
 /// The scheduled jobs `runtime` registers, with the records their runs leave,
