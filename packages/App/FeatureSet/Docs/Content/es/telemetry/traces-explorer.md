@@ -127,6 +127,8 @@ Una operación son los spans de un mismo nombre en un servicio, como `GET /order
 | **Operación que falla** | Al menos 20 spans de la operación fallaron, el 5 % o más de ellos, y los fallos más recientes dicen por qué, con una excepción o un mensaje de error. | Corrige por qué falla. |
 | **Trazado faltante** | Las trazas no dicen por qué: cada uno de los 500 spans o más de un servicio fue la raíz de su traza, sin ningún span del servicio debajo, una solicitud lenta pasó el 60 % o más de su tiempo (y 500 ms o más) en un span sin nada trazado debajo, o los fallos de una operación no registraron ningún mensaje de error ni ninguna excepción. | Añade el trazado que falta. |
 
+Cada hora, OneUptime lee a fondo hasta tres servicios por cada tipo de problema: tres con operaciones lentas, tres con operaciones que fallan y tres sin spans dentro de sus solicitudes. En cada uno mira las dos operaciones más lentas y las dos que más fallan. Si más servicios tienen un problema, las horas siguientes continúan con los que llevan más tiempo sin leerse, y un servicio que aún no se ha leído va primero.
+
 La IA de OneUptime abre por su cuenta la pull request de una operación que falla solo cuando encuentra el código culpable. Un fallo que viene de otra parte, como una dependencia caída, no recibe ninguna pull request a menos que alguien la pida con **Corregir con IA**.
 
 ### Activarlo

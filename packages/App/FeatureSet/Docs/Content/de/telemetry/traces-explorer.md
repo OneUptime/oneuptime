@@ -127,6 +127,8 @@ Ein Vorgang sind die Spans eines Dienstes mit demselben Namen, etwa `GET /orders
 | **Fehlschlagender Vorgang** | Mindestens 20 Spans des Vorgangs sind fehlgeschlagen, 5 % oder mehr davon, und die jüngsten Fehlschläge sagen, warum, mit einer Ausnahme oder einer Fehlermeldung. | Behebt, warum er fehlschlägt. |
 | **Fehlendes Tracing** | Die Traces zeigen nicht, warum: Jeder der 500 oder mehr Spans eines Dienstes war die Wurzel seines Traces, ohne einen Span des Dienstes darunter, eine langsame Anfrage verbrachte 60 % oder mehr ihrer Zeit (und 500 ms oder mehr) in einem Span, unter dem nichts aufgezeichnet ist, oder die Fehlschläge eines Vorgangs haben weder eine Fehlermeldung noch eine Ausnahme aufgezeichnet. | Ergänzt das fehlende Tracing. |
 
+Jede Stunde liest OneUptime für jede Art von Problem bis zu drei Dienste genau: drei mit langsamen Vorgängen, drei mit fehlschlagenden Vorgängen und drei ohne Spans innerhalb ihrer Anfragen. In jedem betrachtet es die zwei langsamsten Vorgänge und die zwei, die am häufigsten fehlschlagen. Haben mehr Dienste ein Problem, geht es in den nächsten Stunden mit denen weiter, die am längsten nicht gelesen wurden, und ein noch nicht gelesener Dienst kommt zuerst.
+
 OneUptime AI öffnet den Pull Request für einen fehlschlagenden Vorgang nur dann selbstständig, wenn es den schuldigen Code findet. Ein Fehler, der von anderswo kommt, etwa von einer ausgefallenen Abhängigkeit, bekommt keinen Pull Request, es sei denn, jemand fordert ihn mit **Mit KI beheben** an.
 
 ### Einschalten

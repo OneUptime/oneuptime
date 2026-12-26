@@ -49,6 +49,7 @@ use super::store::{
     STATUS_FIX_OPENED,
 };
 use super::traces::TraceLook;
+use super::turns::{come_first, StillFound};
 use super::{
     DetectorContext, InsightCandidate, InsightDetector, DEPLOY_REGRESSION, LOG_ERROR_PATTERN,
     LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS,
@@ -604,13 +605,17 @@ impl InsightScanner {
         out_of_time: &(dyn Fn() -> bool + Send + Sync),
     ) -> ProjectScanSummary {
         let (mut summary, due) = self.find_insights(project, run_started_at).await;
+        let still_found = match self.cache.as_deref() {
+            Some(cache) => StillFound::load(cache, project.id).await,
+            None => StillFound::default(),
+        };
         if let Some(project_llm) = &self.project_llm {
             let starter = InvestigationStarter {
                 pool: &self.pool,
                 project_llm: Some(project_llm.as_ref()),
                 server_products: None,
             };
-            match start_waiting_triages(&starter, project.id).await {
+            match start_waiting_triages(&starter, project.id, &still_found).await {
                 Ok(triages) => summary.triages = triages,
                 Err(error) => tracing::error!(
                     project_id = %project.id,
@@ -625,7 +630,9 @@ impl InsightScanner {
                 let look = look_of_lane(lane);
                 look.is_on_every_scan() || due.contains(&look)
             };
-            match start_waiting_fixes(code, project.id, &is_lane_due, out_of_time).await {
+            let sweep =
+                start_waiting_fixes(code, project.id, &still_found, &is_lane_due, out_of_time);
+            match sweep.await {
                 Ok(sweep) => summary.fixes += sweep.fixes_started,
                 Err(error) => tracing::error!(
                     project_id = %project.id,
@@ -701,6 +708,7 @@ impl InsightScanner {
             now,
             telemetry: self.telemetry.as_deref(),
             cache: self.look_claims.as_deref(),
+            kept: self.cache.as_deref(),
             sensitivity_multiplier: LOWEST_BAR,
             suppressed_fingerprints: &[],
         };
@@ -765,6 +773,9 @@ impl InsightScanner {
         summary.refreshed = result.refreshed;
         summary.suppressed = result.suppressed;
         summary.dropped_by_cap = result.dropped_by_cap;
+        if let Some(cache) = self.cache.as_deref() {
+            come_first(cache, project.id, &result.past_cap).await;
+        }
         for insight_id in result.created {
             self.route_single_insight(
                 project.id,

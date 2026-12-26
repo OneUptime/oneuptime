@@ -135,7 +135,8 @@ pub const TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY: i64 = 5;
 pub const TELEMETRY_AI_PROBLEMS_PER_PAGE: i64 = 50;
 
 /// A problem is still being found while its detector found it on one of this many of its last
-/// looks (`STILL_FOUND_TICKS`).
+/// looks (`STILL_FOUND_TICKS`), those left out that let its service wait for a later one
+/// ([`crate::insight_scan::turns::StillFound`]).
 pub const STILL_FOUND_TICKS: i64 = 2;
 
 /// The verdict of an investigation that lets a waiting fix open

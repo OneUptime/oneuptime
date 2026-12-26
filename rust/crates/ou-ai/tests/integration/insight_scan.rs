@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+mod turns;
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 fn products(pool: &PgPool, starting_value: &str) -> ServerProducts {

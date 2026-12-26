@@ -27,6 +27,7 @@ async fn detector_context_debug_to_fixed_and_pg_helpers_are_covered() -> TestRes
         now: Utc::now(),
         telemetry: None,
         cache: None,
+        kept: None,
         sensitivity_multiplier: 1.5,
         suppressed_fingerprints: &["fp-1".to_string()],
     };

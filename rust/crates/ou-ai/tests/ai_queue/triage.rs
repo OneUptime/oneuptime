@@ -1,6 +1,7 @@
 //! The triage of an AI insight: tried again from its page, run on the project's telemetry, and
 //! kept with its verdict.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,17 +10,20 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt as _;
+use ou_ai::insight_scan::turns::{PastGate, StillFound, Turns};
 use ou_ai::insight_triage::start_waiting_triages;
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::run_limits::PgAiRunLimitsReader;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
+use ou_ai::telemetry_ai::lanes::TelemetryAiLane;
 use ou_ai::{
     execute_queued_ai_run, AIBillingService, AlwaysSucceedCharger, LLMCompletionRequest,
     LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError, LlmType,
     QueuedRunServices, StopReason,
 };
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
@@ -403,9 +407,15 @@ async fn what_is_found_is_triaged_by_itself_as_its_products_rules_say() -> TestR
         ..NEW_EXCEPTION
     })
     .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     assert_eq!(f.triaged().await?, vec![new]);
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
     sqlx::query(r#"UPDATE "AIRun" SET status = 'Error'"#)
         .execute(&f.pool)
         .await?;
@@ -443,7 +453,10 @@ async fn what_is_found_is_triaged_by_itself_as_its_products_rules_say() -> TestR
         })
         .await?;
     }
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     assert_eq!(f.triaged().await?, vec![old_enough]);
 
     // Off for the project, nothing starts.
@@ -457,7 +470,10 @@ async fn what_is_found_is_triaged_by_itself_as_its_products_rules_say() -> TestR
         ..NEW_EXCEPTION
     })
     .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
     Ok(())
 }
 
@@ -475,15 +491,24 @@ async fn what_needs_no_triage_stands_in_front_of_no_other_and_fifty_run_at_a_tim
         .await?;
     }
     let new = f.found(NEW_EXCEPTION).await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     assert_eq!(f.triaged().await?, vec![new]);
 
     // Fifty are on their way at a time; the others follow as those end.
     for _ in 0..60 {
         f.found(NEW_EXCEPTION).await?;
     }
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 49);
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        49
+    );
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
     sqlx::query(r#"UPDATE "AIRun" SET status = 'Completed'"#)
         .execute(&f.pool)
         .await?;
@@ -492,7 +517,10 @@ async fn what_needs_no_triage_stands_in_front_of_no_other_and_fifty_run_at_a_tim
     )
     .execute(&f.pool)
     .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 11);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        11
+    );
     Ok(())
 }
 
@@ -540,11 +568,17 @@ async fn a_new_finding_a_rule_wants_is_triaged_behind_sixty_others() -> TestResu
                     .await?;
             }
             "failed" => {
-                assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 50);
+                assert_eq!(
+                    start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+                    50
+                );
                 sqlx::query(r#"UPDATE "AIRun" SET status = 'Error'"#)
                     .execute(&f.pool)
                     .await?;
-                assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 10);
+                assert_eq!(
+                    start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+                    10
+                );
                 sqlx::query(r#"UPDATE "AIRun" SET status = 'Error'"#)
                     .execute(&f.pool)
                     .await?;
@@ -558,7 +592,7 @@ async fn a_new_finding_a_rule_wants_is_triaged_behind_sixty_others() -> TestResu
             })
             .await?;
         assert_eq!(
-            start_waiting_triages(&f.starter(), f.project).await?,
+            start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
             1,
             "{others}"
         );
@@ -586,9 +620,15 @@ async fn each_product_has_its_own_share_of_the_triages() -> TestResult {
     for _ in 0..60 {
         f.found(noisy).await?;
     }
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 50);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        50
+    );
     let exception = f.found(NEW_EXCEPTION).await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     assert!(f.triaged().await?.contains(&exception));
 
     let spike = Found {
@@ -598,16 +638,25 @@ async fn each_product_has_its_own_share_of_the_triages() -> TestResult {
     for _ in 0..60 {
         f.found(spike).await?;
     }
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 60);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        60
+    );
     let new = f.found(spike).await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     assert!(f.triaged().await?.contains(&new));
     // One that failed is tried again as places come free.
     sqlx::query(r#"UPDATE "AIRun" SET status = 'Error' WHERE "triggeredByAiInsightId" = $1"#)
         .bind(new)
         .execute(&f.pool)
         .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
     sqlx::query(r#"UPDATE "AIRun" SET status = 'Completed' WHERE status = 'Queued'"#)
         .execute(&f.pool)
         .await?;
@@ -615,7 +664,10 @@ async fn each_product_has_its_own_share_of_the_triages() -> TestResult {
         .bind(new)
         .execute(&f.pool)
         .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     Ok(())
 }
 
@@ -651,7 +703,10 @@ async fn a_pull_request_that_waits_for_its_verdict_has_its_problem_triaged() -> 
         ..NEW_EXCEPTION
     })
     .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        1
+    );
     assert_eq!(f.triaged().await?, vec![failing]);
 
     // With the product opening none on its own, the rule's fix waits for nothing.
@@ -666,7 +721,10 @@ async fn a_pull_request_that_waits_for_its_verdict_has_its_problem_triaged() -> 
         ..NEW_EXCEPTION
     })
     .await?;
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
     Ok(())
 }
 
@@ -693,7 +751,7 @@ async fn what_ai_insights_looks_for_is_triaged_until_three_triages_failed() -> T
         .await?;
     for failed in 0..3 {
         assert_eq!(
-            start_waiting_triages(&f.starter(), f.project).await?,
+            start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
             2,
             "after {failed}"
         );
@@ -704,7 +762,10 @@ async fn what_ai_insights_looks_for_is_triaged_until_three_triages_failed() -> T
             .execute(&f.pool)
             .await?;
     }
-    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
     Ok(())
 }
 
@@ -734,5 +795,60 @@ async fn no_insight_is_triaged_while_what_looks_for_it_is_off() -> TestResult {
         .await?;
     let (status, started) = app.try_again(insight).await?;
     assert_eq!(status, StatusCode::OK, "{started}");
+    Ok(())
+}
+
+/// More services have a problem than a look reads, so they take turns. A problem in one that
+/// waits for its turn is still there; one that the last looks came to and did not find is not.
+#[tokio::test]
+async fn a_problem_in_a_service_that_waits_for_its_turn_is_still_investigated() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    sqlx::query(r#"UPDATE "Project" SET "enableTraceInsights" = TRUE WHERE "_id" = $1"#)
+        .bind(f.project)
+        .execute(&f.pool)
+        .await?;
+    let waits = f.service("checkout").await?;
+    let comes = f.service("search").await?;
+    let slow = Found {
+        insight_type: "TraceSlowOperation",
+        first: 300,
+        last: 300,
+        ..NEW_EXCEPTION
+    };
+    let in_waiting = f
+        .found(Found {
+            service: Some(waits),
+            ..slow
+        })
+        .await?;
+    f.found(Found {
+        service: Some(comes),
+        ..slow
+    })
+    .await?;
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        0
+    );
+
+    // Both were read five hours ago, and since then only the one.
+    let gates = [PastGate {
+        services: vec![waits.to_string(), comes.to_string()],
+        reads: 1,
+    }];
+    let mut turns = Turns::new(TelemetryAiLane::Trace);
+    let mut read = HashMap::from([(waits.to_string(), true), (comes.to_string(), true)]);
+    for hours_ago in (1..=5).rev() {
+        turns.note(minutes_ago(60 * hours_ago), &gates, &read, false);
+        read.remove(&waits.to_string());
+    }
+    let cache = LocalCacheBackend::new(10);
+    turns.keep(&cache, f.project).await;
+    let still_found = StillFound::load(&cache, f.project).await;
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &still_found).await?,
+        1
+    );
+    assert_eq!(f.triaged().await?, vec![in_waiting]);
     Ok(())
 }

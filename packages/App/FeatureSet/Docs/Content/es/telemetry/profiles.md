@@ -343,6 +343,8 @@ Una función de tu propio código se registra cuando su servicio envió al menos
 - ocupa al menos el 10 % del tiempo de CPU o del tiempo real del servicio en la última hora, o
 - su parte creció 5 puntos o más desde la misma hora del día anterior, hasta al menos el 5 %.
 
+Cada hora, OneUptime lee a fondo hasta diez servicios y registra como máximo dos funciones de cada uno. Si más servicios enviaron suficientes muestras, las horas siguientes continúan con los que llevan más tiempo sin leerse, y un servicio que aún no se ha leído va primero.
+
 ### Activarlo
 
 **Productos → Perfiles → IA → Ajustes** contiene dos interruptores: **Encontrar código lento**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir código lento con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, el código lento se sigue encontrando, pero la IA de OneUptime no hace nada con él. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
