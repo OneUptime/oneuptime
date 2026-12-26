@@ -955,7 +955,7 @@ impl<'a> MetricReader<'a> {
                 let attempt = u32::try_from(round - 1).unwrap_or(u32::MAX);
                 let wait = retry_wait_ms(attempt, None, self.api.random());
                 if self.can_wait(wait) {
-                    self.api.sleep(wait).await;
+                    self.budget.or_end(self.api.sleep(wait)).await;
                 } else {
                     // No time left to wait for what was busy: the rest is asked now.
                     let (busy, rest): (Vec<Piece>, Vec<Piece>) =
@@ -1195,7 +1195,7 @@ impl<'a> MetricReader<'a> {
                     is_throttle: true,
                 };
             }
-            self.api.sleep(wait).await;
+            self.budget.or_end(self.api.sleep(wait)).await;
             attempt += 1;
         }
     }

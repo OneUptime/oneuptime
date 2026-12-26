@@ -7,6 +7,7 @@ use super::settings::Settings;
 use super::transport::Transport;
 use super::{esper, intune, soti, workspace_one};
 use chrono::{DateTime, Utc};
+use ou_workers::execution::JobDeadline;
 use std::sync::Arc;
 
 /// A session.
@@ -25,6 +26,14 @@ impl Session {
         Ok(Self {
             api: Api::new(settings, transport, budget)?,
         })
+    }
+
+    /// The same, which asks nothing more once `job` ends.
+    #[must_use]
+    pub fn within(self, job: &JobDeadline) -> Self {
+        Self {
+            api: self.api.within(job),
+        }
     }
 
     /// The fleet, with the check-ins since `check_in_since` where the service keeps them

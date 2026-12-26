@@ -14,7 +14,7 @@ use super::accounts::{AccountRow, TaggedResource};
 use super::days_to_read::{self, DaysToRead};
 use super::records::{
     cost_window, AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
-    CLOUD_COSTS_MAX_DURATION, CLOUD_COSTS_MAX_REQUESTS, CLOUD_COST_DEFAULT_CURRENCY,
+    CLOUD_COST_DEFAULT_CURRENCY,
 };
 use super::summary::{iso, summarize};
 use super::writer::{self, WriteTarget};
@@ -576,8 +576,8 @@ async fn read_with_connector(
     state: &mut Map<String, Value>,
     asked: Asked<'_>,
     now: DateTime<Utc>,
+    budget: &ReadBudget,
 ) -> Result<CostsRead, ReadError> {
-    let budget = ReadBudget::new(CLOUD_COSTS_MAX_REQUESTS, CLOUD_COSTS_MAX_DURATION);
     match lane.settings.provider.as_str() {
         "aws" => aws::read_costs(
             lane.clouds,
@@ -586,7 +586,7 @@ async fn read_with_connector(
             asked.window,
             asked.linked,
             now,
-            &budget,
+            budget,
         )
         .await
         .map_err(ReadError::Cloud),
@@ -597,21 +597,11 @@ async fn read_with_connector(
                 pending: asked.pending,
                 known: asked.linked,
             };
-            azure::read_costs(lane.clouds, lane.settings, state, ask, now, &budget)
+            azure::read_costs(lane.clouds, lane.settings, state, ask, now, budget)
                 .await
                 .map_err(ReadError::Cloud)
         }
-        _ => {
-            gcp::read_costs(
-                lane.clouds,
-                lane.settings,
-                state,
-                asked.window,
-                now,
-                &budget,
-            )
-            .await
-        }
+        _ => gcp::read_costs(lane.clouds, lane.settings, state, asked.window, now, budget).await,
     }
 }
 
@@ -728,17 +718,22 @@ async fn keep_costs(
 
 /// `runCosts`: what the connection's accounts cost, when it is due - read from the cloud's
 /// billing, kept exactly, each account's summary written, and the project's budgets checked
-/// against it. The error is a refused credential, which fails the connection's read.
+/// against it. The error is a refused credential, which fails the connection's read. `budget` is
+/// what the read leaves the lane; `None` when too little is left to start it: the costs stay due.
 pub async fn run_costs(
     lane: &CostLane<'_>,
     state: &mut Map<String, Value>,
     now: DateTime<Utc>,
+    budget: Option<ReadBudget>,
 ) -> Result<LaneOutcome, CloudError> {
     let provider = lane.settings.provider.clone();
     days_to_read::begin_anew(lane.settings, state);
     if !matches!(provider.as_str(), "aws" | "azure" | "gcp") || !is_costs_due(state, now) {
         return Ok(LaneOutcome::default());
     }
+    let Some(budget) = budget else {
+        return Ok(LaneOutcome::default());
+    };
     let Some(clickhouse) = lane.deps.clickhouse.as_ref() else {
         return Ok(LaneOutcome {
             ran: false,
@@ -788,7 +783,7 @@ pub async fn run_costs(
         pending: pending.as_deref(),
         linked: &linked,
     };
-    let mut read = match read_with_connector(lane, state, asked, now).await {
+    let mut read = match read_with_connector(lane, state, asked, now, &budget).await {
         Ok(read) => read,
         Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
             return Err(error)
@@ -870,6 +865,7 @@ pub async fn run_costs(
 
 #[cfg(test)]
 mod tests {
+    use super::super::records::{CLOUD_COSTS_MAX_DURATION, CLOUD_COSTS_MAX_REQUESTS};
     use super::*;
     use chrono::TimeZone;
 
@@ -1210,8 +1206,14 @@ mod tests {
                 evaluate_budgets: false,
             };
             let mut st_other = Map::new();
+            let budget = || {
+                Some(ReadBudget::new(
+                    CLOUD_COSTS_MAX_REQUESTS,
+                    CLOUD_COSTS_MAX_DURATION,
+                ))
+            };
             assert!(
-                !run_costs(&lane_other, &mut st_other, now)
+                !run_costs(&lane_other, &mut st_other, now, budget())
                     .await
                     .map_err(|e| e.message)?
                     .ran
@@ -1226,7 +1228,7 @@ mod tests {
                 ..lane_other
             };
             let mut st_no_ch = Map::new();
-            let out_no_ch = run_costs(&lane_no_ch, &mut st_no_ch, now)
+            let out_no_ch = run_costs(&lane_no_ch, &mut st_no_ch, now, budget())
                 .await
                 .map_err(|e| e.message)?;
             assert!(!out_no_ch.ran);
@@ -1241,8 +1243,16 @@ mod tests {
                 settings: &aws_set,
                 ..lane_other
             };
+            // The read has no time left for them: they stay due.
+            let mut st_late = Map::new();
+            let out_late = run_costs(&lane_closed, &mut st_late, now, None)
+                .await
+                .map_err(|e| e.message)?;
+            assert!(!out_late.ran && out_late.warnings.is_empty());
+            assert!(st_late.is_empty());
+
             let mut st_closed = Map::new();
-            let out_closed = run_costs(&lane_closed, &mut st_closed, now)
+            let out_closed = run_costs(&lane_closed, &mut st_closed, now, budget())
                 .await
                 .map_err(|e| e.message)?;
             assert!(out_closed.ran);

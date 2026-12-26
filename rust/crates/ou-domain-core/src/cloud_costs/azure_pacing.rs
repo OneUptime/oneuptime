@@ -504,7 +504,8 @@ impl<'a> CostReader<'a> {
             if at_ms > self.deadline_ms {
                 return Err(QueryError::Throttled(Throttled { retry_at_ms: at_ms }));
             }
-            self.clock.sleep(at_ms - self.clock.now_ms()).await;
+            let turn = self.clock.sleep(at_ms - self.clock.now_ms());
+            self.budget.or_end(turn).await;
             let charge = pacer.charge(self.clock.now_ms(), qpu);
             if self.budget.spend().is_err() {
                 pacer.settle(charge, 0.0);

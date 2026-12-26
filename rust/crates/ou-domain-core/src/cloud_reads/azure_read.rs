@@ -633,10 +633,13 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
             return Err(error);
         }
         accounts = listed;
-        next_state.insert(
-            "inventoryAt".to_string(),
-            Value::from(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
-        );
+        // The next read lists again what the server's stop cut short.
+        if !budget.has_stopped() {
+            next_state.insert(
+                "inventoryAt".to_string(),
+                Value::from(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        }
     } else {
         for resource in known {
             if let Some((monitored, to_read)) = from_known(resource) {

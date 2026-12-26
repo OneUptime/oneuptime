@@ -28,7 +28,9 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
+use ou_domain_core::infra_jobs::connection_reads::{
+    read_single_cloud_connection_with_audit, CloudReading,
+};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::cloud_stream_readings::{
     note_delivery as note_stream_readings_delivery, to_streamed_reading_minute,
@@ -36,6 +38,7 @@ use ou_telemetry::cloud_stream_readings::{
 };
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use ou_testkit::or_skip;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -71,6 +74,8 @@ struct FakeAws {
     refuse: Mutex<bool>,
     /// The instance reports its status checks, each point with this value.
     status_check: Mutex<Option<f64>>,
+    /// The server stops, and ends this job, while its metrics are listed.
+    stops_at_listing: Mutex<Option<JobDeadline>>,
 }
 
 impl FakeAws {
@@ -175,6 +180,9 @@ async fn handle(
     }
     if path == format!("/aws/monitoring/{REGION}/") {
         if target == "GraniteServiceVersion20100801.ListMetrics" {
+            if let Some(job) = fake.stops_at_listing.lock().take() {
+                job.end(DeadlineReason::Shutdown("the server stops".to_string()));
+            }
             let metric_name = request["MetricName"].as_str().unwrap_or_default();
             if request["Namespace"] == "AWS/EC2"
                 && ([
@@ -364,12 +372,19 @@ async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
 impl World {
     /// The connection read as the worker reads it, at `now`.
     async fn read(&self, now: DateTime<Utc>) -> Result<Pulled, AnyError> {
-        let ran = read_single_cloud_connection(
+        self.read_in(&JobDeadline::none(), now).await
+    }
+
+    /// The same, in a job that may end before the read does.
+    async fn read_in(&self, job: &JobDeadline, now: DateTime<Utc>) -> Result<Pulled, AnyError> {
+        let ran = read_single_cloud_connection_with_audit(
             &self.pool,
             self.connection_id,
             SECRET,
             Some(&self.reading),
+            None,
             now,
+            job,
         )
         .await?;
         assert!(ran, "the connection is read");
@@ -617,6 +632,34 @@ async fn a_read_keeps_the_accounts_resources_and_hands_their_metrics_to_the_inge
             (json!("NetworkIn"), json!("Sum")),
         ]
     );
+    Ok(())
+}
+
+/// When the server stops, the read asks AWS nothing more and says nothing of itself. The next one,
+/// a minute later, reads what an undisturbed read would have (#19308).
+#[tokio::test]
+async fn a_read_that_the_server_s_stop_ends_goes_on_a_minute_later() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let job = JobDeadline::none();
+    *w.fake.stops_at_listing.lock() = Some(job.clone());
+    let pulled = w.read_in(&job, now).await?;
+    assert!(job.has_passed());
+    assert_eq!((pulled.last_error, pulled.summary), (None, Value::Null));
+    assert_eq!(pulled.next_pull_at, Some(now + Duration::minutes(1)));
+    assert_eq!(pulled.state["cursors"], json!({}));
+    let data = "GraniteServiceVersion20100801.GetMetricData";
+    assert_eq!(w.fake.calls_of(data).len(), 0);
+    assert_eq!(w.ingest.imported.lock().len(), 0);
+
+    let later = now + Duration::minutes(1);
+    let pulled = w.read(later).await?;
+    let summary = &pulled.summary;
+    assert_eq!(pulled.last_error, None, "{summary}");
+    assert_eq!(summary["status"], "success", "{summary}");
+    assert_eq!(summary["pointsWritten"], 6, "{summary}");
+    assert_eq!(pulled.next_pull_at, Some(later + Duration::minutes(10)));
     Ok(())
 }
 
