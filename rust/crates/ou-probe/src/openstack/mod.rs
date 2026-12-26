@@ -15,6 +15,8 @@ pub mod types;
 
 #[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod rating_regions_tests;
 
 use crate::openstack::access_check::{
     get_openstack_access_level, get_plain_http_message, run_openstack_access_check,
@@ -50,8 +52,9 @@ use crate::openstack::inventory::{
 };
 use crate::openstack::keystone::{
     diagnose_password_scope, find_openstack_endpoint, get_openstack_catalog_regions,
-    get_openstack_compute_root_url, get_openstack_credential_key, keystone_login,
-    revoke_keystone_token, to_openstack_service_base_url, KeystoneLoginFn, OpenStackBackoffFailure,
+    get_openstack_compute_root_url, get_openstack_credential_key,
+    get_openstack_regions_sharing_service, keystone_login, revoke_keystone_token,
+    to_openstack_service_base_url, KeystoneLoginFn, OpenStackBackoffFailure,
     OpenStackBackoffMemory, OpenStackCollectorMemory, OpenStackKeystoneSession, OpenStackToken,
     BACKOFF_BASE_IN_MS, KEYSTONE_LOGIN_TIMEOUT_IN_MS, MAX_BACKOFF_IN_MS,
     MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS, REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
