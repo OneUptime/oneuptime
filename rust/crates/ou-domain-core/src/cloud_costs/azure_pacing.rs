@@ -521,6 +521,7 @@ impl<'a> CostReader<'a> {
                 .header("ClientType", COST_CLIENT_TYPE)
                 .body(body.to_string())
                 .send()
+                .outside()
                 .await;
             let response = match sent {
                 Ok(response) => response,
@@ -533,7 +534,7 @@ impl<'a> CostReader<'a> {
             };
             let status = response.status().as_u16();
             let rate_limit = read_rate_limit(response.headers(), self.clock.now_ms());
-            let text = response.text().await.unwrap_or_default();
+            let text = response.text().outside().await.unwrap_or_default();
             let secrets = [
                 self.management.secret.as_str(),
                 self.management.token.as_str(),
