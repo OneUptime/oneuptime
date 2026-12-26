@@ -713,7 +713,7 @@ pub fn subscriptions_pending_cancellation_text(
 /// logged.
 fn post_operator_slack(slack: &OperatorSlack, text: String, about: &'static str, project_id: Uuid) {
     let OperatorSlack { webhook, client } = slack.clone();
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         if let Err(err) = client.send_incoming_webhook(&webhook, &text, None).await {
             tracing::error!(
                 project_id = %project_id,

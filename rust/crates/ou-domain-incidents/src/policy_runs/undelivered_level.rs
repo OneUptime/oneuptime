@@ -408,7 +408,7 @@ impl UndeliveredLevelsRelay {
             return;
         };
         let levels = Arc::clone(levels);
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             levels.check(&page_ids, Utc::now()).await;
         });
     }

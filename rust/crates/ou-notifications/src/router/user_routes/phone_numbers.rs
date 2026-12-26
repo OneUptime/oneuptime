@@ -229,7 +229,7 @@ async fn to_its_end(
     request_id: String,
     work: impl Future<Output = Result<Response, Response>> + Send + 'static,
 ) -> Response {
-    match tokio::spawn(work).await {
+    match ou_runtime::requests::spawn(work).await {
         Ok(answered) => answered.unwrap_or_else(|refused| refused),
         Err(error) => {
             tracing::error!(request_id, %error, "a change of a phone number broke off");

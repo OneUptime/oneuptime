@@ -247,7 +247,7 @@ impl RecordChannels {
             return;
         }
         let (this, record) = (self.clone(), record.clone());
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             tokio::time::sleep(this.topics.settle).await;
             this.topics.records.lock().remove(&key);
             let Ok(_turn) = this.topics.turns.acquire().await else {

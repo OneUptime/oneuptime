@@ -329,7 +329,7 @@ pub(crate) async fn handle_send_to_all_users(
     });
     match started {
         Ok((service, users, subject, html)) => {
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 send_to_every_user(&service, users.as_ref(), &subject, &html).await;
             });
             (

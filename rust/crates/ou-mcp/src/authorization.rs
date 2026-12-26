@@ -379,16 +379,18 @@ pub fn authorization_location(
     checked: Result<McpOAuthAuthorizationRequest, AuthorizationRefusal>,
     now: DateTime<Utc>,
 ) -> Result<String, OAuthError> {
+    let unwritable =
+        || crate::oauth::server_error("the address to send the browser to could not be written");
     let display = |code: AuthorizationDisplayErrorCode| {
         with_parameters(
             &config.consent_page_url(),
             &[("error", Some(code.as_str()))],
         )
-        .ok_or_else(crate::oauth::server_error)
+        .ok_or_else(unwritable)
     };
     let client_error = |redirect_uri: &str, state: Option<&str>, error: &OAuthError| {
         error_redirect(config, redirect_uri, state, error.code, &error.description)
-            .ok_or_else(crate::oauth::server_error)
+            .ok_or_else(unwritable)
     };
     match checked {
         Err(AuthorizationRefusal::Display(code)) => display(code),
@@ -405,9 +407,14 @@ pub fn authorization_location(
                 with_parameters(&config.consent_page_url(), &[("request", Some(&ticket))]);
             // Failing to write that address is a fault of ours, and the client is now known to
             // be good, so it is the one told.
-            let fault = crate::oauth::server_error();
             consent_page.map_or_else(
-                || client_error(&request.redirect_uri, request.state.as_deref(), &fault),
+                || {
+                    client_error(
+                        &request.redirect_uri,
+                        request.state.as_deref(),
+                        &unwritable(),
+                    )
+                },
                 Ok,
             )
         }

@@ -353,7 +353,7 @@ impl TelemetryConfigVersions {
         let generations = Arc::clone(&self.generations);
         let resends = Arc::clone(&self.resends);
         let resend_after = self.resend_after.clone();
-        runtime.spawn(async move {
+        ou_runtime::requests::spawn_on(&runtime, async move {
             let attempts = resend_after.len();
             for (attempt, delay) in resend_after.into_iter().enumerate() {
                 tokio::time::sleep(delay).await;
@@ -585,7 +585,7 @@ impl ProjectSet {
             if state.load.is_none() {
                 // Read again in the background; what was read is answered meanwhile.
                 let load = self.start(&mut state, None);
-                tokio::spawn(load);
+                ou_runtime::requests::spawn(load);
             }
         }
         Ok(cached.value)

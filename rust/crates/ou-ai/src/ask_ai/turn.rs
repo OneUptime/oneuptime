@@ -1713,7 +1713,7 @@ async fn generate_title(turn: &Turn) -> Result<(), DbError> {
 /// Says the run is alive every minute while the turn runs (`startPeriodicHeartbeat`); once the
 /// run is no longer being answered, the turn is told to stop.
 fn start_periodic_heartbeat(turn: Arc<Turn>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
         // The first tick is at once: the run was just created.
         interval.tick().await;
@@ -1775,7 +1775,7 @@ async fn end_turn(turn: &Turn, outcome: Result<TurnEnd, String>) {
 
 /// Starts a turn in the background; the route answers at once.
 pub fn spawn_turn(deps: TurnDeps, request: TurnRequest) {
-    tokio::spawn(run_turn(deps, request));
+    ou_runtime::requests::spawn(run_turn(deps, request));
 }
 
 /// Resumes a turn that paused for approval with the person's `decisions` (Node's
@@ -1795,7 +1795,7 @@ pub async fn resume_turn(deps: TurnDeps, request: TurnRequest, decisions: Vec<Ac
 
 /// Resumes a paused turn in the background; the route answers at once.
 pub fn spawn_resume(deps: TurnDeps, request: TurnRequest, decisions: Vec<ActionDecision>) {
-    tokio::spawn(resume_turn(deps, request, decisions));
+    ou_runtime::requests::spawn(resume_turn(deps, request, decisions));
 }
 
 #[cfg(test)]

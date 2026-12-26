@@ -133,7 +133,7 @@ impl RecordChannels {
             return;
         }
         let (this, record) = (self.clone(), record.clone());
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             // What changes from here on is drawn by the next one.
             this.cards.lock().remove(&key);
             if let Err(error) = this.refresh_card(&record).await {

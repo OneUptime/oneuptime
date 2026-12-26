@@ -1299,7 +1299,7 @@ fn refresh_home_after_connect(
         auth_resolver: state.auth_resolver.clone(),
         slack,
     };
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         refresh_after_connect(&ctx, project, &slack_user_id).await;
     });
 }

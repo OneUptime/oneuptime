@@ -1363,9 +1363,12 @@ async fn resolve_request_credential(
     {
         Ok(principal) => Ok(McpCredential::OAuth(principal)),
         Err(AccessTokenRefusal::Challenged(challenge)) => Err(challenge.into()),
-        Err(AccessTokenRefusal::LookupFailed(_)) => Err(CredentialRefusal::LookupFailed {
-            request_id: request_id_of(headers),
-        }),
+        Err(AccessTokenRefusal::LookupFailed(why)) => {
+            ou_runtime::requests::failed_because(&why);
+            Err(CredentialRefusal::LookupFailed {
+                request_id: request_id_of(headers),
+            })
+        }
     }
 }
 

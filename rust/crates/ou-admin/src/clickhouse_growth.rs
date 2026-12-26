@@ -590,7 +590,7 @@ impl PartitionFootprintCache {
                 let (tx, rx) = watch::channel(None);
                 guard.in_flight = Some(rx.clone());
                 let entry_for_task = Arc::clone(&entry);
-                tokio::spawn(async move {
+                ou_runtime::requests::spawn(async move {
                     let outcome = match tokio::time::timeout(fetch_timeout, fetcher()).await {
                         Ok(Ok(parts)) => Some(parts),
                         Ok(Err(err)) => {

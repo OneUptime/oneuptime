@@ -67,6 +67,8 @@ log.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# What the server prints to its log.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 tower.workspace = true

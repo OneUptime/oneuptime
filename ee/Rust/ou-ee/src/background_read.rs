@@ -33,7 +33,7 @@ impl BackgroundRead {
         let mut running = self.0.lock();
         let is_free = running.as_ref().is_none_or(JoinHandle::is_finished);
         if let (true, Ok(runtime)) = (is_free, Handle::try_current()) {
-            *running = Some(runtime.spawn(read));
+            *running = Some(ou_runtime::requests::spawn_on(&runtime, read));
         }
     }
 }

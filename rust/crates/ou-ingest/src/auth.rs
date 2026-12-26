@@ -1260,7 +1260,7 @@ pub async fn stamp_key_use(
         })
         .await;
     if let Some(key_id) = taken.filter(|_| response.status().is_success()) {
-        tokio::spawn(async move { store.mark_key_used(&key_id).await });
+        ou_runtime::requests::spawn(async move { store.mark_key_used(&key_id).await });
     }
     response
 }

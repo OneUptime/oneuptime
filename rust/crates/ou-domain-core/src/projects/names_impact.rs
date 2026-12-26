@@ -885,7 +885,7 @@ pub(super) async fn register_open_source_deployment(
             "instanceUrl": instance_url,
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
+            ou_runtime::requests::spawn_on(&handle, async move {
                 let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                     .timeout(std::time::Duration::from_secs(15))
                     .build()

@@ -1323,7 +1323,7 @@ impl ModelHooks for PrivateUserHooks {
                         email,
                         token: raw_token,
                     };
-                    tokio::spawn(async move { invitations.send(invitation).await });
+                    ou_runtime::requests::spawn(async move { invitations.send(invitation).await });
                 }
             }
         }

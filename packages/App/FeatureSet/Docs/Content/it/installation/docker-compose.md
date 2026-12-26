@@ -1938,10 +1938,10 @@ Per tenere un servizio a un livello tutto suo, imposta la sua variabile in `conf
 :::
 
 :::details Un messaggio di errore indica un riferimento
-Il riferimento, come `1a2b3c4d`, è l'inizio dell'id della richiesta fallita, e la risposta di OneUptime a quella richiesta indica l'id completo nella sua intestazione `X-Request-Id`. L'ingress e l'app scrivono entrambi l'id sulle loro righe della richiesta: l'ingress alla fine della sua riga di accesso, come `req=` seguito dall'id, e l'app dopo l'ora e il livello di ogni riga che scrive mentre risponde, come `[ref 1a2b3c4d]`. L'app scrive un errore con il suo stack, su una riga a sé che indica il riferimento, quindi una ricerca del riferimento in entrambi i log mostra cosa è fallito e dove:
+Il riferimento, come `1a2b3c4d`, è l'inizio dell'id della richiesta fallita, e la risposta di OneUptime a quella richiesta indica l'id completo nella sua intestazione `X-Request-Id`. L'ingress e l'app scrivono entrambi l'id sulle loro righe della richiesta: l'ingress alla fine della sua riga di accesso, come `req=` seguito dall'id, e l'app dopo l'ora e il livello di ogni riga che scrive mentre risponde, come `[ref 1a2b3c4d]`. Per una richiesta fallita l'app scrive anche una riga che dice quale richiesta era e cosa è andato storto, quindi una ricerca del riferimento in entrambi i log mostra cosa è fallito e perché:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 Con `LOG_FORMAT=json`, ogni riga dell'app contiene il riferimento nel suo campo `reference`, e l'id completo in `requestId`.
