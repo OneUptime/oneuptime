@@ -20,8 +20,9 @@ import ClaudeModelId from "../../Utils/LLM/ClaudeModelId";
  * vendors reprice — update them here, once, like
  * Common/Types/Billing/PayAsYouGoPricing.ts, and then run
  * Scripts/RustCodegen/GenerateLlmModelPrices.js, which copies them for the
- * server. The test Tests/Types/Telemetry/LlmCostCatalog.test.ts pins every
- * Anthropic price to the official table it was copied from.
+ * server. The test Tests/Types/Telemetry/LlmCostCatalogCurrentModels.test.ts
+ * pins every Anthropic and every Google price to the official table it was
+ * copied from.
  *
  * Matching (findPriceForModel):
  *
@@ -98,13 +99,42 @@ export interface LlmCallPrices {
 export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
   // ---- OpenAI ----
   /*
-   * https://developers.openai.com/api/docs/pricing (Standard): the
-   * "Flagship models" table, the Codex, ChatGPT and cyber text models, the
-   * life-sciences models and the embeddings. "Long context" is a prompt over
-   * 272K input tokens. o1-mini is no longer on the page and keeps its last
-   * list price. Realtime, audio, image and transcription models are priced
-   * per modality and are not here.
+   * https://developers.openai.com/api/docs/pricing (Standard), as it was on
+   * 2026-12-26: the "Flagship models" table, the Codex, ChatGPT and cyber
+   * text models, the life-sciences models and the embeddings. The models for
+   * law and healthcare cost what the model they are made of costs. "Long
+   * context" is a prompt over 272K input tokens. Models that are no longer on
+   * the page keep their last list prices. Realtime, audio, image and
+   * transcription models are priced per modality and are not here.
    */
+  {
+    modelPrefix: "gpt-6.3-astra",
+    inputPricePerMillionTokensInUSD: 8,
+    cacheReadPricePerMillionTokensInUSD: 0.4,
+    cacheWritePricePerMillionTokensInUSD: 10,
+    outputPricePerMillionTokensInUSD: 40,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 16,
+      cacheReadPricePerMillionTokensInUSD: 0.8,
+      cacheWritePricePerMillionTokensInUSD: 20,
+      outputPricePerMillionTokensInUSD: 60,
+    },
+  },
+  {
+    modelPrefix: "gpt-6.2-astra",
+    inputPricePerMillionTokensInUSD: 8,
+    cacheReadPricePerMillionTokensInUSD: 0.4,
+    cacheWritePricePerMillionTokensInUSD: 10,
+    outputPricePerMillionTokensInUSD: 40,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 16,
+      cacheReadPricePerMillionTokensInUSD: 0.8,
+      cacheWritePricePerMillionTokensInUSD: 20,
+      outputPricePerMillionTokensInUSD: 60,
+    },
+  },
   {
     modelPrefix: "gpt-6-astra",
     inputPricePerMillionTokensInUSD: 10,
@@ -117,6 +147,20 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
       cacheReadPricePerMillionTokensInUSD: 2,
       cacheWritePricePerMillionTokensInUSD: 25,
       outputPricePerMillionTokensInUSD: 75,
+    },
+  },
+  {
+    modelPrefix: "gpt-6.2-sol",
+    inputPricePerMillionTokensInUSD: 2,
+    cacheReadPricePerMillionTokensInUSD: 0.1,
+    cacheWritePricePerMillionTokensInUSD: 2.5,
+    outputPricePerMillionTokensInUSD: 10,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 4,
+      cacheReadPricePerMillionTokensInUSD: 0.2,
+      cacheWritePricePerMillionTokensInUSD: 5,
+      outputPricePerMillionTokensInUSD: 15,
     },
   },
   {
@@ -148,6 +192,20 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
     },
   },
   {
+    modelPrefix: "gpt-6.1-terra",
+    inputPricePerMillionTokensInUSD: 1,
+    cacheReadPricePerMillionTokensInUSD: 0.05,
+    cacheWritePricePerMillionTokensInUSD: 1.25,
+    outputPricePerMillionTokensInUSD: 5,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 2,
+      cacheReadPricePerMillionTokensInUSD: 0.1,
+      cacheWritePricePerMillionTokensInUSD: 2.5,
+      outputPricePerMillionTokensInUSD: 7.5,
+    },
+  },
+  {
     modelPrefix: "gpt-6-luna",
     inputPricePerMillionTokensInUSD: 0.1,
     cacheReadPricePerMillionTokensInUSD: 0.01,
@@ -162,17 +220,45 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
     },
   },
   {
-    modelPrefix: "gpt-5.6-sol",
-    inputPricePerMillionTokensInUSD: 4,
-    cacheReadPricePerMillionTokensInUSD: 0.4,
-    cacheWritePricePerMillionTokensInUSD: 5,
-    outputPricePerMillionTokensInUSD: 20,
+    modelPrefix: "gpt-6.2-cyber",
+    inputPricePerMillionTokensInUSD: 40,
+    cacheReadPricePerMillionTokensInUSD: 2,
+    cacheWritePricePerMillionTokensInUSD: 50,
+    outputPricePerMillionTokensInUSD: 200,
     longPrompt: {
       fromPromptTokens: 272_001,
-      inputPricePerMillionTokensInUSD: 8,
-      cacheReadPricePerMillionTokensInUSD: 0.8,
-      cacheWritePricePerMillionTokensInUSD: 10,
-      outputPricePerMillionTokensInUSD: 30,
+      inputPricePerMillionTokensInUSD: 80,
+      cacheReadPricePerMillionTokensInUSD: 4,
+      cacheWritePricePerMillionTokensInUSD: 100,
+      outputPricePerMillionTokensInUSD: 300,
+    },
+  },
+  {
+    modelPrefix: "gpt-6-cyber",
+    inputPricePerMillionTokensInUSD: 20,
+    cacheReadPricePerMillionTokensInUSD: 2,
+    cacheWritePricePerMillionTokensInUSD: 25,
+    outputPricePerMillionTokensInUSD: 100,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 40,
+      cacheReadPricePerMillionTokensInUSD: 4,
+      cacheWritePricePerMillionTokensInUSD: 50,
+      outputPricePerMillionTokensInUSD: 150,
+    },
+  },
+  {
+    modelPrefix: "gpt-5.6-sol",
+    inputPricePerMillionTokensInUSD: 5,
+    cacheReadPricePerMillionTokensInUSD: 0.5,
+    cacheWritePricePerMillionTokensInUSD: 6.25,
+    outputPricePerMillionTokensInUSD: 30,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 10,
+      cacheReadPricePerMillionTokensInUSD: 1,
+      cacheWritePricePerMillionTokensInUSD: 12.5,
+      outputPricePerMillionTokensInUSD: 45,
     },
   },
   {
@@ -396,6 +482,20 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
     outputPricePerMillionTokensInUSD: 30,
   },
   {
+    modelPrefix: "gpt-6-rosalind",
+    inputPricePerMillionTokensInUSD: 10,
+    cacheReadPricePerMillionTokensInUSD: 1,
+    cacheWritePricePerMillionTokensInUSD: 12.5,
+    outputPricePerMillionTokensInUSD: 50,
+    longPrompt: {
+      fromPromptTokens: 272_001,
+      inputPricePerMillionTokensInUSD: 20,
+      cacheReadPricePerMillionTokensInUSD: 2,
+      cacheWritePricePerMillionTokensInUSD: 25,
+      outputPricePerMillionTokensInUSD: 75,
+    },
+  },
+  {
     modelPrefix: "gpt-rosalind-research",
     inputPricePerMillionTokensInUSD: 5,
     cacheReadPricePerMillionTokensInUSD: 0.5,
@@ -465,15 +565,29 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
 
   // ---- Anthropic ----
   /*
-   * https://platform.claude.com/docs/en/about-claude/pricing: every model of
-   * its "Model pricing" table, one entry per model version, with its 5-minute
-   * cache write and its cache hit. Claude Haiku 5.5 charges more for a
-   * prompt over 100,000 tokens. Claude on Microsoft Foundry and Claude
-   * Platform on AWS bill these same rates; Amazon Bedrock and Google Cloud
-   * set their own, the same on their global endpoints. Claude 3.7 Sonnet,
-   * 3.5 Sonnet, 3 Opus and 3 Haiku are retired and no longer on the page:
-   * they keep their last list price.
+   * https://platform.claude.com/docs/en/about-claude/pricing, as it was on
+   * 2026-12-26: every model of its "Model pricing" table, one entry per model
+   * version, with its 5-minute cache write and its cache hit. Claude Haiku
+   * 5.5 charges more for a prompt over 100,000 tokens. Claude on Microsoft
+   * Foundry and Claude Platform on AWS bill these same rates; Amazon Bedrock
+   * and Google Cloud set their own, the same on their global endpoints.
+   * Claude 3.7 Sonnet, 3.5 Sonnet, 3 Opus and 3 Haiku are retired and no
+   * longer on the page: they keep their last list price.
    */
+  {
+    modelPrefix: "claude-fable-5-2",
+    inputPricePerMillionTokensInUSD: 8,
+    cacheWritePricePerMillionTokensInUSD: 10,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 40,
+  },
+  {
+    modelPrefix: "claude-mythos-5-2",
+    inputPricePerMillionTokensInUSD: 8,
+    cacheWritePricePerMillionTokensInUSD: 10,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 40,
+  },
   {
     modelPrefix: "claude-fable-5-1",
     inputPricePerMillionTokensInUSD: 10,
@@ -501,6 +615,13 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
     cacheWritePricePerMillionTokensInUSD: 12.5,
     cacheReadPricePerMillionTokensInUSD: 1,
     outputPricePerMillionTokensInUSD: 50,
+  },
+  {
+    modelPrefix: "claude-opus-5-6",
+    inputPricePerMillionTokensInUSD: 4,
+    cacheWritePricePerMillionTokensInUSD: 5,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 20,
   },
   {
     modelPrefix: "claude-opus-5-5",
@@ -558,6 +679,13 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
     cacheWritePricePerMillionTokensInUSD: 18.75,
     cacheReadPricePerMillionTokensInUSD: 1.5,
     outputPricePerMillionTokensInUSD: 75,
+  },
+  {
+    modelPrefix: "claude-sonnet-5-6",
+    inputPricePerMillionTokensInUSD: 2,
+    cacheWritePricePerMillionTokensInUSD: 2.5,
+    cacheReadPricePerMillionTokensInUSD: 0.1,
+    outputPricePerMillionTokensInUSD: 10,
   },
   {
     modelPrefix: "claude-sonnet-5-5",
@@ -648,10 +776,195 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
   // ---- Google Gemini ----
   /*
    * https://ai.google.dev/gemini-api/docs/pricing (paid tier, Standard, text
-   * input): Gemini 2.5 Pro, Flash and Flash-Lite with their context-caching
-   * price, and 2.5 Pro's price for a prompt over 200K tokens. Gemini 2.0 and
-   * 1.5 are no longer on the page and keep their last list prices.
+   * input), as it was on 2026-12-26: every model that reads text and answers
+   * with text or a decision, and the embeddings, with their context-caching
+   * price and 3.1 Pro's price for a prompt over 200K tokens.
+   *
+   * An entry holds one price, so what the page announces for a later day is
+   * not here yet. From 2027-01-01: Gemini 3.6, 3.7 and 3.8 Flash 1.50 in,
+   * 0.15 cached and 7.50 out, Robotics ER 2 2, 0.20 and 10, 3.8 Flash TTS 1
+   * and 18, 3.8 Flash-Lite TTS 1 and 12. From 2027-01-12: tokens written to
+   * the cache of a Gemini 4 model, Helium among them, 1.25 times its input.
+   *
+   * A model that turns text into speech has one price for each and is here
+   * too. Of the models that draw, only the two are whose names start as a
+   * text model's, whose price they would take: their answers are priced as
+   * pictures. The others, and those that listen, are priced per kind of
+   * token and are not here.
+   *
+   * Models that are no longer on the page keep their last list prices. Some
+   * of their names the API answers with a newer model: 4 Argon with Carbon,
+   * 3.7 Flash with 3.8 Flash, 3.5 Flash with 3.6 Flash, 2.5 Pro with 3.8
+   * Flash and 2.5 Flash with 3.5 Flash-Lite. A span that says which model
+   * answered is priced by that one.
    */
+  {
+    modelPrefix: "gemini-4-carbon",
+    inputPricePerMillionTokensInUSD: 4,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 20,
+  },
+  {
+    modelPrefix: "gemini-4-neon",
+    inputPricePerMillionTokensInUSD: 3,
+    cacheReadPricePerMillionTokensInUSD: 0.15,
+    outputPricePerMillionTokensInUSD: 15,
+  },
+  {
+    modelPrefix: "gemini-4-hydrogen",
+    inputPricePerMillionTokensInUSD: 1.5,
+    cacheReadPricePerMillionTokensInUSD: 0.075,
+    outputPricePerMillionTokensInUSD: 7.5,
+  },
+  {
+    modelPrefix: "gemini-helium",
+    inputPricePerMillionTokensInUSD: 1.5,
+    cacheReadPricePerMillionTokensInUSD: 0.075,
+    outputPricePerMillionTokensInUSD: 7.5,
+  },
+  {
+    modelPrefix: "gemini-3.8-flash",
+    inputPricePerMillionTokensInUSD: 0.75,
+    cacheReadPricePerMillionTokensInUSD: 0.075,
+    outputPricePerMillionTokensInUSD: 3.75,
+  },
+  {
+    modelPrefix: "gemini-3.6-flash",
+    inputPricePerMillionTokensInUSD: 0.75,
+    cacheReadPricePerMillionTokensInUSD: 0.075,
+    outputPricePerMillionTokensInUSD: 3.75,
+  },
+  {
+    modelPrefix: "gemini-3.5-flash-lite",
+    inputPricePerMillionTokensInUSD: 0.3,
+    cacheReadPricePerMillionTokensInUSD: 0.03,
+    outputPricePerMillionTokensInUSD: 2.5,
+  },
+  {
+    modelPrefix: "gemini-3.1-flash-lite",
+    inputPricePerMillionTokensInUSD: 0.25,
+    cacheReadPricePerMillionTokensInUSD: 0.025,
+    outputPricePerMillionTokensInUSD: 1.5,
+  },
+  {
+    modelPrefix: "gemini-3.1-pro-preview",
+    inputPricePerMillionTokensInUSD: 2,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 12,
+    longPrompt: {
+      fromPromptTokens: 200_001,
+      inputPricePerMillionTokensInUSD: 4,
+      cacheReadPricePerMillionTokensInUSD: 0.4,
+      outputPricePerMillionTokensInUSD: 18,
+    },
+  },
+  {
+    modelPrefix: "gemini-3-flash-preview",
+    inputPricePerMillionTokensInUSD: 0.5,
+    cacheReadPricePerMillionTokensInUSD: 0.05,
+    outputPricePerMillionTokensInUSD: 3,
+  },
+  {
+    modelPrefix: "gemini-2.5-flash-lite",
+    inputPricePerMillionTokensInUSD: 0.1,
+    cacheReadPricePerMillionTokensInUSD: 0.01,
+    outputPricePerMillionTokensInUSD: 0.4,
+  },
+  {
+    modelPrefix: "gemini-robotics-er-2-preview",
+    inputPricePerMillionTokensInUSD: 1,
+    cacheReadPricePerMillionTokensInUSD: 0.1,
+    outputPricePerMillionTokensInUSD: 5,
+  },
+  {
+    modelPrefix: "gemini-decision-2",
+    inputPricePerMillionTokensInUSD: 0.1,
+    outputPricePerMillionTokensInUSD: 0,
+  },
+  {
+    modelPrefix: "gemini-decision-1",
+    inputPricePerMillionTokensInUSD: 0.1,
+    outputPricePerMillionTokensInUSD: 0,
+  },
+  {
+    modelPrefix: "gemini-embedding-2",
+    inputPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 0,
+  },
+  {
+    modelPrefix: "gemini-embedding-001",
+    inputPricePerMillionTokensInUSD: 0.15,
+    outputPricePerMillionTokensInUSD: 0,
+  },
+
+  // Speech and pictures.
+  {
+    modelPrefix: "gemini-3.8-flash-tts",
+    inputPricePerMillionTokensInUSD: 0.5,
+    outputPricePerMillionTokensInUSD: 9,
+  },
+  {
+    modelPrefix: "gemini-3.8-flash-lite-tts",
+    inputPricePerMillionTokensInUSD: 0.5,
+    outputPricePerMillionTokensInUSD: 6,
+  },
+  {
+    modelPrefix: "gemini-3.1-flash-tts-preview",
+    inputPricePerMillionTokensInUSD: 1,
+    outputPricePerMillionTokensInUSD: 20,
+  },
+  {
+    modelPrefix: "gemini-3.1-flash-lite-image",
+    inputPricePerMillionTokensInUSD: 0.25,
+    outputPricePerMillionTokensInUSD: 30,
+  },
+  {
+    modelPrefix: "gemini-2.5-flash-preview-tts",
+    inputPricePerMillionTokensInUSD: 0.5,
+    outputPricePerMillionTokensInUSD: 10,
+  },
+  {
+    modelPrefix: "gemini-2.5-pro-preview-tts",
+    inputPricePerMillionTokensInUSD: 1,
+    outputPricePerMillionTokensInUSD: 20,
+  },
+  {
+    modelPrefix: "gemini-2.5-flash-image",
+    inputPricePerMillionTokensInUSD: 0.3,
+    outputPricePerMillionTokensInUSD: 30,
+  },
+
+  // No longer on the page.
+  {
+    modelPrefix: "gemini-4-argon",
+    inputPricePerMillionTokensInUSD: 4,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 20,
+  },
+  {
+    modelPrefix: "gemini-3.7-flash",
+    inputPricePerMillionTokensInUSD: 0.75,
+    cacheReadPricePerMillionTokensInUSD: 0.075,
+    outputPricePerMillionTokensInUSD: 3.75,
+  },
+  {
+    modelPrefix: "gemini-3.5-flash",
+    inputPricePerMillionTokensInUSD: 1.5,
+    cacheReadPricePerMillionTokensInUSD: 0.15,
+    outputPricePerMillionTokensInUSD: 9,
+  },
+  {
+    modelPrefix: "gemini-3-pro-preview",
+    inputPricePerMillionTokensInUSD: 2,
+    cacheReadPricePerMillionTokensInUSD: 0.2,
+    outputPricePerMillionTokensInUSD: 12,
+    longPrompt: {
+      fromPromptTokens: 200_001,
+      inputPricePerMillionTokensInUSD: 4,
+      cacheReadPricePerMillionTokensInUSD: 0.4,
+      outputPricePerMillionTokensInUSD: 18,
+    },
+  },
   {
     modelPrefix: "gemini-2.5-pro",
     inputPricePerMillionTokensInUSD: 1.25,
@@ -663,12 +976,6 @@ export const LlmModelPricingCatalog: Array<LlmModelPrice> = [
       cacheReadPricePerMillionTokensInUSD: 0.25,
       outputPricePerMillionTokensInUSD: 15,
     },
-  },
-  {
-    modelPrefix: "gemini-2.5-flash-lite",
-    inputPricePerMillionTokensInUSD: 0.1,
-    cacheReadPricePerMillionTokensInUSD: 0.01,
-    outputPricePerMillionTokensInUSD: 0.4,
   },
   {
     modelPrefix: "gemini-2.5-flash",

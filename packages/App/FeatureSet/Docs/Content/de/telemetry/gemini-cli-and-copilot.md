@@ -70,7 +70,7 @@ Gemini CLI liest seine Einstellungen beim Start, also starten Sie es neu und fü
 Drei Einstellungen in diesem Block zählen mehr als der Rest:
 
 - `otlpProtocol: "http"`. Ohne Angabe nutzt Gemini CLI gRPC. Über HTTP hängt es `/v1/traces`, `/v1/metrics` und `/v1/logs` selbst an die Basis-URL an. OneUptime nimmt auch gRPC auf Port 443 an (siehe [OTLP über gRPC](/docs/telemetry/open-telemetry#otlp-über-grpc)), aber HTTP ist einfacher.
-- `traces: true`. Es ist standardmäßig aus, und ohne es tragen die Spans von Gemini CLI weder Modell noch Token-Zahlen, also lässt sich nichts bepreisen. Gemini CLI sendet auch keine Kostenmetrik: Schalten Sie Traces ein, um zu sehen, was seine Aufrufe kosten.
+- `traces: true`. Es ist standardmäßig aus, und ohne es tragen die Spans von Gemini CLI weder Modell noch Token-Zahlen, also lässt sich nichts bepreisen. Gemini CLI sendet auch keine Kostenmetrik: Schalten Sie Traces ein, um zu sehen, was seine Aufrufe kosten. Das ist eine Schätzung zu Googles Listenpreisen: Die Aufrufe von Gemini CLI sagen nicht, wie viele Tokens aus dem Prompt-Cache kamen, diese zählen daher voll, und auch nicht, wie viele auf das Denken entfielen, diese fehlen.
 - `logPrompts: false`. Lesen Sie die Warnung unten.
 
 > [!WARNING]

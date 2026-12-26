@@ -72,3 +72,47 @@ fn a_models_name_finds_the_price_it_finds_on_node() -> TestResult {
     }
     Ok(())
 }
+
+/// Google's price page as it was on 2026-12-26: a prompt of 100,000 tokens, 40,000 of them from
+/// the cache, answered with 10,000 (#20433).
+#[test]
+fn a_call_to_each_gemini_model_costs_what_google_s_page_says() {
+    let cost = |model: &str, prompt, answer, read| {
+        LlmModelPriceService::compute_cost_usd(model, prompt, answer, read, 0, &[])
+    };
+    for (model, price) in [
+        ("gemini-4-carbon", 0.448),
+        ("gemini-4-neon", 0.336),
+        ("gemini-4-hydrogen", 0.168),
+        ("gemini-helium", 0.168),
+        ("gemini-3.8-flash", 0.0855),
+        ("gemini-3.6-flash", 0.0855),
+        ("gemini-3.5-flash-lite", 0.0442),
+        ("gemini-3.1-flash-lite", 0.031),
+        ("gemini-3.1-pro-preview", 0.248),
+        ("gemini-3-flash-preview", 0.062),
+        ("gemini-2.5-flash-lite", 0.0104),
+        // What Gemini CLI asks for beside them.
+        ("gemini-3.1-pro-preview-customtools", 0.248),
+        ("gemini-3-pro-preview", 0.248),
+        ("gemini-3.5-flash", 0.186),
+        ("gemini-2.5-pro", 0.18),
+        // As the SDKs, Google Cloud and gateways write them.
+        ("models/gemini-3.8-flash", 0.0855),
+        ("publishers/google/models/gemini-4-neon", 0.336),
+        ("google/gemini-3.1-pro-preview", 0.248),
+    ] {
+        assert_eq!(cost(model, 100_000, 10_000, 40_000), Some(price), "{model}");
+    }
+    // Past 200,000 tokens of the prompt a Pro model costs more.
+    let pro = "gemini-3.1-pro-preview-customtools";
+    assert_eq!(cost(pro, 200_000, 10_000, 100_000), Some(0.34));
+    assert_eq!(cost(pro, 200_001, 10_000, 100_000), Some(0.620_004));
+    // Speech and pictures have their own price, and a model nobody priced has none.
+    assert_eq!(cost("gemini-3.8-flash-tts", 0, 250, 0), Some(0.002_25));
+    assert_eq!(
+        cost("gemini-3.1-flash-lite-image", 0, 1_120, 0),
+        Some(0.0336)
+    );
+    assert_eq!(cost("gemini-3.9-flash", 100_000, 10_000, 0), None);
+}
