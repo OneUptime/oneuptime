@@ -338,7 +338,7 @@ Cada atributo guarda um de poucos valores, como o nome de uma fila ou o padrão 
 
 Uma métrica aparece quando o OneUptime a registra pela primeira vez: a de uma sonda só nas sondas, e a de uma tarefa quando uma tarefa roda.
 
-This release records all of them, but for those the note above a table leaves out.
+Esta versão registra todas elas, exceto as que a nota acima de uma tabela deixa de fora.
 
 ### Requisições HTTP
 
@@ -399,7 +399,7 @@ O próprio PostgreSQL, ClickHouse e Valkey do OneUptime. `db.system.name` indica
 
 ### Valkey, caches e bloqueios
 
-`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` fica vazia: um servidor Rust não guarda as regras de um projeto entre os incidentes e alertas que cria, e sim as lê a cada vez, então nenhuma nova geração delas começa.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
@@ -416,7 +416,7 @@ O próprio PostgreSQL, ClickHouse e Valkey do OneUptime. `db.system.name` indica
 
 Cada processo do OneUptime registra estas. No formato do Prometheus, `process.runtime.nodejs.eventloop.lag` tem um rótulo `quantile` em vez de um atributo próprio: `mean`, `p99` ou `max`.
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+Os nomes são os das versões Node.js, então os painéis e alertas feitos com eles continuam funcionando. O que só o Node.js tem não é mais registrado: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` e `process.runtime.nodejs.active_resources`. Em vez disso, acompanhe `process.runtime.nodejs.memory.rss` em relação ao limite de memória do contêiner.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ As sondas registram estas, exceto as métricas `probe.scheduling.*`, `probe.disp
 
 O que cada métrica `notification.*` conta, e os valores dos atributos dela, estão em [Métricas de entrega de notificações](/docs/self-hosted/notification-delivery-metrics).
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+Esta versão registra todas as métricas desta tabela, exceto `oneuptime.create_chain.unfinished_at_shutdown.count`, que fica vazia: antes de responder a uma criação, um servidor Rust já executou as regras do registro, gravou as execuções das políticas de plantão dele e colocou na fila a tarefa que abre os canais dele. Essa tarefa é executada mesmo que o servidor pare, então nada do que uma criação desencadeia se perde quando um servidor para.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 As páginas que as pessoas têm abertas acompanham os registros que mostram por meio de atualizações ao vivo.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+Esta versão registra as páginas conectadas e o que elas acompanham, as solicitações para acompanhar registros, as conexões por transporte, as mudanças colocadas na fila, comunicadas e descartadas, e quanto tempo uma gravação esperou para saber quem podia ler os registros dela antes. `oneuptime.realtime.cluster.rpc.duration` e `oneuptime.realtime.cluster.rpc.timeout.count` ficam vazias: um servidor Rust não procura as páginas que estão escutando nos outros servidores. Ele envia cada mudança a todos eles, e cada um a comunica às próprias páginas. Antes de uma gravação que pode tirar um registro de alguém, ele pergunta a todos quem, entre as próprias páginas, podia lê-lo.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

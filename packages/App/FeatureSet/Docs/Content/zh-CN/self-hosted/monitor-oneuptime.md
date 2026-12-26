@@ -338,7 +338,7 @@ OneUptime 记录的关于自身的每个指标，按测量对象分类。名称�
 
 指标在 OneUptime 首次记录它之后才会出现：探测器的指标只出现在探测器中，任务的指标在有任务运行之后才出现。
 
-This release records all of them, but for those the note above a table leaves out.
+此版本会记录所有这些指标，但表格上方的说明所排除的指标除外。
 
 ### HTTP 请求
 
@@ -399,7 +399,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 ### Valkey、缓存和锁
 
-`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` 保持为空：Rust 服务器不会在它创建的事件和警报之间保留项目的规则，而是每次都重新读取，因此不会开始新一代规则。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -416,7 +416,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 每个 OneUptime 进程都会记录这些指标。在 Prometheus 格式中，`process.runtime.nodejs.eventloop.lag` 带有一个 `quantile` 标签，而不是它自己的属性：`mean`、`p99` 或 `max`。
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+这些名称与 Node.js 版本中的名称相同，因此用它们制作的仪表板和警报可以继续使用。只有 Node.js 才有的指标不再记录：`process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration` 和 `process.runtime.nodejs.active_resources`。请改为对照容器的内存限制观察 `process.runtime.nodejs.memory.rss`。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 每个 `notification.*` 指标统计的内容及其属性的取值，请参阅[通知投递指标](/docs/self-hosted/notification-delivery-metrics)。
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+此版本会记录该表中的所有指标，但 `oneuptime.create_chain.unfinished_at_shutdown.count` 除外，它保持为空：Rust 服务器在响应一次创建之前，已经执行了该记录的规则，写入了其值班策略的运行记录，并把打开其频道的任务加入了队列。即使该服务器停止，这个任务也会运行，因此服务器停止时，创建所触发的任何操作都不会丢失。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 人们打开的页面会通过实时更新跟踪它们所显示的记录。
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+此版本会记录已连接的页面及其跟踪的内容、跟踪记录的请求、按传输方式区分的连接、已入队、已通知和已丢弃的变更，以及一次写入为了得知在它之前谁可以读取其记录而等待的时间。`oneuptime.realtime.cluster.rpc.duration` 和 `oneuptime.realtime.cluster.rpc.timeout.count` 保持为空：Rust 服务器不会查找在其他服务器上监听的页面。它把每个变更发送给所有服务器，再由每台服务器通知自己的页面。在可能使某人无法再读取某条记录的写入之前，它会询问所有服务器：它们自己的页面中谁可以读取该记录。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
