@@ -290,6 +290,13 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        SqlMigration {
+            timestamp: 1_809_358_490_000,
+            name: "WriteHowLongCallsLasted".to_string(),
+            sql: include_str!("../migrations/1809358490000-WriteHowLongCallsLasted.sql")
+                .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 
