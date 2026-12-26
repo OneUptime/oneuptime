@@ -24,6 +24,7 @@ flate2.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
