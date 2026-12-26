@@ -139,7 +139,7 @@ De nauwkeurigste kosten per beurt, met de persoon erbij, staan in het logrecord 
 
 `log_user_prompt` en `log_agent_responses` staan standaard op `false`: laat ze uit. Het event `codex.user_prompt` komt nog steeds binnen, met de prompt vervangen door `[REDACTED]`, zodat je de beurt, de tokens en de kosten houdt zonder de prompttekst. De persoon (`user.email`, `user.account_id`) staat op de logrecords, wat deze schakelaars ook zeggen.
 
-Zet je inhoud aan voor een onderzoek, dan maskeren of laten de **Scrub-regels** en **Drop-filters** van de traces, onder **Traces → Instellingen**, het vallen voordat het wordt opgeslagen.
+Zet je inhoud aan voor een onderzoek, dan stuurt Codex die in logrecords, dus maskeren of laten de **Scrub-regels** en **Drop-filters** van de logs, onder **Logboeken → Instellingen**, het vallen voordat het wordt opgeslagen. De regels van de traces raken logs niet: zie [Gevoelige gegevens opschonen](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen).
 
 ## De OpenAI-API gebruiken in plaats van Codex
 

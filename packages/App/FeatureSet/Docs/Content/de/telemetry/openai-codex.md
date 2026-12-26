@@ -139,7 +139,7 @@ Die genauesten Kosten pro Runde, mit der Person daran, stehen im Log-Eintrag `co
 
 `log_user_prompt` und `log_agent_responses` sind standardmäßig `false`: Lassen Sie sie aus. Das Ereignis `codex.user_prompt` kommt trotzdem an, mit dem Prompt durch `[REDACTED]` ersetzt, sodass Sie die Runde, ihre Tokens und ihre Kosten ohne den Prompt-Text behalten. Die Person (`user.email`, `user.account_id`) steht in Log-Einträgen, egal was diese Schalter sagen.
 
-Wenn Sie Inhalte für eine Untersuchung einschalten, maskieren oder verwerfen die **Scrub-Regeln** und **Drop-Filter** der Traces unter **Traces → Einstellungen** sie, bevor sie gespeichert werden.
+Wenn Sie Inhalte für eine Untersuchung einschalten, sendet Codex sie in Log-Einträgen, daher maskieren oder verwerfen die **Scrub-Regeln** und **Drop-Filter** der Logs unter **Protokolle → Einstellungen** sie, bevor sie gespeichert werden. Die Regeln der Traces berühren Logs nicht: siehe [Sensible Daten bereinigen](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen).
 
 ## Die OpenAI-API statt Codex nutzen
 

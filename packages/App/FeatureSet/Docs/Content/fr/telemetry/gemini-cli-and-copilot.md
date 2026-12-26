@@ -74,7 +74,7 @@ Trois paramètres de ce bloc comptent plus que les autres :
 - `logPrompts: false`. Lisez l'avertissement ci-dessous.
 
 > [!WARNING]
-> `logPrompts` vaut `true` par défaut, donc activer la télémétrie envoie le texte que tapent vos ingénieurs : souvent du code source, des données clients et des identifiants collés. Réglez-le sur `false` dans la même modification qui active la télémétrie. Si vous voulez les prompts pour déboguer, décidez-le délibérément, et masquez ce qu'il faut avec les règles de nettoyage sous **Traces → Paramètres**.
+> `logPrompts` vaut `true` par défaut, donc activer la télémétrie envoie le texte que tapent vos ingénieurs : souvent du code source, des données clients et des identifiants collés. Réglez-le sur `false` dans la même modification qui active la télémétrie. Si vous voulez les prompts pour déboguer, décidez-le délibérément, et masquez ce qu'il faut avec les règles de nettoyage : sous **Journaux → Paramètres** pour les événements de journal, et sous **Traces → Paramètres** pour les spans, qui portent aussi le texte quand `traces` est activé. Une règle posée sur l'un ne touche pas l'autre : voir [Masquer les données sensibles](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles).
 
 ### Paramètres pour une flotte
 

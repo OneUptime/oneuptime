@@ -186,7 +186,7 @@ Prompter och svar är de mest riskfyllda data i den här pipelinen: de innehåll
 | GitHub Copilot | Av: `captureContent`, som hanterade inställningar kan låsa med `lockCaptureContent` |
 | LiteLLM | På med standard-`otel`-callbacken (stäng av det med `turn_off_message_logging`); av i OpenTelemetry v2-läge |
 
-Codex skickar också sina mätvärden till OpenAI som standard: se [OpenAI Codex](/docs/telemetry/openai-codex). Där du samlar in innehåll med avsikt gäller tracens **Scrub-regler** och **Drop-filter** för det som för all annan telemetri.
+Codex skickar också sina mätvärden till OpenAI som standard: se [OpenAI Codex](/docs/telemetry/openai-codex). Där du samlar in innehåll med avsikt maskerar eller släpper du det innan det lagras, med reglerna för stället där det kommer in. Claude Code, Cursor, Codex och Gemini CLI skickar det i logghändelser, så loggarnas **Scrub-regler** och **Drop-filter** under **Loggar → Inställningar** gäller. För det som ett verktyg eller en gateway lägger på spans gäller tracens egna under **Spår → Inställningar**. En regel på det ena rör inte det andra: se [Rensa känsliga data](/docs/telemetry/drop-filters-and-scrub-rules#rensa-känsliga-data).
 
 ## Vad OneUptime inte gör ännu
 

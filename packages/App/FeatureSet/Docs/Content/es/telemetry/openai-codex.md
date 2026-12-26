@@ -139,7 +139,7 @@ El coste por turno más preciso, con la persona incluida, es el registro de log 
 
 `log_user_prompt` y `log_agent_responses` valen `false` por defecto: déjalos así. El evento `codex.user_prompt` sigue llegando, con el prompt sustituido por `[REDACTED]`, así que conservas el turno, sus tokens y su coste sin el texto del prompt. La persona (`user.email`, `user.account_id`) está en los registros de log digan lo que digan estos interruptores.
 
-Si activas el contenido para una investigación, las **Reglas de depuración** y los **Filtros de descarte** de las trazas, en **Trazas → Ajustes**, lo enmascaran o descartan antes de guardarlo.
+Si activas el contenido para una investigación, Codex lo envía en entradas de log, así que las **Reglas de depuración** y los **Filtros de descarte** de los logs, en **Registros → Ajustes**, lo enmascaran o descartan antes de guardarlo. Las reglas de las trazas no tocan los logs: consulta [Depurar datos sensibles](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles).
 
 ## Usar la API de OpenAI en lugar de Codex
 

@@ -74,7 +74,7 @@ Três configurações desse bloco importam mais que as outras:
 - `logPrompts: false`. Leia o aviso abaixo.
 
 > [!WARNING]
-> `logPrompts` é `true` por padrão, então ativar a telemetria envia o texto que os seus engenheiros digitam: muitas vezes código-fonte, dados de clientes e credenciais coladas. Defina-o como `false` na mesma mudança que ativa a telemetria. Se você quiser prompts para depuração, decida isso de propósito, e mascare o que for preciso com regras de limpeza em **Traços → Configurações**.
+> `logPrompts` é `true` por padrão, então ativar a telemetria envia o texto que os seus engenheiros digitam: muitas vezes código-fonte, dados de clientes e credenciais coladas. Defina-o como `false` na mesma mudança que ativa a telemetria. Se você quiser prompts para depuração, decida isso de propósito, e mascare o que for preciso com regras de limpeza: em **Registros → Configurações** para os eventos de log e em **Traços → Configurações** para os spans, que também levam o texto quando `traces` está ativado. Uma regra de um lado não afeta o outro: veja [Mascarar dados sensíveis](/docs/telemetry/drop-filters-and-scrub-rules#mascarar-dados-sensíveis).
 
 ### Configurações para uma frota
 

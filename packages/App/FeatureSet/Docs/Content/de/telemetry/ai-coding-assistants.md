@@ -186,7 +186,7 @@ Prompts und Antworten sind die riskantesten Daten in dieser Pipeline: Sie enthal
 | GitHub Copilot | Aus: `captureContent`, das verwaltete Einstellungen mit `lockCaptureContent` festschreiben können |
 | LiteLLM | An mit dem Standard-Callback `otel` (abschalten mit `turn_off_message_logging`); aus im OpenTelemetry-v2-Modus |
 
-Codex sendet seine Metriken außerdem standardmäßig an OpenAI: siehe [OpenAI Codex](/docs/telemetry/openai-codex). Wo Sie Inhalte bewusst erfassen, gelten die **Scrub-Regeln** und **Drop-Filter** der Traces dafür wie für jede andere Telemetrie.
+Codex sendet seine Metriken außerdem standardmäßig an OpenAI: siehe [OpenAI Codex](/docs/telemetry/openai-codex). Wo Sie Inhalte bewusst erfassen, maskieren oder verwerfen Sie sie vor dem Speichern mit den Regeln der Stelle, an der sie ankommen. Claude Code, Cursor, Codex und Gemini CLI senden sie in Log-Ereignissen, daher gelten die **Scrub-Regeln** und **Drop-Filter** der Logs unter **Protokolle → Einstellungen**. Für das, was ein Tool oder ein Gateway auf Spans ablegt, gelten die eigenen der Traces unter **Traces → Einstellungen**. Eine Regel für das eine berührt das andere nicht: siehe [Sensible Daten bereinigen](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen).
 
 ## Was OneUptime noch nicht tut
 

@@ -186,7 +186,7 @@ Los prompts y las respuestas son los datos más arriesgados de este flujo: suele
 | GitHub Copilot | Desactivado: `captureContent`, que los ajustes gestionados pueden bloquear con `lockCaptureContent` |
 | LiteLLM | Activado con el callback `otel` predeterminado (desactívalo con `turn_off_message_logging`); desactivado en el modo OpenTelemetry v2 |
 
-Codex también envía sus métricas a OpenAI por defecto: consulta [OpenAI Codex](/docs/telemetry/openai-codex). Donde captures contenido a propósito, las **Reglas de depuración** y los **Filtros de descarte** de las trazas se aplican a él como a cualquier otra telemetría.
+Codex también envía sus métricas a OpenAI por defecto: consulta [OpenAI Codex](/docs/telemetry/openai-codex). Donde captures contenido a propósito, enmascáralo o descártalo antes de guardarlo con las reglas del lugar al que llega. Claude Code, Cursor, Codex y Gemini CLI lo envían en eventos de log, así que se le aplican las **Reglas de depuración** y los **Filtros de descarte** de los logs, en **Registros → Ajustes**. A lo que una herramienta o una pasarela pone en spans se le aplican los propios de las trazas, en **Trazas → Ajustes**. Una regla de un lado no toca el otro: consulta [Depurar datos sensibles](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles).
 
 ## Lo que OneUptime aún no hace
 

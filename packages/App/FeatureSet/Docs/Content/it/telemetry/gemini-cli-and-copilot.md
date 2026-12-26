@@ -74,7 +74,7 @@ Tre impostazioni di quel blocco contano più delle altre:
 - `logPrompts: false`. Leggi l'avvertenza qui sotto.
 
 > [!WARNING]
-> `logPrompts` è `true` per impostazione predefinita, quindi attivare la telemetria invia il testo che digitano i tuoi ingegneri: spesso codice sorgente, dati dei clienti e credenziali incollate. Impostalo su `false` nella stessa modifica che attiva la telemetria. Se vuoi i prompt per il debug, decidilo di proposito, e maschera ciò che serve con le regole di pulizia in **Tracce → Impostazioni**.
+> `logPrompts` è `true` per impostazione predefinita, quindi attivare la telemetria invia il testo che digitano i tuoi ingegneri: spesso codice sorgente, dati dei clienti e credenziali incollate. Impostalo su `false` nella stessa modifica che attiva la telemetria. Se vuoi i prompt per il debug, decidilo di proposito, e maschera ciò che serve con le regole di pulizia: in **Log → Impostazioni** per gli eventi di log e in **Tracce → Impostazioni** per gli span, che portano anch'essi il testo quando `traces` è attivo. Una regola su uno non tocca l'altro: vedi [Mascherare i dati sensibili](/docs/telemetry/drop-filters-and-scrub-rules#mascherare-i-dati-sensibili).
 
 ### Impostazioni per una flotta
 

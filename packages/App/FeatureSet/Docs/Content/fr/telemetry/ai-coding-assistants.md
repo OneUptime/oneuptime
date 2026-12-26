@@ -186,7 +186,7 @@ Les prompts et les réponses sont les données les plus risquées de cette chaî
 | GitHub Copilot | Désactivé : `captureContent`, que les paramètres gérés peuvent verrouiller avec `lockCaptureContent` |
 | LiteLLM | Activé avec le callback `otel` par défaut (désactivez-le avec `turn_off_message_logging`) ; désactivé en mode OpenTelemetry v2 |
 
-Codex envoie aussi ses métriques à OpenAI par défaut : voir [OpenAI Codex](/docs/telemetry/openai-codex). Là où vous capturez du contenu volontairement, les **Règles de masquage** et les **Filtres de suppression** des traces s'y appliquent comme à toute autre télémétrie.
+Codex envoie aussi ses métriques à OpenAI par défaut : voir [OpenAI Codex](/docs/telemetry/openai-codex). Là où vous capturez du contenu volontairement, masquez-le ou écartez-le avant son stockage avec les règles de l'endroit où il arrive. Claude Code, Cursor, Codex et Gemini CLI l'envoient dans des événements de journal, donc les **Règles de masquage** et les **Filtres de suppression** des journaux, sous **Journaux → Paramètres**, s'y appliquent. Ce qu'un outil ou une passerelle met sur des spans relève de ceux des traces, sous **Traces → Paramètres**. Une règle posée sur l'un ne touche pas l'autre : voir [Masquer les données sensibles](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles).
 
 ## Ce que OneUptime ne fait pas encore
 

@@ -210,7 +210,9 @@ Claude Code does not export prompts, answers, tool arguments or tool output unle
 | `OTEL_LOG_TOOL_CONTENT` | off | Tool input and output, on trace spans only |
 | `OTEL_LOG_RAW_API_BODIES` | off | Full API request and response bodies (`file:<dir>` writes them to disk instead) |
 
-We recommend leaving them off: the metrics and the redacted events already answer who spent what, on which model, with what acceptance rate. Content capture moves prompts, source code and tool output into a telemetry store with different access controls than your repositories. If you turn it on for an investigation, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` by default) limits how much travels per record, and the traces' **Scrub Rules** and **Drop Filters** under **Traces → Settings** mask or drop it before it is stored.
+We recommend leaving them off: the metrics and the redacted events already answer who spent what, on which model, with what acceptance rate. Content capture moves prompts, source code and tool output into a telemetry store with different access controls than your repositories. If you turn it on for an investigation, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` by default) limits how much travels per record.
+
+To mask or drop it before it is stored, add rules where it arrives. Events arrive as logs, so the logs' **Scrub Rules** and **Drop Filters** under **Logs → Settings** apply to them. Spans have their own under **Traces → Settings**: `OTEL_LOG_TOOL_CONTENT` puts its text on spans only, and once you send traces, prompts and tool details are on spans as well as in events. A rule on one does not touch the other: see [Scrub sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data).
 
 ## Metrics arrive as deltas
 
