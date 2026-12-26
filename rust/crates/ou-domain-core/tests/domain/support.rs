@@ -564,9 +564,10 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// The error message of an error answer.
+    /// The error message of an error answer, in whichever of its two fields it is.
     pub fn message(&self) -> &str {
-        self.json["message"].as_str().unwrap_or_default()
+        let said = self.json.get("message").or_else(|| self.json.get("error"));
+        said.and_then(Value::as_str).unwrap_or_default()
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
