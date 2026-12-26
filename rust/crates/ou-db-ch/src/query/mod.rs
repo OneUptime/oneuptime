@@ -756,5 +756,4 @@ pub use exception_spans::ExceptionSpanScope;
 pub struct StatementGenerator<'a> {
     table: &'a ChTableDescriptor,
     database: String,
-    cluster_name: Option<String>,
 }

@@ -1401,6 +1401,12 @@ impl ClickHouseClient {
                             statements.table.clone(),
                             Instant::now() + LIGHTWEIGHT_REFUSAL_MEMORY,
                         );
+                    } else {
+                        tracing::warn!(
+                            table = %statements.table,
+                            error = %err,
+                            "The quick deletion of rows failed. They are deleted the slower way, which writes the files that hold them anew."
+                        );
                     }
                 }
             }
