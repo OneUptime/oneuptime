@@ -182,6 +182,18 @@ pub enum MqttPacket {
         /// Return codes (always `0x80` denied on OneUptime ingest broker).
         return_codes: Vec<u8>,
     },
+    /// UNSUBSCRIBE packet.
+    Unsubscribe {
+        /// Packet ID.
+        packet_id: u16,
+        /// Topic filters taken back.
+        topics: Vec<String>,
+    },
+    /// UNSUBACK packet.
+    UnsubAck {
+        /// Packet ID.
+        packet_id: u16,
+    },
     /// PINGREQ packet.
     PingReq,
     /// PINGRESP packet.
@@ -256,6 +268,15 @@ impl std::fmt::Debug for MqttPacket {
                 .field("packet_id", packet_id)
                 .field("return_codes", return_codes)
                 .finish(),
+            Self::Unsubscribe { packet_id, topics } => f
+                .debug_struct("Unsubscribe")
+                .field("packet_id", packet_id)
+                .field("topics", topics)
+                .finish(),
+            Self::UnsubAck { packet_id } => f
+                .debug_struct("UnsubAck")
+                .field("packet_id", packet_id)
+                .finish(),
             Self::PingReq => f.write_str("PingReq"),
             Self::PingResp => f.write_str("PingResp"),
             Self::Disconnect => f.write_str("Disconnect"),
@@ -295,6 +316,17 @@ impl MqttPacket {
                 body.extend_from_slice(&packet_id.to_be_bytes());
                 body.extend_from_slice(return_codes);
                 mqtt_frame(0x90, &body)
+            }
+            Self::Unsubscribe { packet_id, topics } => {
+                let mut body = packet_id.to_be_bytes().to_vec();
+                for topic in topics {
+                    mqtt_write_str(&mut body, topic);
+                }
+                mqtt_frame(0xa2, &body)
+            }
+            Self::UnsubAck { packet_id } => {
+                let [hi, lo] = packet_id.to_be_bytes();
+                vec![0xb0, 0x02, hi, lo]
             }
             Self::PingReq => vec![0xc0, 0x00],
             Self::PingResp => vec![0xd0, 0x00],
@@ -526,6 +558,26 @@ impl MqttPacket {
                 Self::SubAck {
                     packet_id: u16::from_be_bytes([body[0], body[1]]),
                     return_codes: body[2..].to_vec(),
+                }
+            }
+            10 => {
+                if body.len() < 2 {
+                    return Err("truncated UNSUBSCRIBE".to_string());
+                }
+                let packet_id = u16::from_be_bytes([body[0], body[1]]);
+                let mut c = 2;
+                let mut topics = Vec::new();
+                while c < body.len() {
+                    topics.push(mqtt_read_str(body, &mut c)?);
+                }
+                Self::Unsubscribe { packet_id, topics }
+            }
+            11 => {
+                if body.len() < 2 {
+                    return Err("truncated UNSUBACK".to_string());
+                }
+                Self::UnsubAck {
+                    packet_id: u16::from_be_bytes([body[0], body[1]]),
                 }
             }
             12 => Self::PingReq,
@@ -1367,6 +1419,13 @@ impl MqttBroker {
                     false,
                 )
             }
+            // A Mosquitto bridge takes its subscriptions back each time it signs in.
+            MqttPacket::Unsubscribe { packet_id, .. } => {
+                if auth.is_none() {
+                    return (None, true);
+                }
+                (Some(MqttPacket::UnsubAck { packet_id }), false)
+            }
             MqttPacket::PingReq => {
                 if auth.is_none() {
                     return (None, true);
@@ -1525,6 +1584,11 @@ mod tests {
                 packet_id: 9,
                 return_codes: vec![MQTT_SUBACK_FAILURE],
             },
+            MqttPacket::Unsubscribe {
+                packet_id: 10,
+                topics: vec!["#".to_string()],
+            },
+            MqttPacket::UnsubAck { packet_id: 10 },
             MqttPacket::PingReq,
             MqttPacket::PingResp,
             MqttPacket::Disconnect,

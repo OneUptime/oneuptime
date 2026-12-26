@@ -153,14 +153,17 @@ impl Client {
         Ok(Some(MqttPacket::decode(&answer)?.0))
     }
 
+    async fn send(&mut self, bytes: Vec<u8>) -> TestResult {
+        match self {
+            Self::Tcp(stream) => stream.write_all(&bytes).await?,
+            Self::WebSocket(socket) => socket.send(Message::Binary(bytes.into())).await?,
+        }
+        Ok(())
+    }
+
     /// What the broker says to `packet`.
     async fn ask(&mut self, packet: &MqttPacket) -> TestResult<Option<MqttPacket>> {
-        match self {
-            Self::Tcp(stream) => stream.write_all(&packet.encode()).await?,
-            Self::WebSocket(socket) => {
-                socket.send(Message::Binary(packet.encode().into())).await?;
-            }
-        }
+        self.send(packet.encode()).await?;
         self.answer().await
     }
 }
@@ -307,6 +310,36 @@ async fn a_client_ends_no_session_that_is_not_its_own() -> TestResult {
     assert_eq!(answer, Some(MqttPacket::PingResp));
     // The device's Last Will is of another device than its own: not taken.
     assert_eq!(server.ups("pump-1"), [0.0]);
+    Ok(())
+}
+
+/// A gateway's Mosquitto bridge signs in as one, asks for its session to be kept, and then takes
+/// back whatever it may have subscribed to before. Its connection stays, and so do its devices.
+#[tokio::test]
+async fn a_mosquitto_bridge_takes_its_subscriptions_back_and_stays_connected() -> TestResult {
+    for way in [Way::Tcp, Way::WebSocket] {
+        let server = Server::start(LONG).await?;
+        let mut bridge = server.reach(way).await?;
+        let mut sign_in = sign_in("gateway", KEY, 60).encode();
+        let name = b"MQTT\x04";
+        let name_at = sign_in.windows(5).position(|bytes| bytes == name);
+        let level = name_at.ok_or("no protocol level")? + 4;
+        sign_in[level] |= 0x80;
+        sign_in[level + 1] &= !0x02;
+        bridge.send(sign_in).await?;
+        assert_eq!(bridge.answer().await?, Some(ACCEPTED));
+
+        let take_back = MqttPacket::Unsubscribe {
+            packet_id: 7,
+            topics: vec!["oneuptime/#".to_string(), "alerts/#".to_string()],
+        };
+        let taken_back = MqttPacket::UnsubAck { packet_id: 7 };
+        assert_eq!(bridge.ask(&take_back).await?, Some(taken_back), "{way:?}");
+        let online = publish("pump-1", "status", "online");
+        assert_eq!(bridge.ask(&online).await?, Some(TAKEN));
+        assert_eq!(server.ups("pump-1"), [1.0]);
+        assert!(server.ups("gateway").is_empty());
+    }
     Ok(())
 }
 

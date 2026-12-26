@@ -1866,10 +1866,12 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         &[0x20, 0x01, 0x00],                   // truncated connack
         &[0x40, 0x01, 0x00],                   // truncated puback
         &[0x90, 0x01, 0x00],                   // truncated suback
+        &[0xa2, 0x01, 0x00],                   // truncated unsubscribe
+        &[0xb0, 0x01, 0x00],                   // truncated unsuback
     ] {
         assert!(MqttPacket::decode(bad).is_err(), "expected err for {bad:?}");
     }
-    // Roundtrip PingReq, PingResp, Disconnect, ConnAck, PubAck, SubAck, Subscribe, Publish QoS 1
+    // What is written is read back as it was.
     for pkt in [
         MqttPacket::PingReq,
         MqttPacket::PingResp,
@@ -1887,6 +1889,11 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             packet_id: 8,
             topics: vec!["a/b".to_string()],
         },
+        MqttPacket::Unsubscribe {
+            packet_id: 8,
+            topics: vec!["a/b".to_string(), "a/#".to_string()],
+        },
+        MqttPacket::UnsubAck { packet_id: 8 },
         MqttPacket::Publish {
             topic: "sensors/s1".to_string(),
             qos: 1,
