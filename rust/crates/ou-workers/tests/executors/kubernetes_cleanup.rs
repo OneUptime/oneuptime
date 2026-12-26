@@ -1,7 +1,7 @@
 //! `Kubernetes:CleanupStaleResources` marks a cluster's inventory changed when it
 //! prunes the cluster's objects, as Node's `deleteStaleForCluster` did, so the
-//! cluster's compliance is scored again; a cluster it prunes nothing of is left as
-//! it was.
+//! cluster's compliance is scored again, and the cluster's own row says how many are
+//! left; a cluster it prunes nothing of is left as it was.
 
 use crate::fixtures::{deps, run_job, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -61,13 +61,15 @@ async fn create_object(
     Ok(())
 }
 
-async fn marks(
-    pool: &PgPool,
-    cluster_id: Uuid,
-) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), sqlx::Error> {
+type Marks = (Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i32>);
+
+/// When the cluster's inventory changed, when its compliance is due, and how many pods its row
+/// says it holds.
+async fn marks(pool: &PgPool, cluster_id: Uuid) -> Result<Marks, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT "inventoryChangedAt", "complianceSummaryDueAt" FROM "KubernetesCluster"
-           WHERE _id = $1"#,
+        r#"SELECT "inventoryChangedAt", "complianceSummaryDueAt", "podCount"
+             FROM "KubernetesCluster"
+            WHERE _id = $1"#,
     )
     .bind(cluster_id)
     .fetch_one(pool)
@@ -125,7 +127,8 @@ async fn pruning_a_clusters_objects_marks_its_inventory_changed() -> TestResult 
     .await?;
     assert!(gone, "the stale object is pruned");
 
-    let (changed_at, due_at) = marks(&pool, pruned).await?;
+    let (changed_at, due_at, pods) = marks(&pool, pruned).await?;
+    assert_eq!(pods, Some(1), "web-0 is left");
     let changed_at = changed_at.ok_or("the pruned cluster's inventory is not marked changed")?;
     assert!(changed_at >= started - ChronoDuration::seconds(5));
     // Scored an hour ago: due again now, not at the six hours it was due.
