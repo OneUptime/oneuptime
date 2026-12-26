@@ -24,7 +24,7 @@ use ou_db_pg::resolve_reference_id;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::{locale_order, Table};
+use super::{entries_of, locale_order, Table};
 use crate::components::{BaseModelStore, CalledAnyOf};
 use crate::js;
 use crate::principal::RunPrincipal;
@@ -296,27 +296,64 @@ fn add_to_list(fields: &mut Map<String, Value>, relation: &str, linked: &[&Resou
     fields.insert(relation.to_string(), Value::Array(list));
 }
 
+/// Those of the lists `lists` that the incident template `template_id` has, as an incident gets
+/// them. Read as the step: one that it may not read gives none, and declaring from it is refused.
+async fn lists_of_template(
+    template_id: &str,
+    lists: &[&str],
+    store: &dyn BaseModelStore,
+    principal: &RunPrincipal,
+) -> Result<Map<String, Value>, WorkflowError> {
+    let templates = Table::find("IncidentTemplate");
+    let select: Map<String, Value> = lists
+        .iter()
+        .filter(|list| templates.is_some_and(|table| table.is_column(list)))
+        .map(|list| ((*list).to_string(), json!({ "_id": true })))
+        .collect();
+    if select.is_empty() {
+        return Ok(select);
+    }
+    let query = Map::from_iter([
+        ("_id".to_string(), json!(template_id)),
+        ("projectId".to_string(), json!(principal.project_id)),
+    ]);
+    let found = store
+        .find_many("IncidentTemplate", principal, &query, Some(&select), 1)
+        .await?;
+    let mut template = found.into_iter().next().map(entries_of).unwrap_or_default();
+    template.retain(|column, _| select.contains_key(column));
+    Ok(template)
+}
+
 /// Links what the setting names to the record `fields` is to become, before it is created. Does
 /// nothing for a table without the setting, or for a setting left empty.
+///
+/// An incident gets a list of its template `template_id` only where it has none of its own, so a
+/// list that gains a resource here starts from the template's.
+///
+/// # Errors
+///
+/// When the template could not be read.
 pub(crate) async fn link_affected_resources_setting(
     table_name: &str,
     fields: &mut Map<String, Value>,
+    template_id: Option<&str>,
     setting: Option<&Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
     logs: &mut StepLog,
-) {
+) -> Result<(), WorkflowError> {
     let Some(table) = Some(table_name)
         .filter(|name| TABLES_WITH_THE_SETTING.contains(name))
         .and_then(Table::find)
     else {
-        return;
+        return Ok(());
     };
     let References {
         entries, left_out, ..
     } = References::read(setting);
     if entries.is_empty() {
-        return;
+        return Ok(());
     }
     if left_out > 0 {
         logs.push(format!(
@@ -354,6 +391,11 @@ pub(crate) async fn link_affected_resources_setting(
 
     let left_over = found.len().saturating_sub(MAX_LINKED);
     found.truncate(MAX_LINKED);
+    if let Some(template_id) = template_id {
+        let gaining = found.iter().map(|(kind, _)| kind.relation);
+        let without: Vec<&str> = gaining.filter(|list| !fields.contains_key(*list)).collect();
+        fields.extend(lists_of_template(template_id, &without, store, principal).await?);
+    }
     for kinds in found.chunk_by(|(a, _), (b, _)| a.table == b.table) {
         if let Some((kind, _)) = kinds.first() {
             let linked: Vec<&Resource> = kinds.iter().map(|(_, resource)| resource).collect();
@@ -393,6 +435,7 @@ pub(crate) async fn link_affected_resources_setting(
             "Affected Resources: only {MAX_LINKED} resources are linked at once; {left_over} more were left out."
         ));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -644,7 +687,8 @@ mod tests {
     }
 
     /// Every case Node's code was asked: the same resources in the same lists, and the same
-    /// lines in the run's log.
+    /// lines in the run's log. A list that a template alone fills in is not among them: the
+    /// incident's own hooks fill it in.
     #[tokio::test]
     async fn a_step_links_what_node_links_and_logs_what_it_logs() -> Fallible<()> {
         let node: Value = serde_json::from_str(NODE)?;
@@ -670,9 +714,16 @@ mod tests {
                 );
                 settings["incidentTemplateId"] = json!(TEMPLATE);
             }
+            let mut expected = object(&one["linked"]);
+            expected.retain(|list, ids| one["template"].get(list) != Some(&*ids));
             for table in texts(&one["tables"]) {
                 let (linked, log) = records.create(&table, settings.clone()).await?;
-                assert_eq!(json!(linked), one["linked"], "{table}: {}", one["setting"]);
+                assert_eq!(
+                    json!(linked),
+                    json!(expected),
+                    "{table}: {}",
+                    one["setting"]
+                );
                 assert_eq!(json!(log), one["log"], "{table}: {}", one["setting"]);
             }
         }

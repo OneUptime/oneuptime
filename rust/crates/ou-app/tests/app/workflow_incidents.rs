@@ -1,8 +1,9 @@
 //! What an incident or alert that a workflow opens does to the monitors of its project, with every
 //! hook the app registers: linked to the router it names, it leaves the checks of a monitor
-//! with the same name alone (#17600). And what the workflow's next steps read of it.
+//! with the same name alone (#17600). What the workflow's next steps read of it. And what an
+//! incident takes from the template that its step picked (#18599).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -220,6 +221,54 @@ impl Office {
         Ok(counts.fetch_one(&self.pool).await?)
     }
 
+    /// Stores `row` in `table`.
+    async fn store(&self, table: &str, row: Value) -> TestResult {
+        let row = object(row);
+        let columns: Vec<String> = row.keys().map(|column| format!("\"{column}\"")).collect();
+        let columns = columns.join(", ");
+        let sql = format!(
+            r#"INSERT INTO "{table}" ({columns})
+               SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(Value::Object(row))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// An incident template of the office that says `says` besides its title and severity.
+    async fn template(&self, says: Value) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        let mut template = object(json!({
+            "_id": id, "version": 1, "projectId": PROJECT, "slug": id, "templateName": "Outage",
+            "templateDescription": "For an office without a network",
+            "title": "The office is offline", "incidentSeverityId": SEVERITY
+        }));
+        template.extend(object(says));
+        self.store("IncidentTemplate", template.into()).await?;
+        Ok(id)
+    }
+
+    /// The incident that Create One Incident declares with these settings, as it is stored.
+    async fn declare(&self, settings: Value) -> TestResult<Value> {
+        let run = self.run_step("incident-create-one", settings, "").await?;
+        let step = run.step_trace.iter().find(|step| step.node_id == "open");
+        let id = step.ok_or("no step")?.return_values["model"]["_id"].clone();
+        let sql = r#"SELECT to_jsonb(incident) FROM "Incident" AS incident WHERE _id::text = $1"#;
+        let stored = sqlx::query_scalar(sql).bind(id.as_str());
+        Ok(stored.fetch_one(&self.pool).await?)
+    }
+
+    /// What the only incident is linked to in `table`, by `column`.
+    async fn links(&self, table: &str, column: &str) -> TestResult<BTreeSet<Uuid>> {
+        let sql = format!(r#"SELECT "{column}" FROM "{table}""#);
+        let linked: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(BTreeSet::from_iter(linked))
+    }
+
     /// Whether the probe is handed the monitor when it next asks for work.
     async fn is_monitor_checked(&self) -> TestResult<bool> {
         let waiting = oldest_waiting_check_due_at(&self.pool, &[PROBE], Utc::now()).await?;
@@ -370,5 +419,207 @@ async fn the_next_steps_read_the_state_and_severity_of_what_another_tool_reports
         let labels: (i64, i64) = labels.fetch_one(&office.pool).await?;
         assert_eq!(labels, (1, 1), "{table}: labels, records with it");
     }
+    Ok(())
+}
+
+/// A step that picks a template and says nothing else declares what the template says: its text;
+/// its custom fields, also with a value that its field no longer takes, but without a file that is
+/// gone; its lists, to which the step's own resources are added; and its owners.
+#[tokio::test]
+async fn a_workflows_incident_takes_what_its_template_says() -> TestResult {
+    let Some(office) = Office::start().await? else {
+        return Ok(());
+    };
+    let [host, other_host, user, team] = [(); 4].map(|()| Uuid::new_v4());
+    for (id, name) in [(host, "web-1"), (other_host, "web-2")] {
+        let row = json!({
+            "_id": id, "version": 1, "projectId": PROJECT, "name": name, "slug": name,
+            "hostIdentifier": name
+        });
+        office.store("Host", row).await?;
+    }
+    for (name, kind) in [("Region", "Text"), ("Floor", "Number"), ("Runbook", "File")] {
+        let row = json!({
+            "version": 1, "projectId": PROJECT, "name": name, "customFieldType": kind
+        });
+        office.store("IncidentCustomField", row).await?;
+    }
+    let person = json!({ "_id": user, "version": 1, "slug": user, "email": "ada@example.com" });
+    office.store("User", person).await?;
+    let on_call = json!({
+        "_id": team, "version": 1, "projectId": PROJECT, "name": "On call", "slug": team
+    });
+    office.store("Team", on_call).await?;
+    let member = json!({
+        "version": 1, "projectId": PROJECT, "teamId": team, "userId": user,
+        "hasAcceptedInvitation": true
+    });
+    office.store("TeamMember", member).await?;
+    let template = office
+        .template(json!({
+            "description": "Nobody can work",
+            "customFields": {
+                "Region": "eu", "Floor": "third", "Runbook": { "fileId": Uuid::new_v4() }
+            }
+        }))
+        .await?;
+    for (table, column, id) in [
+        ("IncidentTemplateLabel", "labelId", LABEL),
+        ("IncidentTemplateHost", "hostId", host),
+    ] {
+        let row = json!({ "incidentTemplateId": template, column: id });
+        office.store(table, row).await?;
+    }
+    for (table, column, id) in [
+        ("IncidentTemplateOwnerUser", "userId", user),
+        ("IncidentTemplateOwnerTeam", "teamId", team),
+    ] {
+        let row = json!({
+            "version": 1, "projectId": PROJECT, "incidentTemplateId": template, column: id
+        });
+        office.store(table, row).await?;
+    }
+
+    let settings = json!({ "incidentTemplateId": template, "affectedResources": "web-2" });
+    let incident = office.declare(settings).await?;
+    for (column, said) in [
+        ("title", json!("The office is offline")),
+        ("description", json!("Nobody can work")),
+        ("incidentSeverityId", json!(SEVERITY)),
+        ("customFields", json!({ "Region": "eu", "Floor": "third" })),
+        ("isScopedToStatusPages", json!(false)),
+        ("createdIncidentTemplateId", json!(template)),
+    ] {
+        assert_eq!(incident[column], said, "{column}");
+    }
+    for (table, column, ids) in [
+        ("IncidentLabel", "labelId", BTreeSet::from([LABEL])),
+        ("IncidentHost", "hostId", BTreeSet::from([host, other_host])),
+        ("IncidentOwnerUser", "userId", BTreeSet::from([user])),
+        ("IncidentOwnerTeam", "teamId", BTreeSet::from([team])),
+    ] {
+        assert_eq!(office.links(table, column).await?, ids, "{table}");
+    }
+    Ok(())
+}
+
+/// An incident of a template that is limited to status pages stays limited once all of those are
+/// deleted: it is on no status page, and tells the subscribers of none.
+#[tokio::test]
+async fn a_workflows_incident_is_on_no_page_once_its_templates_pages_are_deleted() -> TestResult {
+    let Some(office) = Office::start().await? else {
+        return Ok(());
+    };
+    let page = Uuid::new_v4();
+    let deleted = json!({
+        "_id": page, "version": 1, "projectId": PROJECT, "name": "Customers", "slug": page,
+        "deletedAt": "2026-12-24T00:00:00Z"
+    });
+    office.store("StatusPage", deleted).await?;
+    let limited = json!({ "isScopedToStatusPages": true });
+    let template = office.template(limited).await?;
+    let listed = json!({ "incidentTemplateId": template, "statusPageId": page });
+    office.store("IncidentTemplateStatusPage", listed).await?;
+
+    let settings = json!({ "incidentTemplateId": template });
+    let incident = office.declare(settings).await?;
+    assert_eq!(incident["isScopedToStatusPages"], json!(true));
+    let pages = office.links("IncidentStatusPage", "statusPageId").await?;
+    assert_eq!(pages, BTreeSet::new());
+    Ok(())
+}
+
+/// An incident of a template whose initial state was deleted starts in the created state.
+#[tokio::test]
+async fn a_workflows_incident_starts_as_created_once_its_templates_state_is_deleted() -> TestResult
+{
+    let Some(office) = Office::start().await? else {
+        return Ok(());
+    };
+    let state = Uuid::new_v4();
+    let deleted = json!({
+        "_id": state, "version": 1, "projectId": PROJECT, "name": "Investigating",
+        "slug": "investigating", "color": "#ffff00", "order": 9,
+        "deletedAt": "2026-12-24T00:00:00Z"
+    });
+    office.store("IncidentState", deleted).await?;
+    let starting = json!({ "initialIncidentStateId": state });
+    let template = office.template(starting).await?;
+
+    let settings = json!({ "incidentTemplateId": template });
+    office.declare(settings).await?;
+    let incident = office.record("Incident").await?;
+    assert_eq!(
+        incident["currentIncidentState"]["name"],
+        json!("Identified")
+    );
+    Ok(())
+}
+
+/// What JSON Object sets wins over the template, also an empty text, nothing and an empty list.
+#[tokio::test]
+async fn what_a_workflows_step_sets_wins_over_the_template_even_when_it_is_empty() -> TestResult {
+    let Some(office) = Office::start().await? else {
+        return Ok(());
+    };
+    let status = Uuid::new_v4();
+    let offline = json!({
+        "_id": status, "version": 1, "projectId": PROJECT, "name": "Offline", "slug": "offline",
+        "color": "#ff0000", "priority": 2
+    });
+    office.store("MonitorStatus", offline).await?;
+    let template = office
+        .template(json!({
+            "description": "Nobody can work", "changeMonitorStatusToId": status,
+            "customFields": { "Region": "eu", "Floor": "1" }
+        }))
+        .await?;
+    let labelled = json!({ "incidentTemplateId": template, "labelId": LABEL });
+    office.store("IncidentTemplateLabel", labelled).await?;
+
+    let incident = json!({
+        "title": "The lift is stuck", "description": "", "changeMonitorStatusToId": null,
+        "labels": [], "customFields": { "Floor": "2" }
+    });
+    let settings = json!({ "incidentTemplateId": template, "json": incident });
+    let incident = office.declare(settings).await?;
+    for (column, said) in [
+        ("title", json!("The lift is stuck")),
+        ("description", json!("")),
+        ("changeMonitorStatusToId", Value::Null),
+        ("customFields", json!({ "Region": "eu", "Floor": "2" })),
+        ("incidentSeverityId", json!(SEVERITY)),
+    ] {
+        assert_eq!(incident[column], said, "{column}");
+    }
+    let labels = office.links("IncidentLabel", "labelId").await?;
+    assert_eq!(labels, BTreeSet::new());
+    Ok(())
+}
+
+/// A template that is not the project's declares no incident, and the step says which it was.
+#[tokio::test]
+async fn a_workflow_declares_no_incident_from_another_projects_template() -> TestResult {
+    let Some(office) = Office::start().await? else {
+        return Ok(());
+    };
+    let elsewhere = Uuid::new_v4();
+    let project = json!({ "_id": elsewhere, "version": 1, "name": "Branch", "slug": "branch" });
+    office.store("Project", project).await?;
+    let theirs = json!({ "projectId": elsewhere, "incidentSeverityId": null });
+    let template = office.template(theirs).await?;
+
+    let incident = object(json!({ "title": "The lift is stuck", "incidentSeverityId": SEVERITY }));
+    let picked = object(json!({ "createdIncidentTemplateId": template }));
+    let declared = office
+        .records
+        .create_one_with_misc("Incident", &office.run, incident, picked)
+        .await;
+    let refusal = declared.err().ok_or("the incident was declared")?;
+    let expected = format!(
+        "This incident references records that are not in this project: Incident Template \"{template}\"."
+    );
+    assert!(refusal.to_string().contains(&expected), "{refusal}");
+    assert_eq!(office.linked("Incident").await?, (0, 0, 0));
     Ok(())
 }

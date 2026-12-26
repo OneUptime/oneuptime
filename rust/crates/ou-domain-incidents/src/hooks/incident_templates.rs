@@ -1,22 +1,24 @@
 //! An incident template's own record (`IncidentTemplateService`): the owners its create form
 //! picks, asked about before it is saved and added once it is; its custom field settings,
 //! refused unless they are settings; and the status pages it is limited to, which its writer
-//! must be able to read.
+//! must be able to read. And the read of one that an incident is declared from.
 //!
 //! That the records it names are its project's is checked beneath these hooks, by the check
 //! of the references each Node service checks itself (`ou_model_hooks::service_references`).
 
-use super::records::{add_owners, status_page_ids};
-use super::{columns, id_of, object, table};
+use super::records::{add_owners, status_page_ids, TEMPLATE_KEYS, TEMPLATE_LISTS};
+use super::{columns, id_of, object, table, LIMIT_PER_PROJECT};
 use async_trait::async_trait;
+use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
-    OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    refusal_message, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// A template's owners' tables.
 const TEMPLATE_OWNERS: OwnerPicks<'static> = OwnerPicks {
@@ -124,6 +126,119 @@ impl ModelHooks for IncidentTemplateHooks {
         .await?;
         Ok(created)
     }
+}
+
+/// The incident template a create declares its incident from, with what it fills in. A file of its
+/// custom fields that does not fit is left out: whoever declares the incident did not send it.
+///
+/// A template that a workflow's step picked comes as a column that OneUptime writes on the step's
+/// create. It is read as the step, refused when it is none of the project's, and its owners are
+/// handed over with the create (`IncidentService.createFromTemplate`). One that OneUptime names on
+/// a create of its own, as for a form, is read as OneUptime, and passed over when the project does
+/// not have it.
+pub(super) async fn template_to_declare_from(
+    ctx: HookContext<'_>,
+    create_by: &mut CreateBy,
+    project_id: &str,
+) -> Result<Option<PgRow>, DbError> {
+    // A monitor names the incident of its criteria there, by an id of its own: only an id can
+    // name one of the project's templates.
+    let named = read_consistent(&create_by.data, &TEMPLATE_KEYS, "Incident Template")?;
+    let Some(template_id) = named.filter(|id| Uuid::parse_str(id).is_ok()) else {
+        return Ok(None);
+    };
+    let is_picked_by_step = create_by.server_set_columns.contains_key(TEMPLATE_KEYS[0]);
+    let root = InteractionProps::root();
+    let reader = if is_picked_by_step {
+        &create_by.props
+    } else {
+        &root
+    };
+    let mut select = columns(&[
+        "initialIncidentStateId",
+        "incidentSeverityId",
+        "changeMonitorStatusToId",
+        "title",
+        "description",
+        "isScopedToStatusPages",
+        "customFields",
+    ]);
+    for list in TEMPLATE_LISTS {
+        select.insert(list.to_string(), json!({"_id": true}));
+    }
+    let query = object([
+        ("_id", json!(template_id)),
+        ("projectId", json!(project_id)),
+    ]);
+    let templates = table("IncidentTemplate")?;
+    let found = ctx
+        .service
+        .find_by(templates, query, Some(&select), None, 0, 1, reader, false)
+        .await?;
+    let Some(mut template) = found.rows.into_iter().next() else {
+        if !is_picked_by_step {
+            return Ok(None);
+        }
+        return Err(DbError::BadData(refusal_message(
+            Some("incident"),
+            &[format!("Incident Template \"{template_id}\"")],
+        )));
+    };
+    if is_picked_by_step {
+        hand_over_owners(ctx, create_by, &template_id, project_id).await?;
+    }
+    let fields = template.get_mut("customFields");
+    if let (Some(Value::Object(fields)), Ok(project)) = (fields, Uuid::parse_str(project_id)) {
+        let service = ctx.service;
+        let of_template = std::mem::take(fields);
+        *fields = service
+            .copied_custom_fields(ctx.table, project, of_template)
+            .await?;
+    }
+    Ok(Some(template))
+}
+
+/// `IncidentService.handOverTemplateOwners`: the owners of the template an incident is declared
+/// from, added to those its create hands over, and read as who declares it.
+async fn hand_over_owners(
+    ctx: HookContext<'_>,
+    create_by: &mut CreateBy,
+    template_id: &str,
+    project_id: &str,
+) -> Result<(), DbError> {
+    let of_template = object([
+        (TEMPLATE_OWNERS.record_column, json!(template_id)),
+        ("projectId", json!(project_id)),
+    ]);
+    for (owner_table, column, key) in [
+        (TEMPLATE_OWNERS.owner_user_table, "userId", "ownerUsers"),
+        (TEMPLATE_OWNERS.owner_team_table, "teamId", "ownerTeams"),
+    ] {
+        let found = ctx
+            .service
+            .find_by(
+                table(owner_table)?,
+                of_template.clone(),
+                Some(&columns(&[column])),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &create_by.props,
+                false,
+            )
+            .await?;
+        if found.rows.is_empty() {
+            continue;
+        }
+        let handed_over = create_by
+            .misc_data_props
+            .entry(key)
+            .or_insert_with(|| json!([]));
+        if let Value::Array(owners) = handed_over {
+            owners.extend(found.rows.iter().map(|owner| json!(id_of(owner, column))));
+        }
+    }
+    Ok(())
 }
 
 /// `IncidentTemplateService.assertValidCustomFieldSettings`: a template's custom field
