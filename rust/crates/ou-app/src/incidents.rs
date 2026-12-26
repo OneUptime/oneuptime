@@ -48,6 +48,7 @@ use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::run_starter::RunStarter;
 use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
+use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, OnCallStore,
@@ -58,6 +59,7 @@ use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_mcp::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::messaging_push::ExpoPushClient;
+use ou_notifications::public_note_approval::PublicNoteApprovalPresses;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -112,6 +114,19 @@ pub(crate) struct IncidentsParts {
     pub(crate) call_transcripts: CallTranscripts,
     /// What pages people for somebody who asks for it in a chat.
     pub(crate) on_call_pages: Arc<DomainOnCallPages>,
+}
+
+impl IncidentsParts {
+    /// What asks for a public note's approval and decides it, for its page, the approval inbox
+    /// and the chats alike.
+    pub(crate) fn public_note_asks(&self) -> &PublicNoteAsks {
+        self.schedule_change_teller.public_note_asks()
+    }
+
+    /// The same, for a press of Approve or Reject in a chat.
+    pub(crate) fn public_note_approvals(&self) -> Arc<dyn PublicNoteApprovalPresses> {
+        Arc::new(self.public_note_asks().clone())
+    }
 }
 
 /// Works out who is on call in a schedule again and tells whoever that puts on call, as a save

@@ -1,6 +1,6 @@
 //! [`IncidentsStore`] over Node's tables: incidents, alerts and their episodes, their states
-//! and state timelines, notes and the approval of public notes, feeds, postmortem action
-//! items, video calls, and the monitors and status pages the routes read.
+//! and state timelines, notes, feeds, postmortem action items, video calls, and the monitors and
+//! status pages the routes read.
 
 mod records_notes;
 mod rows;
@@ -15,10 +15,8 @@ pub(super) use crate::state::{
     CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord,
     FeedItemRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
     MonitorSummary, NoteKind, NoteRecord, NumberKind, PostmortemActionItemRecord, PrivacyScope,
-    ProjectRecord, PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep,
-    PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus, PublicNoteApprovalStepRecord,
-    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StateTimelineRow,
-    StatusPageSummary, WhoWasToldEntry,
+    ProjectRecord, RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind,
+    StateTimelineRow, StatusPageSummary, WhoWasToldEntry,
 };
 pub(super) use crate::state::{AlertRecord, NumberSequenceConfig};
 pub(super) use async_trait::async_trait;
@@ -254,14 +252,13 @@ pub(super) fn episode_table(kind: EpisodeKind) -> EpisodeTable {
 }
 
 /// A kind of note's table, its parent's column, its files' table and column, and whether it
-/// is a public note (published, and approved where the project asks for approval).
+/// is a public note.
 pub(super) struct NoteTable {
     pub(super) table: &'static str,
     pub(super) parent: &'static str,
     pub(super) files: &'static str,
     pub(super) file_note: &'static str,
     pub(super) is_public: bool,
-    pub(super) event_type: Option<&'static str>,
 }
 
 pub(super) fn note_table(kind: NoteKind) -> NoteTable {
@@ -272,7 +269,6 @@ pub(super) fn note_table(kind: NoteKind) -> NoteTable {
             files: "IncidentPublicNoteFile",
             file_note: "incidentPublicNoteId",
             is_public: true,
-            event_type: Some("Incident"),
         },
         NoteKind::IncidentInternalNote => NoteTable {
             table: "IncidentInternalNote",
@@ -280,7 +276,6 @@ pub(super) fn note_table(kind: NoteKind) -> NoteTable {
             files: "IncidentInternalNoteFile",
             file_note: "incidentInternalNoteId",
             is_public: false,
-            event_type: None,
         },
         NoteKind::IncidentEpisodePublicNote => NoteTable {
             table: "IncidentEpisodePublicNote",
@@ -288,7 +283,6 @@ pub(super) fn note_table(kind: NoteKind) -> NoteTable {
             files: "IncidentEpisodePublicNoteFile",
             file_note: "incidentEpisodePublicNoteId",
             is_public: true,
-            event_type: Some("Incident"),
         },
         NoteKind::AlertInternalNote => NoteTable {
             table: "AlertInternalNote",
@@ -296,7 +290,6 @@ pub(super) fn note_table(kind: NoteKind) -> NoteTable {
             files: "AlertInternalNoteFile",
             file_note: "alertInternalNoteId",
             is_public: false,
-            event_type: None,
         },
         NoteKind::ScheduledMaintenancePublicNote => NoteTable {
             table: "ScheduledMaintenancePublicNote",
@@ -304,7 +297,6 @@ pub(super) fn note_table(kind: NoteKind) -> NoteTable {
             files: "ScheduledMaintenancePublicNoteFile",
             file_note: "scheduledMaintenancePublicNoteId",
             is_public: true,
-            event_type: Some("ScheduledMaintenance"),
         },
     }
 }
@@ -514,37 +506,6 @@ impl IncidentsStore for PgIncidentsStore {
 
     async fn upsert_note(&self, note: NoteRecord) -> Result<(), DomainError> {
         self.upsert_note_impl(note).await
-    }
-
-    async fn get_approval_policy(
-        &self,
-        project_id: &str,
-        note_kind: NoteKind,
-    ) -> Result<Option<PublicNoteApprovalPolicy>, DomainError> {
-        self.get_approval_policy_impl(project_id, note_kind).await
-    }
-
-    async fn upsert_approval_policy(
-        &self,
-        note_kind: NoteKind,
-        policy: PublicNoteApprovalPolicy,
-    ) -> Result<(), DomainError> {
-        self.upsert_approval_policy_impl(note_kind, policy).await
-    }
-
-    async fn get_approval_request(
-        &self,
-        note_kind: NoteKind,
-        note_id: &str,
-    ) -> Result<Option<PublicNoteApprovalRequestRecord>, DomainError> {
-        self.get_approval_request_impl(note_kind, note_id).await
-    }
-
-    async fn upsert_approval_request(
-        &self,
-        req: PublicNoteApprovalRequestRecord,
-    ) -> Result<(), DomainError> {
-        self.upsert_approval_request_impl(req).await
     }
 
     async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError> {
