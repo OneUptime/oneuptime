@@ -5,6 +5,7 @@
 //! and Resource AI agents into a single zero-unsafe modular crate.
 
 pub(crate) mod ai_agent;
+pub(crate) mod ceph_ai;
 pub mod cloud_ai;
 pub mod config;
 pub mod containers;
