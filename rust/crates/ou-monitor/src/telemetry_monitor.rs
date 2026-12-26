@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 mod attribute_filters;
 mod count_baselines;
-mod exceptions;
+pub(crate) mod exceptions;
 mod extra_monitors;
 mod metric_arrivals;
 mod metric_baselines;

@@ -6,6 +6,7 @@ use crate::criteria::SILENT_SERIES;
 use crate::criteria_bands::band_key;
 use crate::grouping::PerKeyMatch;
 use crate::json::items;
+use crate::records::NamedExceptions;
 use crate::records::{OpenRecord, OwnRecords, RecordToOpen, SeriesToOpen};
 
 /// The series that met one criteria, in the order they were judged.
@@ -204,9 +205,15 @@ impl PgMonitorEvaluator {
                 .await;
         }
 
+        let monitor = judged.monitor;
+        let monitor = (monitor.project_id, monitor.identity.monitor_type.as_str());
+        let mut exceptions =
+            NamedExceptions::of_check(&self.records, monitor, judged.step, judged.now);
         let mut evidence = build_record_evidence(judged, summary);
         for (one, records) in &planned {
             evidence.evaluation_details = build_evaluation_details(judged, one.criteria, summary);
+            let named = exceptions.for_records(one.criteria, records).await;
+            judged.resources.name_exceptions(named);
             let opening = opening_of(judged, one.criteria, one.root_cause);
             for record in records {
                 // A lost lock stops all of it: another server judges the monitor now.

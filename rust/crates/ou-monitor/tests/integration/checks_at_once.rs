@@ -43,6 +43,18 @@ pub(super) async fn clickhouse_that_says(
     status: &'static str,
     said: &'static str,
 ) -> TestResult<ClickHouseClient> {
+    let (clickhouse, _) = clickhouse_that_notes(pause, status, said).await?;
+    Ok(clickhouse)
+}
+
+/// [`clickhouse_that_says`], and all it was sent.
+pub(super) async fn clickhouse_that_notes(
+    pause: Duration,
+    status: &'static str,
+    said: &'static str,
+) -> TestResult<(ClickHouseClient, Arc<Mutex<Vec<String>>>)> {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let notes = Arc::clone(&sent);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let answer = format!(
@@ -51,16 +63,23 @@ pub(super) async fn clickhouse_that_says(
     );
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            let answer = answer.clone();
+            let (answer, notes) = (answer.clone(), Arc::clone(&notes));
             tokio::spawn(async move {
+                let mut received = Vec::new();
                 let mut chunk = [0_u8; 16 * 1024];
-                while let Ok(Ok(1..)) = tokio::time::timeout(pause, socket.read(&mut chunk)).await {
+                while let Ok(Ok(length @ 1..)) =
+                    tokio::time::timeout(pause, socket.read(&mut chunk)).await
+                {
+                    received.extend_from_slice(&chunk[..length]);
                 }
+                let received = String::from_utf8_lossy(&received).into_owned();
+                notes.lock().push(received);
                 let _ = socket.write_all(answer.as_bytes()).await;
             });
         }
     });
-    Ok(ClickHouseClient::new(ClickHouseConfig::new(url))?)
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+    Ok((clickhouse, sent))
 }
 
 /// A ClickHouse that takes a second for whatever it is sent, and has nothing to read.
