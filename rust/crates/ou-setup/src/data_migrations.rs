@@ -44,7 +44,7 @@ pub const DATA_MIGRATION_LOCK_WAIT: Duration = Duration::from_secs(5 * 60);
 /// this server stored wrongly, run after the Node release's by the domain runner. A new database
 /// is made with them recorded. Each is named with a `:`, as the records of the workers' one-time
 /// jobs are: a database without them is not taken for one an older release left half migrated.
-pub const REPAIRS: [&str; 15] = [
+pub const REPAIRS: [&str; 16] = [
     "Repair:SecurityEventsKeptAsLongAsTheirProject",
     "Repair:OwnMeasurementsAreNobodysFirstMetrics",
     "Repair:KubernetesCostsCountedOnce",
@@ -60,6 +60,7 @@ pub const REPAIRS: [&str; 15] = [
     "Repair:OpenStackMonitorsWaitForTheCause",
     "Repair:MetricsOfPrivateRecordsSayNoneOfTheirFields",
     "Repair:NothingUnwatchedStaysOpen",
+    "Repair:MembersWhomNoPageCouldReach",
 ];
 
 /// The data migrations that read or write ClickHouse. A server that starts while it is away runs
