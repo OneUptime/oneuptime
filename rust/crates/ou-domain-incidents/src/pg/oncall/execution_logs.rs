@@ -166,12 +166,6 @@ impl PgOnCallStore {
         } else {
             None
         };
-        // A test page's title is kept as its message: it has no record that has one.
-        let page_message = if is_test_page {
-            Some(log.trigger_title.as_str())
-        } else {
-            page_message
-        };
         let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(&log.id)?)
             .bind(id_to_write(&log.project_id)?)

@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 /// Where a message's links to acknowledge and escalate lead, without the letters of each.
-const ANSWER: &str = "https://oneuptime.example.com/l/";
+pub(crate) const ANSWER: &str = "https://oneuptime.example.com/l/";
 
 /// What the services were sent: to whom, and the message.
 #[derive(Debug, Clone, Default)]
@@ -114,7 +114,7 @@ impl Services {
 }
 
 /// `text` without the letters of its short links, which are other ones each time.
-fn without_ids(text: &Value) -> String {
+pub(crate) fn without_ids(text: &Value) -> String {
     let mut parts = text.as_str().unwrap_or_default().split("/l/");
     let first = parts.next().unwrap_or_default().to_string();
     parts.fold(first, |said, rest| {

@@ -210,8 +210,6 @@ pub(super) struct PagePersonRequest {
     record_kind: Option<String>,
     #[serde(default)]
     severity_id: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,8 +221,6 @@ pub(super) struct PagePolicyRequest {
     record_kind: Option<String>,
     #[serde(default)]
     severity_id: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
     #[serde(default)]
     walks_escalation: bool,
 }
@@ -1014,9 +1010,6 @@ pub(super) async fn test_page_person(
     let exec_id = Uuid::new_v4().to_string();
     let user_log_id = Uuid::new_v4().to_string();
     let line_id = Uuid::new_v4().to_string();
-    let msg = body
-        .message
-        .unwrap_or_else(|| "OneUptime On-Call Test Page".to_string());
 
     // The run, paging (`OnCallDutyPolicyExecutionLogService.startTestPage`).
     let mut run = ExecutionLogRecord {
@@ -1025,7 +1018,7 @@ pub(super) async fn test_page_person(
         on_call_duty_policy_id: String::new(),
         record_kind: TriggeredRecordKind::TestPage,
         record_id: exec_id.clone(),
-        trigger_title: msg.clone(),
+        trigger_title: String::new(),
         status: OnCallDutyPolicyStatus::Started,
         status_message: TEST_PAGE_PAGING_STARTED.to_string(),
         last_executed_escalation_rule_order: 1,
@@ -1095,7 +1088,7 @@ pub(super) async fn test_page_person(
         .await?;
     let outcome = state
         .notification_dispatcher
-        .dispatch_page_outcome(&project_id, &exec_id, &target_uid, &msg)
+        .dispatch_page_outcome(&project_id, &exec_id, &target_uid, "")
         .await?;
     let delivered = outcome.is_reached();
 
@@ -1154,17 +1147,6 @@ pub(super) async fn test_page_person(
     })))
 }
 
-/// Records who started a test run by hand, for who may read its result.
-pub(super) async fn record_sender(
-    state: &IncidentsDomainState,
-    mut run: ExecutionLogRecord,
-    user_id: &str,
-) -> Result<ExecutionLogRecord, DomainError> {
-    run.started_by_user_id = Some(user_id.to_string());
-    state.oncall_store.upsert_execution_log(run.clone()).await?;
-    Ok(run)
-}
-
 pub(super) async fn test_page_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1205,17 +1187,17 @@ pub(super) async fn test_page_policy(
                 on_call_duty_policy_id: pol.id,
                 record_kind: TriggeredRecordKind::TestPage,
                 record_id: Uuid::new_v4().to_string(),
-                trigger_title: body
-                    .message
-                    .unwrap_or_else(|| "Policy Test Page".to_string()),
+                trigger_title: String::new(),
                 is_test_page: true,
             },
             body.walks_escalation,
-            Some(record_kind.to_string()),
-            severity_id,
+            crate::escalation::TestRun {
+                record_kind: record_kind.to_string(),
+                severity_id,
+                sent_by_user_id: Some(caller_id.clone()),
+            },
         )
         .await?;
-    let log = record_sender(&state, log, &caller_id).await?;
     state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", record_kind);
 
     Ok(json_no_cache(&json!({
@@ -1484,15 +1466,17 @@ pub(super) async fn fire_drill_start(
                     on_call_duty_policy_id: pol.id.clone(),
                     record_kind: TriggeredRecordKind::TestPage,
                     record_id: mid.clone(),
-                    trigger_title: format!("Fire Drill ({event_key})"),
+                    trigger_title: String::new(),
                     is_test_page: true,
                 },
                 walks_escalation,
-                Some(failure.event.kind.as_str().to_string()),
-                Some(severity_id.clone()),
+                crate::escalation::TestRun {
+                    record_kind: failure.event.kind.as_str().to_string(),
+                    severity_id: Some(severity_id.clone()),
+                    sent_by_user_id: Some(caller_id.clone()),
+                },
             )
             .await?;
-        let log = record_sender(&state, log, &caller_id).await?;
         state.notify_test_page_sent(
             &project_id,
             &log.id,
