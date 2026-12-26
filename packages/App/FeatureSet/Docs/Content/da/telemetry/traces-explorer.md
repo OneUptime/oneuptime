@@ -97,7 +97,7 @@ Et stort spor indlæser 500 spans ad gangen. Klik på knappen nederst i sporet f
 
 Diagrammet over listen viser antallet af spans over tid, fordelt på status. Vælg et andet mål i diagrammets hoved for i stedet at vise deres gennemsnitlige, mediane (P50) eller P95-svartid.
 
-For mere skal du skifte listen fra **Spans** til **Analyser**. Vælg en tidsserie, en topliste eller en tabel; mål antal forespørgsler, antal fejl eller svartider (gennemsnit, P50, P90, P95, P99, minimum eller maksimum); og gruppér efter span-navn, tjeneste, status, span-type eller en vilkårlig attribut og derefter efter et andet felt. En topliste eller en tabel viser fra 5 til 100 grupper.
+For mere skal du skifte listen fra **Spans** til **Analyser**. Vælg en tidsserie, en topliste eller en tabel; mål antal forespørgsler, antal fejl eller svartider (gennemsnit, P50, P90, P95, P99, minimum eller maksimum); og gruppér efter span-navn, tjeneste, status, span-type eller en vilkårlig attribut. En tidsserie eller en tabel kan også grupperes efter endnu et felt. En topliste eller en tabel viser fra 5 til 100 grupper.
 
 ## Følg, gem og del
 

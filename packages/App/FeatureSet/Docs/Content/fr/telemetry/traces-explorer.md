@@ -97,7 +97,7 @@ Une grande trace charge 500 spans à la fois. Cliquez sur le bouton en bas de la
 
 Le graphique au-dessus de la liste trace le nombre de spans dans le temps, réparti par statut. Choisissez une autre mesure dans l'en-tête du graphique pour tracer à la place leur temps de réponse moyen, médian (P50) ou P95.
 
-Pour aller plus loin, passez la liste de **Spans** à **Analytique**. Choisissez une série temporelle, un classement ou un tableau ; mesurez des nombres de requêtes, des nombres d'erreurs ou des temps de réponse (moyenne, P50, P90, P95, P99, minimum ou maximum) ; et regroupez par nom de span, service, statut, type de span ou n'importe quel attribut, puis par un second champ. Un classement ou un tableau montre les 5 à 100 premiers groupes.
+Pour aller plus loin, passez la liste de **Spans** à **Analytique**. Choisissez une série temporelle, un classement ou un tableau ; mesurez des nombres de requêtes, des nombres d'erreurs ou des temps de réponse (moyenne, P50, P90, P95, P99, minimum ou maximum) ; et regroupez par nom de span, service, statut, type de span ou n'importe quel attribut. Dans une série temporelle ou un tableau, vous pouvez aussi regrouper par un second champ. Un classement ou un tableau montre les 5 à 100 premiers groupes.
 
 ## Suivre, enregistrer et partager
 
