@@ -327,32 +327,25 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
     Some(lines.join("\n"))
 }
 
-/// How a workflow is built or updated from a conversation (`WORKFLOWS_SECTION`, #5945), said
-/// only where it can be: with `create_workflow` (or `update_workflow`) and the reads its draft
-/// is written with offered.
-fn workflows_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<String> {
-    let offers_create = actions.iter().any(|name| name == CREATE_WORKFLOW);
-    let offers_update = actions.iter().any(|name| name == UPDATE_WORKFLOW);
-    let offered = (offers_create || offers_update)
+/// How a workflow is built and changed from a conversation (`WORKFLOWS_SECTION`, #5945).
+const WORKFLOWS_SECTION: &str = "## Workflows
+
+- Asked to build or change a workflow or an automation: find its trigger and steps with find_workflow_components, read each one's settings and outputs with componentIds, write the draft, and check it with check_workflow_draft. Then create_workflow or update_workflow. Do not describe the plan and wait to be told to go on: the approval card is that question.
+- A later step reads an earlier one with {{local.components.<step id>.returnValues.<return value id>}}, and a record's field with {{local.components.<step id>.returnValues.model.<column>}}, which its select must name.
+- A setting that takes the ID of a record of the project takes its ID. Read it with a query tool, or ask, rather than inventing one.
+- Never ask for a password, API token or webhook URL in this conversation, and leave those settings out. Say which step's setting the user has to fill in, in the Builder.
+- A new workflow starts turned off, and you cannot turn one on. Say so, and tell the user to read it in its Builder and use the Enabled switch.
+- To change one, read it first (query_workflows with includeSteps), and change only what was asked for. Keep every other step's id and settings as they are.";
+
+/// [`WORKFLOWS_SECTION`], said only where a workflow can be built and changed: with both actions
+/// and the reads a draft is written with offered.
+fn workflows_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<&'static str> {
+    let makes = |name: &str| actions.iter().any(|action| action == name);
+    let offered = makes(CREATE_WORKFLOW)
+        && makes(UPDATE_WORKFLOW)
         && has("find_workflow_components")
         && has("check_workflow_draft");
-    offered.then(|| {
-        let mut lines = vec![
-            "## Workflows",
-            "",
-            "- Asked to build a workflow or an automation: find its trigger and steps with find_workflow_components, read each one's settings and outputs with componentIds, write the draft, and check it with check_workflow_draft. Then create_workflow. Do not describe the plan and wait to be told to go on: the approval card is that question.",
-            "- A later step reads an earlier one with {{local.components.<step id>.returnValues.<return value id>}}, and a record's field with {{local.components.<step id>.returnValues.model.<column>}}, which its select must name.",
-            "- A setting that takes the ID of a record of the project takes its ID. Read it with a query tool, or ask, rather than inventing one.",
-            "- Never ask for a password, API token or webhook URL in this conversation, and leave those settings out. Say which step's setting the user has to fill in, in the Builder.",
-            "- A new workflow starts turned off, and you cannot turn one on. Say so, and tell the user to read it in its Builder and use the Enabled switch.",
-        ];
-        if offers_update {
-            lines.push(
-                "- Asked to change a workflow that exists: read it first with query_workflows (with includeSteps=true), check the updated draft with check_workflow_draft, and then call update_workflow.",
-            );
-        }
-        lines.join("\n")
-    })
+    offered.then_some(WORKFLOWS_SECTION)
 }
 
 /// The fifth rule, in a run nobody is talking to (`ObservabilityChatSurface.AutonomousRun`).
@@ -798,7 +791,7 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     let setup = if acts {
         [
             setup_section(inputs.offered_actions, &has),
-            workflows_section(inputs.offered_actions, &has),
+            workflows_section(inputs.offered_actions, &has).map(str::to_string),
         ]
         .into_iter()
         .flatten()
@@ -949,8 +942,11 @@ mod tests {
         );
         assert!(text.contains("5. You can take actions: build or change workflows (create_workflow, update_workflow) and set things up - a website or API monitor (set_up_website_monitoring)."), "{text}");
         assert!(text.contains("## Workflows"));
-        assert!(text.contains("check it with check_workflow_draft. Then create_workflow."));
-        assert!(text.contains("call update_workflow."));
+        assert!(text.contains(
+            "check it with check_workflow_draft. Then create_workflow or update_workflow."
+        ));
+        // What a change leaves alone, it keeps.
+        assert!(text.contains("- To change one, read it first (query_workflows with includeSteps), and change only what was asked for. Keep every other step's id and settings as they are."));
         assert!(text.contains("## Setting things up"));
         let without_reads = prompt_in(
             &[],

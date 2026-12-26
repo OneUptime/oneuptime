@@ -73,6 +73,7 @@ fn make_ctx(
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     }
 }
 

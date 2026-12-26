@@ -83,6 +83,7 @@ impl DataSecurityButtons for StandInButtons {
                 ..CardWords::default()
             },
             arguments: args,
+            not_run_without_approval: None,
         }
     }
 
@@ -123,6 +124,7 @@ impl DataSecurityButtons for StandInButtons {
             citation: Sentence::plain("Changed an issue"),
             citation_target: None,
             card: None,
+            record_seen: None,
         })
     }
 }

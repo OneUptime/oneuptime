@@ -470,6 +470,7 @@ impl SetupAction for PublishStatusPage {
                 described_arguments: vec!["monitors".to_string()],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -639,6 +640,7 @@ impl SetupAction for PublishStatusPage {
                     .map(|(monitor, _)| monitor.name.as_str())
                     .collect::<Vec<_>>(),
             )),
+            record_seen: None,
         })
     }
 }
@@ -851,6 +853,7 @@ impl SetupAction for AddMonitorsToStatusPage {
             return Prepared {
                 arguments: args,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         };
         let mut description = Vec::new();
@@ -951,6 +954,7 @@ impl SetupAction for AddMonitorsToStatusPage {
                 described_arguments: vec!["monitors".to_string()],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -1124,6 +1128,7 @@ impl SetupAction for AddMonitorsToStatusPage {
                 })),
                 test_page: None,
             }),
+            record_seen: None,
         })
     }
 }

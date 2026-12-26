@@ -359,11 +359,8 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("Runbook")],
         &[Records::List("rows", "Runbook")],
     ),
-    rows_of(
-        &["query_workflows"],
-        &[Reads::Table("Workflow")],
-        &[Records::List("rows", "Workflow")],
-    ),
+    // Reads as the viewer themselves and answers in words ([`crate::workflow_reads`]).
+    rows_of(&["query_workflows"], &[Reads::Table("Workflow")], &[]),
     rows_of(
         &["query_probes"],
         &[Reads::Table("Probe")],
