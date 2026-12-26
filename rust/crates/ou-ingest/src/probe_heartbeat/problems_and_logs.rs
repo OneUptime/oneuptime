@@ -8,6 +8,7 @@ use ou_cache::{
 };
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbePendingWork;
+use ou_runtime::fleet_logs::{Line, Sender};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -608,6 +609,30 @@ pub struct FleetProbeLogLine {
     pub reference: Option<String>,
     pub message: String,
     pub stack: Option<String>,
+}
+
+impl FleetProbeLogLine {
+    /// The line as the process its probe checked in with holds it.
+    pub(super) fn held(&self) -> Line {
+        Line {
+            at: DateTime::parse_from_rfc3339(&self.time)
+                .map_or_else(|_| Utc::now(), |at| at.with_timezone(&Utc)),
+            level: match self.level.as_str() {
+                "FATAL" => "FATAL",
+                "ERROR" => "ERROR",
+                "WARN" => "WARN",
+                "INFO" => "INFO",
+                _ => "DEBUG",
+            },
+            text: self.message.clone(),
+            reference: self.reference.clone(),
+            sent_by: Some(Sender {
+                role: "probe",
+                replica: self.replica.clone(),
+                stack: self.stack.clone(),
+            }),
+        }
+    }
 }
 
 /// Running global probe process record kept in `fleet-processes`.

@@ -29,7 +29,7 @@ use axum::routing::{get, get_service};
 use axum::{Json, Router};
 use ou_admin::admin_log_level::{DynamicLogLevelController, RaisedLogsOf};
 use ou_admin::process_registry;
-use ou_admin::{fleet_processes, instance_changes};
+use ou_admin::{fleet_logs, fleet_processes, instance_changes};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
 use ou_cache::CacheBackend;
@@ -142,6 +142,9 @@ pub struct Composition {
 
 /// The most of the shutdown budget that saying this process stops may take.
 const PROCESS_STOP_RECORD_BUDGET: Duration = Duration::from_millis(1500);
+/// How long the last warnings and errors of a stop may take to reach Valkey, though the drain
+/// used up its budget.
+const LAST_LOG_LINES_BUDGET: Duration = Duration::from_millis(500);
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
 /// to ClickHouse after queue workers finish draining (`#14396`).
@@ -650,6 +653,14 @@ impl Composition {
                 ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
                     Arc::clone(&valkey),
                 ));
+                // And its warnings and errors, for Diagnostic Logs to show every process's
+                // (`FleetLogStream.start`, #16999).
+                fleet_logs::start(fleet_logs::FleetLogSender::new(
+                    Arc::clone(&valkey),
+                    ou_runtime::fleet_logs::this_process(),
+                    &report.role,
+                    &report.hostname,
+                ));
             }
             // And the writes PostgreSQL refuses it for its full disk, for
             // OneUptime Health to say on every process (#12766).
@@ -806,7 +817,10 @@ impl Routes {
                 tracing::debug!("Could not record that this process stops in time");
             }
         }
-        drain_handles(&self.background, budget).await
+        let report = drain_handles(&self.background, budget).await;
+        // What the drain warned of.
+        fleet_logs::send_the_last(LAST_LOG_LINES_BUDGET).await;
+        report
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted.

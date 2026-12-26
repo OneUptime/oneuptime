@@ -288,11 +288,24 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
     }
 });
 
-/// Node's `redactLogString`: `value` with every credential its rules find replaced.
+/// Stands for [`REDACTED`] while the rules read a text that was redacted before.
+const REDACTED_BEFORE: &str = "\u{E000}";
+
+/// Node's `redactLogString`: `value` with every credential its rules find replaced. A text that
+/// was redacted before stays as it is: Node's rules took `[REDACTED` for a credential and left
+/// its last bracket behind.
 pub fn redact_log_string(value: &str) -> String {
     if value.is_empty() || !HINT.is_match(value) {
         return value.to_string();
     }
+    if value.contains(REDACTED) {
+        return by_the_rules(&value.replace(REDACTED, REDACTED_BEFORE))
+            .replace(REDACTED_BEFORE, REDACTED);
+    }
+    by_the_rules(value)
+}
+
+fn by_the_rules(value: &str) -> String {
     let rules = &*RULES;
     let mut text = authorization_scheme(value);
     text = rules.json_string_member.apply(&text);
@@ -763,6 +776,22 @@ mod tests {
         assert_eq!(
             out,
             r#"{\"secret\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"token\": \"[REDACTED]\".}"#
+        );
+    }
+
+    #[test]
+    fn a_text_redacted_before_stays_as_it_is() {
+        for text in [
+            "a job waits, password=[REDACTED] queue=Worker",
+            "https://user:[REDACTED]@db.example.com/x?token=[REDACTED]",
+            "Authorization: [REDACTED]",
+            r#"{"clientSecret":"[REDACTED]"}"#,
+        ] {
+            assert_eq!(redact_log_string(text), text);
+        }
+        assert_eq!(
+            redact_log_string("password=[REDACTED] token=abc123"),
+            "password=[REDACTED] token=[REDACTED]"
         );
     }
 

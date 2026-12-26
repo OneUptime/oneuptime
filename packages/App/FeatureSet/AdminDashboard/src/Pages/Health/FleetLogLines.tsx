@@ -369,7 +369,18 @@ const FleetLogLines: FunctionComponent<ComponentProps> = (
         />
       </div>
 
-      {isThisProcessOnly ? (
+      {isThisProcessOnly && !props.section["unavailableReason"] ? (
+        <p
+          className="mt-4 text-sm text-gray-500"
+          data-testid="fleet-log-without-valkey"
+        >
+          {translator.translateTemplate(
+            "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.",
+            { replica: String(answeredBy["replica"] || "") },
+            { setsValuesApart: true },
+          )}
+        </p>
+      ) : isThisProcessOnly ? (
         <Alert
           type={AlertType.WARNING}
           className="mt-4"

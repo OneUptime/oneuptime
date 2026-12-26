@@ -6571,6 +6571,7 @@
   "Every replica": "所有副本",
   "An error reference, such as 1a2b3c4d, or words in a line": "错误参考编号（例如 1a2b3c4d）或某一行中的文字",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "无法读取 Valkey，因此这里只显示响应的应用进程 {{replica}} 的最近几行。Valkey 恢复后，所有进程的日志行都会重新显示。",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "此 OneUptime 在没有 Valkey 的情况下运行，因此这里显示 {{replica}} 自启动以来记录的警告和错误，以及其全局探测器发送给它的警告和错误。",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "每个 OneUptime 进程最近一天的警告和错误：应用、工作进程、摄取、遥测写入器、状态页面、全局探测器和全局 Runner。",
   "No lines match these filters.": "没有与这些筛选条件匹配的行。",
   "{{count}} lines, newest first.": "{{count}} 行，最新的在前。",
