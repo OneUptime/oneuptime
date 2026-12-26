@@ -3555,6 +3555,7 @@ dependencies = [
  "ou-kubernetes",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-network-events",
  "ou-notifications",
  "ou-openstack",
  "ou-resource-policy",
