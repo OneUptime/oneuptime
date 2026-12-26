@@ -7,7 +7,7 @@
 //! Reassign or a move is refused as Node refused it; and whoever holds the role now is told of it
 //! and invited to the incident's channels. On an episode: a role given, handed on, moved or taken
 //! off is the same on each of its incidents, and the roles a grouping rule gives on the episode it
-//! opens are given the same way.
+//! opens are given the same way. A role that takes one person has one at a time on each of them.
 
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
@@ -69,6 +69,8 @@ const BO: &str = "a0000000-0000-4000-8000-000000000002";
 const TEAM: &str = "33333333-3333-4333-8333-333333333333";
 const RESPONDER: &str = "44444444-4444-4444-8444-444444444441";
 const COMMANDER: &str = "44444444-4444-4444-8444-444444444442";
+/// The project's primary role, which takes one person. Only the tests that need it make it.
+const LEAD: &str = "44444444-4444-4444-8444-444444444443";
 const STATE: &str = "55555555-5555-4555-8555-555555555551";
 const SEVERITY: &str = "55555555-5555-4555-8555-555555555552";
 const EPISODE: &str = "66666666-6666-4666-8666-666666666666";
@@ -166,7 +168,7 @@ async fn seed(pool: &PgPool) -> TestResult {
     let mut statements = vec![
         format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'Acme', 'acme')"),
         format!("INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ('{TEAM}', 1, '{PROJECT}', 'SRE', 'sre')"),
-        format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color) VALUES ('{RESPONDER}', 1, '{PROJECT}', 'Responder', 'responder', '#000000')"),
+        format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color, \"canAssignMultipleUsers\") VALUES ('{RESPONDER}', 1, '{PROJECT}', 'Responder', 'responder', '#000000', true)"),
         format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color, \"canAssignMultipleUsers\") VALUES ('{COMMANDER}', 1, '{PROJECT}', 'Scribe', 'scribe', '#000000', true)"),
         format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\", \"isCreatedState\") VALUES ('{STATE}', 1, '{PROJECT}', 'Created', 'created', '#ff0000', 1, true)"),
         format!("INSERT INTO \"IncidentSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{SEVERITY}', 1, '{PROJECT}', 'Sev 1', 'sev-1', '#ff0000', 1)"),
@@ -1025,6 +1027,255 @@ async fn only_the_hook_says_what_an_update_of_an_incident_s_role_changes() -> Te
             ),
             Asked::RefreshTopic(WorkspaceEventType::Incident, FIRST.to_string()),
         ]
+    );
+    Ok(())
+}
+
+const CY: &str = "a0000000-0000-4000-8000-000000000003";
+
+/// Makes the project's Incident Commander, and Cy a member of it.
+async fn add_lead_and_cy(pool: &PgPool) -> TestResult {
+    for sql in [
+        format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color, \"isPrimaryRole\") VALUES ('{LEAD}', 1, '{PROJECT}', 'Incident Commander', 'incident-commander', '#000000', true)"),
+        format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{CY}', 1, 'Cy', 'cy@example.com', 'cy')"),
+        format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{CY}', true)"),
+    ] {
+        execute(pool, &sql).await?;
+    }
+    Ok(())
+}
+
+/// Who holds which role on which incident, as rows are compared.
+fn held<const N: usize>(rows: [(&str, &str, &str); N]) -> Vec<(String, String, String)> {
+    rows.map(|(incident, person, role)| {
+        (incident.to_string(), person.to_string(), role.to_string())
+    })
+    .to_vec()
+}
+
+/// An incident with an Incident Commander of its own keeps them whatever becomes of the episode's;
+/// the other incident has the episode's.
+#[tokio::test]
+async fn an_incident_keeps_its_commander_when_its_episode_is_given_one() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    add_lead_and_cy(&pool).await?;
+    let service = service(&pool, &Arc::new(Recorder::default()))?;
+    give_on_incident(&service, BO, LEAD, &bo()).await?;
+    let said_of_first = role_feed(&pool, FIRST).await?;
+
+    // Given on the episode.
+    let lead = give_role(&service, ADA, LEAD).await?;
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        held([(FIRST, BO, LEAD), (SECOND, ADA, LEAD)])
+    );
+    // Handed on there: the first incident has none from the episode, and gets none now.
+    change_role(&service, json!({"_id": lead}), json!({"userId": CY})).await?;
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        held([(FIRST, BO, LEAD), (SECOND, CY, LEAD)])
+    );
+    assert_eq!(role_feed(&pool, FIRST).await?, said_of_first);
+
+    // Taken off there, and Ada, a responder of the episode, moved to it. In the first incident she
+    // is no responder either then, and Bo leads it.
+    service
+        .delete_by(
+            table("IncidentEpisodeRoleMember")?,
+            DeleteBy::new(obj(json!({"_id": lead})), bo()),
+        )
+        .await?;
+    let adas = give_role(&service, ADA, RESPONDER).await?;
+    change_role(
+        &service,
+        json!({"_id": adas}),
+        json!({"incidentRoleId": LEAD}),
+    )
+    .await?;
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        held([(FIRST, BO, LEAD), (SECOND, ADA, LEAD)])
+    );
+    Ok(())
+}
+
+/// A second person on a role for one is refused with who holds it, on an incident and on an
+/// episode, whether they are added, or moved there from another role. The role can be handed on,
+/// also by each of two who have shared it since before it took one person.
+#[tokio::test]
+async fn a_second_person_on_a_role_for_one_is_told_who_holds_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    add_lead_and_cy(&pool).await?;
+    // The switch of a primary role counts for nothing.
+    execute(
+        &pool,
+        &format!(
+            r#"UPDATE "IncidentRole" SET "canAssignMultipleUsers" = TRUE WHERE _id = '{LEAD}'"#
+        ),
+    )
+    .await?;
+    let service = service(&pool, &Arc::new(Recorder::default()))?;
+    for (table_name, column, record, called) in [
+        ("IncidentMember", "incidentId", FIRST, "incident"),
+        (
+            "IncidentEpisodeRoleMember",
+            "incidentEpisodeId",
+            EPISODE,
+            "episode",
+        ),
+    ] {
+        let members = table(table_name)?;
+        let add = async |user: &str, role: &str| -> Result<String, DbError> {
+            let row = json!({column: record, "userId": user, "incidentRoleId": role, "projectId": PROJECT});
+            let created = service
+                .create(members, obj(row), &bo(), Vec::new())
+                .await?
+                .record;
+            Ok(created["_id"].as_str().unwrap_or_default().to_string())
+        };
+        let change = async |row: &str, data: Value| -> Result<u64, DbError> {
+            let query = obj(json!({ "_id": row }));
+            let update_by = UpdateBy::new(query, obj(data), bo());
+            service.update_by(members, update_by).await
+        };
+        let taken = |role: &str, holders: &str| {
+            DbError::BadData(format!(
+                "{role} takes one person, and is held by {holders} on this {called}. To give it to someone else, reassign it instead of adding a second person."
+            ))
+        };
+
+        let lead = add(BO, LEAD).await?;
+        let by_bo = taken("Incident Commander", "Bo");
+        assert_eq!(add(ADA, LEAD).await, Err(by_bo.clone()), "{called}");
+        let adas = add(ADA, RESPONDER).await?;
+        for data in [
+            json!({"incidentRoleId": LEAD}),
+            json!({"userId": CY, "incidentRoleId": LEAD}),
+        ] {
+            assert_eq!(change(&adas, data).await, Err(by_bo.clone()), "{called}");
+        }
+        assert_eq!(
+            add(BO, LEAD).await,
+            Err(DbError::BadData(format!(
+                "This user is already assigned to this role for this {called}"
+            )))
+        );
+        // Handed on, it is Cy's; and a role for several takes as many as there are.
+        assert_eq!(change(&lead, json!({"userId": CY})).await, Ok(1));
+        add(BO, RESPONDER).await?;
+        add(CY, RESPONDER).await?;
+
+        // Ada and Bo have shared Scribe since before it took one person.
+        let scribe = add(ADA, COMMANDER).await?;
+        add(BO, COMMANDER).await?;
+        let switch = |is_on: bool| {
+            format!(
+                r#"UPDATE "IncidentRole" SET "canAssignMultipleUsers" = {is_on} WHERE _id = '{COMMANDER}'"#
+            )
+        };
+        execute(&pool, &switch(false)).await?;
+        assert_eq!(
+            add(CY, COMMANDER).await,
+            Err(taken("Scribe", "Ada and Bo")),
+            "{called}"
+        );
+        assert_eq!(change(&scribe, json!({"userId": CY})).await, Ok(1));
+        execute(&pool, &switch(true)).await?;
+    }
+    Ok(())
+}
+
+/// Many who are given one role at the same moment: one of them has it.
+#[tokio::test]
+async fn a_role_for_one_person_has_one_when_many_are_given_it_at_once() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    add_lead_and_cy(&pool).await?;
+    let service = service(&pool, &Arc::new(Recorder::default()))?;
+    let props = bo();
+    let given =
+        [ADA, BO, CY, ADA, BO, CY].map(|user| give_on_incident(&service, user, LEAD, &props));
+    let given = futures::future::join_all(given).await;
+    assert_eq!(given.iter().filter(|given| given.is_ok()).count(), 1);
+    let holders = incident_roles(&pool).await?;
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    Ok(())
+}
+
+#[test]
+fn a_monitor_and_a_grouping_rule_give_a_role_for_one_person_to_the_first_they_name() -> TestResult {
+    on_a_deep_stack(roles_for_one_person_from_a_monitor_and_a_grouping_rule)
+}
+
+async fn roles_for_one_person_from_a_monitor_and_a_grouping_rule() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    add_lead_and_cy(&pool).await?;
+    let service = service(&pool, &Arc::new(Recorder::default()))?;
+    let open = async |misc: Value| -> TestResult<String> {
+        let mut create_by = ou_db_pg::CreateBy::new(
+            obj(
+                json!({"projectId": PROJECT, "title": "Checkout down again", "incidentSeverityId": SEVERITY}),
+            ),
+            InteractionProps::root(),
+        );
+        create_by.misc_data_props = obj(misc);
+        let created = service.create_with(table("Incident")?, create_by).await?;
+        let id = created.record.get("_id").and_then(Value::as_str);
+        Ok(id.ok_or("no id")?.to_string())
+    };
+    let shared = |role: &str, key: &str| [ADA, BO].map(|user| json!({"userId": user, key: role}));
+
+    let of_monitor = |key: &str| [shared(LEAD, key), shared(RESPONDER, key)].concat();
+    let incident = open(json!({
+        "monitorCreateAdditions": {"monitorName": "Checkout", "memberRoles": of_monitor("roleId")}
+    }))
+    .await?;
+    let incident = incident.as_str();
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        held([
+            (incident, ADA, RESPONDER),
+            (incident, ADA, LEAD),
+            (incident, BO, RESPONDER)
+        ])
+    );
+
+    execute(&pool, r#"DELETE FROM "IncidentMember""#).await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority", "isEnabled", "episodeMemberRoleAssignments")
+           VALUES ('88888888-8888-4888-8888-888888888888', 1, $1::uuid, 'Everything', 1, TRUE, $2)"#,
+    )
+    .bind(PROJECT)
+    .bind(Value::from(of_monitor("incidentRoleId")))
+    .execute(&pool)
+    .await?;
+    let incident = open(json!({})).await?;
+    let incident = incident.as_str();
+    let on_episode: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentEpisodeRoleMember"
+           WHERE "deletedAt" IS NULL ORDER BY 1, 2"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let expected = [(ADA, RESPONDER), (ADA, LEAD), (BO, RESPONDER)];
+    assert_eq!(
+        on_episode,
+        expected.map(|(person, role)| (person.to_string(), role.to_string()))
+    );
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        held(expected.map(|(person, role)| (incident, person, role)))
     );
     Ok(())
 }

@@ -40,6 +40,7 @@ use super::feeds::{
     self, actor_root_props, most_severe_severity_of_records, sync_episode_count_and_templates,
     update_record_episode_pointer_via_service, CountedWithout, FeedRecordKind,
 };
+use super::incident_roles::INCIDENT_ROLES;
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, template_to_declare_from,
     unreadable_status_pages_message,
@@ -47,6 +48,8 @@ use super::incident_templates::{
 use super::lifecycle::{self, TimelineStateLock};
 use super::moved_together::TakenAlongBy;
 use super::public_notes::is_told_by_its_note;
+use super::role_feed_text::RoleCause;
+use super::roles::IncidentRole;
 use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
 };

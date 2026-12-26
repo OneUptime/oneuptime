@@ -1,21 +1,23 @@
 //! The roles people hold on an incident (Node's `IncidentMemberService`, #14763).
 //!
-//! Only a member of the project holds one, and nobody the same one twice. Each change is an entry
-//! in the incident's feed, in Node's words ([`super::role_feed_text`]), by whoever made it: a
-//! role given or taken off, handed to another person in one write (Reassign, #10191: "Reassigned
-//! **Responder** on … from … to …"), or its person moved to another role (#10274: "Moved … from …
-//! to …"). One write that does both reads as the old holder taken off and the new one given the
-//! role. A role handed on or changed is told to the person who holds it now, as a new one is
-//! (`IncidentMember:SendMemberAddedEmail`); they are invited to the incident's channels whose
-//! rules add the people given a role, and the channels' topic is set again. Each entry is posted
-//! in the incident's channels, opening with whoever made the change; a role the incident was
-//! declared with says nothing new where its Created card shows it already.
+//! Only a member of the project holds one, nobody the same one twice, and one that takes one person
+//! has one at a time ([`super::roles`]). Each change is an entry in the incident's feed, in Node's
+//! words ([`super::role_feed_text`]), by whoever made it: a role given or taken off, handed to
+//! another person in one write (Reassign, #10191: "Reassigned **Responder** on … from … to …"), or
+//! its person moved to another role (#10274: "Moved … from … to …"). One write that does both reads
+//! as the old holder taken off and the new one given the role. A role handed on or changed is told
+//! to the person who holds it now, as a new one is (`IncidentMember:SendMemberAddedEmail`); they
+//! are invited to the incident's channels whose rules add the people given a role, and the
+//! channels' topic is set again. Each entry is posted in the incident's channels, opening with
+//! whoever made the change; a role the incident was declared with says nothing new where its
+//! Created card shows it already.
 //!
 //! What an entry cannot read is logged: the change it is about stands.
 
 use super::role_feed_text::{workflow_of, MadeBy, RoleCause, RoleEntry};
 use super::roles::{
-    check_role_change, invite_holder, is_same_id, refresh_topic, RoleChange, RoleTable,
+    check_role_change, check_role_given, invite_holder, is_same_id, refresh_topic, role_is_written,
+    RoleChange, RoleTable,
 };
 use super::{
     columns, find_rows, id_of, is_project_member, object, project_of, refuse, IncidentsHookDeps,
@@ -60,9 +62,13 @@ pub const ALREADY_HOLDS_TARGET_ROLE_MESSAGE: &str =
     "This person already holds that role on this incident. To take them off the role they hold now, remove them from it instead.";
 
 /// An incident's role rows.
-const INCIDENT_ROLES: RoleTable = RoleTable {
+pub(super) static INCIDENT_ROLES: RoleTable = RoleTable {
     table: "IncidentMember",
     record_column: "incidentId",
+    record_relation: "incident",
+    record: "incident",
+    tells_holder: true,
+    already_given: "This user is already assigned to this role for this incident",
     holder_required: ROLE_HOLDER_REQUIRED_MESSAGE,
     reassign_one_at_a_time: REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE,
     // The check every update makes of a person takes one whose invitation still waits.
@@ -352,9 +358,9 @@ impl ModelHooks for IncidentRoleHooks {
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let data = &create_by.data;
-        let incident_id = required_id(data, "incidentId")?;
+        required_id(data, "incidentId")?;
         let user_id = required_id(data, "userId")?;
-        let role_id = required_id(data, "incidentRoleId")?;
+        required_id(data, "incidentRoleId")?;
 
         // Only a member of the project can hold a role on its incidents. The automatic
         // paths (commander auto-assignment, monitor criteria, episode roles) skip a person
@@ -364,25 +370,15 @@ impl ModelHooks for IncidentRoleHooks {
                 return refuse(NOT_A_PROJECT_MEMBER_ROLE_MESSAGE);
             }
         }
-
-        // Nobody holds one role on one incident twice.
-        let existing = find_rows(
-            ctx,
-            INCIDENT_ROLES.table,
-            object([
-                ("incidentId", json!(incident_id)),
-                ("userId", json!(user_id)),
-                ("incidentRoleId", json!(role_id)),
-            ]),
-            columns(&["_id"]),
-            None,
-            1,
-        )
-        .await?;
-        if !existing.is_empty() {
-            return refuse("This user is already assigned to this role for this incident");
-        }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        check_role_given(ctx, &INCIDENT_ROLES, on_create).await
     }
 
     async fn on_create_success(
@@ -391,6 +387,7 @@ impl ModelHooks for IncidentRoleHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
+        role_is_written(on_create).await;
         let project_id = id_of(&created, "projectId");
         let incident_id = id_of(&created, "incidentId");
         let user_id = id_of(&created, "userId");
