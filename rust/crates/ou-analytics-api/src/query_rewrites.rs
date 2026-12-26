@@ -266,45 +266,71 @@ pub fn parse_resource_filter_selections(raw: Option<&Value>) -> BTreeMap<String,
     out
 }
 
-async fn resolve_simple_identifiers(
+/// How rows name a resource that they are not filed under. A row is filed under one resource, its
+/// service most often, and says on which host and in which cluster that ran, or which database
+/// it called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedResource {
+    pub(crate) id: String,
+    /// Among the row's `entityKeys`.
+    pub(crate) entity_keys: BTreeSet<String>,
+    /// The value of the attribute that names a resource of its kind ([`naming_attribute`]).
+    pub(crate) identifier: Option<String>,
+}
+
+/// The attribute that names a resource of the facet's kind.
+pub(crate) fn naming_attribute(facet_key: &str) -> Option<&'static str> {
+    simple_facet_spec(facet_key).map(|spec| spec.attribute_key)
+}
+
+/// Whether rows can name a resource of the facet's kind, and not only be filed under it.
+pub(crate) fn is_named_in_rows(facet_key: &str) -> bool {
+    facet_key == "databaseServerId" || naming_attribute(facet_key).is_some()
+}
+
+/// How rows name those of a kind of resources that have these IDs. The filter by a resource and
+/// the number beside it in a sidebar both go by this.
+pub(crate) async fn named_resources(
     pool: &PgPool,
-    project_uuid: Uuid,
-    spec: &SimpleFacetSpec,
+    project_id: &str,
+    facet_key: &str,
     ids: &[String],
-) -> Vec<String> {
+) -> Result<Vec<NamedResource>, sqlx::Error> {
     let uuids: Vec<Uuid> = ids.iter().filter_map(|s| Uuid::parse_str(s).ok()).collect();
-    if uuids.is_empty() {
-        return Vec::new();
+    let (Ok(project_uuid), false) = (Uuid::parse_str(project_id.trim()), uuids.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if facet_key == "databaseServerId" {
+        return named_database_servers(pool, project_id, project_uuid, &uuids).await;
     }
+    let Some(spec) = simple_facet_spec(facet_key) else {
+        return Ok(Vec::new());
+    };
     let sql = format!(
-        r#"SELECT "{col}" AS ident FROM "{tbl}"
+        r#"SELECT _id, "{col}" AS ident FROM "{tbl}"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND _id = ANY($2)"#,
         col = spec.pg_column,
         tbl = spec.pg_table,
     );
-    match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_uuid)
         .bind(&uuids)
         .fetch_all(pool)
-        .await
-    {
-        Ok(rows) => rows
-            .into_iter()
-            .filter_map(|r| r.try_get::<Option<String>, _>("ident").ok().flatten())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                table = spec.pg_table,
-                "ResourceEntityFilter lookup failed; degrading to primaryEntityId only"
-            );
-            Vec::new()
-        }
-    }
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, identifier)| {
+            let identifier = identifier?.trim().to_string();
+            let key = spec.entity_key_fn.map(|key| key(project_id, &identifier));
+            (!identifier.is_empty()).then(|| NamedResource {
+                id: id.to_string(),
+                entity_keys: key.into_iter().collect(),
+                identifier: Some(identifier),
+            })
+        })
+        .collect())
 }
 
 fn extract_member_entity_keys(raw: &Value) -> Vec<String> {
@@ -343,97 +369,59 @@ fn extract_member_entity_keys(raw: &Value) -> Vec<String> {
     keys
 }
 
-async fn resolve_database_server_keys(
+/// A database server goes by its own key, by those of the endpoints it answers at, and by those
+/// of its members.
+async fn named_database_servers(
     pool: &PgPool,
     project_id: &str,
     project_uuid: Uuid,
-    ids: &[String],
-) -> Vec<String> {
-    let uuids: Vec<Uuid> = ids.iter().filter_map(|s| Uuid::parse_str(s).ok()).collect();
-    if uuids.is_empty() {
-        return Vec::new();
-    }
-    let rows = match sqlx::query(
-        r#"SELECT _id, "dbSystem", "memberEntityKeys"
+    uuids: &[Uuid],
+) -> Result<Vec<NamedResource>, sqlx::Error> {
+    let servers: Vec<(Uuid, Option<String>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT _id, "dbSystem"::text, "memberEntityKeys"::jsonb
            FROM "DatabaseServer"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND _id = ANY($2)"#,
     )
     .bind(project_uuid)
-    .bind(&uuids)
+    .bind(uuids)
     .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "DatabaseServer ResourceEntityFilter lookup failed; degrading to primaryEntityId"
-            );
-            return Vec::new();
-        }
-    };
-
-    let row_uuids: Vec<Uuid> = rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
-        .collect();
-    if row_uuids.is_empty() {
-        return Vec::new();
-    }
-
-    let ep_rows = sqlx::query(
-        r#"SELECT "databaseServerId", endpoint
+    .await?;
+    let endpoints: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        r#"SELECT "databaseServerId", endpoint::text
            FROM "DatabaseServerEndpoint"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
-             AND "databaseServerId" = ANY($2)
-           ORDER BY "isPrimary" DESC, "createdAt" ASC"#,
+             AND "databaseServerId" = ANY($2)"#,
     )
     .bind(project_uuid)
-    .bind(&row_uuids)
+    .bind(uuids)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
-    let mut endpoints_by_row: HashMap<Uuid, Vec<String>> = HashMap::new();
-    for ep in ep_rows {
-        if let (Ok(owner), Ok(Some(endpoint))) = (
-            ep.try_get::<Uuid, _>("databaseServerId"),
-            ep.try_get::<Option<String>, _>("endpoint"),
-        ) {
-            if !endpoint.trim().is_empty() {
-                endpoints_by_row
-                    .entry(owner)
-                    .or_default()
-                    .push(endpoint.trim().to_string());
-            }
-        }
-    }
-
-    let mut keys: BTreeSet<String> = BTreeSet::new();
-    for row in rows {
-        let Ok(rid) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let rid_str = rid.to_string();
-        let db_system: Option<String> = row.try_get("dbSystem").ok().flatten();
-        keys.insert(key_for_database_server_row(project_id, &rid_str));
-        if let Some(eps) = endpoints_by_row.get(&rid) {
-            keys.extend(
-                eps.iter().filter_map(|ep| {
-                    key_for_database_endpoint(project_id, ep, db_system.as_deref())
-                }),
+    Ok(servers
+        .into_iter()
+        .map(|(server, system, members)| {
+            let id = server.to_string();
+            let mut entity_keys = BTreeSet::from([key_for_database_server_row(project_id, &id)]);
+            entity_keys.extend(
+                endpoints
+                    .iter()
+                    .filter(|(owner, _)| *owner == server)
+                    .filter_map(|(_, endpoint)| {
+                        let endpoint = endpoint.as_deref()?.trim();
+                        key_for_database_endpoint(project_id, endpoint, system.as_deref())
+                    }),
             );
-        }
-        if let Ok(Some(member_json)) = row.try_get::<Option<Value>, _>("memberEntityKeys") {
-            for mk in extract_member_entity_keys(&member_json) {
-                keys.insert(mk);
+            entity_keys.extend(members.iter().flat_map(extract_member_entity_keys));
+            NamedResource {
+                id,
+                entity_keys,
+                identifier: None,
             }
-        }
-    }
-    keys.into_iter().collect()
+        })
+        .collect())
 }
 
 async fn resolve_one_scope(
@@ -443,44 +431,32 @@ async fn resolve_one_scope(
     ids: &[String],
     is_excluded: bool,
 ) -> Value {
+    let named = match pool.zip(project_id) {
+        Some((pool, project_id)) => named_resources(pool, project_id, facet_key, ids)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    %error,
+                    facet = facet_key,
+                    "ResourceEntityFilter lookup failed; degrading to primaryEntityId only"
+                );
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
+    let entity_keys: BTreeSet<&String> = named.iter().flat_map(|one| &one.entity_keys).collect();
+    let identifiers: Vec<&String> = named
+        .iter()
+        .filter_map(|one| one.identifier.as_ref())
+        .collect();
+
     let mut scope = Map::new();
-    scope.insert(
-        "entityIds".to_string(),
-        Value::Array(ids.iter().map(|s| Value::String(s.clone())).collect()),
-    );
-    let mut entity_keys: Vec<String> = Vec::new();
-
-    if let (Some(pg), Some(pid)) = (pool, project_id) {
-        if let Ok(project_uuid) = Uuid::parse_str(pid.trim()) {
-            if facet_key == "databaseServerId" {
-                entity_keys = resolve_database_server_keys(pg, pid, project_uuid, ids).await;
-            } else if let Some(spec) = simple_facet_spec(facet_key) {
-                let idents = resolve_simple_identifiers(pg, project_uuid, &spec, ids).await;
-                if !idents.is_empty() {
-                    if let Some(key_fn) = spec.entity_key_fn {
-                        let mut uniq: BTreeSet<String> = BTreeSet::new();
-                        for ident in &idents {
-                            uniq.insert(key_fn(pid, ident));
-                        }
-                        entity_keys = uniq.into_iter().collect();
-                    }
-                    scope.insert(
-                        "attributeKey".to_string(),
-                        Value::String(spec.attribute_key.to_string()),
-                    );
-                    scope.insert(
-                        "attributeValues".to_string(),
-                        Value::Array(idents.into_iter().map(Value::String).collect()),
-                    );
-                }
-            }
-        }
+    scope.insert("entityIds".to_string(), json!(ids));
+    if let Some(attribute) = naming_attribute(facet_key).filter(|_| !identifiers.is_empty()) {
+        scope.insert("attributeKey".to_string(), json!(attribute));
+        scope.insert("attributeValues".to_string(), json!(identifiers));
     }
-
-    scope.insert(
-        "entityKeys".to_string(),
-        Value::Array(entity_keys.into_iter().map(Value::String).collect()),
-    );
+    scope.insert("entityKeys".to_string(), json!(entity_keys));
     if is_excluded {
         scope.insert("isExcluded".to_string(), Value::Bool(true));
     }
