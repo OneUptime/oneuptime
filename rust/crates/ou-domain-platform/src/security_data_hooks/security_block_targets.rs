@@ -44,7 +44,7 @@ impl PgBlockTargets {
 impl BlockTargets for PgBlockTargets {
     async fn find_protection(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         project_id: &str,
         value: &IndicatorValue,
         props: &InteractionProps,
@@ -63,8 +63,9 @@ impl BlockTargets for PgBlockTargets {
             None => protected.find_indicator_protection(project, value).await,
         };
         if let Some(protection) = check.protection {
+            let seen = protection.as_seen_by(ctx.service, props).await;
             return ProtectionCheck::Protected {
-                message: describe_protection(&value.value, &protection.as_seen_by(props)),
+                message: describe_protection(&value.value, &seen),
             };
         }
         if check.unread_sources.is_empty() {

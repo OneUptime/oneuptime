@@ -12,6 +12,7 @@ use ou_database_agent::js::{js_trim, locale_compare, utf16_prefix};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use uuid::Uuid;
 
 /// The fewest issues a group holds (`MIN_ISSUES_PER_GROUP`).
 pub const MIN_ISSUES_PER_GROUP: usize = 2;
@@ -139,6 +140,13 @@ pub struct GroupCode {
     pub code_kind: String,
     /// Why that repository.
     pub reason: String,
+}
+
+impl GroupCode {
+    /// The repository's id.
+    pub(super) fn repository(&self) -> Option<Uuid> {
+        Uuid::parse_str(&self.repository_id).ok()
+    }
 }
 
 /// What every store of a group shares: what the group is (`DataSecurityIssueGroupFacts`).

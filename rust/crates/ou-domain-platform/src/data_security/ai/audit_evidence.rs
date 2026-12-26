@@ -264,11 +264,23 @@ pub async fn may_change_evidence(
     }
 }
 
+/// Whether the caller may change the paragraphs of this evidence: with permission to change the
+/// project's settings, and to read every store that the paragraphs are about.
+async fn may_change(
+    desk: &AuditEvidenceDesk<'_>,
+    context: &EvidenceContext,
+    props: &InteractionProps,
+) -> Result<bool, DbError> {
+    Ok(context.read.reads_every_store
+        && may_change_evidence(desk.service, desk.pool, desk.project_id, props).await?)
+}
+
 async fn assert_may_change_evidence(
     desk: &AuditEvidenceDesk<'_>,
+    context: &EvidenceContext,
     props: &InteractionProps,
 ) -> Result<(), DbError> {
-    if !may_change_evidence(desk.service, desk.pool, desk.project_id, props).await? {
+    if !may_change(desk, context, props).await? {
         return Err(DbError::NotAuthorized(
             EVIDENCE_CHANGE_REFUSED_MESSAGE.to_string(),
         ));
@@ -304,7 +316,12 @@ async fn read_context(
     .map_err(|e| DbError::Database(e.to_string()))?;
     let project = read_project_audit_evidence(audit_evidence.flatten().as_ref());
     let key = audit_evidence_entry_key(framework, period_in_days);
-    let stored = project.entries.get(&key).cloned();
+    // A paragraph is about every store in the framework's scope: told to who may read them all.
+    let stored = project
+        .entries
+        .get(&key)
+        .filter(|_| read.reads_every_store)
+        .cloned();
     let built = audit_evidence_facts(framework, period_in_days, &read.requirements);
     Ok(EvidenceContext {
         read,
@@ -403,7 +420,7 @@ async fn to_response(
     .await
     .map_err(|e| DbError::Database(e.to_string()))?;
     let is_ai_enabled = enable_ai.flatten() != Some(false);
-    let can_edit = may_change_evidence(desk.service, desk.pool, desk.project_id, props).await?;
+    let can_edit = may_change(desk, context, props).await?;
 
     let project_id_str = desk.project_id.to_string();
     let mut editors: BTreeMap<String, String> = BTreeMap::new();
@@ -501,7 +518,7 @@ pub async fn draft_framework_audit_evidence(
     }
 
     let context = read_context(desk, framework, period_in_days, props).await?;
-    assert_may_change_evidence(desk, props).await?;
+    assert_may_change_evidence(desk, &context, props).await?;
 
     let to_draft: Vec<AuditEvidencePromptRequirement> = context
         .read
@@ -602,7 +619,7 @@ pub async fn edit_framework_audit_evidence(
     props: &InteractionProps,
 ) -> Result<Value, DbError> {
     let context = read_context(desk, framework, period_in_days, props).await?;
-    assert_may_change_evidence(desk, props).await?;
+    assert_may_change_evidence(desk, &context, props).await?;
 
     let language = match context.stored.as_ref() {
         Some(existing) => existing.language.clone(),

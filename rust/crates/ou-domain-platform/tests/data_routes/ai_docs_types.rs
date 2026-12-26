@@ -19,7 +19,9 @@ use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
 };
 use ou_db_pg::DbError;
-use ou_domain_platform::data_security::ai::audit_evidence::EVIDENCE_NOTHING_TO_DRAFT_MESSAGE;
+use ou_domain_platform::data_security::ai::audit_evidence::{
+    EVIDENCE_CHANGE_REFUSED_MESSAGE, EVIDENCE_NOTHING_TO_DRAFT_MESSAGE,
+};
 use ou_domain_platform::data_security::ai::data_type_action::ADD_DATA_TYPE_FROM_FORM_MESSAGE;
 use ou_domain_platform::data_security::ai::data_types::{
     DESCRIBE_EXAMPLES_NOT_SHAPES_MESSAGE, DESCRIBE_SENTENCE_MISSING_MESSAGE,
@@ -598,6 +600,99 @@ async fn audit_evidence_read_draft_edit_and_redraft_preserves_edited_paragraphs(
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused_draft}");
     assert_eq!(refused_draft, refused(EVIDENCE_NOTHING_TO_DRAFT_MESSAGE));
     assert_eq!(model.calls().len(), 1);
+    Ok(())
+}
+
+/// What the evidence's Art. 32 says.
+fn paragraph_of(evidence: &Value) -> Option<&str> {
+    evidence["requirements"]
+        .as_array()?
+        .iter()
+        .find(|requirement| requirement["requirement"] == "Art. 32")?["paragraph"]["text"]
+        .as_str()
+}
+
+#[tokio::test]
+async fn evidence_paragraphs_are_for_who_may_read_every_store_they_are_about() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    // Both stores hold email addresses, so GDPR is about both. Each carries Company, and one
+    // carries Shop as well.
+    let (company, shop) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let (orders, payroll) = (Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{company}', 1, '{{project}}', 'Company', 'company', '#000000'),
+                          ('{shop}', 1, '{{project}}', 'Shop', 'shop', '#000000')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                       "dataTypeIds", "contentScannedAt")
+                   VALUES ('{orders}', 1, '{{project}}', 'orders-db', 'a', 'PostgreSQL',
+                           '["email-address"]', now()),
+                          ('{payroll}', 1, '{{project}}', 'payroll-db', 'b', 'PostgreSQL',
+                           '["email-address"]', now())"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+                   VALUES ('{orders}', '{company}'), ('{payroll}', '{company}'),
+                          ('{orders}', '{shop}')"#
+            ),
+        ])
+        .await?;
+    let admin = platform.member("ProjectAdmin").await?;
+    let (of_the_company, _) = platform
+        .member_with(&[("SecurityAdmin", &[company.clone()][..])])
+        .await?;
+    let (of_the_shop, _) = platform
+        .member_with(&[("SecurityAdmin", &[shop.clone()][..])])
+        .await?;
+
+    let read = json!({ "framework": "GDPR", "periodInDays": 90 });
+    let edit = |text: &str| json!({ "framework": "GDPR", "periodInDays": 90, "requirement": "Art. 32", "text": text });
+    let written = "Both orders-db and payroll-db are encrypted.";
+    let (status, answer) = platform
+        .post_api(&admin, "/data-security/audit-evidence/edit", edit(written))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Who reads both stores reads the paragraph and may change it, limited to a label or not.
+    for caller in [&admin, &of_the_company] {
+        let (status, evidence) = platform
+            .post_api(caller, "/data-security/audit-evidence", read.clone())
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{evidence}");
+        assert_eq!(paragraph_of(&evidence), Some(written), "{evidence}");
+        assert_eq!(evidence["canEdit"], true, "{evidence}");
+    }
+
+    // Who reads one of them gets the evidence of that one, and leaves the words to others.
+    let (status, evidence) = platform
+        .post_api(&of_the_shop, "/data-security/audit-evidence", read.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{evidence}");
+    assert!(evidence["requirements"]
+        .as_array()
+        .is_some_and(|requirements| !requirements.is_empty()));
+    assert_eq!(paragraph_of(&evidence), None, "{evidence}");
+    assert_eq!(evidence["canEdit"], false, "{evidence}");
+    assert!(!evidence.to_string().contains("payroll-db"), "{evidence}");
+    let (status, refusal) = platform
+        .post_api(
+            &of_the_shop,
+            "/data-security/audit-evidence/edit",
+            edit("orders-db is encrypted."),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
+    assert_eq!(refusal, refused(EVIDENCE_CHANGE_REFUSED_MESSAGE));
+    let (_, evidence) = platform
+        .post_api(&admin, "/data-security/audit-evidence", read)
+        .await?;
+    assert_eq!(paragraph_of(&evidence), Some(written), "{evidence}");
     Ok(())
 }
 

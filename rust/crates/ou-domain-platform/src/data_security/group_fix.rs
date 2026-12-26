@@ -21,9 +21,12 @@ use super::code_task::{
     no_repository_message, request_group_fix, DataSecurityFixCode, FixRepositoryChoice,
 };
 use super::feed::{write_issue_line, IssueLine};
-use super::grouping::{facts_of_stores, GroupFacts, GroupStore, Tags, MIN_ISSUES_PER_GROUP};
+use super::grouping::{
+    facts_of_stores, GroupCode, GroupFacts, GroupStore, Tags, MIN_ISSUES_PER_GROUP,
+};
 use super::issue_groups::{
-    is_fix_of_any_of, read_scope, readable_members, stores_of, Member, ReadScope,
+    is_fix_of_any_of, read_scope, readable_members, readable_repositories, stores_of, Member,
+    ReadScope,
 };
 use super::reconciler::status;
 use super::response::actions::{
@@ -1083,17 +1086,20 @@ impl GroupFixDesk<'_> {
             }
             None => None,
         };
+        let code = facts.and_then(|f| f.code.as_ref());
+        let repository = code.and_then(GroupCode::repository);
+        let is_code_told = !readable_repositories(self.service, repository.as_slice(), props)
+            .await?
+            .is_empty();
         let mut part = GroupPullRequestPlan {
             stores: members.iter().map(|m| m.to_store_json()).collect(),
             code_kind: Some(
-                facts
-                    .and_then(|f| f.code.as_ref())
-                    .map(|c| c.code_kind.clone())
+                code.map(|c| c.code_kind.clone())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| declared_code.name.clone()),
             ),
-            location: facts
-                .and_then(|f| f.code.as_ref())
+            location: code
+                .filter(|_| is_code_told)
                 .map(|c| GroupPullRequestLocation {
                     repository_id: c.repository_id.clone(),
                     repository_name: c.repository_name.clone(),

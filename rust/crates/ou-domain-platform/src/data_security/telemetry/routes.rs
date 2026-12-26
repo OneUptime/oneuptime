@@ -9,7 +9,7 @@
 
 use super::metric_drop::{drop_metric, get_drop_metric_impact};
 use super::occurrences::get_finding_occurrences;
-use super::scrub_it::{get_scrub_impact, scrub_finding};
+use super::scrub_it::{assert_caller_reads_finding, get_scrub_impact, scrub_finding};
 use crate::security_data::{DS_DROP_METRIC, DS_DROP_METRIC_IMPACT, DS_OCCURRENCES, DS_SCRUB};
 use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
@@ -49,6 +49,7 @@ pub(crate) async fn finding_occurrences(
     };
     let result = async {
         let id = finding_id(&call)?;
+        assert_caller_reads_finding(&call.service, call.project_id, id, &call.props).await?;
         get_finding_occurrences(
             &call.pool,
             call.clickhouse.as_ref(),

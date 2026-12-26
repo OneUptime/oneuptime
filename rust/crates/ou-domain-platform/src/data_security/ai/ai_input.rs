@@ -2,20 +2,25 @@
 //! AI, #10365, at `9d77202ce4e`): whether the project's AI is on, the model each feature runs on -
 //! named only to who may read the project's LLM providers - and, when asked, the exact input one
 //! issue would send: the system message and the data Explain sends, and what Fix with AI would ask
-//! the coding agent. Every part is read with the caller's own props, so an issue they may not read
-//! is not shown.
+//! the coding agent. Every part is read with the caller's own props: an issue they may not read is
+//! not shown, and of a fact that rests on a record they may not read only the kind of record is
+//! said, as in the issue's analysis ([`super::reader`]).
 
 use super::analysis::project_language;
 use super::dossier::read_dossier_with_code_tasks;
 use super::engine::read_data_types;
+use super::facts::Fact;
 use super::fix_request::data_security_fix_request;
+use super::input::{analysis_facts, Marks, StoreRecord};
 use super::prompt::issue_analysis_prompt;
+use super::reader::readable_fact_ids;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_context::AiContextActivity;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// `SELF_HOSTED_TYPES`: models run where their owner runs them.
@@ -57,6 +62,15 @@ fn model_summary(row: Option<&Map<String, Value>>) -> Value {
         "modelName": text("modelName"),
         "isProjectProvider": !text("projectId").is_empty(),
         "isSelfHosted": SELF_HOSTED_TYPES.contains(&llm_type),
+    })
+}
+
+/// What an example's data says in place of a fact its reader may not read.
+fn hidden_fact(fact: &Fact) -> Value {
+    let source = fact.source().hidden_title();
+    json!({
+        "id": fact.id,
+        "fact": format!("not shown, because it rests on what you may not read: {source}"),
     })
 }
 
@@ -230,20 +244,22 @@ impl AiInput<'_> {
         else {
             return Ok(unavailable(unavailable::NO_ISSUE));
         };
-        let example = self.build_example(project_id, issue_id, now).await?;
+        let example = self.build_example(project_id, issue_id, props, now).await?;
         Ok(Map::from_iter([("example".to_string(), example)]))
     }
 
     /// `buildExample` (`DataSecurityAiInputExample`): what Explain sends for the issue - its
     /// system message without the AI context, and its data - what Fix with AI would ask the coding
-    /// agent, and how long the project's AI context is.
+    /// agent, and how long the project's AI context is. What rests on a record that `props` may
+    /// not read is left out of both.
     pub async fn build_example(
         &self,
         project_id: Uuid,
         issue_id: Uuid,
+        props: &InteractionProps,
         now: DateTime<Utc>,
     ) -> Result<Value, DbError> {
-        let dossier = read_dossier_with_code_tasks(
+        let mut dossier = read_dossier_with_code_tasks(
             self.service,
             self.pool,
             self.code_tasks,
@@ -258,7 +274,36 @@ impl AiInput<'_> {
             .map_err(|error| DbError::Database(error.to_string()))?;
         let ai_context = AiContextActivity::read(self.pool, project_id, &[]).await;
         let language = project_language(self.pool, project_id).await;
+        let facts = analysis_facts(&dossier, &namer, &mut Marks::default()).facts;
+        let store_id = Uuid::parse_str(&dossier.issue.data_store_id).ok();
+        let readable = readable_fact_ids(self.service, project_id, store_id, &facts, props).await;
+        let hidden: Vec<&Fact> = facts
+            .iter()
+            .filter(|fact| !readable.contains(&fact.id))
+            .collect();
+        let hidden_records: HashSet<&str> = hidden
+            .iter()
+            .flat_map(|fact| fact.record_ids.iter().map(String::as_str))
+            .collect();
+        if hidden_records.contains(dossier.store.id.as_str()) {
+            dossier.store = StoreRecord {
+                id: dossier.store.id,
+                ..StoreRecord::default()
+            };
+        }
         let prompt = issue_analysis_prompt(&dossier, &language, &namer, None);
+        let mut data = prompt.data.to_value();
+        if let Some(sent) = data.get_mut("facts").and_then(Value::as_array_mut) {
+            for entry in sent {
+                let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+                if let Some(fact) = hidden.iter().find(|fact| fact.id == id) {
+                    *entry = hidden_fact(fact);
+                }
+            }
+        }
+        dossier
+            .places
+            .retain(|place| !hidden_records.contains(place.id.as_str()));
         let request =
             data_security_fix_request(&dossier.issue, &dossier.store, &dossier.places, &namer);
         let title = dossier
@@ -271,7 +316,7 @@ impl AiInput<'_> {
             "dataSecurityIssueId": issue_id.to_string(),
             "issueTitle": title,
             "system": prompt.instructions,
-            "data": prompt.data.to_value(),
+            "data": data,
             "fixRequest": request.text,
             "aiContextCharacterCount": ai_context.map_or(0, |context| {
                 context.parts.iter().map(|part| part.text.chars().count()).sum::<usize>()
