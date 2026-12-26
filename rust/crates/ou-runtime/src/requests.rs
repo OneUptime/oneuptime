@@ -19,6 +19,7 @@
 //! What a route answers an error with is made here ([`answer_error`], [`answer_unexplained`]), so
 //! that no route shows the database's own words to a person, or forgets the reference (#17624).
 
+use crate::answer_memory::AnswerMemory;
 use crate::app_metrics::health::RecordedFault;
 use crate::faults::Panicked;
 use crate::own_telemetry::is_ingest_request_path;
@@ -81,6 +82,7 @@ pub(crate) struct Asked {
     id: Option<String>,
     /// The last error logged for it: what a failure its answer does not explain came of.
     last_error: Mutex<Option<String>>,
+    pub(crate) memory: AnswerMemory,
 }
 
 impl Asked {
@@ -193,6 +195,7 @@ pub async fn work_to_the_end(mut request: Request, next: Next) -> Response {
             .and_then(|id| id.to_str().ok())
             .map(ToString::to_string),
         last_error: Mutex::default(),
+        memory: AnswerMemory::default(),
     });
     let at_work = request.extensions().get::<AtWork>().cloned();
     // Dropped with this future, which the client's leaving drops.
@@ -206,6 +209,7 @@ pub async fn work_to_the_end(mut request: Request, next: Next) -> Response {
         async move {
             let answer = next.run(request).await;
             let answer = say_if_it_failed(answer, name, &asked, is_ingest).await;
+            let answer = asked.memory.keep(answer);
             drop(at_work);
             answer
         }
