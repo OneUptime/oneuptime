@@ -1,6 +1,7 @@
 //! Which on-call schedules a caller's permissions reach: the timeline, the layers of a schedule
 //! and a save of them find those that the list of schedules finds for the same caller, and a save
-//! of one that is not theirs to change says what is missing.
+//! of one that is not theirs to change says what is missing. And of which policies they are told
+//! whom they page.
 
 use super::*;
 use ou_db_pg::{
@@ -17,12 +18,13 @@ const SHARED: &str = "c1000002-0000-4000-8000-000000000003";
 type Schedules = &'static [&'static str];
 const ALL: Schedules = &[OURS, PAYROLL, SHARED];
 
-const OUR_TEAM: &str = "a1000002-0000-4000-8000-000000000001";
-const THEIR_TEAM: &str = "a1000002-0000-4000-8000-000000000002";
+pub(super) const OUR_TEAM: &str = "a1000002-0000-4000-8000-000000000001";
+pub(super) const THEIR_TEAM: &str = "a1000002-0000-4000-8000-000000000002";
 const LABEL: &str = "b1000002-0000-4000-8000-000000000001";
 
 const READ_SCHEDULES: &str = "ReadProjectOnCallDutyPolicySchedule";
 const READ_LAYERS: &str = "ReadOnCallDutyPolicyScheduleLayer";
+const READ_OWNER_TEAMS: &str = "ReadOnCallDutyPolicyScheduleOwnerTeam";
 /// What a caller who may not change every person's turn is refused with.
 const TURNS: &str =
     "You do not have permission to change the turn order of this schedule's layers.";
@@ -32,7 +34,7 @@ fn allow(permission: &str) -> UserPermission {
 }
 
 /// `role`, held through the member's team, over what they or their team own.
-fn owned(role: &str) -> UserPermission {
+pub(super) fn owned(role: &str) -> UserPermission {
     allow(role)
         .with_scope(PermissionScope::Owned)
         .with_team(OUR_TEAM, Some("Ours"))
@@ -93,7 +95,10 @@ async fn world_of_schedules() -> Result<World, Box<dyn std::error::Error>> {
 
 impl World {
     /// Has the member hold `permissions` in the project, and nothing else.
-    fn member_holds(&self, permissions: &[UserPermission]) -> UserTenantAccessPermission {
+    pub(super) fn member_holds(
+        &self,
+        permissions: &[UserPermission],
+    ) -> UserTenantAccessPermission {
         let access = UserTenantAccessPermission {
             permissions: permissions.to_vec(),
             is_sso_sign_in_awaited: false,
@@ -103,10 +108,27 @@ impl World {
         access
     }
 
+    /// Makes `team` the only owner of `policy`.
+    pub(super) async fn hand_policy_to(&self, policy: &str, team: &str) -> TestResult {
+        let mut policy = self.store.get_policy(policy).await?.ok_or("gone")?;
+        policy.owner_team_ids = vec![team.to_string()];
+        self.store.upsert_policy(policy).await?;
+        Ok(())
+    }
+
     /// The schedules the member's timeline of the first two days of June shows.
     async fn timeline(&self) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-        let uri = "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-03T00:00:00Z";
-        let (status, body) = self.get(uri, Who::Member).await?;
+        self.timeline_that("").await
+    }
+
+    /// Those of them that `narrowed` leaves, which follows the days in the address.
+    async fn timeline_that(
+        &self,
+        narrowed: &str,
+    ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let days = "from=2026-06-01T00:00:00Z&to=2026-06-03T00:00:00Z";
+        let uri = format!("/on-call-schedule-timeline?{days}{narrowed}");
+        let (status, body) = self.get(&uri, Who::Member).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         let schedules = body["schedules"].as_array().ok_or("no schedules")?;
         assert_eq!(body["totalScheduleCount"], schedules.len());
@@ -269,11 +291,14 @@ async fn somebody_scoped_to_owned_sees_their_turns_on_another_teams_schedule() -
 
 /// The layers are read as the list of layers reads them: those of a schedule with a label the
 /// caller may not read the layers of are left out, and a save that knows nothing of them is no
-/// save of the schedule as it is.
+/// save of the schedule as it is. The timeline, which is made of them, leaves out the schedule.
 async fn layers_their_reader_may_not_read_are_left_out() -> TestResult {
     let w = world_of_schedules().await?;
     let blocked = UserPermission::block(READ_LAYERS).with_labels([LABEL]);
     w.member_holds(&[allow("ProjectMember"), blocked]);
+    let shown = w.timeline().await?;
+    let shown: Vec<_> = shown.iter().map(|shown| &shown["scheduleId"]).collect();
+    assert_eq!(shown, [OURS, SHARED]);
     let uri = |id: &str, page: &str| format!("/on-call-duty-policy-schedule/{id}/{page}");
 
     let (status, read) = w.get(&uri(PAYROLL, "layers"), Who::Member).await?;
@@ -289,8 +314,80 @@ async fn layers_their_reader_may_not_read_are_left_out() -> TestResult {
     Ok(())
 }
 
+/// The timeline names the teams that own a schedule, and finds the schedules of a team, as the
+/// list of their owners does: not those of a schedule whose owners the caller may not read.
+async fn the_timeline_names_the_owners_that_the_list_of_owners_finds() -> TestResult {
+    let w = world_of_schedules().await?;
+    for (id, name) in [(OUR_TEAM, "Ours"), (THEIR_TEAM, "Theirs")] {
+        w.store
+            .upsert_team(TeamRecord {
+                id: id.to_string(),
+                project_id: PROJ.to_string(),
+                name: name.to_string(),
+                member_user_ids: Vec::new(),
+                created_at: t0(),
+            })
+            .await?;
+    }
+    let blocked = UserPermission::block(READ_OWNER_TEAMS).with_labels([LABEL]);
+    let whole = vec![allow("ProjectMember")];
+    let narrowed = vec![allow("ProjectMember"), blocked];
+    for (permissions, of_payroll) in [(whole, &[THEIR_TEAM][..]), (narrowed, &[][..])] {
+        w.member_holds(&permissions);
+        let shown = w.timeline().await?;
+        let owners: Vec<_> = shown.iter().map(|shown| &shown["ownerTeamIds"]).collect();
+        assert_eq!(
+            owners,
+            [&json!([OUR_TEAM]), &json!(of_payroll), &json!([])],
+            "{shown:?}"
+        );
+        for (team, schedules) in [(OUR_TEAM, 1), (THEIR_TEAM, of_payroll.len())] {
+            let of_team = w.timeline_that(&format!("&teamId={team}")).await?;
+            assert_eq!(of_team.len(), schedules, "{team}: {of_team:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Whom a policy pages, and what each of them has still to set up, is told to whoever may read
+/// the policy, also while the answer to somebody else is kept. To anybody else, it is as if there
+/// were no such policy.
+async fn the_readiness_of_a_policy_is_for_those_who_may_read_the_policy() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[ADMIN]).await?;
+    w.readiness(ADMIN).await?;
+    let uri = format!("/on-call-readiness/policy/{POLICY}");
+    let (status, told) = w.get(&uri, Who::Admin).await?;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["users"][0]["userId"], ADMIN);
+
+    for (permission, owner, is_told) in [
+        (allow("ProjectMember"), THEIR_TEAM, true),
+        (owned("OnCallMember"), OUR_TEAM, true),
+        (owned("OnCallMember"), THEIR_TEAM, false),
+        (allow(READ_SCHEDULES), OUR_TEAM, false),
+    ] {
+        w.hand_policy_to(POLICY, owner).await?;
+        let who = format!("{} of a policy of {owner}", permission.permission);
+        w.member_holds(&[permission]);
+        for asked in [uri.clone(), format!("{uri}?refresh=true")] {
+            let (status, answer) = w.get(&asked, Who::Member).await?;
+            if is_told {
+                assert_eq!((status, &answer), (StatusCode::OK, &told), "{who}");
+            } else {
+                assert_eq!(status, StatusCode::NOT_FOUND, "{who}: {answer}");
+                assert_eq!(message_of(&answer), "On-call duty policy not found.");
+            }
+        }
+    }
+    Ok(())
+}
+
 ou_domain_incidents::twin_tests!(
     every_page_finds_the_schedules_the_list_finds,
     somebody_scoped_to_owned_sees_their_turns_on_another_teams_schedule,
     layers_their_reader_may_not_read_are_left_out,
+    the_timeline_names_the_owners_that_the_list_of_owners_finds,
+    the_readiness_of_a_policy_is_for_those_who_may_read_the_policy,
 );

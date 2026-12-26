@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::call_keypad::is_half_acknowledged;
+use std::iter::once;
 
 // ============================================================================
 // 5. OnCallPagePassOnAPI (`pass-on`, `acknowledge`, `seen`)
@@ -461,12 +462,18 @@ pub(super) async fn readiness_policy(
     if refresh {
         state.clear_readiness_cache(Some(&project_id));
     }
+    let no_such_policy = || DomainError::NotFound("On-call duty policy not found.".to_string());
     let pol = state
         .oncall_store
         .get_policy(&pid)
         .await?
         .filter(|p| p.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
+        .ok_or_else(no_such_policy)?;
+    // Whom a policy pages is told to those who may read the policy, also what is kept.
+    let (reach, _) = CallerReach::of(&state, &props, &project_id, Vec::new()).await?;
+    if reach.policies_read(once(&pol.id)).await?.is_empty() {
+        return Err(no_such_policy());
+    }
 
     let now = state.clock.now();
     let cache_key = format!(
