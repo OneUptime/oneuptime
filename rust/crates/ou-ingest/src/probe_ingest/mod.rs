@@ -39,7 +39,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use collection_reports::CollectionReport;
 use http_body_util::BodyExt as _;
 use key_refusals::KeyRefusals;
-use ou_cache::CacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::{js_json, ConfigWarning, EnvSource};
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
@@ -476,6 +476,8 @@ pub struct ProbeIngestState {
     pub network_device_poll_fetch_limit: i64,
     /// Each probe's last pending count (`ProbePendingCount`).
     pub pending_counts: PendingCounts,
+    /// Where the network devices that each probe claims are counted (`ProbeDevicePollRate`).
+    pub device_poll_counts: Option<Arc<dyn AtomicCacheBackend>>,
     /// Whether telemetry ingestion is switched off (`DISABLE_TELEMETRY_INGESTION`): the flows
     /// and the syslog a probe forwards are then answered and dropped, as every other telemetry
     /// route's are (#15347).
@@ -595,6 +597,7 @@ impl ProbeIngestState {
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
             network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
             pending_counts: PendingCounts::default(),
+            device_poll_counts: None,
             ingestion_switch: Arc::new(TelemetryIngestionSwitch::new(false)),
             otlp_service: None,
             slow_request_threshold: Duration::from_millis(DEFAULT_SLOW_PROBE_REQUEST_THRESHOLD_MS),
@@ -712,6 +715,12 @@ impl ProbeIngestState {
     /// Keeps each probe's last pending count in `cache` (Valkey, or the process's own).
     pub fn with_pending_count_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.pending_counts = PendingCounts::in_cache(cache);
+        self
+    }
+
+    /// Counts the network devices that each probe claims in `cache`.
+    pub fn with_device_poll_counts(mut self, cache: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.device_poll_counts = Some(cache);
         self
     }
 
