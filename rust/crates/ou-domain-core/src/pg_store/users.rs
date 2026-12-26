@@ -40,8 +40,10 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_auth::account_mail::{JobOf, SpentBackupCode};
 use ou_auth::crypto_tokens::totp_otp_url;
 use ou_auth::session_audit::{SessionAudit, SessionKind};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{AccessChange, SignInSettingsClearedAudit, Slug};
 use sqlx::postgres::PgRow;
 use sqlx::{PgExecutor, Row};
@@ -679,6 +681,15 @@ impl UserStore for PgCoreStore {
         user_id: &str,
         change: AccountChange<'_>,
     ) -> Result<bool, DomainError> {
+        self.change_account_and_tell(user_id, change, None).await
+    }
+
+    async fn change_account_and_tell(
+        &self,
+        user_id: &str,
+        change: AccountChange<'_>,
+        told: Option<&JobWithRecord>,
+    ) -> Result<bool, DomainError> {
         let Some(id) = id_of(user_id) else {
             return Ok(false);
         };
@@ -692,6 +703,9 @@ impl UserStore for PgCoreStore {
             }
             _ => Vec::new(),
         };
+        if let Some(job) = told {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
         write.commit().await.map_err(failed)?;
         self.announce_sessions_ended(ended).await;
         Ok(true)
@@ -730,9 +744,22 @@ impl UserStore for PgCoreStore {
         user_id: &str,
         code_hash: &str,
     ) -> Result<bool, DomainError> {
+        let spent = self
+            .spend_backup_code(user_id, code_hash, &|_| None)
+            .await?;
+        Ok(spent.is_some())
+    }
+
+    async fn spend_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        told: &JobOf<'_, usize>,
+    ) -> Result<Option<SpentBackupCode>, DomainError> {
         let Some(user) = id_of(user_id) else {
-            return Ok(false);
+            return Ok(None);
         };
+        let mut write = self.pool.begin().await.map_err(failed)?;
         // `UserTwoFactorBackupCodeService`: one conditional update, so of two
         // sign-ins with one code only one spends it.
         let done = sqlx::query(
@@ -743,10 +770,26 @@ impl UserStore for PgCoreStore {
         )
         .bind(user)
         .bind(code_hash)
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected() == 1)
+        if done.rows_affected() != 1 {
+            return Ok(None);
+        }
+        let left: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "UserTwoFactorBackupCode"
+               WHERE "userId" = $1 AND "usedAt" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .fetch_one(&mut *write)
+        .await
+        .map_err(failed)?;
+        let left = usize::try_from(left).unwrap_or(0);
+        if let Some(job) = told(&left) {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        Ok(Some(SpentBackupCode { left: Some(left) }))
     }
 
     async fn set_webauthn_counter(
@@ -776,9 +819,20 @@ impl UserStore for PgCoreStore {
         user_id: &str,
         session_id: &str,
     ) -> Result<bool, DomainError> {
+        self.revoke_live_session_and_tell(user_id, session_id, None)
+            .await
+    }
+
+    async fn revoke_live_session_and_tell(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        told: Option<&JobWithRecord>,
+    ) -> Result<bool, DomainError> {
         let (Some(user), Some(session)) = (id_of(user_id), id_of(session_id)) else {
             return Ok(false);
         };
+        let mut write = self.pool.begin().await.map_err(failed)?;
         // `UserSessionService.revokeLiveSessionOfUser` with cause
         // `ReauthenticationFailed`, the one caller this method has.
         let ended: Vec<String> = sqlx::query_scalar(
@@ -790,10 +844,14 @@ impl UserStore for PgCoreStore {
         .bind(user)
         .bind(session)
         .bind(REAUTHENTICATION_FAILED_REASON)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *write)
         .await
         .map_err(failed)?;
         let was_live = !ended.is_empty();
+        if let Some(job) = told.filter(|_| was_live) {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
         self.announce_sessions_ended(ended).await;
         Ok(was_live)
     }

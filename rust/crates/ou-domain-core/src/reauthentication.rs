@@ -19,7 +19,7 @@
 //! unreachable nothing is confirmed. An account with neither a password nor a
 //! passkey confirms by signing in again, which its session's own record says.
 
-use crate::account_emails::{tell_owner_of_backup_code_used, tell_owner_of_signed_out_session};
+use crate::account_emails::{end_session_and_tell, spend_backup_code_and_tell};
 use crate::state::{CoreDomainState, PasswordRehash, UserRecord};
 use crate::users::{iso_millis, require_user};
 use crate::{DomainError, REFUSAL_CODE_FIELD};
@@ -979,11 +979,9 @@ async fn check_proof(
         return check_key(state, session, user, security_key, answer).await;
     }
     if let Some(code) = proof.backup_code.as_deref().filter(|code| !code.is_empty()) {
-        if !spend_backup_code(state, user, code).await? {
+        if !spend_backup_code(state, user, code, origin).await? {
             return Ok(Some(WRONG_BACKUP_CODE_MESSAGE.to_string()));
         }
-        // The code is gone for good, as a sign-in's is, and its owner hears of it.
-        tell_owner_of_backup_code_used(state, user, origin);
         return Ok(None);
     }
     let code = proof.code.as_deref().unwrap_or_default();
@@ -1124,17 +1122,19 @@ async fn use_code_of_any_app(
     Ok(entered)
 }
 
-/// Spends one of the account's unused backup codes, if `code` is one.
+/// Spends one of the account's unused backup codes, if `code` is one. It is gone for good, as a
+/// sign-in's is, and its owner hears of it.
 async fn spend_backup_code(
     state: &CoreDomainState,
     user: &UserRecord,
     code: &str,
+    origin: &RequestOrigin,
 ) -> Result<bool, DomainError> {
     if normalize_backup_code(code).is_empty() {
         return Ok(false);
     }
     let hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
-    state.store.consume_backup_code(&user.id, &hash).await
+    spend_backup_code_and_tell(state, user, &hash, origin).await
 }
 
 /// The session that used its allowance up ends, and the browser is signed
@@ -1147,14 +1147,8 @@ async fn end_session(
     user: &UserRecord,
     origin: &RequestOrigin,
 ) -> Result<DomainError, DomainError> {
-    let store = &state.store;
-    let is_ended_now = store
-        .revoke_live_session(&session.user_id, &session.session_id)
-        .await?;
+    end_session_and_tell(state, user, &session.session_id, origin).await?;
     forget_attempts(state, session).await;
-    if is_ended_now {
-        tell_owner_of_signed_out_session(state, user, origin);
-    }
     tracing::info!(user_id = %session.user_id, "A session was signed out after {REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT} wrong attempts to confirm it was theirs.");
     Ok(DomainError::NotAuthenticated(
         SIGNED_OUT_MESSAGE.to_string(),

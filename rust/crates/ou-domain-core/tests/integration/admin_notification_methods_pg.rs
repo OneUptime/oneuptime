@@ -1,11 +1,13 @@
 //! What an administrator writes down as somebody else's notification method, on PostgreSQL and
 //! through the server's own writes (#17113): what is refused, because it is no address, because
 //! the person has it already or because no code can be sent to it, leaves the person's methods as
-//! they were.
+//! they were. And what tells the person that one was removed (#18860).
 
+use super::account_emails_pg::{mail_service_with_queue, queued_emails_sent};
 use super::leaving_a_project_pg::{Person, Scene, Server, TestResult, SECRET};
 use axum::http::{Method, StatusCode};
 use ou_db_pg::{PermissionRefreshRelay, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::CoreDomainState;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -26,6 +28,14 @@ const NUMBERS: [(&str, &str, &str); 3] = [
 
 /// A project whose records are written as the server writes them, its owner and a member.
 async fn start(pool: PgPool) -> TestResult<(Scene, Person, Person)> {
+    start_with(pool, |_| {}).await
+}
+
+/// The same, on a server whose own things `own` sets.
+async fn start_with(
+    pool: PgPool,
+    own: impl FnOnce(&mut CoreDomainState) + Send + 'static,
+) -> TestResult<(Scene, Person, Person)> {
     let records = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -35,6 +45,7 @@ async fn start(pool: PgPool) -> TestResult<(Scene, Person, Person)> {
     );
     let server = Server {
         records: Some((Arc::new(records), PermissionRefreshRelay::new())),
+        own: Some(Box::new(own)),
         ..Server::default()
     };
     let scene = Scene::start_on(pool, server).await?;
@@ -133,6 +144,45 @@ async fn a_method_whose_new_number_is_refused_keeps_the_one_it_has() -> TestResu
             [("+14155550100".to_string(), true)],
             "{kind}"
         );
+    }
+    Ok(())
+}
+
+/// The email about a removed method is in the queue once the method is gone, and goes out once.
+#[tokio::test]
+async fn what_tells_of_a_removed_method_is_queued_with_its_removal() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (mail, sent) = mail_service_with_queue(&pool);
+    let its_mail = Arc::clone(&mail);
+    let own = |state: &mut CoreDomainState| state.mail = Some(its_mail);
+    let (scene, owner, member) = start_with(pool, own).await?;
+    let method = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", "version", "projectId", "userId", "phone",
+               "verificationCode", "isVerified")
+           VALUES ($1, 1, $2, $3, '+14155550100', 'used', true)"#,
+    )
+    .bind(method)
+    .bind(scene.project)
+    .bind(member.id)
+    .execute(&scene.pool)
+    .await?;
+    let uri = format!(
+        "/api/user-notification-method-admin/user/{}/SMS/{method}",
+        member.id
+    );
+    for (status, emails) in [(StatusCode::OK, 1), (StatusCode::NOT_FOUND, 0)] {
+        let answer = scene.ask(&owner, Method::DELETE, &uri, None).await?;
+        assert_eq!(answer.0, status, "{}", answer.1);
+        let sent = queued_emails_sent((&scene.pool, &mail, &sent), emails)
+            .await
+            .map_err(|error| error.to_string())?;
+        for email in sent {
+            assert_eq!(
+                email.subject,
+                "A notification method was removed from your account"
+            );
+        }
     }
     Ok(())
 }
