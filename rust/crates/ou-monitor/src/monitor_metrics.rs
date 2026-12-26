@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+use ou_workers::monitor_resources::ResourceKind;
+
 /// Shared `oneuptime.monitor.*` metric names.
 pub mod names {
     pub const ONLINE: &str = "oneuptime.monitor.online";
@@ -111,6 +113,8 @@ pub mod names {
     pub const CUSTOM_METRIC_PREFIX: &str = "custom.monitor.";
 }
 
+/// How many names that are not a script's to write the log says for one check.
+const MAX_DROPPED_NAMES_SAID: usize = 100;
 const MAX_CAPTURED_METRICS_PER_CHECK: usize = 100;
 const MAX_CAPTURED_METRIC_ATTRIBUTES: usize = 50;
 const MAX_CAPTURED_ATTR_KEY_LEN: usize = 200;
@@ -119,7 +123,8 @@ const MAX_INTERFACE_METRIC_SERIES: usize = 200;
 const MAX_OID_METRIC_SERIES: usize = 200;
 const MAX_DNS_ANSWER_LEN: usize = 1000;
 
-const RESERVED_CUSTOM_ATTR_KEYS: &[&str] = &[
+/// The monitor's own names, which every row of a check has (`MonitorIdentityAttributeKeys`).
+const MONITOR_IDENTITY_KEYS: [&str; 7] = [
     "monitorId",
     "projectId",
     "monitorName",
@@ -127,17 +132,6 @@ const RESERVED_CUSTOM_ATTR_KEYS: &[&str] = &[
     "probeId",
     "monitorStepId",
     "isCustomMetric",
-    "service.name",
-    "service.id",
-    "host.name",
-    "host.id",
-    "k8s.cluster.name",
-    "k8s.namespace.name",
-    "k8s.node.name",
-    "k8s.pod.name",
-    "container.name",
-    "container.id",
-    "networkDeviceId",
 ];
 
 /// A single metric point to be written to ClickHouse `MetricItemV3` (or an in-memory series reader).
@@ -168,7 +162,27 @@ fn positive_f64(val: Option<&Value>) -> Option<f64> {
     finite_f64(val).filter(|&v| v > 0.0)
 }
 
-fn sanitize_custom_attributes(raw: Option<&Value>) -> BTreeMap<String, String> {
+/// Whether the attribute `key` is not a script's to write (`isReservedAttributeKey`): it is the
+/// monitor's own, one of OneUptime's, or a name that links a series to a resource. Nor is one
+/// that no template can read.
+fn is_reserved_attribute(key: &str) -> bool {
+    let names_one =
+        |kind: &ResourceKind| kind.id_keys().contains(&key) || kind.name_keys().contains(&key);
+    MONITOR_IDENTITY_KEYS.contains(&key)
+        || key.starts_with("oneuptime.")
+        || key.starts_with("resource.")
+        || ResourceKind::ALL.iter().any(names_one)
+        || key
+            .split('.')
+            .any(|part| matches!(part, "__proto__" | "constructor" | "prototype"))
+}
+
+/// The attributes a script gave one of its metrics, as they are kept. The names among them that
+/// are not its to write are added to `dropped`.
+fn sanitize_custom_attributes(
+    raw: Option<&Value>,
+    dropped: &mut BTreeSet<String>,
+) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Some(obj) = raw.and_then(Value::as_object) else {
         return out;
@@ -178,15 +192,13 @@ fn sanitize_custom_attributes(raw: Option<&Value>) -> BTreeMap<String, String> {
             break;
         }
         let key: String = k.trim().chars().take(MAX_CAPTURED_ATTR_KEY_LEN).collect();
-        if key.is_empty()
-            || out.contains_key(&key)
-            || RESERVED_CUSTOM_ATTR_KEYS.contains(&key.as_str())
-            || key.starts_with("oneuptime.")
-            || key.starts_with("resource.")
-            || key
-                .split('.')
-                .any(|seg| matches!(seg, "__proto__" | "constructor" | "prototype"))
-        {
+        if key.is_empty() || out.contains_key(&key) {
+            continue;
+        }
+        if is_reserved_attribute(&key) {
+            if dropped.len() < MAX_DROPPED_NAMES_SAID {
+                dropped.insert(key);
+            }
             continue;
         }
         let coerced = match v {
@@ -288,6 +300,7 @@ fn collect_captured_metrics(
     }
 
     let mut emitted = 0usize;
+    let mut dropped = BTreeSet::new();
     for item in raw_list {
         if emitted >= MAX_CAPTURED_METRICS_PER_CHECK {
             break;
@@ -303,7 +316,7 @@ fn collect_captured_metrics(
         let Some(val) = finite_f64(item.get("value")) else {
             continue;
         };
-        let mut attrs = sanitize_custom_attributes(item.get("attributes"));
+        let mut attrs = sanitize_custom_attributes(item.get("attributes"), &mut dropped);
         attrs.insert("isCustomMetric".to_string(), "true".to_string());
         if let Some(pid) = probe_id {
             attrs.insert("probeId".to_string(), pid.to_string());
@@ -333,6 +346,13 @@ fn collect_captured_metrics(
             retention_days: ctx.retention_days,
         });
         emitted += 1;
+    }
+    if !dropped.is_empty() {
+        tracing::warn!(
+            monitor_id = %ctx.monitor_id,
+            keys = ?dropped,
+            "custom metric attributes dropped: these keys are reserved by OneUptime"
+        );
     }
 }
 
@@ -1032,6 +1052,108 @@ mod tests {
         assert_eq!(
             first.attributes.get("isCustomMetric").map(String::as_str),
             Some("true")
+        );
+    }
+
+    /// The names that the guide of the Custom Code monitor keeps from a script. It gives a whole
+    /// namespace with its dot.
+    fn reserved_in_the_guide() -> Result<Vec<String>, &'static str> {
+        const GUIDE: &str = include_str!(
+            "../../../../packages/App/FeatureSet/Docs/Content/en/monitor/custom-code-monitor.md"
+        );
+        let (_, section) = GUIDE
+            .split_once("### Reserved attribute keys")
+            .ok_or("the guide has no such section")?;
+        let of_the_list = section
+            .lines()
+            .take_while(|line| !line.starts_with('#'))
+            .filter(|line| line.starts_with("- "));
+        let names = of_the_list.flat_map(|line| line.split('`').skip(1).step_by(2));
+        let in_full = |name: &str| match name.strip_suffix('.') {
+            Some(namespace) => format!("{namespace}.anything"),
+            None => name.to_string(),
+        };
+        Ok(names.map(in_full).collect())
+    }
+
+    #[test]
+    fn a_script_writes_every_attribute_but_those_the_guide_reserves() -> Result<(), &'static str> {
+        let mut reserved: BTreeSet<String> = reserved_in_the_guide()?.into_iter().collect();
+        assert_eq!(reserved.len(), 20, "{reserved:?}");
+        // The names that link a series to a resource, whichever kind it is.
+        let links = ResourceKind::ALL
+            .iter()
+            .flat_map(|kind| [kind.id_keys(), kind.name_keys()].concat());
+        reserved.extend(links.map(str::to_string));
+        let own = [
+            "container.id",
+            "container.name",
+            "host.id",
+            "k8s.namespace.name",
+            "k8s.node.name",
+            "k8s.pod.name",
+            "networkDeviceId",
+            "region",
+            "service.id",
+        ];
+        let written: Value = reserved
+            .iter()
+            .map(String::as_str)
+            .chain(own)
+            .map(|name| (name.to_string(), json!("claimed")))
+            .collect();
+
+        let mut dropped = BTreeSet::new();
+        let kept = sanitize_custom_attributes(Some(&written), &mut dropped);
+
+        assert_eq!(dropped, reserved);
+        assert_eq!(kept.keys().map(String::as_str).collect::<Vec<_>>(), own);
+        Ok(())
+    }
+
+    #[test]
+    fn the_attributes_a_check_dropped_are_said_once_with_the_monitor() {
+        let base_attrs = BTreeMap::new();
+        let ctx = MetricEmitCtx {
+            project_id: Uuid::new_v4(),
+            monitor_id: Uuid::new_v4(),
+            base_attrs: &base_attrs,
+            step_id: None,
+            now: Utc::now(),
+            retention_days: 30,
+        };
+        let monitor = ctx.monitor_id;
+        let said = |code: Value, page: Value| {
+            let response = json!({
+                "customCodeMonitorResponse": { "capturedMetrics": [
+                    { "name": "queue.depth", "value": 1, "attributes": code },
+                    { "name": "queue.age", "value": 2, "attributes": code }
+                ] },
+                "syntheticMonitorResponse": [{ "capturedMetrics": [
+                    { "name": "checkout", "value": 3, "attributes": page }
+                ] }]
+            });
+            let log = ou_testkit::CapturedLog::default();
+            let listening = log.listen();
+            let mut points = Vec::new();
+            collect_captured_metrics(&ctx, None, &response, &mut points);
+            drop(listening);
+            assert_eq!(points.len(), 3);
+            log.lines()
+        };
+        assert_eq!(
+            said(
+                json!({ "service.name": "payments-api", "region": "eu" }),
+                json!({ "service.name": "payments-api", "iot.fleet.name": "sensors" })
+            ),
+            [format!("WARN custom metric attributes dropped: these keys are reserved by OneUptime monitor_id={monitor} keys={{\"iot.fleet.name\", \"service.name\"}}")]
+        );
+        assert_eq!(
+            said(
+                json!({ "region": "eu" }),
+                json!({ "k8s.pod.name": "web-1" })
+            ),
+            Vec::<String>::new()
         );
     }
 
