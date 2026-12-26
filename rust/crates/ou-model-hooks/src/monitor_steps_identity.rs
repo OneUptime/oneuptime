@@ -151,7 +151,8 @@ pub(crate) fn steps_in(steps: &Value) -> impl Iterator<Item = &Map<String, Value
     steps.into_iter().flatten().filter_map(unwrap_value_obj)
 }
 
-pub(crate) fn steps_in_mut(steps: &mut Value) -> impl Iterator<Item = &mut Map<String, Value>> {
+/// The steps in a monitor's steps, to change them.
+pub fn steps_in_mut(steps: &mut Value) -> impl Iterator<Item = &mut Map<String, Value>> {
     let steps = unwrap_value_obj_mut(steps).and_then(|steps| steps.get_mut(STEPS)?.as_array_mut());
     steps.into_iter().flatten().filter_map(unwrap_value_obj_mut)
 }
@@ -166,6 +167,14 @@ fn criteria_of_mut(step: &mut Map<String, Value>) -> Option<&mut Vec<Value>> {
     criteria.get_mut(CRITERIA)?.as_array_mut()
 }
 
+/// The criteria of a step, to change them.
+pub fn criteria_of_step_mut(
+    step: &mut Map<String, Value>,
+) -> impl Iterator<Item = &mut Map<String, Value>> {
+    let criteria = criteria_of_mut(step).into_iter().flatten();
+    criteria.filter_map(unwrap_value_obj_mut)
+}
+
 /// The criteria of every step in a monitor's steps.
 pub(crate) fn criteria_in(steps: &Value) -> impl Iterator<Item = &Map<String, Value>> {
     let criteria = steps_in(steps).filter_map(criteria_of).flatten();
@@ -173,8 +182,7 @@ pub(crate) fn criteria_in(steps: &Value) -> impl Iterator<Item = &Map<String, Va
 }
 
 pub(crate) fn criteria_in_mut(steps: &mut Value) -> impl Iterator<Item = &mut Map<String, Value>> {
-    let criteria = steps_in_mut(steps).filter_map(criteria_of_mut).flatten();
-    criteria.filter_map(unwrap_value_obj_mut)
+    steps_in_mut(steps).flat_map(criteria_of_step_mut)
 }
 
 pub(crate) fn read_object_id(val: Option<&Value>) -> Option<String> {

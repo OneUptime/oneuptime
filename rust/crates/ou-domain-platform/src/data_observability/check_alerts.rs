@@ -12,11 +12,14 @@
 //! unusually high or low for the hour of the week, or above or below a threshold. The window
 //! holds one run: the last value decides, and the alert holds until a run reads a healthy one.
 
+use crate::data_observability::check_condition::{describe_condition, Comparison};
 use crate::data_observability::check_rules::DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES;
-use crate::data_observability::js::{clamp_utf16, json_number};
+use crate::data_observability::js::clamp_utf16;
+use crate::data_observability::record_monitor::{
+    left_as_it_is, LiveMonitor, MonitorTexts, RecordSays, ANY_CONDITION,
+};
 use ou_db_pg::data_check_health::refresh_checks;
-use ou_db_pg::{find_table, CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
-use ou_sandbox::js::value::number_to_js_string;
+use ou_db_pg::{find_table, CreateBy, DbError, DeleteBy, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -33,9 +36,6 @@ pub const DATA_CHECK_METRIC_NAME: &str = "oneuptime.data.check.value";
 /// `DataCheckAttribute.CheckId` and `.Segment`.
 const CHECK_ID_ATTRIBUTE: &str = "oneuptime.data.check.id";
 const SEGMENT_ATTRIBUTE: &str = "oneuptime.data.check.segment";
-
-/// `Number.MIN_SAFE_INTEGER`: the learned criteria's recovery holds for any value.
-const MIN_SAFE_INTEGER: i64 = -9_007_199_254_740_991;
 
 /// `getNumbersTakenNameData`: the monitor's name is OneUptime's pick, numbered where it is taken.
 const NUMBERS_TAKEN_NAME_KEY: &str = "numbersTakenName";
@@ -64,8 +64,6 @@ pub struct DataCheckMonitorStepArgs<'a> {
     pub condition: &'a str,
     pub threshold: Option<f64>,
     pub interval_in_minutes: i64,
-    pub seed: &'a ProjectSeed,
-    pub monitor_name: &'a str,
 }
 
 /// `getDataCheckRollingTime`: a window that holds the check's last run whatever its interval.
@@ -81,107 +79,84 @@ pub fn data_check_rolling_time(interval_in_minutes: i64) -> &'static str {
     }
 }
 
-const ANOMALOUSLY_HIGH: &str = "Anomalously High";
-const ANOMALOUSLY_LOW: &str = "Anomalously Low";
-const GREATER_THAN: &str = "Greater Than";
-const LESS_THAN: &str = "Less Than";
-const GREATER_THAN_OR_EQUAL_TO: &str = "Greater Than Or Equal To";
-const LESS_THAN_OR_EQUAL_TO: &str = "Less Than Or Equal To";
-
-fn filter_type_of(condition: &str) -> &'static str {
-    match condition {
-        "Unusually High" => ANOMALOUSLY_HIGH,
-        "Unusually Low" => ANOMALOUSLY_LOW,
-        "Below" => LESS_THAN,
-        _ => GREATER_THAN,
-    }
-}
-
-/// `getRecoveryFilterType`, of the two comparisons a threshold check makes.
-fn recovery_filter_type(filter_type: &str) -> &'static str {
-    match filter_type {
-        LESS_THAN => GREATER_THAN_OR_EQUAL_TO,
-        _ => LESS_THAN_OR_EQUAL_TO,
-    }
-}
-
-/// JavaScript's `${threshold}` of a threshold that may be missing.
-fn threshold_text(threshold: Option<f64>) -> String {
-    threshold.map_or_else(|| "null".to_string(), number_to_js_string)
-}
-
-fn describe_condition(condition: &str, threshold: Option<f64>) -> String {
-    match condition {
-        "Unusually High" => "is unusually high for this hour of the week".to_string(),
-        "Unusually Low" => "is unusually low for this hour of the week".to_string(),
-        "Below" => format!("is below {}", threshold_text(threshold)),
-        _ => format!("is above {}", threshold_text(threshold)),
-    }
-}
-
 fn object_id(id: &str) -> Value {
     json!({ "_type": "ObjectID", "value": id })
 }
 
 /// One comparison of the criteria (`buildFilters`, of the primary comparison only).
-fn filter(filter_type: &str, aggregation: &str, value: Value, is_learned: bool) -> Value {
-    let mut options = Map::new();
-    options.insert("metricAggregationType".into(), json!(aggregation));
-    options.insert("metricAlias".into(), json!(METRIC_ALIAS));
-    if is_learned {
-        options.insert(
-            "anomalyDetection".into(),
-            json!({ "sensitivity": "Medium" }),
-        );
+fn filter(comparison: Comparison, aggregation: &str) -> Value {
+    let mut filter = Map::from_iter([
+        ("checkOn".to_string(), json!("Metric Value")),
+        (
+            "metricMonitorOptions".to_string(),
+            json!({ "metricAggregationType": aggregation, "metricAlias": METRIC_ALIAS }),
+        ),
+    ]);
+    comparison.put_in(&mut filter);
+    Value::Object(filter)
+}
+
+/// What the monitor of a check says, of the words for its condition.
+fn data_check_texts(check_name: &str, table_key: &str, described: &str) -> MonitorTexts {
+    MonitorTexts {
+        query_title: check_name.to_string(),
+        query_description: check_name.to_string(),
+        legend: check_name.to_string(),
+        incident_title: format!("[Data] {check_name} - {table_key}"),
+        incident_description: format!(
+            "\"{check_name}\" on {table_key} {described}. See the check on the table's Checks tab in Data Observability."
+        ),
+        criteria_name: format!("{check_name} {described}"),
+        criteria_description: format!("Triggers when the check's last value {described}."),
     }
-    json!({
-        "checkOn": "Metric Value",
-        "filterType": filter_type,
-        "metricMonitorOptions": Value::Object(options),
-        "value": value,
-    })
+}
+
+/// What a check says of its monitor.
+pub(super) fn check_says<'a>(args: &DataCheckMonitorStepArgs<'a>) -> RecordSays<'a> {
+    let (check_name, table_key) = (args.check_name, args.table_key);
+    let described = describe_condition(args.condition, args.threshold);
+    RecordSays {
+        metric_name: DATA_CHECK_METRIC_NAME,
+        attribute: (CHECK_ID_ATTRIBUTE, args.check_id),
+        rolling_time: Some(data_check_rolling_time(args.interval_in_minutes)),
+        condition: Some(Comparison::of_condition(args.condition, args.threshold)),
+        texts: data_check_texts(check_name, table_key, &described),
+        texts_for: Box::new(move |name| data_check_texts(name, table_key, ANY_CONDITION)),
+    }
 }
 
 /// `buildDataCheckMonitorStep`, as `MonitorSteps` writes it: the step of the check's monitor,
 /// with the ids `new_id` makes.
 pub fn build_data_check_monitor_steps(
     args: &DataCheckMonitorStepArgs<'_>,
+    seed: &ProjectSeed,
     mut new_id: impl FnMut() -> String,
 ) -> Value {
     let step_id = new_id();
-    let filter_type = filter_type_of(args.condition);
-    let is_learned = filter_type == ANOMALOUSLY_HIGH || filter_type == ANOMALOUSLY_LOW;
-    let threshold = if is_learned {
-        0.0
-    } else {
-        args.threshold.filter(|t| !t.is_nan()).unwrap_or(0.0)
-    };
+    let condition = Comparison::of_condition(args.condition, args.threshold);
     let described = describe_condition(args.condition, args.threshold);
-    let description = format!("\"{}\" on {} {described}.", args.check_name, args.table_key);
-    let title = format!("[Data] {} - {}", args.check_name, args.table_key);
-    let incident_description =
-        format!("{description} See the check on the table's Checks tab in Data Observability.");
+    let texts = data_check_texts(args.check_name, args.table_key, &described);
 
     let unhealthy_id = new_id();
     let incident_id = new_id();
     let alert_id = new_id();
     let unhealthy = json!({
         "id": unhealthy_id,
-        "monitorStatusId": args.seed.offline_monitor_status_id,
+        "monitorStatusId": seed.offline_monitor_status_id,
         "filterCondition": "Any",
-        "filters": [filter(filter_type, "Any Value", json_number(threshold), is_learned)],
+        "filters": [filter(condition, "Any Value")],
         "incidents": [{
-            "title": title,
-            "description": incident_description,
-            "incidentSeverityId": object_id(&args.seed.incident_severity_id),
+            "title": texts.incident_title,
+            "description": texts.incident_description,
+            "incidentSeverityId": object_id(&seed.incident_severity_id),
             "autoResolveIncident": true,
             "id": incident_id,
             "onCallPolicyIds": [],
         }],
         "alerts": [{
-            "title": title,
-            "description": incident_description,
-            "alertSeverityId": object_id(&args.seed.alert_severity_id),
+            "title": texts.incident_title,
+            "description": texts.incident_description,
+            "alertSeverityId": object_id(&seed.alert_severity_id),
             "autoResolveAlert": true,
             "id": alert_id,
             "onCallPolicyIds": [],
@@ -189,19 +164,14 @@ pub fn build_data_check_monitor_steps(
         "createAlerts": true,
         "changeMonitorStatus": true,
         "createIncidents": true,
-        "name": format!("{} {described}", args.check_name),
-        "description": format!("Triggers when the check's last value {described}."),
+        "name": texts.criteria_name,
+        "description": texts.criteria_description,
     });
-    let (recovery_type, recovery_value) = if is_learned {
-        (GREATER_THAN_OR_EQUAL_TO, json!(MIN_SAFE_INTEGER))
-    } else {
-        (recovery_filter_type(filter_type), json_number(threshold))
-    };
     let healthy = json!({
         "id": new_id(),
-        "monitorStatusId": args.seed.online_monitor_status_id,
+        "monitorStatusId": seed.online_monitor_status_id,
         "filterCondition": "Any",
-        "filters": [filter(recovery_type, "All Values", recovery_value, false)],
+        "filters": [filter(condition.recovery(), "All Values")],
         "incidents": [],
         "alerts": [],
         "createAlerts": false,
@@ -232,9 +202,9 @@ pub fn build_data_check_monitor_steps(
                     "queryConfigs": [{
                         "metricAliasData": {
                             "metricVariable": METRIC_ALIAS,
-                            "title": args.check_name,
-                            "description": args.check_name,
-                            "legend": args.check_name,
+                            "title": texts.query_title,
+                            "description": texts.query_description,
+                            "legend": texts.legend,
                             "legendUnit": "",
                         },
                         "metricQueryData": {
@@ -257,7 +227,7 @@ pub fn build_data_check_monitor_steps(
         "_type": "MonitorSteps",
         "value": {
             "monitorStepsInstanceArray": [step],
-            "defaultMonitorStatusId": args.seed.online_monitor_status_id,
+            "defaultMonitorStatusId": seed.online_monitor_status_id,
         },
     })
 }
@@ -305,26 +275,6 @@ async fn read_check(
         alert_threshold: row.try_get("alertThreshold").map_err(db)?,
         monitor_id: row.try_get("monitorId").map_err(db)?,
     }))
-}
-
-/// The check's monitor, unless someone deleted it on the Monitors page.
-async fn read_live_monitor_id(
-    pool: &PgPool,
-    project_id: Uuid,
-    monitor_id: Option<Uuid>,
-) -> Result<Option<Uuid>, DbError> {
-    let Some(monitor_id) = monitor_id else {
-        return Ok(None);
-    };
-    sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT "_id" FROM "Monitor"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db)
 }
 
 async fn read_table_key(
@@ -440,7 +390,8 @@ fn monitor_table() -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> 
 }
 
 /// `DataCheckAlerts.sync`: the check's monitor made, changed or removed to match what the check
-/// says of its alert, as `props`; the monitor it has after.
+/// says of its alert, as `props`; the monitor it has after. What people chose in the monitor
+/// stays (`record_monitor`).
 pub async fn sync_data_check_alert(
     service: &PgService,
     pool: &PgPool,
@@ -451,19 +402,19 @@ pub async fn sync_data_check_alert(
     let Some(check) = read_check(pool, project_id, check_id).await? else {
         return Err(DbError::BadData(CHECK_NOT_FOUND_MESSAGE.to_string()));
     };
-    let live_monitor_id = read_live_monitor_id(pool, project_id, check.monitor_id).await?;
+    let live_monitor = LiveMonitor::read(pool, project_id, check.monitor_id).await?;
 
     // A check turned off keeps its monitor: it writes no value, so the monitor goes quiet, and
     // turning it back on brings its alert back.
     if check.is_enabled == Some(false) {
-        return Ok(live_monitor_id);
+        return Ok(live_monitor.map(|monitor| monitor.id));
     }
 
     let condition = check.alert_condition.as_deref().filter(|c| !c.is_empty());
     let Some(condition) = condition else {
-        if let Some(monitor_id) = live_monitor_id {
+        if let Some(monitor) = live_monitor {
             let query = Map::from_iter([
-                ("_id".to_string(), Value::String(monitor_id.to_string())),
+                ("_id".to_string(), Value::String(monitor.id.to_string())),
                 (
                     "projectId".to_string(),
                     Value::String(project_id.to_string()),
@@ -478,7 +429,6 @@ pub async fn sync_data_check_alert(
     };
 
     let table_key = read_table_key(pool, project_id, check.data_asset_id).await?;
-    let seed = read_project_seed(pool, project_id).await?;
     let check_name = check
         .name
         .clone()
@@ -490,36 +440,28 @@ pub async fn sync_data_check_alert(
     )
     .into_owned();
     let check_id_text = check_id.to_string();
-    let steps = build_data_check_monitor_steps(
-        &DataCheckMonitorStepArgs {
-            check_id: &check_id_text,
-            check_name: &check_name,
-            table_key: &table_key,
-            condition,
-            threshold: check.alert_threshold,
-            interval_in_minutes: check
-                .interval_in_minutes
-                .map(i64::from)
-                .filter(|minutes| *minutes != 0)
-                .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES),
-            seed: &seed,
-            monitor_name: &monitor_name,
-        },
-        || Uuid::new_v4().to_string(),
-    );
-
-    if let Some(monitor_id) = live_monitor_id {
-        let data = Map::from_iter([
-            ("name".to_string(), Value::String(monitor_name)),
-            ("monitorSteps".to_string(), steps),
-        ]);
-        let mut update_by = UpdateBy::by_id(monitor_id, data, props.clone());
-        // A name OneUptime picked: numbered, not refused, if it is taken.
-        update_by.misc_data_props = numbers_taken_name();
-        service.update_by(monitor_table()?, update_by).await?;
-        return Ok(Some(monitor_id));
+    let args = DataCheckMonitorStepArgs {
+        check_id: &check_id_text,
+        check_name: &check_name,
+        table_key: &table_key,
+        condition,
+        threshold: check.alert_threshold,
+        interval_in_minutes: check
+            .interval_in_minutes
+            .map(i64::from)
+            .filter(|minutes| *minutes != 0)
+            .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES),
+    };
+    if let Some(monitor) = live_monitor {
+        let says = check_says(&args);
+        if !monitor.follow(service, &monitor_name, &says, props).await? {
+            return Err(left_as_it_is("check"));
+        }
+        return Ok(Some(monitor.id));
     }
 
+    let seed = read_project_seed(pool, project_id).await?;
+    let steps = build_data_check_monitor_steps(&args, &seed, || Uuid::new_v4().to_string());
     let description = format!(
         "Alerts on the data check \"{}\" of {table_key}, from Data Observability.",
         check.name.unwrap_or_default()
@@ -564,7 +506,6 @@ mod tests {
     }
 
     fn steps(condition: &str, threshold: Option<f64>, interval: i64) -> Value {
-        let seed = seed();
         let mut next = 0;
         build_data_check_monitor_steps(
             &DataCheckMonitorStepArgs {
@@ -574,9 +515,8 @@ mod tests {
                 condition,
                 threshold,
                 interval_in_minutes: interval,
-                seed: &seed,
-                monitor_name: "Orders have a total - public.orders",
             },
+            &seed(),
             || {
                 next += 1;
                 format!("id-{next}")
@@ -704,7 +644,10 @@ mod tests {
             healthy["filters"][0]["filterType"],
             "Greater Than Or Equal To"
         );
-        assert_eq!(healthy["filters"][0]["value"], json!(MIN_SAFE_INTEGER));
+        assert_eq!(
+            healthy["filters"][0]["value"],
+            json!(-9_007_199_254_740_991_i64)
+        );
         let high = steps("Unusually High", None, 15);
         let high_step = &high["value"]["monitorStepsInstanceArray"][0]["value"];
         assert_eq!(high_step["metricMonitor"]["rollingTime"], "Past 30 Minutes");
@@ -730,6 +673,5 @@ mod tests {
             below_criteria[0]["value"]["name"],
             "Orders have a total is below 2"
         );
-        assert_eq!(describe_condition("Above", None), "is above null");
     }
 }

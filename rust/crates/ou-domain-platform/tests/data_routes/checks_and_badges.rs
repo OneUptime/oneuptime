@@ -603,7 +603,14 @@ checks:
         vec![json!({ "c": 1 })]
     );
 
-    // Update threshold again -> updates existing live Monitor in place.
+    // Update threshold again -> updates existing live Monitor in place, and keeps what people
+    // chose in it.
+    let row = platform
+        .read(r#"SELECT "_id"::text AS "check", "monitorId"::text AS "monitor" FROM "DataCheck" WHERE "name" = 'Orders Row Count' AND "deletedAt" IS NULL"#)
+        .await?;
+    let orders_check = row[0]["check"].as_str().unwrap_or_default();
+    let monitor = row[0]["monitor"].as_str().unwrap_or_default();
+    let policy = platform.choose_in_monitor(monitor).await?;
     let manifest_v3 = "\
 checks:
   - name: Orders Row Count
@@ -625,6 +632,38 @@ checks:
             .await?,
         vec![json!({ "c": 1 })]
     );
+
+    let made = platform.chosen_in_monitor(monitor, policy).await?;
+    assert_eq!(made["name"], "Orders Row Count is above 100");
+    assert_eq!(made["filters"][0]["filterType"], "Greater Than");
+    assert_eq!(made["filters"][0]["value"], 100);
+
+    // The same when the check is saved in the Dashboard, which asks for its alert afterwards.
+    platform
+        .run(&[&format!(
+            r#"UPDATE "DataCheck" SET "alertThreshold" = 200 WHERE "_id" = '{orders_check}'"#
+        )])
+        .await?;
+    let path = format!("/checks/{orders_check}/alert");
+    let saved = platform.ask(&ada, &path, json!({})).await?;
+    assert_eq!(saved, json!({ "monitorId": monitor }));
+    let made = platform.chosen_in_monitor(monitor, policy).await?;
+    assert_eq!(made["filters"][0]["value"], 200);
+
+    // Somebody has taken the check's condition out of the monitor: it is left as it is, and the
+    // person who saves the check is told.
+    let mut rebuilt = platform.steps_of(monitor).await?;
+    let criteria = rebuilt
+        .pointer_mut("/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray")
+        .ok_or("the monitor has no criteria")?;
+    criteria[1]["value"]["filters"] = json!([]);
+    platform.save_steps(monitor, &rebuilt).await?;
+    let left = "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.";
+    assert_eq!(
+        platform.post(&ada, &path, json!({})).await?,
+        (StatusCode::BAD_REQUEST, refused(left))
+    );
+    assert_eq!(platform.steps_of(monitor).await?, rebuilt);
 
     // Disable check -> keeps its existing Monitor.
     let manifest_v4 = "\
