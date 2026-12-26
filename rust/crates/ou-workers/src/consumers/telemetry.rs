@@ -118,16 +118,17 @@ impl TelemetryPipelineDeps {
             Arc::clone(&clock),
         ));
         let pipeline_config: Arc<dyn PipelineConfigProvider> = Arc::new(
-            PgPipelineConfigProvider::new(deps.pool.clone(), versions, clock),
+            PgPipelineConfigProvider::new(deps.pool.clone(), Arc::clone(&versions), clock),
         );
         let service_cache: Arc<dyn CacheBackend> =
             cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
-        let service_resolver = Arc::new(TelemetryServiceResolver::new(
+        let service_resolver = TelemetryServiceResolver::new(
             Arc::new(
                 PgTelemetryServiceStore::new(deps.pool.clone()).with_valkey(deps.valkey.clone()),
             ),
             service_cache,
-        ));
+        );
+        let service_resolver = Arc::new(service_resolver.with_names_told_by(versions));
         let encryption_secret = deps
             .env
             .get_non_empty("ENCRYPTION_SECRET")

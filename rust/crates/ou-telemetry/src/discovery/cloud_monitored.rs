@@ -676,11 +676,15 @@ impl TelemetryServiceResolver {
         let Some(pool) = self.pg_pool() else {
             return;
         };
+        if resources.is_empty() {
+            return;
+        }
+        let names = self.names_of(project_id, "CloudResource").await;
         let total = resources.by_identity.len();
         let mut lookups = 0;
         let mut failures = Vec::new();
         for resource in resources.by_identity.into_values() {
-            let memo_key = format!("{project_id}:{}", resource.identifier());
+            let memo_key = format!("{names}:{}", resource.identifier());
             let remembered = self.monitored_resource_ids.get(&memo_key).await;
             let id = match remembered.ok().flatten() {
                 Some(id) if id.is_empty() => continue,
@@ -707,11 +711,12 @@ impl TelemetryServiceResolver {
                     id
                 }
             };
-            if self
+            let is_due = self
                 .claim_maintenance_fence("cloud-monitored-resource", &id, None)
-                .await
-            {
-                record_sighting(pool, &id, &resource).await;
+                .await;
+            if is_due && !record_sighting(pool, &id, &resource).await {
+                // It may be gone: the next request looks for it again.
+                let _ = self.monitored_resource_ids.delete(&memo_key).await;
             }
         }
         if let Some(first) = failures.first() {
@@ -725,8 +730,9 @@ impl TelemetryServiceResolver {
 
 /// `recordMonitoredResourceSighting`: the row `id` of `resource` is seen now, with what its
 /// cloud's monitoring says of it - its provider ID only where it is the cloud's own, so a row
-/// a listing gave its ARN never goes back to a stand-in. Its name is never touched.
-pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResource) {
+/// a listing gave its ARN never goes back to a stand-in. Its name is never touched. `false` when
+/// there was no such row to write, or another writer held it.
+pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResource) -> bool {
     let mut columns = resource.columns();
     if resource.has_its_own_id() {
         columns.push((
@@ -738,7 +744,7 @@ pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResour
         .into_iter()
         .map(|(column, value)| (column, Some(value)))
         .collect();
-    heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, id, &said).await;
+    heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, id, &said).await
 }
 
 /// What a cloud connection's inventory knows of a resource beyond its metrics
@@ -1043,7 +1049,10 @@ mod tests {
     use super::*;
     use crate::otlp_codec::ScalarEntityKeys;
     use crate::service_resolution::PgTelemetryServiceStore;
+    use crate::telemetry_config::TelemetryConfigVersions;
+    use crate::ttl_cache::ManualClock;
     use ou_cache::LocalCacheBackend;
+    use ou_db_pg::written_rows::{RowsWritten, WrittenRowsListener};
     use std::sync::Arc;
 
     fn metric_row(name: &str, attributes: Attributes) -> MetricItemV3 {
@@ -1222,11 +1231,40 @@ mod tests {
         assert!(collector.is_empty());
         collector.observe(&metric_row("Percentage CPU", attributes.clone()));
         assert!(!collector.is_empty());
+        let shared = Arc::new(LocalCacheBackend::new(64));
+        let versions = TelemetryConfigVersions::new(Some(shared.clone()), None, ManualClock::new());
+        let versions = Arc::new(versions);
         let resolver = TelemetryServiceResolver::new(
             Arc::new(PgTelemetryServiceStore::new(pool.clone())),
-            Arc::new(LocalCacheBackend::new(64)),
-        );
+            shared,
+        )
+        .with_names_told_by(Arc::clone(&versions));
         resolver.keep_monitored_resources(project, collector).await;
+        // Somebody deletes the machine while it is still read: the next request adds it back.
+        let deleted = sqlx::query(r#"DELETE FROM "CloudResource" WHERE "_id" = $1"#)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(deleted.rows_affected(), 1);
+        let told = RowsWritten {
+            table_name: "CloudResource",
+            project_ids: vec![project.to_string()],
+            columns: Vec::new(),
+            are_deleted: true,
+        };
+        versions.rows_written(told).await;
+        let mut again = MonitoredResources::default();
+        again.observe(&metric_row("Percentage CPU", attributes.clone()));
+        resolver.keep_monitored_resources(project, again).await;
+        let added = find_or_create(&pool, project, &resource).await?;
+        assert!(added.is_some_and(|added| added != id));
+        let machines: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "CloudResource" WHERE "resourceIdentifier" = $1"#,
+        )
+        .bind(resource.identifier())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(machines, 1);
         // Bad project id exercises error logging without panicking.
         let mut bad_collector = MonitoredResources::default();
         bad_collector.observe(&metric_row("Percentage CPU", attributes));

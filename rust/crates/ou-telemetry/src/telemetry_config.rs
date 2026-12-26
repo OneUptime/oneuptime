@@ -7,7 +7,8 @@
 //!   (`<kind>:*`), and each project a version of each kind, all in Valkey under
 //!   Node's keys (#12534). Every write of the tables a kind is read from
 //!   ([`TelemetryConfigKind::tables`]) moves them once it is committed
-//!   ([`announce_writes`]), so the next batch goes by it.
+//!   ([`announce_writes`]), so the next batch goes by it. So does deleting or
+//!   renaming a service or another resource that telemetry is filed under.
 //! - [`ProjectSet`] and [`ConfiguredProjects`] (`ProjectSet.ts`,
 //!   `ConfiguredProjects.ts`): which projects have an enabled row of a kind, so
 //!   a project with none is never read (#12281).
@@ -19,7 +20,10 @@
 //!   configuration cannot be read goes without it, or is held back for it,
 //!   and says so once a minute (#12281, #12550).
 
-use crate::cache_generations::{is_shared_generation, new_generation_token, CacheGenerations};
+use crate::cache_generations::{
+    is_shared_generation, last_said, new_generation_token, CacheGenerations, DEFAULT_GENERATION,
+};
+use crate::service_resolution::{finds_rows_by, named_tables, SERVICE_TABLE};
 use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
 use futures::future::{BoxFuture, FutureExt, Shared};
@@ -95,12 +99,6 @@ pub enum TelemetryConfigKind {
 /// and when it last did. A write of these alone changes no configuration
 /// (`COLUMNS_INGEST_NEVER_READS`).
 const COLUMNS_INGEST_NEVER_READS: [&str; 2] = ["droppedCount", "lastDroppedAt"];
-
-/// The services' table: a scrub rule for one service goes by the name of the service's telemetry
-/// too, and passes from a service that was deleted to the one that has that name next (#20395).
-const SERVICE_TABLE: &str = "Service";
-/// Where a service has that name.
-const SERVICE_NAME_COLUMNS: [&str; 2] = ["telemetryServiceName", "name"];
 
 impl TelemetryConfigKind {
     /// Every kind.
@@ -342,6 +340,37 @@ impl TelemetryConfigVersions {
         self.bump(every_project_key(kind)).await;
     }
 
+    /// Which generation of the names of `table`'s rows in `project_id` this is, for what is
+    /// remembered of the service or other resource a name stands for: another one begins when a
+    /// row is deleted or gets another name, on any server. Empty before the first; the last one
+    /// known while Valkey does not answer.
+    pub async fn names_generation(&self, table: &str, project_id: &str) -> String {
+        let unchanged = format!("{DEFAULT_GENERATION}.{DEFAULT_GENERATION}");
+        let mut generations = Vec::new();
+        for key in [
+            names_key(table, project_id),
+            names_key(table, EVERY_PROJECT),
+        ] {
+            let generation = self.generations.get(&key).await;
+            let generation = last_said(&generation);
+            if generation != unchanged {
+                generations.push(generation.to_string());
+            }
+        }
+        generations.join("/")
+    }
+
+    /// Says that rows of `table` in `project_ids` were deleted or got another name: in every
+    /// project, when it is not known in which.
+    async fn names_changed(&self, table: &str, project_ids: &[String]) {
+        if project_ids.is_empty() {
+            self.bump(names_key(table, EVERY_PROJECT)).await;
+        }
+        for project_id in project_ids {
+            self.bump(names_key(table, project_id)).await;
+        }
+    }
+
     /// Whether a change Valkey did not take still waits to be told it again.
     pub fn has_pending_resend(&self) -> bool {
         !self.resends.lock().is_empty()
@@ -392,9 +421,16 @@ impl TelemetryConfigVersions {
 impl WrittenRowsListener for TelemetryConfigVersions {
     async fn rows_written(&self, written: RowsWritten<'_>) {
         let writes_all = written.columns.is_empty();
-        if written.table_name == SERVICE_TABLE {
-            let mut columns = written.columns.iter();
-            if writes_all || columns.any(|column| SERVICE_NAME_COLUMNS.contains(column)) {
+        let table = written.table_name;
+        let mut columns = written.columns.iter();
+        let is_renamed = columns.any(|column| finds_rows_by(table, column));
+        if is_renamed || (written.are_deleted && named_tables().any(|named| named == table)) {
+            self.names_changed(table, &written.project_ids).await;
+        }
+        if table == SERVICE_TABLE {
+            // A scrub rule for one service goes by the name of the service's telemetry too, and
+            // passes from a service that was deleted to the one that has that name next (#20395).
+            if writes_all || is_renamed {
                 for kind in [
                     TelemetryConfigKind::LogScrubRules,
                     TelemetryConfigKind::TraceScrubRules,
@@ -404,7 +440,7 @@ impl WrittenRowsListener for TelemetryConfigVersions {
             }
             return;
         }
-        let Some(kind) = TelemetryConfigKind::of_table(written.table_name) else {
+        let Some(kind) = TelemetryConfigKind::of_table(table) else {
             return;
         };
         let is_only_counted = !writes_all
@@ -416,15 +452,15 @@ impl WrittenRowsListener for TelemetryConfigVersions {
 }
 
 /// Has `versions` told of every write of the tables ingest reads configuration from, and of the
-/// services, by any service `registry` is handed to.
+/// services and other resources telemetry is filed under, by any service `registry` is handed to.
 pub fn announce_writes(
     registry: &mut PgHookRegistry,
     versions: &Arc<TelemetryConfigVersions>,
 ) -> Result<(), HookRegistryError> {
     let tables = TelemetryConfigKind::ALL
         .iter()
-        .flat_map(|kind| kind.tables());
-    for table in tables.chain([&SERVICE_TABLE]) {
+        .flat_map(|kind| kind.tables().iter().copied());
+    for table in tables.chain(named_tables()) {
         let listener = Arc::clone(versions) as Arc<dyn WrittenRowsListener>;
         registry.tell_of_writes(table, listener)?;
     }
@@ -440,9 +476,17 @@ pub const RESEND_AFTER: [Duration; 4] = [
     Duration::from_secs(5 * 60),
 ];
 
+/// What stands for every project in the key of a generation.
+const EVERY_PROJECT: &str = "*";
+
+/// The key of the generation of the names of `table`'s rows in `project_id`.
+fn names_key(table: &str, project_id: &str) -> String {
+    format!("names:{table}:{}", project_id.trim().to_lowercase())
+}
+
 /// The key of the generation of every project of `kind`.
 fn every_project_key(kind: TelemetryConfigKind) -> String {
-    format!("{}:*", kind.slug())
+    format!("{}:{EVERY_PROJECT}", kind.slug())
 }
 
 /// The Valkey key of `project_id`'s version of `kind`.

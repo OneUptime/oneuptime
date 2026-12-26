@@ -1082,12 +1082,28 @@ impl PgService {
         tenants: &[String],
         columns: Vec<&str>,
     ) {
+        self.tell_listener(table, tenants, columns, false).await;
+    }
+
+    /// The same, of rows that were deleted.
+    async fn tell_of_deleted_rows(&self, table: &PgTableDescriptor, tenants: &[String]) {
+        self.tell_listener(table, tenants, Vec::new(), true).await;
+    }
+
+    async fn tell_listener(
+        &self,
+        table: &PgTableDescriptor,
+        tenants: &[String],
+        columns: Vec<&str>,
+        are_deleted: bool,
+    ) {
         if let Some(listener) = self.hooks.told_of_writes(table.table_name) {
             listener
                 .rows_written(RowsWritten {
                     table_name: table.table_name,
                     project_ids: tenants.to_vec(),
                     columns,
+                    are_deleted,
                 })
                 .await;
         }

@@ -15,6 +15,8 @@ pub struct RowsWritten<'a> {
     pub project_ids: Vec<String>,
     /// The columns an update wrote; empty for any other write.
     pub columns: Vec<&'a str>,
+    /// Whether the write deleted them.
+    pub are_deleted: bool,
 }
 
 /// What is told of the writes of the tables it is registered for.

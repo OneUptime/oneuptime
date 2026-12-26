@@ -20,6 +20,8 @@ pub struct TelemetryServiceResolver {
     /// What a probe reads of what agents name.
     pub(crate) probe_reads: LocalCacheBackend,
     dashboard_url: DashboardUrl,
+    /// What says that a service or another resource was deleted or renamed.
+    config_versions: Option<Arc<TelemetryConfigVersions>>,
     maintenance_fences: LocalCacheBackend,
     /// The deploys and rollouts the resources it resolves tell of.
     pub(crate) change_detector: ChangeDetector,
@@ -68,6 +70,17 @@ impl ContainerRuntime {
     }
 }
 
+/// What keeping a resource's row found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptRow {
+    /// It was kept in this window already.
+    KeptLately,
+    /// It is kept now.
+    Kept,
+    /// It is gone.
+    Gone,
+}
+
 impl TelemetryServiceResolver {
     /// A resolver over `store`, sharing what it finds with other processes through `shared`.
     pub fn new(store: Arc<dyn TelemetryServiceStore>, shared: Arc<dyn CacheBackend>) -> Self {
@@ -86,6 +99,7 @@ impl TelemetryServiceResolver {
             monitored_resource_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             probe_reads: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             dashboard_url: DashboardUrl::default(),
+            config_versions: None,
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
             stored_stacks: StoredStacks::default(),
         }
@@ -95,6 +109,13 @@ impl TelemetryServiceResolver {
     /// servers, and the next one, know what is a deploy.
     pub fn with_versions_kept_in(mut self, cache: Arc<dyn ServerCache>) -> Self {
         self.change_detector = ChangeDetector::new(cache);
+        self
+    }
+
+    /// The same, hearing from `versions` of the services and other resources that are deleted or
+    /// get another name: which one a name stands for is looked up again.
+    pub fn with_names_told_by(mut self, versions: Arc<TelemetryConfigVersions>) -> Self {
+        self.config_versions = Some(versions);
         self
     }
 
@@ -202,20 +223,28 @@ impl TelemetryServiceResolver {
             else {
                 continue;
             };
-            // What a fence's window holds back for a web or mobile app is each signal's.
-            let subscope = (resource.kind == NonServiceResourceKind::RumApplication)
-                .then(|| signal.config_key());
-            if self
-                .claim_maintenance_fence(
-                    resource.kind.fence_scope(),
+            let mut row = self
+                .keep_resource(
+                    project_id,
+                    &resource,
                     &resolution.service_id,
-                    subscope,
+                    labels,
+                    signal,
                 )
-                .await
-            {
-                let is_there = self
-                    .store
-                    .touch_resource_maintenance(
+                .await;
+            if row == KeptRow::Gone {
+                // Deleted while its id was remembered: looked for as on first contact. A database
+                // is the row that owns its endpoint now, or a new one where one may be made.
+                self.forget_resource(project_id, &resource).await;
+                let Some(again) = self
+                    .resolve_non_service_resource(project_id, &resource)
+                    .await
+                else {
+                    continue;
+                };
+                resolution = again;
+                row = self
+                    .keep_resource(
                         project_id,
                         &resource,
                         &resolution.service_id,
@@ -223,57 +252,26 @@ impl TelemetryServiceResolver {
                         signal,
                     )
                     .await;
-                // A database deleted while its id was remembered is found again, as on first
-                // contact: the row that owns its endpoint now, or a new one where one may be
-                // made.
-                if !is_there && resource.database.is_some() {
-                    self.forget_resource(project_id, &resource).await;
-                    let Some(again) = self
-                        .resolve_non_service_resource(project_id, &resource)
-                        .await
-                    else {
-                        continue;
-                    };
-                    resolution = again;
-                    if self
-                        .claim_maintenance_fence(
-                            resource.kind.fence_scope(),
-                            &resolution.service_id,
-                            None,
-                        )
-                        .await
-                    {
-                        self.store
-                            .touch_resource_maintenance(
-                                project_id,
-                                &resource,
-                                &resolution.service_id,
-                                labels,
-                                signal,
-                            )
-                            .await;
-                    }
-                }
-                if resource.kind == NonServiceResourceKind::Host {
-                    self.link_host_to_proxmox_guest(
-                        project_id,
-                        &resolution.service_id,
-                        &resource.identifier,
-                    )
-                    .await;
-                    let host_id_attribute = resource
-                        .facts
-                        .iter()
-                        .find(|(column, _)| *column == "hostId")
-                        .map(|(_, value)| value.as_str());
-                    self.link_host_to_openstack(
-                        project_id,
-                        &resolution.service_id,
-                        &resource.identifier,
-                        host_id_attribute,
-                    )
-                    .await;
-                }
+            }
+            if row == KeptRow::Kept && resource.kind == NonServiceResourceKind::Host {
+                self.link_host_to_proxmox_guest(
+                    project_id,
+                    &resolution.service_id,
+                    &resource.identifier,
+                )
+                .await;
+                let host_id_attribute = resource
+                    .facts
+                    .iter()
+                    .find(|(column, _)| *column == "hostId")
+                    .map(|(_, value)| value.as_str());
+                self.link_host_to_openstack(
+                    project_id,
+                    &resolution.service_id,
+                    &resource.identifier,
+                    host_id_attribute,
+                )
+                .await;
             }
             if resource.kind == NonServiceResourceKind::DatabaseServer && resource.owns_batch {
                 is_a_database_s = true;
@@ -281,6 +279,37 @@ impl TelemetryServiceResolver {
             kept.push((resource, resolution));
         }
         kept
+    }
+
+    /// Keeps a resource's row, at most once a fence window: that it was seen, what the batch says
+    /// of it, and its labels.
+    async fn keep_resource(
+        &self,
+        project_id: &str,
+        resource: &DiscoveredResource,
+        resource_id: &str,
+        labels: &[String],
+        signal: TelemetryPillar,
+    ) -> KeptRow {
+        // What a fence's window holds back for a web or mobile app is each signal's.
+        let subscope =
+            (resource.kind == NonServiceResourceKind::RumApplication).then(|| signal.config_key());
+        let scope = resource.kind.fence_scope();
+        if !self
+            .claim_maintenance_fence(scope, resource_id, subscope)
+            .await
+        {
+            return KeptRow::KeptLately;
+        }
+        let is_there = self
+            .store
+            .touch_resource_maintenance(project_id, resource, resource_id, labels, signal)
+            .await;
+        if is_there {
+            KeptRow::Kept
+        } else {
+            KeptRow::Gone
+        }
     }
 
     /// The entity a resource's telemetry is filed under, with its retention overrides. Keeps
@@ -452,7 +481,11 @@ impl TelemetryServiceResolver {
         let named = match self.service_name(project_id, attributes, filing).await {
             Some(service_name) => {
                 let service_name = service_name_as_kept(&service_name);
-                match self.resolve_service(project_id, &service_name).await {
+                let facts = discovery::service_facts(attributes);
+                let resolved = self
+                    .resolve_and_keep_service(project_id, &service_name, &facts, &labels)
+                    .await;
+                match resolved {
                     Ok(resolution) => Some((service_name, resolution)),
                     Err(ServiceResolutionError::NotFound(_)) => None,
                     Err(err) => return Err(err),
@@ -461,9 +494,6 @@ impl TelemetryServiceResolver {
             None => None,
         };
         if let Some((service_name, resolution)) = named {
-            let facts = discovery::service_facts(attributes);
-            self.keep_service(project_id, &resolution.service_id, &facts, &labels)
-                .await;
             return Ok(ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
@@ -659,9 +689,30 @@ impl TelemetryServiceResolver {
         Some(name)
     }
 
+    /// What the names of `table`'s rows in `project_id` are remembered by: the project, and which
+    /// generation of them this is once one was deleted or renamed.
+    pub(crate) async fn names_of(&self, project_id: &str, table: &str) -> String {
+        let generation = match &self.config_versions {
+            Some(versions) => versions.names_generation(table, project_id).await,
+            None => String::new(),
+        };
+        if generation.is_empty() {
+            project_id.to_string()
+        } else {
+            format!("{project_id}:{generation}")
+        }
+    }
+
+    /// What a service's row is remembered by: its name, case aside.
+    async fn service_cache_key(&self, project_id: &str, service_name: &str) -> String {
+        let names = self.names_of(project_id, SERVICE_TABLE).await;
+        format!("{names}:{}", same_text(service_name))
+    }
+
     /// What a resource's row is remembered by, in this process and in the shared cache: its
     /// kind and identifier, case aside - but a database's address as its telemetry said it.
-    pub(super) fn resource_cache_keys(
+    async fn resource_cache_keys(
+        &self,
         project_id: &str,
         resource: &DiscoveredResource,
     ) -> (String, String) {
@@ -670,14 +721,15 @@ impl TelemetryServiceResolver {
         } else {
             same_text(&resource.identifier)
         };
-        let key = format!("{project_id}:{}:{identity}", resource.kind.cache_prefix());
+        let names = self.names_of(project_id, resource.kind.table().table).await;
+        let key = format!("{names}:{}:{identity}", resource.kind.cache_prefix());
         let shared_key = format!("{RESOURCE_RESOLUTION_CACHE_NAMESPACE}-{key}");
         (key, shared_key)
     }
 
     /// Forgets the row a resource was remembered by (`DiscoveredResourceIdCache.forget`).
     pub(super) async fn forget_resource(&self, project_id: &str, resource: &DiscoveredResource) {
-        let (key, shared_key) = Self::resource_cache_keys(project_id, resource);
+        let (key, shared_key) = self.resource_cache_keys(project_id, resource).await;
         let _ = self.resource_resolutions.delete(&key).await;
         let _ = self.shared.delete(&shared_key).await;
     }
@@ -687,7 +739,7 @@ impl TelemetryServiceResolver {
         project_id: &str,
         resource: &DiscoveredResource,
     ) -> Option<ServiceResolution> {
-        let (key, shared_key) = Self::resource_cache_keys(project_id, resource);
+        let (key, shared_key) = self.resource_cache_keys(project_id, resource).await;
         if let Some(memoed) = read_resolution(&self.resource_resolutions, &key).await {
             return Some(memoed);
         }
@@ -697,7 +749,7 @@ impl TelemetryServiceResolver {
                 .set(
                     &key,
                     serde_json::to_string(&cached).unwrap_or_default(),
-                    SERVICE_RESOLUTION_CACHE_TTL,
+                    RESOLUTION_MEMO_TTL,
                 )
                 .await;
             return Some(cached);
@@ -720,7 +772,7 @@ impl TelemetryServiceResolver {
                     let json = serde_json::to_string(&resolved).unwrap_or_default();
                     let _ = self
                         .resource_resolutions
-                        .set(&key, json.clone(), SERVICE_RESOLUTION_CACHE_TTL)
+                        .set(&key, json.clone(), RESOLUTION_MEMO_TTL)
                         .await;
                     let _ = self
                         .shared
@@ -830,6 +882,18 @@ impl TelemetryServiceResolver {
         entity_id: &str,
         subscope: Option<&str>,
     ) -> bool {
+        self.claim_fence(scope, entity_id, subscope, MAINTENANCE_FENCE_TTL)
+            .await
+    }
+
+    /// The same, at most once in `window`.
+    async fn claim_fence(
+        &self,
+        scope: &str,
+        entity_id: &str,
+        subscope: Option<&str>,
+        window: Duration,
+    ) -> bool {
         let fence_key = match subscope {
             Some(sub) => format!("otel-maintenance-fence-{scope}:{entity_id}:{sub}"),
             None => format!("otel-maintenance-fence-{scope}:{entity_id}"),
@@ -846,19 +910,18 @@ impl TelemetryServiceResolver {
         }
         // Check shared Valkey fence across replicas so many pods don't each write `lastSeenAt`.
         if self.shared.get(&fence_key).await.ok().flatten().is_some() {
+            // Asked again long before a window is over: another process's began before this
+            // (`MAINTENANCE_FENCE_NEGATIVE_MEMO_TTL_SECONDS`).
             let _ = self
                 .maintenance_fences
-                .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
+                .set(&fence_key, "1".to_string(), window / 10)
                 .await;
             return false;
         }
-        let _ = self
-            .shared
-            .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
-            .await;
+        let _ = self.shared.set(&fence_key, "1".to_string(), window).await;
         let _ = self
             .maintenance_fences
-            .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
+            .set(&fence_key, "1".to_string(), window)
             .await;
         true
     }
@@ -978,40 +1041,72 @@ impl TelemetryServiceResolver {
     /// The project's service named `service_name` for a source that names nothing else (the
     /// syslog a probe forwards), as Node's `telemetryServiceFromName` files one: found or
     /// created ([`Self::resolve_service`], its name cut to what a service's name holds), and
-    /// seen - its `lastSeenAt` moved on - at most once a fence's window.
+    /// seen - its `lastSeenAt` moved on - at most once a minute.
     pub async fn resolve_named_service(
         &self,
         project_id: &str,
         service_name: &str,
     ) -> Result<ServiceResolution, ServiceResolutionError> {
         let name = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH);
-        let resolution = self.resolve_service(project_id, &name).await?;
-        self.keep_service(project_id, &resolution.service_id, &[], &[])
+        self.resolve_and_keep_service(project_id, &name, &[], &[])
+            .await
+    }
+
+    /// The project's service named `service_name` ([`Self::resolve_service`]), kept
+    /// ([`Self::keep_service`]). One that was deleted while its id was remembered is looked for
+    /// again, as on first contact.
+    async fn resolve_and_keep_service(
+        &self,
+        project_id: &str,
+        service_name: &str,
+        facts: &[(&'static str, String)],
+        labels: &[String],
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        let resolution = self.resolve_service(project_id, service_name).await?;
+        if self
+            .keep_service(project_id, &resolution.service_id, facts, labels)
+            .await
+        {
+            return Ok(resolution);
+        }
+        let key = self
+            .service_cache_key(project_id, &service_name_as_kept(service_name))
+            .await;
+        let _ = self.resolutions.delete(&key).await;
+        let _ = self.shared.delete(&shared_resolution_key(&key)).await;
+        let resolution = self.resolve_service(project_id, service_name).await?;
+        self.keep_service(project_id, &resolution.service_id, facts, labels)
             .await;
         Ok(resolution)
     }
 
-    /// Keeps a service's row: that it was seen, what its resource says of it (`facts`) and
-    /// its labels. Each different set of facts has a fence of its own: a new version is
-    /// written with its first batch, and senders that disagree each write once a window, not
-    /// with every batch.
+    /// Keeps a service's row: that it was seen, once a minute, and what its resource says of it
+    /// (`facts`) and its labels, once a fence's window. Each different set of facts has a fence
+    /// of its own: a new version is written with its first batch, and senders that disagree each
+    /// write once a window, not with every batch. `false` when the row is gone.
     async fn keep_service(
         &self,
         project_id: &str,
         service_id: &str,
         facts: &[(&'static str, String)],
         labels: &[String],
-    ) {
+    ) -> bool {
         let said = (!facts.is_empty())
             .then(|| hex::encode(Sha256::digest(format!("{facts:?}").as_bytes())));
-        if self
+        let is_described = self
             .claim_maintenance_fence("service", service_id, said.as_deref())
+            .await;
+        let is_seen = self
+            .claim_fence("service-seen", service_id, None, SERVICE_SEEN_WINDOW)
+            .await;
+        let (facts, labels) = match (is_described, is_seen) {
+            (true, _) => (facts, labels),
+            (false, true) => (&[][..], &[][..]),
+            (false, false) => return true,
+        };
+        self.store
+            .touch_service_maintenance(project_id, service_id, facts, labels)
             .await
-        {
-            self.store
-                .touch_service_maintenance(project_id, service_id, facts, labels)
-                .await;
-        }
     }
 
     /// The project's service named `service_name`, as Node's `findOrCreateTelemetryService`
@@ -1024,7 +1119,7 @@ impl TelemetryServiceResolver {
         service_name: &str,
     ) -> Result<ServiceResolution, ServiceResolutionError> {
         let service_name = service_name_as_kept(service_name);
-        let key = format!("{project_id}:{}", same_text(&service_name));
+        let key = self.service_cache_key(project_id, &service_name).await;
         if let Some(cached) = self.cached_resolution(&key).await {
             return Ok(cached);
         }
@@ -1066,7 +1161,7 @@ impl TelemetryServiceResolver {
             .set(
                 key,
                 serde_json::to_string(&cached).unwrap_or_default(),
-                SERVICE_RESOLUTION_CACHE_TTL,
+                RESOLUTION_MEMO_TTL,
             )
             .await;
         Some(cached)
@@ -1076,7 +1171,7 @@ impl TelemetryServiceResolver {
         let json = serde_json::to_string(resolution).unwrap_or_default();
         let _ = self
             .resolutions
-            .set(key, json.clone(), SERVICE_RESOLUTION_CACHE_TTL)
+            .set(key, json.clone(), RESOLUTION_MEMO_TTL)
             .await;
         let _ = self
             .shared

@@ -450,6 +450,15 @@ pub fn is_shared_generation(generation: &str) -> bool {
     !is_unreachable(shared)
 }
 
+/// `generation` as it was when Valkey last said its shared part. For what stays good while Valkey
+/// does not answer.
+pub(crate) fn last_said(generation: &str) -> &str {
+    let last_seen = generation
+        .strip_prefix(UNREACHABLE_GENERATION)
+        .and_then(|rest| rest.strip_prefix(':'));
+    last_seen.unwrap_or(generation)
+}
+
 fn is_unreachable(shared: &str) -> bool {
     shared == UNREACHABLE_GENERATION || shared.starts_with("unreachable:")
 }

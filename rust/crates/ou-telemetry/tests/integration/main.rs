@@ -59,6 +59,7 @@ mod pipelines;
 mod production_gates;
 mod resource_entities;
 mod resources_as_stored;
+mod resources_deleted_and_renamed;
 mod scrub_custom_patterns;
 mod scrub_json_texts;
 mod scrub_rules_of_keys;

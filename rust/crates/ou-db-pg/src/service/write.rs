@@ -1261,8 +1261,7 @@ impl PgService {
         if affected == 0 {
             return Ok((0, Vec::new(), Vec::new()));
         }
-        self.tell_of_written_rows(table, &record_tenants, Vec::new())
-            .await;
+        self.tell_of_deleted_rows(table, &record_tenants).await;
 
         // In the audit log at once, so that nothing that comes after can leave rows gone that it
         // never saw go (Node's `recordDeleteInAuditLog`).

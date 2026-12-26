@@ -37,6 +37,7 @@ struct Told {
     projects: Vec<String>,
     columns: Vec<String>,
     names: Vec<String>,
+    are_deleted: bool,
 }
 
 fn told(projects: &[&str], columns: &[&str], names: &[&str]) -> Told {
@@ -45,6 +46,7 @@ fn told(projects: &[&str], columns: &[&str], names: &[&str]) -> Told {
         projects: texts(projects),
         columns: texts(columns),
         names: texts(names),
+        are_deleted: false,
     }
 }
 
@@ -77,6 +79,7 @@ impl WrittenRowsListener for Listener {
             names: std::iter::once(written.table_name.to_string())
                 .chain(names)
                 .collect(),
+            are_deleted: written.are_deleted,
         });
     }
 }
@@ -243,6 +246,7 @@ async fn every_write_of_a_table_is_told_once_it_is_committed() -> TestResult {
         .await?;
     let after = listener.take();
     assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().all(|told| told.are_deleted), "{after:?}");
     assert_eq!(after[0].projects, [GLOBEX]);
     assert!(!after[0].names.contains(&"c".to_string()), "{after:?}");
     assert_eq!(after[1].projects, [ACME]);
