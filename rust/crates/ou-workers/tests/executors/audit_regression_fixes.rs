@@ -1823,7 +1823,7 @@ async fn presented_keys_protect_at_rest_encrypts_hashes_and_repairs_poisoned_has
     // Markers recorded in DataMigrations; second run is an instant no-op
     let marker_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DataMigrations"
-           WHERE name IN ('ProtectPresentedKeysAtRest', 'RepairPresentedKeyLookupHashes')
+           WHERE name IN ('ProtectPresentedKeysAtRest', 'RepairPresentedKeyLookupHashesAgain')
              AND executed = TRUE"#,
     )
     .fetch_one(&pool)

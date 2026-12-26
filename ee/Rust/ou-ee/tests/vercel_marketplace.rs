@@ -16,7 +16,7 @@ use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -35,12 +35,12 @@ use ou_base_api::{
     SubscriptionPlan, HEADER_PROJECT_ID,
 };
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PermissionRefresher, PgHookRegistry,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
 };
 use ou_domain_core::billing_projects::ProjectBillingHooks;
 use ou_ee::billing::BillingMailer;
@@ -67,6 +67,15 @@ use ou_ee::vercel_marketplace_sign_in::build_vercel_sign_in_router;
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::PgJobQueue;
 use ou_notifications::slack::SlackClient;
+use ou_telemetry::auth::{
+    authorize_before_body, AuthRefusal, AuthorizedIngest, InMemoryQueueShedder, InMemoryRpmLimiter,
+    TelemetryIngestSurface, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+    HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE,
+};
+use ou_telemetry::ingestion_keys::{
+    BillingDisabled, KeySecrets, PgIngestionKeys, ProjectAdmission,
+};
+use ou_telemetry::ManualClock;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -562,6 +571,62 @@ impl Cloud {
     }
 }
 
+/// One of the installation's servers that take telemetry: it goes by what it read of a key for as
+/// long as its clock says, and hears what other servers changed where `Cloud`'s records tell it.
+struct Ingest {
+    keys: PgIngestionKeys,
+    clock: Arc<ManualClock>,
+}
+
+impl Ingest {
+    fn beside(cloud: &Cloud) -> Self {
+        let clock = ManualClock::new();
+        let admission =
+            ProjectAdmission::new(cloud.pool.clone(), Arc::new(BillingDisabled), clock.clone());
+        let heard_from: Arc<dyn CacheBackend> = cloud.hearers.cache.clone();
+        let keys = PgIngestionKeys::new(
+            cloud.pool.clone(),
+            KeySecrets::new(SECRET, None),
+            Some(heard_from),
+            None,
+            Arc::new(admission),
+            clock.clone(),
+        );
+        Self { keys, clock }
+    }
+
+    /// The project that what is sent with `key` at `now` arrives in, or why it is refused: the
+    /// same for the traces of an OpenTelemetry SDK as for a log drain.
+    async fn takes(&self, key: &str, now: DateTime<Utc>) -> Fallible<Result<String, String>> {
+        let mut headers = HeaderMap::new();
+        headers.insert(HEADER_ONEUPTIME_TOKEN, HeaderValue::from_str(key)?);
+        let (limiter, shedder) = (InMemoryRpmLimiter::new(), InMemoryQueueShedder::new());
+        let send = |to| authorize_before_body(&headers, to, &self.keys, &limiter, &shedder, now);
+        let answer = |taken: Result<AuthorizedIngest, AuthRefusal>| match taken {
+            Ok(taken) => Ok(taken.policy.project_id),
+            Err(refusal) => Err(refusal.message),
+        };
+        let traces = answer(send(TelemetryIngestSurface::OtelTraces).await);
+        let logs = answer(send(TelemetryIngestSurface::VercelLogDrain).await);
+        assert_eq!(traces, logs);
+        Ok(traces)
+    }
+}
+
+/// The value of a resource's secret `name`, as the Vercel projects connected to it get it.
+fn secret(resource: &Value, name: &str) -> Option<String> {
+    let secrets = resource["secrets"].as_array()?;
+    let found = secrets
+        .iter()
+        .find(|secret| secret["name"] == json!(name))?;
+    found["value"].as_str().map(str::to_string)
+}
+
+/// The key a resource's Vercel projects send their telemetry with.
+fn key_of(resource: &Value) -> Fallible<String> {
+    secret(resource, "ONEUPTIME_TELEMETRY_INGESTION_KEY").ok_or_else(|| "a key".into())
+}
+
 /// The first moment of this month.
 fn this_month() -> DateTime<Utc> {
     let now = Utc::now();
@@ -948,14 +1013,7 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
     }
 
     // Its secrets are what any OpenTelemetry SDK reads, and the ingest finds the project by.
-    let secret = |resource: &Value, name: &str| {
-        let secrets = resource["secrets"].as_array().cloned().unwrap_or_default();
-        let found = secrets
-            .into_iter()
-            .find(|secret| secret["name"] == json!(name));
-        found.map(|secret| secret["value"].as_str().unwrap_or_default().to_string())
-    };
-    let key = secret(&resource, "ONEUPTIME_TELEMETRY_INGESTION_KEY").ok_or("a key")?;
+    let key = key_of(&resource)?;
     assert_eq!(
         secret(&resource, "OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
         Some("https://oneuptime.com/otlp")
@@ -968,16 +1026,10 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
         secret(&resource, "OTEL_EXPORTER_OTLP_PROTOCOL").as_deref(),
         Some("http/protobuf")
     );
-    let opens: Option<(Uuid, bool)> = sqlx::query_as(
-        r#"SELECT "projectId", "isEnabled" FROM "TelemetryIngestionKey"
-           WHERE "secretKeyHash" = encode(sha256($1::bytea), 'hex')"#,
-    )
-    .bind(key.as_bytes())
-    .fetch_optional(&pool)
-    .await?;
-    let (opens, is_enabled) = opens.ok_or("the key opens the project")?;
-    assert_eq!(json!(opens), purchase["projectId"]);
-    assert!(is_enabled);
+    let project = purchase["projectId"].as_str().ok_or("a project")?;
+    let its_project: Result<String, String> = Ok(project.to_string());
+    let taken = Ingest::beside(&cloud).takes(&key, Utc::now()).await?;
+    assert_eq!(taken, its_project);
 
     // Sent again for want of an answer, it is the same resource; with another key, another one.
     let again = cloud.add("Acme Shop", "key-1").await?;
@@ -1002,24 +1054,27 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
         .await?;
     assert_eq!(status, StatusCode::OK, "{rotated}");
     assert_eq!(rotated["sync"], json!(true));
-    let new_key = secret(&rotated, "ONEUPTIME_TELEMETRY_INGESTION_KEY").ok_or("a key")?;
+    let new_key = key_of(&rotated)?;
     assert_ne!(new_key, key);
-    let state = |key: String| {
-        sqlx::query_as::<_, (bool, Option<DateTime<Utc>>)>(
-            r#"SELECT "isEnabled", "expiresAt" FROM "TelemetryIngestionKey"
-               WHERE "secretKeyHash" = encode(sha256($1::bytea), 'hex')"#,
-        )
-        .bind(key.into_bytes())
-        .fetch_one(&pool)
-    };
-    let (is_enabled, expires_at) = state(key).await?;
-    let left = expires_at.ok_or("it expires")? - Utc::now();
-    assert!(is_enabled && left > ChronoDuration::minutes(119) && left <= ChronoDuration::hours(2));
+    let ingest = Ingest::beside(&cloud);
+    let minutes_on = |minutes| Utc::now() + ChronoDuration::minutes(minutes);
+    for (sent, at, answer) in [
+        (&new_key, minutes_on(0), its_project.clone()),
+        (&key, minutes_on(119), its_project),
+        (
+            &key,
+            minutes_on(121),
+            Err(EXPIRED_INGESTION_KEY_MESSAGE.to_string()),
+        ),
+    ] {
+        assert_eq!(ingest.takes(sent, at).await?, answer);
+    }
     let (status, _) = cloud
         .call(&adas(), Method::POST, &rotate, json!({}))
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(state(new_key).await?, (false, None));
+    let refused = Ingest::beside(&cloud).takes(&new_key, Utc::now()).await?;
+    assert_eq!(refused, Err(DISABLED_INGESTION_KEY_MESSAGE.to_string()));
 
     // Renamed, its settings changed and moved to another plan, in Vercel: here too.
     let body = json!({ "name": "Acme Store", "billingPlanId": "free",
@@ -1168,6 +1223,121 @@ async fn a_resources_project_starts_as_one_made_in_the_dashboard() -> TestResult
     let known = server.resolver.get_user_global_permissions(ada).await?;
     assert!(known.project_ids.iter().any(|project| project == blog));
     assert_eq!(unlike(blog.parse()?).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A key that has ended is refused by every server about a second later, as one turned off in the
+/// Dashboard is, though each had gone by what it read of it for a while: the old one after new
+/// secrets that leave it no time, the one of a resource that was deleted, and those of a team that
+/// uninstalled OneUptime.
+#[tokio::test]
+async fn a_key_that_has_ended_is_refused_as_soon_as_one_turned_off_in_the_dashboard() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let ingest = Ingest::beside(&cloud);
+    let installation = format!("installations/{INSTALLATION}");
+    let (off, gone) = (
+        DISABLED_INGESTION_KEY_MESSAGE,
+        INVALID_INGESTION_TOKEN_MESSAGE,
+    );
+    for (name, method, path, refusals) in [
+        ("Shop", Method::POST, "/secrets/rotate", [off, off]),
+        ("Blog", Method::DELETE, "", [gone, gone]),
+        // Its project is deleted once Vercel has been answered.
+        ("Docs", Method::DELETE, "the installation", [off, gone]),
+    ] {
+        let resource = cloud.add(name, name).await?;
+        let project = cloud.purchase(&resource).await?["projectId"].clone();
+        let key = key_of(&resource)?;
+        // Read for the first time, then as a key in use, which is remembered for a minute.
+        for later in [Duration::ZERO, Duration::from_secs(2)] {
+            ingest.clock.advance(later);
+            let taken = ingest.takes(&key, Utc::now()).await?;
+            assert_eq!(taken.map(Value::from), Ok(project.clone()));
+        }
+        let path = match path {
+            "the installation" => installation.clone(),
+            path => format!(
+                "{installation}/resources/{}{path}",
+                resource["id"].as_str().ok_or("an ID")?
+            ),
+        };
+        let (status, answer) = cloud.call(&vercels_own(), method, &path, json!({})).await?;
+        assert!(status.is_success(), "{answer}");
+        ingest.clock.advance(Duration::from_millis(1_001));
+        let refused = ingest.takes(&key, Utc::now()).await?.err();
+        let refused = refused.ok_or("it is taken")?;
+        assert!(refusals.contains(&refused.as_str()), "{name}: {refused}");
+    }
+    until(&cloud, "Deleted").await?;
+    Ok(())
+}
+
+/// A project's audit log says which keys were made for its Vercel resource, and what became of
+/// each once there were new secrets, as it does for keys made and changed in the Dashboard.
+#[tokio::test]
+async fn the_audit_log_has_the_keys_of_a_resource() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut cloud = Cloud::new(&pool).await?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let records = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::without_key()
+        },
+    );
+    let (keys, api) = &cloud.vercel_at;
+    let provider = VercelProvider::from_env(
+        pool.clone(),
+        &EnvSource::from_pairs(settings()),
+        Arc::clone(&cloud.semaphore),
+        Arc::new(LocalCacheBackend::new(64)),
+    )
+    .with_vercel_at(keys, api)
+    .with_records(NewProjects {
+        records: Arc::new(records),
+        ..NewProjects::on(pool.clone())
+    });
+    cloud.router = build_vercel_marketplace_router(Arc::new(provider));
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "key-1").await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+    let id = shop["id"].as_str().ok_or("an ID")?;
+    let rotate = format!("installations/{INSTALLATION}/resources/{id}/secrets/rotate");
+    let mut made = vec![cloud.purchase(&shop).await?["details"]["telemetryIngestionKeyId"].clone()];
+    for hours in [2, 0] {
+        let body = json!({ "delayOldSecretsExpirationHours": hours });
+        let (status, answer) = cloud.call(&adas(), Method::POST, &rotate, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        made.push(cloud.purchase(&shop).await?["details"]["telemetryIngestionKeyId"].clone());
+    }
+    let of_a_key = |table: &str| table == "TelemetryIngestionKey";
+    let mut told = audit.events();
+    told.retain(|event| of_a_key(&event.table_name));
+    let keys: Vec<Value> = told.iter().map(|event| json!(event.record_id)).collect();
+    assert_eq!(keys, made);
+    assert!(told
+        .iter()
+        .all(|event| event.operation == "create" && json!(event.tenant_id) == project));
+    let mut changed = audit.updates();
+    changed.retain(|update| of_a_key(&update.event.table_name));
+    let [expires, ended] = &changed[..] else {
+        return Err(format!("{changed:?}").into());
+    };
+    assert_eq!(json!(expires.event.record_id), made[0]);
+    assert!(expires.after["expiresAt"].is_string(), "{expires:?}");
+    assert_eq!(json!(ended.event.record_id), made[1]);
+    assert_eq!(ended.after["isEnabled"], json!(false), "{ended:?}");
+    // The first was made as Ada added the resource, the others for nobody in particular.
+    for (key, by) in made.iter().zip(["User", "System", "System"]) {
+        let named = format!("_id = '{}'", key.as_str().ok_or("a key")?);
+        let key = cloud.row("TelemetryIngestionKey", &named).await?;
+        assert_eq!(key["createdByActorType"], json!(by));
+    }
     Ok(())
 }
 
