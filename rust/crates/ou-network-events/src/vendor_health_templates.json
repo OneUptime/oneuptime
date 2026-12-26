@@ -1,0 +1,2130 @@
+{
+ "templates": [
+  {
+   "id": "host-resources-mib",
+   "oids": [
+    {
+     "oid": "1.3.6.1.2.1.25.3.3.1.2.1",
+     "name": "CPU Load %",
+     "description": "hrProcessorLoad — first processor."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.5.0",
+     "name": "Total RAM (KB)",
+     "description": "memTotalReal — UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.6.0",
+     "name": "Available RAM (KB)",
+     "description": "memAvailReal — UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.10.1.3.1",
+     "name": "Load Average (1 min)",
+     "description": "laLoad.1 — UCD-SNMP-MIB."
+    }
+   ],
+   "tables": [
+    {
+     "key": "cpu_cores",
+     "name": "CPU Cores",
+     "description": "hrProcessorLoad - one row per processor core.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.2.1.25.3.3.1.2",
+       "name": "Load",
+       "description": "hrProcessorLoad - average load over the last minute.",
+       "unit": "%"
+      }
+     ],
+     "maxRows": 128
+    }
+   ]
+  },
+  {
+   "id": "arista-eos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.2.1.25.3.3.1.2.1",
+     "name": "CPU Load %",
+     "description": "hrProcessorLoad — first processor."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.10.1.3.1",
+     "name": "Load Average (1 min)",
+     "description": "laLoad.1 — UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.5.0",
+     "name": "Total RAM (KB)",
+     "description": "memTotalReal — UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.6.0",
+     "name": "Available RAM (KB)",
+     "description": "memAvailReal — UCD-SNMP-MIB."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "brocade-fos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.1588.2.1.1.1.1.7.0",
+     "name": "Switch State",
+     "description": "swOperStatus - 1 online, 2 offline, 3 testing, 4 faulty."
+    },
+    {
+     "oid": "1.3.6.1.4.1.1588.2.1.1.1.1.6.0",
+     "name": "Firmware Version",
+     "description": "swFirmwareVersion - the Fabric OS version running."
+    },
+    {
+     "oid": "1.3.6.1.4.1.1588.2.1.1.1.26.1.0",
+     "name": "CPU %",
+     "description": "swCpuUsage - CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.1588.2.1.1.1.26.6.0",
+     "name": "Memory %",
+     "description": "swMemUsage - memory utilization."
+    }
+   ],
+   "tables": [
+    {
+     "key": "switch_status",
+     "name": "Switch Status",
+     "description": "connUnitTable (FCMGMT-MIB): the switch's own overall status. Needs the FA-MIB turned on.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.3.94.1.6.1.20"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.3.94.1.6.1.6",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "unknown",
+        "2": "unused",
+        "3": "ok",
+        "4": "warning",
+        "5": "failed"
+       },
+       "healthyValues": [
+        "3"
+       ]
+      }
+     ],
+     "maxRows": 8
+    },
+    {
+     "key": "sensors",
+     "name": "Sensors",
+     "description": "swSensorTable: temperature, fan and power supply sensors. A sensor whose slot is empty reads absent.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.1588.2.1.1.1.1.22.1.5"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.1588.2.1.1.1.1.22.1.2",
+       "name": "Type",
+       "valueLabels": {
+        "1": "temperature",
+        "2": "fan",
+        "3": "power supply"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.1588.2.1.1.1.1.22.1.3",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "unknown",
+        "2": "faulty",
+        "3": "below minimum",
+        "4": "nominal",
+        "5": "above maximum",
+        "6": "absent"
+       },
+       "healthyValues": [
+        "4",
+        "6"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.1588.2.1.1.1.1.22.1.4",
+       "name": "Value",
+       "description": "Degrees C for a temperature sensor, RPM for a fan; a power supply reads 1 when it is on.",
+       "noReadingValues": [
+        "-2147483648"
+       ]
+      }
+     ],
+     "maxRows": 64
+    },
+    {
+     "key": "frus",
+     "name": "Field-Replaceable Units",
+     "description": "fruTable (HA-MIB): blades, power supplies, fans and WWN cards, named by the switch's entity names.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.2.1.47.1.1.1.1.7"
+     ],
+     "rowLabelsByIndex": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.1588.2.1.2.1.5.1.1",
+       "name": "Type",
+       "valueLabels": {
+        "1": "other",
+        "2": "unknown",
+        "3": "chassis",
+        "4": "control processor",
+        "5": "other control processor",
+        "6": "switch blade",
+        "7": "WWN card",
+        "8": "power supply",
+        "9": "fan",
+        "10": "core blade",
+        "11": "application blade"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.1588.2.1.2.1.5.1.2",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "other",
+        "2": "unknown",
+        "3": "on",
+        "4": "off",
+        "5": "faulty"
+       },
+       "healthyValues": [
+        "3"
+       ]
+      }
+     ],
+     "maxRows": 64
+    }
+   ]
+  },
+  {
+   "id": "cambium-cnmatrix",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.2076.81.1.68.0",
+     "name": "CPU %",
+     "description": "issSwitchCurrentCpuThreshold - CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2076.81.1.73.0",
+     "name": "RAM %",
+     "description": "issSwitchCurrentRAMUsage - memory utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2076.81.1.75.0",
+     "name": "Flash %",
+     "description": "issSwitchCurrentFlashUsage - flash utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2076.81.1.66.0",
+     "name": "Temperature (C)",
+     "description": "issSwitchCurrentTemperature."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2076.81.1.71.0",
+     "name": "Power Supply (V)",
+     "description": "issSwitchCurrentPowerSupply - supply voltage."
+    }
+   ],
+   "tables": [
+    {
+     "key": "fans",
+     "name": "Fans",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2076.81.13.1.1.2",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "up",
+        "2": "down"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      }
+     ],
+     "maxRows": 16
+    },
+    {
+     "key": "poe_ports",
+     "name": "PoE Ports",
+     "description": "Per-port PoE draw, indexed by group and port.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2076.103.1.3.1.5",
+       "name": "Power",
+       "unit": "mW"
+      },
+      {
+       "oid": "1.3.6.1.4.1.2076.103.1.3.1.3",
+       "name": "Current",
+       "unit": "mA"
+      },
+      {
+       "oid": "1.3.6.1.4.1.2076.103.1.3.1.4",
+       "name": "Voltage",
+       "unit": "dV"
+      }
+     ],
+     "maxRows": 64
+    },
+    {
+     "key": "redundant_power",
+     "name": "Redundant Power Supply",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.17713.24.6.1.1.5",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "ok",
+        "2": "error",
+        "3": "not present"
+       },
+       "healthyValues": [
+        "1",
+        "3"
+       ]
+      }
+     ],
+     "maxRows": 4
+    }
+   ]
+  },
+  {
+   "id": "cambium-wifi-ap",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.17713.22.1.1.1.6.0",
+     "name": "CPU %",
+     "description": "cambiumAPCPUUtilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.17713.22.1.1.1.7.0",
+     "name": "Memory Free",
+     "description": "cambiumAPMemoryFree."
+    },
+    {
+     "oid": "1.3.6.1.4.1.17713.22.1.1.1.14.0",
+     "name": "Wi-Fi Clients",
+     "description": "cambiumAPTotalClients - clients on every radio. Reported as 0 before firmware 6.5.3."
+    },
+    {
+     "oid": "1.3.6.1.4.1.17713.22.1.1.1.12.0",
+     "name": "cnMaestro Connection",
+     "description": "cambiumAPCnmConstaus - the AP's connection to cnMaestro."
+    }
+   ],
+   "tables": [
+    {
+     "key": "wifi_radios",
+     "name": "Wi-Fi Radios",
+     "description": "cambiumRadioTable - one row per radio. Channel, width and noise floor arrive as text and are read as numbers.",
+     "kind": "WifiRadio",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.17713.22.1.2.1.3"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.3",
+       "name": "Band",
+       "role": "Band",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.6",
+       "name": "Channel",
+       "role": "Channel"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.7",
+       "name": "Channel Width",
+       "unit": "MHz",
+       "role": "ChannelWidth"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.8",
+       "name": "TX Power",
+       "unit": "dBm",
+       "role": "TxPower"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.5",
+       "name": "Clients",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.16",
+       "name": "Noise Floor",
+       "unit": "dBm",
+       "role": "NoiseFloor"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.18",
+       "name": "Airtime",
+       "description": "Reported as total/tx/rx/busy; the first number, total airtime, is what is charted.",
+       "unit": "%",
+       "role": "Utilization"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.2.1.13",
+       "name": "State",
+       "role": "Status",
+       "valueType": "Text",
+       "valueLabels": {
+        "ON": "On",
+        "OFF": "Off"
+       },
+       "healthyValues": [
+        "ON"
+       ]
+      }
+     ],
+     "maxRows": 8
+    },
+    {
+     "key": "wifi_ssids",
+     "name": "SSIDs",
+     "description": "The WLAN table - one row per SSID on each band.",
+     "kind": "WifiSsid",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.17713.22.1.4.1.2",
+      "1.3.6.1.4.1.17713.22.1.4.1.3"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.4.1.2",
+       "name": "SSID",
+       "role": "Ssid",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.4.1.3",
+       "name": "Band",
+       "role": "Band",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.4.1.4",
+       "name": "VLAN"
+      },
+      {
+       "oid": "1.3.6.1.4.1.17713.22.1.4.1.7",
+       "name": "Clients",
+       "role": "Clients"
+      }
+     ],
+     "maxRows": 64
+    }
+   ]
+  },
+  {
+   "id": "cisco-ios",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.9.9.109.1.1.1.1.8.1",
+     "name": "CPU 5-min %",
+     "description": "cpmCPUTotal5minRev — 5-minute CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.9.9.48.1.1.1.5.1",
+     "name": "Memory Used (bytes)",
+     "description": "ciscoMemoryPoolUsed — processor pool bytes in use."
+    },
+    {
+     "oid": "1.3.6.1.4.1.9.9.48.1.1.1.6.1",
+     "name": "Memory Free (bytes)",
+     "description": "ciscoMemoryPoolFree — processor pool bytes free."
+    },
+    {
+     "oid": "1.3.6.1.4.1.9.9.13.1.3.1.3.1",
+     "name": "Temperature (C)",
+     "description": "ciscoEnvMonTemperatureValue — first temperature sensor."
+    },
+    {
+     "oid": "1.3.6.1.4.1.9.9.13.1.4.1.3.1",
+     "name": "Fan State",
+     "description": "ciscoEnvMonFanState — first fan; 1 = normal."
+    },
+    {
+     "oid": "1.3.6.1.4.1.9.9.13.1.5.1.3.1",
+     "name": "PSU State",
+     "description": "ciscoEnvMonSupplyState — first power supply; 1 = normal."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "cisco-mds",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.9.9.305.1.1.1.0",
+     "name": "CPU %",
+     "description": "cseSysCPUUtilization - the active supervisor's CPU."
+    },
+    {
+     "oid": "1.3.6.1.4.1.9.9.305.1.1.2.0",
+     "name": "Memory %",
+     "description": "cseSysMemoryUtilization - the active supervisor's memory."
+    }
+   ],
+   "tables": [
+    {
+     "key": "power_supplies",
+     "name": "Power Supplies",
+     "description": "cefcFRUPowerStatusTable, named by the switch's entity names.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.2.1.47.1.1.1.1.7"
+     ],
+     "rowLabelsByIndex": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.9.9.117.1.1.2.1.2",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "off (other)",
+        "2": "on",
+        "3": "off (admin)",
+        "4": "off (denied)",
+        "5": "off (power)",
+        "6": "off (temperature)",
+        "7": "off (fan)",
+        "8": "failed",
+        "9": "on, fan failed",
+        "10": "off (cooling)",
+        "11": "off (connector rating)",
+        "12": "on, inline power failed"
+       },
+       "healthyValues": [
+        "2"
+       ]
+      }
+     ],
+     "maxRows": 16
+    },
+    {
+     "key": "modules",
+     "name": "Modules",
+     "description": "cefcModuleTable: supervisors and line cards, named by the switch's entity names.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.2.1.47.1.1.1.1.7"
+     ],
+     "rowLabelsByIndex": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.9.9.117.1.2.1.1.2",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "unknown",
+        "2": "ok",
+        "3": "disabled",
+        "4": "ok, diagnostics failed",
+        "5": "booting",
+        "6": "self test",
+        "7": "failed",
+        "8": "missing",
+        "9": "mismatch with parent",
+        "10": "mismatch with configuration",
+        "11": "diagnostics failed",
+        "12": "dormant",
+        "13": "out of service (admin)",
+        "14": "out of service (temperature)",
+        "15": "powered down",
+        "16": "powered up",
+        "17": "power denied",
+        "18": "power cycled",
+        "19": "ok, power over warning",
+        "20": "ok, power over critical",
+        "21": "synchronizing",
+        "22": "upgrading",
+        "23": "ok, authentication failed",
+        "24": "minimum disruption restart",
+        "25": "firmware mismatch",
+        "26": "firmware download succeeded",
+        "27": "firmware download failed"
+       },
+       "healthyValues": [
+        "2"
+       ]
+      }
+     ],
+     "maxRows": 32
+    },
+    {
+     "key": "fan_trays",
+     "name": "Fan Trays",
+     "description": "cefcFanTrayStatusTable, named by the switch's entity names.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.2.1.47.1.1.1.1.7"
+     ],
+     "rowLabelsByIndex": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.9.9.117.1.4.1.1.1",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "unknown",
+        "2": "up",
+        "3": "down",
+        "4": "warning"
+       },
+       "healthyValues": [
+        "2"
+       ]
+      }
+     ],
+     "maxRows": 32
+    },
+    {
+     "key": "vsans",
+     "name": "VSANs",
+     "description": "vsanTable: every VSAN with its name and state. A VSAN with no interface up in it is down by design.",
+     "kind": "Generic",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.9.9.282.1.1.3.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.9.9.282.1.1.3.1.4",
+       "name": "Admin State",
+       "valueLabels": {
+        "1": "active",
+        "2": "suspended"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.9.9.282.1.1.3.1.8",
+       "name": "State",
+       "valueLabels": {
+        "1": "up",
+        "2": "down"
+       }
+      }
+     ],
+     "maxRows": 250
+    }
+   ]
+  },
+  {
+   "id": "dell-force10",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.6027.3.10.1.2.9.1.2.1",
+     "name": "CPU 5-sec %",
+     "description": "chStackUnitCpuUtil5Sec — first stack unit."
+    },
+    {
+     "oid": "1.3.6.1.4.1.6027.3.10.1.2.9.1.5.1",
+     "name": "Memory %",
+     "description": "chStackUnitMemUsageUtil — first stack unit."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "extreme-exos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.1916.1.32.1.2.0",
+     "name": "CPU %",
+     "description": "extremeCpuMonitorTotalUtilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.1916.1.1.1.8.0",
+     "name": "Temperature (C)",
+     "description": "extremeCurrentTemperature."
+    },
+    {
+     "oid": "1.3.6.1.4.1.1916.1.1.1.7.0",
+     "name": "Over-Temperature Alarm",
+     "description": "extremeOverTemperatureAlarm - 1 = alarm, 2 = normal."
+    },
+    {
+     "oid": "1.3.6.1.4.1.1916.1.1.1.36.0",
+     "name": "Power State",
+     "description": "extremeSystemPowerState - 1 computing, 2 sufficient but not redundant, 3 redundant, 4 insufficient."
+    }
+   ],
+   "tables": [
+    {
+     "key": "power_supplies",
+     "name": "Power Supplies",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.1916.1.1.1.27.1.2",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "not present",
+        "2": "present, OK",
+        "3": "present, not OK",
+        "4": "present, powered off"
+       },
+       "healthyValues": [
+        "1",
+        "2"
+       ]
+      }
+     ],
+     "maxRows": 16
+    },
+    {
+     "key": "fans",
+     "name": "Fans",
+     "description": "extremeFanStatusTable - rows are numbered tray * 100 + fan.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.1916.1.1.1.9.1.2",
+       "name": "Operational",
+       "role": "Status",
+       "valueLabels": {
+        "1": "yes",
+        "2": "no"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.1916.1.1.1.9.1.4",
+       "name": "Speed",
+       "unit": "RPM"
+      }
+     ],
+     "maxRows": 64
+    },
+    {
+     "key": "memory",
+     "name": "Memory",
+     "description": "extremeMemoryMonitorSystemTable - one row per slot.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.1916.1.32.2.2.1.2",
+       "name": "Total",
+       "unit": "KB"
+      },
+      {
+       "oid": "1.3.6.1.4.1.1916.1.32.2.2.1.3",
+       "name": "Free",
+       "unit": "KB"
+      }
+     ],
+     "maxRows": 16
+    },
+    {
+     "key": "stack_members",
+     "name": "Stack Members",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.1916.1.33.2.1.3",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "up",
+        "2": "down",
+        "3": "mismatch"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.1916.1.33.2.1.4",
+       "name": "Role",
+       "valueLabels": {
+        "1": "master",
+        "2": "slave",
+        "3": "backup"
+       }
+      }
+     ],
+     "maxRows": 8
+    }
+   ]
+  },
+  {
+   "id": "extreme-fabric-engine",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.2272.1.211.1.0",
+     "name": "vIST Session",
+     "description": "rcVirtualIstSessionStatus - 1 = up, 2 = down."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2272.1.87.1.0",
+     "name": "I-SIDs",
+     "description": "rcIsidNumIsids - fabric services configured."
+    }
+   ],
+   "tables": [
+    {
+     "key": "isis_adjacencies",
+     "name": "Fabric Adjacencies (IS-IS)",
+     "description": "isisISAdjTable (experimental ISIS-MIB 1.3.6.1.3.37, which Fabric Engine implements), named by rcIsisAdjHostName.",
+     "kind": "RoutingAdjacency",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.2272.1.63.10.1.3"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.3.37.1.6.1.1.2",
+       "name": "State",
+       "role": "Status",
+       "valueLabels": {
+        "1": "down",
+        "2": "initializing",
+        "3": "up",
+        "4": "failed"
+       },
+       "healthyValues": [
+        "3"
+       ]
+      }
+     ],
+     "maxRows": 128
+    },
+    {
+     "key": "cpu_memory",
+     "name": "CPU and Memory",
+     "description": "rcKhiSlotPerfTable - one row per slot.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2272.1.85.10.1.1.2",
+       "name": "CPU",
+       "unit": "%"
+      },
+      {
+       "oid": "1.3.6.1.4.1.2272.1.85.10.1.1.3",
+       "name": "CPU 5-min Average",
+       "unit": "%"
+      },
+      {
+       "oid": "1.3.6.1.4.1.2272.1.85.10.1.1.8",
+       "name": "Memory",
+       "unit": "%"
+      }
+     ],
+     "maxRows": 16
+    },
+    {
+     "key": "temperature",
+     "name": "Temperature Sensors",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.2272.1.101.1.1.2.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2272.1.101.1.1.2.1.3",
+       "name": "Temperature",
+       "unit": "C"
+      },
+      {
+       "oid": "1.3.6.1.4.1.2272.1.101.1.1.2.1.6",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "normal",
+        "2": "warning",
+        "3": "critical"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      }
+     ],
+     "maxRows": 32
+    },
+    {
+     "key": "fans",
+     "name": "Fans",
+     "description": "Rows are numbered tray.fan.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2272.1.101.1.1.4.1.4",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "unknown",
+        "2": "up",
+        "3": "down",
+        "4": "not present"
+       },
+       "healthyValues": [
+        "2",
+        "4"
+       ]
+      }
+     ],
+     "maxRows": 32
+    },
+    {
+     "key": "power_supplies",
+     "name": "Power Supplies",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2272.1.4.8.1.1.2",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "1": "unknown",
+        "2": "empty",
+        "3": "up",
+        "4": "down"
+       },
+       "healthyValues": [
+        "2",
+        "3"
+       ]
+      }
+     ],
+     "maxRows": 8
+    }
+   ]
+  },
+  {
+   "id": "extreme-iq-engine-ap",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.26928.1.2.3.0",
+     "name": "CPU %",
+     "description": "ahCpuUtilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.26928.1.2.4.0",
+     "name": "Memory %",
+     "description": "ahMemUtilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.26928.1.2.9.0",
+     "name": "Wi-Fi Clients",
+     "description": "ahClientCount - devices connected to the access point."
+    },
+    {
+     "oid": "1.3.6.1.4.1.26928.1.2.10.0",
+     "name": "Temperature (C)",
+     "description": "ahEnvirmentTemp."
+    }
+   ],
+   "tables": [
+    {
+     "key": "wifi_radios",
+     "name": "Wi-Fi Radios",
+     "description": "ahRadioAttributeTable - one row per radio, named by its interface (ahIfName). The band follows from the channel.",
+     "kind": "WifiRadio",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.26928.1.1.1.2.1.1.1.1"
+     ],
+     "skipNameOnlyRows": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.26928.1.1.1.2.1.5.1.1",
+       "name": "Channel",
+       "description": "ahRadioChannel.",
+       "role": "Channel"
+      },
+      {
+       "oid": "1.3.6.1.4.1.26928.1.1.1.2.1.5.1.2",
+       "name": "TX Power",
+       "description": "ahRadioTxPower.",
+       "unit": "dBm",
+       "role": "TxPower"
+      },
+      {
+       "oid": "1.3.6.1.4.1.26928.1.1.1.2.1.5.1.3",
+       "name": "Noise Floor",
+       "description": "ahRadioNoiseFloor - reported plus 256 (161 for -95 dBm) and read as dBm.",
+       "unit": "dBm",
+       "role": "NoiseFloor",
+       "offset": -256
+      }
+     ],
+     "maxRows": 8
+    },
+    {
+     "key": "wifi_ssids",
+     "name": "SSIDs",
+     "description": "ahXIfTable - every interface with the SSID it broadcasts. Interfaces that broadcast none - every interface not in access mode, the mesh backhaul included, reports N/A - are left out.",
+     "kind": "WifiSsid",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.26928.1.1.1.2.1.1.1.2",
+      "1.3.6.1.4.1.26928.1.1.1.2.1.1.1.1"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.26928.1.1.1.2.1.1.1.2",
+       "name": "SSID",
+       "description": "ahSSIDName.",
+       "role": "Ssid",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.26928.1.1.1.2.1.1.1.1",
+       "name": "Interface",
+       "description": "ahIfName - the radio's wifi0 broadcasts on wifi0.1 ...",
+       "valueType": "Text"
+      }
+     ],
+     "maxRows": 64
+    }
+   ]
+  },
+  {
+   "id": "extreme-wireless-controller",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.4329.15.3.5.1.1.0",
+     "name": "Access Points",
+     "description": "apCount - access points configured on the controller."
+    },
+    {
+     "oid": "1.3.6.1.4.1.4329.15.3.5.2.1.0",
+     "name": "Active Access Points",
+     "description": "apActiveCount - access points connected to it now."
+    },
+    {
+     "oid": "1.3.6.1.4.1.4329.15.3.6.1.0",
+     "name": "Wi-Fi Clients",
+     "description": "mobileUnitCount - clients associated through it."
+    }
+   ],
+   "tables": [
+    {
+     "key": "wifi_access_points",
+     "name": "Access Points",
+     "description": "apTable - one row per configured access point, with its clients from apStatsTable.",
+     "kind": "WifiAccessPoint",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.4329.15.3.5.1.2.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.1.2.1.22",
+       "name": "State",
+       "description": "apState - active while the access point is connected to this controller.",
+       "role": "Status",
+       "valueLabels": {
+        "1": "active",
+        "2": "inactive"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.2.2.1.14",
+       "name": "Clients",
+       "description": "apStatsMuCounts.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.1.2.1.14",
+       "name": "IP Address",
+       "description": "apIPAddress.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.1.2.1.4",
+       "name": "Serial Number",
+       "description": "apSerialNumber.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.1.2.1.7",
+       "name": "Software Version",
+       "description": "apSoftwareVersion.",
+       "valueType": "Text"
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "wifi_radios",
+     "name": "Wi-Fi Radios",
+     "description": "apRadioStatusTable and dot11ExtRadioStatsTable - one row per radio of every active access point, named by its interface (ifName: the access point's name, the radio and its mode). The controller reports the channel as its frequency in MHz; the channel width as 1, 2 or 4 times 20 MHz.",
+     "kind": "WifiRadio",
+     "rowLabelColumnOids": [
+      "1.3.6.1.2.1.31.1.1.1.1"
+     ],
+     "skipNameOnlyRows": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.1.4.3.1.1",
+       "name": "Band",
+       "description": "dot11ExtRadioType - the radio's 802.11 mode.",
+       "role": "Band",
+       "valueType": "Text",
+       "valueLabels": {
+        "0": "off",
+        "1": "5 GHz",
+        "2": "5 GHz",
+        "3": "5 GHz",
+        "4": "2.4 GHz",
+        "5": "2.4 GHz",
+        "6": "2.4 GHz",
+        "7": "2.4 GHz",
+        "8": "2.4 GHz",
+        "9": "2.4 GHz",
+        "10": "5 GHz",
+        "11": "5 GHz",
+        "12": "5 GHz"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.2.4.1.1",
+       "name": "Channel",
+       "description": "apRadioStatusChannel - the lowest 20 MHz channel in use; 0 when the radio is off.",
+       "role": "Channel"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.5.2.4.1.2",
+       "name": "Channel Width",
+       "description": "apRadioStatusChannelWidth - 1, 2 or 4 channels of 20 MHz, read as MHz.",
+       "unit": "MHz",
+       "role": "ChannelWidth",
+       "scale": 20
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.1.4.3.1.31",
+       "name": "Noise Floor",
+       "description": "dot11ExtRadioAvgNfCount - average over the last 30 seconds.",
+       "unit": "dBm",
+       "role": "NoiseFloor"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.1.4.3.1.39",
+       "name": "Busy Airtime",
+       "description": "dot11ExtRadioAvgBusyChPercentage - the time the channel was busy, averaged over the last 100 seconds.",
+       "unit": "%",
+       "role": "Utilization"
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "wifi_ssids",
+     "name": "WLANs",
+     "description": "wlanTable and wlanStatsTable - one row per WLAN service, with its SSID and clients. WDS and mesh services carry traffic between access points rather than clients' networks, and are left out.",
+     "kind": "WifiSsid",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.4329.15.3.3.4.4.1.4"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.3.4.4.1.5",
+       "name": "SSID",
+       "description": "wlanSSID.",
+       "role": "Ssid",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.3.4.5.1.2",
+       "name": "Clients",
+       "description": "wlanStatsAssociatedClients.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.3.4.4.1.7",
+       "name": "Enabled",
+       "description": "wlanEnabled - TruthValue: 1 = yes, 2 = no.",
+       "valueLabels": {
+        "1": "yes",
+        "2": "no"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.4329.15.3.3.4.4.1.3",
+       "name": "Service Type",
+       "description": "wlanServiceType - standard, third-party or remote. WDS (3) and mesh (6) services are left out. Text: a kind of service, not a number to chart.",
+       "valueType": "Text",
+       "valueLabels": {
+        "0": "standard",
+        "3": "WDS",
+        "4": "third-party",
+        "5": "remote",
+        "6": "mesh"
+       }
+      }
+     ],
+     "maxRows": 64
+    }
+   ]
+  },
+  {
+   "id": "fortinet-fortigate",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.12356.101.4.1.3.0",
+     "name": "CPU %",
+     "description": "fgSysCpuUsage — overall CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.12356.101.4.1.4.0",
+     "name": "Memory %",
+     "description": "fgSysMemUsage — memory utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.12356.101.4.1.6.0",
+     "name": "Disk %",
+     "description": "fgSysDiskUsage — disk utilization."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "hpe-procurve",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.11.2.14.11.5.1.9.6.1.0",
+     "name": "CPU %",
+     "description": "hpSwitchCpuStat — CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.11.2.14.11.5.1.1.2.2.1.1.5.1",
+     "name": "Memory Total (bytes)",
+     "description": "hpGlobalMemTotalBytes — first memory slot."
+    },
+    {
+     "oid": "1.3.6.1.4.1.11.2.14.11.5.1.1.2.2.1.1.6.1",
+     "name": "Memory Free (bytes)",
+     "description": "hpGlobalMemFreeBytes — first memory slot."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "aruba-instant",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.2.0",
+     "name": "Cluster Name",
+     "description": "aiVirtualControllerName."
+    },
+    {
+     "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.4.0",
+     "name": "Firmware Version",
+     "description": "aiVirtualControllerVersion - alert on a change to see upgrades."
+    },
+    {
+     "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.6.0",
+     "name": "Conductor IP",
+     "description": "aiMasterIPAddress - the access point running the virtual controller; it changes when another takes over."
+    }
+   ],
+   "tables": [
+    {
+     "key": "wifi_access_points",
+     "name": "Access Points",
+     "description": "aiAccessPointTable - one row per access point in the cluster.",
+     "kind": "WifiAccessPoint",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.11",
+       "name": "Status",
+       "description": "aiAPStatus.",
+       "role": "Status",
+       "valueLabels": {
+        "1": "up",
+        "2": "down"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.6",
+       "name": "Model",
+       "description": "aiAPModelName.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.3",
+       "name": "IP Address",
+       "description": "aiAPIPAddress.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.4",
+       "name": "Serial Number",
+       "description": "aiAPSerialNum.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.7",
+       "name": "CPU",
+       "description": "aiAPCPUUtilization.",
+       "unit": "%"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.8",
+       "name": "Memory Free",
+       "description": "aiAPMemoryFree.",
+       "unit": "bytes"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.10",
+       "name": "Memory Total",
+       "description": "aiAPTotalMemory.",
+       "unit": "bytes"
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "wifi_radios",
+     "name": "Wi-Fi Radios",
+     "description": "aiRadioTable - one row per radio of every access point, named by its access point (aiAPName). Aruba writes the channel with its width (36E is channel 36 at 80 MHz) and the noise floor without its sign.",
+     "kind": "WifiRadio",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2",
+      "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.2"
+     ],
+     "skipNameOnlyRows": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.2",
+       "name": "Radio",
+       "description": "aiRadioIndex - the radio number.",
+       "valueType": "Text",
+       "valueLabels": {
+        "0": "Radio 0",
+        "1": "Radio 1",
+        "2": "Radio 2",
+        "3": "Radio 3"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.4",
+       "name": "Channel",
+       "description": "aiRadioChannel.",
+       "role": "Channel"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.5",
+       "name": "TX Power",
+       "description": "aiRadioTransmitPower.",
+       "unit": "dBm",
+       "role": "TxPower"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.6",
+       "name": "Noise Floor",
+       "description": "aiRadioNoiseFloor - reported without its sign (94 for -94 dBm) and read as negative.",
+       "unit": "dBm",
+       "role": "NoiseFloor",
+       "scale": -1
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.8",
+       "name": "Utilization",
+       "description": "aiRadioUtilization64 - channel utilization, averaged over 64 seconds.",
+       "unit": "%",
+       "role": "Utilization"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.21",
+       "name": "Clients",
+       "description": "aiRadioClientNum.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.20",
+       "name": "Status",
+       "description": "aiRadioStatus.",
+       "role": "Status",
+       "valueLabels": {
+        "1": "up",
+        "2": "down"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.22",
+       "name": "Mode",
+       "description": "aiRadioMode - access or monitor.",
+       "valueType": "Text"
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "wifi_ssids",
+     "name": "SSIDs",
+     "description": "aiWlanSSIDTable - one row per SSID the cluster broadcasts.",
+     "kind": "WifiSsid",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.14823.2.3.3.1.1.7.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.7.1.2",
+       "name": "SSID",
+       "description": "aiSSID.",
+       "role": "Ssid",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.7.1.4",
+       "name": "Clients",
+       "description": "aiSSIDClientNum.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.7.1.3",
+       "name": "Status",
+       "description": "aiSSIDStatus.",
+       "valueLabels": {
+        "0": "enabled",
+        "1": "disabled"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.3.3.1.1.7.1.5",
+       "name": "Hidden",
+       "description": "aiSSIDHide.",
+       "valueLabels": {
+        "0": "no",
+        "1": "yes"
+       }
+      }
+     ],
+     "maxRows": 32
+    }
+   ]
+  },
+  {
+   "id": "aruba-mobility-controller",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.1.0",
+     "name": "Access Points",
+     "description": "wlsxWlanTotalNumAccessPoints - access points connected to the controller."
+    },
+    {
+     "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.2.0",
+     "name": "Wi-Fi Clients",
+     "description": "wlsxWlanTotalNumStationsAssociated - clients associated to the controller."
+    },
+    {
+     "oid": "1.3.6.1.4.1.14823.2.2.1.1.1.4.0",
+     "name": "Controller Role",
+     "description": "wlsxSwitchRole - 1 master, 2 local, 3 standby master, 4 branch, 5 managed device."
+    }
+   ],
+   "tables": [
+    {
+     "key": "wifi_access_points",
+     "name": "Access Points",
+     "description": "wlsxWlanAPTable - one row per access point the controller manages.",
+     "kind": "WifiAccessPoint",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.3"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.19",
+       "name": "Status",
+       "description": "wlanAPStatus.",
+       "role": "Status",
+       "valueLabels": {
+        "1": "up",
+        "2": "down"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.13",
+       "name": "Model",
+       "description": "wlanAPModelName.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.2",
+       "name": "IP Address",
+       "description": "wlanAPIpAddress.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.4",
+       "name": "AP Group",
+       "description": "wlanAPGroupName.",
+       "valueType": "Text"
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "wifi_radios",
+     "name": "Wi-Fi Radios",
+     "description": "wlsxWlanRadioTable - one row per radio of every access point, named by its access point (wlanAPRadioAPName) and band.",
+     "kind": "WifiRadio",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.16",
+      "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.2",
+       "name": "Band",
+       "description": "wlanAPRadioType - the radio's PHY type.",
+       "role": "Band",
+       "valueType": "Text",
+       "valueLabels": {
+        "1": "5 GHz",
+        "2": "2.4 GHz",
+        "3": "2.4 GHz",
+        "4": "802.11a/g"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.3",
+       "name": "Channel",
+       "description": "wlanAPRadioChannel.",
+       "role": "Channel"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.4",
+       "name": "TX Power",
+       "description": "wlanAPRadioTransmitPower - reported doubled (38 for 19 dBm) and read as dBm.",
+       "unit": "dBm",
+       "role": "TxPower",
+       "scale": 0.5
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.6",
+       "name": "Utilization",
+       "description": "wlanAPRadioUtilization - utilization as a percentage of the radio's capacity.",
+       "unit": "%",
+       "role": "Utilization"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.7",
+       "name": "Clients",
+       "description": "wlanAPRadioNumAssociatedClients.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.5",
+       "name": "Mode",
+       "description": "wlanAPRadioMode.",
+       "valueLabels": {
+        "1": "air monitor",
+        "2": "access point",
+        "3": "access point and monitor",
+        "4": "mesh portal",
+        "5": "mesh point",
+        "6": "RFprotect sensor",
+        "7": "spectrum sensor"
+       }
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "wifi_ssids",
+     "name": "SSIDs",
+     "description": "wlsxWlanESSIDTable - one row per SSID, indexed by the SSID itself, with its clients and how many of its access points are up and down.",
+     "kind": "WifiSsid",
+     "rowIndexIsText": true,
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.8.1.2",
+       "name": "Clients",
+       "description": "wlanESSIDNumStations.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.8.1.3",
+       "name": "Access Points Up",
+       "description": "wlanESSIDNumAccessPointsUp."
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.5.2.1.8.1.4",
+       "name": "Access Points Down",
+       "description": "wlanESSIDNumAccessPointsDown."
+      }
+     ],
+     "maxRows": 64
+    },
+    {
+     "key": "cpu_processors",
+     "name": "Processors",
+     "description": "wlsxSysXProcessorTable - one row per processor.",
+     "kind": "Hardware",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.14823.2.2.1.1.1.9.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.1.1.9.1.3",
+       "name": "Load",
+       "description": "sysXProcessorLoad - average over the last minute of the time the processor was not idle.",
+       "unit": "%"
+      }
+     ],
+     "maxRows": 32
+    },
+    {
+     "key": "memory",
+     "name": "Memory",
+     "description": "wlsxSysXMemoryTable - the control plane's memory.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.1.1.11.1.2",
+       "name": "Total",
+       "description": "sysXMemorySize.",
+       "unit": "KB"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.1.1.11.1.3",
+       "name": "Used",
+       "description": "sysXMemoryUsed.",
+       "unit": "KB"
+      },
+      {
+       "oid": "1.3.6.1.4.1.14823.2.2.1.1.1.11.1.4",
+       "name": "Free",
+       "description": "sysXMemoryFree.",
+       "unit": "KB"
+      }
+     ],
+     "maxRows": 8
+    }
+   ]
+  },
+  {
+   "id": "huawei-vrp",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.5.67108867",
+     "name": "CPU %",
+     "description": "hwEntityCpuUsage — mainboard CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7.67108867",
+     "name": "Memory %",
+     "description": "hwEntityMemUsage — mainboard memory utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.11.67108867",
+     "name": "Temperature (C)",
+     "description": "hwEntityTemperature — mainboard temperature."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "juniper-junos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.2636.3.1.13.1.8.9.1.0.0",
+     "name": "CPU %",
+     "description": "jnxOperatingCPU — Routing Engine CPU utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2636.3.1.13.1.11.9.1.0.0",
+     "name": "Memory Buffer %",
+     "description": "jnxOperatingBuffer — Routing Engine memory utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2636.3.1.13.1.7.9.1.0.0",
+     "name": "Temperature (C)",
+     "description": "jnxOperatingTemp — Routing Engine temperature."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "mikrotik-routeros",
+   "oids": [
+    {
+     "oid": "1.3.6.1.2.1.25.3.3.1.2.1",
+     "name": "CPU Load %",
+     "description": "hrProcessorLoad — first processor."
+    },
+    {
+     "oid": "1.3.6.1.4.1.14988.1.1.3.10.0",
+     "name": "Temperature (0.1 C)",
+     "description": "mtxrHlTemperature — system/board temperature in tenths of a degree Celsius (e.g. 380 = 38.0 C)."
+    },
+    {
+     "oid": "1.3.6.1.4.1.14988.1.1.3.8.0",
+     "name": "Voltage (dV)",
+     "description": "mtxrHlVoltage — decivolts."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "paloalto-panos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.2.1.25.3.3.1.2.1",
+     "name": "Mgmt CPU %",
+     "description": "hrProcessorLoad — management-plane CPU."
+    },
+    {
+     "oid": "1.3.6.1.4.1.25461.2.1.2.3.1.0",
+     "name": "Session Utilization %",
+     "description": "panSessionUtilization — session table utilization."
+    },
+    {
+     "oid": "1.3.6.1.4.1.25461.2.1.2.3.3.0",
+     "name": "Active Sessions",
+     "description": "panSessionActive — total active sessions."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "sophos-sfos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.2.5.2.0",
+     "name": "Memory %",
+     "description": "sfosMemoryPercentUsage."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.2.4.2.0",
+     "name": "Disk %",
+     "description": "sfosDiskPercentUsage."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.2.5.4.0",
+     "name": "Swap %",
+     "description": "sfosSwapPercentUsage."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.4.4.0",
+     "name": "HA State",
+     "description": "sfosDeviceCurrentHAState - 0 n/a, 1 auxiliary, 2 standalone, 3 primary, 4 faulty, 5 ready."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.4.5.0",
+     "name": "HA Peer State",
+     "description": "sfosDevicePeerHAState - same values as HA State."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.3.15.0",
+     "name": "IPsec Service",
+     "description": "sfosIPSecVpnService - 0 untouched, 1 stopped, 3 running, 5 dead."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2604.5.1.9.2.0",
+     "name": "CPU Temperature (0.1 C)",
+     "description": "sfosXGSystemHealth CPU temperature in tenths of a degree (SFOS v22 and later)."
+    }
+   ],
+   "tables": [
+    {
+     "key": "ipsec_tunnels",
+     "name": "IPsec Tunnels",
+     "description": "sfosIPSecVpnTunnelTable - one row per IPsec connection. Status needs SFOS v20 or later; 'active' means the tunnel's security associations are up, so pair it with a ping across the tunnel to prove traffic flows.",
+     "kind": "VpnTunnel",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.2604.5.1.6.1.1.1.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.2604.5.1.6.1.1.1.1.9",
+       "name": "Status",
+       "role": "Status",
+       "valueLabels": {
+        "0": "inactive",
+        "1": "active",
+        "2": "partially active"
+       },
+       "healthyValues": [
+        "1"
+       ]
+      },
+      {
+       "oid": "1.3.6.1.4.1.2604.5.1.6.1.1.1.1.10",
+       "name": "Enabled",
+       "valueLabels": {
+        "0": "no",
+        "1": "yes"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.2604.5.1.6.1.1.1.1.6",
+       "name": "Type",
+       "valueLabels": {
+        "1": "host-to-host",
+        "2": "site-to-site",
+        "3": "tunnel interface"
+       }
+      }
+     ],
+     "maxRows": 250
+    },
+    {
+     "key": "cpu_cores",
+     "name": "CPU Cores",
+     "description": "hrProcessorLoad - one row per processor core.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.2.1.25.3.3.1.2",
+       "name": "Load",
+       "description": "hrProcessorLoad - average load over the last minute.",
+       "unit": "%"
+      }
+     ],
+     "maxRows": 128
+    }
+   ]
+  },
+  {
+   "id": "tplink-omada-eap",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.11863.10.1.1.1.0",
+     "name": "Wi-Fi Clients",
+     "description": "clientCount - clients connected to the access point."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "ubiquiti-edgeos",
+   "oids": [
+    {
+     "oid": "1.3.6.1.2.1.25.3.3.1.2.1",
+     "name": "CPU Load %",
+     "description": "hrProcessorLoad — first processor."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.5.0",
+     "name": "Total RAM (KB)",
+     "description": "memTotalReal — UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.6.0",
+     "name": "Available RAM (KB)",
+     "description": "memAvailReal — UCD-SNMP-MIB."
+    }
+   ],
+   "tables": []
+  },
+  {
+   "id": "ubiquiti-unifi-ap",
+   "oids": [
+    {
+     "oid": "1.3.6.1.4.1.41112.1.6.3.2.0",
+     "name": "Isolated",
+     "description": "unifiApSystemIsolated - TruthValue: 1 = isolated, 2 = not isolated."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.10.1.3.1",
+     "name": "Load Average (1 min)",
+     "description": "laLoad.1 - UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.5.0",
+     "name": "Total RAM (KB)",
+     "description": "memTotalReal - UCD-SNMP-MIB."
+    },
+    {
+     "oid": "1.3.6.1.4.1.2021.4.6.0",
+     "name": "Available RAM (KB)",
+     "description": "memAvailReal - UCD-SNMP-MIB."
+    }
+   ],
+   "tables": [
+    {
+     "key": "wifi_radios",
+     "name": "Wi-Fi Radios",
+     "description": "unifiRadioTable - one row per radio: its band and how busy its channel is. Channel, transmit power and clients are on the SSIDs table.",
+     "kind": "WifiRadio",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.41112.1.6.1.1.1.3",
+      "1.3.6.1.4.1.41112.1.6.1.1.1.2"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.1.1.3",
+       "name": "Band",
+       "description": "unifiRadioRadio - ng, na or 6e.",
+       "role": "Band",
+       "valueType": "Text",
+       "valueLabels": {
+        "ng": "2.4 GHz",
+        "na": "5 GHz",
+        "6e": "6 GHz"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.1.1.2",
+       "name": "Interface",
+       "description": "unifiRadioName.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.1.1.6",
+       "name": "Airtime",
+       "description": "unifiRadioCuTotal - how much of the time the channel is busy, with any traffic.",
+       "unit": "%",
+       "role": "Utilization"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.1.1.7",
+       "name": "Receive Airtime",
+       "description": "unifiRadioCuSelfRx - the share of airtime this radio spends receiving.",
+       "unit": "%"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.1.1.8",
+       "name": "Transmit Airtime",
+       "description": "unifiRadioCuSelfTx - the share of airtime this radio spends transmitting.",
+       "unit": "%"
+      }
+     ],
+     "maxRows": 8
+    },
+    {
+     "key": "wifi_ssids",
+     "name": "SSIDs",
+     "description": "unifiVapTable - one row per SSID on each radio, with that radio's channel and transmit power. UniFi's own hidden networks are VAPs too, and are left out: its wireless mesh link (vwire-..., usage downlink, interface vwire...) and its device adoption network (element-...).",
+     "kind": "WifiSsid",
+     "rowLabelColumnOids": [
+      "1.3.6.1.4.1.41112.1.6.1.2.1.6",
+      "1.3.6.1.4.1.41112.1.6.1.2.1.9"
+     ],
+     "columns": [
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.6",
+       "name": "SSID",
+       "description": "unifiVapEssId.",
+       "role": "Ssid",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.9",
+       "name": "Band",
+       "description": "unifiVapRadio - ng, na or 6e.",
+       "role": "Band",
+       "valueType": "Text",
+       "valueLabels": {
+        "ng": "2.4 GHz",
+        "na": "5 GHz",
+        "6e": "6 GHz"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.7",
+       "name": "Interface",
+       "description": "unifiVapName - the SSID's interface (ath0, ath1 ...), as the device's Interfaces page names it.",
+       "valueType": "Text"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.4",
+       "name": "Channel",
+       "description": "unifiVapChannel.",
+       "role": "Channel"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.8",
+       "name": "Clients",
+       "description": "unifiVapNumStations.",
+       "role": "Clients"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.21",
+       "name": "TX Power",
+       "description": "unifiVapTxPower.",
+       "unit": "dBm",
+       "role": "TxPower"
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.3",
+       "name": "Connection Quality",
+       "description": "unifiVapCcq - client connection quality, reported in tenths of a percent.",
+       "unit": "%",
+       "scale": 0.1
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.22",
+       "name": "Up",
+       "description": "unifiVapUp - TruthValue: 1 = up, 2 = down.",
+       "valueLabels": {
+        "1": "up",
+        "2": "down"
+       }
+      },
+      {
+       "oid": "1.3.6.1.4.1.41112.1.6.1.2.1.23",
+       "name": "Usage",
+       "description": "unifiVapUsage - user or guest. The mesh link's downlink (or uplink) is left out.",
+       "valueType": "Text"
+      }
+     ],
+     "maxRows": 64
+    },
+    {
+     "key": "cpu_cores",
+     "name": "CPU Cores",
+     "description": "hrProcessorLoad - one row per processor core.",
+     "kind": "Hardware",
+     "columns": [
+      {
+       "oid": "1.3.6.1.2.1.25.3.3.1.2",
+       "name": "Load",
+       "description": "hrProcessorLoad - average load over the last minute.",
+       "unit": "%"
+      }
+     ],
+     "maxRows": 128
+    }
+   ]
+  }
+ ],
+ "rules": [
+  {
+   "templateId": "brocade-fos",
+   "sysObjectIdPrefix": "1.3.6.1.4.1.1588.2.1.1"
+  },
+  {
+   "templateId": "cisco-mds",
+   "sysObjectIds": [
+    "1.3.6.1.4.1.9.12.3.1.3.375",
+    "1.3.6.1.4.1.9.12.3.1.3.376",
+    "1.3.6.1.4.1.9.12.3.1.3.377",
+    "1.3.6.1.4.1.9.12.3.1.3.380",
+    "1.3.6.1.4.1.9.12.3.1.3.411",
+    "1.3.6.1.4.1.9.12.3.1.3.414",
+    "1.3.6.1.4.1.9.12.3.1.3.442",
+    "1.3.6.1.4.1.9.12.3.1.3.462",
+    "1.3.6.1.4.1.9.12.3.1.3.463",
+    "1.3.6.1.4.1.9.12.3.1.3.472",
+    "1.3.6.1.4.1.9.12.3.1.3.514",
+    "1.3.6.1.4.1.9.12.3.1.3.587",
+    "1.3.6.1.4.1.9.12.3.1.3.601",
+    "1.3.6.1.4.1.9.12.3.1.3.616",
+    "1.3.6.1.4.1.9.12.3.1.3.651",
+    "1.3.6.1.4.1.9.12.3.1.3.1326",
+    "1.3.6.1.4.1.9.12.3.1.3.1327",
+    "1.3.6.1.4.1.9.12.3.1.3.1420",
+    "1.3.6.1.4.1.9.12.3.1.3.1491",
+    "1.3.6.1.4.1.9.12.3.1.3.1660",
+    "1.3.6.1.4.1.9.12.3.1.3.1683",
+    "1.3.6.1.4.1.9.12.3.1.3.1894",
+    "1.3.6.1.4.1.9.12.3.1.3.1895",
+    "1.3.6.1.4.1.9.12.3.1.3.2054",
+    "1.3.6.1.4.1.9.12.3.1.3.2055",
+    "1.3.6.1.4.1.9.12.3.1.3.2402",
+    "1.3.6.1.4.1.9.12.3.1.3.2513",
+    "1.3.6.1.4.1.9.12.3.1.3.2514",
+    "1.3.6.1.4.1.9.12.3.1.3.2549",
+    "1.3.6.1.4.1.9.12.3.1.3.2173",
+    "1.3.6.1.4.1.9.12.3.1.3.2174",
+    "1.3.6.1.4.1.9.12.3.1.3.2175",
+    "1.3.6.1.4.1.9.12.3.1.3.2176",
+    "1.3.6.1.4.1.9.12.3.1.3.2177",
+    "1.3.6.1.4.1.9.12.3.1.3.2257"
+   ]
+  },
+  {
+   "templateId": "cisco-mds",
+   "enterprise": 9,
+   "sysDescrPattern": "(?i-u)\\b(?:NX-OS|SAN-OS)\\(tm\\) m9\\d{3}[a-z]?\\b"
+  },
+  {
+   "templateId": "extreme-fabric-engine",
+   "enterprise": 1916,
+   "sysDescrPattern": "(?i-u)fabric\\s*engine|\\bvoss\\b|\\bvsp\\b|\\bxa14[48]0\\b"
+  },
+  {
+   "templateId": "cambium-wifi-ap",
+   "sysObjectIdPrefix": "1.3.6.1.4.1.17713.22"
+  },
+  {
+   "templateId": "cambium-cnmatrix",
+   "sysObjectIdPrefix": "1.3.6.1.4.1.17713.24"
+  },
+  {
+   "templateId": "ubiquiti-unifi-ap",
+   "enterprise": 41112,
+   "sysDescrPattern": "(?-u)^(?:UAP|U6|U7|UK|U-LTE|E7)[A-Za-z0-9+-]* +[\\d*]"
+  },
+  {
+   "templateId": "ubiquiti-unifi-ap",
+   "enterprise": 8072,
+   "sysDescrPattern": "(?-u)^(?:UAP|U6|U7|UK|U-LTE|E7)[A-Za-z0-9+-]* +[\\d*]"
+  },
+  {
+   "templateId": "aruba-instant",
+   "sysObjectIdPrefix": "1.3.6.1.4.1.14823.1.2"
+  },
+  {
+   "templateId": "aruba-mobility-controller",
+   "sysObjectIdPrefix": "1.3.6.1.4.1.14823.1.1"
+  },
+  {
+   "templateId": "extreme-iq-engine-ap",
+   "enterprise": 26928,
+   "sysDescrPattern": "(?-u)^(?:Hive)?AP[\\w-]*, (?:HiveOS|IQ Engine)\\b"
+  },
+  {
+   "templateId": "extreme-wireless-controller",
+   "sysObjectIdPrefix": "1.3.6.1.4.1.4329.15"
+  }
+ ],
+ "enterprises": {
+  "9": "cisco-ios",
+  "11": "hpe-procurve",
+  "1916": "extreme-exos",
+  "2011": "huawei-vrp",
+  "2272": "extreme-fabric-engine",
+  "2604": "sophos-sfos",
+  "2636": "juniper-junos",
+  "4413": "ubiquiti-edgeos",
+  "6027": "dell-force10",
+  "12356": "fortinet-fortigate",
+  "14988": "mikrotik-routeros",
+  "25461": "paloalto-panos",
+  "30065": "arista-eos",
+  "41112": "ubiquiti-edgeos"
+ }
+}

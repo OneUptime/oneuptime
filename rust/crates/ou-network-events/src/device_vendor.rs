@@ -88,7 +88,7 @@ static UNIFI_ACCESS_POINT_SYS_DESCR: LazyLock<Option<Regex>> =
 
 /// A sysObjectID as Node compared it (`SnmpOidListUtil.normalizeOid`): trimmed, without one
 /// leading dot.
-fn normalize_oid(oid: &str) -> &str {
+pub(crate) fn normalize_oid(oid: &str) -> &str {
     let trimmed = js_trim(oid);
     trimmed.strip_prefix('.').unwrap_or(trimmed)
 }
