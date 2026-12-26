@@ -3198,6 +3198,7 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
+ "ou-agent",
  "ou-ai",
  "ou-base-api",
  "ou-billing",

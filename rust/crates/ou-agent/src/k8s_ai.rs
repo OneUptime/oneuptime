@@ -952,6 +952,8 @@ impl Collector for K8sAiCollector {
 
 #[cfg(test)]
 mod tests {
+    mod kubectl_runs;
+
     use super::*;
     use crate::ai_agent::ingest::{
         classify_ingest_response, refused_gzipped_body, Ingest, IngestCall, IngestOutcomeKind,
