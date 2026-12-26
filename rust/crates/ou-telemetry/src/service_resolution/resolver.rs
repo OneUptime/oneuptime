@@ -199,6 +199,50 @@ impl TelemetryServiceResolver {
             .await
     }
 
+    /// Keeps what a batch of `signal` says of its resource's `entities` in the project's
+    /// Inventory. Each kind of telemetry is heard once a window, told apart by its signal and by
+    /// the details it says: what only the metrics of a host carry is written with their first
+    /// batch, however many logs came before it. What another kind said in this window, word for
+    /// word, is not written again.
+    pub(crate) async fn keep_items(
+        &self,
+        project_id: &str,
+        entities: &[ExtractedRegistryEntity],
+        attributes: &[KeyValue],
+        signal: TelemetryPillar,
+        now: DateTime<Utc>,
+    ) {
+        let Some(pool) = self.pg_pool() else {
+            return;
+        };
+        let named = registry_signature(entities, attributes);
+        let kind = digest(&format!("{named} {signal:?} {}", details_said(entities)));
+        if !self.claim_entity_registry_fence(project_id, &kind).await {
+            return;
+        }
+        let said = digest(&format!("{named} {}", all_said(entities)));
+        let is_new = self.claim_said_fence(project_id, &said).await;
+        // What runs on what is the same whatever else is said: the first of the window writes it.
+        let is_first = self.claim_said_fence(project_id, &named).await;
+        if !is_new && !is_first {
+            return;
+        }
+        let teller = Teller {
+            cache: self.shared.as_ref(),
+            signal,
+        };
+        let linked = write_items(pool, project_id, entities, attributes, Some(teller), now).await;
+        if is_first {
+            write_relationships(pool, project_id, &linked, now).await;
+        }
+    }
+
+    /// Whether nobody said `said` of a project's items in this window.
+    async fn claim_said_fence(&self, project_id: &str, said: &str) -> bool {
+        self.claim_fence("entity-reconcile", project_id, Some(said), SAID_WINDOW)
+            .await
+    }
+
     /// Finds or creates each of `resources` and keeps it, at most once a fence window: that
     /// it was seen, what the batch says of it, and its labels. Those found, in the order
     /// given.
