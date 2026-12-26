@@ -71,6 +71,8 @@ pub(super) struct EpisodeNames {
     severity_keys: [&'static str; 2],
     severity_title: &'static str,
     count_column: &'static str,
+    /// When its last alert or incident was added.
+    last_added_column: &'static str,
     owners_notified_column: &'static str,
     limit_column: &'static str,
     number_column: &'static str,
@@ -140,6 +142,7 @@ pub(super) const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
     severity_keys: ["incidentSeverityId", "incidentSeverity"],
     severity_title: "Incident Severity",
     count_column: "incidentCount",
+    last_added_column: "lastIncidentAddedAt",
     owners_notified_column: "isOwnerNotifiedOfIncidentAdded",
     limit_column: "limitIncidentsToOneEpisode",
     number_column: "incidentNumber",
@@ -178,6 +181,7 @@ pub(super) const ALERT_EPISODE: EpisodeNames = EpisodeNames {
     severity_keys: ["alertSeverityId", "alertSeverity"],
     severity_title: "Alert Severity",
     count_column: "alertCount",
+    last_added_column: "lastAlertAddedAt",
     owners_notified_column: "isOwnerNotifiedOfAlertAdded",
     limit_column: "limitAlertsToOneEpisode",
     number_column: "alertNumber",
@@ -645,6 +649,9 @@ impl ModelHooks for EpisodeHooks {
         };
 
         let data = &mut create_by.data;
+        if !is_set(data, names.last_added_column) {
+            data.insert(names.last_added_column.to_string(), json!(now_text()));
+        }
         if self.episode == EpisodeRecord::Incident {
             let is_private = data.get("isPrivate").filter(|value| !value.is_null());
             if is_private.is_some_and(|value| to_stored_boolean(Some(value)) != Some(false)) {
