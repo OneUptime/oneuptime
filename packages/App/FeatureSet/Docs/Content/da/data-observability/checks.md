@@ -40,7 +40,7 @@ Indstil **Advar, når** for at advare på et tjek:
 - **Usædvanligt høj** eller **Usædvanligt lav** sammenligner hver værdi med dens egen lærte basislinje for den time på ugen.
 - **Over** eller **Under** sammenligner den med en tærskel.
 
-Når du gemmer tjekket, oprettes en metrik-monitor for det, i dit navn og med dine tilladelser. Rydder du betingelsen, fjernes monitoren.
+Når du gemmer tjekket, oprettes en metrik-monitor for det, i dit navn og med dine tilladelser. Rydder du betingelsen, fjernes monitoren. Kunne monitoren ikke oprettes, eller blev tjekket gemt via API'et, før det at gemme dér oprettede en, siger listen over tjek, at ingen får besked endnu, og **Opsæt advarsel** opretter den.
 
 Et tjeks **Status**, under **Tjek** og på fanen **Tjek** for dets tabel, siger, hvordan det står: **Fejler**, mens dets advarsel er åben, **Bestås**, mens den ikke er, og **Kunne ikke køre**, når dets forespørgsel fejlede. Et tjek uden advarsel siger kun, at det **Kørte**. En forespørgsel, der fejler et øjeblik hos datavarehuset, og hvor dets egen dokumentation siger, at fejlen kan gå over (optaget, midlertidigt utilgængeligt eller under vedligeholdelse), startes igen én gang, 10 sekunder senere, og tjekket siger, at det kørte i andet forsøg, eller at det fejlede igen. Et tjek siger også **Kunne ikke køre**, så længe den værdi, det læste, ikke er gemt endnu, og dets advarsel ikke kan se den: OneUptime prøver igen med få minutters mellemrum. Et tjek, der fejler, og et, der ikke kunne køre, står også på **Oversigt**. **Tjek** viser de tjek, der fejler, først, så dem, der ikke kunne køre, og derefter dem, der bestås, og filteret **Status** viser tjekkene med én status. **Fejlende kontroller** på **Oversigt** åbner **Tjek** med kun dem, der fejler.
 

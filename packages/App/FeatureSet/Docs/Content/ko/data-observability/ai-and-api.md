@@ -45,7 +45,7 @@ AI 에이전트는 데이터를 쓰기 전에 그 데이터가 최신인지, 테
 | `POST /api/data-observability/checks/apply` | `oneuptime data-checks apply` 처럼 프로젝트의 검사를 파일과 일치시킵니다. `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` 로 요청합니다 | API 키 |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | 데이터 제품의 "data as of" 배지 | 배지 자체의 토큰 |
 
-테이블, 검사, 대사, 파이프라인, 데이터 제품, BI 연결, 웨어하우스 작업은 [API](/docs/api-reference/api-reference)의 평범한 리소스이기도 하며, 해당 권한이 있는 API 키로 읽고 변경할 수 있고, MCP 서버와 워크플로에서도 쓸 수 있습니다.
+테이블, 검사, 대사, 파이프라인, 데이터 제품, BI 연결, 웨어하우스 작업은 [API](/docs/api-reference/api-reference)의 평범한 리소스이기도 하며, 해당 권한이 있는 API 키로 읽고 변경할 수 있고, MCP 서버와 워크플로에서도 쓸 수 있습니다. 거기서 검사, 대사, 데이터 제품을 저장하면 대시보드에서 저장할 때처럼 함께 필요한 것도 만들어집니다. 모니터, 대사의 두 검사, 데이터 제품의 SLO이며, 저장하는 사람의 권한으로 만들어집니다. 만들지 못한 것이 있어도 레코드는 저장되며, 응답의 `X-OneUptime-Write-Warning` 헤더에 이유가 담기고 워크플로는 그 이유를 로그에 기록합니다.
 
 ## 메트릭
 

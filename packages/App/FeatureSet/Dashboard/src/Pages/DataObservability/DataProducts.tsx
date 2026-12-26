@@ -113,6 +113,7 @@ const DataObservabilityDataProductsPage: FunctionComponent<
           freshByTimeOfDay: true,
           maxDataAgeInMinutes: true,
           lateTableCount: true,
+          monitorId: true,
         }}
         filters={[
           {
@@ -174,6 +175,16 @@ const DataObservabilityDataProductsPage: FunctionComponent<
                     </span>
                   ) : (
                     <></>
+                  )}
+                  {/* Its page has the button that sets it up. */}
+                  {product.monitorId ? (
+                    <></>
+                  ) : (
+                    <span className="block whitespace-normal text-xs text-yellow-700">
+                      {translator.translateText(
+                        "No monitor yet, so nobody is told when it is late.",
+                      )}
+                    </span>
                   )}
                 </div>
               );

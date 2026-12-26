@@ -175,6 +175,8 @@ function check(fields: Record<string, unknown>): DataCheck {
     checkType: DataCheckType.CustomSql,
     isEnabled: true,
     lastRunStatus: DataCheckRunStatus.Ran,
+    // What saving a check with an alert makes for it.
+    monitorId: new ObjectID("4d4d4d4d-0000-4000-8000-000000000001"),
     ...fields,
   });
   return row;

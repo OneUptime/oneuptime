@@ -45,7 +45,7 @@ Elas funcionam com um login somente leitura e respondem como a pessoa ou a chave
 | `POST /api/data-observability/checks/apply` | Faz as verificações do projeto corresponderem a um arquivo, como faz `oneuptime data-checks apply`, com `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | Uma chave de API |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | O selo "data as of" de um produto de dados | O próprio token do selo |
 
-Tabelas, verificações, reconciliações, pipelines, produtos de dados, conexões de BI e jobs de warehouse também são recursos comuns da [API](/docs/api-reference/api-reference), lidos e alterados com uma chave de API que tenha as permissões correspondentes, e do servidor MCP e dos workflows.
+Tabelas, verificações, reconciliações, pipelines, produtos de dados, conexões de BI e jobs de warehouse também são recursos comuns da [API](/docs/api-reference/api-reference), lidos e alterados com uma chave de API que tenha as permissões correspondentes, e do servidor MCP e dos workflows. Salvar ali uma verificação, uma reconciliação ou um produto de dados cria também o que faz parte dele, como ao salvar no painel: um monitor, as duas verificações de uma reconciliação, o SLO de um produto de dados, com as permissões de quem salva. Se algo não puder ser criado, o registro é salvo mesmo assim: a resposta traz o motivo no cabeçalho `X-OneUptime-Write-Warning`, e um workflow o escreve no log.
 
 ## Métricas
 

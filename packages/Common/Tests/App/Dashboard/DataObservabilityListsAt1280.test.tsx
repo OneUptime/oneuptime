@@ -271,6 +271,9 @@ function minutesAgo(minutes: number): Date {
   return new Date(NOW - minutes * 60 * 1000);
 }
 
+// What saving a check with an alert, or a reconciliation, makes for it.
+const MONITOR: ObjectID = new ObjectID("75340000-0000-4000-8000-000000000301");
+
 function check(
   index: number,
   name: string,
@@ -287,6 +290,7 @@ function check(
     lastValue: 0.4,
     alertCondition: alertCondition,
     alertThreshold: null,
+    monitorId: alertCondition ? MONITOR : null,
   });
 }
 
@@ -318,6 +322,9 @@ function reconciliation(
     differencePercent: (difference / 1204) * 100,
     status: status,
     comparedAt: minutesAgo(5),
+    sourceDataCheckId: new ObjectID("75340000-0000-4000-8000-000000000302"),
+    targetDataCheckId: new ObjectID("75340000-0000-4000-8000-000000000303"),
+    monitorId: MONITOR,
   });
 }
 
