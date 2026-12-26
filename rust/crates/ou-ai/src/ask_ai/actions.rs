@@ -4,13 +4,13 @@
 //! person sends on an answer that waits for them.
 //!
 //! The actions are the 12 setup actions ([`crate::setup_actions::ACTIONS`]) plus all 28
-//! operational write actions ([`super::operational_actions::OPERATIONAL_ACTIONS`]). Setup
+//! operational write actions ([`super::operational_actions::operational_actions`]). Setup
 //! actions and high-risk Data Security actions wait for the person's approval in every mode;
 //! other operational actions wait in Ask for approval and run at once in Auto-run.
 
 use serde_json::{json, Map, Value};
 
-use super::operational_actions::{operational_action, OPERATIONAL_ACTIONS};
+use super::operational_actions::{operational_action, operational_actions};
 use crate::llm::{LLMToolCall, LLMToolDefinition};
 use crate::setup_actions::words::CardWords;
 use crate::setup_actions::{action, SetupAction, ACTIONS};
@@ -62,8 +62,8 @@ pub fn offered_actions(mode: PermissionMode) -> Vec<LLMToolDefinition> {
         return Vec::new();
     }
     ACTIONS
-        .iter()
-        .chain(OPERATIONAL_ACTIONS.iter())
+        .into_iter()
+        .chain(operational_actions())
         .map(|action| action.definition())
         .collect()
 }

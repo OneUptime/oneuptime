@@ -3,47 +3,9 @@
 use super::data_security_writes::{MAX_OWNER_CHANGES, RESPONSE_ACTION_NAMES};
 use super::*;
 use crate::llm::LLMToolDefinition;
+use crate::record_actions::RECORD_ACTIONS;
 use crate::setup_actions::workflow::{connections_schema, steps_schema};
 use serde_json::json;
-
-/// The most resources one call links, and the kinds it may name, in Node's order
-/// (`MAX_AI_AFFECTED_RESOURCES`, `AI_AFFECTED_RESOURCE_KINDS`). Monitors are not among them: one
-/// linked to an incident that a person declares stops its checks, so that is the person's choice.
-const MAX_AFFECTED_RESOURCES: usize = 10;
-const AFFECTED_RESOURCE_KINDS: [&str; 16] = [
-    "Host",
-    "NetworkDevice",
-    "KubernetesCluster",
-    "DockerHost",
-    "PodmanHost",
-    "ProxmoxCluster",
-    "OpenStackCloud",
-    "VMwareVCenter",
-    "XcpNgPool",
-    "CephCluster",
-    "StorageArray",
-    "DockerSwarmCluster",
-    "IoTFleet",
-    "DatabaseServer",
-    "CloudResource",
-    "Service",
-];
-
-/// What an incident or alert is linked to (`AFFECTED_RESOURCES_ARGUMENT_SCHEMA`).
-fn affected_resources_schema() -> Value {
-    json!({
-        "type": "array",
-        "description": format!("The infrastructure and services this is about, at most {MAX_AFFECTED_RESOURCES}: each {{ resourceType, resourceId }} with the resource's OneUptime ID from query_telemetry_resources (or lookup_context for a service). OneUptime AI investigates and fixes what an incident or alert is linked to."),
-        "items": {
-            "type": "object",
-            "properties": {
-                "resourceType": {"type": "string", "enum": AFFECTED_RESOURCE_KINDS},
-                "resourceId": {"type": "string", "description": "The resource's OneUptime ID (a UUID)."}
-            },
-            "required": ["resourceType", "resourceId"]
-        }
-    })
-}
 
 /// The files a commit writes (`FileChangesSchema`).
 fn file_changes_schema() -> Value {
@@ -471,70 +433,11 @@ fn security_data_and_telemetry_read_tools() -> Vec<AiToolMetadata> {
 }
 
 fn write_and_setup_tools() -> Vec<AiToolMetadata> {
-    vec![
-        write_tool("create_incident", "Declare a new incident in this project.", false, false, json!({
-            "title": {"type": "string"},
-            "description": {"type": "string"},
-            "severityName": {"type": "string"},
-            "affectedResources": affected_resources_schema(),
-            "initialState": {"type": "string"}
-        }), &["title"]),
-        write_tool("acknowledge_incident", "Move an incident to its Acknowledged state.", false, false, json!({"incidentId": {"type": "string"}}), &["incidentId"]),
-        write_tool("resolve_incident", "Move an incident to its Resolved state.", false, false, json!({"incidentId": {"type": "string"}}), &["incidentId"]),
-        write_tool("create_alert", "Raise a new alert in this project.", false, false, json!({
-            "title": {"type": "string"},
-            "description": {"type": "string"},
-            "severityName": {"type": "string"},
-            "affectedResources": affected_resources_schema(),
-            "initialState": {"type": "string"}
-        }), &["title"]),
-        write_tool("acknowledge_alert", "Move an alert to its Acknowledged state.", false, false, json!({"alertId": {"type": "string"}}), &["alertId"]),
-        write_tool("resolve_alert", "Move an alert to its Resolved state.", false, false, json!({"alertId": {"type": "string"}}), &["alertId"]),
-        write_tool("add_incident_affected_resources", "Attach affected monitors or services to an incident.", false, false, json!({
-            "incidentId": {"type": "string"},
-            "affectedResources": affected_resources_schema()
-        }), &["incidentId", "affectedResources"]),
-        write_tool("add_alert_affected_resources", "Attach affected resources to an alert.", false, false, json!({
-            "alertId": {"type": "string"},
-            "affectedResources": affected_resources_schema()
-        }), &["alertId", "affectedResources"]),
-        write_tool("page_on_call_policy", "Execute an on-call duty policy to page responders for an incident.", false, false, json!({
-            "onCallDutyPolicyId": {"type": "string"},
-            "incidentId": {"type": "string"}
-        }), &["onCallDutyPolicyId"]),
-        write_tool("run_runbook", "Start a runbook execution optionally linked to an incident.", false, false, json!({
-            "runbookId": {"type": "string"},
-            "incidentId": {"type": "string"}
-        }), &["runbookId"]),
-        write_tool("post_incident_status_update", "Post a public status update note on an incident.", false, false, json!({
-            "incidentId": {"type": "string"},
-            "note": {"type": "string"},
-            "notifySubscribers": {"type": "boolean"}
-        }), &["incidentId", "note"]),
-        write_tool("change_incident_severity", "Change an incident's severity.", false, false, json!({
-            "incidentId": {"type": "string"},
-            "severityName": {"type": "string"}
-        }), &["incidentId", "severityName"]),
-        write_tool("create_incident_note", "Add a private internal note to an incident.", false, false, json!({
-            "incidentId": {"type": "string"},
-            "note": {"type": "string"}
-        }), &["incidentId", "note"]),
-        write_tool("create_alert_note", "Add a private internal note to an alert.", false, false, json!({
-            "alertId": {"type": "string"},
-            "note": {"type": "string"}
-        }), &["alertId", "note"]),
-        write_tool("start_investigation", "Enqueue an autonomous AI investigation for an incident or alert.", false, false, json!({
-            "incidentId": {"type": "string"},
-            "alertId": {"type": "string"}
-        }), &[]),
-        write_tool("add_security_case_note", "Add an investigator note to a Security Case.", false, false, json!({
-            "securityCaseId": {"type": "string"},
-            "note": {"type": "string"}
-        }), &["securityCaseId", "note"]),
-        write_tool("run_security_playbook", "Start a security response playbook on a Security Case.", false, false, json!({
-            "securityCaseId": {"type": "string"},
-            "securityPlaybookId": {"type": "string"}
-        }), &["securityCaseId", "securityPlaybookId"]),
+    let mut tools: Vec<AiToolMetadata> = RECORD_ACTIONS
+        .iter()
+        .map(|action| setup_tool(action))
+        .collect();
+    tools.extend([
         write_tool("scrub_data_security_finding", "Create a telemetry scrub rule from a Data Security finding.", false, true, json!({
             "dataStoreFindingId": {"type": "string"}
         }), &["dataStoreFindingId"]),
@@ -616,7 +519,8 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
         setup_tool(&crate::setup_actions::slo::SetUpSlo),
         setup_tool(&crate::setup_actions::status_page::PublishStatusPage),
         setup_tool(&crate::setup_actions::status_page::AddMonitorsToStatusPage),
-    ]
+    ]);
+    tools
 }
 
 fn run_only_tools() -> Vec<AiToolMetadata> {
