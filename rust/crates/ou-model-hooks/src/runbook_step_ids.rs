@@ -26,7 +26,7 @@ pub fn saved_step_id(step: &Map<String, Value>) -> String {
 /// The ID each step of a run goes by, in the order they run: the one it was `saved` with, or, for a
 /// step without one or with that of a step before it, one that no other step of the run has. The
 /// same steps have the same IDs each time.
-pub fn step_ids_of_a_run(saved: &[String]) -> Vec<String> {
+fn step_ids_of_a_run(saved: &[String]) -> Vec<String> {
     let mut taken = HashSet::new();
     let is_its_own: Vec<bool> = saved
         .iter()
@@ -45,10 +45,15 @@ pub fn step_ids_of_a_run(saved: &[String]) -> Vec<String> {
 
 /// Writes into the steps of a run, as its row holds them, the IDs they go by.
 pub fn write_step_ids_of_a_run(step_executions: &mut [Value]) {
-    let mut steps: Vec<&mut Map<String, Value>> = step_executions
+    let steps = step_executions
         .iter_mut()
-        .filter_map(|state| state.get_mut("step")?.as_object_mut())
-        .collect();
+        .filter_map(|state| state.get_mut("step")?.as_object_mut());
+    give_step_ids(steps);
+}
+
+/// Gives the `steps` of a run, in the order they run, the IDs they go by.
+pub(crate) fn give_step_ids<'a>(steps: impl IntoIterator<Item = &'a mut Map<String, Value>>) {
+    let mut steps: Vec<&mut Map<String, Value>> = steps.into_iter().collect();
     let saved: Vec<String> = steps.iter().map(|step| saved_step_id(step)).collect();
     for (step, id) in steps.iter_mut().zip(step_ids_of_a_run(&saved)) {
         step.insert("id".to_string(), Value::String(id));

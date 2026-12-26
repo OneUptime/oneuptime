@@ -6,6 +6,7 @@ use ou_db_pg::{find_table, InteractionProps, RecordChange};
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
 use ou_model_hooks::runbook_execution::record_run_started;
+use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Postgres, Transaction};
 use std::time::Duration;
@@ -49,48 +50,6 @@ pub(super) fn compute_next_runbook_run(
         .and_then(|s| s.parse::<Tz>().ok())
         .unwrap_or(Tz::UTC);
     cron.next_run_in_tz(after, tz)
-}
-
-pub(super) fn build_step_executions_json(steps: Option<&Value>) -> Option<Value> {
-    let Value::Array(items) = steps? else {
-        return None;
-    };
-    if items.is_empty() {
-        return None;
-    }
-    let mut ordered: Vec<(i64, Value)> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let ord = step
-                .get("order")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_f64().map(|f| f as i64))
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                })
-                .unwrap_or(i64::try_from(idx).unwrap_or(0));
-            (ord, step.clone())
-        })
-        .collect();
-    ordered.sort_by_key(|(ord, _)| *ord);
-    let step_execs: Vec<Value> = ordered
-        .into_iter()
-        .map(|(_, step)| {
-            json!({
-                "step": step,
-                "status": "Pending",
-                "runnerJobId": Value::Null,
-                "output": Value::Null,
-                "errorMessage": Value::Null,
-                "exitCode": Value::Null,
-                "note": Value::Null,
-                "startedAt": Value::Null,
-                "completedAt": Value::Null,
-            })
-        })
-        .collect();
-    Some(Value::Array(step_execs))
 }
 
 async fn has_active_runbook_execution(
@@ -162,12 +121,11 @@ pub(super) async fn start_scheduled_runbook_execution(
     .fetch_optional(&mut *claim)
     .await
     .map_err(failed)?;
-    let step_executions_json =
-        build_step_executions_json(steps).filter(|_| project_blocked == Some(false));
-    let Some(step_executions_json) = step_executions_json else {
+    let step_executions = new_step_executions(steps);
+    if step_executions.is_empty() || project_blocked != Some(false) {
         claim.commit().await.map_err(failed)?;
         return Ok(false);
-    };
+    }
 
     let exec_id = Uuid::new_v4();
     let name_snap: String = runbook_name.chars().take(100).collect();
@@ -186,7 +144,7 @@ pub(super) async fn start_scheduled_runbook_execution(
     .bind(project_id)
     .bind(runbook_id)
     .bind(&name_snap)
-    .bind(&step_executions_json)
+    .bind(Value::Array(step_executions))
     .bind(&trigger_details)
     .bind(json!({}))
     .bind(stuck_after)

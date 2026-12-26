@@ -738,19 +738,6 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
     assert!(compute_next_runbook_run(Some("* * * * * *"), None, now).is_none());
     assert!(compute_next_runbook_run(Some("*/5 * * * *"), Some("Invalid/Zone"), now).is_some());
     assert!(compute_next_runbook_run(Some("*/5 * * * *"), Some("America/New_York"), now).is_some());
-    // build_step_executions_json edge cases (non-array, empty array, float/string/missing order)
-    assert!(build_step_executions_json(Some(&json!({}))).is_none());
-    assert!(build_step_executions_json(Some(&json!([]))).is_none());
-    let ordered = build_step_executions_json(Some(&json!([
-        { "id": "c", "order": 3.0 },
-        { "id": "a", "order": "1" },
-        { "id": "b" }
-    ])))
-    .ok_or("expected ordered steps")?;
-    let arr = ordered.as_array().ok_or("expected array")?;
-    assert_eq!(arr[0]["step"]["id"], "a");
-    assert_eq!(arr[1]["step"]["id"], "b");
-    assert_eq!(arr[2]["step"]["id"], "c");
     let _ = Duration::from_secs(1);
 
     Ok(())
