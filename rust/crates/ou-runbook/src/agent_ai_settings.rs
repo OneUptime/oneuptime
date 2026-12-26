@@ -68,32 +68,27 @@ pub(crate) struct AgentInPlace {
 }
 
 impl AgentInPlace {
-    /// Who decides what AI may do in the place, and what that is.
+    /// Who decides what AI may do in the place, as its page says it too
+    /// ([`SettingsSource::reported`]), and what that is.
     pub(crate) fn settle(&self) -> Settled<'_> {
+        let source = SettingsSource::reported(self.place, Some(&self.posture), self.is_chosen);
         let reported = ReportedSettings::read(self.posture.get("aiSettings"));
-        let (source, allowed) = match reported {
-            Some(told) if told.is_configured => (SettingsSource::AgentConfiguration, told.allowed),
-            _ if self.is_chosen => (SettingsSource::OneUptime, self.allowed),
-            Some(ReportedSettings { allowed, .. }) => {
-                let fixes = self.unasked(allowed.fixes);
-                (SettingsSource::AgentDefaults, Allowed { fixes, ..allowed })
-            }
-            None => {
-                let fixes = match self.allowed.fixes {
+        let allowed = match (source, reported) {
+            (SettingsSource::AgentConfiguration, Some(told)) => told.allowed,
+            (SettingsSource::AgentDefaults, Some(ReportedSettings { allowed, .. })) => Allowed {
+                fixes: self.unasked(allowed.fixes),
+                ..allowed
+            },
+            _ if self.is_chosen => self.allowed,
+            _ => Allowed {
+                investigation: true,
+                fixes: match self.allowed.fixes {
                     FixesMode::Disabled if self.allows_writes() => {
                         self.unasked(FixesMode::RequireApproval)
                     }
                     already => already,
-                };
-                let investigation = true;
-                (
-                    SettingsSource::OneUptime,
-                    Allowed {
-                        investigation,
-                        fixes,
-                    },
-                )
-            }
+                },
+            },
         };
         Settled {
             agent: self,
