@@ -30,7 +30,6 @@ use crate::data_observability::table_health::{
     CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use ou_database_agent::rows::{Cell, Row};
 use ou_security_connectors::ConnectorTransport;
 use serde_json::Value;
@@ -202,10 +201,11 @@ pub async fn open_engine_catalog(
         "mongodb" => Ok(Box::new(
             mongodb::MongoCatalog::open(connection_string, approved).await?,
         )),
-        "dataverse" => Ok(Box::new(
-            dataverse::DataverseCatalog::open(connection_string, approved.clone(), transport)
-                .await?,
-        )),
+        "dataverse" => Ok(Box::new(dataverse::DataverseCatalog::open(
+            connection_string,
+            approved.clone(),
+            transport,
+        )?)),
         other => Err(EngineError::plain(format!(
             "Data Observability cannot collect {other} databases yet."
         ))),
@@ -471,19 +471,10 @@ pub fn read_lookback(options: &TableHealthCollectOptions) -> u64 {
     }
 }
 
-/// Computes elapsed non-negative seconds since `past` relative to `now`.
-pub fn seconds_since(past: DateTime<Utc>, now: DateTime<Utc>) -> u64 {
-    let diff = (now - past).num_seconds();
-    if diff > 0 {
-        diff as u64
-    } else {
-        0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
     use ou_security_connectors::testing::{answer, FakeApi};
     use serde_json::json;
 
@@ -554,9 +545,6 @@ mod tests {
             read_view_lineage(|| async { Err(EngineError::plain("permission denied")) }).await;
         assert!(!failed_lineage.is_view_lineage_complete);
         assert_eq!(failed_lineage.warnings.len(), 1);
-
-        // seconds_since clamps future timestamps to 0.
-        assert_eq!(seconds_since(now + chrono::Duration::seconds(10), now), 0);
 
         // open_engine_catalog dispatches unsupported engine & fails closed for sqlserver/oracle/mongodb.
         let transport: Arc<dyn ConnectorTransport> =

@@ -660,6 +660,8 @@ async fn collect_databricks_at(
                         seconds_since_read: None,
                         columns: None,
                         is_change_time_from_data: None,
+                        columns_not_read: None,
+                        entity_set_name: None,
                     });
                     if let Some(raw_cols) = info.get("columns").and_then(Value::as_array) {
                         for (idx, col_val) in raw_cols.iter().enumerate() {
