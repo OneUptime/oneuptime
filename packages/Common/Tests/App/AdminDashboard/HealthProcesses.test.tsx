@@ -177,11 +177,16 @@ function busyFleet(): ProcessFleet {
   return ProcessHealthUtil.getFleet({
     views: [
       view(),
+      // Of a release from 18.8.0 on: no heap, and a container with a limit.
       view({
         bootId: "worker-now",
         hostname: "oneuptime-worker-1",
         role: "worker",
         startedAt: at(20),
+        heapUsedBytes: null,
+        heapLimitBytes: null,
+        memoryLimitBytes: 2100 * MB,
+        samples: [{ heapPercent: null, memoryPercent: 29, longestStallMs: 10 }],
       }),
       view({
         bootId: "ingest-1",
@@ -285,7 +290,7 @@ describe("the processes", () => {
     );
   });
 
-  test("every running process, with its role, host, version and restarts", async () => {
+  test("every running process, with its role, host, version, memory and restarts", async () => {
     respond(answerOf(busyFleet()));
 
     await renderIn("en");
@@ -302,6 +307,10 @@ describe("the processes", () => {
     expect(text(within(app).getByTestId("process-heap"))).toBe(
       "Heap412 MB of 2.1 GB",
     );
+    // Its container has no limit.
+    expect(text(within(app).getByTestId("process-memory"))).toBe(
+      "Memory600 MB",
+    );
     expect(text(within(app).getByTestId("process-restarts"))).toBe(
       "Restarts in the last hour1",
     );
@@ -311,6 +320,10 @@ describe("the processes", () => {
     );
 
     expect(text(within(worker).getByTestId("process-role"))).toBe("worker");
+    expect(within(worker).queryByTestId("process-heap")).toBeNull();
+    expect(text(within(worker).getByTestId("process-memory"))).toBe(
+      "Memory600 MB of 2.1 GB",
+    );
   });
 
   test("a role gone without a word is said first", async () => {

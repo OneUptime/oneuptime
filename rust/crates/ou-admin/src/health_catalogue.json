@@ -583,8 +583,8 @@
     },
     "process-heap-pressure": {
       "title": "Process memory",
-      "words": "The {{role}} process on {{host}} used more than 90% of its heap ({{used}} of {{limit}}) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
-      "fix": "Give the process more memory: its Node.js heap and its container's memory limit.",
+      "words": "The {{role}} process on {{host}} used more than 90% of its container's memory limit ({{used}} of {{limit}}) in each of its last three reports. At the limit, the system ends the process, and it starts again.",
+      "fix": "Give the process more memory: raise its container's memory limit.",
       "guide": "/docs/self-hosted/architecture#when-a-process-keeps-restarting"
     },
     "process-mixed-versions": {
@@ -1437,10 +1437,10 @@
     "processLogFix.kubernetes": "Read what it logged before it stopped: kubectl logs --previous {{host}}.",
     "processLogFix.quickstart": "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs {{service}}.",
     "processLogFix.unknown": "Read what it logged before it stopped: docker compose logs {{service}} on Docker Compose, or kubectl logs --previous {{host}} on Kubernetes.",
-    "processMemoryFix.dockerCompose": "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    "processMemoryFix.dockerCompose": "Give it more memory: if its container has a memory limit, as with the low-RAM profile, raise mem_limit of {{service}} in docker-compose.override.yml and run npm start. If it has none, give the server more memory.",
     "processMemoryFix.kubernetes": "Give it more memory: raise {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
-    "processMemoryFix.quickstart": "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
-    "processMemoryFix.unknown": "Give it more memory: on Docker Compose, give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
+    "processMemoryFix.quickstart": "Give it more memory: if you set mem_limit of {{service}} in compose.quickstart.yml, raise it there. If you did not, give the server more memory. Then run docker compose -f compose.quickstart.yml up -d.",
+    "processMemoryFix.unknown": "Give it more memory: on Docker Compose, raise its container's memory limit if it has one, or give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
     "processMixedVersions.besideNode": "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}. Those from before 18.8.0 run the scheduled jobs until they stop. After 15 minutes the newer ones run them as well, and each scheduled workflow runs twice.",
     "processMixedVersionsFix.dockerCompose": "Run npm start, so every container is recreated on the release config.env names (APP_TAG). docker compose ps shows the image each container runs.",
     "processMixedVersionsFix.kubernetes": "Find why the new pods do not replace the old ones: kubectl rollout status deployment and kubectl describe pod show an image that cannot be pulled or a pod that cannot be scheduled. Then run helm upgrade again.",
@@ -1691,6 +1691,7 @@
     "postgresMultixactWraparound": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
     "postgresReadReplicaFallback": "The PostgreSQL read replica fell back to the primary database ({{count}} fallbacks recorded), which increases load on the primary.",
     "probeWorkRefusedFix": "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
+    "processHeapPressure": "The {{role}} process on {{host}} used more than 90% of its heap ({{used}} of {{limit}}) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
     "setupFix": "Finish it on the Server Setup page.",
     "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",

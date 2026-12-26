@@ -59,7 +59,7 @@ const sample: (heapPercent: number, longestStallMs: number) => ProcessSample = (
   heapPercent: number,
   longestStallMs: number,
 ): ProcessSample => {
-  return { heapPercent, longestStallMs };
+  return { heapPercent, memoryPercent: null, longestStallMs };
 };
 
 function view(overrides: Partial<ProcessView> = {}): ProcessView {
@@ -307,8 +307,10 @@ describe("a host that keeps restarting", () => {
       "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown, probably out of memory: it last used 97% of its memory.",
     );
     expect(compose.fix).toBe(PROCESS_MEMORY_FIXES.dockerCompose);
-    // No Node.js heap to raise (#14756): the server's memory holds it.
-    expect(compose.fixSentence).toContain("Give the server more memory.");
+    // No Node.js heap to raise (#14756): its container's limit holds it, or the server's memory.
+    expect(compose.fixSentence).toBe(
+      "Give it more memory: if its container has a memory limit, as with the low-RAM profile, raise mem_limit of app in docker-compose.override.yml and run npm start. If it has none, give the server more memory.",
+    );
 
     const kubernetes: InstallationHealthFinding = findingsOf(
       fleetOf({
@@ -747,6 +749,48 @@ describe("a process under strain", () => {
     );
   });
 
+  test("above 90% of its container's memory limit in each of its last three reports, a process is named before it is ended", () => {
+    const used: (percents: Array<number>) => ProcessView = (
+      percents: Array<number>,
+    ): ProcessView => {
+      return view({
+        heapUsedBytes: null,
+        heapLimitBytes: null,
+        rssBytes: 1900 * MB,
+        memoryLimitBytes: 2000 * MB,
+        samples: percents.map((percent: number): ProcessSample => {
+          return {
+            heapPercent: null,
+            memoryPercent: percent,
+            longestStallMs: 10,
+          };
+        }),
+      });
+    };
+    const finding: InstallationHealthFinding = findingsOf(
+      fleetOf({ views: [used([92, 94, 95])], installKind: "kubernetes" }),
+    )[0]!;
+
+    expect(finding.id).toBe("process-heap-pressure-all-oneuptime-app-1");
+    expect(finding.title).toBe("Process memory");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "The app process on oneuptime-app-1 used more than 90% of its container's memory limit (1.9\u00A0GB of 2\u00A0GB) in each of its last three reports. At the limit, the system ends the process, and it starts again.",
+    );
+    expect(finding.fixSentence).toBe(
+      "Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.",
+    );
+
+    // In two of three reports, at 90%, or before three reports, it is not named.
+    for (const percents of [
+      [92, 60, 95],
+      [90, 90, 90],
+      [95, 96],
+    ]) {
+      expect(specsOf(fleetOf({ views: [used(percents)] }))).toEqual([]);
+    }
+  });
+
   test("a role gone without a clean stop is named, one scaled to zero is not", () => {
     const gone: ProcessFleet = fleetOf({
       views: [
@@ -812,6 +856,13 @@ describe("what a process writes, read strictly", () => {
     expect(
       ProcessHealthUtil.readView(JSON.parse(JSON.stringify(view()))),
     ).toEqual(view());
+    // A report of a release before 18.8.0 does not say what share of its container's memory was used.
+    expect(
+      ProcessHealthUtil.readView({
+        ...view(),
+        samples: [{ heapPercent: 20, longestStallMs: 30 }],
+      })!.samples,
+    ).toEqual([sample(20, 30)]);
   });
 
   test("a boot record keeps an error only for a crash or a failed start, bounded and on one line", () => {

@@ -138,13 +138,13 @@ OneUptime은 이 큐에서 240개 정도의 예약 작업을 실행합니다. �
 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 다음과 같을 때 알려 줍니다:
 
 - 정상 종료되지 않거나, 충돌하거나, 시작에 실패한 실행 뒤에 컨테이너나 파드가 1시간 안에 3번 이상 다시 시작되었을 때. 10번부터는 고쳐야 할 것입니다. 롤링 업그레이드, 스케일 아웃, `docker compose restart`는 각 프로세스를 정상적으로 멈추거나 새 파드를 시작하므로 집계되지 않습니다.
-- Node.js로 실행되는 이전 릴리스의 프로세스가 마지막 세 번의 보고에서 매번 힙의 90%를 넘게 사용했을 때.
+- 프로세스가 마지막 세 번의 보고에서 매번 컨테이너 메모리 제한의 90%를 넘게 사용했을 때, 또는 Node.js로 실행되는 이전 릴리스의 프로세스가 힙의 90%를 넘게 사용했을 때.
 - 프로세스의 이벤트 루프가 마지막 세 번의 보고에서 매번 1초 이상 막혔을 때.
 - 한 역할의 프로세스가 한동안 하나도 보고하지 않았고, 마지막 프로세스들이 정상적으로 멈추지 않았을 때.
 
 정상 종료 없이 끝난 실행은 강제로 종료된 것입니다. 대부분 메모리가 부족해서이고, 때로는 상태 검사 실패나 노드 유실 때문입니다. 마지막에 메모리를 90% 이상 사용했다면 OneUptime은 메모리가 부족했을 것이라고 알려 줍니다. 프로세스에 메모리를 더 주려면:
 
-- **Docker Compose:** OneUptime의 컨테이너에는 메모리 제한이 없으므로 서버에 메모리를 더 할당하세요. 작은 서버에서는 대신 저사양 RAM 프로필을 켜세요. `config.env`에 `ONEUPTIME_COMPOSE_OVERLAY=low-ram`과 `SERVER_PRODUCTS=monitoring-and-status-pages`를 설정한 다음 `npm start`를 실행하면 됩니다. 컨테이너가 멈추기 전에 기록한 내용은 `docker compose logs app`으로 읽으세요.
+- **Docker Compose:** OneUptime의 컨테이너에는 메모리 제한이 없으므로 서버에 메모리를 더 할당하세요. 작은 서버에서는 대신 저사양 RAM 프로필을 켜세요. `config.env`에 `ONEUPTIME_COMPOSE_OVERLAY=low-ram`과 `SERVER_PRODUCTS=monitoring-and-status-pages`를 설정한 다음 `npm start`를 실행하면 됩니다. 이 프로필에서는 각 컨테이너에 메모리 제한이 있습니다. 앱의 제한을 높이려면 `docker-compose.override.yml`의 `app` 아래에 `mem_limit`을 설정한 다음 `npm start`를 실행하세요. 컨테이너가 멈추기 전에 기록한 내용은 `docker compose logs app`으로 읽으세요.
 - **Kubernetes:** 값에서 `app.resources.limits.memory`를 늘린 다음(해당 파드라면 `worker`, `telemetryWriter` 또는 `ingest` 아래의 같은 값) `helm upgrade`를 실행하세요. 파드가 마지막으로 다시 시작되기 전에 기록한 내용은 `kubectl logs --previous <pod>`로 읽으세요.
 
 Valkey가 다운되면 페이지가 프로세스를 나열할 수 없으며, OneUptime 상태는 이를 실행할 수 없었던 검사 가운데 하나로 나열합니다.
