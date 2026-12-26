@@ -371,7 +371,7 @@ pub trait PgExecutor: Send + Sync {
     async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError>;
     /// Executes an `UPDATE` (plus optional M2M replacements / `ListChanges` diffs), returning affected count.
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
-    /// Executes a soft-delete or hard-delete, returning affected count.
+    /// Executes a `DELETE`, returning affected count.
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError>;
     /// Holds every row of one list for a move (Node's `ContiguousOrder.moveWithinTransaction`): in
     /// one transaction, the rows locked in id order and read as they are once the lock is had,
