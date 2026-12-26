@@ -97,6 +97,8 @@ Etter ti minutter uten henting sier brikken at brannmuren ikke har hentet feeden
 
 En blokkering som utløper eller oppheves, er borte fra neste henting, og brikken venter på at en brannmur skal hente listen uten den. Når OneUptime ikke kan lese hvilke adresser som er beskyttet, svarer feeden med `503 Service Unavailable` og `Retry-After: 60` i stedet for med en liste som kanskje inneholder en av dem, og brannmuren beholder listen den har.
 
+En feed leverer høyst 20 000 adresser og områder. Når flere er blokkert, leverer den først dem en person har blokkert, deretter de nyeste, og brikken under **Håndhevet hos** sier at feeden er full på hver blokkering det ikke er plass til.
+
 ## Når en brannmur slutter å lese
 
 OneUptime lærer hvor ofte hver feed hentes. Når en feed ikke er hentet på tre ganger det vanlige intervallet sitt, og minst ti minutter, viser statusen **Sluttet å lese**, **Blokkeringsliste** nevner den over listen, og Prosjekteierne får én e-post: "Your firewall stopped reading the blocklist feed _feednavn_". Til en brannmur har hentet en feed to ganger, forventer OneUptime en henting hvert femte minutt, hver time fra OPNsense og hver dag fra pfSense.

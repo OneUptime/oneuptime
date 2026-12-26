@@ -11,6 +11,7 @@ use crate::security_protected_addresses::{protection_lead, AddressProtection};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
@@ -123,6 +124,8 @@ pub struct BlockRecord {
     pub security_case_id: Option<Uuid>,
     /// Case number with prefix (e.g., `CASE-123`) for provider comments.
     pub case_number_with_prefix: Option<String>,
+    /// Whether a person made it, not a playbook, a policy, OneUptime AI or an API key.
+    pub is_by_person: bool,
 }
 
 /// A `SecurityBlockEnforcement` row as the reconciler reads it.
@@ -812,6 +815,11 @@ pub fn plan_destination(
         None => candidates.len(),
         Some(limit) => limit.saturating_sub(held_desired),
     };
+    if room < candidates.len() {
+        // What the destination holds stays there. The places that are left go to the blocks a
+        // person made, then to the newest.
+        candidates.sort_by_key(|block| (!block.is_by_person, Reverse(block.created_at)));
+    }
 
     let overflow: HashSet<Uuid> = candidates.iter().skip(room).map(|b| b.id).collect();
 
@@ -1014,6 +1022,7 @@ mod tests {
             created_at: Some(now),
             security_case_id: None,
             case_number_with_prefix: Some("CASE-42".to_string()),
+            is_by_person: false,
         };
 
         let blocks = vec![
@@ -1088,5 +1097,79 @@ mod tests {
         assert_eq!(plan.to_remove[0].value, "198.51.100.99");
         assert_eq!(plan.to_move_end.len(), 1);
         assert_eq!(plan.to_move_end[0].entry.value, "198.51.100.1");
+    }
+
+    #[test]
+    fn the_places_left_go_to_the_blocks_a_person_made_then_to_the_newest() {
+        let now = Utc::now();
+        let project = Uuid::new_v4();
+        // The oldest first, as a pass reads them: made so many minutes ago, and by whom.
+        let blocks = [
+            (50, false),
+            (40, false),
+            (30, true),
+            (20, false),
+            (10, false),
+        ]
+        .map(|(minutes, is_by_person)| BlockRecord {
+            id: Uuid::new_v4(),
+            project_id: project,
+            value: format!("198.51.100.{minutes}"),
+            indicator_type: IndicatorType::IpAddress,
+            action: Action::Block,
+            challenge_falls_back_to_block: false,
+            reach: Reach::Edge,
+            state: "Active".to_string(),
+            expires_at: None,
+            created_at: Some(now - chrono::Duration::minutes(minutes)),
+            security_case_id: None,
+            case_number_with_prefix: None,
+            is_by_person,
+        });
+        let held = [HeldItem {
+            value: "198.51.100.50".to_string(),
+            action: "Block".to_string(),
+            provider_ref: None,
+            confirmed_at: None,
+            is_propagating: false,
+            expires_at: None,
+            not_in_force_reason: None,
+            not_in_force_sentence: None,
+        }];
+        let dest = DummyDest {
+            can_challenge: false,
+            supports_move_ends: false,
+        };
+        for (limit, expected) in [
+            (1, vec![]),
+            (2, vec!["198.51.100.30"]),
+            (3, vec!["198.51.100.30", "198.51.100.10"]),
+            (
+                5,
+                vec![
+                    "198.51.100.40",
+                    "198.51.100.30",
+                    "198.51.100.20",
+                    "198.51.100.10",
+                ],
+            ),
+        ] {
+            let capacity = DestinationCapacity {
+                limit: Some(limit),
+                full_reason: None,
+                full_sentence: None,
+            };
+            let plan =
+                plan_destination(&dest, &blocks, &HashMap::new(), &held, &capacity, now, None);
+            let added: Vec<&str> = plan
+                .to_add
+                .iter()
+                .map(|entry| entry.value.as_str())
+                .collect();
+            assert_eq!(added, expected, "{limit}");
+            // What it holds stays there, and each block without a place is known.
+            assert!(plan.to_remove.is_empty(), "{limit}");
+            assert_eq!(plan.overflow.len(), 4 - expected.len(), "{limit}");
+        }
     }
 }

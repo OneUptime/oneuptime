@@ -68156,6 +68156,7 @@
   "{{failed}} of {{count}} commands failed_one": "{{count}} में से {{failed}} कमांड विफल",
   "{{failed}} of {{count}} failed in the last 7 days": "पिछले 7 दिनों में {{count}} में से {{failed}} विफल",
   "{{failing}} of its {{checks}} checks fail on {{stores}}": "{{stores}} पर इसकी {{checks}} जांचों में से {{failing}} विफल होती हैं",
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.": "{{feed}} भर गई है: एक फ़ीड अधिकतम {{entries}} पते देती है, पहले वे जिन्हें किसी व्यक्ति ने ब्लॉक किया, फिर सबसे नए।",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON.": "{{fields}} and {{count}} other fields can only be set with Edit as JSON.",
   "{{fields}} and {{count}} other fields can only be set with Edit as JSON._one": "{{fields}} and {{count}} other field can only be set with Edit as JSON.",
   "{{fields}} can only be set with Edit as JSON.": "{{fields}} can only be set with Edit as JSON.",

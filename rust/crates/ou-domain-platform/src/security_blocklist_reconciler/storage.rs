@@ -205,6 +205,7 @@ pub(super) fn parse_block_row(r: &sqlx::postgres::PgRow) -> Option<BlockRecord> 
         created_at: r.try_get("createdAt").ok().flatten(),
         security_case_id: r.try_get("securityCaseId").ok().flatten(),
         case_number_with_prefix: r.try_get("caseNumberWithPrefix").ok().flatten(),
+        is_by_person: r.try_get::<&str, _>("source").ok() == Some("Person"),
     })
 }
 
@@ -223,7 +224,7 @@ pub(super) async fn load_active_blocks(
         let rows = sqlx::query(
             r#"SELECT b."_id", b."projectId", b."value", b."indicatorType", b."action",
                       b."challengeFallsBackToBlock", b."reach", b."state", b."expiresAt",
-                      b."createdAt", b."securityCaseId", c."caseNumberWithPrefix"
+                      b."createdAt", b."securityCaseId", b."source", c."caseNumberWithPrefix"
                FROM "SecurityBlock" AS b
                LEFT JOIN "SecurityCase" AS c ON c."_id" = b."securityCaseId" AND c."deletedAt" IS NULL
                WHERE b."projectId" = $1 AND b."state" = 'Active' AND b."deletedAt" IS NULL
@@ -266,7 +267,7 @@ pub(super) async fn load_blocks_by_ids(
     let rows = sqlx::query(
         r#"SELECT b."_id", b."projectId", b."value", b."indicatorType", b."action",
                   b."challengeFallsBackToBlock", b."reach", b."state", b."expiresAt",
-                  b."createdAt", b."securityCaseId", c."caseNumberWithPrefix"
+                  b."createdAt", b."securityCaseId", b."source", c."caseNumberWithPrefix"
            FROM "SecurityBlock" AS b
            LEFT JOIN "SecurityCase" AS c ON c."_id" = b."securityCaseId" AND c."deletedAt" IS NULL
            WHERE b."projectId" = $1 AND b."_id" = ANY($2::uuid[]) AND b."deletedAt" IS NULL"#,

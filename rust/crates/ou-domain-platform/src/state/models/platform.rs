@@ -145,7 +145,8 @@ pub struct SecurityBlocklistFeedRecord {
     pub previous_secret_expires_at: Option<DateTime<Utc>>,
     /// Allowed source firewall IPs (empty = allow any IP).
     pub source_ip_allowlist: Vec<String>,
-    /// Active blocked entries for this feed.
+    /// Active blocked entries for this feed, as
+    /// [`PlatformStore::hold_blocklist_feed_to_protections`] reads them.
     pub entries: Vec<BlocklistFeedEntry>,
     /// Protected addresses and ranges that MUST NEVER appear in the served blocklist, as
     /// [`PlatformStore::hold_blocklist_feed_to_protections`] reads them.

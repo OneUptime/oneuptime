@@ -97,6 +97,8 @@ Efter tio minuter utan hämtning säger chippet att brandväggen inte har hämta
 
 En blockering som upphör eller hävs är borta från nästa hämtning, och dess chip väntar på att en brandvägg ska hämta listan utan den. När OneUptime inte kan läsa vilka adresser som är skyddade svarar flödet med `503 Service Unavailable` och `Retry-After: 60` i stället för med en lista som kanske innehåller en av dem, och brandväggen behåller listan den har.
 
+Ett flöde innehåller högst 20 000 adresser och intervall. När fler är blockerade innehåller det först dem en person har blockerat, sedan de nyaste, och dess chip under **Tillämpad hos** säger att flödet är fullt på varje blockering som inte får plats.
+
 ## När en brandvägg slutar läsa
 
 OneUptime lär sig hur ofta varje flöde hämtas. När ett flöde inte har hämtats på tre gånger sitt vanliga intervall, och minst tio minuter, visar dess status **Slutade läsa**, **Blocklista** nämner det ovanför listan, och Projektägarna får ett e-postmeddelande: "Your firewall stopped reading the blocklist feed _flödesnamn_". Tills en brandvägg har hämtat ett flöde två gånger förväntar sig OneUptime en hämtning var femte minut, varje timme från OPNsense och varje dag från pfSense.
