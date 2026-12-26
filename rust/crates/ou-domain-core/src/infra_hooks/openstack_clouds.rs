@@ -724,14 +724,11 @@ impl ModelHooks for OpenStackCloudHooks {
         let is_due = change.is_connection_changed && !change.is_switched_to_agent;
         after_write(ctx, change, on_update.update_by.props.user_id.clone()).await?;
         if is_due {
-            wake_probe_of(
-                ctx,
-                self.cache.as_ref(),
-                cloud,
-                "collectionProbeId",
-                feature::OPENSTACK_WORK,
-            )
-            .await?;
+            // Its probe runs the checks of the cloud that name no probe of their own, too.
+            for work in [feature::OPENSTACK_WORK, feature::OPENSTACK_CHECKS] {
+                let cache = self.cache.as_ref();
+                wake_probe_of(ctx, cache, cloud, "collectionProbeId", work).await?;
+            }
         }
         Ok(())
     }
