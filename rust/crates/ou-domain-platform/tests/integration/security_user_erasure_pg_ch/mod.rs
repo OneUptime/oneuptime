@@ -35,6 +35,7 @@ use ou_domain_platform::security_signals::{
     ENRICHMENT_INDICATOR_ID_ATTRIBUTE, ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE,
 };
 use ou_domain_platform::security_user_erasure::erased_tokens::{forget_project, get_erased_tokens};
+use ou_domain_platform::security_user_erasure::events::unname_events;
 use ou_domain_platform::security_user_erasure::records::{
     withdraw_playbook_runs, RUN_CANCELLED_FOR_ERASURE_MARKDOWN,
 };
@@ -752,6 +753,52 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
         "Incident severity must be re-derived to Medium after threat-intel confidence removal"
     );
 
+    Ok(())
+}
+
+/// An event may list its user among its observables in other upper and lower case than it names
+/// them. Either spelling leaves with the name, in every script.
+#[tokio::test]
+async fn a_name_leaves_an_events_observables_in_upper_and_lower_case() -> TestResult {
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let (project_id, now) = (Uuid::new_v4(), Utc::now());
+    let token = "[HASHED:0123456789abcdef]";
+    let mut events = String::new();
+    for (event_uid, user, listed) in [
+        ("ev-latin", "Alice", "ALICE"),
+        ("ev-cyrillic", "Ольга", "ольга"),
+        ("ev-accents", "Zoë Müller", "ZOË MÜLLER"),
+    ] {
+        let mut event = base_security_event(project_id, now, event_uid);
+        event.insert("principalUser".to_string(), json!(user));
+        event.insert("observables".to_string(), json!([listed, "198.51.100.10"]));
+        event.insert(
+            "attributes".to_string(),
+            json!({ "oneuptime.principal_user_hashed_as": token }),
+        );
+        events.push_str(&format!("{}\n", Value::Object(event)));
+    }
+    ch.insert_json_each_row_bytes("SecurityEventItemV1", events.as_bytes())
+        .await?;
+
+    unname_events(&ch, "oneuptime", project_id, &[token.to_string()], true).await?;
+
+    let stmt = Statement::from_sql(format!(
+        "SELECT eventUid, principalUser, observables FROM {}.SecurityEventItemV1 WHERE projectId = '{project_id}'",
+        ch.database(),
+    ));
+    let rows = ch
+        .query_statement_json_values(&stmt, &QuerySettings::background())
+        .await?;
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_eq!(row["principalUser"], token, "{row:?}");
+        assert_eq!(
+            row["observables"],
+            json!(["198.51.100.10", token]),
+            "{row:?}"
+        );
+    }
     Ok(())
 }
 
