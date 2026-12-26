@@ -289,10 +289,7 @@ async fn read_record_as_caller<'a>(
     let record = service
         .find_one_by_id(table, id, Some(&select), &props)
         .await
-        .map_err(|err| PlatformError::Thrown {
-            code: err.exception_code(),
-            message: err.to_string(),
-        })?;
+        .map_err(PlatformError::thrown)?;
     let project_id = record
         .as_ref()
         .and_then(|row| row.get("projectId"))
@@ -1049,10 +1046,7 @@ async fn may_edit_record(
         {
             Ok(false)
         }
-        Err(err) => Err(PlatformError::Thrown {
-            code: err.exception_code(),
-            message: err.to_string(),
-        }),
+        Err(err) => Err(PlatformError::thrown(err)),
     }
 }
 
@@ -1301,7 +1295,7 @@ async fn read_tested_record<'a>(
     let record = dashboard_pg_service(pool, state)
         .find_one_by_id(table, record_id, Some(&select), &props)
         .await
-        .map_err(|err| thrown(err.exception_code(), err.to_string()))?;
+        .map_err(|error| PlatformError::thrown(error).into_response())?;
     let of_project = record
         .as_ref()
         .and_then(|row| row.get("projectId"))
@@ -1447,7 +1441,7 @@ async fn rule_test(
     match test_rule(&posts, tested.pool, tested.record_id, tester).await {
         Ok(()) => no_cache_json(json!({})),
         Err(RuleTestError::Refused(message)) => thrown(ExceptionCode::BadDataException, message),
-        Err(RuleTestError::Unavailable(reason)) => PlatformError::Internal(reason).into_response(),
+        Err(RuleTestError::Unavailable(message)) => PlatformError::failed(message).into_response(),
     }
 }
 

@@ -33,6 +33,8 @@ pub mod detection_rule_exceptions;
 pub mod detection_rule_retrohunt;
 mod detection_rule_routes;
 pub mod drop_filter_impact;
+#[cfg(test)]
+mod error_answers_tests;
 pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
@@ -175,17 +177,19 @@ pub mod video_call_oauth;
 pub mod workspace_routes;
 pub mod workspace_user_group_routes;
 
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 pub use caller::{PlatformAuth, RequestHeaders};
+use ou_analytics_api::AnalyticsApiError;
 use ou_db_pg::{
-    plan_required_message, DatabaseRequestType, InteractionProps, PlanType,
+    plan_required_message, DatabaseRequestType, DbError, InteractionProps, PlanType,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
+use ou_runtime::requests::{answer_error, answer_unexplained};
 pub use ou_security::ip_allowlist_allows;
 use ou_security::{PublicDashboardRateLimitBucket, RateLimitDecision};
-use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_wire::{ErrorField, ExceptionCode};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor};
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
@@ -366,9 +370,15 @@ pub enum PlatformError {
         /// Whole seconds until retry.
         retry_after_secs: u64,
     },
-    /// HTTP 500 Internal Server Error.
+    /// HTTP 500 Internal Server Error, in a developer's words: the answer says that nothing
+    /// explains it, and the log says why. One in words meant for the person is
+    /// [`PlatformError::Refused`] or [`PlatformError::Thrown`].
     #[error("{0}")]
     Internal(String),
+    /// [`PlatformError::Internal`] of a route whose errors Express's error handler answers, so in
+    /// `error`, as in [`PlatformError::Thrown`].
+    #[error("{0}")]
+    ThrownInternal(String),
     /// A credential refused as Node refuses it: its exception code and message.
     #[error("{message}")]
     Refused {
@@ -397,105 +407,89 @@ pub enum PlatformError {
     },
 }
 
-impl IntoResponse for PlatformError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::PreconditionFailed(payload) => {
-                (StatusCode::PRECONDITION_FAILED, Json(payload)).into_response()
-            }
-            Self::UnsupportedMediaType(message) => (
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                Json(serde_json::json!({ "error": message })),
-            )
-                .into_response(),
-            Self::MethodNotAllowed { message, allow } => {
-                let mut headers = HeaderMap::new();
-                headers.insert(header::ALLOW, HeaderValue::from_static(allow));
-                (
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    headers,
-                    Json(serde_json::json!({ "message": message })),
-                )
-                    .into_response()
-            }
-            Self::TooManyRequests {
-                message,
-                retry_after_secs,
-            } => {
-                let envelope = build_error_response(
-                    ExceptionCode::TooManyRequestsException,
-                    &message,
-                    ErrorField::Message,
-                    None,
-                    None,
-                    None,
-                );
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(
-                        header::RETRY_AFTER,
-                        HeaderValue::from(retry_after_secs.max(1)),
-                    )],
-                    Json(Value::Object(envelope.body)),
-                )
-                    .into_response()
-            }
-            Self::ServiceUnavailable {
-                message,
-                retry_after_secs,
-            } => {
-                let envelope = build_error_response(
-                    ExceptionCode::ServiceUnavailableException,
-                    &message,
-                    ErrorField::Message,
-                    None,
-                    None,
-                    retry_after_secs.map(|s| s as f64),
-                );
-                // The whole seconds the envelope gives as its retry-after: those above zero.
-                let mut headers = HeaderMap::new();
-                if let Some(secs) = retry_after_secs.filter(|s| *s > 0) {
-                    headers.insert(header::RETRY_AFTER, HeaderValue::from(secs));
-                }
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    headers,
-                    Json(Value::Object(envelope.body)),
-                )
-                    .into_response()
-            }
-            Self::BadData(message) => error_envelope(ExceptionCode::BadDataException, &message),
-            Self::NotAuthenticated(message) => {
-                error_envelope(ExceptionCode::NotAuthenticatedException, &message)
-            }
-            Self::Forbidden(message) => error_envelope(ExceptionCode::ForbiddenException, &message),
-            Self::NotFound(message) => error_envelope(ExceptionCode::NotFoundException, &message),
-            Self::Conflict(message) => error_envelope(ExceptionCode::ConflictException, &message),
-            Self::NotAuthorized(message) => {
-                error_envelope(ExceptionCode::NotAuthorizedException, &message)
-            }
-            Self::Internal(message) => error_envelope(ExceptionCode::ServerException, &message),
-            Self::Refused { code, message } => error_envelope(code, &message),
-            Self::Thrown { code, message } => thrown_envelope(code, &message),
+impl PlatformError {
+    /// HTTP 500 in words meant for the person, unlike those of [`Self::Internal`].
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
+        Self::Refused {
+            code: ExceptionCode::ServerException,
+            message: message.into(),
+        }
+    }
+
+    /// What Express's error handler answers for an error of the database's service a route throws.
+    pub(crate) fn thrown(error: DbError) -> Self {
+        match error {
+            DbError::Database(why) => Self::ThrownInternal(why),
+            error => Self::Thrown {
+                code: error.exception_code(),
+                message: error.to_string(),
+            },
+        }
+    }
+
+    /// [`Self::thrown`], for an error of a read of telemetry.
+    pub(crate) fn thrown_read(error: AnalyticsApiError) -> Self {
+        match error {
+            AnalyticsApiError::Internal(why) => Self::ThrownInternal(why),
+            error => Self::Thrown {
+                code: error.exception_code(),
+                message: error.to_string(),
+            },
         }
     }
 }
 
-/// The OneUptime error envelope for `code`, with its status.
-fn error_envelope(code: ExceptionCode, message: &str) -> Response {
-    envelope_in(code, message, ErrorField::Message)
-}
-
-/// The envelope Express's error handler answers a thrown `code` with.
-fn thrown_envelope(code: ExceptionCode, message: &str) -> Response {
-    envelope_in(code, message, ErrorField::Error)
-}
-
-/// The OneUptime error envelope for `code`, its message in `field`.
-fn envelope_in(code: ExceptionCode, message: &str, field: ErrorField) -> Response {
-    let envelope = build_error_response(code, message, field, None, None, None);
-    let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(Value::Object(envelope.body))).into_response()
+impl IntoResponse for PlatformError {
+    fn into_response(self) -> Response {
+        let retry_after = match &self {
+            Self::TooManyRequests {
+                retry_after_secs, ..
+            } => Some((*retry_after_secs).max(1)),
+            Self::ServiceUnavailable {
+                retry_after_secs, ..
+            } => *retry_after_secs,
+            _ => None,
+        };
+        let (code, message) = match self {
+            Self::PreconditionFailed(payload) => {
+                return (StatusCode::PRECONDITION_FAILED, Json(payload)).into_response()
+            }
+            Self::UnsupportedMediaType(message) => {
+                return (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    Json(serde_json::json!({ "error": message })),
+                )
+                    .into_response()
+            }
+            Self::MethodNotAllowed { message, allow } => {
+                return (
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    [(header::ALLOW, HeaderValue::from_static(allow))],
+                    Json(serde_json::json!({ "message": message })),
+                )
+                    .into_response()
+            }
+            Self::Internal(why) => return answer_unexplained(why, ErrorField::Message),
+            Self::ThrownInternal(why) => return answer_unexplained(why, ErrorField::Error),
+            Self::Thrown { code, message } => {
+                return answer_error(code, &message, ErrorField::Error, None, None)
+            }
+            Self::Refused { code, message } => (code, message),
+            Self::BadData(message) => (ExceptionCode::BadDataException, message),
+            Self::NotAuthenticated(message) => (ExceptionCode::NotAuthenticatedException, message),
+            Self::Forbidden(message) => (ExceptionCode::ForbiddenException, message),
+            Self::NotFound(message) => (ExceptionCode::NotFoundException, message),
+            Self::Conflict(message) => (ExceptionCode::ConflictException, message),
+            Self::NotAuthorized(message) => (ExceptionCode::NotAuthorizedException, message),
+            Self::TooManyRequests { message, .. } => {
+                (ExceptionCode::TooManyRequestsException, message)
+            }
+            Self::ServiceUnavailable { message, .. } => {
+                (ExceptionCode::ServiceUnavailableException, message)
+            }
+        };
+        answer_error(code, &message, ErrorField::Message, None, retry_after)
+    }
 }
 
 // ============================================================================

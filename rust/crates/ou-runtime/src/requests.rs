@@ -15,6 +15,9 @@
 //! Every line logged for a request names it, also one of a task it started ([`spawn`]), and an
 //! answer that tells of a failure has a line that says which request failed, and with what: an
 //! error message gives the person its request's reference to look for (#17494).
+//!
+//! What a route answers an error with is made here ([`answer_error`], [`answer_unexplained`]), so
+//! that no route shows the database's own words to a person, or forgets the reference (#17624).
 
 use crate::app_metrics::health::RecordedFault;
 use crate::faults::Panicked;
@@ -22,8 +25,8 @@ use crate::own_telemetry::is_ingest_request_path;
 use crate::NotedRoute;
 use axum::body::{to_bytes, Body, HttpBody as _};
 use axum::extract::Request;
-use axum::http::header::CONTENT_TYPE;
-use axum::http::StatusCode;
+use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
+use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -139,6 +142,36 @@ pub fn failed_because(why: impl std::fmt::Display) {
     }
 }
 
+/// Answers with an error as Node answered one: `message` in `field`, `details` beside it, and when
+/// to come back in `Retry-After`. A failure of the server's own (a 5xx) also gives the request's
+/// reference, by which its line is found in the log.
+pub fn answer_error(
+    code: ExceptionCode,
+    message: &str,
+    field: ErrorField,
+    details: Option<&Map<String, Value>>,
+    retry_after_seconds: Option<u64>,
+) -> Response {
+    let asked = Asked::now();
+    let request_id = asked.as_deref().and_then(Asked::id);
+    let wire = build_error_response(code, message, field, details, request_id, None);
+    let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut answer = (status, Json(Value::Object(wire.body))).into_response();
+    if let Some(seconds) = retry_after_seconds.filter(|seconds| *seconds > 0) {
+        let seconds = HeaderValue::from(seconds);
+        answer.headers_mut().insert(RETRY_AFTER, seconds);
+    }
+    answer
+}
+
+/// Answers with a failure nobody can explain to the person: with the sentence that says so, and
+/// the request's reference. `why` is a developer's, often the database's own text: the person does
+/// not get it, and the line of the log that has the reference does.
+pub fn answer_unexplained(why: impl std::fmt::Display, field: ErrorField) -> Response {
+    failed_because(why);
+    answer_error(ExceptionCode::ServerException, "", field, None, None)
+}
+
 /// Works on `request` to its end in a task of its own, whatever its client does, and answers
 /// 500 when that panics: with the request's reference, as any error nothing explains.
 pub async fn work_to_the_end(mut request: Request, next: Next) -> Response {
@@ -190,19 +223,10 @@ pub async fn work_to_the_end(mut request: Request, next: Next) -> Response {
         "{} was answered 500: {why}",
         name()
     );
-    let answer = build_error_response(
-        ExceptionCode::ServerException,
-        "",
-        ErrorField::Message,
-        None,
-        asked.id(),
-        None,
-    );
-    let mut response = (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(Value::Object(answer.body)),
-    )
-        .into_response();
+    let unexplained = ExceptionCode::ServerException;
+    let mut response = ASKED.sync_scope(asked, || {
+        answer_error(unexplained, "", ErrorField::Message, None, None)
+    });
     // Counted when the panic was.
     response.extensions_mut().insert(RecordedFault);
     response
@@ -317,7 +341,7 @@ pub async fn end_with_client(request: Request, next: Next) -> Response {
 mod tests {
     use super::*;
     use crate::app_metrics::health;
-    use crate::testing::PrintedLog;
+    use crate::testing::{answered, unexplained, PrintedLog};
     use crate::{build_runtime_router, RuntimeState};
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
@@ -594,6 +618,63 @@ mod tests {
         let _listening = log.listen(None);
         failed_because("no database");
         assert_eq!(said(&log), ["ERROR no database"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_error_is_answered_with_what_the_person_may_read() -> TestResult {
+        const NOT_FOR_PEOPLE: &str = "relation \"Monitor\" does not exist";
+        let failed = answered(|| answer_unexplained(NOT_FOR_PEOPLE, ErrorField::Error)).await?;
+        let told = format!(
+            "{UNEXPLAINED_SERVER_ERROR} Try again, and if it keeps failing, give this reference to \
+             your administrator or OneUptime support: 0f1e2d3c."
+        );
+        assert_eq!(failed.status, 500);
+        assert_eq!(
+            failed.body,
+            json!({ "error": told, "reference": "0f1e2d3c" })
+        );
+        assert_eq!(failed.body, unexplained(ErrorField::Error));
+        let line = "ERROR [ref 0f1e2d3c] GET /api/asked was answered";
+        assert_eq!(failed.log, [format!("{line} 500: {NOT_FOR_PEOPLE}")]);
+
+        // Words meant for the person are the answer, with the reference beside them.
+        let code = ExceptionCode::ServiceUnavailableException;
+        let busy = "The database is busy.";
+        let away =
+            answered(move || answer_error(code, busy, ErrorField::Message, None, Some(5))).await?;
+        assert_eq!(away.status, 503);
+        assert_eq!(away.retry_after.as_deref(), Some("5"));
+        assert_eq!(
+            away.body,
+            json!({ "message": busy, "reference": "0f1e2d3c" })
+        );
+        assert_eq!(away.log, [format!("{line} 503: {busy}")]);
+
+        // A refusal has neither a reference nor a line: nothing of the server's failed.
+        let code = ExceptionCode::BadDataException;
+        let details = Map::from_iter([("refusalCode".to_string(), json!("name_taken"))]);
+        let taken = "This name is taken.";
+        let refused = answered(move || {
+            answer_error(code, taken, ErrorField::Message, Some(&details), Some(0))
+        })
+        .await?;
+        assert_eq!(refused.status, 400);
+        assert_eq!(refused.retry_after, None);
+        assert_eq!(
+            refused.body,
+            json!({ "message": taken, "refusalCode": "name_taken" })
+        );
+        assert!(refused.log.is_empty(), "{:?}", refused.log);
+
+        // Asked by no request, there is no reference to give.
+        let answer = answer_unexplained(NOT_FOR_PEOPLE, ErrorField::Message);
+        let bytes = answer.into_body().collect().await?.to_bytes();
+        let told = format!("{UNEXPLAINED_SERVER_ERROR} Try again in a moment.");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?,
+            json!({ "message": told })
+        );
         Ok(())
     }
 

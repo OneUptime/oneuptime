@@ -17,7 +17,7 @@ use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
-use ou_db_pg::{find_table, DatabaseRequestType, DbError};
+use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_security::log_parsers::js::{js_date_parse, js_len, js_string_to_number};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
@@ -59,20 +59,6 @@ fn thrown_bad_data(message: &str) -> PlatformError {
     }
 }
 
-/// A refusal of the database's service, as Express's error handler answers it; the detail of a
-/// failure of the database is the server's, and is kept in the log.
-fn thrown(refused: DbError) -> PlatformError {
-    let code = refused.exception_code();
-    let message = match refused {
-        DbError::Database(detail) => {
-            tracing::error!(error = %detail, "a data source request failed in the database");
-            String::new()
-        }
-        refused => refused.to_string(),
-    };
-    PlatformError::Thrown { code, message }
-}
-
 /// The data source a request names, with its credentials, once the caller's own
 /// permissions, its labels included, have read it (`DataSourceAPI.getAccessibleDataSource`):
 /// a session's, a project API key's or the master API key's, in the project the request names
@@ -92,7 +78,7 @@ async fn accessible_data_source(
         (Some(pool), Some(table)) => dashboard_pg_service(pool, state)
             .find_one_by_id(table, id, Some(&select(&["projectId"])), headers.props()?)
             .await
-            .map_err(thrown)?
+            .map_err(PlatformError::thrown)?
             .and_then(|source| id_of(&source, "projectId")),
         _ => headers
             .principal()
@@ -116,7 +102,7 @@ async fn accessible_data_source(
         headers.props()?,
     )
     .await
-    .map_err(thrown)?;
+    .map_err(PlatformError::thrown)?;
     Ok(source)
 }
 
@@ -133,12 +119,12 @@ async fn readable_metric_services(
         requested,
     )
     .await
-    .map_err(|refused| PlatformError::Thrown {
-        code: refused.exception_code(),
-        message: match refused {
-            AnalyticsApiError::NotAuthorized(_) => PROJECT_METRICS_NOT_ALLOWED.to_string(),
-            other => other.to_string(),
+    .map_err(|refused| match refused {
+        AnalyticsApiError::NotAuthorized(_) => PlatformError::Thrown {
+            code: ExceptionCode::NotAuthorizedException,
+            message: PROJECT_METRICS_NOT_ALLOWED.to_string(),
         },
+        other => PlatformError::thrown_read(other),
     })
 }
 

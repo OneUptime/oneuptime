@@ -84,6 +84,8 @@ ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-http-kit = { workspace = true, features = ["testing"] }
 # What saves the server's SMS and call settings for a test.
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+# What a request is answered with, and what the log says of it.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

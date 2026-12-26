@@ -39,7 +39,7 @@ use axum::routing::post;
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DbError, PgRow};
+use ou_db_pg::PgRow;
 use ou_model_hooks::js;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
@@ -101,13 +101,6 @@ pub(super) static BLOCKER_CHECKS: [Check; 5] = [
 
 pub(super) static BLOCKLIST_READ_CHECK: [Check; 1] =
     [Check::CanRead("SecurityBlock", READ_REFUSED_MESSAGE)];
-
-pub(super) fn thrown_db_error(error: DbError) -> PlatformError {
-    PlatformError::Thrown {
-        code: error.exception_code(),
-        message: error.to_string(),
-    }
-}
 
 pub(super) fn bad_data(message: impl Into<String>) -> PlatformError {
     PlatformError::Thrown {

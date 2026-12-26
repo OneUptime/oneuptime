@@ -43,6 +43,7 @@ use ou_domain_platform::PlatformError;
 use ou_runtime::app_metrics::notification::{
     ON_CALL_CALENDAR_RENDER_DURATION, ON_CALL_CALENDAR_RENDER_EVENTS,
 };
+use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::sync::atomic::Ordering;
@@ -1401,7 +1402,10 @@ async fn every_platform_error_answers_with_its_status_and_message() -> TestResul
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
-            PlatformError::Internal("disk full".into()),
+            PlatformError::Refused {
+                code: ExceptionCode::ServerException,
+                message: "The calendar could not be read. Try again in a moment.".into(),
+            },
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     ];

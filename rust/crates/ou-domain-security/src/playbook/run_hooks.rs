@@ -203,9 +203,12 @@ impl OneStepBlockRunStarter for EngineOneStepRunStarter {
             },
         )
         .await
-        .map_err(|error| PlatformError::Refused {
-            code: error.exception_code(),
-            message: error.to_string(),
+        .map_err(|error| match error {
+            DbError::Database(why) => PlatformError::Internal(why),
+            said => PlatformError::Refused {
+                code: said.exception_code(),
+                message: said.to_string(),
+            },
         })?;
         created
             .record

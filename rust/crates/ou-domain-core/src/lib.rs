@@ -152,7 +152,8 @@ use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_N
 use ou_config::js;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, InteractionProps, UserType};
-use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_API_KEY};
+use ou_runtime::requests::{answer_error, answer_unexplained};
+use ou_wire::{ErrorField, ExceptionCode, HEADER_API_KEY};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -212,9 +213,13 @@ pub enum DomainError {
         /// Whole seconds until the rate-limit window rolls.
         retry_after_secs: u64,
     },
-    /// HTTP 500 Internal Server Error.
+    /// HTTP 500 Internal Server Error, in a developer's words: the answer says that nothing
+    /// explains it, and the log says why.
     #[error("{0}")]
     Internal(String),
+    /// HTTP 500 Internal Server Error, in words meant for the person.
+    #[error("{0}")]
+    Failed(String),
     /// HTTP 503 Service Unavailable.
     #[error("{0}")]
     ServiceUnavailable(String),
@@ -240,7 +245,7 @@ impl DomainError {
             Self::TooManyRequests(_) | Self::TooManyRequestsWithRetryAfter { .. } => {
                 ExceptionCode::TooManyRequestsException
             }
-            Self::Internal(_) => ExceptionCode::ServerException,
+            Self::Internal(_) | Self::Failed(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
             Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
         }
@@ -257,7 +262,8 @@ impl IntoResponse for DomainError {
     /// `{"message": ...}` with the error's status, a refusal's details beside
     /// the message, and `Retry-After` when a rate limit carries one.
     fn into_response(self) -> Response {
-        let retry_after_secs = match &self {
+        let retry_after = match &self {
+            Self::Internal(why) => return answer_unexplained(why, ErrorField::Message),
             Self::TooManyRequestsWithRetryAfter {
                 retry_after_secs, ..
             } => Some((*retry_after_secs).max(1)),
@@ -267,24 +273,9 @@ impl IntoResponse for DomainError {
             Self::Refused { details, .. } => Some(details),
             _ => None,
         };
-        let wire = build_error_response(
-            self.exception_code(),
-            &self.to_string(),
-            ErrorField::Message,
-            details,
-            None,
-            None,
-        );
-        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        if let Some(secs) = retry_after_secs {
-            return (
-                status,
-                [(header::RETRY_AFTER, HeaderValue::from(secs))],
-                Json(Value::Object(wire.body)),
-            )
-                .into_response();
-        }
-        (status, Json(Value::Object(wire.body))).into_response()
+        let message = self.to_string();
+        let code = self.exception_code();
+        answer_error(code, &message, ErrorField::Message, details, retry_after)
     }
 }
 
@@ -306,6 +297,7 @@ pub(crate) fn domain_error_from_auth(err: ou_auth::AuthError) -> DomainError {
         },
         ou_auth::AuthError::TooManyRequests(message) => DomainError::TooManyRequests(message),
         ou_auth::AuthError::ServiceUnavailable(message) => DomainError::ServiceUnavailable(message),
+        ou_auth::AuthError::Internal(message) => DomainError::Internal(message),
         other => DomainError::BadData(other.to_string()),
     }
 }
@@ -359,6 +351,7 @@ impl From<DbError> for DomainError {
             DbError::NotAuthorized(m) => Self::NotAuthorized(m),
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
             DbError::Database(m) => Self::Internal(m),
+            DbError::Failed(m) => Self::Failed(m),
             DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
             DbError::QueryTimeout(m) => Self::QueryTimeout(m),
         }

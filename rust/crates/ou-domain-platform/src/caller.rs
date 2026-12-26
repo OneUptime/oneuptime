@@ -29,8 +29,7 @@ use axum::Router;
 use ou_base_api::{
     resolve_caller, AuthRequestInput, AuthResolver, RefusedBy, MASTER_API_KEY_AUDIT_NAME,
 };
-use ou_db_pg::{InteractionProps, RbacEngine, UserType};
-use ou_wire::ExceptionCode;
+use ou_db_pg::{DbError, InteractionProps, RbacEngine, UserType};
 
 pub use crate::caller_guard::{CallerGuard, AI_UNAVAILABLE, STORE_UNAVAILABLE};
 use crate::state::{CallerPrincipal, CredentialKind, PlatformDomainState};
@@ -104,8 +103,7 @@ async fn attach_caller(State(auth): State<PlatformAuth>, request: Request, next:
             props: Arc::new(props),
         }),
         Err(refusal) => Err(Refusal {
-            code: refusal.error.exception_code(),
-            message: refusal.error.to_string(),
+            error: Arc::new(refusal.error),
             refused_by: refusal.refused_by,
         }),
     };
@@ -117,18 +115,21 @@ async fn attach_caller(State(auth): State<PlatformAuth>, request: Request, next:
 /// answers the refusal.
 #[derive(Debug, Clone)]
 struct Refusal {
-    code: ExceptionCode,
-    message: String,
+    error: Arc<DbError>,
     refused_by: RefusedBy,
 }
 
 impl Refusal {
-    /// The refusal, in the field Node answers it in.
+    /// The refusal, in the field Node answers it in. A caller the database could not be asked
+    /// about is a failure of the server's own.
     fn answer(&self) -> PlatformError {
-        let code = self.code;
-        let message = self.message.clone();
+        let code = self.error.exception_code();
+        let message = self.error.to_string();
+        let is_failure = matches!(*self.error, DbError::Database(_));
         match self.refused_by {
+            RefusedBy::Middleware if is_failure => PlatformError::Internal(message),
             RefusedBy::Middleware => PlatformError::Refused { code, message },
+            RefusedBy::ErrorHandler if is_failure => PlatformError::ThrownInternal(message),
             RefusedBy::ErrorHandler => PlatformError::Thrown { code, message },
         }
     }
