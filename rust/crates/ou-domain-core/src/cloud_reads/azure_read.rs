@@ -373,107 +373,159 @@ fn budget_spent() -> CloudError {
     }
 }
 
-fn is_budget_spent(error: &CloudError) -> bool {
+pub(super) fn is_budget_spent(error: &CloudError) -> bool {
     error.status.is_none() && error.message == BUDGET_SPENT
 }
 
-/// Every page of a listing (`listPaged`): `nextLink` is followed on the management host only,
-/// never with the token anywhere else.
+/// What a read, and a test, of an app that may read no subscription fails with.
+pub(super) fn no_subscription() -> CloudError {
+    CloudError {
+        message: "The app may read no subscription. Give it the Monitoring Reader role on a subscription.".to_string(),
+        kind: FailureKind::Permission,
+        status: None,
+        body: String::new(),
+    }
+}
+
+/// What a read, and a test, says of a subscription whose resources Azure did not list.
+pub(super) fn subscription_not_listed(subscription_id: &str, error: &CloudError) -> String {
+    format!(
+        "Could not list the resources of subscription {subscription_id}: {}",
+        error.message
+    )
+}
+
+/// The first `max_pages` pages of a listing, and whether it has more (`listPaged`): `nextLink`
+/// is followed on the management host only, never with the token anywhere else.
 async fn list_paged(
     clouds: &Clouds,
     token: &str,
     secret: &str,
     first_url: &str,
     step: &str,
+    max_pages: usize,
     budget: &ReadBudget,
-) -> Result<Vec<Value>, CloudError> {
+) -> Result<(Vec<Value>, bool), CloudError> {
     let management_host = reqwest::Url::parse(first_url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
         .unwrap_or_default();
     let mut items = Vec::new();
     let mut url = first_url.to_string();
-    for _ in 0..MAX_LIST_PAGES {
+    for _ in 0..max_pages {
         let answer = get(clouds, token, secret, &url, step, budget).await?;
         if let Some(values) = answer.get("value").and_then(Value::as_array) {
             items.extend(values.iter().cloned());
         }
         let next = text(answer.get("nextLink"));
         if next.is_empty() || next == url {
-            break;
+            return Ok((items, false));
         }
         let next_host = reqwest::Url::parse(&next)
             .ok()
             .and_then(|next| next.host_str().map(str::to_string));
         if next_host.as_deref() != Some(management_host.as_str()) {
-            break;
+            return Ok((items, false));
         }
         url = next;
     }
-    Ok(items)
+    Ok((items, true))
+}
+
+/// A subscription a connection reads (`AzureSubscription`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Subscription {
+    pub(super) id: String,
+    /// What Azure shows it as; its id, for one the connection names.
+    pub(super) name: String,
 }
 
 /// The subscriptions to read (`getSubscriptions`): the ones the connection names, or every one
 /// the app may read that is not disabled or deleted.
-async fn subscriptions(
+pub(super) async fn subscriptions(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     management: &str,
     token: &str,
     budget: &ReadBudget,
-) -> Result<Vec<String>, CloudError> {
+) -> Result<Vec<Subscription>, CloudError> {
     let named = split_list(&settings.config_text("subscriptionIds"));
     if !named.is_empty() {
-        return Ok(named);
+        return Ok(named
+            .into_iter()
+            .map(|id| Subscription {
+                name: id.clone(),
+                id,
+            })
+            .collect());
     }
     let url = format!("{management}/subscriptions?api-version={AZURE_SUBSCRIPTIONS_API_VERSION}");
     let secret = settings.secret_text("clientSecret");
-    Ok(list_paged(
+    let (listed, _) = list_paged(
         clouds,
         token,
         &secret,
         &url,
         "subscriptions request",
+        MAX_LIST_PAGES,
         budget,
     )
-    .await?
-    .iter()
-    .filter(|subscription| {
-        let state = text(subscription.get("state")).to_lowercase();
-        state != "disabled" && state != "deleted"
-    })
-    .map(|subscription| text(subscription.get("subscriptionId")))
-    .filter(|id| !id.is_empty())
-    .collect())
+    .await?;
+    Ok(listed
+        .iter()
+        .filter(|subscription| {
+            let state = text(subscription.get("state")).to_lowercase();
+            state != "disabled" && state != "deleted"
+        })
+        .map(|subscription| {
+            let id = text(subscription.get("subscriptionId"));
+            let name = text(subscription.get("displayName"));
+            Subscription {
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+            }
+        })
+        .filter(|subscription| !subscription.id.is_empty())
+        .collect())
 }
 
-/// A subscription's resources (`listResources`).
-async fn list_resources(
+/// The first `max_pages` pages of a subscription's resources, and whether it has more
+/// (`listResources`).
+pub(super) async fn list_resources(
     clouds: &Clouds,
     management: &str,
     token: &str,
     secret: &str,
     subscription_id: &str,
+    max_pages: usize,
     budget: &ReadBudget,
-) -> Result<Vec<ArmResource>, CloudError> {
+) -> Result<(Vec<ArmResource>, bool), CloudError> {
     let url = format!(
         "{management}/subscriptions/{}/resources?api-version={AZURE_RESOURCES_API_VERSION}&%24top=1000",
         utf8_percent_encode(subscription_id.trim(), URI_COMPONENT)
     );
-    Ok(
-        list_paged(clouds, token, secret, &url, "resources request", budget)
-            .await?
-            .iter()
-            .map(|resource| ArmResource {
-                id: text(resource.get("id")),
-                name: text(resource.get("name")),
-                resource_type: text(resource.get("type")),
-                location: text(resource.get("location")),
-                kind: text(resource.get("kind")),
-            })
-            .filter(|resource| !resource.id.is_empty() && !resource.resource_type.is_empty())
-            .collect(),
+    let (listed, has_more) = list_paged(
+        clouds,
+        token,
+        secret,
+        &url,
+        "resources request",
+        max_pages,
+        budget,
     )
+    .await?;
+    let resources = listed
+        .iter()
+        .map(|resource| ArmResource {
+            id: text(resource.get("id")),
+            name: text(resource.get("name")),
+            resource_type: text(resource.get("type")),
+            location: text(resource.get("location")),
+            kind: text(resource.get("kind")),
+        })
+        .filter(|resource| !resource.id.is_empty() && !resource.resource_type.is_empty())
+        .collect();
+    Ok((resources, has_more))
 }
 
 fn is_older_than(iso: Option<&str>, age_ms: i64, now: DateTime<Utc>) -> bool {
@@ -523,7 +575,11 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
         now,
     ) {
         let token = sign_in(clouds, settings, us_government).await?;
-        let mut listed = subscriptions(clouds, settings, &management, &token, budget).await?;
+        let mut listed: Vec<String> = subscriptions(clouds, settings, &management, &token, budget)
+            .await?
+            .into_iter()
+            .map(|subscription| subscription.id)
+            .collect();
         if listed.len() > AZURE_MAX_SUBSCRIPTIONS {
             warnings.push(format!(
                 "The app may read {} subscriptions; the first {AZURE_MAX_SUBSCRIPTIONS} are read. Name the ones to read under Subscriptions.",
@@ -532,14 +588,9 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
             listed.truncate(AZURE_MAX_SUBSCRIPTIONS);
         }
         if listed.is_empty() {
-            return Err(CloudError {
-                message: "The app may read no subscription. Give it the Monitoring Reader role on a subscription.".to_string(),
-                kind: FailureKind::Permission,
-                status: None,
-                body: String::new(),
-            });
+            return Err(no_subscription());
         }
-        let outcomes: Vec<Result<Vec<ArmResource>, CloudError>> = stream::iter(
+        let outcomes: Vec<Result<(Vec<ArmResource>, bool), CloudError>> = stream::iter(
             listed
                 .iter()
                 .map(|subscription_id| {
@@ -549,6 +600,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
                         &token,
                         &secret,
                         subscription_id,
+                        MAX_LIST_PAGES,
                         budget,
                     )
                 })
@@ -561,7 +613,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
         let mut first_error: Option<CloudError> = None;
         for (subscription_id, outcome) in listed.iter().zip(outcomes) {
             match outcome {
-                Ok(resources) => {
+                Ok((resources, _)) => {
                     listed_any = true;
                     completely_listed_accounts.push(subscription_id.clone());
                     for resource in &resources {
@@ -572,10 +624,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
                 }
                 Err(error) if is_budget_spent(&error) => {}
                 Err(error) => {
-                    warnings.push(format!(
-                        "Could not list the resources of subscription {subscription_id}: {}",
-                        error.message
-                    ));
+                    warnings.push(subscription_not_listed(subscription_id, &error));
                     first_error.get_or_insert(error);
                 }
             }
@@ -1722,14 +1771,24 @@ mod tests {
         let subs = subscriptions(&clouds, &expiring, &base, "az-tok", &budget)
             .await
             .map_err(|e| e.message)?;
-        assert_eq!(subs, vec!["sub-1".to_string(), "sub-2".to_string()]);
+        let ids: Vec<&str> = subs.iter().map(|sub| sub.id.as_str()).collect();
+        assert_eq!(ids, ["sub-1", "sub-2"]);
 
-        let res = list_resources(&clouds, &base, "az-tok", "az-secret-xyz", "sub-1", &budget)
-            .await
-            .map_err(|e| e.message)?;
-        assert_eq!(res.len(), 1);
+        let list = |subscription: &'static str| {
+            list_resources(
+                &clouds,
+                &base,
+                "az-tok",
+                "az-secret-xyz",
+                subscription,
+                MAX_LIST_PAGES,
+                &budget,
+            )
+        };
+        let (res, has_more) = list("sub-1").await.map_err(|e| e.message)?;
+        assert_eq!((res.len(), has_more), (1, false));
 
-        let err = list_resources(&clouds, &base, "az-tok", "az-secret-xyz", "sub-2", &budget).await;
+        let err = list("sub-2").await;
         assert!(err.is_err());
         assert!(!err
             .err()

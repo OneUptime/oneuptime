@@ -1,9 +1,9 @@
 //! The check of a connection's AWS role, as a test of the connection and the reads of it make
 //! it: each has clouds of its own, on servers of their own, and all go by the same check.
 
-use super::cloud::test_aws_connection;
+use super::cloud::test_cloud_connection;
 use super::*;
-use crate::cloud_savings::aws::role_without_external_id_message;
+use crate::cloud_savings::aws::{self as savings_aws, role_without_external_id_message, AwsKeys};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -28,7 +28,7 @@ enum Trust {
     Throttled,
 }
 
-/// AWS's sign-in service, for one role of one project.
+/// AWS's sign-in service, for one role of one project, and the VM its account has.
 struct FakeSts {
     external_id: String,
     trust: Mutex<Trust>,
@@ -46,6 +46,11 @@ impl FakeSts {
         if body.contains("Action=GetCallerIdentity") {
             let who = "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/OneUptimeReadOnly/OneUptime</Arn><UserId>AROAEXAMPLE</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>";
             return (StatusCode::OK, who.to_string());
+        }
+        if body.contains("\"Namespace\"") {
+            let vm = r#"{"Metrics":[{"Namespace":"AWS/EC2","MetricName":"CPUUtilization","Dimensions":[{"Name":"InstanceId","Value":"i-0a1"}]}]}"#;
+            let listed = if body.contains("AWS/EC2") { vm } else { "{}" };
+            return (StatusCode::OK, listed.to_string());
         }
         let is_the_projects = body.contains(&format!("ExternalId={}", self.external_id));
         {
@@ -79,7 +84,7 @@ struct Connection {
     sts: Arc<FakeSts>,
     base: String,
     cache: Arc<LocalCacheBackend>,
-    settings: SavingsConnectionSettings,
+    settings: ConnectionSettings,
 }
 
 impl Connection {
@@ -104,7 +109,7 @@ impl Connection {
             sts,
             base,
             cache: Arc::new(LocalCacheBackend::new(100)),
-            settings: SavingsConnectionSettings {
+            settings: ConnectionSettings {
                 project_id,
                 connection_id: Uuid::new_v4(),
                 provider: "aws".to_string(),
@@ -133,16 +138,11 @@ impl Connection {
     async fn test(&self, server: &Clouds, is_saved: bool) -> Value {
         // Which of two checks is the later one is told by their milliseconds.
         tokio::time::sleep(Duration::from_millis(2)).await;
-        test_aws_connection(
-            Some(server),
-            &self.settings.config,
-            &self.settings.secrets,
-            Some(&self.settings.project_id.to_string()),
-            is_saved.then_some(self.settings.connection_id),
-            None,
-            Instant::now(),
-        )
-        .await
+        let mut settings = self.settings.clone();
+        if !is_saved {
+            settings.connection_id = Uuid::nil();
+        }
+        test_cloud_connection(server, &settings, is_saved, Instant::now()).await
     }
 
     /// A read of the connection signs in: nothing, or why it could not.

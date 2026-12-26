@@ -19,6 +19,8 @@ use ou_db_pg::{
     testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::device_management::transport::{
     Answer, Request as DmRequest, Transport, Unsent,
 };
@@ -28,8 +30,8 @@ use ou_domain_core::live_clients::{
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
-    build_router, CoreDomainConfig, CoreDomainState, CoreStore, LiveCloudConnectionClient,
-    LiveControllerProber,
+    build_router, CloudConnectionClient, CoreDomainConfig, CoreDomainState, CoreStore,
+    LiveCloudConnectionClient, LiveControllerProber,
 };
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
@@ -119,7 +121,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
             }),
         )
         .route(
-            "/aws-sts",
+            "/aws/sts/{region}/",
             post(|headers: HeaderMap, body: String| async move {
                 let auth = headers
                     .get("authorization")
@@ -145,7 +147,17 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
             }),
         )
         .route(
-            "/azure/{tenant_id}/oauth2/v2.0/token",
+            "/aws/monitoring/{region}/",
+            post(|| async {
+                Json(json!({ "Metrics": [{
+                    "Namespace": "AWS/EC2",
+                    "MetricName": "CPUUtilization",
+                    "Dimensions": [{ "Name": "InstanceId", "Value": "i-0a1b2c3d4e5f60718" }]
+                }]}))
+            }),
+        )
+        .route(
+            "/azure-login/{tenant_id}/oauth2/v2.0/token",
             post(|| async {
                 (
                     StatusCode::OK,
@@ -175,15 +187,15 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
                     StatusCode::OK,
                     Json(json!({
                         "value": [
-                            { "id": "/r1", "type": "Microsoft.Compute/virtualMachines", "location": "eastus" },
-                            { "id": "/r2", "type": "Microsoft.Storage/storageAccounts", "location": "eastus" }
+                            { "id": "/subscriptions/sub-1/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01", "name": "web-01", "type": "Microsoft.Compute/virtualMachines", "location": "eastus" },
+                            { "id": "/subscriptions/sub-1/resourceGroups/web/providers/Microsoft.Storage/storageAccounts/webfiles", "name": "webfiles", "type": "Microsoft.Storage/storageAccounts", "location": "eastus" }
                         ]
                     })),
                 )
             }),
         )
         .route(
-            "/gcp/token",
+            "/gcp-token",
             post(|| async {
                 (
                     StatusCode::OK,
@@ -192,13 +204,15 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
             }),
         )
         .route(
-            "/gcp/v3/projects/demo-proj/metricDescriptors",
+            "/gcp-monitoring/projects/demo-proj/timeSeries",
             get(|| async {
                 (
                     StatusCode::OK,
-                    Json(json!({
-                        "metricDescriptors": [{ "type": "compute.googleapis.com/instance/cpu/utilization" }]
-                    })),
+                    Json(json!({ "timeSeries": [{
+                        "metric": { "type": "compute.googleapis.com/instance/cpu/utilization" },
+                        "resource": { "type": "gce_instance", "labels": { "project_id": "demo-proj", "instance_id": "4567", "zone": "europe-west1-b" } },
+                        "points": [{ "interval": { "endTime": "2026-12-01T10:00:00Z" }, "value": { "doubleValue": 0.25 } }]
+                    }]})),
                 )
             }),
         );
@@ -209,6 +223,14 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         let _ = axum::serve(listener, mock_app).await;
     });
     let base_url = format!("http://{addr}");
+    let clouds = Clouds::local(
+        &base_url,
+        AwsKeys {
+            access_key_id: "AKIASERVER".to_string(),
+            secret_access_key: "server-secret".to_string(),
+            session_token: None,
+        },
+    )?;
 
     let project_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
@@ -423,10 +445,9 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         pool.clone(),
         &base_url,
     ));
-    state.cloud_client = Arc::new(
-        LiveCloudConnectionClient::new(pool.clone())
-            .with_probe_override_url(format!("{base_url}/aws-sts")),
-    );
+    let cloud_client: Arc<dyn CloudConnectionClient> =
+        Arc::new(LiveCloudConnectionClient::new(pool.clone()).with_clouds(clouds));
+    state.cloud_client = Arc::clone(&cloud_client);
     let app = build_router(Arc::new(state));
 
     // Meraki unsaved with 2 orgs -> returns status: "pass" + organizations list!
@@ -491,6 +512,8 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     assert_eq!(st, StatusCode::OK, "aws test failed: {ok_aws}");
     assert_eq!(ok_aws["status"], "pass");
     assert_eq!(ok_aws["accounts"], json!(["123456789012"]));
+    let types = json!([{ "type": "AWS::EC2::Instance", "count": 3 }]);
+    assert_eq!(ok_aws["resourceTypes"], types, "{ok_aws}");
 
     // AWS rejected 403 -> NEVER "pass" or "ok"! Must be fail/authentication.
     let (st, rejected_aws) = send_json(
@@ -640,10 +663,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         Arc::clone(&cache),
         &EnvSource::new(),
     );
-    az_state.cloud_client = Arc::new(
-        LiveCloudConnectionClient::new(pool.clone())
-            .with_probe_override_url(format!("{base_url}/azure")),
-    );
+    az_state.cloud_client = Arc::clone(&cloud_client);
     let az_app = build_router(Arc::new(az_state));
     let (st, ok_azure) = send_json(
         &az_app,
@@ -686,10 +706,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         cache,
         &EnvSource::new(),
     );
-    gcp_state.cloud_client = Arc::new(
-        LiveCloudConnectionClient::new(pool.clone())
-            .with_probe_override_url(format!("{base_url}/gcp")),
-    );
+    gcp_state.cloud_client = cloud_client;
     let gcp_app = build_router(Arc::new(gcp_state));
     let (st, ok_gcp) = send_json(
         &gcp_app,
