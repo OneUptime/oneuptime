@@ -1073,26 +1073,29 @@ pub async fn handle_sip_voice_gateway_status_callback(
         .and_then(|v| v.get("dtmfDigit").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let composed_message = Some(sip_voice_gateway_status_message(
+    let mut message = sip_voice_gateway_status_message(
         parsed.as_ref(),
         raw_status,
         sip_code.as_deref(),
         dtmf_digit,
-    ));
-
-    if let (Some(digit), Some(tid)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
-        if matches!(digit, "1" | "2" | "3") {
-            store
-                .apply_on_call_keypad_digit(tid, digit)
-                .await
-                .map_err(|error| not_taken(&headers, &error))?;
+    );
+    if let (Some(digit), Some(page)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
+        let failed = |error: DbError| not_taken(&headers, &error);
+        if digit == "3" {
+            let refused = store.resolve_record_of_page(page).await.map_err(failed)?;
+            if let Some(why) = refused {
+                message.push_str(&format!(" Not resolved: {why}"));
+            }
+        } else {
+            let answered = store.apply_on_call_keypad_digit(page, digit).await;
+            answered.map_err(failed)?;
         }
     }
 
     if let Some(status) = map_sip_voice_gateway_outcome(raw_status) {
         let config = provider_config_of_query(query.as_deref());
         let report = ProviderReport {
-            message: composed_message.as_deref(),
+            message: Some(&message),
             error_code: sip_code.as_deref(),
             ..ProviderReport::new(status, DeliveryProvider::SipVoiceGateway, config)
         };

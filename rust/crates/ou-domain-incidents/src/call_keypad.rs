@@ -14,6 +14,7 @@
 //! A key pressed on a call through another provider comes in through `ou-notifications`, which
 //! checks what that provider signed ([`DomainKeypadAnswers`]).
 
+use crate::custom_channel_actions::resolve_record_of;
 use crate::escalation::{
     PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo, TriggeredRecordKind,
     UserOnCallLogTimelineRecord,
@@ -1127,6 +1128,14 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
             .await
             .map_err(keypad_db_error)?;
         Ok(outcome.passed_on)
+    }
+
+    async fn resolve(&self, timeline_id: Uuid) -> Result<Option<String>, DbError> {
+        match resolve_record_of(&self.state, timeline_id).await {
+            Ok(_) => Ok(None),
+            Err(DomainError::NotAuthorized(why) | DomainError::BadData(why)) => Ok(Some(why)),
+            Err(error) => Err(keypad_db_error(error)),
+        }
     }
 
     async fn press(&self, press: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {

@@ -26,6 +26,7 @@ mod failed_starts_pg;
 mod first_code_logs_pg;
 mod first_page_at_once_pg;
 mod first_responders_pg;
+mod gateway_keys_pg;
 mod grouping_by_service_and_resource_pg;
 mod grouping_rule_episodes_pg;
 mod grouping_rule_waits_pg;
