@@ -1,20 +1,26 @@
-//! A metric rule, a log recording rule or a drop filter that cannot work is refused when it is
-//! saved, with the reason, and one that works is saved (#17170): through the hooks the app
-//! registers, on create and on update, in the words Node's services answered with.
+//! A metric rule, a log recording rule, a drop filter or a scrub rule that cannot work is refused
+//! when it is saved, with the reason, and one that works is saved (#17170, #18156): through the
+//! hooks the app registers, on create and on update, in the words Node's services answered with.
 
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
 use ou_app::database::register_telemetry_validation_hooks;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
+use ou_setup::migrations_17x::DomainDataMigrationRunner;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::support::TestResult;
+use crate::support::{
+    compose, image, mounted, on_a_stack_of_its_own, send, signed_in_owner, Services, TestResult,
+};
 
 /// What a write answers: what it is refused with, or the row's id.
 type Answer = Result<String, String>;
@@ -348,4 +354,246 @@ async fn a_sample_keeps_from_1_to_99_percent() -> TestResult {
         assert_eq!(created, Err(everything), "{table}");
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn the_attributes_a_scrub_rule_names_are_stored_as_a_list() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let column = "attributeKeys";
+    let listed = json!(["customer_name", "request.headers"]);
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        for pattern_type in ["namedKeys", "email"] {
+            for sent in [
+                json!("customer_name\r\n request.headers \n\nCustomer_Name\n"),
+                json!("customer_name, request.headers"),
+                json!(["customer_name", "request.headers", "customer_name", ""]),
+                json!(r#"["customer_name", "request.headers"]"#),
+            ] {
+                let rule = json!({ "patternType": pattern_type, "attributeKeys": sent });
+                let id = rules.create(table, rule).await??;
+                assert_eq!(rules.saved(table, &id, column).await?, listed, "{sent}");
+                for (sent, listed) in [
+                    (json!("user.email"), json!(["user.email"])),
+                    (sent, listed.clone()),
+                ] {
+                    let change = json!({ "attributeKeys": sent });
+                    rules.update(table, &id, change).await??;
+                    assert_eq!(rules.saved(table, &id, column).await?, listed, "{sent}");
+                }
+            }
+        }
+
+        // A rule for a pattern reads every attribute when it names none.
+        let rule = json!({ "patternType": "email" });
+        let id = rules.create(table, rule).await??;
+        assert_eq!(rules.saved(table, &id, column).await?, Value::Null);
+        for (sent, stored) in [(json!(" \n"), json!([])), (Value::Null, Value::Null)] {
+            let change = json!({ "attributeKeys": sent });
+            rules.update(table, &id, change).await??;
+            assert_eq!(rules.saved(table, &id, column).await?, stored, "{sent}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_scrub_rule_that_would_hide_less_than_it_says_is_refused_with_the_reason() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let none = "A Named Attributes rule hides the attributes it names, and this one names none, so it would scrub nothing. Enter at least one attribute key, such as customer_name.";
+    let too_many = "A rule names at most 50 attributes. Name a prefix they share instead, such as request.headers, or split them into several rules.";
+    let too_long = "An attribute key is at most 256 characters long.";
+    let a_tab = "An attribute key holds no tab and no line break. Write one key a line.";
+    let types = "email, creditCard, ssn, phoneNumber, ipAddress, postalCode, coordinates, sensitiveKeys, namedKeys, custom";
+    let no_type = |written: &str| {
+        format!("Pattern type \"{written}\" is not one ingest can scrub with, so the rule would scrub nothing. Use one of {types}.")
+    };
+    let keys: Vec<String> = (0..51).map(|number| format!("key_{number}")).collect();
+    let of_type = |pattern_type: &str| json!({ "patternType": pattern_type });
+    let named = |keys: Value| json!({ "patternType": "namedKeys", "attributeKeys": keys });
+    let only_in = |keys: Value| json!({ "patternType": "email", "attributeKeys": keys });
+    for (table, records, fields) in [
+        ("LogScrubRule", "logs", "body, attributes, both"),
+        ("TraceScrubRule", "spans", "name, attributes, events, all"),
+    ] {
+        let id = rules.create(table, named(json!("customer_name"))).await??;
+        for (written, refusal) in [
+            (named(Value::Null), none.to_string()),
+            (named(json!(" \n, ")), none.to_string()),
+            (named(json!([])), none.to_string()),
+            (named(json!(keys)), too_many.to_string()),
+            (named(json!(keys.join("\n"))), too_many.to_string()),
+            (only_in(json!(keys.join(","))), too_many.to_string()),
+            (named(json!("k".repeat(257))), too_long.to_string()),
+            (only_in(json!(["k".repeat(257)])), too_long.to_string()),
+            (named(json!("customer_name\temail")), a_tab.to_string()),
+            (
+                of_type(" "),
+                format!("Pattern type is required: one of {types}."),
+            ),
+            (of_type("Email"), no_type("Email")),
+            (of_type("credit_card"), no_type("credit_card")),
+            (
+                json!({ "patternType": "email", "fieldsToScrub": "Attributes" }),
+                format!("Fields to scrub \"Attributes\" is not one ingest knows, so the rule would scrub none of your {records}' fields. Use one of {fields}."),
+            ),
+            (
+                json!({ "patternType": "email", "scrubAction": "Hash" }),
+                "Scrub action \"Hash\" is not one ingest knows. Use one of redact, mask, hash."
+                    .to_string(),
+            ),
+        ] {
+            let created = rules.create(table, written.clone()).await?;
+            assert_eq!(created.err().as_ref(), Some(&refusal), "{table} {written}");
+            let updated = rules.update(table, &id, written.clone()).await?;
+            assert_eq!(updated, Err(refusal), "{table} {written}");
+        }
+        let kept = rules.saved(table, &id, "attributeKeys").await?;
+        assert_eq!(kept, json!(["customer_name"]), "{table}");
+
+        // As many and as long as a rule takes.
+        for keys in [json!(keys[..50]), json!(["k".repeat(256)])] {
+            rules.update(table, &id, named(keys.clone())).await??;
+            let kept = rules.saved(table, &id, "attributeKeys").await?;
+            assert_eq!(kept, keys, "{table}");
+        }
+    }
+    Ok(())
+}
+
+/// The attributes a scrub rule names, which an earlier build stored as the text the Dashboard sent,
+/// are a list with every one of them. What is a list, or nothing, stays (#18156).
+#[tokio::test]
+async fn the_attributes_scrub_rules_name_become_lists() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Rules', 'rules')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let sixty: Vec<String> = (0..60).map(|number| format!("key_{number:02}")).collect();
+    let stored = [
+        ("a list", json!(["User", "user"])),
+        ("a list as JSON", json!(r#"["customer_name"]"#)),
+        ("many", json!(sixty.join("\n"))),
+        ("nothing", Value::Null),
+        ("typed", json!("customer_name\r\n request.headers,\n")),
+    ];
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        for (name, keys) in &stored {
+            let keys = (!keys.is_null()).then_some(keys);
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("version", "projectId", "name", "patternType", "attributeKeys")
+                   VALUES (1, $1, $2, 'email', $3)"#
+            )))
+            .bind(project)
+            .bind(name)
+            .bind(keys)
+            .execute(&pool)
+            .await?;
+        }
+    }
+
+    let env = services.env(&[]);
+    let secret = concat!("rules-", "encryption-0123456789").to_string();
+    let runner = AppDomainDataMigrationRunner::new(pool.clone(), None, None, &env, secret, None);
+    for _ in 0..2 {
+        let name = "Repair:ScrubRulesListTheAttributesTheyName";
+        runner.run_domain_migration(name).await?;
+    }
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        let rules: Vec<(String, Option<Value>, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(
+            format!(r#"SELECT "name", "attributeKeys", "version" FROM "{table}" ORDER BY "name""#),
+        ))
+        .fetch_all(&pool)
+        .await?;
+        let expected = [
+            ("a list", Some(json!(["User", "user"])), 1),
+            ("a list as JSON", Some(json!(["customer_name"])), 2),
+            ("many", Some(json!(sixty)), 2),
+            ("nothing", None, 1),
+            (
+                "typed",
+                Some(json!(["customer_name", "request.headers"])),
+                2,
+            ),
+        ];
+        assert_eq!(
+            rules,
+            expected.map(|(name, keys, version)| (name.to_string(), keys, version)),
+            "{table}"
+        );
+    }
+    pool.close().await;
+    Ok(())
+}
+
+/// The form of the Dashboard sends the attributes as they were typed, one on each line, with a new
+/// rule and with every change of one. The API gives them as a list.
+#[test]
+fn a_rule_that_names_attributes_is_saved_as_the_dashboard_sends_it() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let env = services.env(&[]);
+        let files = image()?;
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+        let project = Uuid::new_v4();
+        let cookie = signed_in_owner(&pool, &env, Uuid::new_v4(), project).await?;
+        let project = project.to_string();
+        let owner = [("cookie", cookie.as_str()), ("tenantid", project.as_str())];
+        let ask = async |method: Method, path: &str, body: Value| -> TestResult<Value> {
+            let mut request = Request::builder().method(method).uri(path);
+            for (name, value) in owner
+                .into_iter()
+                .chain([("content-type", "application/json")])
+            {
+                request = request.header(name, value);
+            }
+            let request = request.body(Body::from(body.to_string()))?;
+            let answer = send(&server.router, request).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+            answer.json()
+        };
+
+        for path in ["/api/log-scrub-rule", "/api/trace-scrub-rule"] {
+            let rule = json!({
+                "projectId": project,
+                "name": "Scrub named attributes",
+                "patternType": "namedKeys",
+                "attributeKeys": "customer_name\nrequest.headers",
+                "scrubAction": "redact",
+                "isEnabled": true,
+            });
+            let made = ask(Method::POST, path, json!({ "data": rule })).await?;
+            let path = format!("{path}/{}", made["_id"].as_str().ok_or("the rule's id")?);
+            let read = format!("{path}/get-item");
+            let select = json!({ "select": { "attributeKeys": true } });
+            let rule = ask(Method::POST, &read, select.clone()).await?;
+            let named = json!(["customer_name", "request.headers"]);
+            assert_eq!(rule["attributeKeys"], named, "{path}");
+
+            let change = json!({
+                "name": "Scrub what customers send",
+                "patternType": "namedKeys",
+                "attributeKeys": "customer_name\nrequest.headers\nuser.email",
+            });
+            ask(Method::PUT, &path, json!({ "data": change })).await?;
+            let rule = ask(Method::POST, &read, select).await?;
+            let named = json!(["customer_name", "request.headers", "user.email"]);
+            assert_eq!(rule["attributeKeys"], named, "{path}");
+        }
+        Ok(())
+    })
 }

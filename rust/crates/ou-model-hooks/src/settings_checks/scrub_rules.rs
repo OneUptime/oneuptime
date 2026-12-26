@@ -24,13 +24,13 @@ const COLUMNS: &[&str] = &["patternType", "fieldsToScrub"];
 /// Why ingest finds none of the fields `rule` names, if it does not. A rule for sensitive keys
 /// looks at every attribute, whatever it names.
 fn fields_refusal(rule: &PgRow, records: &str, known: &[&str]) -> Option<String> {
-    let text = |column: &str| rule.get(column).and_then(Value::as_str).map(js::trim);
+    let text = |column: &str| rule.get(column).and_then(Value::as_str);
     let fields = rule
         .get("fieldsToScrub")
         .filter(|fields| !fields.is_null())?;
-    let is_one = |fields: &str| known.iter().any(|known| fields.eq_ignore_ascii_case(known));
-    let is_for_keys = |pattern_type: &str| pattern_type.eq_ignore_ascii_case("sensitiveKeys");
-    if text("fieldsToScrub").is_some_and(is_one) || text("patternType").is_some_and(is_for_keys) {
+    // As ingest reads them: "Body" is none of its fields.
+    let is_one = |fields: &str| known.contains(&fields);
+    if text("fieldsToScrub").is_some_and(is_one) || text("patternType") == Some("sensitiveKeys") {
         return None;
     }
     Some(format!(
@@ -62,6 +62,8 @@ mod tests {
             (json!("   "), "   "),
             (json!(12345), "12345"),
             (json!("name"), "name"),
+            (json!("Body"), "Body"),
+            (json!(" both "), " both "),
         ] {
             let sentence = format!("Fields to scrub \"{named}\" is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.");
             assert_eq!(refusal("LogScrubRule", email(fields)), Some(sentence));

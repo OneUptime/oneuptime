@@ -222,7 +222,8 @@ async fn read_rules(
 
 /// A rule row as the engine runs it, or `None` for one that scrubs nothing.
 fn scrub_rule(row: &PgRow, signal: Signal) -> Result<Option<ScrubRule>, sqlx::Error> {
-    let Some(pattern_type) = pattern_type(row.try_get::<Option<String>, _>("pattern_type")?) else {
+    let saved_type = row.try_get::<Option<String>, _>("pattern_type")?;
+    let Some(pattern_type) = saved_type.as_deref().and_then(pattern_type) else {
         return Ok(None);
     };
     let saved_fields = row.try_get::<Option<String>, _>("fields_to_scrub")?;
@@ -255,22 +256,25 @@ fn scrub_rule(row: &PgRow, signal: Signal) -> Result<Option<ScrubRule>, sqlx::Er
     }))
 }
 
+/// The pattern types the engine scrubs with, as rules are saved with them.
+pub(crate) const PATTERN_TYPES: [(&str, ScrubPatternType); 10] = [
+    ("email", ScrubPatternType::Email),
+    ("creditCard", ScrubPatternType::CreditCard),
+    ("ssn", ScrubPatternType::Ssn),
+    ("phoneNumber", ScrubPatternType::PhoneNumber),
+    ("ipAddress", ScrubPatternType::IpAddress),
+    ("postalCode", ScrubPatternType::PostalCode),
+    ("coordinates", ScrubPatternType::Coordinates),
+    ("sensitiveKeys", ScrubPatternType::SensitiveKeys),
+    ("namedKeys", ScrubPatternType::NamedKeys),
+    ("custom", ScrubPatternType::Custom),
+];
+
 /// A saved pattern type, or `None` for one no engine knows
 /// (`compileBuiltInScrubPattern` answers null).
-fn pattern_type(saved: Option<String>) -> Option<ScrubPatternType> {
-    Some(match saved.as_deref()? {
-        "email" => ScrubPatternType::Email,
-        "creditCard" => ScrubPatternType::CreditCard,
-        "ssn" => ScrubPatternType::Ssn,
-        "phoneNumber" => ScrubPatternType::PhoneNumber,
-        "ipAddress" => ScrubPatternType::IpAddress,
-        "postalCode" => ScrubPatternType::PostalCode,
-        "coordinates" => ScrubPatternType::Coordinates,
-        "sensitiveKeys" => ScrubPatternType::SensitiveKeys,
-        "namedKeys" => ScrubPatternType::NamedKeys,
-        "custom" => ScrubPatternType::Custom,
-        _ => return None,
-    })
+pub(crate) fn pattern_type(saved: &str) -> Option<ScrubPatternType> {
+    let known = PATTERN_TYPES.iter().find(|(name, _)| *name == saved);
+    known.map(|(_, pattern_type)| *pattern_type)
 }
 
 /// What a rule reads of a record, as saved: a log rule's body, attributes or
@@ -306,32 +310,66 @@ fn fields_to_scrub(
     })
 }
 
-/// The keys a rule keeps of what was saved (`readScrubRuleKeys`): a list of
-/// texts, or one text of keys each on a line or between commas, each
-/// trimmed, kept when it has some text, no line break or tab and is not too
-/// long, once by how a rule compares it, at most [`MAX_SCRUB_RULE_KEYS`].
-pub fn read_scrub_rule_keys(saved: Option<&Value>) -> Vec<String> {
-    let texts: Vec<&str> = match saved {
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
-        Some(Value::String(text)) => text.split(['\n', ',']).collect(),
+/// The keys somebody gave a rule, a text each: those of a list, which may be written as JSON, or
+/// what a text has on each line and between commas. Each is trimmed, and an empty one is none.
+pub fn scrub_rule_key_texts(given: Option<&Value>) -> Vec<String> {
+    let texts: Vec<String> = match given {
+        Some(Value::Array(items)) => {
+            let texts = items.iter().filter_map(Value::as_str);
+            texts.map(str::to_string).collect()
+        }
+        Some(Value::String(text)) => serde_json::from_str(text)
+            .unwrap_or_else(|_| text.split(['\n', ',']).map(str::to_string).collect()),
         _ => Vec::new(),
     };
-    let mut keys = Vec::new();
+    let trimmed = texts.iter().map(|text| trim_js(text).to_string());
+    trimmed.filter(|text| !text.is_empty()).collect()
+}
+
+/// Whether a key is longer than a rule takes one.
+fn is_too_long(key: &str) -> bool {
+    key.encode_utf16().count() > MAX_SCRUB_RULE_KEY_LENGTH
+}
+
+/// Whether a key holds a line break or a tab, which no attribute's key does.
+fn breaks_a_line(key: &str) -> bool {
+    key.contains(['\r', '\n', '\t'])
+}
+
+/// The keys a rule keeps of what was saved (`readScrubRuleKeys`): of
+/// [`scrub_rule_key_texts`] those without a line break or a tab that are not
+/// too long, once by how a rule compares them, at most
+/// [`MAX_SCRUB_RULE_KEYS`].
+pub fn read_scrub_rule_keys(saved: Option<&Value>) -> Vec<String> {
     let mut seen = HashSet::new();
-    for text in texts {
-        let key = trim_js(text);
-        let length = key.encode_utf16().count();
-        if length == 0 || length > MAX_SCRUB_RULE_KEY_LENGTH || key.contains(['\r', '\n', '\t']) {
-            continue;
-        }
+    let mut keys = scrub_rule_key_texts(saved);
+    keys.retain(|key| {
         let compared = compared_scrub_rule_key(key);
-        if compared.is_empty() || !seen.insert(compared) {
-            continue;
-        }
-        keys.push(key.to_string());
-        if keys.len() >= MAX_SCRUB_RULE_KEYS {
-            break;
-        }
-    }
+        let is_kept = !is_too_long(key) && !breaks_a_line(key) && !compared.is_empty();
+        is_kept && seen.insert(compared)
+    });
+    keys.truncate(MAX_SCRUB_RULE_KEYS);
     keys
+}
+
+/// Why a rule cannot be saved with these keys, in words a person can act on
+/// (`getScrubRuleKeysRefusal`), if it cannot: the rule would leave out some
+/// of them, or names none though it is there to hide what it names.
+pub(crate) fn keys_refusal(pattern_type: ScrubPatternType, keys: &[String]) -> Option<String> {
+    if keys.iter().any(|key| is_too_long(key)) {
+        return Some(format!(
+            "An attribute key is at most {MAX_SCRUB_RULE_KEY_LENGTH} characters long."
+        ));
+    }
+    if keys.iter().any(|key| breaks_a_line(key)) {
+        let refusal = "An attribute key holds no tab and no line break. Write one key a line.";
+        return Some(refusal.to_string());
+    }
+    let compared = keys.iter().map(|key| compared_scrub_rule_key(key));
+    let named: HashSet<_> = compared.filter(|key| !key.is_empty()).collect();
+    if named.len() > MAX_SCRUB_RULE_KEYS {
+        return Some(format!("A rule names at most {MAX_SCRUB_RULE_KEYS} attributes. Name a prefix they share instead, such as request.headers, or split them into several rules."));
+    }
+    let hides_nothing = pattern_type == ScrubPatternType::NamedKeys && named.is_empty();
+    hides_nothing.then(|| "A Named Attributes rule hides the attributes it names, and this one names none, so it would scrub nothing. Enter at least one attribute key, such as customer_name.".to_string())
 }
