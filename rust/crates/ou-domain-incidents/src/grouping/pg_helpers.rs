@@ -732,14 +732,16 @@ pub(super) struct EpisodeFlapping {
     had_ended: bool,
 }
 
-/// Evaluates an alert episode's flapping under the grouping lock, once the alert is in it: one
-/// flapping already stays so; one that `flappingAlertCountThreshold` alerts joined within
-/// `flappingWindowMinutes` starts to, and is marked so from now.
+/// Evaluates an alert episode's flapping under the grouping lock, once the alert is in it: an open
+/// one flapping already stays so; one that `flappingAlertCountThreshold` alerts joined within
+/// `flappingWindowMinutes` starts to, and is marked so from now. One that `was_resolved` before the
+/// alert joined it had stopped to, whatever its mark says.
 pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     episode_id: Uuid,
     rule: &PgGroupingRule,
     now: DateTime<Utc>,
+    was_resolved: bool,
 ) -> Result<EpisodeFlapping, DomainError> {
     let was_flapping: bool = sqlx::query_scalar(
         r#"SELECT COALESCE("isFlapping", FALSE) FROM "AlertEpisode" WHERE "_id" = $1"#,
@@ -749,7 +751,7 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     .await
     .map_err(pg_err("grouping"))?
     .unwrap_or(false);
-    if was_flapping {
+    if was_flapping && !was_resolved {
         return Ok(EpisodeFlapping {
             is_flapping: true,
             ..EpisodeFlapping::default()
@@ -1303,8 +1305,14 @@ pub const EPISODE_REOPENED_BY_NEW_ALERT: &str =
 /// allows, and only on OneUptime's own create (Node's `createReopen`).
 pub const GROUPING_RULE_REOPEN_KEY: &str = "isGroupingRuleReopen";
 
+/// Whether an alert episode flaps since an alert joined it at `joined_at`: an alert that reopens it
+/// tells nobody of it then. That later alerts make it flap keeps back nothing of the reopening.
+pub(super) fn flaps_since(joined_at: &str) -> String {
+    format!(r#"COALESCE("flappingDetectedAt" = {joined_at}, FALSE)"#)
+}
+
 /// The episode that a grouping rule reopened for the record that joined it, and when. `None` when
-/// it reopened none for it, or one that flaps, which tells nobody of it.
+/// it reopened none for it, or one that flaps since, which tells nobody of it.
 pub(crate) async fn read_episode_reopened_for(
     pool: &PgPool,
     kind: EpisodeKind,
@@ -1312,10 +1320,10 @@ pub(crate) async fn read_episode_reopened_for(
 ) -> Result<Option<(Uuid, DateTime<Utc>)>, DomainError> {
     let meta = PgEpisodeMeta::for_kind(kind);
     let (root_cause, is_flapping) = match kind {
-        EpisodeKind::Incident => (EPISODE_REOPENED_BY_NEW_INCIDENT, "FALSE"),
+        EpisodeKind::Incident => (EPISODE_REOPENED_BY_NEW_INCIDENT, "FALSE".to_string()),
         EpisodeKind::Alert => (
             EPISODE_REOPENED_BY_NEW_ALERT,
-            r#"COALESCE(episode."isFlapping", FALSE)"#,
+            flaps_since(r#"member."addedAt""#),
         ),
     };
     // One that a later record joined first was reopened for that one.

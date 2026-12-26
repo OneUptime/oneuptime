@@ -21,8 +21,8 @@ use super::records::{add_owners, run_feed, topic_follows_edit};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::state_steps::StateSteps;
 use super::{
-    columns, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle, millis_text,
-    moment_of, moved_together, project_of, queue_follow_up_with_record, refuse,
+    columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle,
+    millis_text, moment_of, moved_together, project_of, queue_follow_up_with_record, refuse,
     request_network_site_rollups, IncidentsHookDeps, MeasuredRecordKind,
     MeasurementAndAnalyticsSink,
 };
@@ -50,12 +50,14 @@ use ou_db_pg::{
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
     PgRow, PgService, UpdateBy,
 };
-use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::alert_episode_feed::{AlertEpisodeFeedEventType, ALERT_EPISODE_FEED};
 use ou_model_hooks::alert_feed::ALERT_FEED;
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::feed::{
-    create_feed_item, try_create_feed_item, FeedItem, FeedTable, SCHEDULED_MAINTENANCE_FEED,
+    create_feed_item, try_create_feed_item, FeedItem, FeedTable, GREEN_500,
+    SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
@@ -64,7 +66,7 @@ use ou_model_hooks::owed_lines::OwedLines;
 use ou_model_hooks::owner_feeds::OwnerKind;
 use ou_model_hooks::owner_lines::{OwnersTable, RemovedOwners};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
-use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::record_follow_up::{self, StepsDone};
 use ou_model_hooks::state_changes::StateChange;
 use ou_workers::consumers::record_created_follow_up::{
@@ -279,6 +281,67 @@ async fn try_tell_state_changed(
         }
     }
     Ok(posted_as)
+}
+
+/// Tells in the feed of the alert `episode` that it stopped to flap, where `line` resolved it while
+/// it did. What fails is one of `steps` that is left.
+pub(super) async fn tell_end_of_flapping(
+    ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
+    on_create: &OnCreate,
+    episode: &WorkspaceRecord,
+    line: &PgRow,
+    steps: &StateSteps,
+) {
+    let told = try_tell_end_of_flapping(ctx, feeds, on_create, episode, line, steps);
+    steps.left().or_left(
+        told.await,
+        (),
+        &format!(
+            "That alert episode {} stopped to flap could not be written in its feed",
+            episode.id
+        ),
+    );
+}
+
+async fn try_tell_end_of_flapping(
+    ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
+    on_create: &OnCreate,
+    episode: &WorkspaceRecord,
+    line: &PgRow,
+    steps: &StateSteps,
+) -> Result<(), DbError> {
+    let at = |row: &PgRow, column: &str| row.get(column).and_then(moment_of);
+    let query = Map::from_iter([("_id".to_string(), json!(episode.id))]);
+    let ended = columns(&["flappingResolvedAt"]);
+    let read = find_rows(ctx, "AlertEpisode", query, ended, None, 1).await?;
+    let ended_at = read.first().and_then(|row| at(row, "flappingResolvedAt"));
+    if ended_at.is_none() || ended_at != at(line, "startsAt") {
+        return Ok(());
+    }
+    let name = feeds.name(ctx.service, episode).await?;
+    let text = FeedMarkdown::template(
+        &[
+            "✅ **Flapping stabilized** — Episode ",
+            " resolved and is no longer flapping.",
+        ],
+        &[MarkdownArg::Text(&name.number)],
+    )
+    .into_string();
+    let event = AlertEpisodeFeedEventType::EPISODE_UPDATED.as_str();
+    // Whoever goes on with the line leaves out what the feed tells already.
+    let is_told = on_create.resumed.is_some()
+        && feeds
+            .has_entry_since(ctx.service, episode, event, steps.since(), |said| {
+                said == text
+            })
+            .await?;
+    if !is_told {
+        let entry = RecordEntry::new(event, text).color(GREEN_500);
+        feeds.write_checked(ctx.service, episode, entry).await?;
+    }
+    Ok(())
 }
 
 /// Has the follow-up queue tell of the records `added_by` added to an episode at once
