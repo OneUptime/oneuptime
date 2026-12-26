@@ -5,7 +5,6 @@ use crate::governance::SecretRedactor;
 use ou_config::EnvSource;
 use rustix::process::{Pid, Signal};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -13,7 +12,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
-use url::Url;
 use uuid::Uuid;
 
 // ============================================================================
@@ -411,9 +409,9 @@ impl SandboxRuntimeMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SandboxNetworkPolicy {
-    /// `--network=none` (default fail-closed).
+    /// No command gets a network.
     None,
-    /// Explicitly configured dedicated non-host egress network.
+    /// A repository's setup command gets the operator's own network; every other gets none.
     AllowlistedEgress,
 }
 
@@ -586,6 +584,7 @@ impl RunnerSandboxConfig {
                 .map(ToOwned::to_owned)
         };
 
+        let egress_network = non_empty("ONEUPTIME_RUNNER_SANDBOX_EGRESS_NETWORK");
         let memory_mb = parse_bounded_u32(
             env.get("ONEUPTIME_RUNNER_SANDBOX_MEMORY_MB"),
             DEFAULT_SANDBOX_MEMORY_MB,
@@ -628,11 +627,13 @@ impl RunnerSandboxConfig {
                 env.get("ONEUPTIME_RUNNER_SANDBOX_TMPFS_NOEXEC"),
                 true,
             ),
-            network_policy: SandboxNetworkPolicy::parse(
-                env.get("ONEUPTIME_RUNNER_SANDBOX_NETWORK_POLICY")
-                    .unwrap_or_default(),
-            ),
-            egress_network: non_empty("ONEUPTIME_RUNNER_SANDBOX_EGRESS_NETWORK"),
+            network_policy: match non_empty("ONEUPTIME_RUNNER_SANDBOX_NETWORK_POLICY") {
+                Some(policy) => SandboxNetworkPolicy::parse(&policy),
+                // An operator who names a network for the setup commands means them to get it.
+                None if egress_network.is_some() => SandboxNetworkPolicy::AllowlistedEgress,
+                None => SandboxNetworkPolicy::None,
+            },
+            egress_network,
             allowed_egress_hosts: parse_csv_dedup(
                 env.get("ONEUPTIME_RUNNER_SANDBOX_ALLOWED_EGRESS_HOSTS"),
             ),
@@ -737,19 +738,24 @@ pub(super) const FORBIDDEN_WORKSPACE_PREFIXES: &[&str] = &[
     "/run/secrets/",
 ];
 
-pub(super) const FORBIDDEN_EGRESS_NETWORKS: &[&str] =
-    &["host", "none", "default", "bridge", "slirp4netns", "pasta"];
+/// The command of a repository that installs what it depends on.
+pub(super) const SETUP_STAGE: &str = "setup";
 
 /// Hardened container / host sandbox driver for `InHouseCodeAgent` and `BuildVerification`.
 #[derive(Debug, Clone)]
 pub struct RunnerSandboxDriver {
     pub(super) config: RunnerSandboxConfig,
+    /// What the engine answered at the start; none when it was not asked.
+    pub(super) verification: Option<SandboxVerification>,
 }
 
 impl RunnerSandboxDriver {
     /// Creates a new sandbox driver with `config`.
     pub fn new(config: RunnerSandboxConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            verification: None,
+        }
     }
 
     /// Returns the active sandbox configuration.
@@ -799,31 +805,9 @@ impl RunnerSandboxDriver {
         Ok(normalized.to_string())
     }
 
-    /// Validates that `--user` is a safe non-root `uid:gid` pair.
-    pub fn validate_non_root_user(user: &str) -> Result<(), CodeAgentError> {
-        let trimmed = user.trim();
-        if trimmed.is_empty() {
-            return Err(CodeAgentError::SandboxRefused(
-                "sandbox user must not be empty".to_string(),
-            ));
-        }
-        for part in trimmed.split(':') {
-            if part.is_empty()
-                || part.eq_ignore_ascii_case("root")
-                || part == "0"
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-            {
-                return Err(CodeAgentError::SandboxRefused(format!(
-                    "sandbox user `{trimmed}` must be non-root"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Filters caller environment variables through strict allowlist + hard credential denylist.
+    /// The environment of a command in the container: of the caller's only what is allowed and
+    /// holds no credential, and a home folder and a folder for temporary files in `/tmp`, the
+    /// one place beside the workspace that can be written to.
     pub fn filter_container_env(
         &self,
         caller_env: &BTreeMap<String, String>,
@@ -836,7 +820,9 @@ impl RunnerSandboxDriver {
             allowed.insert(extra.clone());
         }
 
-        let mut out = BTreeMap::new();
+        let set = |(name, value): (&str, &str)| (name.to_string(), value.to_string());
+        let mut out =
+            BTreeMap::from([("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8"), ("TERM", "dumb")].map(set));
         for (k, v) in caller_env {
             if Self::is_blocked_sandbox_env_name(k) {
                 continue;
@@ -845,15 +831,26 @@ impl RunnerSandboxDriver {
                 out.insert(k.clone(), v.clone());
             }
         }
-        out.insert("CI".to_string(), "true".to_string());
+        out.extend([("CI", "true"), ("HOME", "/tmp"), ("TMPDIR", "/tmp")].map(set));
         out
     }
 
-    /// Validates posture and constructs hardened container `argv` for `(engine_bin, args)`.
-    ///
-    /// Hard-refuses `Host` mode whenever `require_isolated_sandbox` is `true` (Global Runners).
+    /// The engine and the arguments that run `command` in a hardened container of its own,
+    /// without a network. Refuses host mode, and settings that cannot be used.
     pub fn build_container_argv(
         &self,
+        workspace_dir: &Path,
+        command: &str,
+        caller_env: &BTreeMap<String, String>,
+        container_name: &str,
+    ) -> Result<(String, Vec<String>), CodeAgentError> {
+        self.container_argv(false, workspace_dir, command, caller_env, container_name)
+    }
+
+    /// [`Self::build_container_argv`], with the operator's network for a setup command.
+    fn container_argv(
+        &self,
+        is_setup: bool,
         workspace_dir: &Path,
         command: &str,
         caller_env: &BTreeMap<String, String>,
@@ -867,7 +864,10 @@ impl RunnerSandboxDriver {
         };
 
         let host_ws = Self::validate_workspace_mount(workspace_dir)?;
-        Self::validate_non_root_user(&self.config.user)?;
+        let problems = self.config.problems();
+        if !problems.is_empty() {
+            return Err(CodeAgentError::SandboxRefused(problems.join(" ")));
+        }
 
         let tmpfs_opts = if self.config.tmpfs_noexec {
             format!(
@@ -888,7 +888,7 @@ impl RunnerSandboxDriver {
             "--tmpfs".to_string(),
             tmpfs_opts,
             "--user".to_string(),
-            self.config.user.clone(),
+            self.config.user.trim().to_string(),
             "--cap-drop=ALL".to_string(),
             "--security-opt=no-new-privileges".to_string(),
             format!("--pids-limit={}", self.config.pids_limit),
@@ -907,63 +907,17 @@ impl RunnerSandboxDriver {
             args.push(format!("--security-opt=seccomp={seccomp}"));
         }
 
-        // Network isolation
-        let mut proxy_env: Vec<(&'static str, String)> = Vec::new();
-        match self.config.network_policy {
-            SandboxNetworkPolicy::None => {
-                args.push("--network=none".to_string());
-            }
-            SandboxNetworkPolicy::AllowlistedEgress => {
-                let net = self
-                    .config
-                    .egress_network
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        CodeAgentError::SandboxRefused(
-                            "allowlisted-egress requires an explicit egress_network".to_string(),
-                        )
-                    })?;
-                if FORBIDDEN_EGRESS_NETWORKS.contains(&net.to_ascii_lowercase().as_str()) {
-                    return Err(CodeAgentError::SandboxRefused(format!(
-                        "forbidden egress network `{net}`"
-                    )));
-                }
-                args.push(format!("--network={net}"));
-                if let Some(proxy_raw) = self
-                    .config
-                    .egress_proxy_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let parsed = Url::parse(proxy_raw).map_err(|e| {
-                        CodeAgentError::SandboxRefused(format!(
-                            "invalid sandbox egress proxy URL `{proxy_raw}`: {e}"
-                        ))
-                    })?;
-                    if !matches!(parsed.scheme(), "http" | "https") {
-                        return Err(CodeAgentError::SandboxRefused(format!(
-                            "sandbox egress proxy URL must use http or https: `{proxy_raw}`"
-                        )));
-                    }
-                    proxy_env.push(("HTTP_PROXY", proxy_raw.to_string()));
-                    proxy_env.push(("HTTPS_PROXY", proxy_raw.to_string()));
-                    proxy_env.push(("NO_PROXY", "localhost,127.0.0.1,::1".to_string()));
-                }
-            }
+        // Only what installs a repository's dependencies gets a network.
+        let network = is_setup.then(|| self.config.setup_network()).flatten();
+        args.push(format!("--network={}", network.unwrap_or("none")));
+        let mut env = self.filter_container_env(caller_env);
+        if network.is_some() {
+            env.extend(self.config.setup_network_env());
         }
 
         // OCI runtime for gVisor (`runsc`) or Kata (`kata-runtime`)
-        let runtime = self.config.oci_runtime.clone().or_else(|| {
-            self.config
-                .mode
-                .default_oci_runtime()
-                .map(ToOwned::to_owned)
-        });
-        if let Some(rt) = runtime {
-            args.push(format!("--runtime={rt}"));
+        if let Some(runtime) = self.config.runtime() {
+            args.push(format!("--runtime={runtime}"));
         }
 
         // Ephemeral workspace bind-mount ONLY
@@ -973,104 +927,17 @@ impl RunnerSandboxDriver {
         args.push(self.config.workspace_mount_path.clone());
 
         // Strict allowlisted non-secret env vars
-        for (k, v) in self.filter_container_env(caller_env) {
-            args.push("-e".to_string());
-            args.push(format!("{k}={v}"));
-        }
-        for (k, v) in proxy_env {
+        for (k, v) in env {
             args.push("-e".to_string());
             args.push(format!("{k}={v}"));
         }
 
-        args.push(self.config.image.clone());
-        args.push("sh".to_string());
+        args.push(self.config.image.trim().to_string());
+        args.push("bash".to_string());
         args.push("-c".to_string());
         args.push(command.to_string());
 
         Ok((engine, args))
-    }
-
-    /// Returns Node's `RunnerSandboxCapabilityReport` JSON object for heartbeat
-    /// `hostInfo[RUNNER_SANDBOX_HOST_INFO_KEY]`.
-    pub fn capability_report(&self, verified: bool) -> Value {
-        let is_isolated = self.config.mode.is_isolated();
-        let oci_runtime = self.config.oci_runtime.clone().or_else(|| {
-            self.config
-                .mode
-                .default_oci_runtime()
-                .map(ToOwned::to_owned)
-        });
-        let allowlisted_egress_configured = self.config.network_policy
-            == SandboxNetworkPolicy::AllowlistedEgress
-            && self
-                .config
-                .egress_network
-                .as_deref()
-                .is_some_and(|n| !n.trim().is_empty());
-        json!({
-            "mode": self.config.mode,
-            "isIsolated": is_isolated,
-            "verified": verified,
-            "canRunCodeFixCommandsOnGlobalRunner": is_isolated && verified,
-            "posture": {
-                "mode": self.config.mode,
-                "isIsolated": is_isolated,
-                "readOnlyRootfs": is_isolated,
-                "ephemeralWorkspaceOnly": is_isolated,
-                "nonRootUser": is_isolated,
-                "droppedCapabilities": is_isolated,
-                "noNewPrivileges": is_isolated,
-                "pidsLimited": is_isolated,
-                "cpuLimited": is_isolated,
-                "memoryLimited": is_isolated,
-                "tmpfsLimited": is_isolated,
-                "networkIsolatedByDefault": is_isolated && self.config.network_policy == SandboxNetworkPolicy::None,
-                "allowlistedEgressConfigured": is_isolated && allowlisted_egress_configured,
-                "ociRuntime": oci_runtime,
-                "image": is_isolated.then(|| self.config.image.clone()),
-                "user": is_isolated.then(|| self.config.user.clone()),
-            }
-        })
-    }
-
-    /// Verifies sandbox posture & runtime availability at Runner startup (fail-closed).
-    pub fn verify(&self) -> BoxedFuture<'_, Result<String, CodeAgentError>> {
-        Box::pin(self.verify_posture())
-    }
-
-    pub(super) async fn verify_posture(&self) -> Result<String, CodeAgentError> {
-        // Host mode runs no engine.
-        let Some(engine) = self.engine() else {
-            if self.config.require_isolated_sandbox {
-                return Err(CodeAgentError::SandboxRefused(
-                    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
-                ));
-            }
-            return Ok("host (self-hosted project runner)".to_string());
-        };
-
-        Self::validate_non_root_user(&self.config.user)?;
-
-        let out = engine_command(&engine)
-            .arg("--version")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| {
-                CodeAgentError::SandboxRefused(format!(
-                    "sandbox runtime `{engine}` is unavailable: {e}"
-                ))
-            })?;
-
-        if !out.status.success() {
-            return Err(CodeAgentError::SandboxRefused(format!(
-                "sandbox runtime `{engine} --version` failed with status {}",
-                out.status
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
     /// The container engine to run: the one configured, or the mode's own; none in host
@@ -1084,8 +951,9 @@ impl RunnerSandboxDriver {
         })
     }
 
-    /// Executes a shell command in the configured sandbox (host for self-hosted project runners,
-    /// container for isolated modes) with timeout kill and secret redaction.
+    /// Runs a command of a code fix in the configured sandbox (the host for a project's own
+    /// Runner, a container without a network for the isolated modes), with timeout kill and
+    /// secret redaction.
     pub fn execute<'a>(
         &'a self,
         workspace_dir: &'a Path,
@@ -1094,23 +962,46 @@ impl RunnerSandboxDriver {
         timeout: Duration,
         redactor: &'a SecretRedactor,
     ) -> BoxedFuture<'a, Result<SandboxExecutionResult, CodeAgentError>> {
-        Box::pin(self.execute_command(workspace_dir, command, caller_env, timeout, redactor))
+        Box::pin(self.execute_command(false, workspace_dir, command, caller_env, timeout, redactor))
+    }
+
+    /// Runs one of the commands a repository is set up, built and tested with, as
+    /// [`Self::execute`] does. In a container the `setup` stage, which installs what the
+    /// repository depends on, gets the network the operator made for that.
+    pub fn execute_stage<'a>(
+        &'a self,
+        stage: &'a str,
+        workspace_dir: &'a Path,
+        command: &'a str,
+        caller_env: &'a BTreeMap<String, String>,
+        timeout: Duration,
+        redactor: &'a SecretRedactor,
+    ) -> BoxedFuture<'a, Result<SandboxExecutionResult, CodeAgentError>> {
+        Box::pin(self.execute_command(
+            stage == SETUP_STAGE,
+            workspace_dir,
+            command,
+            caller_env,
+            timeout,
+            redactor,
+        ))
     }
 
     pub(super) async fn execute_command(
         &self,
+        is_setup: bool,
         workspace_dir: &Path,
         command: &str,
         caller_env: &BTreeMap<String, String>,
         timeout: Duration,
         redactor: &SecretRedactor,
     ) -> Result<SandboxExecutionResult, CodeAgentError> {
+        if !self.can_run_commands() {
+            return Err(CodeAgentError::SandboxRefused(
+                UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
+            ));
+        }
         if self.config.mode == SandboxRuntimeMode::Host {
-            if self.config.require_isolated_sandbox {
-                return Err(CodeAgentError::SandboxRefused(
-                    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
-                ));
-            }
             let env = code_fix_command_environment(caller_env);
             let mut cmd = Command::new("bash");
             cmd.arg("-c")
@@ -1122,8 +1013,13 @@ impl RunnerSandboxDriver {
         }
 
         let container_name = format!("ou-sandbox-{}", Uuid::new_v4().simple());
-        let (engine, args) =
-            self.build_container_argv(workspace_dir, command, caller_env, &container_name)?;
+        let (engine, args) = self.container_argv(
+            is_setup,
+            workspace_dir,
+            command,
+            caller_env,
+            &container_name,
+        )?;
 
         let mut cmd = engine_command(&engine);
         cmd.args(&args);

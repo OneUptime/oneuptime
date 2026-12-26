@@ -27,6 +27,22 @@ fn oneuptime_runner_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
         .status
         .success());
 
+    // One whose container engine is not there is told so
+    let no_engine = std::process::Command::new(bin)
+        .env("ONEUPTIME_RUNNER_SANDBOX_MODE", "docker")
+        .env(
+            "ONEUPTIME_RUNNER_SANDBOX_ENGINE_BINARY",
+            "/nonexistent/engine",
+        )
+        .arg("--verify-sandbox")
+        .output()?;
+    assert!(!no_engine.status.success());
+    let said = String::from_utf8(no_engine.stderr)?;
+    assert!(
+        said.contains("The container engine \"/nonexistent/engine\" is not available"),
+        "{said}"
+    );
+
     // Global runner hard-refuses host sandbox on --verify-sandbox
     assert!(!std::process::Command::new(bin)
         .env("ONEUPTIME_RUNNER_IS_GLOBAL", "true")
@@ -278,7 +294,7 @@ async fn sigterm_while_the_sandbox_is_checked_stops_the_runner_unconnected(
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    // A container engine whose `--version` hangs, saying where it is when it starts. It is
+    // A container engine that does not answer, saying where it is when it starts. It is
     // written from another process: a file open for writing here could be inherited by a
     // child another test thread forks at that moment, and the runner would then fail to run
     // it ("Text file busy").
@@ -323,13 +339,88 @@ async fn sigterm_while_the_sandbox_is_checked_stops_the_runner_unconnected(
     send_signal("TERM", &pid).await?;
     // Well before the engine would answer.
     let out = tokio::time::timeout(Duration::from_secs(20), runner.wait_with_output()).await??;
-    send_signal("KILL", &engine_pid).await?;
     assert!(out.status.success(), "{out:?}");
+    // The engine that was asked ends with the Runner: gone, or a zombie not yet waited for.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(format!("/proc/{engine_pid}/stat"))
+        .is_ok_and(|stat| !stat.contains(") Z "))
+    {
+        assert!(Instant::now() < deadline, "the engine goes on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let stdout = String::from_utf8(out.stdout)?;
     assert!(
         stdout.contains(r#"{"binary":"oneuptime-runner","status":"stopped"}"#),
         "{stdout}"
     );
+    Ok(())
+}
+
+/// A Runner whose sandbox for the commands of code fixes is not there says so, in its log and
+/// to OneUptime, and goes on: its runbooks need none.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runner_without_its_sandbox_says_so_and_goes_on() -> Result<(), Box<dyn std::error::Error>>
+{
+    use axum::body::Bytes;
+    use std::future::IntoFuture;
+    use std::time::Duration;
+
+    let (calls_tx, mut calls) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let oneuptime = axum::Router::new().fallback(move |body: Bytes| {
+        let calls_tx = calls_tx.clone();
+        async move {
+            let _ = calls_tx.send(serde_json::from_slice(&body).unwrap_or_default());
+            axum::Json(serde_json::json!({ "status": "ok" }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let oneuptime_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(axum::serve(listener, oneuptime).into_future());
+
+    for is_global in ["true", "false"] {
+        let temp = tempfile::tempdir()?;
+        let runner = spawn_runner(
+            &oneuptime_url,
+            &["--sandbox-mode", "docker"],
+            &[
+                ("ONEUPTIME_RUNNER_IS_GLOBAL", is_global),
+                (
+                    "ONEUPTIME_RUNNER_SANDBOX_ENGINE_BINARY",
+                    "/nonexistent/engine",
+                ),
+            ],
+            temp.path(),
+        )?;
+        let pid = runner.id().ok_or("runner exited at once")?.to_string();
+        let sandbox = loop {
+            let call = tokio::time::timeout(Duration::from_secs(60), calls.recv())
+                .await?
+                .ok_or("OneUptime fake stopped")?;
+            if let Some(sandbox) = call.pointer("/hostInfo/codeAgentSandbox") {
+                break sandbox.clone();
+            }
+        };
+        assert_eq!(sandbox["mode"], "docker");
+        assert_eq!(sandbox["verified"], false);
+        assert_eq!(sandbox["canRunCodeFixCommandsOnGlobalRunner"], false);
+        let why = sandbox["verification"]["reason"].as_str();
+        let engine = "The container engine \"/nonexistent/engine\" is not available";
+        assert!(why.is_some_and(|why| why.starts_with(engine)), "{why:?}");
+
+        send_signal("TERM", &pid).await?;
+        let out =
+            tokio::time::timeout(Duration::from_secs(60), runner.wait_with_output()).await??;
+        let said = String::from_utf8(out.stdout)?;
+        for part in [
+            "The commands of code fixes cannot be kept apart on this Runner",
+            engine,
+            "Its runbooks and other commands go on.",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    server.abort();
     Ok(())
 }
 
