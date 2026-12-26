@@ -395,6 +395,13 @@ pub fn checked_type(expression: &PromExpr) -> Result<PromValueType, String> {
         PromExpr::String(_) => Ok(PromValueType::String),
         PromExpr::VectorSelector(_) => Ok(VECTOR),
         PromExpr::MatrixSelector { .. } => Ok(MATRIX),
+        PromExpr::Subquery { expr, .. } => match checked_type(expr)? {
+            VECTOR => Ok(MATRIX),
+            other => Err(format!(
+                "A subquery ([range:step]) needs an instant vector before it, not {}.",
+                other.with_article()
+            )),
+        },
         PromExpr::Call { name, args } => checked_call(name, args),
         PromExpr::Aggregation {
             op, param, expr, ..

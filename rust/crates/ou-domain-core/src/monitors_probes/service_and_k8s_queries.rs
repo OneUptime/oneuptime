@@ -436,7 +436,9 @@ fn place_selectors<'a>(
         PromExpr::MatrixSelector { selector, .. } => {
             placed.push(PlacedSelector { selector, part });
         }
-        PromExpr::UnaryNeg(inner) => place_selectors(inner, part, placed),
+        PromExpr::Subquery { expr, .. } | PromExpr::UnaryNeg(expr) => {
+            place_selectors(expr, part, placed);
+        }
         PromExpr::Call { args, .. } => {
             for arg in args {
                 place_selectors(arg, part, placed);
@@ -967,6 +969,18 @@ mod tests {
                 doubt: Some(HostServiceMonitorDoubt {
                     uncertain_labels: Vec::new(),
                 }),
+            })
+        );
+
+        let over_a_subquery = read_host_service_promql_watch(
+            r#"max_over_time((windows_service_status{name="Spooler"} != bool 4)[10m:1m]) == 1"#,
+            &win,
+        );
+        assert_eq!(
+            over_a_subquery,
+            Some(StepWatch {
+                is_for_this_service: true,
+                doubt: None,
             })
         );
 

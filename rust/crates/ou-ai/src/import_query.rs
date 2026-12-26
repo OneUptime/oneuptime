@@ -14,8 +14,7 @@
 //! the project.
 //!
 //! The check, and the functions the model is told it may write, are this server's PromQL
-//! engine's ([`PromQlDraftCheck`]), which the caller hands in. Node's prompt also offered
-//! subqueries; this server's PromQL parser does not read them, so the prompt does not.
+//! engine's ([`PromQlDraftCheck`]), which the caller hands in.
 
 use ou_db_pg::DbError;
 use serde_json::{Map, Value};
@@ -139,7 +138,7 @@ How the project's metrics are named:
 - Datadog's space aggregation (avg:, sum:, min:, max:) is the PromQL aggregation, its "by {{tags}}" a "by (labels)". Datadog first reduces each series' points in an interval: an average for a gauge (avg_over_time(m[$__interval])), a sum with .as_count() (sum_over_time(m[$__interval])).
 
 What you may write:
-- PromQL functions: {functions}; the aggregations sum, avg, min, max, count, group, stddev, stdvar, topk, bottomk, quantile, count_values; offset.
+- PromQL functions: {functions}; the aggregations sum, avg, min, max, count, group, stddev, stdvar, topk, bottomk, quantile, count_values; offset and subqueries.
 - Grafana's $__interval, $__rate_interval and $__range, which the dashboard fills in.
 - A dashboard variable only as {{{{name}}}} inside a label matcher's quotes, as host="{{{{host}}}}", and only the variables listed.
 - When the query ends in a comparison with a number (> 0.9), keep it.
