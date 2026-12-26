@@ -1160,12 +1160,22 @@ describe("MonitorOverviewPresentationUtil hero", () => {
     });
 
     // One that is pinged says it of the pings (#17751).
-    for (const pinged of [MonitorType.Ping, MonitorType.IP]) {
+    for (const pinged of [
+      MonitorType.Ping,
+      MonitorType.IP,
+      MonitorType.NetworkDevice,
+    ]) {
       const unpinged: MonitorOverviewPresentation = build(
         running(pinged, { probeFlags: flags }),
       );
 
       expect(unpinged.badge).toEqual(unchecked.badge);
+      // The probe of a network device is not picked on the monitor's page.
+      expect(unpinged.callToAction).toEqual(
+        pinged === MonitorType.NetworkDevice
+          ? undefined
+          : unchecked.callToAction,
+      );
       expect(unpinged.explanation).toBe(
         `None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: ${reason}`,
       );

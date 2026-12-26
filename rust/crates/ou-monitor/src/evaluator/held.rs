@@ -667,20 +667,28 @@ impl PgMonitorEvaluator {
         if self.is_project_blocked(monitor.project_id).await? {
             return Ok(evaluation);
         }
-        self.stamp_first_measured(&monitor, monitor_id, now).await;
         let is_event = response
             .get("snmpTrapResponse")
             .is_some_and(|v| !v.is_null());
         let reported_step_id = stored_id(response.get("monitorStepId"));
+        let step_id = reported_step_id.as_deref().unwrap_or("default");
+        if says_nothing(response) {
+            self.record_without_answer(&monitor, (monitor_id, step_id), response, &[], now)
+                .await;
+            return Ok(evaluation);
+        }
+        let is_poll = !is_event && response.get("isStalePoll") != Some(&Value::Bool(true));
+        if is_poll {
+            self.note_device_answer(&monitor, (monitor_id, step_id), response)
+                .await;
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
         let mut measured = Vec::new();
         if !is_event {
             let probe_id = id_in(response, "probeId");
             if let Some(probe_id) = probe_id {
-                let step_key = reported_step_id
-                    .clone()
-                    .unwrap_or_else(|| "default".to_string());
                 let kept = persist_probe_last_monitoring_log(
-                    &self.pool, monitor_id, probe_id, &step_key, response, now,
+                    &self.pool, monitor_id, probe_id, step_id, response, now,
                 )
                 .await;
                 if let Err(error) = kept {

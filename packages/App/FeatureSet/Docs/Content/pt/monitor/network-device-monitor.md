@@ -166,6 +166,8 @@ Toda sondagem de um dispositivo consultado pela sonda é um ping. Quando o dispo
 
 A sonda faz o ping dos dispositivos IPv4 cujas sondagens começam juntas a partir de um único processo `fping`, com os dois ecos com um segundo de intervalo que o `ping` enviaria a cada um. Um dispositivo que não responde a nenhum recebe um novo ping do `ping` do sistema operacional, que informa o motivo. Os dispositivos indicados por um nome de host ou um endereço IPv6, e todos os dispositivos de uma sonda sem `fping`, recebem o ping do `ping`, o que custa mais CPU à sonda.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | Resultado | Dispositivo só com ping | Dispositivo com credenciais SNMP |
 | --- | --- | --- |
 | Status (Up ou Down) | Do ping | Do ping ou do walk: basta um dos dois responder |
@@ -1240,6 +1242,8 @@ Um dispositivo mostra **Pendente** enquanto nada informou nada sobre ele ainda. 
 - **Nenhuma sonda**: atribua uma sonda, ou ative de novo **Polling Enabled**. Nada consulta o dispositivo até você fazer isso.
 - **Sem monitor**: o dispositivo está com a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado) sem nada vinculado. Vincule um monitor, ou use **Switch to Probe Polling** para que a sonda dele envie ping a ele.
 - Nenhum qualificador: o dispositivo tem uma sonda e aguarda a primeira sondagem. Em uma frota grande, uma sonda distribui um número limitado de dispositivos por ciclo, então a primeira sondagem pode demorar mais que o intervalo do dispositivo.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 Se um dispositivo só com ping fica Pendente por horas enquanto os dispositivos com credenciais na mesma sonda estão bem, verifique a versão dessa sonda. Uma sonda anterior à sondagem com ping primeiro não consegue enviar ping a um dispositivo, e entregar a ela um dispositivo sem credenciais a faria fazer o walk com uma community padrão e informar um dispositivo saudável como Down. Por isso, o servidor retém os dispositivos só com ping de uma sonda antiga e registra um aviso por lote com o nome da sonda e quantos dispositivos ele reteve. Esses dispositivos ficam Pendentes, visivelmente aguardando e nunca Down por engano, até a sonda ser atualizada; aí eles informam no ciclo seguinte sem mais nada a fazer.
 :::

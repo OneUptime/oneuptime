@@ -2,6 +2,8 @@
 //! matching Node's `NetworkDeviceStalePoll.ts` and `CheckStalePolls.ts`):
 //!
 //! - 10-minute staleness floor: `max(3 * pollingIntervalInMinutes, 10)`
+//! - A poll that came and said nothing of the device, as its probe cannot ping it, came
+//!   (`lastPollReceivedAt`, #17751): such a device is not taken for a silent one
 //! - [`ReceivingCoverage::get_silence_cutoff`] so OneUptime outages never blame devices
 //! - Skips `monitoringMethod == 'Monitor'`
 //! - Handles never-polled devices (`lastPolledAt IS NULL`, measured from `max(device.createdAt, monitor.createdAt)`)
@@ -535,7 +537,9 @@ pub async fn run_stale_poll_sweep(
     while started.elapsed().as_secs() < deadline_secs {
         let rows = sqlx::query(
             r#"SELECT d."_id", d."projectId", d."name", d."hostname", d."probeId",
-                      d."pollingIntervalInMinutes", d."lastPolledAt", d."createdAt"
+                      d."pollingIntervalInMinutes",
+                      GREATEST(d."lastPolledAt", d."lastPollReceivedAt") AS "lastPolledAt",
+                      d."createdAt"
                FROM "NetworkDevice" d
                INNER JOIN "Project" p ON p."_id" = d."projectId"
                WHERE d."deletedAt" IS NULL
@@ -545,6 +549,7 @@ pub async fn run_stale_poll_sweep(
                  AND p."deletedAt" IS NULL
                  AND p."isBlocked" = FALSE
                  AND (d."lastPolledAt" IS NULL OR d."lastPolledAt" <= $1)
+                 AND (d."lastPollReceivedAt" IS NULL OR d."lastPollReceivedAt" <= $1)
                  AND ($2::uuid IS NULL OR d."_id" > $2)
                ORDER BY d."_id" ASC
                LIMIT $3"#,
