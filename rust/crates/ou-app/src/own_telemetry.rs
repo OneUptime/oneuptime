@@ -1571,7 +1571,12 @@ mod tests {
             kind: 2,
             start_time_unix_nano: "1700000000000000000".to_string(),
             end_time_unix_nano: "1700000000005000000".to_string(),
-            attributes: vec![("http.request.method".to_string(), "GET".to_string())],
+            attributes: vec![(
+                "http.request.method".to_string(),
+                ou_runtime::own_telemetry::OtlpAttributeValue::String("GET".to_string()),
+            )],
+            links: Vec::new(),
+            events: Vec::new(),
             status: OtlpSpanStatus::Unset,
         });
 
@@ -1744,6 +1749,8 @@ mod tests {
             start_time_unix_nano: "1700000002000000000".to_string(),
             end_time_unix_nano: "1700000002001000000".to_string(),
             attributes: Vec::new(),
+            links: Vec::new(),
+            events: Vec::new(),
             status: OtlpSpanStatus::Unset,
         });
 
@@ -2126,6 +2133,8 @@ mod tests {
             start_time_unix_nano: "1700000003000000000".into(),
             end_time_unix_nano: "1700000003001000000".into(),
             attributes: Vec::new(),
+            links: Vec::new(),
+            events: Vec::new(),
             status: OtlpSpanStatus::Unset,
         });
         dyn_shutdown.trigger(rt.gate());
@@ -2182,6 +2191,8 @@ mod tests {
             start_time_unix_nano: "1700000004000000000".into(),
             end_time_unix_nano: "1700000004001000000".into(),
             attributes: Vec::new(),
+            links: Vec::new(),
+            events: Vec::new(),
             status: OtlpSpanStatus::Unset,
         });
         assert!(fail_tel

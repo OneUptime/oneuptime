@@ -53,6 +53,7 @@ pub(crate) mod test_helpers;
 pub mod update_check;
 pub mod uptime_precision;
 pub mod user_notifications;
+mod work_spans;
 pub mod workspace_summary;
 
 /// The executors of the catalog's jobs, organized by domain under
