@@ -28,6 +28,7 @@ pub(super) use crate::state::{
 };
 pub(super) use crate::state_timeline::{StateTimelineEngine, StateTransitionSideEffects};
 pub(super) use async_trait::async_trait;
+use chrono::TimeDelta;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_ai::investigation_grading::{start_grading_on_resolve, GradedSubject};
 pub(super) use ou_ai::ProjectLlm;
@@ -586,9 +587,14 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     stop_or_restart_reminders(pool, ReminderRecordKind::Alert, (project_id, alert_id)).await;
 }
 
+/// A record of an episode: its id, its state, and when the last entry of its timeline begins.
+type EpisodeRecordNow = (Uuid, Uuid, Option<DateTime<Utc>>);
+
 /// Cascades an `IncidentEpisode` or `AlertEpisode` state change down to all member
 /// incidents/alerts whose current state order is strictly earlier than the episode's target state:
-/// what moved. OneUptime moves them: their owners are not told of it (`isOwnerNotified`).
+/// what moved. OneUptime moves them: their owners are not told of it (`isOwnerNotified`). They
+/// move now, whatever time the episode's change is dated (`IncidentStatesChange`): what a record
+/// went through since then stays before it in its timeline.
 pub(crate) async fn cascade_episode_state_to_members(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -596,7 +602,6 @@ pub(crate) async fn cascade_episode_state_to_members(
     project_id: Uuid,
     episode_id: Uuid,
     target_state_id: Uuid,
-    starts_at: DateTime<Utc>,
 ) -> Taken {
     let (
         state_table,
@@ -647,8 +652,10 @@ pub(crate) async fn cascade_episode_state_to_members(
         return Taken::default();
     };
 
-    let members: Vec<(Uuid, Uuid)> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT r."_id", r."{rec_state_col}"
+    let members: Vec<EpisodeRecordNow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT r."_id", r."{rec_state_col}",
+                  (SELECT MAX(entry."startsAt") FROM "{tl_table}" entry
+                   WHERE entry."{rec_col}" = r."_id" AND entry."deletedAt" IS NULL)
            FROM "{member_table}" m
            JOIN "{rec_table}" r
              ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
@@ -676,7 +683,6 @@ pub(crate) async fn cascade_episode_state_to_members(
         return Taken::default();
     };
     let root = InteractionProps::root();
-    let starts_iso = starts_at.to_rfc3339();
 
     let kinds = if is_incident {
         moved_together::INCIDENTS
@@ -684,7 +690,7 @@ pub(crate) async fn cascade_episode_state_to_members(
         moved_together::ALERTS
     };
     let move_all = async {
-        for (rec_id, current_state_id) in members {
+        for (rec_id, current_state_id, last_entry_at) in members {
             if current_state_id == target_state_id {
                 continue;
             }
@@ -700,10 +706,14 @@ pub(crate) async fn cascade_episode_state_to_members(
                 ("projectId", json!(project_id.to_string())),
                 (rec_col, json!(rec_id.to_string())),
                 (tl_state_col, json!(target_state_id.to_string())),
-                ("startsAt", json!(&starts_iso)),
                 ("rootCause", json!(STATE_CHANGED_BY_EPISODE)),
                 ("isOwnerNotified", json!(true)),
             ]);
+            // One whose last entry begins later than now moves right after that one.
+            if let Some(last) = last_entry_at.filter(|at| *at > Utc::now()) {
+                let after = last + TimeDelta::milliseconds(1);
+                row.insert("startsAt".to_string(), json!(after.to_rfc3339()));
+            }
             if is_incident {
                 row.insert(
                     "shouldStatusPageSubscribersBeNotified".to_string(),
