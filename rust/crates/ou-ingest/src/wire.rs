@@ -1065,6 +1065,30 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
     }
 }
 
+/// Goes with a request that was given another `X-Request-Id` than it was sent with: the one it
+/// was sent with, if any.
+#[derive(Debug, Clone)]
+pub struct ReplacedRequestId(pub Option<HeaderValue>);
+
+/// The headers that a request was sent with, without what the server put into them.
+#[derive(Debug, Clone)]
+pub struct SentHeaders(pub HeaderMap);
+
+impl<S: Send + Sync> FromRequestParts<S> for SentHeaders {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let mut headers = parts.headers.clone();
+        if let Some(ReplacedRequestId(sent)) = parts.extensions.get::<ReplacedRequestId>() {
+            headers.remove(HEADER_REQUEST_ID);
+            if let Some(id) = sent {
+                headers.insert(HEADER_REQUEST_ID, id.clone());
+            }
+        }
+        Ok(Self(headers))
+    }
+}
+
 /// The client a wrong key is counted for (`WrongKeyLimit.getClientIp`): the
 /// address `resolver` attributes the request to, through the proxies
 /// `TRUSTED_PROXY_HOPS` counts (never an entry the client wrote ahead of
