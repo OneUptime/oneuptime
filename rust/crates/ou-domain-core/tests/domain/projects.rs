@@ -1501,6 +1501,59 @@ async fn a_user_lists_the_projects_they_have_joined() -> TestResult {
     Ok(())
 }
 
+/// Of a project whose required single sign-on this session has not gone through, the list says
+/// what sends the person to sign in there and nothing else (`getProjectBeforeSsoSignIn`); of the
+/// others, and of this one once they have, everything.
+#[tokio::test]
+async fn a_project_that_awaits_its_single_sign_on_is_listed_by_its_name_alone() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_support_team(&fx);
+    let mut elsewhere = membership(
+        ELSEWHERE_MEMBERSHIP,
+        SUPPORT_TEAM,
+        MEMBER,
+        "member@acme.test",
+    );
+    elsewhere.project_id = OTHER_PROJECT.to_string();
+    fx.store.insert_team_member(elsewhere);
+    // The person's own server may have more projects than one page of any other list.
+    let list = "/api/project/list-user-projects?limit=1";
+    let listed = |reply: &Reply| -> Vec<(Value, Value)> {
+        let projects = reply.json["data"].as_array().cloned().unwrap_or_default();
+        let told = |project: Value| (project["_id"].clone(), project);
+        projects.into_iter().map(told).collect()
+    };
+    let reply = fx.post(list).bearer(&fx.member).send().await?;
+    reply.assert_ok();
+    let before = listed(&reply);
+    assert_eq!(before.len(), 2, "{}", reply.json);
+
+    fx.resolver.add_project(ProjectAuthState {
+        project_id: OTHER_PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: true,
+    });
+    let reply = fx.post(list).bearer(&fx.member).send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["count"], json!(2));
+    for ((id, now), (_, whole)) in listed(&reply).iter().zip(&before) {
+        if *id == json!(OTHER_PROJECT) {
+            let name = &whole["name"];
+            assert!(name.is_string(), "{whole}");
+            assert_eq!(*now, json!({ "_id": id, "name": name, "isBlocked": false }));
+        } else {
+            assert_eq!(now, whole);
+        }
+    }
+
+    fx.resolver.mark_sso_satisfied(MEMBER, OTHER_PROJECT);
+    let reply = fx.post(list).bearer(&fx.member).send().await?;
+    assert_eq!(listed(&reply), before);
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestResult {
     let fx = Fixture::new()?;

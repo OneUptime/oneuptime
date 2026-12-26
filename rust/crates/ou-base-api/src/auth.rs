@@ -21,6 +21,8 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use futures::stream::{self, StreamExt, TryStreamExt};
 use http::{HeaderMap, HeaderValue};
 #[cfg(any(test, feature = "testkit"))]
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
@@ -36,9 +38,7 @@ use ou_wire::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
-#[cfg(any(test, feature = "testkit"))]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Header name carrying an MCP server delegation token (`McpDelegationToken.HEADER_NAME`).
@@ -926,6 +926,41 @@ async fn authenticate_session(
     }
     props.user_global_access_permission = Some(global);
     Ok(props)
+}
+
+/// How many projects' sign-in rules one request reads at once.
+const PROJECTS_ASKED_AT_ONCE: usize = 10;
+
+/// Of `project_ids`, those that ask `user_id` for a single sign-on this request does not show
+/// (`UserMiddleware.getProjectsAwaitingSsoSignIn`), in small letters; one that is gone is among
+/// them. A route that reads projects as the server and tells a person about them tells such a
+/// session a project's ID, its name and whether it is blocked, and nothing else. A rule that
+/// cannot be read refuses the request.
+pub async fn projects_awaiting_sso_sign_in(
+    resolver: &dyn AuthResolver,
+    user_id: &str,
+    project_ids: &[String],
+    headers: &HeaderMap,
+) -> Result<HashSet<String>, DbError> {
+    let mut asked: Vec<BoxFuture<'_, Result<Option<String>, DbError>>> = Vec::new();
+    for project_id in project_ids {
+        asked.push(Box::pin(async move {
+            let is_awaited = match resolver.get_project(project_id).await? {
+                Some(project) if !project.requires_sso => false,
+                Some(_) => {
+                    let sso = resolver.check_project_sso(user_id, project_id, headers);
+                    sso.await? == SsoCheckStatus::Awaited
+                }
+                None => true,
+            };
+            Ok(is_awaited.then(|| project_id.to_ascii_lowercase()))
+        }));
+    }
+    let answers: Vec<Option<String>> = stream::iter(asked)
+        .buffer_unordered(PROJECTS_ASKED_AT_ONCE)
+        .try_collect()
+        .await?;
+    Ok(answers.into_iter().flatten().collect())
 }
 
 // ============================================================================
