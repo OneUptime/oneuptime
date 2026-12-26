@@ -1,5 +1,5 @@
 use super::*;
-use crate::no_answer::not_reached;
+use crate::no_answer::{message_not_reached, not_reached};
 use crate::tries::{Tries, WayOut};
 
 /// The methods of Slack's Web API that would make a second message, or channel, when they are
@@ -570,7 +570,13 @@ impl SlackClient {
             .tries_of(method)
             .response(|| self.client.post(&url).bearer_auth(auth_token).json(payload))
             .await
-            .map_err(|err| SlackError::Transport(not_reached("Slack", err)))?;
+            .map_err(|err| {
+                SlackError::Transport(if method == "chat.postMessage" {
+                    message_not_reached("Slack", err)
+                } else {
+                    not_reached("Slack", err)
+                })
+            })?;
         let status = resp.status();
         // A non-2xx answer is its HTTP status whatever its body (an HTML page
         // from a proxy included), as Node reads an `HTTPErrorResponse`.

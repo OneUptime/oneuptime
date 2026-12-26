@@ -1,5 +1,5 @@
 use super::*;
-use crate::no_answer::not_reached;
+use crate::no_answer::{message_not_reached, not_reached};
 use crate::tries::{Failure, Tries, WayOut};
 use reqwest::{RequestBuilder, Response};
 
@@ -314,11 +314,20 @@ impl MicrosoftTeamsClient {
         whom: &str,
         request: impl Fn() -> RequestBuilder,
     ) -> Result<Response, TeamsError> {
+        let no_answer = |error| not_reached(whom, error);
+        self.ask_or_say(way, request, no_answer).await
+    }
+
+    /// The same, with `no_answer` to say why there is none.
+    async fn ask_or_say(
+        &self,
+        way: WayOut,
+        request: impl Fn() -> RequestBuilder,
+        no_answer: impl FnOnce(reqwest::Error) -> String,
+    ) -> Result<Response, TeamsError> {
         self.check_cloud()?;
-        self.tries(way)
-            .response(request)
-            .await
-            .map_err(|error| TeamsError::Transport(not_reached(whom, error)))
+        let answer = self.tries(way).response(request).await;
+        answer.map_err(|error| TeamsError::Transport(no_answer(error)))
     }
 
     /// When a request that goes out this `way` is sent again.
@@ -853,11 +862,13 @@ impl MicrosoftTeamsClient {
             service_url.trim_end_matches('/'),
             encode_uri_segment(conversation_id)
         );
+        let request = || {
+            let request = self.client.post(&url).bearer_auth(bot_token);
+            request.json(activity)
+        };
+        let no_answer = |error| message_not_reached("Microsoft Teams", error);
         let resp = self
-            .ask(WayOut::ChatPost, "Microsoft Teams", || {
-                let request = self.client.post(&url).bearer_auth(bot_token);
-                request.json(activity)
-            })
+            .ask_or_say(WayOut::ChatPost, request, no_answer)
             .await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();

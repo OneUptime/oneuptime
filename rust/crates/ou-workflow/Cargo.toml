@@ -17,6 +17,7 @@ chrono.workspace = true
 # The copy of the Workflow Builder's components the workflow builder reads (`builder::catalog`).
 flate2.workspace = true
 fred.workspace = true
+futures.workspace = true
 hex.workspace = true
 http.workspace = true
 ou-base-api.workspace = true

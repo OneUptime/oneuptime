@@ -1,10 +1,11 @@
 //! Posting a message to a chat tool's incoming webhook, and what a step says when it was not
-//! taken.
+//! taken, or not while the run had the time for it.
 //!
 //! A webhook's URL is a credential: whoever has it can post to the channel. An error goes into
 //! the run's log and on to the next step, so none of these holds the URL or any part of it, not
 //! even where the HTTP client's own words or the server's answer do.
 
+use std::future::Future;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -16,13 +17,14 @@ use ou_http_kit::{
     not_sent, BoundedResponse, CertificateCheck, NameMismatch, PinnedRequest, PinnedRequestError,
     RetryConfig, SsrfPolicy, TlsOptions, Unanswered,
 };
-use ou_notifications::tries::{asked_wait, Failure, Tries};
+use ou_notifications::tries::{answered_within, asked_wait, Failure, Tries};
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::Value;
 use url::Url;
 
 use crate::api_step::{read_answer, refusal_message};
 use crate::js;
+use crate::types::WorkflowError;
 
 /// The code of a request that got no answer in the time it had, as axios names it.
 const NOT_IN_TIME: &str = "ECONNABORTED";
@@ -56,6 +58,23 @@ const CODES_BY_WORDS: [(&str, &str); 5] = [
     ("timed out", "ETIMEDOUT"),
     ("Broken pipe", "EPIPE"),
 ];
+
+/// What comes of `sending` a message through `system` while the run has the time for it:
+/// `time_left` is all it has, `None` where no run waits for the message.
+pub(crate) async fn sent_in_time<T>(
+    system: &str,
+    time_left: Option<Duration>,
+    sending: impl Future<Output = Result<T, WorkflowError>>,
+) -> Result<T, WorkflowError> {
+    let Some(time_left) = time_left else {
+        return sending.await;
+    };
+    let time = time_left.saturating_sub(WORKFLOW_TIME_MARGIN);
+    let sent = answered_within(time, sending).await;
+    sent.unwrap_or_else(|| {
+        Err(WorkflowError::ServiceUnavailable(format!("{system} did not answer before the run's time was up. The message may have been sent all the same.")))
+    })
+}
 
 /// A message to one incoming webhook.
 pub(crate) struct WebhookPost<'a> {
