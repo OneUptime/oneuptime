@@ -789,6 +789,10 @@ impl MailService {
         }
     }
 
+    pub(crate) fn store(&self) -> &dyn EmailStore {
+        self.store.as_ref()
+    }
+
     /// The same with its logos drawn by `painter`, as the server's own binary draws them there.
     #[cfg(feature = "testkit")]
     pub fn with_logo_painter(self, painter: crate::email_logos::LogoPainter) -> Self {
