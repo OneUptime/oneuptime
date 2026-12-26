@@ -303,6 +303,8 @@ enum Retry {
 struct LimiterState {
     active: usize,
     runner_concurrency: Option<usize>,
+    /// Whether the runner has answered at least once.
+    has_answered: bool,
     runner_ready: Option<bool>,
     runner_error: Option<String>,
     last_synced: Option<Instant>,
@@ -310,9 +312,9 @@ struct LimiterState {
 
 /// Dynamic concurrency limiter bounding in-flight synthetic runs to
 /// `min(probe_max_concurrency, runner_concurrency)` (at least 1), as the TS probe's synthetic
-/// runtime bounded its executions (`SyntheticRuntime/ConcurrencyLimiter.ts`). A run that waits
-/// all its time for one fails with an error. The probe's synthetic lane
-/// (`crate::check_slots`) holds the checks to their slots and queue before they get here.
+/// runtime bounded its executions (`SyntheticRuntime/ConcurrencyLimiter.ts`). The probe's
+/// synthetic lane (`crate::check_slots`) starts no more checks than that, so a run waits here
+/// only for a test of a monitor, or when the runner has come back with less memory.
 #[derive(Debug)]
 struct ConcurrencyLimiter {
     probe_max_concurrency: usize,
@@ -341,6 +343,7 @@ impl ConcurrencyLimiter {
             state: Mutex::new(LimiterState {
                 active: 0,
                 runner_concurrency: None,
+                has_answered: false,
                 runner_ready: None,
                 runner_error: None,
                 last_synced: None,
@@ -378,6 +381,7 @@ impl ConcurrencyLimiter {
             if let Some(c) = runner_concurrency.filter(|&c| c >= 1) {
                 state.runner_concurrency = Some(c);
             }
+            state.has_answered |= ready;
             state.runner_ready = Some(ready);
             state.runner_error = error;
             state.last_synced = Some(Instant::now());
@@ -399,8 +403,9 @@ impl ConcurrencyLimiter {
         (state.runner_ready, state.runner_error.clone())
     }
 
-    async fn acquire_timeout(self: &Arc<Self>, timeout: Duration) -> Option<ConcurrencyPermit> {
-        let deadline = Instant::now() + timeout;
+    /// Waits for a place among the runs that go at once: for `at_most` that long, where it says so.
+    async fn acquire(self: &Arc<Self>, at_most: Option<Duration>) -> Option<ConcurrencyPermit> {
+        let deadline = at_most.map(|time| tokio::time::Instant::now() + time);
         loop {
             let notified = {
                 let mut state = self.state.lock();
@@ -418,9 +423,9 @@ impl ConcurrencyLimiter {
                 }
                 self.notify.notified()
             };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
-                return None;
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, notified).await.ok()?,
+                None => notified.await,
             }
         }
     }
@@ -526,6 +531,7 @@ impl TimeOfRuns {
     }
 }
 
+#[derive(Clone, Copy)]
 struct SyntheticRunTarget<'a> {
     check: SyntheticCheck<'a>,
     browser_type: BrowserType,
@@ -605,6 +611,16 @@ impl BrowserRunnerClient {
     /// Returns the currently enforced maximum concurrency (`min(probe_max, runner_concurrency)`).
     pub fn effective_concurrency(&self) -> usize {
         self.limiter.effective_limit()
+    }
+
+    /// How many checks the probe starts at once: as many as the runner makes runs, and one until it
+    /// has said how many. The check that started past them would only wait there.
+    pub(crate) fn checks_at_once(&self) -> usize {
+        if self.limiter.state.lock().has_answered {
+            self.effective_concurrency()
+        } else {
+            1
+        }
     }
 
     /// Returns `true` if a sidecar endpoint is configured.
@@ -806,7 +822,7 @@ impl BrowserRunnerClient {
             check,
             browser_type,
             screen_size_type,
-            max_screenshot_bytes,
+            ..
         } = target;
         let max_retries = check
             .retry_count_on_error
@@ -828,14 +844,7 @@ impl BrowserRunnerClient {
         loop {
             let attempt_number = u32::try_from(attempt_history.len() + 1).unwrap_or(u32::MAX);
             let started = Instant::now();
-            let attempt = self.run_single_attempt(
-                check.script,
-                browser_type,
-                screen_size_type,
-                check.timeout,
-                &mut totp,
-                max_screenshot_bytes,
-            );
+            let attempt = self.run_single_attempt(target, &mut totp);
             let attempt = unreadable::attempt("The probe's browser runner", attempt);
             let ended = match check.limit {
                 Some(limit) => {
@@ -921,13 +930,16 @@ impl BrowserRunnerClient {
 
     async fn run_single_attempt(
         &self,
-        script: &str,
-        browser_type: BrowserType,
-        screen_size_type: ScreenSizeType,
-        timeout: Duration,
+        target: SyntheticRunTarget<'_>,
         totp: &mut TotpCodeIssuer,
-        max_screenshot_bytes: u64,
     ) -> Result<(SyntheticMonitorResponse, Retry), String> {
+        let SyntheticRunTarget {
+            check,
+            browser_type,
+            screen_size_type,
+            max_screenshot_bytes,
+        } = target;
+        let timeout = check.timeout;
         let Some(ref endpoint) = self.endpoint else {
             return Ok((
                 error_synthetic_response(
@@ -943,8 +955,11 @@ impl BrowserRunnerClient {
 
         self.maybe_sync_runner_concurrency().await;
 
+        // That others run is no fault of what the script checks: a check with an end of its own
+        // waits for its turn until then.
+        let at_most = check.limit.is_none().then_some(timeout);
         let slot_wait_start = Instant::now();
-        let Some(_permit) = self.limiter.acquire_timeout(timeout).await else {
+        let Some(_permit) = self.limiter.acquire(at_most).await else {
             return Ok((
                 error_synthetic_response(
                     browser_type,
@@ -958,7 +973,7 @@ impl BrowserRunnerClient {
 
         // Fill TOTP codes AFTER acquiring our concurrency slot (and waiting for minimum
         // remaining validity) so queued checks never send an expired code.
-        let filled_script = match totp.fill(script).await {
+        let filled_script = match totp.fill(check.script).await {
             Ok(s) => s,
             Err(e) => {
                 return Ok((
@@ -1604,7 +1619,7 @@ mod tests {
         // Concurrency slot timeout: hold the single permit while running with 10ms timeout
         let held = bj_client
             .limiter
-            .acquire_timeout(Duration::from_secs(1))
+            .acquire(Some(Duration::from_secs(1)))
             .await
             .ok_or("acquire permit")?;
         let slot_to = bj_client
@@ -2058,6 +2073,39 @@ mod tests {
         Ok(())
     }
 
+    /// Issue #18336: a run whose turn at the runner came later than its script may take had failed.
+    #[tokio::test]
+    async fn a_run_waits_for_its_turn_as_long_as_its_check_may_take(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let app = Router::new().route("/run", post(|| async { Json(json!({ "result": "ok" })) }));
+        let runner = BrowserRunnerEndpoint::Http(format!("http://{}", serve(app).await?));
+        let client = BrowserRunnerClient::new(Some(runner), 1, false);
+        let (one_run, no_secrets) = (SyntheticRuns::new(&[], &[]), BTreeMap::new());
+        let check = |limit| SyntheticCheck {
+            script: "return 1;",
+            runs: &one_run,
+            timeout: Duration::from_millis(10),
+            totp_secrets: &no_secrets,
+            retry_count_on_error: 0,
+            limit: Some(CheckLimit::starting_now(limit)),
+        };
+        let run_of_another = client.limiter.acquire(None).await;
+        // It ends at last, but not before the check must have ended.
+        let late = client.run_synthetic_check(check(Duration::from_millis(50)));
+        let late = late.await.remove(0).script_error.unwrap_or_default();
+        assert!(late.starts_with("The check did not end within"), "{late}");
+
+        let results = tokio::join!(
+            client.run_synthetic_check(check(Duration::from_secs(20))),
+            async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                drop(run_of_another);
+            }
+        );
+        assert_eq!(results.0[0].script_error, None);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_run_that_has_not_ended_when_the_check_must_end_has_failed(
     ) -> Result<(), crate::test_support::BoxError> {
@@ -2210,7 +2258,7 @@ mod tests {
         // after slot acquisition, not before).
         let held = client
             .limiter
-            .acquire_timeout(Duration::from_secs(1))
+            .acquire(Some(Duration::from_secs(1)))
             .await
             .ok_or("acquire")?;
         let bad_secrets = BTreeMap::from([(
