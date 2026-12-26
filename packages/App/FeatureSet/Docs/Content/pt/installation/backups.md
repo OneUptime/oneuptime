@@ -125,6 +125,8 @@ Uma chave para o Amazon S3 ou outro armazenamento compatível com S3 precisa de 
 
 O Amazon S3 criptografa todo arquivo que armazena, e o OneUptime pede isso a ele (SSE-S3) para cada arquivo que grava.
 
+Um bucket com Object Lock e uma retenção padrão também serve: com as permissões acima, a chave do OneUptime não pode alterar nem remover um arquivo antes do fim dessa retenção, então seus backups estão a salvo até de quem assumir o controle deste servidor. **Manter backups por (dias)** continua tirando os backups antigos da lista, mas em um bucket assim apenas oculta os arquivos deles. O Amazon S3 os mantém, e cobra por eles, até que a retenção do bucket termine e uma regra de ciclo de vida do bucket exclua as versões não atuais. Para trazer um backup de volta, remova no Amazon S3 os marcadores de exclusão dos arquivos dele e depois escolha **Encontrar backups**.
+
 ### Cloudflare R2
 
 Insira como **Endpoint** o endereço da API S3 da sua conta, `https://<account-id>.r2.cloudflarestorage.com`, nas configurações do bucket no R2. Depois insira o **Bucket**, e o **ID da chave de acesso** e a **Chave de acesso secreta** de um token de API do R2 que possa ler e gravar objetos nele. Ler backups de volta do R2 não custa nada.

@@ -32,6 +32,12 @@ pub fn sha256_base64url(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(sha256_bytes(data))
 }
 
+/// Computes the base64 MD5 digest of `data`, as a `Content-MD5` header carries it: it finds what
+/// was damaged on its way, not what somebody changed.
+pub fn md5_base64(data: &[u8]) -> String {
+    STANDARD.encode(Md5::digest(data))
+}
+
 /// Infallible RFC 2104 HMAC-SHA256 (accepts any key length without error branches).
 pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
@@ -932,6 +938,8 @@ mod tests {
             sha256_base64url(b"abc"),
             "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
         );
+        // RFC 1321 MD5 test vector
+        assert_eq!(md5_base64(b"abc"), "kAFQmDzST7DWlj99KOF/cg==");
 
         // RFC 4231 Test Case 1: 20-byte 0x0b key, "Hi There"
         let key1 = [0x0bu8; 20];
