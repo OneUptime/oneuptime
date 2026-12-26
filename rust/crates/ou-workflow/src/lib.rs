@@ -26,6 +26,7 @@ mod incoming_email;
 mod integration_step;
 pub mod irc;
 mod irc_session;
+mod irc_text;
 mod javascript;
 mod js;
 mod json_steps;
