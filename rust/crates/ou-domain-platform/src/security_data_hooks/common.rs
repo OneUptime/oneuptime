@@ -14,6 +14,8 @@ use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::{runbook_execution_job, EnqueueJob, JobError, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
+use ou_security::log_parsers::js::js_trim;
+use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool};
@@ -245,6 +247,39 @@ pub fn date_text(at: DateTime<Utc>) -> String {
 pub(crate) fn now() -> DateTime<Utc> {
     let now = Utc::now();
     DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
+}
+
+/// The severities a connected product's alert, or a threat in the project's logs, may open cases
+/// from.
+const CASE_SEVERITIES: [OcsfSeverity; 4] = [
+    OcsfSeverity::Low,
+    OcsfSeverity::Medium,
+    OcsfSeverity::High,
+    OcsfSeverity::Critical,
+];
+/// What a write that names another one is told.
+const CASE_SEVERITY_REFUSED: &str =
+    "Open Cases From Severity must be Low, Medium, High or Critical. Leave it empty to open no cases.";
+
+/// Holds the severity a write has cases open from to those four, and spells it as the Dashboard
+/// does. Empty or null opens none.
+pub(super) fn settle_case_minimum_severity(data: &mut PgRow) -> Result<(), DbError> {
+    let Some(severity) = data
+        .get_mut("caseMinimumSeverity")
+        .filter(|severity| !severity.is_null())
+    else {
+        return Ok(());
+    };
+    let given = severity.as_str().map(js_trim);
+    if given == Some("") {
+        return Ok(());
+    }
+    let known = CASE_SEVERITIES
+        .into_iter()
+        .find(|known| given.is_some_and(|given| given.eq_ignore_ascii_case(known.as_str())))
+        .ok_or_else(|| DbError::BadData(CASE_SEVERITY_REFUSED.to_string()))?;
+    *severity = json!(known.as_str());
+    Ok(())
 }
 
 /// Whether a person makes the write: a signed-in user or a master admin, never OneUptime itself
