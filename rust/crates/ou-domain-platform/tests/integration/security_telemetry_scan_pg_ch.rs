@@ -723,6 +723,110 @@ async fn the_audit_log_says_who_changed_what_and_session_replay_who_is_in_two_co
     Ok(())
 }
 
+/// The kinds `project` watches, in order: each with whether it is on, and whether deleted.
+async fn sources_of(pool: &PgPool, project: Uuid) -> TestResult<Vec<(String, bool, bool)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "kind", "isEnabled", "deletedAt" IS NOT NULL FROM "SecurityTelemetrySource"
+           WHERE "projectId" = $1 ORDER BY "kind""#,
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// This server's first releases made a project on the Enterprise Edition without its audit log
+/// among what it watches. The first scan that knows better gives it to those, and to them only;
+/// what people chose since stays, and the next scan gives nothing (#17114).
+#[tokio::test]
+async fn projects_made_without_their_audit_log_as_a_source_are_given_it_once() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let enterprise = deps(&pool, &ch).with_enterprise_edition(true);
+    let now = Utc::now().trunc_subsecs(3);
+
+    let lacking = seed_project(&pool).await?;
+    let turned_off = seed_project(&pool).await?;
+    let deleted = seed_project(&pool).await?;
+    let without_sources = seed_project(&pool).await?;
+    let of_node = seed_project(&pool).await?;
+    for project in [lacking, turned_off, deleted, of_node] {
+        turn_on(&pool, project, "traces", now).await?;
+    }
+    for (project, chosen) in [
+        (turned_off, r#""isEnabled" = false"#),
+        (deleted, r#""deletedAt" = NOW()"#),
+    ] {
+        let source = turn_on(&pool, project, "audit-log", now).await?;
+        let choose = format!(r#"UPDATE "SecurityTelemetrySource" SET {chosen} WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(choose))
+            .bind(source)
+            .execute(&pool)
+            .await?;
+    }
+    sqlx::query(
+        r#"UPDATE "Project" SET "createdAt" = NOW() - interval '30 days' WHERE "_id" = $1"#,
+    )
+    .bind(of_node)
+    .execute(&pool)
+    .await?;
+
+    // Nothing says yet since when this server runs: nothing is given, and nothing recorded.
+    scan_telemetry_for_security_events(&enterprise, BUDGET).await?;
+    let traces = ("traces".to_string(), true, false);
+    let before = sources_of(&pool, lacking).await?;
+    assert_eq!(before, std::slice::from_ref(&traces));
+
+    ou_db_pg::run_release_migrations(&pool).await?;
+    sqlx::query(
+        r#"UPDATE public.ou_schema_migrations SET "appliedAt" = NOW() - interval '3 days'"#,
+    )
+    .execute(&pool)
+    .await?;
+    scan_telemetry_for_security_events(&enterprise, BUDGET).await?;
+    let audit = |is_on, is_deleted| ("audit-log".to_string(), is_on, is_deleted);
+    for (project, expected) in [
+        (lacking, vec![audit(true, false), traces.clone()]),
+        (turned_off, vec![audit(false, false), traces.clone()]),
+        (deleted, vec![audit(true, true), traces.clone()]),
+        (without_sources, vec![]),
+        (of_node, vec![traces.clone()]),
+    ] {
+        assert_eq!(sources_of(&pool, project).await?, expected);
+    }
+    // It is read from now on, not from the day the project was made.
+    let given: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityTelemetrySource" WHERE "projectId" = $1 AND "kind" = 'audit-log'"#,
+    )
+    .bind(lacking)
+    .fetch_one(&pool)
+    .await?;
+    let (read_from, _) = result_of(&pool, given).await?;
+    assert!(read_from >= now - Duration::minutes(1), "{read_from}");
+
+    // Once: somebody who takes the source away afterwards is not given it again.
+    sqlx::query(r#"DELETE FROM "SecurityTelemetrySource" WHERE "_id" = $1"#)
+        .bind(given)
+        .execute(&pool)
+        .await?;
+    scan_telemetry_for_security_events(&enterprise, BUDGET).await?;
+    assert_eq!(sources_of(&pool, lacking).await?, [traces]);
+    Ok(())
+}
+
+/// The Community Edition records no audit log: its projects are given nothing to watch for.
+#[tokio::test]
+async fn projects_of_the_community_edition_are_not_given_an_audit_log_to_watch() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    ou_db_pg::run_release_migrations(&pool).await?;
+    let project = seed_project(&pool).await?;
+    turn_on(&pool, project, "traces", Utc::now()).await?;
+    scan_telemetry_for_security_events(&deps(&pool, &ch), BUDGET).await?;
+    let traces = ("traces".to_string(), true, false);
+    assert_eq!(sources_of(&pool, project).await?, [traces]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_scan_that_fails_says_so_on_its_source_and_reads_the_same_again() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
