@@ -161,6 +161,23 @@ fn extract_uuid_payload(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 
+/// Why a collection cannot be recorded without ClickHouse.
+pub(crate) const NO_TELEMETRY_DATABASE: &str = "Data Observability cannot collect a store: the telemetry database is not reachable from this process.";
+
+/// What writes a collection's metric rows, and lists their names in the project's catalog; none
+/// where the process reaches no ClickHouse.
+pub(crate) fn metric_rows_writer(deps: &ExecutorDeps) -> Option<ClickHouseMetricRowsWriter> {
+    let catalog = MetricCatalog {
+        pool: deps.pool.clone(),
+        service: Arc::clone(&deps.service),
+        valkey: deps.valkey.clone(),
+    };
+    Some(ClickHouseMetricRowsWriter::new(
+        deps.clickhouse.clone()?,
+        Some(catalog),
+    ))
+}
+
 /// The collection of one store, with what the executor's deps reach: ClickHouse for its
 /// metric rows, the egress guard the server keeps, the key its connection string is kept with.
 pub async fn collect_store_with_deps(
@@ -181,19 +198,9 @@ pub async fn collect_store_with_deps(
     {
         return Ok(None);
     }
-    let Some(clickhouse) = deps.clickhouse.clone() else {
-        return Err(
-            "Data Observability cannot collect a store: the telemetry database is not reachable from this process.".to_string(),
-        );
+    let Some(writer) = metric_rows_writer(deps) else {
+        return Err(NO_TELEMETRY_DATABASE.to_string());
     };
-    let writer = ClickHouseMetricRowsWriter::new(
-        clickhouse,
-        Some(MetricCatalog {
-            pool: deps.pool.clone(),
-            service: Arc::clone(&deps.service),
-            valkey: deps.valkey.clone(),
-        }),
-    );
     let guard = server_database_host_guard(deps);
     let previous_secret = deps.env.previous_encryption_secret();
     let ctx = CollectionContext {

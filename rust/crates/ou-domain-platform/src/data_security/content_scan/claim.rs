@@ -1,12 +1,12 @@
 //! Which stores OneUptime's workers may sample, and which of them are due
-//! (`DataSecurityWorkerClaim.ts`).
+//! (`DataSecurityWorkerClaim.ts`), and which ones a probe may (`DataSecurityProbeClaim.ts`).
 //!
 //! The rule is one, asked when a store is claimed, again before it is read - a person may have
 //! turned its scanning off since - and once more before anything of the scan is written: content
 //! scanning on for the store and the project, not archived, of a kind a worker samples, of a
 //! project that is served, and not a probe's.
 
-use super::super::kinds::WORKER_CLAIMED_KINDS;
+use super::super::kinds::{provider, PROBE_SCANNABLE_KINDS, WORKER_CLAIMED_KINDS};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -30,6 +30,34 @@ const IS_SCANNABLE: &str = r#"ds."scanProbeId" IS NULL
     AND p."isBlocked" = false
     AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
     AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))"#;
+
+/// `isDataStoreContentScannableByProbe`: whether the probe `$2` may read the content of the store
+/// `$1` now, and what it found may be kept. `$3` the provider, `$4` the kinds, `$5` the statuses.
+/// The probe is the project's own.
+const IS_SCANNABLE_BY_PROBE: &str = r#"SELECT EXISTS (
+  SELECT 1 FROM "DataStore" ds
+  INNER JOIN "Project" p ON ds."projectId" = p."_id"
+  INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
+  LEFT JOIN "DataSecuritySetting" s
+    ON s."projectId" = ds."projectId" AND s."deletedAt" IS NULL
+  WHERE ds."_id" = $1
+    AND ds."scanProbeId" = $2
+    AND ds."deletedAt" IS NULL
+    AND ds."isContentScanEnabled" = true
+    AND ds."isArchived" = false
+    AND ds."provider" = $3
+    AND ds."kind" = ANY($4::text[])
+    AND ds."probeConnectionVariable" IS NOT NULL
+    AND ds."probeConnectionVariable" <> ''
+    AND COALESCE(s."isContentScanEnabled", true) = true
+    AND pr."isGlobalProbe" = false
+    AND pr."projectId" = ds."projectId"
+    AND pr."deletedAt" IS NULL
+    AND p."deletedAt" IS NULL
+    AND p."isBlocked" = false
+    AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+    AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+)"#;
 
 /// A store whose content is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +83,22 @@ fn kinds() -> Vec<String> {
         .iter()
         .map(|kind| (*kind).to_string())
         .collect()
+}
+
+/// Whether the probe may scan this store's content now, and what it found be kept.
+pub async fn is_scannable_by_probe(
+    pool: &PgPool,
+    probe_id: Uuid,
+    data_store_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(IS_SCANNABLE_BY_PROBE)
+        .bind(data_store_id)
+        .bind(probe_id)
+        .bind(provider::SELF_MANAGED)
+        .bind(PROBE_SCANNABLE_KINDS.to_vec())
+        .bind(statuses())
+        .fetch_one(pool)
+        .await
 }
 
 fn statuses() -> Vec<String> {

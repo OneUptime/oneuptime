@@ -16,7 +16,6 @@
 //!   - OpenStack Cloud (`POST /probe/openstack/work`)
 //!   - OpenStack Checks (`POST /probe/openstack/checks/work`)
 //!   - Data Security (`POST /probe/data-security/work`)
-//!   - Data Observability (`POST /probe/data-observability/work`)
 
 use chrono::{DateTime, Utc};
 use ou_domain_core::infra_jobs::discovery_scans::DISCOVERY_SCAN_STARTED_MESSAGE;
@@ -87,7 +86,7 @@ const OPENSTACK_API_CHECK_CLAIM_CAP: i64 = 16;
 const OPENSTACK_LIFECYCLE_CHECK_CLAIM_CAP: i64 = 4;
 /// Default batch size for pending agentless connection tests.
 const AGENTLESS_TEST_BATCH_SIZE: i64 = 4;
-/// Default batch size for data security / data observability store claims.
+/// Default batch size for data security store claims.
 const DATA_STORE_CLAIM_LIMIT: i64 = 4;
 
 fn active_statuses() -> Vec<String> {

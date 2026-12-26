@@ -447,6 +447,8 @@ pub struct ProbeIngestState {
     pub heartbeat_stores: ProbeHeartbeatStores,
     /// PostgreSQL work claim store for non-monitor probe routes (#14020).
     pub work_store: Option<Arc<PgProbeWorkStore>>,
+    /// What hands a probe the databases it collects for Data Observability.
+    pub data_observability: Option<Arc<dyn ProbeDataObservability>>,
     /// Optional direct ClickHouse client for `NetworkFlowV1` & `LogItemV3` inserts (#14428).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
     /// The ingestion budgets the syslog a probe forwards counts against.
@@ -571,6 +573,7 @@ impl ProbeIngestState {
             probe_store: None,
             heartbeat_stores: ProbeHeartbeatStores::default(),
             work_store: None,
+            data_observability: None,
             clickhouse: None,
             budget_gate: None,
             is_billing_enabled: false,
@@ -1714,11 +1717,14 @@ fn probe_record(stored: StoredProbe, presented_key: &str) -> ProbeRecord {
     }
 }
 
+mod data_observability;
 mod handlers_collection;
 mod handlers_probe;
 mod inbound_email;
 mod no_browser;
 
+pub use data_observability::ProbeDataObservability;
+use data_observability::{data_observability_result, data_observability_work};
 use handlers_collection::*;
 pub use handlers_collection::{
     too_many_network_flow_records_message, PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE,
