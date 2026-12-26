@@ -60,7 +60,7 @@ pub(crate) const fn notes_of(
 }
 
 /// The public notes of a kind of record; none for one that is on no status page.
-const fn public_notes_of(kind: ChatRecordKind) -> Option<PublicNoteKind> {
+pub(crate) const fn public_notes_of(kind: ChatRecordKind) -> Option<PublicNoteKind> {
     match kind {
         ChatRecordKind::Incident => Some(PublicNoteKind::Incident),
         ChatRecordKind::IncidentEpisode => Some(PublicNoteKind::IncidentEpisode),

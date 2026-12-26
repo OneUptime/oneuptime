@@ -4,7 +4,7 @@
 use crate::chat_pages::{MentionedGroup, MentionedPerson, PageToken};
 
 /// The next token at or after `from`: where it starts, what is in it, and where it ends.
-fn next_token(text: &str, mut from: usize) -> Option<(usize, &str, usize)> {
+pub(super) fn next_token(text: &str, mut from: usize) -> Option<(usize, &str, usize)> {
     loop {
         let start = from + text[from..].find('<')?;
         let inside = start + 1;
@@ -17,7 +17,7 @@ fn next_token(text: &str, mut from: usize) -> Option<(usize, &str, usize)> {
 }
 
 /// A token's target and its label: "@U0123" and "nawaz".
-fn target_and_label(inside: &str) -> (&str, &str) {
+pub(super) fn target_and_label(inside: &str) -> (&str, &str) {
     inside.split_once('|').unwrap_or((inside, ""))
 }
 
@@ -82,8 +82,12 @@ pub(crate) fn plain_text(text: &str) -> String {
         from = end;
     }
     plain.push_str(&text[from..]);
-    plain
-        .replace("&lt;", "<")
+    unescaped(&plain)
+}
+
+/// The three characters that Slack escapes, as they were typed: "&amp;lt;" is "&lt;".
+pub(super) fn unescaped(text: &str) -> String {
+    text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
 }
