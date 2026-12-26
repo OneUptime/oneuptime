@@ -3,6 +3,7 @@
 use super::delivery::AiHoldWork;
 use super::messages::*;
 use super::*;
+use crate::security_automatic_response::decide::worker_protected_addresses;
 use crate::security_block_destinations::find_for_project;
 use crate::security_case_ai_hold_words::{
     build_ai_hold_alert_markdown, build_ai_hold_resolved_lines, build_ai_hold_resolved_markdown,
@@ -17,6 +18,7 @@ use crate::security_case_targets::{
 };
 use crate::security_case_values::{CaseValues, NotificationChoice, StateRow};
 use crate::security_data_hooks::common::table;
+use crate::security_playbook_decision::PlatformPlaybookApprovalEvidenceReader;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     PlaybookApproval, PlaybookApprovalEmailEvidence, WorkspaceUpdateKind,
@@ -27,12 +29,13 @@ use ou_model_hooks::feed::{GRAY_500, RED_500, YELLOW_500};
 use ou_model_hooks::security_playbook::playbook_action;
 use ou_model_hooks::security_playbook_steps::parse_steps;
 use ou_notifications::playbook_approval::{
-    acts_on_entities, undo_action_of, ApprovalEvidence, ApprovalTargetView, ApprovalWords,
+    acts_on_entities, read_approval_evidence, undo_action_of, ApprovalTargetView, ApprovalWords,
+    EvidenceOf,
 };
-use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::Value;
 use sqlx::Row;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 impl<'a> Notifier<'a> {
@@ -1112,6 +1115,7 @@ impl<'a> Notifier<'a> {
             None => {
                 self.read_fallback_approval_email_evidence(
                     ids,
+                    case.entities.as_ref(),
                     steps.as_ref(),
                     results.as_ref(),
                     index,
@@ -1178,6 +1182,7 @@ impl<'a> Notifier<'a> {
     pub(super) async fn read_fallback_approval_email_evidence(
         &self,
         ids: CaseIds,
+        case_entities: Option<&Value>,
         steps: Option<&Value>,
         results: Option<&Value>,
         index: usize,
@@ -1259,59 +1264,30 @@ impl<'a> Notifier<'a> {
                 targets.push(plain);
             }
         }
-        let mut evidence_items = Vec::new();
-        let det_rows = sqlx::query_scalar::<_, Option<Value>>(
-            r#"SELECT "matchedEvents" FROM "SecurityDetection"
-               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
-               LIMIT 100"#,
+        let evidence_reader = PlatformPlaybookApprovalEvidenceReader::new(
+            self.deps.clickhouse.clone(),
+            Arc::new(worker_protected_addresses(self.deps)),
+        );
+        let evidence = read_approval_evidence(
+            self.pool(),
+            Some(&evidence_reader),
+            &EvidenceOf {
+                project_id: ids.project_id,
+                case_id: ids.case_id,
+                action,
+                targets: &raw_targets,
+                case_entities,
+            },
         )
-        .bind(ids.project_id)
-        .bind(ids.case_id)
-        .fetch_all(self.pool())
-        .await
-        .map_err(unread)?;
-        let (mut rejected, mut reached_app, mut errored, mut reached_database) =
-            (0_u64, 0_u64, 0_u64, 0_u64);
-        for matched in det_rows.into_iter().flatten() {
-            if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
-                let count_of = |key: &str| {
-                    outcomes
-                        .get(key)
-                        .and_then(|v| {
-                            v.as_u64().or_else(|| {
-                                v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
-                            })
-                        })
-                        .unwrap_or(0)
-                };
-                rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
-                reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
-                errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
-                reached_database += count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
-            }
-        }
-        if rejected + reached_app + errored + reached_database > 0 {
-            evidence_items.push(ApprovalEvidence::Requests {
-                rejected,
-                reached_app,
-                errored,
-                reached_database,
-            });
-        }
+        .await;
         let acts_on = acts_on_entities(action);
-        let acts_on_some = raw_targets
-            .iter()
-            .any(|t| t.get("state").and_then(Value::as_str) != Some("Protected"));
-        if acts_on && acts_on_some {
-            evidence_items.push(ApprovalEvidence::NotProtected);
-        }
         let undo_action = acts_on.then(|| undo_action_of(action)).flatten();
         Ok(Some(PlaybookApprovalEmailEvidence {
             action: words.action(action, connection_name.as_deref()).text,
             targets,
             left_alone,
             evidence: words
-                .evidence(&evidence_items)
+                .evidence(&evidence)
                 .into_iter()
                 .map(|line| line.text)
                 .collect(),

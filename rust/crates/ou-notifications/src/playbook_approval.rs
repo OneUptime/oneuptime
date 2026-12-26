@@ -29,9 +29,11 @@ use uuid::Uuid;
 
 use crate::chat_members::ChatMember;
 
+mod evidence;
 pub(crate) mod message;
 mod words;
 
+pub use evidence::{read_approval_evidence, EvidenceOf};
 pub use words::{ApprovalCase, ApprovalLine, ApprovalWords};
 
 /// Approve: decides at once.
@@ -482,12 +484,17 @@ pub struct RunApproval {
 impl RunApproval {
     /// The targets the step proposes, in the order it proposed them (`getProposedTargets`).
     pub fn proposed(&self) -> Vec<&str> {
-        self.targets
-            .iter()
-            .filter(|target| target.get("state").and_then(Value::as_str) == Some("Proposed"))
-            .filter_map(|target| target.get("value").and_then(Value::as_str))
-            .collect()
+        proposed_values(&self.targets)
     }
+}
+
+/// The values of the targets a step proposes, in the order it proposed them.
+fn proposed_values(targets: &[Value]) -> Vec<&str> {
+    targets
+        .iter()
+        .filter(|target| target.get("state").and_then(Value::as_str) == Some("Proposed"))
+        .filter_map(|target| target.get("value").and_then(Value::as_str))
+        .collect()
 }
 
 /// A run as its row stores it, for [`read_run_approval`].
