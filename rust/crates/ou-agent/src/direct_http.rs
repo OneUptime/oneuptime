@@ -15,6 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::ext::ReasonPhrase;
 use hyper_util::rt::TokioIo;
 use ou_http_kit::connect_to_one_of;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -29,6 +30,19 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
+use url::{Position, Url};
+
+/// What `encodeURIComponent` leaves as it is.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
 
 /// Whose certificates an HTTPS server may present.
 #[derive(Clone, PartialEq, Eq)]
@@ -65,6 +79,30 @@ pub(crate) struct DirectRequest {
 }
 
 impl DirectRequest {
+    /// A request to `url` without headers or a body, which reads the whole answer. `None` for an
+    /// address that is not http or https.
+    pub(crate) fn to(method: Method, url: &Url, trust: Trust, timeout: Duration) -> Option<Self> {
+        let is_https = match url.scheme() {
+            "https" => true,
+            "http" => false,
+            _ => return None,
+        };
+        Some(Self {
+            method,
+            is_https,
+            host: url.host_str()?.trim_matches(['[', ']']).to_string(),
+            port: url.port_or_known_default()?,
+            path: url[Position::BeforePath..Position::AfterQuery].to_string(),
+            headers: Vec::new(),
+            body: None,
+            trust,
+            server_name: None,
+            timeout,
+            connect_timeout: None,
+            max_response_bytes: usize::MAX,
+        })
+    }
+
     /// The `Host` header: an IPv6 address in brackets, and the port unless it is the scheme's.
     fn host_header(&self) -> String {
         let host = if self.host.contains(':') {
@@ -93,6 +131,23 @@ impl fmt::Debug for DirectRequest {
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
+}
+
+/// A path of a request, each segment encoded on its own: an id can hold ":", "@" and "!".
+pub(crate) fn encode_path(path: &str) -> String {
+    let segments = path.split('/').filter(|segment| !segment.is_empty());
+    segments
+        .map(|segment| format!("/{}", utf8_percent_encode(segment, URI_COMPONENT)))
+        .collect()
+}
+
+/// `application/x-www-form-urlencoded`, as a query and as a body.
+pub(crate) fn encode_params<'p>(params: impl Iterator<Item = (&'p String, &'p String)>) -> String {
+    let encoded = |text: &'p str| utf8_percent_encode(text, URI_COMPONENT);
+    let pairs: Vec<String> = params
+        .map(|(name, value)| format!("{}={}", encoded(name), encoded(value)))
+        .collect();
+    pairs.join("&")
 }
 
 /// What a server answered.

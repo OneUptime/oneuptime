@@ -24,9 +24,15 @@ use crate::resource_ai::{
 use ou_config::EnvSource;
 use ou_resource_policy::openstack as policy;
 
+mod clouds;
+mod connection;
 mod executor;
+mod posture;
+mod session;
 
-pub use executor::*;
+pub(crate) use executor::prepare_refusal;
+pub use executor::{execute_openstack_guarded_command, format_resource_output};
+pub(crate) use posture::probe_posture;
 
 pub use ou_resource_policy::openstack::{
     build_openstack_change_reach, describe_openstack_change_reach_counts,
@@ -35,21 +41,10 @@ pub use ou_resource_policy::openstack::{
     OpenStackReachInstance, OpenStackReachKind, OPENSTACK_COMMAND_ROUTES,
     OPENSTACK_REACH_MAX_LISTED_PROJECTS, PROTECTED_WINS_NOTE,
 };
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
-use std::path::Path;
 use std::time::Duration;
-
-/// RFC 3986 unreserved-safe percent-encoding set (matches JS `encodeURIComponent` for IDs/UUIDs).
-const URL_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
 
 /// Program name for OpenStack commands.
 pub const OPENSTACK_PROGRAM: &str = "openstack";
@@ -73,11 +68,6 @@ pub const PLACEMENT_MICROVERSION: &str = "1.14";
 pub const MANILA_MICROVERSION: &str = "2.65";
 /// Redaction placeholder matching Node's `RESOURCE_REDACTED_MARKER`.
 pub const OPENSTACK_REDACTED_MARKER: &str = "[redacted]";
-
-/// Maximum response body size read from OpenStack APIs (8 MiB).
-const MAX_OPENSTACK_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum clouds.yaml file size (1 MiB).
-const MAX_CLOUDS_FILE_BYTES: usize = 1024 * 1024;
 
 /// OpenStack service identifier in the Keystone catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -295,334 +285,6 @@ pub fn evaluate_openstack_argv(argv: &[String]) -> ResourceCommandPolicyResult {
 /// `openstack dry-run <change>` of a change the policy allows (`getOpenStackDryRunCommand`).
 pub fn get_openstack_dry_run_command(command: &str) -> Option<String> {
     policy::get_openstack_dry_run_command(command)
-}
-
-// ---------------------------------------------------------------------------
-// clouds.yaml parsing & dual read/write OpenStack connection resolution
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub enum OpenStackCredential {
-    ApplicationCredential {
-        id: String,
-        secret: String,
-    },
-    Password {
-        username: String,
-        password: String,
-        user_domain_name: Option<String>,
-        user_domain_id: Option<String>,
-        project_name: Option<String>,
-        project_id: Option<String>,
-        project_domain_name: Option<String>,
-        project_domain_id: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct OpenStackConnection {
-    pub auth_url: String,
-    pub credential: OpenStackCredential,
-    pub region_name: Option<String>,
-    pub endpoint_interface: String,
-    pub verify_tls: bool,
-    pub ca_file: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CloudsYamlEntry {
-    pub name: String,
-    pub fields: HashMap<String, String>,
-    pub auth: HashMap<String, String>,
-}
-
-fn unquote_yaml_scalar(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-        if let Ok(Value::String(s)) = serde_json::from_str::<Value>(trimmed) {
-            return s;
-        }
-        return trimmed[1..trimmed.len() - 1].to_string();
-    }
-    if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-        return trimmed[1..trimmed.len() - 1].replace("''", "'");
-    }
-    match trimmed.find(" #") {
-        Some(idx) => trimmed[..idx].trim().to_string(),
-        None => trimmed.to_string(),
-    }
-}
-
-/// Parses OpenStack `clouds.yaml` block mappings (matching `OpenStackExecutor.ts`).
-pub fn parse_clouds_yaml(text: &str) -> Result<Vec<CloudsYamlEntry>, String> {
-    let mut entries: Vec<CloudsYamlEntry> = Vec::new();
-    let mut in_clouds = false;
-    let mut clouds_indent: usize = 0;
-    let mut current: Option<(CloudsYamlEntry, usize)> = None;
-    let mut in_auth = false;
-    let mut auth_indent: usize = 0;
-
-    for raw_line in text.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
-            continue;
-        }
-        let indent = raw_line.len() - raw_line.trim_start_matches(' ').len();
-
-        let Some((key_raw, val_raw)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let key = unquote_yaml_scalar(key_raw);
-        let val = val_raw.trim();
-
-        if !in_clouds {
-            if key == "clouds" && val.is_empty() {
-                in_clouds = true;
-                clouds_indent = indent;
-            }
-            continue;
-        }
-
-        if indent <= clouds_indent {
-            if let Some((entry, _)) = current.take() {
-                entries.push(entry);
-            }
-            in_clouds = false;
-            in_auth = false;
-            continue;
-        }
-
-        if current
-            .as_ref()
-            .is_none_or(|(_, entry_indent)| indent <= *entry_indent)
-        {
-            if let Some((entry, _)) = current.take() {
-                entries.push(entry);
-            }
-            in_auth = false;
-            current = Some((
-                CloudsYamlEntry {
-                    name: key,
-                    fields: HashMap::new(),
-                    auth: HashMap::new(),
-                },
-                indent,
-            ));
-            continue;
-        }
-
-        if let Some((entry, _)) = current.as_mut() {
-            if in_auth && indent <= auth_indent {
-                in_auth = false;
-            }
-            if !in_auth && key == "auth" && val.is_empty() {
-                in_auth = true;
-                auth_indent = indent;
-            } else if in_auth {
-                if !val.is_empty() {
-                    entry.auth.insert(key, unquote_yaml_scalar(val));
-                }
-            } else if !val.is_empty() {
-                entry.fields.insert(key, unquote_yaml_scalar(val));
-            }
-        }
-    }
-
-    if let Some((entry, _)) = current.take() {
-        entries.push(entry);
-    }
-
-    Ok(entries)
-}
-
-/// Normalizes a Keystone auth URL to end with `/v3`.
-pub fn normalize_auth_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return None;
-    }
-    if trimmed.ends_with("/v3") {
-        Some(trimmed.to_string())
-    } else {
-        Some(format!("{trimmed}/v3"))
-    }
-}
-
-fn env_trimmed(env: &EnvSource, key: &str) -> Option<String> {
-    env.get(key)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn find_clouds_yaml_path(env: &EnvSource) -> Option<String> {
-    if let Some(p) = env_trimmed(env, "OS_CLIENT_CONFIG_FILE") {
-        if Path::new(&p).is_file() {
-            return Some(p);
-        }
-    }
-    let mut candidates = vec!["clouds.yaml".to_string()];
-    if let Some(home) = env_trimmed(env, "HOME") {
-        candidates.push(format!("{home}/.config/openstack/clouds.yaml"));
-    }
-    candidates.push("/etc/openstack/clouds.yaml".to_string());
-    candidates.into_iter().find(|p| Path::new(p).is_file())
-}
-
-/// Resolves the OpenStack read connection from environment variables and/or `clouds.yaml`.
-pub fn resolve_openstack_read_connection(env: &EnvSource) -> Result<OpenStackConnection, String> {
-    let region_override = env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_REGION");
-    let interface_override = env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_INTERFACE");
-    let ca_override = env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_CA_FILE");
-
-    // Dedicated read application credential wins over clouds.yaml.
-    if let (Some(id), Some(secret)) = (
-        env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID"),
-        env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_SECRET"),
-    ) {
-        let raw_url = env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_AUTH_URL")
-            .or_else(|| env_trimmed(env, "OPENSTACK_AUTH_URL"))
-            .ok_or_else(|| {
-                "ONEUPTIME_AI_OPENSTACK_AUTH_URL or OPENSTACK_AUTH_URL must be set with application credentials".to_string()
-            })?;
-        let auth_url = normalize_auth_url(&raw_url)
-            .ok_or_else(|| format!("Invalid OpenStack auth URL: {raw_url}"))?;
-        return Ok(OpenStackConnection {
-            auth_url,
-            credential: OpenStackCredential::ApplicationCredential { id, secret },
-            region_name: region_override,
-            endpoint_interface: interface_override.unwrap_or_else(|| "public".to_string()),
-            verify_tls: true,
-            ca_file: ca_override,
-        });
-    }
-
-    let clouds_path = find_clouds_yaml_path(env).ok_or_else(|| {
-        "No readable clouds.yaml found and no ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID/_SECRET set".to_string()
-    })?;
-    let meta = fs::metadata(&clouds_path)
-        .map_err(|e| format!("Failed to stat clouds.yaml at {clouds_path}: {e}"))?;
-    if meta.len() as usize > MAX_CLOUDS_FILE_BYTES {
-        return Err(format!("clouds.yaml at {clouds_path} exceeds 1 MiB limit"));
-    }
-    let content = fs::read_to_string(&clouds_path)
-        .map_err(|e| format!("Failed to read clouds.yaml at {clouds_path}: {e}"))?;
-    let entries = parse_clouds_yaml(&content)?;
-    if entries.is_empty() {
-        return Err(format!("clouds.yaml at {clouds_path} defines no clouds"));
-    }
-
-    let wanted_cloud =
-        env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_CLOUD").or_else(|| env_trimmed(env, "OS_CLOUD"));
-    let entry = match wanted_cloud {
-        Some(name) => entries
-            .iter()
-            .find(|e| e.name == name)
-            .ok_or_else(|| format!("Cloud \"{name}\" not found in {clouds_path}"))?,
-        None if entries.len() == 1 => &entries[0],
-        None => {
-            return Err(format!(
-                "Multiple clouds in {clouds_path}; set ONEUPTIME_AI_OPENSTACK_CLOUD"
-            ));
-        }
-    };
-
-    let raw_auth_url = env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_AUTH_URL")
-        .or_else(|| entry.auth.get("auth_url").cloned())
-        .or_else(|| env_trimmed(env, "OPENSTACK_AUTH_URL"))
-        .ok_or_else(|| format!("Cloud \"{}\" in {clouds_path} has no auth_url", entry.name))?;
-    let auth_url = normalize_auth_url(&raw_auth_url)
-        .ok_or_else(|| format!("Invalid auth_url in {clouds_path}: {raw_auth_url}"))?;
-
-    let credential = if let (Some(id), Some(secret)) = (
-        entry.auth.get("application_credential_id").cloned(),
-        entry.auth.get("application_credential_secret").cloned(),
-    ) {
-        OpenStackCredential::ApplicationCredential { id, secret }
-    } else if let (Some(username), Some(password)) = (
-        entry.auth.get("username").cloned(),
-        entry.auth.get("password").cloned(),
-    ) {
-        OpenStackCredential::Password {
-            username,
-            password,
-            user_domain_name: entry.auth.get("user_domain_name").cloned(),
-            user_domain_id: entry.auth.get("user_domain_id").cloned(),
-            project_name: entry.auth.get("project_name").cloned(),
-            project_id: entry.auth.get("project_id").cloned(),
-            project_domain_name: entry.auth.get("project_domain_name").cloned(),
-            project_domain_id: entry.auth.get("project_domain_id").cloned(),
-        }
-    } else {
-        return Err(format!(
-            "Cloud \"{}\" in {clouds_path} has neither application_credential nor username/password",
-            entry.name
-        ));
-    };
-
-    let verify_tls = entry
-        .fields
-        .get("verify")
-        .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"))
-        .unwrap_or(true);
-    let ca_file = ca_override.or_else(|| entry.fields.get("cacert").cloned());
-    let region_name = region_override.or_else(|| entry.fields.get("region_name").cloned());
-    let endpoint_interface = interface_override
-        .or_else(|| entry.fields.get("interface").cloned())
-        .unwrap_or_else(|| "public".to_string());
-
-    Ok(OpenStackConnection {
-        auth_url,
-        credential,
-        region_name,
-        endpoint_interface,
-        verify_tls,
-        ca_file,
-    })
-}
-
-/// Resolves the dedicated OpenStack write connection. Never falls back to the read credential.
-pub fn resolve_openstack_write_connection(
-    env: &EnvSource,
-    read: &OpenStackConnection,
-) -> Result<OpenStackConnection, String> {
-    let id = env_trimmed(
-        env,
-        "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID",
-    )
-    .ok_or_else(|| {
-        "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID and ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET must be set to make changes".to_string()
-    })?;
-    let secret = env_trimmed(
-        env,
-        "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET",
-    )
-    .ok_or_else(|| {
-        "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID and ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET must be set to make changes".to_string()
-    })?;
-
-    // Refuse if the write credential reuses the read credential ID.
-    if let OpenStackCredential::ApplicationCredential { id: read_id, .. } = &read.credential {
-        if read_id == &id {
-            return Err(
-                "The write credential must be separate from the read credential".to_string(),
-            );
-        }
-    }
-
-    let auth_url = env_trimmed(env, "ONEUPTIME_AI_OPENSTACK_AUTH_URL")
-        .or_else(|| env_trimmed(env, "OPENSTACK_AUTH_URL"))
-        .and_then(|u| normalize_auth_url(&u))
-        .unwrap_or_else(|| read.auth_url.clone());
-
-    Ok(OpenStackConnection {
-        auth_url,
-        credential: OpenStackCredential::ApplicationCredential { id, secret },
-        region_name: read.region_name.clone(),
-        endpoint_interface: read.endpoint_interface.clone(),
-        verify_tls: read.verify_tls,
-        ca_file: read.ca_file.clone(),
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1027,5 +689,7 @@ fn render_table(rows: &[Value]) -> String {
 
 #[cfg(test)]
 mod change_tests;
+#[cfg(test)]
+mod fake_cloud;
 #[cfg(test)]
 mod tests;

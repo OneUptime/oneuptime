@@ -74,6 +74,8 @@ uuid.workspace = true
 webpki-roots.workspace = true
 # What such an API's certificate names and when it is valid (direct_http).
 x509-parser.workspace = true
+# The clouds.yaml the OpenStack AI agent shares with the exporter (openstack_ai::clouds).
+yaml-rust2.workspace = true
 
 # Kills a command's whole process group at its timeout, reads the agent's own uid to check
 # the private job directories' parent (spawn_sandbox), and asks a Mac or a BSD for the usage of
