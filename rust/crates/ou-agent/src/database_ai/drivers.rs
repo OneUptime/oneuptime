@@ -622,6 +622,33 @@ impl DatabaseDrivers for NativeDrivers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_testkit::{FreshMySql, MySqlLogin};
+
+    /// It remembers nobody's login yet, and speaks no TLS.
+    #[tokio::test]
+    async fn a_mysql_that_has_just_started_lets_the_agent_in() -> std::io::Result<()> {
+        for account in [MySqlLogin::CachingSha2, MySqlLogin::Sha256] {
+            let database = FreshMySql::start(MySqlLogin::CachingSha2, account, None).await?;
+            let connection = NativeDrivers
+                .connect_mysql(&DatabaseConnectOptions {
+                    host: "127.0.0.1".into(),
+                    port: database.port(),
+                    username: FreshMySql::USER.into(),
+                    password: FreshMySql::PASSWORD.into(),
+                    database: String::new(),
+                    tls: DatabaseTlsOptions {
+                        mode: DatabaseTlsMode::Off,
+                        ca: None,
+                    },
+                    connect_timeout: Duration::from_secs(15),
+                    application_name: "oneuptime-database-ai-agent".into(),
+                })
+                .await;
+            assert!(connection.is_ok(), "{account:?}: {:?}", connection.err());
+            assert_eq!(database.signed_in(), 1);
+        }
+        Ok(())
+    }
 
     #[test]
     fn mysql_statements_use_prepared_binds_and_strictly_validate_unpreparable_admin_sql() {

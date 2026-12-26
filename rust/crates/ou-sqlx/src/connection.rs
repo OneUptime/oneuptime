@@ -435,6 +435,7 @@ impl ConnectOptions for PgConnectOptions {
 #[cfg(feature = "mysql")]
 mod mysql {
     use super::{ConnectOptions, Connection, Duration, Error, LevelFilter, Url};
+    use crate::mysql_sign_in::sign_in;
     use sqlx_driver::mysql::{MySql, MySqlConnectOptions, MySqlConnection};
 
     impl Connection for MySqlConnection {
@@ -466,7 +467,7 @@ mod mysql {
         }
 
         async fn connect(&self) -> Result<MySqlConnection, Error> {
-            sqlx_driver::ConnectOptions::connect(self).await
+            sign_in(self).await
         }
 
         fn log_statements(self, level: LevelFilter) -> Self {
