@@ -216,6 +216,12 @@ pub struct MonitorTemplateChangeRecord {
     /// Whether the template was deleted upon completion.
     #[serde(default)]
     pub is_template_deleted: bool,
+    /// How many monitors are still linked to a template that was to be deleted.
+    #[serde(default)]
+    pub template_still_linked_count: Option<u64>,
+    /// Why a template that was to be deleted could not be.
+    #[serde(default)]
+    pub template_delete_error: Option<String>,
     /// Auto-import rule UUID when moving a rule's monitors.
     #[serde(default)]
     pub auto_import_rule_id: Option<String>,
