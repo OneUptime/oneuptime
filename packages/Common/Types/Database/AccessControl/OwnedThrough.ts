@@ -1,6 +1,11 @@
 import GenericFunction from "../../GenericFunction";
 
 export interface OwnedThroughMetadata {
+  /*
+   * The column naming the record this model's rows take their owners from -
+   * or, where a row can have several, the relation listing them (an
+   * announcement's status pages).
+   */
   fkColumn: string;
   /*
    * The parent resource type(s) whose ownership grants access to this

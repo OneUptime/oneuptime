@@ -87,12 +87,16 @@ impl LabelColumns {
         written
     }
 
-    /// What reads them of a row, with the key naming the record it takes its owners from.
+    /// What reads them of a row, with what names the records it takes its owners from.
     fn select(&self, table: &PgTableDescriptor) -> Map<String, Value> {
         let mut select = Map::new();
-        let owner_key = owned_through(table.table_name).map(|model| model.key);
-        for column in self.columns.iter().copied().chain(owner_key) {
-            select.insert(column.to_string(), Value::Bool(true));
+        for column in &self.columns {
+            select.insert((*column).to_string(), Value::Bool(true));
+        }
+        if let Some(model) = owned_through(table.table_name) {
+            let ids = json!({ "_id": true });
+            let named = if model.is_list { ids } else { json!(true) };
+            select.insert(model.key.to_string(), named);
         }
         for list in &self.lists {
             select.insert(list.clone(), json!({ "_id": true }));
@@ -237,7 +241,7 @@ impl PgService {
 
     /// Whether `row` is one the caller, or a team of their permissions to update scoped to Owned,
     /// owns once written as `after`: the row itself, or - for a model that takes its owners from
-    /// a parent - the parent it names then (Node's `getOwnershipAfterUpdate`).
+    /// a parent - the parent it names then, or one of them (Node's `getOwnershipAfterUpdate`).
     async fn is_owned_once_written(
         &self,
         table: &PgTableDescriptor,
@@ -247,14 +251,13 @@ impl PgService {
         props: &InteractionProps,
     ) -> Result<bool, DbError> {
         if let Some(model) = owned_through(table.table_name) {
-            let parent = after.get(model.key).and_then(resolve_reference_id);
             let team_ids: Vec<Uuid> = scope
                 .owned_team_ids
                 .iter()
                 .filter_map(|id| Uuid::parse_str(id).ok())
                 .collect();
             return self
-                .is_owned_parent(model, parent, props, (&team_ids, &[]))
+                .is_under_an_owned_parent(model, &model.named_by(after), props, &team_ids)
                 .await;
         }
         let Some(id) = row.get("_id").and_then(resolve_reference_id) else {
