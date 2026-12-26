@@ -277,6 +277,28 @@ impl PinnedRequest<'_> {
         .with_room_for_its_values(retry.max_response_bytes)
     }
 
+    /// [`PinnedRequest::send`], of whose answer the first `most_lines` lines are read. The
+    /// connection is closed on the rest, however long it is, so that a server which is still
+    /// writing it stops.
+    pub async fn send_for_lines(
+        self,
+        policy: &SsrfPolicy,
+        retry: &RetryConfig,
+        most_lines: usize,
+    ) -> Result<BoundedResponse, PinnedRequestError> {
+        let budget = BodyBudget::new(retry.max_response_bytes).of_lines(most_lines);
+        send_pinned(
+            policy,
+            retry,
+            self,
+            Route::OutboundProxy,
+            Tls::Checked(TrustRoots::of_process()),
+            Some(&budget),
+        )
+        .await?
+        .with_room_for_its_values(retry.max_response_bytes)
+    }
+
     /// Sends it as [`send_pinned_request_direct`] does, never through a proxy,
     /// checking the certificate of an HTTPS server as `certificate_check`
     /// says, against this process's roots (see [`TrustRoots::of_process`]),
@@ -1051,7 +1073,8 @@ pub async fn read_answer(
 /// What is read for a request to this server counts towards the memory that all share.
 /// One that shares a `budget` with others may hold what is left of it when its
 /// reading starts, and is read no further than the others leave it (Node's
-/// `HTTPResponseBodyReader`).
+/// `HTTPResponseBodyReader`). Of one that is read by lines, what follows the last of
+/// them is left unread.
 async fn read_bounded_body(
     mut resp: reqwest::Response,
     headers: &HeaderMap,
@@ -1075,16 +1098,17 @@ async fn read_bounded_body(
         received,
         max_bytes,
     };
-    if resp
-        .content_length()
-        .is_some_and(|length| length > max_bytes as u64)
-    {
+    let is_of_lines = budget.is_some_and(BodyBudget::is_of_lines);
+    let length = resp.content_length().filter(|_| !is_of_lines);
+    if length.is_some_and(|length| length > max_bytes as u64) {
         return Err(too_large(0));
     }
     let mut body = Vec::new();
     loop {
         match resp.chunk().await {
-            Ok(Some(chunk)) => {
+            Ok(Some(mut chunk)) => {
+                let end = budget.and_then(|budget| budget.end_of_lines(&chunk));
+                chunk.truncate(end.unwrap_or(chunk.len()));
                 let received = body.len().saturating_add(chunk.len());
                 if received > max_bytes {
                     if let Some(budget) = budget {
@@ -1102,6 +1126,9 @@ async fn read_bounded_body(
                         headers: headers.clone(),
                         received: body.len(),
                     });
+                }
+                if end.is_some() {
+                    return Ok(Bytes::from(body));
                 }
             }
             Ok(None) => return Ok(Bytes::from(body)),
@@ -1253,6 +1280,45 @@ mod tests {
             refused.map_err(|error| error.to_string()),
             Err(CertificateProblem::FirstUnverified.to_string())
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_first_lines_of_an_answer_are_read_and_its_server_is_left() -> TestResult {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await?;
+            // It is far longer than what may be read.
+            let head = "HTTP/1.1 200 OK\r\ncontent-length: 1000000000\r\n\r\n";
+            stream.write_all(head.as_bytes()).await?;
+            let closed = loop {
+                if let Err(error) = stream.write_all(b"one\ntwo\nthr").await {
+                    break error;
+                }
+            };
+            Ok::<_, io::Error>(closed)
+        });
+        let request = PinnedRequest {
+            method: Method::GET,
+            url: &format!("http://pinned.test:{port}/"),
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            headers: HeaderMap::new(),
+            body: None,
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        let policy = SsrfPolicy {
+            allowlist: vec![crate::AllowlistEntry::ExactHost("pinned.test".to_string())],
+            ..SsrfPolicy::default()
+        };
+        let retry = RetryConfig::default();
+        let sent = request.send_for_lines(&policy, &retry, 3);
+        let answer = tokio::time::timeout(Duration::from_secs(20), sent).await??;
+        assert_eq!(answer.body, Bytes::from_static(b"one\ntwo\nthrone\n"));
+        tokio::time::timeout(Duration::from_secs(20), server).await???;
         Ok(())
     }
 

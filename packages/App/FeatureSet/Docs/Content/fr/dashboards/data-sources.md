@@ -25,7 +25,7 @@ flowchart TB
 
 - **Une offre qui l'inclut.** Sur OneUptime Cloud, créer et modifier des sources de données nécessite l'offre **Growth**. La suppression fonctionne avec toutes les offres.
 - **Une autorisation pour les ajouter.** Les Propriétaires du projet et Administrateurs du projet peuvent ajouter des sources de données ; les autres ont besoin de `CreateDataSource`, avec `EditDataSource` et `DeleteDataSource` pour les modifier et les supprimer. Toutes les personnes qui peuvent lire les sources de données du projet, membres et observateurs compris, voient les données de leurs widgets.
-- **Un compte en lecture seule.** Les tableaux de bord ne font que lire. Connectez les bases de données avec un compte qui ne peut que lire, et les sources HTTP avec un jeton qui ne peut qu'interroger.
+- **Un compte en lecture seule.** Les tableaux de bord ne font que lire. Connectez les bases de données avec un compte qui ne peut que lire, et les sources HTTP avec un jeton qui ne peut qu'interroger. Sur ClickHouse, créez l'utilisateur avec `readonly = 2`, pour que le serveur respecte lui aussi les [limites](#limites) ci-dessous. Un utilisateur avec `readonly = 1` fonctionne aussi, mais OneUptime peut alors seulement cesser d'attendre une requête, pas y mettre fin : donnez à cet utilisateur son propre `max_execution_time`.
 - **Un accès réseau.** Le serveur d'API de OneUptime se connecte à votre système, il doit donc pouvoir l'atteindre : voir [Sécurité](#sécurité) pour les adresses refusées.
 
 ## Systèmes pris en charge
