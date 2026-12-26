@@ -12,7 +12,7 @@ const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
 
 /// A span of `service`, which started `at` and took `ms`.
 #[allow(clippy::too_many_arguments)]
-fn span(
+pub(crate) fn span(
     project: &str,
     service: &str,
     trace: &str,
@@ -48,7 +48,7 @@ fn span(
 }
 
 /// A log line of `service`, written `at`.
-fn log(
+pub(crate) fn log(
     project: &str,
     service: &str,
     id: &str,
@@ -219,7 +219,7 @@ async fn a_trace_is_its_spans_as_a_tree_of_the_callers_own_project() -> TestResu
         (400, "traceId is required.".to_owned())
     );
 
-    // The same spans, by operation: the busiest first, each with its latencies.
+    // The same spans, by operation: the slowest first, each with its latencies.
     let window = json!({ "startTime": iso(at - Duration::hours(1)), "endTime": iso(at + Duration::hours(1)) });
     let with = |more: Value| {
         let mut arguments = window.as_object().cloned().unwrap_or_default();
@@ -232,9 +232,24 @@ async fn a_trace_is_its_spans_as_a_tree_of_the_callers_own_project() -> TestResu
     assert_eq!(by_name["rowCount"], json!(5), "{by_name}");
     assert!(
         lines(&by_name).contains(
-            &"name=charge card | count=1 | errorCount=1 | avgMs=200 | p50Ms=200 | p90Ms=200 | p95Ms=200 | p99Ms=200".to_owned()
+            &"name=charge card | count=1 | errorCount=1 | avgMs=200 | p50Ms=200 | p90Ms=200 | p95Ms=200 | p99Ms=200 | minMs=200 | maxMs=200".to_owned()
         ),
         "{by_name}"
+    );
+    let names: Vec<String> = lines(&by_name)
+        .iter()
+        .filter_map(|line| line.split(" | ").next())
+        .map(|name| name.replace("name=", ""))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "GET /checkout",
+            "charge card",
+            "POST /pay",
+            "render [redacted-email]",
+            "GET /health"
+        ]
     );
     assert_eq!(
         by_name["citation"]["label"],
@@ -244,20 +259,38 @@ async fn a_trace_is_its_spans_as_a_tree_of_the_callers_own_project() -> TestResu
             iso(at + Duration::hours(1))
         ))
     );
-    let by_service = mcp
-        .read(
-            &mcp.keys.member_a,
-            "query_traces",
-            with(json!({ "groupBy": "primaryEntityId", "metric": "errorCount", "limit": 1 })),
-        )
-        .await?;
-    assert_eq!(by_service["rowCount"], json!(1));
-    assert!(
-        lines(&by_service)[0].starts_with(&format!(
-            "primaryEntityId={CHECKOUT} | count=3 | errorCount=0"
-        )),
-        "{by_service}"
-    );
+    // The first service is the one with the most of what is asked.
+    for (metric, first) in [
+        (
+            "errorCount",
+            format!("primaryEntityId={PAYMENTS} | count=2 | errorCount=2"),
+        ),
+        (
+            "count",
+            format!("primaryEntityId={CHECKOUT} | count=3 | errorCount=0"),
+        ),
+        (
+            "maxDuration",
+            format!("primaryEntityId={CHECKOUT} | count=3 | errorCount=0"),
+        ),
+        (
+            "minDuration",
+            format!("primaryEntityId={PAYMENTS} | count=2 | errorCount=2"),
+        ),
+    ] {
+        let by_service = mcp
+            .read(
+                &mcp.keys.member_a,
+                "query_traces",
+                with(json!({ "groupBy": "primaryEntityId", "metric": metric, "limit": 1 })),
+            )
+            .await?;
+        assert_eq!(by_service["rowCount"], json!(1));
+        assert!(
+            lines(&by_service)[0].starts_with(&first),
+            "{metric}: {by_service}"
+        );
+    }
     // One service's, or the spans a filter takes.
     for (filter, wanted) in [
         (json!({ "serviceId": PAYMENTS }), 2),
@@ -828,12 +861,50 @@ async fn the_top_exceptions_are_the_open_ones_seen_most_with_where_they_happened
         (json!({ "includeResolved": true }), 3),
         (json!({ "lastSeenWithinHours": 720 }), 3),
         (json!({ "lastSeenWithinHours": 1 }), 1),
-        (json!({ "limit": 1 }), 1),
+        // Out of bounds, it is held to them: a month, and at least one.
+        (json!({ "lastSeenWithinHours": 5000 }), 3),
+        (json!({ "limit": 0 }), 1),
+        (json!({ "includeResolved": "yes" }), 2),
+        (json!({ "serviceId": PAYMENTS }), 1),
+        (json!({ "serviceId": BILLING }), 0),
     ] {
         let top = mcp
             .read(&mcp.keys.member_a, "top_exceptions", arguments.clone())
             .await?;
         assert_eq!(top["rowCount"], json!(wanted), "{arguments}: {top}");
+    }
+    // A page says which rows it holds, of how many.
+    for (skip, message, said) in [
+        (
+            0,
+            "card declined",
+            "Showing rows 1\u{2013}1 of 2 total. Pass skip to page further.",
+        ),
+        (
+            1,
+            "total is undefined",
+            "Showing rows 2\u{2013}2 of 2 total. Pass skip to page further.",
+        ),
+        (
+            2,
+            "(no rows found)",
+            "No rows at skip=2; there are 2 total. Lower skip to page back.",
+        ),
+    ] {
+        let page = mcp
+            .read(
+                &mcp.keys.member_a,
+                "top_exceptions",
+                json!({ "limit": 1, "skip": skip }),
+            )
+            .await?;
+        let told = lines(&page);
+        assert_eq!(told[0], said, "{page}");
+        assert!(told[1].contains(message), "{page}");
+        assert_eq!(
+            page["citation"]["label"],
+            json!("Top exceptions, last 168h (2 found)")
+        );
     }
     // A caller limited to the storefront label reads its service's exceptions alone.
     let labelled = mcp

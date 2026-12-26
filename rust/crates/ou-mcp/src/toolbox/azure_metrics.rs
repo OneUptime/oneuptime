@@ -41,13 +41,23 @@ pub(super) fn choose_aggregation(
     let subject = format!("the {} {}", resource.label, Value::String(name));
     let parts = format!("{subject}'s {}", resource.all);
     let (each, one) = (resource.each, resource.one);
+    let (of_intervals, intervals_hold) = match interval {
+        Interval::Total => (
+            "over the whole window".to_owned(),
+            "this whole-window read holds".to_owned(),
+        ),
+        _ => (
+            format!("in {} intervals", interval.name()),
+            format!("this read's {} intervals hold", interval.name()),
+        ),
+    };
     let explanation = match (sums, aggregation.as_str(), requested) {
         (true, "Sum", Some(_)) => String::new(),
         (true, "Sum", None) => format!("Read with Sum: {subject} reports {metric} once per {each}, and their Sum is its own total, the number its Metrics tab shows (their Avg would be the average {one})."),
         (true, "Avg", _) => format!("Avg is the average of {parts}, each a series of its own, not {subject}'s own number: its total, the number its Metrics tab shows, is their Sum - read it with aggregationType Sum."),
         (true, other, _) => format!("{other} is taken over {parts}, each a series of its own; {subject}'s own total, the number its Metrics tab shows, is their Sum."),
-        (false, "Sum", _) => format!("A Sum in {} intervals adds up several minutes of every one of {parts}: no amount {subject} ever held. Its total is the Sum of a read made by the minute: a shorter window, read as a trend.", interval.name()),
-        (false, other, _) => format!("{other} of {parts}: {metric} adds up across them only a minute at a time, and this read's {} intervals hold several minutes of each. For {subject}'s total, read a window short enough to be read by the minute, with aggregationType Sum.", interval.name()),
+        (false, "Sum", _) => format!("A Sum {of_intervals} adds up several minutes of every one of {parts}: no amount {subject} ever held. Its total is the Sum of a read made by the minute: a shorter window, read as a trend."),
+        (false, other, _) => format!("{other} of {parts}: {metric} adds up across them only a minute at a time, and {intervals_hold} several minutes of each. For {subject}'s total, read a window short enough to be read by the minute, with aggregationType Sum."),
     };
     ReadAggregation {
         aggregation,
@@ -101,6 +111,36 @@ mod tests {
         assert!(asked
             .explanation
             .ends_with("read it with aggregationType Sum."));
+    }
+
+    /// What an agent is told of each way it may read what a namespace adds up.
+    #[test]
+    fn an_agent_is_told_what_the_number_it_reads_is() {
+        const HUBS: &str =
+            "/subscriptions/s1/resourceGroups/shop/providers/Microsoft.EventHub/namespaces/telemetry";
+        const IN: &str = "azure_incomingmessages_total";
+        const WAITING: &str = "azure_activemessages_average";
+        let orders = "the Service Bus Namespace \"orders\"";
+        let hubs = "the Event Hubs Namespace \"telemetry\"";
+        for (requested, metric, id, interval, aggregation, told) in [
+            (None, IN, NAMESPACE, Interval::Hour, "Sum", format!("Read with Sum: {orders} reports {IN} once per queue and topic, and their Sum is its own total, the number its Metrics tab shows (their Avg would be the average queue).")),
+            (None, IN, HUBS, Interval::Hour, "Sum", format!("Read with Sum: {hubs} reports {IN} once per event hub, and their Sum is its own total, the number its Metrics tab shows (their Avg would be the average event hub).")),
+            (Some("Avg"), IN, HUBS, Interval::Minute, "Avg", format!("Avg is the average of {hubs}'s event hubs, each a series of its own, not {hubs}'s own number: its total, the number its Metrics tab shows, is their Sum - read it with aggregationType Sum.")),
+            (Some("Sum"), IN, NAMESPACE, Interval::Minute, "Sum", String::new()),
+            (Some("Max"), IN, NAMESPACE, Interval::Minute, "Max", format!("Max is taken over {orders}'s queues and topics, each a series of its own; {orders}'s own total, the number its Metrics tab shows, is their Sum.")),
+            (None, WAITING, NAMESPACE, Interval::FifteenMinutes, "Avg", format!("Avg of {orders}'s queues and topics: {WAITING} adds up across them only a minute at a time, and this read's FifteenMinutes intervals hold several minutes of each. For {orders}'s total, read a window short enough to be read by the minute, with aggregationType Sum.")),
+            (None, WAITING, NAMESPACE, Interval::Total, "Avg", format!("Avg of {orders}'s queues and topics: {WAITING} adds up across them only a minute at a time, and this whole-window read holds several minutes of each. For {orders}'s total, read a window short enough to be read by the minute, with aggregationType Sum.")),
+            (Some("Sum"), WAITING, NAMESPACE, Interval::Total, "Sum", format!("A Sum over the whole window adds up several minutes of every one of {orders}'s queues and topics: no amount {orders} ever held. Its total is the Sum of a read made by the minute: a shorter window, read as a trend.")),
+            (Some("Sum"), WAITING, NAMESPACE, Interval::Hour, "Sum", format!("A Sum in Hour intervals adds up several minutes of every one of {orders}'s queues and topics: no amount {orders} ever held. Its total is the Sum of a read made by the minute: a shorter window, read as a trend.")),
+        ] {
+            assert_eq!(
+                choose(requested, metric, Some(id), interval),
+                ReadAggregation {
+                    aggregation: aggregation.to_owned(),
+                    explanation: told,
+                }
+            );
+        }
     }
 
     #[test]

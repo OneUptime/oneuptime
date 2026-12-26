@@ -24,6 +24,8 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::shared_reads::{install, store_log_line, WithStore};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const REPORT: &str = "**Summary** — Checkout pool exhausted [C1].\n\n**Most likely root cause** — Connection leak [C1].";
@@ -369,9 +371,13 @@ impl ClickHouseQueryClient for OneLogLine {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_investigation_that_reads_two_files_back_to_back_comes_to_its_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, store) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    install();
     let project = seed_project(&pool).await?;
     let (incident, run) = seed_incident_run(&pool, project).await?;
     let line = "GET /?q=data:a/b;base64,AAAAdata:a/b;base64,BBBB HTTP/1.1";
+    store_log_line(&store, project, Uuid::new_v4(), "Information", line).await?;
     sqlx::query(r#"UPDATE "Incident" SET description = $2 WHERE "_id" = $1"#)
         .bind(incident)
         .bind(format!("Someone sends {line}"))
@@ -379,7 +385,7 @@ async fn an_investigation_that_reads_two_files_back_to_back_comes_to_its_end() -
         .await?;
     let services = QueuedRunServices {
         pool: pool.clone(),
-        clickhouse: Some(Arc::new(OneLogLine(line))),
+        clickhouse: Some(Arc::new(WithStore(OneLogLine(line), store))),
         project_llm: ScriptedLlm::new(
             &pool,
             vec![
@@ -418,7 +424,7 @@ async fn an_investigation_that_reads_two_files_back_to_back_comes_to_its_end() -
 async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_audience(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    crate::shared_reads::install();
+    install();
     let project = seed_project(&pool).await?;
 
     // 1. Sample 0% (shipped default): completed incident writes NO AIRunRecording row.

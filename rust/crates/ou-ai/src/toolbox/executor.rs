@@ -399,8 +399,14 @@ impl PgClickHouseToolExecutor {
         let none = Map::new();
         shared_tool_reads::run(SharedRead {
             service: &service,
+            pool: &self.pool,
+            clickhouse: self
+                .clickhouse
+                .as_deref()
+                .and_then(ClickHouseQueryClient::native_client),
             project_id: self.caller.project_id,
             props: &props,
+            reads_company_ai_chats: self.reads_company_ai_chats,
             tool_name,
             arguments: args.as_object().unwrap_or(&none),
         })
@@ -546,10 +552,10 @@ impl PgClickHouseToolExecutor {
             | "query_alerts"
             | "search_alerts"
             | "get_alert_timeline"
-            | "get_ai_investigation" => self.tool_shared_read(tool_name, args).await,
+            | "get_ai_investigation"
+            | "top_exceptions" => self.tool_shared_read(tool_name, args).await,
             "query_monitors" => self.tool_query_monitors(args).await,
             "query_slos" => self.tool_query_slos_full(args).await,
-            "top_exceptions" => self.tool_top_exceptions_full(args).await,
             "query_telemetry_resources" => self.tool_query_telemetry_resources_full(args).await,
             "query_ai_insights" => self.tool_query_ai_insights_full(args).await,
             "query_rum_applications" => self.tool_query_rum_applications(args).await,
@@ -598,12 +604,10 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Option<Result<ToolExecutionOutcome, String>> {
         Some(match tool_name {
-            "search_logs" => self.tool_ch_search_logs_full(args).await,
-            "log_histogram" => self.tool_ch_log_histogram_full(args).await,
-            "query_metrics" => self.tool_ch_query_metrics_full(args).await,
+            "search_logs" | "log_histogram" | "query_metrics" | "query_traces" | "get_trace" => {
+                self.tool_shared_read(tool_name, args).await
+            }
             "baseline_anomaly" => self.tool_ch_baseline_anomaly(args).await,
-            "query_traces" => self.tool_ch_query_traces_full(args).await,
-            "get_trace" => self.tool_ch_get_trace(args).await,
             "recent_changes" => self.tool_recent_changes_full(args).await,
             "get_change_details" => self.tool_ch_get_change_details_full(args).await,
             "query_resource_telemetry" => self.tool_ch_resource_telemetry(args).await,

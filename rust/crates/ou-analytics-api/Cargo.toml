@@ -41,6 +41,7 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tower.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
 uuid.workspace = true
@@ -57,5 +58,4 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
-tower.workspace = true
 tracing-subscriber.workspace = true
