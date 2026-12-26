@@ -136,6 +136,17 @@ pub fn linear_regexp_with_groups(
     compile_within(pattern, "", true, max_steps)
 }
 
+/// How many steps `pattern` compiles to: about so many it looks at for each character it reads,
+/// at most. One that is no regular expression has none.
+pub fn steps_of(pattern: &str, reads_groups: bool) -> usize {
+    let source: Vec<u16> = pattern.encode_utf16().collect();
+    if source.len() > MAX_PATTERN_LENGTH {
+        return 0;
+    }
+    let steps = compile(&source, reads_groups, u64::MAX).unwrap_or_default();
+    usize::try_from(steps).unwrap_or(usize::MAX)
+}
+
 fn compile_within(
     pattern: &str,
     flags: &str,
@@ -158,7 +169,7 @@ fn compile_within(
                 Ok(_) => LinearRefusal::Problem(reason),
             });
         }
-        Ok(()) => {}
+        Ok(_) => {}
     }
     compiled.map_err(|error| LinearRefusal::Syntax(syntax_error_reason(&error)))
 }
@@ -930,8 +941,8 @@ impl Compiler {
 
 /// `compilePattern`, as far as what it refuses: the pattern read, and its main program - two
 /// saves, the pattern, a match, and the look-arounds it reads - and its copy read backwards -
-/// the pattern and a match - each held to `max_steps`.
-fn compile(source: &[u16], reads_groups: bool, max_steps: u64) -> Result<(), Refusal> {
+/// the pattern and a match - each held to `max_steps`. How many the larger one has.
+fn compile(source: &[u16], reads_groups: bool, max_steps: u64) -> Result<u64, Refusal> {
     let root = Parser::new(source).parse()?;
     let mut compiler = Compiler {
         reads_groups,
@@ -945,7 +956,7 @@ fn compile(source: &[u16], reads_groups: bool, max_steps: u64) -> Result<(), Ref
     if main > max_steps || reversed > max_steps {
         return Err(Refusal::Problem(PatternProblemReason::TooLarge));
     }
-    Ok(())
+    Ok(main.max(reversed))
 }
 
 #[cfg(test)]
@@ -1166,6 +1177,9 @@ mod tests {
             Some(LinearRefusal::Problem(PatternProblemReason::TooLarge))
         );
         assert_eq!(refusal("(a){3}", 15), None);
+        for (pattern, steps) in [("a", 4), ("(a)", 6), ("(a){3}", 15), ("(a", 0)] {
+            assert_eq!(steps_of(pattern, true), steps, "{pattern}");
+        }
         for pattern in ["(?=(a))a", "(?<=(?:x(y)))a", "(?:b|(?=c(d)?))"] {
             assert_eq!(
                 refusal(pattern, 100),

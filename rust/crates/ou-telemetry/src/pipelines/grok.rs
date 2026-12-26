@@ -8,7 +8,7 @@
 use super::grok_patterns::GROK_PATTERNS;
 use ou_config::js::{number_to_string, parse_float, parse_int, trim, utf16_len};
 use ou_model_hooks::linear_pattern::{
-    describe_pattern_problem_reason, linear_regexp_with_groups, JsRegExp, LinearRefusal,
+    describe_pattern_problem_reason, linear_regexp_with_groups, steps_of, JsRegExp, LinearRefusal,
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -90,11 +90,17 @@ struct Field {
 #[derive(Debug)]
 pub struct CompiledGrok {
     regex: Arc<JsRegExp>,
+    steps: usize,
     /// Each field, and the place of its group in a match.
     fields: Vec<(usize, Field)>,
 }
 
 impl CompiledGrok {
+    /// How many steps the pattern compiles to.
+    pub(crate) fn steps(&self) -> usize {
+        self.steps
+    }
+
     /// The fields of `line` by name; none when the pattern does not match it
     /// (`matchGrokPattern`).
     pub fn extract(&self, line: &str) -> Option<Vec<(String, String)>> {
@@ -264,7 +270,11 @@ pub fn compile_grok_pattern_checked(pattern: &str) -> Result<CompiledGrok, Strin
         .into_iter()
         .filter_map(|field| Some((regex.group_named(&field.group)?, field)))
         .collect();
-    Ok(CompiledGrok { regex, fields })
+    Ok(CompiledGrok {
+        regex,
+        steps: steps_of(&source, true),
+        fields,
+    })
 }
 
 /// [`compile_grok_pattern_checked`] without the reason of a refusal.

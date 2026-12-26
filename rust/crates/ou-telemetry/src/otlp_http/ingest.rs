@@ -1,8 +1,10 @@
 use super::key_resources::as_kept;
 use super::request_rows::RequestRows;
 use super::*;
+use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
 use crate::named_logs::complete_network_event;
 use crate::otlp_codec::LogItemV3;
+use crate::pipelines::{bytes_of_attributes, bytes_of_log, bytes_of_span};
 use crate::syslog_raw_copies;
 use ou_security::log_parsers::log_line::{
     NETWORK_DEVICE_ID_ATTRIBUTE, NETWORK_DEVICE_NAME_ATTRIBUTE,
@@ -350,12 +352,18 @@ impl OtlpIngestService {
         )
         .await;
         let mut sidecars = ScrubSidecars::for_vaults(capture_addresses, capture_users);
+        let times = times_read_by(&cfg.log_drop_filters)
+            + times_read_by(&scrub_rules)
+            + times_read_by(&cfg.log_pipelines);
+        let turn = RulesTurn::at(project_id, "logs", times, TO_COMPILE).await?;
         // The rules as they read before #11030, for the exceptions they split then.
-        let earlier_rules = with_own_phone_and_ssn_patterns(&scrub_rules);
-        let drop_filters = LogDropFilterService::compile(
-            cfg.log_drop_filters.clone(),
-            cfg.security_events_reads_logs,
-        );
+        let earlier_rules = turn.read(|| with_own_phone_and_ssn_patterns(&scrub_rules));
+        let drop_filters = turn.read(|| {
+            let filters = cfg.log_drop_filters.clone();
+            LogDropFilterService::compile(filters, cfg.security_events_reads_logs)
+        });
+        let pipelines = turn.read(|| LogPipelineService::compile(cfg.log_pipelines.clone()));
+        drop(turn);
         let extract_exceptions = is_log_exception_extraction_enabled();
         let mut snapshots = k8s_snapshot_dedup_cache().of_a_request();
         let mut log_inventory = LogInventoryBatch::new();
@@ -414,9 +422,11 @@ impl OtlpIngestService {
                         }
                     }
 
-                    if let Some(filter) =
+                    let texts = bytes_of_log(&row);
+                    let turn = RulesTurn::within_a_batch(project_id, times, texts).await;
+                    if let Some(filter) = turn.read(|| {
                         LogDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
-                    {
+                    }) {
                         stats.dropped_rows += 1;
                         count_dropped(DropFilterSignal::Logs, project_id, filter);
                         continue;
@@ -444,14 +454,16 @@ impl OtlpIngestService {
                             &mut sidecars,
                         );
                     };
-                    if from == LogsFrom::Syslog && !scrub_rules.is_empty() {
-                        syslog_raw_copies::scrub_log(&mut row, &mut scrub);
-                    } else {
-                        scrub(&mut row);
-                    }
+                    turn.read(|| {
+                        if from == LogsFrom::Syslog && !scrub_rules.is_empty() {
+                            syslog_raw_copies::scrub_log(&mut row, &mut scrub);
+                        } else {
+                            scrub(&mut row);
+                        }
+                    });
                     // Whether the rules changed it, read before the pipelines.
                     let scrub_changed = scrub_changed_record(&pre_scrub, &row);
-                    LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
+                    turn.read(|| LogPipelineService::process(&mut row, &pipelines));
                     if of_network_device {
                         // Its name as the rules left it.
                         let device = row.attributes.get(NETWORK_DEVICE_NAME_ATTRIBUTE).cloned();
@@ -472,17 +484,18 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
                     if extract_exceptions {
-                        if let Some(mut contents) =
+                        if let Some(mut contents) = turn.read(|| {
                             read_log_exception_contents(&LogRecordReadings {
                                 arrived: &pre_scrub,
                                 scrub_changed,
                                 stored: &row,
-                                pipelines: &cfg.log_pipelines,
+                                pipelines: &pipelines,
                                 earlier_rules: earlier_rules.as_deref(),
                                 encryption_secret: &self.encryption_secret,
                                 now,
                             })
-                        {
+                        }) {
+                            drop(turn);
                             // An iOS app's crash or hang is named by its dSYMs before it is
                             // grouped (#9922).
                             if contents.is_mobile_app_fault {
@@ -635,7 +648,14 @@ impl OtlpIngestService {
         )
         .await;
         let mut sidecars = ScrubSidecars::for_vaults(capture_addresses, capture_users);
-        let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters.clone());
+        let times = times_read_by(&cfg.trace_drop_filters)
+            + times_read_by(&scrub_rules)
+            + times_read_by(&cfg.trace_pipelines);
+        let turn = RulesTurn::at(project_id, "traces", times, TO_COMPILE).await?;
+        let drop_filters =
+            turn.read(|| TraceDropFilterService::compile(cfg.trace_drop_filters.clone()));
+        let pipelines = turn.read(|| TracePipelineService::compile(cfg.trace_pipelines.clone()));
+        drop(turn);
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
@@ -678,28 +698,33 @@ impl OtlpIngestService {
                     // rules, which can hide the answer the call is judged by.
                     LlmModelPriceService::enrich_span(&mut row, &cfg.llm_price_overrides);
 
-                    if let Some(filter) =
+                    let texts = if times == 0 { 0 } else { bytes_of_span(&row) };
+                    let turn = RulesTurn::within_a_batch(project_id, times, texts).await;
+                    if let Some(filter) = turn.read(|| {
                         TraceDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
-                    {
+                    }) {
                         stats.dropped_rows += 1;
                         count_dropped(DropFilterSignal::Traces, project_id, filter);
                         continue;
                     }
                     let pre_scrub_events = row.events.clone();
-                    TraceScrubRuleService::scrub_span(
-                        &mut row,
-                        &scrub_rules,
-                        &self.encryption_secret,
-                        now,
-                        &mut sidecars,
-                    );
-                    // Trace pipelines, then what is read off the span as it is stored:
-                    // `isEntrySpan`, whether an AI call failed, `llmUserMessagePreview`.
-                    TracePipelineService::process_span(
-                        &mut row,
-                        &cfg.trace_pipelines,
-                        &cfg.llm_price_overrides,
-                    );
+                    turn.read(|| {
+                        TraceScrubRuleService::scrub_span(
+                            &mut row,
+                            &scrub_rules,
+                            &self.encryption_secret,
+                            now,
+                            &mut sidecars,
+                        );
+                        // Trace pipelines, then what is read off the span as it is stored:
+                        // `isEntrySpan`, whether an AI call failed, `llmUserMessagePreview`.
+                        TracePipelineService::process(
+                            &mut row,
+                            &pipelines,
+                            &cfg.llm_price_overrides,
+                        );
+                    });
+                    drop(turn);
                     db_keys.append_to_span(&mut row);
                     msg_keys.append_to_span(&mut row);
                     if is_openstack {
@@ -933,6 +958,9 @@ impl OtlpIngestService {
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut monitored_resources = MonitoredResources::default();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
+        let times = times_read_by(&cfg.metric_rules);
+        // The batch waits here for as long as nothing of it is stored.
+        drop(RulesTurn::at(project_id, "metrics", times, TO_COMPILE).await?);
         let mut metric_inventory = MetricInventoryBatch::new();
 
         // The vCenter objects whose swap rates are stored as metrics, with what their rows
@@ -1123,11 +1151,14 @@ impl OtlpIngestService {
                         if raw_row.name != metric_name {
                             raw_row.name.clone_from(&metric_name);
                         }
-                        let Some(mut row) = MetricPipelineRuleService::apply_rules(
-                            raw_row,
-                            &cfg.metric_rules,
-                            rand::random,
-                        ) else {
+                        let texts = bytes_of_attributes(&raw_row.attributes);
+                        let turn = RulesTurn::within_a_batch(project_id, times, texts).await;
+                        let kept = turn.read(|| {
+                            let rules = &cfg.metric_rules;
+                            MetricPipelineRuleService::apply_rules(raw_row, rules, rand::random)
+                        });
+                        drop(turn);
+                        let Some(mut row) = kept else {
                             stats.dropped_rows += 1;
                             continue;
                         };

@@ -64,15 +64,15 @@ pub fn note_request_refused(project_id: &str, refusal: &dyn Display) {
     }
 }
 
-/// Logs that the rules of a project would have added more to a record than they may. A project
-/// whose rules keep doing so is one line in ten minutes, not one a record.
+/// Logs that the rules of a project would have added more to a record than they may, or read it
+/// for longer. A project whose rules keep doing so is one line in ten minutes, not one a record.
 pub(crate) fn note_rules_held_back(project_id: &str) {
     static LOGGED: LazyLock<Mutex<HashMap<String, Instant>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     if is_news(&mut LOGGED.lock(), project_id, Instant::now()) {
         tracing::warn!(
             project_id,
-            "The scrub rules, pipelines or metric rules of a project would have added more to a record than they may: the rest was left out"
+            "The drop filters, scrub rules, pipelines or metric rules of a project would have added more to a record than they may, or read it for longer than there is time for: the rest was left out, and what scrub rules had not read yet was hidden"
         );
     }
 }
