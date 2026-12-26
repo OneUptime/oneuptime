@@ -1650,9 +1650,16 @@ async fn propose_without_asking_confirmations(
     }
 
     let pool = &ctx.deps.pool;
-    let turned_down = read_turned_down(pool, ctx.project_id, ctx.data_store_id)
-        .await
-        .unwrap_or_default();
+    let turned_down = match read_turned_down(pool, ctx.project_id, ctx.data_store_id).await {
+        Ok(turned_down) => turned_down,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity verdicts: could not read what somebody turned down in store {}, so its findings wait for a person: {error}",
+                ctx.data_store_id
+            );
+            return;
+        }
+    };
     let mut by_rule: Vec<(String, WorkDecision, Vec<ConfirmFindingEntry>)> = Vec::new();
     for (entry, record, judge) in eligible {
         let fid = entry.finding.id.to_string().to_lowercase();
@@ -1686,10 +1693,22 @@ async fn propose_without_asking_confirmations(
         if findings.is_empty() {
             continue;
         }
-        let changes_this_hour =
-            count_changes_without_asking_this_hour(pool, ctx.project_id, ctx.now)
-                .await
-                .unwrap_or(0);
+        let changes_this_hour = match count_changes_without_asking_this_hour(
+            pool,
+            ctx.project_id,
+            ctx.now,
+        )
+        .await
+        {
+            Ok(changes) => changes,
+            Err(error) => {
+                tracing::error!(
+                        "DataSecurity verdicts: could not count the changes of this hour, so the findings of store {} wait for a person: {error}",
+                        ctx.data_store_id
+                    );
+                return;
+            }
+        };
         let verdict = without_asking_verdict(&ChangeFacts {
             work: &judge,
             safety: ChangeSafety::RecordsJudgement,

@@ -2578,7 +2578,7 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
     let (plan_resp, maybe_plan) = plan_for_issue(&deps, project_id, issue_log, &root).await?;
     let plan = maybe_plan.ok_or("expected plan")?;
     assert_eq!(plan_resp["plan"]["serviceName"], json!("orders-api"));
-    let _ = to_plan_json(&deps, project_id, &plan, &root).await;
+    to_plan_json(&deps, project_id, &plan, &root).await?;
 
     // run_for_issue: fingerprint mismatch returns TELEMETRY_FIX_CHANGED_MESSAGE
     let mismatch = run_for_issue(
@@ -2629,7 +2629,7 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
     .execute(&platform.pool)
     .await?;
     assert_eq!(
-        find_fix_on_its_way(&platform.pool, project_id, &svc_str, &repo_id.to_string()).await,
+        find_fix_on_its_way(&platform.pool, project_id, &svc_str, &repo_id.to_string()).await?,
         Some(existing_run_id)
     );
     let (res_dup, was_already) = start_telemetry_leak_fix(
