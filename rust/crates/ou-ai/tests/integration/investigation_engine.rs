@@ -347,6 +347,17 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
         &f.pool,
         vec![Reply::Tool("query_incidents", json!({})), Reply::Report],
     );
+    // What the run's calls left in the LLM logs. The last one got no answer.
+    sqlx::query(
+        r#"INSERT INTO "LlmLog" ("version", "projectId", "aiRunId", "llmType", "status", "createdAt")
+           VALUES (1, $1, $2, 'OpenAI', 'Success', now()),
+                  (1, $1, $2, 'Anthropic', 'Success', now() + interval '1 minute'),
+                  (1, $1, $2, 'Groq', 'Error', now() + interval '2 minutes')"#,
+    )
+    .bind(f.project)
+    .bind(f.run)
+    .execute(&f.pool)
+    .await?;
     f.investigate(&llm).await?;
 
     // Its activity, one row a step.
@@ -452,12 +463,17 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
     assert_eq!(notes[1], (report.clone(), true));
 
     let run = sqlx::query(
-        r#"SELECT status, "analysisTldr", "modelName", "llmCallCount", "toolCallCount", "codeFixRecommendation", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
+        r#"SELECT status, "analysisTldr", "modelName", "llmProviderType", "llmCallCount", "toolCallCount", "codeFixRecommendation", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
     )
     .bind(f.run)
     .fetch_one(&f.pool)
     .await?;
     assert_eq!(run.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(
+        run.try_get::<Option<String>, _>("llmProviderType")?
+            .as_deref(),
+        Some("Anthropic")
+    );
     // Its cause is not in the code: no fix pull request is offered for it, and none is kept.
     assert_eq!(
         run.try_get::<Option<String>, _>("codeFixRecommendation")?

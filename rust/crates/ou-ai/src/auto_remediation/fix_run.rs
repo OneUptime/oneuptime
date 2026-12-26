@@ -285,6 +285,11 @@ where
                "toolCallCount" = $3,
                "totalTokens" = $4,
                "modelName" = NULLIF($5, ''),
+               "llmProviderType" = COALESCE(
+                   (SELECT call."llmType" FROM "LlmLog" call
+                     WHERE call."aiRunId" = $1 AND call."status" = 'Success'
+                     ORDER BY call."createdAt" DESC LIMIT 1),
+                   "llmProviderType"),
                "completedAt" = now(),
                "lastHeartbeatAt" = now(),
                "updatedAt" = now(),
