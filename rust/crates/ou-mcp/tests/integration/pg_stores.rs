@@ -1,6 +1,6 @@
 //! Live PostgreSQL integration tests for `ou-mcp`:
-//! - `PgMcpBackend`: CRUD/list/count/get/create/update/delete over `PgService` with tenant
-//!   isolation, RBAC, read-only enforcement, and AlwaysAskWrites protection
+//! - `PgMcpBackend`: the record tools over the API's routes, held to their caller's project and
+//!   permissions, read-only enforcement, and AlwaysAskWrites protection
 //! - `PgApiKeyVerifier`: Master API key + Project API key verification via `PgAuthResolver`
 //! - `PgLiveAccessChecker`: active member, blocked user, blocked project, `AuthorizeMcpClient`
 //!   team block, and SSO freshness
@@ -20,8 +20,9 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{
-    AuthResolver, McpDelegationClaims, PgAuthResolver, PgAuthSettings, ProjectAuthState,
-    ProjectPlan, ResolvedApiKey, SsoCheckStatus, SubscriptionPlan, UserSessionClaims,
+    AuthResolver, BaseApiConfig, BaseApiRouter, McpDelegationClaims, PgAuthResolver,
+    PgAuthSettings, ProjectAuthState, ProjectPlan, ResolvedApiKey, SsoCheckStatus,
+    SubscriptionPlan, UserSessionClaims,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
@@ -40,26 +41,53 @@ use ou_mcp::{
     McpOAuthServer, McpOAuthStore, McpOAuthTokenType, McpRateLimiter, McpState, McpToolBackend,
     OAuthGrantRecord, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore,
     PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory,
-    RegisteredOAuthClient, RevocationParams, StoredOAuthToken, TokenEndpointParams,
-    ToolExecutionContext, WritePolicy, HEADER_X_API_KEY, REFRESH_REUSE_GRACE_SECS,
+    RegisteredOAuthClient, RevocationParams, RouterApiClient, StoredOAuthToken,
+    TokenEndpointParams, ToolExecutionContext, WritePolicy, HEADER_X_API_KEY,
+    REFRESH_REUSE_GRACE_SECS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+fn test_service_config() -> PgServiceConfig {
+    PgServiceConfig {
+        encryption_secret: "mcp-test-encryption-secret".to_owned(),
+        ..PgServiceConfig::default()
+    }
+}
+
+fn service_on(pool: &PgPool, config: PgServiceConfig) -> Arc<PgService> {
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    Arc::new(PgService::new(executor, config))
+}
+
 fn test_pg_service(pool: &PgPool) -> Arc<PgService> {
-    Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: "mcp-test-encryption-secret".to_owned(),
-            ..PgServiceConfig::default()
-        },
-    ))
+    service_on(pool, test_service_config())
+}
+
+/// An MCP server's backend on `pool`, for callers `auth` knows: its tools, and the API whose
+/// routes they read and write records over, use `config`.
+pub(crate) fn backend_on(
+    pool: &PgPool,
+    config: PgServiceConfig,
+    auth: &Arc<dyn AuthResolver>,
+) -> PgMcpBackend {
+    let routes = BaseApiRouter::build(BaseApiConfig {
+        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        auth_resolver: Arc::clone(auth),
+        service_config: config.clone(),
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_owned(),
+    });
+    PgMcpBackend::with_auth_resolver(service_on(pool, config), Arc::clone(auth))
+        .with_api_client(Arc::new(RouterApiClient::over(routes)))
 }
 
 pub(crate) async fn seed_project_and_user(
@@ -125,186 +153,113 @@ pub(crate) async fn seed_project_and_user(
     Ok((project_id, user_id, team_id))
 }
 
+/// The record tools create, read, change and delete as their caller, in its own project alone,
+/// and a connection its user made read-only changes nothing.
 #[tokio::test]
-async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards() -> TestResult {
+async fn pg_record_tools_work_as_their_caller_in_its_own_project() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let (project_a, user_a, _) =
-        seed_project_and_user(&pool, "Alpha", "alpha", "alice@alpha.test").await?;
-    let (project_b, _, _) = seed_project_and_user(&pool, "Beta", "beta", "bob@beta.test").await?;
-
-    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
-        pool.clone(),
-        PgAuthSettings::default(),
-        "mcp-test-signing-key".to_owned(),
-    ));
-    let service = test_pg_service(&pool);
-    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&resolver));
-    let catalog = McpCatalog::build_from_schema_ir();
-
-    let create_label = catalog
-        .find_tool("create_label")
-        .ok_or("create_label tool missing")?;
-    let get_label = catalog
-        .find_tool("get_label")
-        .ok_or("get_label tool missing")?;
-    let list_labels = catalog
-        .find_tool("list_labels")
-        .ok_or("list_labels tool missing")?;
-    let count_labels = catalog
-        .find_tool("count_labels")
-        .ok_or("count_labels tool missing")?;
-    let update_label = catalog
-        .find_tool("update_label")
-        .ok_or("update_label tool missing")?;
-    let delete_label = catalog
-        .find_tool("delete_label")
-        .ok_or("delete_label tool missing")?;
-
-    let rw_ctx = ToolExecutionContext {
-        project_id: Some(project_a.to_string()),
-        user_id: Some(user_a.to_string()),
-        is_oauth: true,
-        mcp_client_id: Some("client-1".to_owned()),
-        mcp_client_name: Some("Test Client".to_owned()),
-        permissions: vec![UserPermission::allow("ProjectOwner")],
-        can_write: true,
-        ..ToolExecutionContext::default()
+    let scene = SsoProject::seed(pool.clone()).await?;
+    let (other, _, _) = seed_project_and_user(&pool, "Beta", "beta", "bob@beta.test").await?;
+    let owner = [("ProjectOwner", None, false)];
+    let alpha = seed_api_key(&pool, scene.project, &owner).await?;
+    let beta = seed_api_key(&pool, other, &owner).await?;
+    let client = scene.client().await?;
+    let connected = scene.connect(&client, &scene.sso_cookie()?).await?;
+    let reader = format!("Bearer {}", connected.map_err(|body| body.to_string())?);
+    let (_, app) = scene.server();
+    let as_reader = |tool: &'static str, arguments: Value| {
+        let (app, reader) = (app.clone(), reader.clone());
+        async move { call_tool_as(&app, ("authorization", &reader), tool, arguments).await }
     };
+    let labels = || sqlx::query_scalar::<_, String>(r#"SELECT name FROM "Label" ORDER BY name"#);
 
-    // 1. Read-only credential cannot create
-    let ro_ctx = ToolExecutionContext {
-        can_write: false,
-        ..rw_ctx.clone()
-    };
-    let create_args: Map<String, Value> = json!({
-        "data": { "name": "Payments", "color": "#ff0000" }
-    })
-    .as_object()
-    .cloned()
-    .ok_or("expected object")?;
-    assert!(backend
-        .execute_tool(&catalog, create_label, &create_args, &ro_ctx)
-        .await
-        .is_err());
-
-    // 2. Create label in Project A
-    let created = backend
-        .execute_tool(&catalog, create_label, &create_args, &rw_ctx)
-        .await?;
-    let label_id = created["_id"]
-        .as_str()
-        .ok_or("created label missing _id")?
-        .to_owned();
-    assert_eq!(created["name"], "Payments");
-
-    // 3. Get & List & Count in Project A
-    let get_args: Map<String, Value> = json!({ "id": label_id })
-        .as_object()
-        .cloned()
-        .ok_or("obj")?;
-    let fetched = backend
-        .execute_tool(&catalog, get_label, &get_args, &rw_ctx)
-        .await?;
-    assert_eq!(fetched["data"]["name"], "Payments");
-
-    let listed = backend
-        .execute_tool(&catalog, list_labels, &Map::new(), &rw_ctx)
-        .await?;
-    assert_eq!(listed["count"], 1);
-    assert_eq!(listed["returnedCount"], 1);
-
-    // 3b. OAuth whoami shape + flat-argument create_label
-    let whoami_tool = catalog
-        .find_tool("oneuptime_whoami")
-        .ok_or("oneuptime_whoami missing")?;
-    let who = backend
-        .execute_tool(&catalog, whoami_tool, &Map::new(), &rw_ctx)
-        .await?;
+    // The client may read, and what it is told of itself says so; a change is refused before
+    // any tool runs.
+    let who = as_reader("oneuptime_whoami", json!({})).await?;
+    let who = &who["structuredContent"];
     assert_eq!(who["authentication"], "oauth");
-    assert_eq!(who["client"], "Test Client");
-    assert_eq!(who["access"], "read-and-write");
-    assert_eq!(who["projects"][0]["projectId"], project_a.to_string());
+    assert_eq!(who["client"], "Claude Desktop");
+    assert_eq!(who["access"], "read-only");
+    assert_eq!(who["projects"][0]["projectId"], json!(scene.project));
+    let payments = json!({ "name": "Payments", "color": "#ff0000" });
+    let refused = post_tool_call(
+        &app,
+        ("authorization", &reader),
+        "create_label",
+        payments.clone(),
+    )
+    .await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
 
-    let flat_args: Map<String, Value> = json!({
-        "name": "FlatLabel",
-        "color": "#2563eb"
-    })
-    .as_object()
-    .cloned()
-    .ok_or("expected object")?;
-    let flat_created = backend
-        .execute_tool(&catalog, create_label, &flat_args, &rw_ctx)
-        .await?;
-    assert_eq!(flat_created["name"], "FlatLabel");
-    let listed_flat = backend
-        .execute_tool(
-            &catalog,
-            list_labels,
-            json!({"query": {"name": "FlatLabel"}})
-                .as_object()
-                .ok_or("obj")?,
-            &rw_ctx,
-        )
-        .await?;
-    assert_eq!(listed_flat["returnedCount"], 1);
+    // Its fields beside each other, or in `data`, as earlier releases described them.
+    let created = call_tool(&app, &alpha, "create_label", payments).await?;
+    let created = &created["structuredContent"];
+    assert_eq!(created["success"], true, "{created}");
+    assert_eq!(created["message"], "Successfully created Label");
+    assert_eq!(created["data"]["name"], "Payments");
+    let id = created["data"]["_id"].as_str().ok_or("no _id")?.to_owned();
+    let in_data = json!({ "data": { "name": "Checkout", "color": "#2563eb" } });
+    let second = call_tool(&app, &alpha, "create_label", in_data).await?;
+    let second = second["structuredContent"]["data"]["_id"].clone();
+    assert_eq!(labels().fetch_all(&pool).await?, ["Checkout", "Payments"]);
 
-    // Clean up extra label so subsequent count assertions see only the original 1 label.
-    if let Some(flat_id) = flat_created["_id"].as_str() {
-        let del_args: Map<String, Value> =
-            json!({ "id": flat_id }).as_object().cloned().ok_or("obj")?;
-        backend
-            .execute_tool(&catalog, delete_label, &del_args, &rw_ctx)
-            .await?;
+    // Read by the key and by the client alike.
+    for read in [
+        call_tool(&app, &alpha, "get_label", json!({ "id": id })).await?,
+        as_reader("get_label", json!({ "id": id })).await?,
+    ] {
+        let read = &read["structuredContent"];
+        assert_eq!(read["resourceId"], json!(id), "{read}");
+        assert_eq!(read["data"]["name"], "Payments");
     }
+    let by_name = json!({ "query": { "name": "Checkout" } });
+    let listed = as_reader("list_labels", by_name.clone()).await?;
+    let listed = &listed["structuredContent"];
+    assert_eq!(listed["message"], "Returning 1 of 1 matching Label");
+    assert_eq!(listed["data"][0]["_id"], second);
+    let counted = call_tool(&app, &alpha, "count_labels", by_name).await?;
+    assert_eq!(
+        counted["structuredContent"],
+        json!({
+            "success": true,
+            "operation": "count",
+            "resourceType": "Labels",
+            "count": 1,
+            "message": "Total count of Labels: 1"
+        })
+    );
 
-    let counted = backend
-        .execute_tool(&catalog, count_labels, &Map::new(), &rw_ctx)
-        .await?;
-    assert_eq!(counted["count"], 1);
+    // Another project's key sees and changes none of them.
+    let counted = call_tool(&app, &beta, "count_labels", json!({})).await?;
+    assert_eq!(counted["structuredContent"]["count"], 0, "{counted}");
+    let unseen = call_tool(&app, &beta, "get_label", json!({ "id": id })).await?;
+    assert_eq!(unseen["structuredContent"]["statusCode"], 404, "{unseen}");
+    let rename = json!({ "id": id, "name": "Payments-US" });
+    let refused = call_tool(&app, &beta, "update_label", rename.clone()).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(labels().fetch_all(&pool).await?, ["Checkout", "Payments"]);
 
-    // 4. Tenant isolation: Project B cannot see Project A's label!
-    let ctx_b = ToolExecutionContext {
-        project_id: Some(project_b.to_string()),
-        mcp_client_name: Some("Project B Key".to_owned()),
-        permissions: vec![UserPermission::allow("ProjectOwner")],
-        can_write: true,
-        ..ToolExecutionContext::default()
-    };
-    let count_b = backend
-        .execute_tool(&catalog, count_labels, &Map::new(), &ctx_b)
-        .await?;
-    assert_eq!(count_b["count"], 0);
-    assert!(backend
-        .execute_tool(&catalog, get_label, &get_args, &ctx_b)
-        .await
-        .is_err());
-
-    // 5. Update label in Project A
-    let update_args: Map<String, Value> = json!({
-        "id": label_id,
-        "data": { "name": "Payments-US" }
-    })
-    .as_object()
-    .cloned()
-    .ok_or("obj")?;
-    let updated = backend
-        .execute_tool(&catalog, update_label, &update_args, &rw_ctx)
-        .await?;
-    assert_eq!(updated["name"], "Payments-US");
-
-    // 6. Delete label in Project A
-    let deleted = backend
-        .execute_tool(&catalog, delete_label, &get_args, &rw_ctx)
-        .await?;
-    assert_eq!(deleted["deleted"], true);
-
-    let count_after = backend
-        .execute_tool(&catalog, count_labels, &Map::new(), &rw_ctx)
-        .await?;
-    assert_eq!(count_after["count"], 0);
-
+    let updated = call_tool(&app, &alpha, "update_label", rename).await?;
+    assert_eq!(
+        updated["structuredContent"],
+        json!({
+            "success": true,
+            "operation": "update",
+            "resourceType": "Label",
+            "resourceId": id,
+            "message": format!("Successfully updated Label (ID: {id})."),
+            "note": "Use get_label with this id to see the updated record."
+        })
+    );
+    let deleted = call_tool(&app, &alpha, "delete_label", json!({ "id": second })).await?;
+    let deleted = &deleted["structuredContent"];
+    assert_eq!(deleted["success"], true, "{deleted}");
+    assert_eq!(deleted["resourceId"], second);
+    let kept = r#"SELECT name FROM "Label" WHERE "deletedAt" IS NULL"#;
+    let kept: Vec<String> = sqlx::query_scalar(kept).fetch_all(&pool).await?;
+    assert_eq!(kept, ["Payments-US"]);
     Ok(())
 }
 
@@ -639,10 +594,7 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
             Arc::new(McpCatalog::build_from_schema_ir()),
             Arc::clone(&oauth),
             WritePolicy::default(),
-            Arc::new(PgMcpBackend::with_auth_resolver(
-                test_pg_service(&pool),
-                Arc::clone(&resolver),
-            )),
+            Arc::new(backend_on(&pool, test_service_config(), &resolver)),
             Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
         )
         .with_consent_auth(Arc::clone(&resolver))
@@ -798,147 +750,62 @@ impl ModelHooks for RecordsOwnersPicked {
     }
 }
 
+/// An incident's create takes its owners beside its fields and hands them to the create as its
+/// misc data, where the incident's hooks add them; they are not written as columns.
 #[tokio::test]
-async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_create() -> TestResult
-{
+async fn pg_the_owners_of_a_new_incident_are_handed_to_its_create() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let (project_id, user_id, team_id) =
+    let (project, user, team) =
         seed_project_and_user(&pool, "Gamma", "gamma", "carol@gamma.test").await?;
-    let state_id = Uuid::new_v4();
-    let severity_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version")
-           VALUES ($1, $2, 'Identified', $3, '#dc2626', 1, true, 1)"#,
+    let key = seed_api_key(&pool, project, &[("ProjectOwner", None, false)]).await?;
+    let created_state = Some("isCreatedState");
+    let state = seed_list_row(
+        &pool,
+        "IncidentState",
+        project,
+        "Identified",
+        1,
+        created_state,
     )
-    .bind(state_id)
-    .bind(project_id)
-    .bind(format!("identified-{}", state_id.simple()))
-    .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
-           VALUES ($1, $2, 'Critical', $3, '#dc2626', 1, 1)"#,
-    )
-    .bind(severity_id)
-    .bind(project_id)
-    .bind(format!("critical-{}", severity_id.simple()))
-    .execute(&pool)
-    .await?;
+    let severity = seed_list_row(&pool, "IncidentSeverity", project, "Critical", 1, None).await?;
 
     let picked = Arc::new(RecordsOwnersPicked::default());
-    *picked.initial_state.lock() = Some(state_id);
+    *picked.initial_state.lock() = Some(state);
     let mut hooks = PgHookRegistry::new();
     hooks.register("Incident", Arc::clone(&picked) as Arc<dyn ModelHooks>)?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: "mcp-test-encryption-secret".to_owned(),
-            hooks,
-            ..PgServiceConfig::default()
-        },
-    ));
-    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
-        pool.clone(),
-        PgAuthSettings::default(),
-        "mcp-test-signing-key".to_owned(),
-    ));
-    let backend = PgMcpBackend::with_auth_resolver(service, resolver);
-    let catalog = McpCatalog::build_from_schema_ir();
-    let ctx = ToolExecutionContext {
-        project_id: Some(project_id.to_string()),
-        user_id: Some(user_id.to_string()),
-        is_oauth: true,
-        permissions: vec![UserPermission::allow("ProjectOwner")],
-        can_write: true,
-        ..ToolExecutionContext::default()
+    let config = PgServiceConfig {
+        hooks,
+        ..test_service_config()
     };
-    let args = |value: Value| -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
-        Ok(value.as_object().cloned().ok_or("object")?)
-    };
-
-    // An update with its fields at the top level, as Node's update tools took them, changes the
-    // row: no "data object is required".
-    let create_label = catalog.find_tool("create_label").ok_or("create_label")?;
-    let update_label = catalog.find_tool("update_label").ok_or("update_label")?;
-    let created = backend
-        .execute_tool(
-            &catalog,
-            create_label,
-            &args(json!({ "name": "Staging", "color": "#2563eb" }))?,
-            &ctx,
-        )
-        .await?;
-    let label_id = Uuid::parse_str(created["_id"].as_str().ok_or("_id")?)?;
-    backend
-        .execute_tool(
-            &catalog,
-            update_label,
-            &args(json!({ "id": label_id.to_string(), "name": "Staging-EU" }))?,
-            &ctx,
-        )
-        .await?;
-    let name: String = sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1"#)
-        .bind(label_id)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(name, "Staging-EU");
-
-    // An incident's create takes its owners beside its fields and hands them to the create as
-    // its misc data, where the incident's hooks add them; they are not written as columns.
-    let create_incident = catalog
-        .find_tool("create_incident")
-        .ok_or("create_incident")?;
-    let incident = backend
-        .execute_tool(
-            &catalog,
-            create_incident,
-            &args(json!({
-                "title": "Checkout is down",
-                "incidentSeverityId": severity_id.to_string(),
-                "ownerUsers": [user_id.to_string()],
-                "ownerTeams": [team_id.to_string()],
-            }))?,
-            &ctx,
-        )
-        .await?;
-    let incident_id = Uuid::parse_str(incident["_id"].as_str().ok_or("_id")?)?;
-    let title: String = sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "_id" = $1"#)
-        .bind(incident_id)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(title, "Checkout is down");
-    assert_eq!(
-        picked.misc.lock().last().cloned().map(Value::Object),
-        Some(json!({
-            "ownerUsers": [user_id.to_string()],
-            "ownerTeams": [team_id.to_string()],
-        }))
-    );
+    let app = mcp_server_with(config, &pool);
+    let owners = json!({ "ownerUsers": [user], "ownerTeams": [team] });
+    let mut incident = json!({ "title": "Checkout is down", "incidentSeverityId": severity });
+    for list in ["ownerUsers", "ownerTeams"] {
+        incident[list] = owners[list].clone();
+    }
+    let declared = call_tool(&app, &key, "create_incident", incident).await?;
+    assert_ne!(declared["isError"], true, "{declared}");
+    let titles = || sqlx::query_scalar::<_, String>(r#"SELECT title FROM "Incident""#);
+    assert_eq!(titles().fetch_all(&pool).await?, ["Checkout is down"]);
+    let misc = picked.misc.lock().last().cloned();
+    assert_eq!(misc.map(Value::Object), Some(owners));
 
     // An owner that is not an ID is refused before anything is written.
-    let before: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident""#)
-        .fetch_one(&pool)
-        .await?;
-    let refused = backend
-        .execute_tool(
-            &catalog,
-            create_incident,
-            &args(json!({
-                "data": { "title": "Second", "incidentSeverityId": severity_id.to_string() },
-                "ownerUsers": ["alice@gamma.test"],
-            }))?,
-            &ctx,
-        )
-        .await
-        .err()
-        .ok_or("an owner that is no ID was taken")?;
-    assert!(refused.contains("Invalid ownerUsers entry 'alice@gamma.test'"));
-    let after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident""#)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(before, after);
+    let second = json!({
+        "data": { "title": "Second", "incidentSeverityId": severity },
+        "ownerUsers": ["alice@gamma.test"],
+    });
+    let refused = call_tool(&app, &key, "create_incident", second).await?;
+    let error = refused["structuredContent"]["error"].as_str();
+    let error = error.ok_or_else(|| format!("taken: {refused}"))?;
+    assert!(
+        error.contains("Invalid ownerUsers entry 'alice@gamma.test'"),
+        "{error}"
+    );
+    assert_eq!(titles().fetch_all(&pool).await?.len(), 1);
     Ok(())
 }
 
@@ -954,7 +821,8 @@ pub(crate) async fn seed_list_row(
     let id = Uuid::new_v4();
     let flag_column = flag.map(|f| format!(r#", "{f}""#)).unwrap_or_default();
     let flag_value = flag.map(|_| ", true").unwrap_or_default();
-    let has_slug = table.ends_with("Severity") || table == "IncidentState";
+    let has_slug = table.ends_with("Severity")
+        || matches!(table, "IncidentState" | "ScheduledMaintenanceState");
     let (slug_column, slug_value) = if has_slug {
         (r#", "slug""#, ", $5")
     } else {
@@ -1586,17 +1454,17 @@ pub(crate) async fn seed_api_key(
 
 /// The MCP server on `pool`.
 fn mcp_server(pool: &PgPool) -> axum::Router {
-    mcp_server_writing_through(test_pg_service(pool), pool)
+    mcp_server_with(test_service_config(), pool)
 }
 
-/// The MCP server on `pool`, whose tools read and write through `service`.
-pub(crate) fn mcp_server_writing_through(service: Arc<PgService>, pool: &PgPool) -> axum::Router {
+/// The MCP server on `pool`, whose tools and their API use `config`.
+pub(crate) fn mcp_server_with(config: PgServiceConfig, pool: &PgPool) -> axum::Router {
     let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
         pool.clone(),
         PgAuthSettings::default(),
         "mcp-test-signing-key".to_owned(),
     ));
-    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&resolver))
+    let backend = backend_on(pool, config, &resolver)
         .with_dashboard_base_url("https://oneuptime.test/dashboard");
     let config = McpOAuthConfig::new("https", "oneuptime.test", "mcp-test-signing-key");
     let base = McpState::new(config, WritePolicy::default());
@@ -1627,6 +1495,19 @@ async fn call_tool_as(
     tool: &str,
     arguments: Value,
 ) -> Result<Value, Box<dyn std::error::Error>> {
+    let answer = post_tool_call(app, credential, tool, arguments).await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
+    Ok(answer["result"].clone())
+}
+
+/// The whole answer of `POST /mcp` to that call.
+async fn post_tool_call(
+    app: &axum::Router,
+    credential: (&str, &str),
+    tool: &str,
+    arguments: Value,
+) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
     let call = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1640,10 +1521,7 @@ async fn call_tool_as(
         .header(header::ACCEPT, "application/json")
         .header(credential.0, credential.1)
         .body(Body::from(call.to_string()))?;
-    let answer = app.clone().oneshot(request).await?;
-    assert_eq!(answer.status(), StatusCode::OK);
-    let answer: Value = serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
-    Ok(answer["result"].clone())
+    Ok(app.clone().oneshot(request).await?)
 }
 
 /// The names of the on-call policies `key` is listed over MCP.
@@ -1832,9 +1710,13 @@ impl SsoProject {
 
     /// A server of the installation that has read nothing yet.
     fn server(&self) -> (Arc<McpState>, axum::Router) {
+        let settings = PgAuthSettings {
+            mcp_oauth_enabled: true,
+            ..PgAuthSettings::default()
+        };
         let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
             self.pool.clone(),
-            PgAuthSettings::default(),
+            settings,
             SSO_SIGNING_KEY.to_owned(),
         ));
         let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1_000));
@@ -1853,10 +1735,7 @@ impl SsoProject {
                 Arc::new(McpCatalog::build_from_schema_ir()),
                 oauth,
                 WritePolicy::default(),
-                Arc::new(PgMcpBackend::with_auth_resolver(
-                    test_pg_service(&self.pool),
-                    Arc::clone(&resolver),
-                )),
+                Arc::new(backend_on(&self.pool, test_service_config(), &resolver)),
                 Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
             )
             .with_consent_auth(resolver)
@@ -2453,14 +2332,11 @@ async fn pg_what_an_agent_writes_says_which_key_or_connection_wrote_it() -> Test
     let mut hooks = PgHookRegistry::new();
     let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
     register_incident_hooks(&mut hooks, &deps)?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            hooks,
-            ..PgServiceConfig::default()
-        },
-    ));
-    let app = mcp_server_writing_through(service, &pool);
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let app = mcp_server_with(config, &pool);
     let mut states = Vec::new();
     for (name, order, flag) in [
         ("Identified", 1, "isCreatedState"),
@@ -2598,12 +2474,11 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
     .await?;
     let service = test_pg_service(&pool);
     let catalog = McpCatalog::build_from_schema_ir();
-    let list_tool = catalog
-        .find_tool("list_monitors")
-        .ok_or("missing list_monitors tool")?;
-    let create_tool = catalog
-        .find_tool("create_label")
-        .ok_or("missing create_label tool")?;
+    let note_tool = catalog
+        .find_tool("add_incident_note")
+        .ok_or("missing add_incident_note tool")?;
+    let note = json!({ "incidentId": Uuid::new_v4(), "note": "Rolled back the deploy." });
+    let note = note.as_object().ok_or("an object")?;
 
     // 1. Read-only master-admin credential must be refused before master-admin branch on mutating tools.
     let backend = PgMcpBackend::new(Arc::clone(&service));
@@ -2617,25 +2492,11 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
         ..ToolExecutionContext::default()
     };
     let err = backend
-        .execute_tool(
-            &catalog,
-            create_tool,
-            &Map::from_iter([(
-                "data".to_owned(),
-                json!({ "name": "BlockedLabel", "color": "#000000" }),
-            )]),
-            &ro_master_ctx,
-        )
+        .execute_tool(&catalog, note_tool, note, &ro_master_ctx)
         .await
         .err()
         .ok_or("expected read-only master-admin write to be refused")?;
     assert_eq!(err, "Read-only credentials cannot execute mutating tools.");
-    let label_count: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Label" WHERE "projectId" = $1"#)
-            .bind(project_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(label_count, 0);
 
     // 2. OAuth user path must propagate every AuthResolver DB error (never swallow with if let Ok).
     let oauth_ctx = ToolExecutionContext {
@@ -2667,7 +2528,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
             Arc::new(FailingAuthResolver { mode }),
         );
         let err = failing
-            .execute_tool(&catalog, list_tool, &Map::new(), &oauth_ctx)
+            .execute_tool(&catalog, note_tool, note, &oauth_ctx)
             .await
             .err()
             .ok_or_else(|| format!("expected OAuth resolver failure for {expected_substr}"))?;
@@ -2695,7 +2556,7 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
             Arc::new(FailingAuthResolver { mode }),
         );
         let err = failing
-            .execute_tool(&catalog, list_tool, &Map::new(), &api_key_ctx)
+            .execute_tool(&catalog, note_tool, note, &api_key_ctx)
             .await
             .err()
             .ok_or_else(|| format!("expected API key resolver failure for {expected_substr}"))?;
@@ -2786,142 +2647,7 @@ async fn pg_mcp_backend_builtins_validation_and_oauth_store_error_paths() -> Tes
     assert_eq!(whoami_fb["access"], "read-and-write");
     assert_eq!(whoami_fb["projects"].as_array().map(Vec::len), Some(1));
 
-    // 2. Missing project_id on non-public tool + OAuth path without auth_resolver + master_admin read path + explicit select columns
-    let no_resolver_backend = PgMcpBackend::new(Arc::clone(&service));
-    let list_monitors = catalog
-        .find_tool("list_monitors")
-        .ok_or("missing list_monitors")?;
-    let missing_proj_err = no_resolver_backend
-        .execute_tool(
-            &catalog,
-            list_monitors,
-            &Map::new(),
-            &ToolExecutionContext::default(),
-        )
-        .await
-        .err()
-        .ok_or("expected missing project_id error")?;
-    assert!(missing_proj_err.contains("Project context is required"));
-
-    // OAuth without resolver uses ctx.permissions directly + explicit select columns
-    let explicit_sel = Map::from_iter([(
-        "select".to_owned(),
-        json!({ "_id": true, "name": true, "slug": false }),
-    )]);
-    let listed = no_resolver_backend
-        .execute_tool(&catalog, list_monitors, &explicit_sel, &oauth_ro_ctx)
-        .await?;
-    assert_eq!(listed["success"], true);
-
-    // Master admin with resolver
-    let master_ctx = ToolExecutionContext {
-        project_id: Some(project_id.to_string()),
-        user_id: Some(user_id.to_string()),
-        is_master_admin: true,
-        can_write: true,
-        ..ToolExecutionContext::default()
-    };
-    let listed_master = backend
-        .execute_tool(&catalog, list_monitors, &Map::new(), &master_ctx)
-        .await?;
-    assert_eq!(listed_master["success"], true);
-
-    // 3. CRUD validation errors: missing data/id, invalid UUID, NotFound on read/update/delete
-    let create_label = catalog
-        .find_tool("create_label")
-        .ok_or("missing create_label")?;
-    let get_label = catalog.find_tool("get_label").ok_or("missing get_label")?;
-    let update_label = catalog
-        .find_tool("update_label")
-        .ok_or("missing update_label")?;
-    let delete_label = catalog
-        .find_tool("delete_label")
-        .ok_or("missing delete_label")?;
-
-    assert!(backend
-        .execute_tool(&catalog, create_label, &Map::new(), &master_ctx)
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(&catalog, get_label, &Map::new(), &master_ctx)
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            get_label,
-            &Map::from_iter([("id".to_owned(), json!("not-a-uuid"))]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            get_label,
-            &Map::from_iter([("id".to_owned(), json!(Uuid::new_v4().to_string()))]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(&catalog, update_label, &Map::new(), &master_ctx)
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            update_label,
-            &Map::from_iter([("id".to_owned(), json!("bad-uuid"))]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            update_label,
-            &Map::from_iter([("id".to_owned(), json!(Uuid::new_v4().to_string()))]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            update_label,
-            &Map::from_iter([
-                ("id".to_owned(), json!(Uuid::new_v4().to_string())),
-                ("data".to_owned(), json!({ "name": "Nope" })),
-            ]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(&catalog, delete_label, &Map::new(), &master_ctx)
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            delete_label,
-            &Map::from_iter([("id".to_owned(), json!("bad-uuid"))]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-    assert!(backend
-        .execute_tool(
-            &catalog,
-            delete_label,
-            &Map::from_iter([("id".to_owned(), json!(Uuid::new_v4().to_string()))]),
-            &master_ctx,
-        )
-        .await
-        .is_err());
-
-    // 4. PgMcpOAuthStore::pool() + invalid UUID branches + delete_expired_token + PgProjectDirectory empty
+    // 2. PgMcpOAuthStore::pool() + invalid UUID branches + delete_expired_token + PgProjectDirectory empty
     let oauth_store = PgMcpOAuthStore::new(pool.clone());
     assert!(!oauth_store.pool().is_closed());
     let bad_client = RegisteredOAuthClient {

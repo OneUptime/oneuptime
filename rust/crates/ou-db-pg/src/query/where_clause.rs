@@ -1,6 +1,7 @@
 //! WHERE clause, scope predicate, relation filter, and scalar column filter SQL compilation.
 
 use super::json_columns::{compile_json_keys, keys_asked};
+use super::no_such_field::filter_refusal;
 use super::*;
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
@@ -642,12 +643,8 @@ fn compile_field_predicate(
     }
 
     // 3. Scalar / JSONB column filters
-    let col = find_column(table, key).ok_or_else(|| {
-        DbError::BadData(format!(
-            "Unknown query column '{key}' on '{}'.",
-            table.table_name
-        ))
-    })?;
+    let col = find_column(table, key)
+        .ok_or_else(|| filter_refusal(table, key, opts.in_nested_relation))?;
 
     if col.sql_type == "jsonb" {
         if let Some(keys) = keys_asked(val) {
@@ -717,12 +714,7 @@ fn compile_multi_search(
         let name = f.as_str().ok_or_else(|| {
             DbError::BadData("MultiSearch field name must be string.".to_string())
         })?;
-        let col = find_column(table, name).ok_or_else(|| {
-            DbError::BadData(format!(
-                "Unknown MultiSearch column '{name}' on '{}'.",
-                table.table_name
-            ))
-        })?;
+        let col = find_column(table, name).ok_or_else(|| filter_refusal(table, name, false))?;
         let col_expr = column_expr_sql(table.table_name, col.name, alias)?;
         parts.push(format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"));
     }

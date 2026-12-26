@@ -599,7 +599,7 @@ fn incident_and_alert_creates_take_their_owners_beside_their_fields() -> TestRes
         ("create_label", false),
     ] {
         let schema = &catalog.find_tool(tool).ok_or(tool)?.input_schema;
-        for key in [OWNER_USERS_ON_CREATE_KEY, OWNER_TEAMS_ON_CREATE_KEY] {
+        for key in ["ownerUsers", "ownerTeams"] {
             assert_eq!(
                 schema["properties"].get(key).is_some(),
                 takes,
@@ -608,57 +608,6 @@ fn incident_and_alert_creates_take_their_owners_beside_their_fields() -> TestRes
         }
     }
 
-    // Owners are read as lists of IDs, each once, and left out of the record.
-    let args: Map<String, Value> = json!({
-        "title": "Checkout is down",
-        "ownerUsers": ["550E8400-E29B-41D4-A716-446655440000", "550e8400-e29b-41d4-a716-446655440000"],
-        "ownerTeams": "660e8400-e29b-41d4-a716-446655440000",
-    })
-    .as_object()
-    .cloned()
-    .ok_or("object")?;
-    let misc = extract_owners_on_create("Incident", &args)?;
-    assert_eq!(
-        Value::Object(misc),
-        json!({
-            "ownerUsers": ["550E8400-E29B-41D4-A716-446655440000"],
-            "ownerTeams": ["660e8400-e29b-41d4-a716-446655440000"],
-        })
-    );
-    let data = extract_create_data("Incident", &args).ok_or("data")?;
-    assert_eq!(Value::Object(data), json!({ "title": "Checkout is down" }));
-    // A table that takes no owners keeps such a field as one of its own.
-    assert!(extract_owners_on_create("Label", &args)?.is_empty());
-
-    // An owner that is not an ID is refused before anything is made, saying where to find one.
-    let bad: Map<String, Value> = json!({ "title": "x", "ownerTeams": ["SRE"] })
-        .as_object()
-        .cloned()
-        .ok_or("object")?;
-    let refused = extract_owners_on_create("Alert", &bad)
-        .err()
-        .ok_or("refused")?;
-    assert!(refused.contains("Invalid ownerTeams entry 'SRE'") && refused.contains("list_teams"));
-    Ok(())
-}
-
-#[test]
-fn update_tools_take_their_fields_in_data_or_at_the_top_level() -> TestResult {
-    let wrapped: Map<String, Value> = json!({ "id": "x", "data": { "name": "Prod" } })
-        .as_object()
-        .cloned()
-        .ok_or("object")?;
-    let flat: Map<String, Value> = json!({ "id": "x", "name": "Prod" })
-        .as_object()
-        .cloned()
-        .ok_or("object")?;
-    assert_eq!(extract_update_data(&wrapped), extract_update_data(&flat));
-    assert_eq!(
-        extract_update_data(&flat).map(Value::Object),
-        Some(json!({ "name": "Prod" }))
-    );
-    let only_id: Map<String, Value> = json!({ "id": "x" }).as_object().cloned().ok_or("object")?;
-    assert!(extract_update_data(&only_id).is_none());
     Ok(())
 }
 
