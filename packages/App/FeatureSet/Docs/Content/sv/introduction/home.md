@@ -202,7 +202,7 @@ Tryck på `?` var som helst i instrumentpanelen för att se alla kortkommandon, 
 
 ### Gå till en produkt
 
-Tryck på `g` och sedan en bokstav för att gå direkt till en produkt. Tryck på bokstaven inom en och en halv sekund efter `g`.
+Tryck på `g` och sedan en bokstav för att gå direkt till en produkt. Tryck på bokstaven inom 1,5 sekunder efter `g`.
 
 | Tangenter | Går till |
 | --- | --- |

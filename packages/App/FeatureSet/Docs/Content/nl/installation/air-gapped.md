@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-De verbindingen die overblijven, staan onder [Wat nog naar buiten gaat](#wat-nog-naar-buiten-gaat). Hun instellingen staan ook in `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` voor het aanmelden bij MCP, en `CLAMAV_HOST` voor een eigen ClamAV-daemon.
+De verbindingen die overblijven, staan onder [Wat nog naar buiten gaat](#wat-nog-naar-buiten-gaat). Hun instellingen staan ook in `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` voor het aanmelden bij MCP, en `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` of `CLAMAV_HOST` voor ClamAV.
 
 ### Bijwerken vanuit een bundel
 

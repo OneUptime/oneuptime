@@ -90,7 +90,7 @@ Ejerforslagene gemmer det samme som Forklar med AI: Deres kalds rækker nævner 
 **Datasikkerhed → Indstillinger → OneUptime AI** viser alt dette for dit projekt:
 
 - **Hvad OneUptime AI ser**: hver funktion, hvad den sender og aldrig sender, hvad der starter den, den model, den kører på, og hvad der gemmes af den. Modellen nævnes for alle, der må læse projektets LLM-udbydere.
-- **Vis et eksempel**: det præcise input, som **Forklar med AI** ville sende for dit mest risikable åbne problem, sådan som den ville sende det, med det, som **Ret med AI** ville bede om. Dit projekts AI-kontekst, som kommer først, vises med sin længde. Den viser kun et problem, som du må læse.
+- **Vis et eksempel**: det præcise input, som OneUptime AI's analyse ville sende for dit mest risikable åbne problem, på dit projekts sprog, sådan som den ville sende det, med det, som **Ret med AI** ville bede om. Dit projekts AI-kontekst, som kommer først, vises med sin længde. Den viser kun et problem, som du må læse.
 
 **Projektindstillinger → AI → LLM-udbydere** linker til den, for dem, der vælger modellen.
 
@@ -98,7 +98,7 @@ Ejerforslagene gemmer det samme som Forklar med AI: Deres kalds rækker nævner 
 
 Hver AI-funktion i Datasikkerhed kører på den model, dit projekt valgte:
 
-- **Forklar med AI**, feltforslagene og vurderingerne af fund kører på den udbyder, en AI-regel vælger til opgaven, ellers på dit projekts standard-LLM-udbyder, ellers på serverens egen.
+- Analysen, feltforslagene og vurderingerne af fund kører på den udbyder, en AI-regel vælger til opgaven, ellers på dit projekts standard-LLM-udbyder, ellers på serverens egen.
 - Datatyperne fundet i dine datalagre, **Beskriv det** og **Regler ud fra en sætning** kører på dit projekts standard-LLM-udbyder, ellers på serverens egen.
 - Kodeagenten i **Ret med AI** kører på den udbyder, en AI-regel vælger, ellers på en af dit projekts egne udbydere, ellers på serverens egen. Det gør kodeagenten, der retter en tjenestes telemetrilæk, også.
 - **Spørg AI** kører på den udbyder, der er valgt i chatten, ellers på dit projekts standard.
@@ -127,7 +127,7 @@ I dit projekt tæller **Vurderinger bekræftet** under **Projektindstillinger �
 ## Næste trin
 
 :::cards
-- [Datasikkerhedsintegrationer](/docs/data-security/integrations): Hvad Forklar med AI og Ret med AI gør på et problem.
+- [Datasikkerhedsintegrationer](/docs/data-security/integrations): Hvad OneUptime AI's analyse og Ret med AI gør på et problem.
 - [LLM-udbydere](/docs/ai/llm-provider): Tilføj din egen model, også en selvhostet.
 - [Følsomme datatyper](/docs/data-security/data-types): Hvordan der foreslås noget for de felter, ingen detektor kunne placere, og hvordan fund vurderes.
 - [Datasikkerhedskontroller og problemer](/docs/data-security/checks-and-issues): Hvad hvert problem betyder, og hvordan du retter det.

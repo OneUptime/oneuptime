@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-जो कनेक्शन बचे रहते हैं, वे [जो अब भी बाहर कनेक्ट होता है](#जो-अब-भी-बाहर-कनेक्ट-होता-है) के अंतर्गत हैं। उनकी सेटिंग्स भी `config.env` में हैं: MCP साइन-इन के लिए `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`, और आपके अपने ClamAV डेमन के लिए `CLAMAV_HOST`।
+जो कनेक्शन बचे रहते हैं, वे [जो अब भी बाहर कनेक्ट होता है](#जो-अब-भी-बाहर-कनेक्ट-होता-है) के अंतर्गत हैं। उनकी सेटिंग्स भी `config.env` में हैं: MCP साइन-इन के लिए `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`, और ClamAV के लिए `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` या `CLAMAV_HOST`।
 
 ### बंडल से अपडेट करें
 

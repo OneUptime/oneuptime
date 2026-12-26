@@ -202,7 +202,7 @@ Pressione `?` em qualquer lugar do painel para ver todos os atalhos, ou abra **A
 
 ### Ir a um produto
 
-Pressione `g` e depois uma letra para ir direto a um produto. Pressione a letra em até um segundo e meio depois de `g`.
+Pressione `g` e depois uma letra para ir direto a um produto. Pressione a letra em até 1,5 segundo depois de `g`.
 
 | Teclas | Vai para |
 | --- | --- |

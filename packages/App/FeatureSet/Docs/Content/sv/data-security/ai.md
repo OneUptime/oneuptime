@@ -90,7 +90,7 @@ När ett anrop misslyckas sparar Förklara med AI och fältförslagen inte ett o
 **Datasäkerhet → Inställningar → OneUptime AI** visar allt detta för ditt projekt:
 
 - **Vad OneUptime AI ser**: varje funktion, vad den skickar och aldrig skickar, vad som startar den, modellen som den körs på och vad som sparas av den. Modellen nämns för alla som får läsa projektets LLM-leverantörer.
-- **Visa ett exempel**: den exakta indata som **Förklara med AI** skulle skicka för ditt mest riskfyllda öppna problem, så som den skulle skicka den, med det som **Åtgärda med AI** skulle be om. Ditt projekts AI-kontext, som kommer först, visas med sin längd. Den visar bara ett problem som du får läsa.
+- **Visa ett exempel**: den exakta indata som OneUptime AI:s analys skulle skicka för ditt mest riskfyllda öppna problem, på ditt projekts språk och så som den skulle skicka den, med det som **Åtgärda med AI** skulle be om. Ditt projekts AI-kontext, som kommer först, visas med sin längd. Den visar bara ett problem som du får läsa.
 
 **Projektinställningar → AI → LLM-leverantörer** länkar hit, för dem som väljer modellen.
 
@@ -98,7 +98,7 @@ När ett anrop misslyckas sparar Förklara med AI och fältförslagen inte ett o
 
 Varje AI-funktion i Datasäkerhet körs på den modell som ditt projekt valde:
 
-- **Förklara med AI**, fältförslagen och bedömningarna av fynd körs på den leverantör som en AI-regel väljer för arbetet, annars på ditt projekts standard-LLM-leverantör, annars på serverns egen.
+- Analysen, fältförslagen och bedömningarna av fynd körs på den leverantör som en AI-regel väljer för arbetet, annars på ditt projekts standard-LLM-leverantör, annars på serverns egen.
 - Datatyperna som hittats i dina datalager, **Beskriv** och **Regler utifrån en mening** körs på projektets standard-LLM-leverantör, annars på serverns egen.
 - Kodagenten i **Åtgärda med AI** körs på den leverantör som en AI-regel väljer, annars på en av ditt projekts egna leverantörer, annars på serverns egen. Det gör även kodagenten som åtgärdar en tjänsts telemetriläckor.
 - **Fråga AI** körs på den leverantör som valts i chatten, annars på ditt projekts standard.
@@ -127,7 +127,7 @@ I ditt projekt räknar **Bedömningar som stämde** under **Projektinställninga
 ## Nästa steg
 
 :::cards
-- [Integrationer för Datasäkerhet](/docs/data-security/integrations): Vad Förklara med AI och Åtgärda med AI gör på ett problem.
+- [Integrationer för Datasäkerhet](/docs/data-security/integrations): Vad OneUptime AI:s analys och Åtgärda med AI gör på ett problem.
 - [LLM-leverantörer](/docs/ai/llm-provider): Lägg till din egen modell, även en självhostad.
 - [Känsliga datatyper](/docs/data-security/data-types): Hur fälten som ingen detektor kunde placera föreslås, och hur fynd bedöms.
 - [Kontroller och problem i Datasäkerhet](/docs/data-security/checks-and-issues): Vad varje problem betyder, och hur du åtgärdar det.

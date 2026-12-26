@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-اتصال‌هایی که باقی می‌مانند همان‌هایی هستند که در [آنچه هنوز به بیرون وصل می‌شود](#آنچه-هنوز-به-بیرون-وصل-میشود) آمده‌اند. تنظیمات آن‌ها هم در `config.env` است: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` برای ورود MCP، و `CLAMAV_HOST` برای دیمن ClamAV خودتان.
+اتصال‌هایی که باقی می‌مانند همان‌هایی هستند که در [آنچه هنوز به بیرون وصل می‌شود](#آنچه-هنوز-به-بیرون-وصل-میشود) آمده‌اند. تنظیمات آن‌ها هم در `config.env` است: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` برای ورود MCP، و `CLAMAV_PRIVATE_MIRROR`، `CLAMAV_DISABLE_FRESHCLAM=true` یا `CLAMAV_HOST` برای ClamAV.
 
 ### به‌روزرسانی از یک بسته
 

@@ -78,7 +78,7 @@ Otros nombres: **Episodio de incidente**, **Episodio de alerta**. Consulta [Epis
 
 Decide a quién se avisa sobre un incidente, una alerta o un episodio, y quién va después si nadie lo reconoce. Sus niveles son reglas de escalado.
 
-Otros nombres: **Guardia**, `OnCallDutyPolicy`. Consulta [Políticas de guardia](/docs/on-call/policies).
+Otros nombres: **Guardia**, **On-Call Duty Policy**, **De guardia**, `OnCallDutyPolicy`. Consulta [Políticas de guardia](/docs/on-call/policies).
 
 ### Regla de escalado
 
@@ -312,7 +312,7 @@ Consulta [Explorador de trazas](/docs/telemetry/traces-explorer#trazas-y-spans).
 
 Cómo gasta tu aplicación el tiempo de CPU y la memoria, función por función, enviado por un perfilador que envía los datos a la API compatible con Pyroscope de OneUptime.
 
-Otros nombres: **Perfiles de rendimiento**, **Perfilado continuo**. Consulta [Perfiles](/docs/telemetry/profiles).
+Otros nombres: **Perfiles de rendimiento**, **Perfilador**, **Perfilado continuo**. Consulta [Perfiles](/docs/telemetry/profiles).
 
 ### IA / LLM
 

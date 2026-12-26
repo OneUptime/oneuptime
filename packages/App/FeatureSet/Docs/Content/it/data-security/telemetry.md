@@ -100,7 +100,7 @@ Fai clic su **Ripulisci**. Una finestra di dialogo dice cosa farebbe la regola p
 
 ### Correggi anche il codice
 
-La regola nasconde i nuovi dati prima che vengano conservati. I dati già conservati restano fino alla fine della loro conservazione, quindi correggi il codice che li scrive: il risultato indica il servizio e l'attributo. **Correggi con l'IA** sul problema apre una sola pull request per tutte le fughe del servizio: vedi [Correggerlo nel codice](#correggerlo-nel-codice).
+La regola nasconde i nuovi dati prima che vengano conservati. I dati già conservati restano fino alla fine della loro conservazione, quindi correggi il codice che li scrive: il risultato indica il servizio e l'attributo, e nella pagina del problema **Mostra i record in cui sono stati visti** mostra le righe di log, gli span, le eccezioni, le sessioni o i punti dati delle metriche in cui è stato trovato, con i dati evidenziati in ciascuno (vedi [Dove sono stati trovati i dati di un problema di telemetria](/docs/data-security/checks-and-issues#dove-sono-stati-trovati-i-dati-di-un-problema-di-telemetria)). **Correggi con l'IA** sul problema apre una sola pull request per tutte le fughe del servizio: vedi [Correggerlo nel codice](#correggerlo-nel-codice).
 :::
 
 La regola prende il nome da ciò che nasconde, come «Data Security: Email address in log attributes of checkout», o «Data Security: Password or secret in db.password of checkout» per una regola che indica il suo attributo, ed è elencata con le altre tue regole di pulizia (vedi [Filtri di scarto e regole di pulizia](/docs/telemetry/drop-filters-and-scrub-rules#mascherare-i-dati-sensibili)). È la regola più ristretta che nasconde i dati del risultato, la prima di queste che si adatta:

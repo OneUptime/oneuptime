@@ -78,7 +78,7 @@ Também chamado: **Episódio de incidentes**, **Episódio de alertas**. Veja [Ep
 
 Decide quem é acionado sobre um incidente, um alerta ou um episódio, e quem vem a seguir se ninguém confirmar. Seus níveis são regras de escalonamento.
 
-Também chamado: **Plantão**, **On-Call Duty Policy**, `OnCallDutyPolicy`. Veja [Políticas de plantão](/docs/on-call/policies).
+Também chamado: **Plantão**, **On-Call Duty Policy**, **De plantão**, `OnCallDutyPolicy`. Veja [Políticas de plantão](/docs/on-call/policies).
 
 ### Regra de escalonamento
 
@@ -312,7 +312,7 @@ Veja [Explorador de traços](/docs/telemetry/traces-explorer#traços-e-spans).
 
 Como o seu aplicativo gasta tempo de CPU e memória, função por função, enviados por um profiler que envia dados para a API compatível com Pyroscope do OneUptime.
 
-Também chamado: **Perfis de desempenho**, **Profiling contínuo**. Veja [Perfis](/docs/telemetry/profiles).
+Também chamado: **Perfis de desempenho**, **Profiler**, **Profiling contínuo**. Veja [Perfis](/docs/telemetry/profiles).
 
 ### IA / LLM
 

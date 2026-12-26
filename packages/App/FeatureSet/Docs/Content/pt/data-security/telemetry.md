@@ -100,7 +100,7 @@ Clique em **Limpar**. Uma caixa de diálogo diz o que a regra faria antes de qua
 
 ### Corrija o código também
 
-A regra oculta os dados novos antes que sejam armazenados. Os dados já armazenados ficam até o fim da retenção, então corrija o código que os grava: a descoberta nomeia o serviço e o atributo. **Corrigir com IA** no problema abre um só pull request para todos os vazamentos do serviço: veja [Corrigir no código](#corrigir-no-código).
+A regra oculta os dados novos antes que sejam armazenados. Os dados já armazenados ficam até o fim da retenção, então corrija o código que os grava: a descoberta nomeia o serviço e o atributo, e na página do problema **Mostrar as entradas em que foram vistos** mostra as linhas de log, os spans, as exceções, as sessões ou os pontos de dados de métricas em que foi encontrada, com os dados destacados em cada um (veja [Onde os dados de um problema de telemetria foram encontrados](/docs/data-security/checks-and-issues#onde-os-dados-de-um-problema-de-telemetria-foram-encontrados)). **Corrigir com IA** no problema abre um só pull request para todos os vazamentos do serviço: veja [Corrigir no código](#corrigir-no-código).
 :::
 
 A regra recebe o nome do que oculta, como "Data Security: Email address in log attributes of checkout", ou "Data Security: Password or secret in db.password of checkout" para uma regra que nomeia o seu atributo, e aparece junto com as suas outras regras de limpeza (veja [Filtros de descarte e regras de limpeza](/docs/telemetry/drop-filters-and-scrub-rules#mascarar-dados-sensíveis)). É a regra mais estreita que oculta os dados da descoberta, a primeira destas que serve:

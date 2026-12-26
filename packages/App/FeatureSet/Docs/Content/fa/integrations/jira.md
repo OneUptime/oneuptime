@@ -42,13 +42,13 @@ flowchart TB
 
 | قالب | کاری که می‌کند | آنچه می‌پرسد |
 | --- | --- | --- |
-| **از OneUptime به Jira** | | |
+| **OneUptime → Jira** | | |
 | Create a Jira issue when an incident is declared | برای هر حادثه تازه یک issue ثبت می‌کند و شناسه حادثه را به صورت برچسب روی آن می‌گذارد. حادثه‌هایی که از Jira اعلام شده‌اند، و حادثه‌های خصوصی، نادیده گرفته می‌شوند. | نشانی API، توکن API، کلید پروژه، نوع issue، نشانی OneUptime |
 | Move the Jira issue when the incident is acknowledged or resolved | issue وصل‌شده را به جلو می‌برد: با تأیید حادثه به یک وضعیت In Progress، و با رفع آن به یک وضعیت Done. هرگز آن را به عقب برنمی‌گرداند. | نشانی API، توکن API |
 | Copy incident private notes to the Jira issue | هر یادداشت خصوصی تازه را به صورت نظر روی issue وصل‌شده می‌فرستد — در Jira Service Management یک نظر داخلی. | نشانی API، توکن API |
 | Copy incident public notes to the Jira issue | هر یادداشت عمومی تازه را به صورت نظر روی issue وصل‌شده می‌فرستد. | نشانی API، توکن API |
 | Comment on the Jira issue when the incident is edited | وقتی عنوان، شدت، توضیحات، علت ریشه‌ای یا یادداشت‌های رفع حادثه تغییر کنند، وضعیت کنونی حادثه را می‌فرستد — در Jira Service Management یک نظر داخلی. | نشانی API، توکن API |
-| **از Jira به OneUptime** | | |
+| **Jira → OneUptime** | | |
 | Declare an incident when a Jira issue is created | برای هر issue تازه یک حادثه اعلام می‌کند که از صفحه‌های وضعیت شما دور نگه داشته می‌شود، با شدتی که از اولویت issue انتخاب شده، سپس برای وصل کردن این دو روی issue برچسب می‌گذارد. | نشانی سایت، نشانی API، توکن API، و یک وب‌هوک Jira برای **Issue created** |
 | Acknowledge or resolve the incident when its Jira issue moves | وقتی issue وصل‌شده به یک وضعیت In Progress برود حادثه را تأیید می‌کند، و وقتی به یک وضعیت Done برود آن را رفع می‌کند. | یک وب‌هوک Jira برای **Issue updated** |
 | Add Jira comments to the incident as private notes | هر نظر روی یک issue وصل‌شده را به صورت یادداشت خصوصی روی حادثه کپی می‌کند. | نشانی سایت، نشانی API، توکن API، و یک وب‌هوک Jira برای **Comment created** |
@@ -60,12 +60,12 @@ flowchart TB
 
 | قالب | کاری که می‌کند | آنچه می‌پرسد |
 | --- | --- | --- |
-| **از OneUptime به Jira** | | |
+| **OneUptime → Jira** | | |
 | Create a Jira issue when an alert is created | برای هر هشدار تازه یک issue ثبت می‌کند، از جمله هر هشداری که یک مانیتور برمی‌انگیزد، و شناسه هشدار را به صورت برچسب روی آن می‌گذارد. هشدارهایی که از Jira ساخته شده‌اند، و هشدارهای خصوصی، نادیده گرفته می‌شوند. | نشانی API، توکن API، کلید پروژه، نوع issue، نشانی OneUptime |
 | Move the Jira issue when the alert is acknowledged or resolved | issue وصل‌شده را به جلو می‌برد: با تأیید هشدار به یک وضعیت In Progress، و با رفع آن به یک وضعیت Done. هرگز آن را به عقب برنمی‌گرداند. | نشانی API، توکن API |
 | Copy alert private notes to the Jira issue | هر یادداشت خصوصی تازه را به صورت نظر روی issue وصل‌شده می‌فرستد — در Jira Service Management یک نظر داخلی. | نشانی API، توکن API |
 | Comment on the Jira issue when the alert is edited | وقتی عنوان، شدت، توضیحات، علت ریشه‌ای یا یادداشت‌های رفع هشدار تغییر کنند، وضعیت کنونی هشدار را می‌فرستد — در Jira Service Management یک نظر داخلی. | نشانی API، توکن API |
-| **از Jira به OneUptime** | | |
+| **Jira → OneUptime** | | |
 | Create an alert when a Jira issue is created | برای هر issue تازه یک هشدار می‌سازد، با شدتی که از اولویت issue انتخاب شده، سپس برای وصل کردن این دو روی issue برچسب می‌گذارد. | نشانی سایت، نشانی API، توکن API، و یک وب‌هوک Jira برای **Issue created** |
 | Acknowledge or resolve the alert when its Jira issue moves | وقتی issue وصل‌شده به یک وضعیت In Progress برود هشدار را تأیید می‌کند، و وقتی به یک وضعیت Done برود آن را رفع می‌کند. | یک وب‌هوک Jira برای **Issue updated** |
 | Add Jira comments to the alert as private notes | هر نظر روی یک issue وصل‌شده را به صورت یادداشت خصوصی روی هشدار کپی می‌کند. | نشانی سایت، نشانی API، توکن API، و یک وب‌هوک Jira برای **Comment created** |

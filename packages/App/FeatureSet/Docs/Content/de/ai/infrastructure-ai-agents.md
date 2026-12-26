@@ -427,7 +427,7 @@ Im Agenten gibt es kein `openstack`-Binary. Jede Änderung ist der eine Aufruf a
 
 Die Karte der Korrektur sagt, wie viele Instanzen und Projekte eine Änderung berührt und welche, so wie der Agent sie gelesen hat: `openstack dry-run <change>` ist dieser Lesezugriff, und eine Untersuchung kann ihn ebenfalls ausführen. Eine Evakuierung, die der Agent nicht vollständig lesen kann, wird nicht vorgeschlagen. Jede Korrektur ist ein Änderungsereignis im Feed jedes Teils, den sie berührt hat, und in dem der Cloud, mit dem Namen dessen, der sie genehmigt hat. Ein kaltes `server migrate` lässt die Instanz in `VERIFY_RESIZE`, bis ein Mensch es bestätigt, was OneUptime AI nie tut.
 
-Korrekturen sind hier ausgeschaltet, bis Sie sich zweimal dafür entscheiden, anders als bei anderen Ressourcen: `ONEUPTIME_AI_ALLOW_WRITES=true` allein lässt **Was die KI tun darf** auf **Aus** und braucht die Anmeldedaten für Änderungen, bevor es überhaupt etwas tut. [Die Anleitung zum OpenStack-Agenten](/docs/telemetry/openstack#die-credential-für-änderungen) beschreibt, wie Sie diese Anmeldedaten mit den geringsten nötigen Rechten erstellen, für jede Art, eine Cloud bereitzustellen.
+Korrekturen sind hier ausgeschaltet, bis Sie sich zweimal dafür entscheiden, anders als bei anderen Ressourcen: `ONEUPTIME_AI_ALLOW_WRITES=true` allein lässt **Was die KI tun darf** auf Aus und braucht die Anmeldedaten für Änderungen, bevor es überhaupt etwas tut. [Die Anleitung zum OpenStack-Agenten](/docs/telemetry/openstack#die-credential-für-änderungen) beschreibt, wie Sie diese Anmeldedaten mit den geringsten nötigen Rechten erstellen, für jede Art, eine Cloud bereitzustellen.
 
 ### Korrekturen auf XCP-ng-Pools
 

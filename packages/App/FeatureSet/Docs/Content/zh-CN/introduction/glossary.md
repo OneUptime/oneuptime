@@ -78,7 +78,7 @@ OneUptime 使用的每个词，都用一两句话解释，并附上它的其他�
 
 决定针对事件、警报或片段呼叫谁，以及没人确认时下一个呼叫谁。它的各个级别就是升级规则。
 
-也称为：**值班**、**On-Call Duty Policy**、`OnCallDutyPolicy`。参见 [值班策略](/docs/on-call/policies)。
+也称为：**值班**、**On-Call Duty Policy**、**值班中**、`OnCallDutyPolicy`。参见 [值班策略](/docs/on-call/policies)。
 
 ### 升级规则
 
@@ -312,7 +312,7 @@ OneUptime 的 SIEM：来自你的日志、安全工具以及你发送的其他�
 
 你的应用如何逐个函数地消耗 CPU 时间和内存，由向 OneUptime 的 Pyroscope 兼容 API 推送数据的性能分析器发送。
 
-也称为：**性能配置文件**、**持续性能分析**。参见 [性能剖析](/docs/telemetry/profiles)。
+也称为：**性能配置文件**、**性能分析器**、**持续性能分析**。参见 [性能剖析](/docs/telemetry/profiles)。
 
 ### AI / LLM
 

@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Las conexiones que quedan son las de [Lo que aún sale de la red](#lo-que-aún-sale-de-la-red). Sus ajustes también están en `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` para el inicio de sesión de MCP, y `CLAMAV_HOST` para un daemon de ClamAV propio.
+Las conexiones que quedan son las de [Lo que aún sale de la red](#lo-que-aún-sale-de-la-red). Sus ajustes también están en `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` para el inicio de sesión de MCP, y `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` o `CLAMAV_HOST` para ClamAV.
 
 ### Actualizar desde un paquete
 

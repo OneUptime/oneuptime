@@ -353,7 +353,7 @@ CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-Docker Compose에서는 PostgreSQL 15를 쓰세요. `npm run backup`은 PostgreSQL 15의 `pg_dump`로 덤프하는데, 이것은 더 새로운 서버를 덤프할 수 없습니다.
+Docker Compose에서는 설치가 실행하는 메이저 버전, 즉 `config.env`의 `POSTGRES_VERSION`(새 설치에서는 17, 설정하지 않으면 15)을 쓰세요. `npm run backup`은 그 버전의 `pg_dump`로 덤프하는데, 이것은 더 새로운 서버를 덤프할 수 없습니다.
 
 ### OneUptime을 멈추고 PostgreSQL 백업하기
 

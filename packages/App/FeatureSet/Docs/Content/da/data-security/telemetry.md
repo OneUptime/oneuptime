@@ -100,7 +100,7 @@ Klik på **Rens**. En dialog siger, hvad reglen ville gøre, før noget oprettes
 
 ### Ret også koden
 
-Reglen skjuler nye data, før de gemmes. Data, der allerede er gemt, bliver liggende, indtil deres opbevaring udløber, så ret den kode, der skriver dem: fundet nævner tjenesten og attributten. **Ret med AI** på problemet åbner én pull request for hvert af tjenestens læk: se [Ret det i koden](#ret-det-i-koden).
+Reglen skjuler nye data, før de gemmes. Data, der allerede er gemt, bliver liggende, indtil deres opbevaring udløber, så ret den kode, der skriver dem: fundet nævner tjenesten og attributten, og på problemets side viser **Vis de poster, de blev set i** de loglinjer, spans, undtagelser, sessioner eller metrikdatapunkter, det blev fundet i, med dataene fremhævet i hver (se [Hvor dataene i et telemetriproblem blev fundet](/docs/data-security/checks-and-issues#hvor-dataene-i-et-telemetriproblem-blev-fundet)). **Ret med AI** på problemet åbner én pull request for hvert af tjenestens læk: se [Ret det i koden](#ret-det-i-koden).
 :::
 
 Reglen er opkaldt efter det, den skjuler, f.eks. "Data Security: Email address in log attributes of checkout", eller "Data Security: Password or secret in db.password of checkout" for en regel, der navngiver sin attribut, og står sammen med dine andre rensningsregler (se [Drop-filtre og rensningsregler](/docs/telemetry/drop-filters-and-scrub-rules#rens-følsomme-data)). Den er den smalleste regel, der skjuler fundets data, den første af disse, der passer:

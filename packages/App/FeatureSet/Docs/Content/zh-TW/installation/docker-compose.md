@@ -1364,7 +1364,7 @@ MQTT_INGEST_ENABLED=false
 
 ClickHouse 會拒絕會使其超出上限的查詢，已滿的 Valkey 會拒絕寫入，遙測的傳送端會重試這些寫入。18.8.0 之前的 `config.env` 可能仍保留著 `npm start` 寫入的 Node.js 堆積，例如 `APP_NODE_MAX_HEAP_MB`：由於已沒有任何元件讀取它們，`npm start` 會清空仍是其寫入值的每一項，而你自己設定的值，伺服器會指名提示。
 
-使用擴展覆寫設定時，`npm start` 會在每台伺服器上（包括 16 GB 以上的伺服器）計算這些上限，並為覆寫設定中 `worker`、`critical-worker` 和 `telemetry-writer` 服務的每個副本保留一份記憶體。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（空白時為 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 則使用 1 GB 的共用緩衝區。因此各服務的份額較小，而 ClickHouse 取用記憶體 85% 中剩下的部分。任何服務保留的記憶體都不會超過 8096 MB。
+使用擴展覆寫設定時，`npm start` 會在每台伺服器上（包括 16 GB 以上的伺服器）計算這些上限，並為覆寫設定中 `worker`、`critical-worker` 和 `telemetry-writer` 服務的每個副本保留一份記憶體。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（空白時為 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 則使用 1 GB 的共用緩衝區。只有當 `COMPOSE_PROFILES` 指定了設定檔（任何一個）時，覆寫設定才會啟動這個 Valkey：只使用覆寫設定時，`npm start` 不計入 Valkey，並把這 4 GB 留給 ClickHouse。因此各服務的份額較小，而 ClickHouse 取用記憶體 85% 中剩下的部分。任何服務保留的記憶體都不會超過 8096 MB。
 
 | 設定 | 限制的對象 | 占記憶體的比例 | 至少 |
 | --- | --- | --- | --- |

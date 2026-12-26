@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Les connexions qui restent sont celles de [Ce qui se connecte encore vers l'extérieur](#ce-qui-se-connecte-encore-vers-lextérieur). Leurs paramètres sont aussi dans `config.env` : `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` pour la connexion MCP, et `CLAMAV_HOST` pour votre propre démon ClamAV.
+Les connexions qui restent sont celles de [Ce qui se connecte encore vers l'extérieur](#ce-qui-se-connecte-encore-vers-lextérieur). Leurs paramètres sont aussi dans `config.env` : `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` pour la connexion MCP, et `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` ou `CLAMAV_HOST` pour ClamAV.
 
 ### Mettre à jour depuis un bundle
 

@@ -90,7 +90,7 @@ Eierforslagene tar vare på det samme som Forklar med AI: Radene for kallene der
 **Datasikkerhet → Innstillinger → OneUptime AI** viser alt dette for prosjektet ditt:
 
 - **Hva OneUptime AI ser**: hver funksjon, hva den sender og aldri sender, hva som starter den, modellen den kjører på, og hva som lagres av den. Modellen nevnes for alle som har lov til å lese prosjektets LLM-leverandører.
-- **Vis et eksempel**: de nøyaktige inndataene **Forklar med AI** ville sendt for det mest risikable åpne problemet ditt, slik den ville sendt dem, med det **Fiks med AI** ville bedt om. Prosjektets AI-kontekst, som kommer først, vises med lengden sin. Den viser bare et problem du har lov til å lese.
+- **Vis et eksempel**: de nøyaktige inndataene analysen til OneUptime AI ville sendt for det mest risikable åpne problemet ditt, på prosjektets språk, slik den ville sendt dem, med det **Fiks med AI** ville bedt om. Prosjektets AI-kontekst, som kommer først, vises med lengden sin. Den viser bare et problem du har lov til å lese.
 
 **Prosjektinnstillinger → KI → LLM-leverandører** lenker til den, for dem som velger modellen.
 
@@ -98,7 +98,7 @@ Eierforslagene tar vare på det samme som Forklar med AI: Radene for kallene der
 
 Hver AI-funksjon i Datasikkerhet kjører på modellen prosjektet ditt valgte:
 
-- **Forklar med AI**, feltforslagene og vurderingene av funn kjører på leverandøren en AI-regel velger for jobben, ellers på prosjektets standard-LLM-leverandør, ellers på serverens egen.
+- Analysen, feltforslagene og vurderingene av funn kjører på leverandøren en AI-regel velger for jobben, ellers på prosjektets standard-LLM-leverandør, ellers på serverens egen.
 - Datatypene funnet i datalagrene dine, **Beskriv det** og **Regler fra en setning** kjører på prosjektets standard LLM-leverandør, ellers på serverens egen.
 - Kodeagenten i **Fiks med AI** kjører på leverandøren en AI-regel velger, ellers på en av prosjektets egne leverandører, ellers på serverens egen. Det gjør også kodeagenten som fikser en tjenestes telemetrilekkasjer.
 - **Spør AI** kjører på leverandøren som er valgt i chatten, ellers på prosjektets standard.
@@ -127,7 +127,7 @@ I prosjektet ditt teller **Vurderinger bekreftet** under **Prosjektinnstillinger
 ## Neste steg
 
 :::cards
-- [Integrasjoner for Datasikkerhet](/docs/data-security/integrations): Hva Forklar med AI og Fiks med AI gjør på et problem.
+- [Integrasjoner for Datasikkerhet](/docs/data-security/integrations): Hva analysen fra OneUptime AI og Fiks med AI gjør på et problem.
 - [LLM-leverandører](/docs/ai/llm-provider): Legg til din egen modell, også en selvhostet.
 - [Sensitive datatyper](/docs/data-security/data-types): Hvordan felt som ingen detektor kunne plassere, får forslag, og hvordan funn vurderes.
 - [Kontroller og problemer i Datasikkerhet](/docs/data-security/checks-and-issues): Hva hvert problem betyr, og hvordan du fikser det.

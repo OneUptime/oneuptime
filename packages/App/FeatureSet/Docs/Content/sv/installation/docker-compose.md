@@ -1364,7 +1364,7 @@ På en server där Docker har mindre än 16 GB minne ger `npm start` ClickHouse,
 
 ClickHouse avvisar en fråga som skulle ta mer än dess gräns, och en full Valkey avvisar skrivningar, som avsändarna av telemetri försöker igen. En `config.env` från före 18.8.0 kan fortfarande innehålla de Node.js-heapar som `npm start` skrev, som `APP_NODE_MAX_HEAP_MB`: `npm start` tömmer var och en som fortfarande har värdet den skrev, eftersom inget läser dem längre, och servern nämner en som du har satt själv.
 
-Med skalningsöverlägget dimensionerar `npm start` gränserna på varje server, även med 16 GB eller mer, och håller undan en andel åt varje replik av överläggets tjänster `worker`, `critical-worker` och `telemetry-writer`. Dess Valkey tar `SCALE_VALKEY_MAX_MEMORY`, 4 GB när den är tom, i stället för `VALKEY_MAX_MEMORY`, och PostgreSQL 1 GB delade buffertar. Därför är tjänsternas andelar mindre, och ClickHouse tar det som är kvar av 85 % av minnet. Ingen tjänst får mer än 8096 MB undanhållet.
+Med skalningsöverlägget dimensionerar `npm start` gränserna på varje server, även med 16 GB eller mer, och håller undan en andel åt varje replik av överläggets tjänster `worker`, `critical-worker` och `telemetry-writer`. Dess Valkey tar `SCALE_VALKEY_MAX_MEMORY`, 4 GB när den är tom, i stället för `VALKEY_MAX_MEMORY`, och PostgreSQL 1 GB delade buffertar. Överlägget startar den Valkey-tjänsten bara när `COMPOSE_PROFILES` anger en profil, vilken som helst: med bara överlägget räknar `npm start` inte med någon och lämnar de 4 GB åt ClickHouse. Därför är tjänsternas andelar mindre, och ClickHouse tar det som är kvar av 85 % av minnet. Ingen tjänst får mer än 8096 MB undanhållet.
 
 | Inställning | Vad den begränsar | Andel av minnet | Minst |
 | --- | --- | --- | --- |

@@ -219,7 +219,7 @@ volumes:
 curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
-رابط وب Unraid پورت‌های ۸۰ و ۴۴۳ را در اختیار دارد؛ بنابراین در زبانهٔ ENV پورت‌های دیگری برای OneUptime تعیین کنید و `HOST` را روی نشانی و پورت Unraid بگذارید (یا پراکسی معکوس خود را با `HOST=oneuptime.example.com`، `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2` جلو آن قرار دهید):
+رابط وب Unraid (WebGUI) پورت‌های ۸۰ و ۴۴۳ را در اختیار دارد؛ بنابراین در زبانهٔ ENV پورت‌های دیگری برای OneUptime تعیین کنید و `HOST` را روی نشانی و پورت Unraid بگذارید (یا پراکسی معکوس خود را با `HOST=oneuptime.example.com`، `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2` جلو آن قرار دهید):
 
 ```ini title=".env"
 HOST=192.168.1.50:8080
@@ -1364,7 +1364,7 @@ MQTT_INGEST_ENABLED=false
 
 ClickHouse پرس‌وجویی را که آن را از محدودیتش فراتر ببرد رد می‌کند، و Valkey پر نوشتن‌ها را رد می‌کند که فرستندگان تله‌متری دوباره امتحانشان می‌کنند. یک `config.env` از پیش از نسخهٔ 18.8.0 ممکن است هنوز هیپ‌های Node.js را که `npm start` نوشته بود داشته باشد، مانند `APP_NODE_MAX_HEAP_MB`: `npm start` هر کدام را که هنوز همان مقداری است که خودش نوشته بود خالی می‌کند، چون دیگر چیزی آن‌ها را نمی‌خواند، و سرور تنظیمی را که خودتان گذاشته‌اید نام می‌برد.
 
-با هم‌پوشان مقیاس، `npm start` محدودیت‌ها را روی هر سروری، ۱۶ GB یا بیشتر هم، محاسبه می‌کند، و برای هر رونوشت سرویس‌های `worker`، `critical-worker` و `telemetry-writer` این هم‌پوشان سهمی کنار می‌گذارد. Valkey این هم‌پوشان، به‌جای `VALKEY_MAX_MEMORY`، `SCALE_VALKEY_MAX_MEMORY` را می‌گیرد، که اگر خالی باشد ۴ GB است، و PostgreSQL آن ۱ GB برای بافرهای مشترک. پس سهم سرویس‌ها کوچک‌تر است، و ClickHouse باقی‌ماندهٔ ۸۵٪ حافظه را می‌گیرد. برای هیچ سرویسی بیش از ۸۰۹۶ MB کنار گذاشته نمی‌شود.
+با هم‌پوشان مقیاس، `npm start` محدودیت‌ها را روی هر سروری، ۱۶ GB یا بیشتر هم، محاسبه می‌کند، و برای هر رونوشت سرویس‌های `worker`، `critical-worker` و `telemetry-writer` این هم‌پوشان سهمی کنار می‌گذارد. Valkey این هم‌پوشان، به‌جای `VALKEY_MAX_MEMORY`، `SCALE_VALKEY_MAX_MEMORY` را می‌گیرد، که اگر خالی باشد ۴ GB است، و PostgreSQL آن ۱ GB برای بافرهای مشترک. این هم‌پوشان آن Valkey را فقط وقتی راه می‌اندازد که `COMPOSE_PROFILES` پروفایلی را نام ببرد، هر پروفایلی: با هم‌پوشان به‌تنهایی، `npm start` هیچ Valkeyای حساب نمی‌کند و آن ۴ GB را برای ClickHouse می‌گذارد. پس سهم سرویس‌ها کوچک‌تر است، و ClickHouse باقی‌ماندهٔ ۸۵٪ حافظه را می‌گیرد. برای هیچ سرویسی بیش از ۸۰۹۶ MB کنار گذاشته نمی‌شود.
 
 | تنظیم | چه چیزی را محدود می‌کند | سهم از حافظه | دست‌کم |
 | --- | --- | --- | --- |

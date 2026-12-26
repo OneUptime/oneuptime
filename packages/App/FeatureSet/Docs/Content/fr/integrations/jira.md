@@ -42,13 +42,13 @@ La boîte de dialogue **Créer un flux de travail** propose 17 modèles Jira, so
 
 | Modèle | Ce qu'il fait | Ce qu'il demande |
 | --- | --- | --- |
-| **De OneUptime vers Jira** | | |
+| **OneUptime → Jira** | | |
 | Create a Jira issue when an incident is declared | Crée un ticket pour chaque nouvel incident et lui ajoute l'ID de l'incident en étiquette. Les incidents déclarés depuis Jira, et les incidents privés, sont ignorés. | API URL, API token, project key, issue type, OneUptime URL |
 | Move the Jira issue when the incident is acknowledged or resolved | Fait avancer le ticket lié : vers un statut In Progress quand l'incident est pris en compte, et vers un statut Done quand il est résolu. Ne le fait jamais reculer. | API URL, API token |
 | Copy incident private notes to the Jira issue | Publie chaque nouvelle note privée en commentaire sur le ticket lié, en commentaire interne dans Jira Service Management. | API URL, API token |
 | Copy incident public notes to the Jira issue | Publie chaque nouvelle note publique en commentaire sur le ticket lié. | API URL, API token |
 | Comment on the Jira issue when the incident is edited | Quand le titre, la gravité, la description, la cause ou les notes de remédiation de l'incident changent, publie l'état actuel de l'incident, en commentaire interne dans Jira Service Management. | API URL, API token |
-| **De Jira vers OneUptime** | | |
+| **Jira → OneUptime** | | |
 | Declare an incident when a Jira issue is created | Déclare un incident pour chaque nouveau ticket, tenu à l'écart de vos pages de statut, avec une gravité choisie d'après la priorité du ticket, puis étiquette le ticket pour lier les deux. | Site URL, API URL, API token et un webhook Jira pour **Issue created** |
 | Acknowledge or resolve the incident when its Jira issue moves | Prend en compte l'incident quand son ticket lié passe à un statut In Progress, et le résout quand le ticket passe à un statut Done. | Un webhook Jira pour **Issue updated** |
 | Add Jira comments to the incident as private notes | Copie chaque commentaire d'un ticket lié sur l'incident, en note privée. | Site URL, API URL, API token et un webhook Jira pour **Comment created** |
@@ -60,12 +60,12 @@ Les modèles pour les alertes font les mêmes travaux pour les alertes. Il y en 
 
 | Modèle | Ce qu'il fait | Ce qu'il demande |
 | --- | --- | --- |
-| **De OneUptime vers Jira** | | |
+| **OneUptime → Jira** | | |
 | Create a Jira issue when an alert is created | Crée un ticket pour chaque nouvelle alerte, y compris chaque alerte qu'un moniteur lève, et lui ajoute l'ID de l'alerte en étiquette. Les alertes créées depuis Jira, et les alertes privées, sont ignorées. | API URL, API token, project key, issue type, OneUptime URL |
 | Move the Jira issue when the alert is acknowledged or resolved | Fait avancer le ticket lié : vers un statut In Progress quand l'alerte est prise en compte, et vers un statut Done quand elle est résolue. Ne le fait jamais reculer. | API URL, API token |
 | Copy alert private notes to the Jira issue | Publie chaque nouvelle note privée en commentaire sur le ticket lié, en commentaire interne dans Jira Service Management. | API URL, API token |
 | Comment on the Jira issue when the alert is edited | Quand le titre, la gravité, la description, la cause ou les notes de remédiation de l'alerte changent, publie l'état actuel de l'alerte, en commentaire interne dans Jira Service Management. | API URL, API token |
-| **De Jira vers OneUptime** | | |
+| **Jira → OneUptime** | | |
 | Create an alert when a Jira issue is created | Crée une alerte pour chaque nouveau ticket, avec une gravité choisie d'après la priorité du ticket, puis étiquette le ticket pour lier les deux. | Site URL, API URL, API token et un webhook Jira pour **Issue created** |
 | Acknowledge or resolve the alert when its Jira issue moves | Prend en compte l'alerte quand son ticket lié passe à un statut In Progress, et la résout quand le ticket passe à un statut Done. | Un webhook Jira pour **Issue updated** |
 | Add Jira comments to the alert as private notes | Copie chaque commentaire d'un ticket lié sur l'alerte, en note privée. | Site URL, API URL, API token et un webhook Jira pour **Comment created** |

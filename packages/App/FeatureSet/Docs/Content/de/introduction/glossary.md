@@ -78,7 +78,7 @@ Auch genannt: **Vorfallsepisode**, **Warnungsepisode**. Siehe [Episoden](/docs/i
 
 Entscheidet, wer zu einem Vorfall, einer Warnung oder einer Episode alarmiert wird und wer als Nächstes dran ist, wenn niemand bestätigt. Ihre Stufen sind Eskalationsregeln.
 
-Auch genannt: **Bereitschaftsdienst**, **Bereitschaft**, `OnCallDutyPolicy`. Siehe [Bereitschaftsrichtlinien](/docs/on-call/policies).
+Auch genannt: **Bereitschaftsdienst**, **On-Call Duty Policy**, **Bereitschaft**, `OnCallDutyPolicy`. Siehe [Bereitschaftsrichtlinien](/docs/on-call/policies).
 
 ### Eskalationsregel
 
@@ -312,7 +312,7 @@ Siehe [Trace-Explorer](/docs/telemetry/traces-explorer#traces-und-spans).
 
 Wie Ihre Anwendung CPU-Zeit und Speicher verbraucht, Funktion für Funktion, gesendet von einem Profiler, der an die Pyroscope-kompatible API von OneUptime liefert.
 
-Auch genannt: **Leistungsprofile**, **Kontinuierliches Profiling**. Siehe [Profile](/docs/telemetry/profiles).
+Auch genannt: **Leistungsprofile**, **Profiler**, **Kontinuierliches Profiling**. Siehe [Profile](/docs/telemetry/profiles).
 
 ### KI / LLM
 

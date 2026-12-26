@@ -312,7 +312,7 @@ Zie [Traceverkenner](/docs/telemetry/traces-explorer#traces-en-spans).
 
 Hoe uw applicatie CPU-tijd en geheugen besteedt, functie voor functie, verstuurd door een profiler die naar de Pyroscope-compatibele API van OneUptime pusht.
 
-Ook wel: **Prestatieprofielen**, **Continue profilering**. Zie [Profielen](/docs/telemetry/profiles).
+Ook wel: **Prestatieprofielen**, **Profiler**, **Continue profilering**. Zie [Profielen](/docs/telemetry/profiles).
 
 ### AI / LLM
 

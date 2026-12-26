@@ -90,7 +90,7 @@ De eigenaarsvoorstellen bewaren hetzelfde als Uitleggen met AI: de rijen van hun
 **Gegevensbeveiliging → Instellingen → OneUptime AI** toont dit allemaal voor je project:
 
 - **Wat OneUptime AI ziet**: elke functie, wat die verstuurt en nooit verstuurt, wat die start, het model waarop die draait en wat ervan wordt bewaard. Het model wordt genoemd aan wie de LLM-providers van het project mag lezen.
-- **Een voorbeeld tonen**: de exacte invoer die **Uitleggen met AI** zou versturen voor je riskantste openstaande probleem, zoals die het zou versturen, met wat **Oplossen met AI** zou vragen. De AI-context van je project, die als eerste komt, wordt getoond met de lengte. Het toont alleen een probleem dat je mag lezen.
+- **Een voorbeeld tonen**: de exacte invoer die de analyse van OneUptime AI zou versturen voor je riskantste openstaande probleem, in de taal van je project en zoals die het zou versturen, met wat **Oplossen met AI** zou vragen. De AI-context van je project, die als eerste komt, wordt getoond met de lengte. Het toont alleen een probleem dat je mag lezen.
 
 **Projectinstellingen → AI → LLM-providers** linkt ernaar, voor wie het model kiest.
 
@@ -98,7 +98,7 @@ De eigenaarsvoorstellen bewaren hetzelfde als Uitleggen met AI: de rijen van hun
 
 Elke AI-functie van Gegevensbeveiliging draait op het model dat je project koos:
 
-- **Uitleggen met AI**, de veldsuggesties en de oordelen over bevindingen draaien op de provider die een AI-regel voor het werk kiest, anders op de standaard-LLM-provider van je project, anders op die van de server zelf.
+- De analyse, de veldsuggesties en de oordelen over bevindingen draaien op de provider die een AI-regel voor het werk kiest, anders op de standaard-LLM-provider van je project, anders op die van de server zelf.
 - De gegevenstypen gevonden in uw opslagen, **Beschrijven** en **Regels uit een zin** draaien op de standaard-LLM-provider van uw project, anders op die van de server zelf.
 - De code-agent van **Oplossen met AI** draait op de provider die een AI-regel kiest, anders op een van de eigen providers van je project, anders op die van de server zelf. Dat doet ook de codeeragent die de telemetrielekken van een service oplost.
 - **AI vragen** draait op de provider die in de chat is gekozen, anders op de standaard van je project.
@@ -127,7 +127,7 @@ In uw project telt **Oordelen bevestigd** onder **Projectinstellingen → AI →
 ## Volgende stappen
 
 :::cards
-- [Integraties van Gegevensbeveiliging](/docs/data-security/integrations): Wat Uitleggen met AI en Oplossen met AI doen op een probleem.
+- [Integraties van Gegevensbeveiliging](/docs/data-security/integrations): Wat de analyse van OneUptime AI en Oplossen met AI doen op een probleem.
 - [LLM-providers](/docs/ai/llm-provider): Voeg je eigen model toe, ook een zelf gehost model.
 - [Gevoelige gegevenstypen](/docs/data-security/data-types): Hoe de velden die geen detector kon plaatsen worden voorgesteld, en hoe bevindingen worden beoordeeld.
 - [Controles en problemen van Gegevensbeveiliging](/docs/data-security/checks-and-issues): Wat elk probleem betekent, en hoe je het oplost.

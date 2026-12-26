@@ -42,13 +42,13 @@ Der Dialog **Arbeitsablauf erstellen** hat 17 Jira-Vorlagen, unter **Jira** in s
 
 | Vorlage | Was sie tut | Was sie abfragt |
 | --- | --- | --- |
-| **Von OneUptime zu Jira** | | |
+| **OneUptime → Jira** | | |
 | Create a Jira issue when an incident is declared | Legt für jeden neuen Vorfall ein Issue an und versieht es mit der ID des Vorfalls als Label. Aus Jira gemeldete Vorfälle und private Vorfälle werden übersprungen. | API URL, API token, project key, issue type, OneUptime URL |
 | Move the Jira issue when the incident is acknowledged or resolved | Bewegt das verknüpfte Issue vorwärts: in einen In-Progress-Status, wenn der Vorfall bestätigt wird, und in einen Done-Status, wenn er behoben wird. Bewegt es nie zurück. | API URL, API token |
 | Copy incident private notes to the Jira issue | Postet jede neue private Notiz als Kommentar am verknüpften Issue, in Jira Service Management als internen Kommentar. | API URL, API token |
 | Copy incident public notes to the Jira issue | Postet jede neue öffentliche Notiz als Kommentar am verknüpften Issue. | API URL, API token |
 | Comment on the Jira issue when the incident is edited | Wenn sich Titel, Schweregrad, Beschreibung, Ursache oder Behebungshinweise des Vorfalls ändern, postet sie den aktuellen Stand des Vorfalls, in Jira Service Management als internen Kommentar. | API URL, API token |
-| **Von Jira zu OneUptime** | | |
+| **Jira → OneUptime** | | |
 | Declare an incident when a Jira issue is created | Meldet für jedes neue Issue einen Vorfall, von Ihren Statusseiten ferngehalten, mit einem aus der Priorität des Issues gewählten Schweregrad, und versieht das Issue dann mit Labels, um beide zu verknüpfen. | Site URL, API URL, API token und ein Jira-Webhook für **Issue created** |
 | Acknowledge or resolve the incident when its Jira issue moves | Bestätigt den Vorfall, wenn sein verknüpftes Issue in einen In-Progress-Status wechselt, und behebt ihn, wenn das Issue in einen Done-Status wechselt. | Ein Jira-Webhook für **Issue updated** |
 | Add Jira comments to the incident as private notes | Kopiert jeden Kommentar an einem verknüpften Issue als private Notiz in den Vorfall. | Site URL, API URL, API token und ein Jira-Webhook für **Comment created** |
@@ -60,12 +60,12 @@ Die Vorlagen für Warnungen erledigen dieselben Aufgaben für Warnungen. Es ist 
 
 | Vorlage | Was sie tut | Was sie abfragt |
 | --- | --- | --- |
-| **Von OneUptime zu Jira** | | |
+| **OneUptime → Jira** | | |
 | Create a Jira issue when an alert is created | Legt für jede neue Warnung ein Issue an, auch für jede, die ein Monitor auslöst, und versieht es mit der ID der Warnung als Label. Aus Jira angelegte Warnungen und private Warnungen werden übersprungen. | API URL, API token, project key, issue type, OneUptime URL |
 | Move the Jira issue when the alert is acknowledged or resolved | Bewegt das verknüpfte Issue vorwärts: in einen In-Progress-Status, wenn die Warnung bestätigt wird, und in einen Done-Status, wenn sie behoben wird. Bewegt es nie zurück. | API URL, API token |
 | Copy alert private notes to the Jira issue | Postet jede neue private Notiz als Kommentar am verknüpften Issue, in Jira Service Management als internen Kommentar. | API URL, API token |
 | Comment on the Jira issue when the alert is edited | Wenn sich Titel, Schweregrad, Beschreibung, Ursache oder Behebungshinweise der Warnung ändern, postet sie den aktuellen Stand der Warnung, in Jira Service Management als internen Kommentar. | API URL, API token |
-| **Von Jira zu OneUptime** | | |
+| **Jira → OneUptime** | | |
 | Create an alert when a Jira issue is created | Legt für jedes neue Issue eine Warnung an, mit einem aus der Priorität des Issues gewählten Schweregrad, und versieht das Issue dann mit Labels, um beide zu verknüpfen. | Site URL, API URL, API token und ein Jira-Webhook für **Issue created** |
 | Acknowledge or resolve the alert when its Jira issue moves | Bestätigt die Warnung, wenn ihr verknüpftes Issue in einen In-Progress-Status wechselt, und behebt sie, wenn das Issue in einen Done-Status wechselt. | Ein Jira-Webhook für **Issue updated** |
 | Add Jira comments to the alert as private notes | Kopiert jeden Kommentar an einem verknüpften Issue als private Notiz in die Warnung. | Site URL, API URL, API token und ein Jira-Webhook für **Comment created** |

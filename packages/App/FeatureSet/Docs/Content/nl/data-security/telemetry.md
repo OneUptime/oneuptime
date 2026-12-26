@@ -100,7 +100,7 @@ Klik op **Opschonen**. Een dialoogvenster zegt wat de regel zou doen voordat er 
 
 ### Herstel ook de code
 
-De regel verbergt nieuwe gegevens voordat ze worden opgeslagen. Gegevens die al zijn opgeslagen, blijven staan tot hun bewaartermijn afloopt, dus herstel de code die ze schrijft: de bevinding noemt de service en het attribuut. **Oplossen met AI** bij het probleem opent één pull request voor elk lek van de service: zie [In de code oplossen](#in-de-code-oplossen).
+De regel verbergt nieuwe gegevens voordat ze worden opgeslagen. Gegevens die al zijn opgeslagen, blijven staan tot hun bewaartermijn afloopt, dus herstel de code die ze schrijft: de bevinding noemt de service en het attribuut, en op de pagina van het probleem toont **De records tonen waarin ze zijn gezien** de logregels, spans, uitzonderingen, sessies of metriekgegevenspunten waarin ze zijn gevonden, met de gegevens in elk gemarkeerd (zie [Waar de gegevens van een telemetrieprobleem zijn gevonden](/docs/data-security/checks-and-issues#waar-de-gegevens-van-een-telemetrieprobleem-zijn-gevonden)). **Oplossen met AI** bij het probleem opent één pull request voor elk lek van de service: zie [In de code oplossen](#in-de-code-oplossen).
 :::
 
 De regel wordt genoemd naar wat hij verbergt, zoals "Data Security: Email address in log attributes of checkout", of "Data Security: Password or secret in db.password of checkout" voor een regel die zijn attribuut noemt, en staat bij je andere opschoonregels (zie [Dropfilters en opschoonregels](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen)). Het is de smalste regel die de gegevens van de bevinding verbergt, de eerste van deze die past:

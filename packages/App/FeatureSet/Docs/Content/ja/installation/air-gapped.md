@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-残る接続は、[それでも外部に接続するもの](#それでも外部に接続するもの) にあるものです。その設定も `config.env` にあります: MCP のサインインには `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`、自分の ClamAV デーモンには `CLAMAV_HOST` です。
+残る接続は、[それでも外部に接続するもの](#それでも外部に接続するもの) にあるものです。その設定も `config.env` にあります: MCP のサインインには `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`、ClamAV には `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true`、または `CLAMAV_HOST` です。
 
 ### バンドルからアップデートする
 

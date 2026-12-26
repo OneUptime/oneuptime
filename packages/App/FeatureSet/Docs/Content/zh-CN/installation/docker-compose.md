@@ -1364,7 +1364,7 @@ MQTT_INGEST_ENABLED=false
 
 ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。18.8.0 之前的 `config.env` 可能仍保留着 `npm start` 写入的 Node.js 堆，例如 `APP_NODE_MAX_HEAP_MB`：由于已没有任何组件读取它们，`npm start` 会清空仍是其写入值的每一项，而你自己设定的值，服务器会指名提示。
 
-使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并为覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的每个副本留出一份内存。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。因此各服务的份额更小，ClickHouse 使用内存的 85% 中剩下的部分。任何服务留出的内存都不会超过 8096 MB。
+使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并为覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的每个副本留出一份内存。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。只有当 `COMPOSE_PROFILES` 指定了配置文件（任意一个）时，覆盖配置才会启动这个 Valkey：仅使用覆盖配置时，`npm start` 不计入 Valkey，并把这 4 GB 留给 ClickHouse。因此各服务的份额更小，ClickHouse 使用内存的 85% 中剩下的部分。任何服务留出的内存都不会超过 8096 MB。
 
 | 设置 | 限制的对象 | 占内存的比例 | 至少 |
 | --- | --- | --- | --- |

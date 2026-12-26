@@ -202,7 +202,7 @@ Trykk `?` hvor som helst i dashbordet for å se alle hurtigtastene, eller åpne 
 
 ### Gå til et produkt
 
-Trykk `g` og deretter en bokstav for å gå rett til et produkt. Trykk bokstaven innen halvannet sekund etter `g`.
+Trykk `g` og deretter en bokstav for å gå rett til et produkt. Trykk bokstaven innen 1,5 sekunder etter `g`.
 
 | Taster | Går til |
 | --- | --- |

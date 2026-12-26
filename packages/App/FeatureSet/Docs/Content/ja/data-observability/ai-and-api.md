@@ -41,7 +41,7 @@ AI エージェントは、データを使う前に、それが新しいこと�
 | `POST /api/data-observability/pipelines/<pipeline ID>/circuit-breaker` | パイプラインのサーキットブレーカーの状態。**サーキットブレーカー** ページと同じく、最後に問い合わせた日時と、いつからなぜパイプラインを停止しているかを返します | API キー |
 | `POST /api/data-observability/alerts/<alert ID>/lineage` | データアラートのリネージを、そのアラートを引き起こしたアラートと、そのアラートが引き起こしたアラートへの経路とともに返します。アラートのページが描くのと同じです。1 つの列に対するチェックから上がったアラートでは、その `column` と各矢印が運ぶ列も返します | API キー |
 | `POST /api/data-observability/lineage/expand` | リネージ図のカードが描いていない次のテーブルを、その数を選んだときと同じように返します。カードを `nodeId` とその `side` で、描かれているものを `focusNodeId`、`tables`、`dataDashboardIds` で送ります | API キー |
-| `POST /api/data-observability/lineage/map` | **リネージマップ** ページが描画するとおりの、プロジェクトのリネージマップ。データを書き込み、読み取るサービス、テーブル、パイプライン、ダッシュボードと、それらの間の矢印を、最近確認されたものから順に返します。1 つのデータベースやプロジェクト全体の検索から始めるには `{ "dataStoreId": "<database ID>" }` または `{ "search": "orders" }` を送信します | API キー |
+| `POST /api/data-observability/lineage/map` | **リネージマップ** ページが描画するとおりの、プロジェクトのリネージマップ。データを書き込み、読み取るサービス、テーブル、パイプライン、ダッシュボード、監視対象のどのテーブルにも基づかないレポートの元になっている Power BI のデータセットとデータソース、そしてそれらの間の矢印を、最近確認されたものから順に返します。1 つのデータベースやプロジェクト全体の検索から始めるには `{ "dataStoreId": "<database ID>" }` または `{ "search": "orders" }` を送信します。ダッシュボードが監視対象のどのテーブルにも基づいていない各 BI ツールも、その理由とともに返します (`biToolsOffTables`) | API キー |
 | `POST /api/data-observability/checks/apply` | `oneuptime data-checks apply` と同じように、プロジェクトのチェックをファイルに一致させます。 `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` を送ります | API キー |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | データプロダクトの「data as of」バッジ | バッジ専用のトークン |
 

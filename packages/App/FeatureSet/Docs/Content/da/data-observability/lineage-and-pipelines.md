@@ -10,7 +10,7 @@ Afstamning viser, hvilke tabeller hver tabel er bygget af, og hvilke pipelines d
 | **dbt** | Hvad hver model er bygget af, hvert build som en kørsel og hver tests resultat |
 | **Fivetran og Airbyte** | Hver synkronisering som en kørsel af dens connector og de rå tabeller, den indlæser |
 | **Jobs i dine spor** | Et Kubernetes CronJob eller en planlagt funktion, dens kørsler og de tabeller, dens databasekald læste og skrev |
-| **Views** | Et view er bygget af de tabeller, det er defineret på (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, materialiserede views i ClickHouse, Databricks, MongoDB) |
+| **Views** | Et view er bygget af de tabeller, det er defineret på (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, views og materialiserede views i ClickHouse, Databricks, MongoDB) |
 | **Forespørgselshistorik** | En forespørgsel, der læste én tabel og skrev til en anden (Snowflakes adgangshistorik, BigQuerys jobs, Redshifts forespørgselslog, ClickHouses forespørgselslog, Databricks' afstamningstabel) |
 
 En tabels fane **Afstamning** viser de tabeller, den er bygget af, de pipelines, der skriver til den, med deres seneste kørsel, og de tabeller, der er bygget af den. Hver kant viser, hvor den blev set.
@@ -38,7 +38,7 @@ Hver pil er noget, OneUptime har registreret, aldrig et gæt. Kortene står fra 
 
 Søg efter en tabel, tjeneste, pipeline eller dashboard for at beholde det, der matcher, og alt opstrøms og nedstrøms for det. Vælg et kort for at fremhæve hele dets afstamning, se, hvad det kommer fra, og hvad det går til, og åbn dets side; **Vis kun dens afstamning** lader kun det blive tilbage på kortet. Kontakterne ved siden af søgningen lader tjenester, pipelines eller dashboards være slået fra. **Liste** viser hver pil som en linje og er det, en telefon åbner med.
 
-Ét kort tegner op til 400 kort, de senest sete flows først; når dit projekt har flere, siger kortet det. Det samme kort leveres af `POST /api/data-observability/lineage/map`, til alle, der må læse dataaktiver, og deres API-nøgler. Et kort med flere siger, hvor mange tabeller det har udeladt, hver talt én gang, og kan begynde et andet sted: vælg en database for at kortlægge flows fra dens tabeller, de dashboards, der er bygget på dem, og de kort, de forbinder, eller skriv et navn, og vælg **Søg i hele projektet** for at kortlægge flows fra alle tabeller, pipelines, tjenester, dashboards, datasæt og datakilder med det i navnet, uanset hvor gamle de er. **Vis hele kortet** går tilbage. Send `{ "dataStoreId": "<database ID>" }` eller `{ "search": "orders" }` for at lade API'ets kort begynde et andet sted.
+Ét kort tegner op til 400 kort, de senest sete flows først; når dit projekt har flere, siger kortet det. Det samme kort leveres af `POST /api/data-observability/lineage/map`, til alle, der må læse dataaktiver, og deres API-nøgler. Et kort med flere siger, hvor mange tabeller det har udeladt, hver talt én gang, og kan begynde et andet sted: vælg en database for at kortlægge flows fra dens tabeller, vælg et BI-værktøj for at kortlægge dets dashboards og kilder, eller skriv et navn, og vælg **Søg i hele projektet** for at kortlægge flows fra alle tabeller, pipelines, tjenester, dashboards, datasæt og datakilder med det i navnet, uanset hvor gamle de er. **Vis hele kortet** går tilbage. Send `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` eller `{ "search": "orders" }` for at lade API'ets kort begynde et andet sted.
 
 ## OpenLineage
 
