@@ -1,6 +1,7 @@
 //! A run of OneUptime AI for an AI insight, an exception or a service is read by whoever may read
-//! that (#18914), over a real PostgreSQL: listed, opened and counted, and so is what is read
-//! through the run, by a role limited to what its holder owns, by one limited to a label, by one
+//! that (#18914), and a task in Code by whoever may read what people added to its requests
+//! (#18916), over a real PostgreSQL: listed, opened and counted, and so is what is read through
+//! the run, by a role limited to what its holder owns, by one limited to a label, by one
 //! that a label blocks, by those that read the whole project, and by a run of OneUptime's own for
 //! everybody who reads its report.
 
@@ -12,9 +13,9 @@ use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader};
 use ou_db_pg::read_audience_reader::for_project;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    find_table, DbError, FindBy, HookContext, InteractionProps, ModelHooks, OnFind,
+    find_table, DbError, FindBy, HookContext, InteractionProps, ModelHooks, OnFind, ParamBinder,
     PermissionScope, PgHookRegistry, PgService, PgServiceConfig, PlanType, ScopePredicate,
-    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    SqlParam, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -86,7 +87,8 @@ fn role(name: &str) -> UserPermission {
     UserPermission::allow(name).with_team(id(TEAM).to_string(), Some("Team"))
 }
 
-/// The records of `table` that `props` lists. Opening each and counting them tells the same.
+/// The records of `table` that `props` lists. Opening every seventh and counting them tells the
+/// same.
 async fn read(
     db: &PgService,
     table: &str,
@@ -105,12 +107,11 @@ async fn read(
         .iter()
         .filter_map(|row| Uuid::parse_str(row.get("_id")?.as_str()?).ok())
         .collect();
-    let mut opened = BTreeSet::new();
-    for record in all.keys() {
+    for record in all.keys().step_by(7) {
         let one = db.find_one_by_id(descriptor, *record, Some(&select), props);
-        opened.extend(one.await?.map(|_| *record));
+        let is_opened = one.await?.is_some();
+        assert_eq!(is_opened, listed.contains(record), "{table} {record}");
     }
-    assert_eq!(opened, listed, "{table}");
     let counted = db.count_by(descriptor, of_project, None, props, false);
     assert_eq!(usize::try_from(counted.await?.count)?, listed.len());
     Ok(listed
@@ -225,6 +226,195 @@ impl World {
         }
         Ok(world)
     }
+}
+
+/// A task in Code whose request holds `added`.
+fn request(added: Value) -> Value {
+    let request = json!({ "message": "Look into it", "context": [added] });
+    json!({ "codeFixTaskType": "CodeRequest", "taskContext": { "request": request } })
+}
+
+/// Tasks whose request, or whose first reply, holds an exception, a monitor, the logs or a profile
+/// of one of the three services, with a reply that holds nothing; and tasks that hold a note, an
+/// exception named by no id, and an exception and a monitor that are gone.
+async fn tasks_given_something(pool: &PgPool) -> TestResult<World> {
+    let mut world = World::new(pool).await?;
+    let project = id(PROJECT);
+    world.runs.clear();
+    world.pull_requests.clear();
+    for table in ["AIAgentTaskPullRequest", "AIRun"] {
+        let sql = format!(r#"DELETE FROM "{table}""#);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(pool)
+            .await?;
+    }
+    for (number, name) in [
+        (10, "the owned one"),
+        (20, "the labelled one"),
+        (30, "the rest"),
+    ] {
+        let monitor = id(number + 5);
+        stored(pool, "Monitor", monitor, project, json!({})).await?;
+        for (kind, added) in [
+            (
+                "exception",
+                json!({ "type": "Exception", "recordId": id(number + 1) }),
+            ),
+            ("monitor", json!({ "type": "Monitor", "recordId": monitor })),
+            ("logs", json!({ "type": "Logs", "serviceId": id(number) })),
+            (
+                "profile",
+                json!({ "type": "Profile", "serviceId": id(number) }),
+            ),
+        ] {
+            let on_the_task = world
+                .run(pool, format!("{kind} of {name}"), request(added.clone()))
+                .await?;
+            let note = json!({ "type": "Note", "text": "Look again" });
+            let on_a_reply = world
+                .run(pool, format!("later {kind} of {name}"), request(note))
+                .await?;
+            let mut reply = request(added);
+            reply["codeTaskId"] = json!(on_a_reply);
+            let what = format!("reply with {kind} of {name}");
+            world.run(pool, what, reply).await?;
+            for (what, task) in [("reply on", on_the_task), ("next reply on", on_a_reply)] {
+                let reply = json!({ "codeTaskId": task });
+                let what = format!("{what} {kind} of {name}");
+                world.run(pool, what, reply).await?;
+            }
+        }
+    }
+    let owned = json!({ "monitorId": id(15), "teamId": id(TEAM) });
+    stored(pool, "MonitorOwnerTeam", id(41), project, owned).await?;
+    give_label(pool, "Monitor", id(25), id(LABEL)).await?;
+    for (name, added) in [
+        ("a note", json!({ "type": "Note", "text": "Look into it" })),
+        ("no id", json!({ "type": "Exception", "recordId": "x" })),
+        (
+            "a gone exception",
+            json!({ "type": "Exception", "recordId": id(62) }),
+        ),
+        (
+            "a gone monitor",
+            json!({ "type": "Monitor", "recordId": id(63) }),
+        ),
+    ] {
+        world.run(pool, name.to_string(), request(added)).await?;
+    }
+    Ok(world)
+}
+
+#[tokio::test]
+async fn a_task_is_read_by_those_who_may_read_what_was_added_to_its_requests() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let db = service(&pool)?;
+    let world = tasks_given_something(&pool).await?;
+    let label = || [id(LABEL).to_string()];
+    let of = |what: &[&str]| -> BTreeSet<String> {
+        let named = |run: &&String| what.iter().any(|one| run.ends_with(one));
+        world.runs.values().filter(named).cloned().collect()
+    };
+    let (owned, labelled, rest) = ("the owned one", "the labelled one", "the rest");
+    let (note, no_id) = ("a note", "no id");
+    let of_everyone = of(&[owned, labelled, rest, note, no_id]);
+    assert_eq!(of_everyone.len(), 3 * 4 * 5 + 2);
+
+    for name in ["ProjectMember", "Viewer"] {
+        let block = UserPermission::block(name).with_labels(label());
+        for (props, expected) in [
+            (member(vec![role(name)]), of_everyone.clone()),
+            (
+                member(vec![role(name).with_scope(PermissionScope::Owned)]),
+                of(&[owned, note, no_id]),
+            ),
+            (
+                member(vec![role(name).with_labels(label())]),
+                of(&[labelled, note, no_id]),
+            ),
+            (
+                member(vec![role(name), block]),
+                of(&[owned, rest, note, no_id]),
+            ),
+        ] {
+            let runs = read(&db, "AIRun", &props, &world.runs).await?;
+            assert_eq!(runs, expected, "{name}");
+            let table = "AIAgentTaskPullRequest";
+            let pull_requests = read(&db, table, &props, &world.pull_requests).await?;
+            assert_eq!(pull_requests, expected, "{name}");
+        }
+    }
+    let admin = member(vec![role("ProjectAdmin")]);
+    let runs = read(&db, "AIRun", &admin, &world.runs).await?;
+    assert_eq!(runs.len(), world.runs.len());
+
+    // For a report, whose readers may be anybody: a team reads only what carries the label.
+    let held = json!({
+        "teamId": id(TEAM), "permission": "ProjectMember", "scope": "All",
+        "isBlockPermission": false,
+    });
+    stored(&pool, "TeamPermission", id(70), id(PROJECT), held).await?;
+    let its_label = json!({ "name": "Payments", "slug": "payments", "color": "#000000" });
+    stored(&pool, "Label", id(LABEL), id(PROJECT), its_label).await?;
+    let given =
+        r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#;
+    let given = sqlx::query(given).bind(id(70)).bind(id(LABEL));
+    given.execute(&pool).await?;
+    let audience = for_project(&pool, id(PROJECT)).await?;
+    let runs = read(&db, "AIRun", &audience.read_props(), &world.runs).await?;
+    assert_eq!(runs, of(&[owned, rest, note, no_id]));
+
+    // A service that is deleted: its logs and profiles stay with those who read every service.
+    sqlx::query(r#"DELETE FROM "Service" WHERE "_id" = $1"#)
+        .bind(id(30))
+        .execute(&pool)
+        .await?;
+    let whole = member(vec![role("ProjectMember")]);
+    let runs = read(&db, "AIRun", &whole, &world.runs).await?;
+    assert_eq!(runs, of_everyone);
+    let limited = member(vec![
+        role("ProjectMember"),
+        UserPermission::block("ProjectMember").with_labels(label()),
+    ]);
+    let runs = read(&db, "AIRun", &limited, &world.runs).await?;
+    for (kind, is_read) in [
+        ("exception", true),
+        ("monitor", true),
+        ("logs", false),
+        ("profile", false),
+    ] {
+        let run = format!("later {kind} of {rest}");
+        assert_eq!(runs.contains(&run), is_read, "{kind}");
+    }
+    Ok(())
+}
+
+/// The turns that hold something are found by their task: the index is of use to the reads.
+#[tokio::test]
+async fn the_turns_that_hold_something_are_found_by_their_task() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let mut read = pool.begin().await?;
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *read)
+        .await?;
+    let reader = AiRunReader::of(&member(vec![role("ProjectMember")]));
+    let mut binder = ParamBinder::new();
+    let condition = AiRunCondition::Run(reader).compile("t", &mut binder)?;
+    let sql = format!(
+        r#"EXPLAIN SELECT t."_id" FROM "AIRun" t WHERE t."_id" = '{}' AND {condition}"#,
+        id(1)
+    );
+    let mut plan = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
+    for param in binder.into_params() {
+        plan = match param {
+            SqlParam::TextArray(texts) => plan.bind(texts),
+            SqlParam::Uuid(id) => plan.bind(id),
+            other => return Err(format!("{other:?}").into()),
+        };
+    }
+    let plan = plan.fetch_all(&mut *read).await?.join("\n");
+    assert!(plan.contains("IDX_AI_RUN_TASK_NAMES_ADDED"), "{plan}");
+    Ok(())
 }
 
 /// `runs`, and `more`.

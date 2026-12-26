@@ -10,8 +10,10 @@
 //! private record. A Data Security fix task is read only by those who read Data Security issues.
 //! A run for an AI insight, an exception or a service is read only by those who read that, by the
 //! owners and labels that hold for it; where the insight or the exception is gone, only by those
-//! who see every record of the project. What a run of OneUptime's own reads for everybody who
-//! reads its report is held to the same ([`crate::read_audience`]).
+//! who see every record of the project. The exceptions and monitors that people add to a task's
+//! requests, and the services whose logs or profiles they add, hold the whole task the same way.
+//! What a run of OneUptime's own reads for everybody who reads its report is held to all of this
+//! ([`crate::read_audience`]).
 //!
 //! What a run made is read through it: a pull request OneUptime AI opened (`aiRunId`) only by
 //! those who may read the run, and a row carrying incidents or alerts in lists of its own (a pull
@@ -83,17 +85,34 @@ enum SubjectKey {
     Column(&'static str),
     /// In its task's context: the service whose logs, traces or speed a fix improves.
     Service,
+    /// In what a person added to a request, on any turn of the run's task: the types of the
+    /// entries, and the key they name the record by.
+    Added(&'static [&'static str], &'static str),
 }
 
-/// What a run may be for that is read by its owners and labels, and its table.
-const SUBJECTS: [(SubjectKey, &str); 3] = [
+/// What a run may be for, or may carry, that is read by its owners and labels, and its table.
+const SUBJECTS: [(SubjectKey, &str); 6] = [
     (SubjectKey::Column("triggeredByAiInsightId"), "AIInsight"),
     (
         SubjectKey::Column("triggeredByTelemetryExceptionId"),
         "TelemetryException",
     ),
     (SubjectKey::Service, "Service"),
+    (
+        SubjectKey::Added(&["Exception"], "recordId"),
+        "TelemetryException",
+    ),
+    (SubjectKey::Added(&["Monitor"], "recordId"), "Monitor"),
+    (
+        SubjectKey::Added(&["Logs", "Profile"], "serviceId"),
+        "Service",
+    ),
 ];
+
+/// The entries of a request that name one of these, in its `taskContext` (a jsonpath). The index
+/// `IDX_AI_RUN_TASK_NAMES_ADDED` finds the turns with one by their task, by this very text.
+const ADDED_ENTRIES: &str = "$.request.context[*] ? (@.type == \"Exception\" || \
+     @.type == \"Monitor\" || @.type == \"Logs\" || @.type == \"Profile\")";
 
 /// The table of the runs.
 const RUN_TABLE: &str = "AIRun";
@@ -183,7 +202,8 @@ struct HeldSubject {
 
 impl HeldSubject {
     /// The run aliased `alias` is for none of these, or for one there is that the reader reads.
-    fn condition(&self, alias: &str, binder: &mut ParamBinder) -> Result<String, DbError> {
+    /// `None` for what a person adds to a request ([`added_condition`]).
+    fn condition(&self, alias: &str, binder: &mut ParamBinder) -> Result<Option<String>, DbError> {
         let named = match self.key {
             SubjectKey::Column(column) => format!("{alias}.\"{column}\""),
             SubjectKey::Service => format!(
@@ -191,9 +211,34 @@ impl HeldSubject {
                  'FixPerformance') THEN {} END",
                 id_in_text(&format!("({alias}.\"taskContext\"->>'telemetryServiceId')"))
             ),
+            SubjectKey::Added(..) => return Ok(None),
         };
+        Ok(Some(match self.is_read(&named, binder)? {
+            Some(is_read) => format!("({named} IS NULL OR {is_read})"),
+            None => format!("{named} IS NULL"),
+        }))
+    }
+
+    /// The entry `entry` (its SQL) of a request names one of these that is not there, or that
+    /// the reader does not read. `None` for what a request holds elsewhere.
+    fn is_held_in(&self, entry: &str, binder: &mut ParamBinder) -> Result<Option<String>, DbError> {
+        let SubjectKey::Added(types, key) = self.key else {
+            return Ok(None);
+        };
+        let named = id_in_text(&format!("({entry}->>'{key}')"));
+        let types = types.join("', '");
+        let mut held = format!("({entry}->>'type') IN ('{types}') AND {named} IS NOT NULL");
+        if let Some(is_read) = self.is_read(&named, binder)? {
+            held.push_str(&format!(" AND NOT {is_read}"));
+        }
+        Ok(Some(format!("({held})")))
+    }
+
+    /// The one whose id is `named` (its SQL) is there, and the reader reads it. `None` for one
+    /// who reads none.
+    fn is_read(&self, named: &str, binder: &mut ParamBinder) -> Result<Option<String>, DbError> {
         let Some(reads) = &self.reads else {
-            return Ok(format!("{named} IS NULL"));
+            return Ok(None);
         };
         let subject = binder.next_alias("airsubject");
         let mut readable =
@@ -202,16 +247,17 @@ impl HeldSubject {
             readable.push_str(" AND ");
             readable.push_str(&condition.compile(&subject, binder)?);
         }
-        Ok(format!(
-            "({named} IS NULL OR EXISTS (SELECT 1 FROM \"{}\" {subject} WHERE {readable}))",
+        Ok(Some(format!(
+            "EXISTS (SELECT 1 FROM \"{}\" {subject} WHERE {readable})",
             self.table
-        ))
+        )))
     }
 }
 
-/// What a run may be for, as far as it keeps runs from `props`. An insight or an exception that
-/// is gone keeps them from all but those who see every record of the project, as what the run
-/// tells of it stays; a service that is gone, from those who do not read every service.
+/// What a run may be for, as far as it keeps runs from `props`. An insight, an exception or a
+/// monitor that is gone keeps them from all but those who see every record of the project, as
+/// what the run tells of it stays; a service that is gone, from those who do not read every
+/// service.
 fn held_subjects(props: &InteractionProps) -> Vec<HeldSubject> {
     subjects_held_by(
         |table| subject_reads(props, table),
@@ -229,7 +275,7 @@ fn subjects_held_by(
         .filter_map(|&(key, table)| {
             let reads = reads_of(table);
             let reads_each = reads.as_ref().is_some_and(Vec::is_empty);
-            let holds = !reads_each || (key != SubjectKey::Service && !sees_what_is_gone);
+            let holds = !reads_each || (table != "Service" && !sees_what_is_gone);
             holds.then_some(HeldSubject { key, table, reads })
         })
         .collect()
@@ -356,11 +402,21 @@ pub fn run_about_sql(
     reader: &AiRunReader,
     binder: &mut ParamBinder,
 ) -> Result<Option<String>, DbError> {
-    let mut conditions = own_conditions(alias, reader, binder)?;
-    if let Some(task) = task_condition(alias, reader, binder)? {
-        conditions.push(task);
-    }
+    let conditions = about_conditions(alias, reader, binder)?;
     Ok((!conditions.is_empty()).then(|| format!("({})", conditions.join(" AND "))))
+}
+
+/// Those conditions, each by itself: the run's own, its task's where it is a reply, and that on
+/// what was added to any turn of the task.
+fn about_conditions(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    let mut conditions = own_conditions(alias, reader, binder)?;
+    conditions.extend(task_condition(alias, reader, binder)?);
+    conditions.extend(added_condition(alias, reader, binder)?);
+    Ok(conditions)
 }
 
 /// `getReadableRunsSql`: what a row naming a run in `key` (its SQL) must meet for the reader to
@@ -394,10 +450,7 @@ pub fn readable_runs_sql(
         read_by.push(format!("{run}.\"userId\" = {asker}"));
     }
     let mut conditions = vec![format!("({})", read_by.join(" OR "))];
-    conditions.extend(own_conditions(&run, reader, binder)?);
-    if let Some(task) = task_condition(&run, reader, binder)? {
-        conditions.push(task);
-    }
+    conditions.extend(about_conditions(&run, reader, binder)?);
     Ok(Some(format!(
         "({key} IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" {run} WHERE {run}.\"_id\" = {key} AND \
          {}))",
@@ -447,9 +500,42 @@ fn own_conditions(
         });
     }
     for subject in &reader.held_subjects {
-        conditions.push(subject.condition(alias, binder)?);
+        conditions.extend(subject.condition(alias, binder)?);
     }
     Ok(conditions)
+}
+
+/// No turn of the task the run aliased `alias` belongs to - its first turn and every reply -
+/// was given something the reader does not read: a task shows all its turns. `None` when none of
+/// it is kept from them.
+fn added_condition(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    let is_added = |subject: &&HeldSubject| matches!(subject.key, SubjectKey::Added(..));
+    if !reader
+        .held_subjects
+        .iter()
+        .any(|subject| is_added(&subject))
+    {
+        return Ok(None);
+    }
+    let (turn, entry) = (binder.next_alias("airturn"), binder.next_alias("airentry"));
+    let mut held = Vec::new();
+    for subject in reader.held_subjects.iter().filter(is_added) {
+        held.extend(subject.is_held_in(&format!("{entry}.\"added\""), binder)?);
+    }
+    let task_of = |run: &str| format!("COALESCE({run}.\"{TASK_KEY}\", {run}.\"_id\")");
+    Ok(Some(format!(
+        "NOT EXISTS (SELECT 1 FROM \"{RUN_TABLE}\" {turn} WHERE {} = {} AND \
+         {turn}.\"taskContext\" @? '{ADDED_ENTRIES}' AND EXISTS (SELECT 1 FROM \
+         jsonb_path_query({turn}.\"taskContext\", '{ADDED_ENTRIES}') AS {entry}(\"added\") \
+         WHERE {}))",
+        task_of(&turn),
+        task_of(alias),
+        held.join(" OR ")
+    )))
 }
 
 /// A reply is read as the task it answers (`getTaskKeyCondition`).
@@ -875,7 +961,7 @@ mod tests {
                 sees_every_private_record: false,
                 reads_every_data_security_issue: false,
                 readable_data_security_issues: None,
-                held_subjects: [SUBJECTS[0], SUBJECTS[1]]
+                held_subjects: [SUBJECTS[0], SUBJECTS[1], SUBJECTS[3], SUBJECTS[4]]
                     .map(|(key, table)| HeldSubject {
                         key,
                         table,
@@ -953,7 +1039,12 @@ mod tests {
     /// an exception there is, whichever role they read them by.
     #[test]
     fn a_run_for_an_insight_or_an_exception_there_is_is_read_by_every_role() {
-        let there_is = vec![("AIInsight", Some(0)), ("TelemetryException", Some(0))];
+        let there_is = vec![
+            ("AIInsight", Some(0)),
+            ("TelemetryException", Some(0)),
+            ("TelemetryException", Some(0)),
+            ("Monitor", Some(0)),
+        ];
         for role in ["ProjectMember", "Viewer", "CodeViewer", "RunbookViewer"] {
             assert_eq!(held(&member(role)), there_is, "{role}");
         }
@@ -971,11 +1062,10 @@ mod tests {
         let allow = UserPermission::allow;
         let block = UserPermission::block;
         let owned = |role| allow(role).with_scope(PermissionScope::Owned);
-        let each_by_one = vec![
-            ("AIInsight", Some(1)),
-            ("TelemetryException", Some(1)),
-            ("Service", Some(1)),
-        ];
+        let each = |reads: Option<usize>| -> Vec<(&'static str, Option<usize>)> {
+            SUBJECTS.iter().map(|(_, table)| (*table, reads)).collect()
+        };
+        let each_by_one = each(Some(1));
         for role in ["ProjectMember", "Viewer", "CodeMember"] {
             for held_to in [allow(role).with_labels([label]), owned(role)] {
                 assert_eq!(held(&holding(vec![held_to])), each_by_one, "{role}");
@@ -983,20 +1073,12 @@ mod tests {
         }
         // A role that reaches the whole project, beside one that does not.
         let both = holding(vec![owned("ProjectMember"), allow("TelemetryViewer")]);
-        assert_eq!(
-            held(&both),
-            vec![
-                ("AIInsight", Some(1)),
-                ("TelemetryException", Some(0)),
-                ("Service", Some(1)),
-            ]
-        );
+        for (table, reads) in held(&both) {
+            let every_one = table == "TelemetryException";
+            assert_eq!(reads, Some(usize::from(!every_one)), "{table}");
+        }
         let kept = holding(vec![allow("ProjectMember"), block("ProjectMember")]);
-        let none = vec![
-            ("AIInsight", None),
-            ("TelemetryException", None),
-            ("Service", None),
-        ];
+        let none = each(None);
         assert_eq!(held(&kept), none);
         let mut across = member("ProjectMember");
         across.is_multi_tenant_request = true;
@@ -1026,6 +1108,46 @@ mod tests {
                 "{table}: {conditions:?}"
             );
         }
+        Ok(())
+    }
+
+    /// What people add to a task's requests holds the whole task: found by its task, through the
+    /// index whose text is the condition's own.
+    #[test]
+    fn a_task_is_held_to_what_was_added_to_its_requests() -> Result<(), DbError> {
+        let index = include_str!("../migrations/1809358485000-FindTasksByWhatPeopleAddToThem.sql");
+        assert!(index.contains(&format!("\"taskContext\" @? '{ADDED_ENTRIES}'")));
+        assert!(index.contains(&format!("(COALESCE(\"{TASK_KEY}\", \"_id\"))")));
+
+        let sql_for = |props: &InteractionProps| {
+            added_condition("run", &AiRunReader::of(props), &mut ParamBinder::new())
+        };
+        assert_eq!(sql_for(&member("ProjectAdmin"))?, None);
+        assert_eq!(sql_for(&InteractionProps::root())?, None);
+        // Who reads every service reads what was added of one, there or gone.
+        let every_one = sql_for(&member("ProjectMember"))?.unwrap_or_default();
+        for part in [
+            " = COALESCE(run.\"codeTaskId\", run.\"_id\")",
+            &format!(".\"taskContext\" @? '{ADDED_ENTRIES}'"),
+            "IN ('Exception')",
+            "IN ('Monitor')",
+            "FROM \"Monitor\" airsubject",
+        ] {
+            assert!(every_one.contains(part), "{part}: {every_one}");
+        }
+        assert!(!every_one.contains("'serviceId'"), "{every_one}");
+        let label = "11111111-1111-4111-8111-111111111111";
+        let labelled = UserPermission::allow("ProjectMember").with_labels([label]);
+        let some = sql_for(&holding(vec![labelled]))?.unwrap_or_default();
+        for part in ["IN ('Logs', 'Profile')", "->>'serviceId'", "MonitorLabel"] {
+            assert!(some.contains(part), "{part}: {some}");
+        }
+        let blocked = holding(vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block("ProjectMember"),
+        ]);
+        let none = sql_for(&blocked)?.unwrap_or_default();
+        assert!(!none.contains("airsubject"), "{none}");
         Ok(())
     }
 
