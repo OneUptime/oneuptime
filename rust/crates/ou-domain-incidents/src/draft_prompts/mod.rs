@@ -677,6 +677,12 @@ pub fn incident_note_messages(
     ]
 }
 
+/// What a runbook's AI step is told of the incident its run is linked to
+/// (`formatIncidentContextForNote`'s data), with its remediation notes.
+pub fn incident_step_context(data: &IncidentDraftData) -> String {
+    incident_context_text(data, true)
+}
+
 /// "a customer-facing public" or "an internal technical".
 fn audience_words(audience: NoteAudience) -> &'static str {
     match audience {
@@ -736,10 +742,8 @@ fn incident_context_text(data: &IncidentDraftData, for_postmortem: bool) -> Stri
 // Alerts
 // ============================================================================
 
-/// The messages of an alert's note draft (`formatAlertContextForNote`): alerts have internal
-/// notes only.
-pub fn alert_note_messages(data: &AlertDraftData, template: Option<&str>) -> Vec<LLMMessage> {
-    let template = template_of(template);
+/// An alert's data as its note draft, and a runbook's AI step, read it.
+pub fn alert_context_text(data: &AlertDraftData) -> String {
     let mut text = String::from("# Alert Information\n\n");
     push_record_header(
         &mut text,
@@ -767,7 +771,14 @@ pub fn alert_note_messages(data: &AlertDraftData, template: Option<&str>) -> Vec
         true,
     );
     push_internal_notes(&mut text, &data.internal_notes);
+    text
+}
 
+/// The messages of an alert's note draft (`formatAlertContextForNote`): alerts have internal
+/// notes only.
+pub fn alert_note_messages(data: &AlertDraftData, template: Option<&str>) -> Vec<LLMMessage> {
+    let template = template_of(template);
+    let text = alert_context_text(data);
     vec![
         LLMMessage::system(system_prompt(
             template,
@@ -902,14 +913,8 @@ pub fn episode_postmortem_messages(
 // Scheduled maintenance
 // ============================================================================
 
-/// The messages of a scheduled maintenance event's note draft
-/// (`formatScheduledMaintenanceContextForNote`).
-pub fn maintenance_note_messages(
-    data: &MaintenanceDraftData,
-    audience: NoteAudience,
-    template: Option<&str>,
-) -> Vec<LLMMessage> {
-    let template = template_of(template);
+/// A scheduled maintenance event's data as its note draft, and a runbook's AI step, read it.
+pub fn maintenance_context_text(data: &MaintenanceDraftData) -> String {
     let mut text = String::from("# Scheduled Maintenance Information\n\n");
     text.push_str(&format!(
         "**Title:** {}\n\n",
@@ -945,7 +950,18 @@ pub fn maintenance_note_messages(
     );
     push_internal_notes(&mut text, &data.internal_notes);
     push_public_notes(&mut text, &data.public_notes);
+    text
+}
 
+/// The messages of a scheduled maintenance event's note draft
+/// (`formatScheduledMaintenanceContextForNote`).
+pub fn maintenance_note_messages(
+    data: &MaintenanceDraftData,
+    audience: NoteAudience,
+    template: Option<&str>,
+) -> Vec<LLMMessage> {
+    let template = template_of(template);
+    let text = maintenance_context_text(data);
     let prompt = match audience {
         NoteAudience::Public => system_prompt(
             template,

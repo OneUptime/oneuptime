@@ -10,6 +10,7 @@ mod external_mcp_client;
 mod external_mcp_runner;
 mod external_mcp_server;
 mod external_mcp_toolkit;
+mod failed_steps;
 mod hooks;
 mod llm_connections;
 mod logged;
