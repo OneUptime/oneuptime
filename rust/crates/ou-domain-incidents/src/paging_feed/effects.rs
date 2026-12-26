@@ -32,6 +32,7 @@ use super::text::{
     StepFeedTextInput, ALREADY_PAGED_TIMELINE_MESSAGE, STEP_ACKNOWLEDGED, STEP_ALREADY_PAGED,
     STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_PASSED_ON, STEP_SKIPPED,
 };
+use crate::on_their_way;
 use crate::policy_runs::in_flight::StartedFeedPending;
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use async_trait::async_trait;
@@ -233,6 +234,17 @@ impl PagingFeed {
     pub(crate) async fn notification_went_out_after_all(&self, id: Uuid) {
         self.tell_of(id, OnCallPageNotificationEvent::SentLater)
             .await;
+    }
+
+    /// The record `id` of `table_name` holds now when somebody was first paged about it: its
+    /// measurements are worked out again, and the page does not wait for them.
+    pub(crate) fn first_paged(&self, table_name: &'static str, project_id: Uuid, id: Uuid) {
+        let service = Arc::clone(&self.service);
+        on_their_way::after_pages(async move {
+            service
+                .follow_bookkeeping(table_name, project_id, &[id], &["firstPagedAt"])
+                .await;
+        });
     }
 
     async fn tell_of(&self, id: Uuid, event: OnCallPageNotificationEvent) {
