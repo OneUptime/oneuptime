@@ -651,7 +651,7 @@ mod tests {
         let cr_no_acct = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
-               VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '999888777666', 'Production', 'Disabled', TRUE, TRUE)"#,
+               VALUES ($1, 1, $2, 'AWS Prod', 'aws', '999888777666', 'Production', 'Disabled', TRUE, TRUE)"#,
         )
         .bind(aws_id)
         .bind(project_id)
@@ -668,7 +668,7 @@ mod tests {
         .await?;
         sqlx::query(
             r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier", "providerResourceId", "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudRegion", "cloudResourceType")
-               VALUES ($1, 1, $2, 'checkout-ecs', 'checkout-ecs', 'arn:aws:ecs:us-east-1:999888777666:service/checkout', 'arn:aws:ecs:us-east-1:999888777666:service/checkout', 'resource', 'AWS', '999888777666', 'us-east-1', 'ecs-service')"#,
+               VALUES ($1, 1, $2, 'checkout-ecs', 'checkout-ecs', 'arn:aws:ecs:us-east-1:999888777666:service/checkout', 'arn:aws:ecs:us-east-1:999888777666:service/checkout', 'resource', 'aws', '999888777666', 'us-east-1', 'ecs-service')"#,
         )
         .bind(cr_id)
         .bind(project_id)
@@ -676,7 +676,7 @@ mod tests {
         .await?;
         sqlx::query(
             r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier", "providerResourceId", "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudRegion", "cloudResourceType")
-               VALUES ($1, 1, $2, 'orphan-ecs', 'orphan-ecs', 'arn:orphan', '', 'resource', 'AWS', '000000000000', 'us-east-1', 'ecs-service')"#,
+               VALUES ($1, 1, $2, 'orphan-ecs', 'orphan-ecs', 'arn:orphan', '', 'resource', 'aws', '000000000000', 'us-east-1', 'ecs-service')"#,
         )
         .bind(cr_no_acct)
         .bind(project_id)

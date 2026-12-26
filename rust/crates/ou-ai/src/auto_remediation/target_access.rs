@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use ou_resource_policy::cloud_catalog::CloudProvider;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
@@ -887,10 +888,9 @@ pub async fn load_resource_row(
     } else {
         ""
     };
-    let provider_filter = if let Some(provider) = resource_type.cloud_provider() {
-        format!(r#" AND "provider" = '{provider}'"#)
-    } else {
-        String::new()
+    let provider_filter = match resource_type.cloud() {
+        Some(cloud) => format!(r#" AND "provider" = '{}'"#, cloud.key()),
+        None => String::new(),
     };
 
     let row = sqlx::query(AssertSqlSafe(format!(
@@ -1252,7 +1252,7 @@ pub(crate) async fn get_cloud_accounts_of_resources(
     }
 
     for kind in AiResourceType::ALL {
-        let Some(provider) = kind.cloud_provider() else {
+        let Some(provider) = kind.cloud().map(CloudProvider::key) else {
             continue;
         };
         let account_ids: Vec<String> = unique_accounts

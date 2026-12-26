@@ -355,7 +355,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
 
     sqlx::query(
         r#"INSERT INTO "CloudAccount" ("_id", version, "projectId", name, provider, "accountId", environment, "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
-           VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
+           VALUES ($1, 1, $2, 'AWS Prod', 'aws', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
     )
     .bind(aws_id).bind(project_id).execute(&pool).await?;
     sqlx::query(
