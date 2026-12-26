@@ -1,8 +1,10 @@
 //! Replay scrubbing, LogScrubRuleService, TraceScrubRuleService, and secret hiding.
 
+use super::room_for_rules::{bytes_of_attributes, bytes_of_json};
 use super::*;
 use crate::otlp_codec::{SentAs, SentAttributes};
 use crate::scrub_json_keys::hide_every_text;
+use crate::unpacked::texts_bytes;
 use ou_config::js::utf16_len;
 use std::collections::BTreeSet;
 
@@ -92,6 +94,7 @@ pub fn scrub_replay_text(
         .collect();
     let read_under = replay_keys_read_apart(&keys);
     let mut result = value.to_string();
+    let mut hidden = HiddenInRecord::of(value.len(), false);
     for compiled in rules.iter().filter(|compiled| {
         !matches!(
             compiled.rule.pattern_type,
@@ -105,13 +108,14 @@ pub fn scrub_replay_text(
             compiled,
             project_id,
             secret,
-            None,
+            &mut hidden,
         );
         if let Some((scrubbed, _)) = scrubbed.filter(|(scrubbed, _)| *scrubbed != result) {
             outcome.changes += 1;
             result = scrubbed;
         }
     }
+    hidden.room.say(project_id);
     if result != value {
         outcome.scrubbed = Some(result);
     }
@@ -175,6 +179,7 @@ pub fn scrub_replay_number(
     let text = number.to_string();
     let mut result = text.clone();
     let mut changes = 0u64;
+    let mut hidden = HiddenInRecord::of(text.len(), false);
     for compiled in rules {
         match compiled.rule.pattern_type {
             ScrubPatternType::NamedKeys => {}
@@ -203,7 +208,7 @@ pub fn scrub_replay_number(
                     compiled,
                     project_id,
                     secret,
-                    None,
+                    &mut hidden,
                 );
                 if let Some((scrubbed, _)) = scrubbed.filter(|(scrubbed, _)| *scrubbed != result) {
                     changes += 1;
@@ -396,8 +401,8 @@ impl LogScrubRuleService {
         let user_snapshot = sidecars
             .captures_users()
             .then(|| (log.body.clone().unwrap_or_default(), log.attributes.clone()));
-        let capture_addresses = sidecars.captures_addresses();
-        let mut recorded_addresses: Vec<(String, String)> = Vec::new();
+        let texts = texts_bytes(log.body.as_deref()) + bytes_of_attributes(&log.attributes);
+        let mut hidden = HiddenInRecord::of(texts, sidecars.captures_addresses());
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = log
             .attributes
@@ -456,7 +461,7 @@ impl LogScrubRuleService {
                         compiled,
                         &log.project_id,
                         encryption_secret,
-                        capture_addresses.then_some(&mut recorded_addresses),
+                        &mut hidden,
                     );
                     if let Some((scrubbed, n)) = scrubbed {
                         *body = scrubbed;
@@ -488,7 +493,7 @@ impl LogScrubRuleService {
                             compiled,
                             &log.project_id,
                             encryption_secret,
-                            capture_addresses.then_some(&mut recorded_addresses),
+                            &mut hidden,
                         )
                     };
                     if changed_n > 0 {
@@ -498,7 +503,8 @@ impl LogScrubRuleService {
             }
         }
 
-        for (tok, addr) in recorded_addresses {
+        hidden.room.say(&log.project_id);
+        for (tok, addr) in hidden.addresses.into_iter().flatten() {
             sidecars.record_hashed_address(&log.project_id, &tok, &addr, now);
         }
         if let Some((body_before, attrs_before)) = user_snapshot {
@@ -553,8 +559,12 @@ impl TraceScrubRuleService {
         let user_before = sidecars
             .captures_users()
             .then(|| snapshot_span_user_values(span));
-        let capture_addresses = sidecars.captures_addresses();
-        let mut recorded_addresses: Vec<(String, String)> = Vec::new();
+        let own = [span.name.as_deref(), span.status_message.as_deref()];
+        let texts = texts_bytes(own.into_iter().flatten())
+            + bytes_of_attributes(&span.attributes)
+            + bytes_of_json(&span.events)
+            + bytes_of_json(&span.links);
+        let mut hidden = HiddenInRecord::of(texts, sidecars.captures_addresses());
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = span
             .attributes
@@ -591,7 +601,7 @@ impl TraceScrubRuleService {
                     compiled,
                     &span.project_id,
                     encryption_secret,
-                    capture_addresses.then_some(&mut recorded_addresses),
+                    &mut hidden,
                 );
                 if let Some((scrubbed, n)) = scrubbed {
                     *text = scrubbed;
@@ -638,7 +648,7 @@ impl TraceScrubRuleService {
                             compiled,
                             &span.project_id,
                             encryption_secret,
-                            capture_addresses.then_some(&mut recorded_addresses),
+                            &mut hidden,
                         )
                     } else {
                         hide_by_key(k, sent_as, v, compiled, &span.project_id, encryption_secret)
@@ -729,7 +739,7 @@ impl TraceScrubRuleService {
                         compiled,
                         &span.project_id,
                         encryption_secret,
-                        capture_addresses.then_some(&mut recorded_addresses),
+                        &mut hidden,
                     );
                     if n > 0 {
                         *val = if nested {
@@ -743,7 +753,8 @@ impl TraceScrubRuleService {
             }
         }
 
-        for (tok, addr) in recorded_addresses {
+        hidden.room.say(&span.project_id);
+        for (tok, addr) in hidden.addresses.into_iter().flatten() {
             sidecars.record_hashed_address(&span.project_id, &tok, &addr, now);
         }
         if span.is_llm_span && !counts.is_empty() {
@@ -1065,20 +1076,13 @@ fn scrub_kv_value(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    recorded_addresses: Option<&mut Vec<(String, String)>>,
+    hidden: &mut HiddenInRecord,
 ) -> u64 {
     if v.is_empty() || (!compiled.keys.is_empty() && !compiled.keys.matches(k)) {
         return 0;
     }
-    let scrubbed = scrub_value_under_keys(
-        v,
-        &[read_under],
-        held,
-        compiled,
-        project_id,
-        secret,
-        recorded_addresses,
-    );
+    let scrubbed =
+        scrub_value_under_keys(v, &[read_under], held, compiled, project_id, secret, hidden);
     scrubbed.map_or(0, |(scrubbed, n)| {
         *v = scrubbed;
         n
