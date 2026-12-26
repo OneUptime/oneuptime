@@ -102,8 +102,8 @@ impl DatastoreWait {
     }
 
     /// Asks `attempt` until `datastore`, at `target`, answers. `waits` hears
-    /// each round's cause, for `/status/ready`; `options` say which settings
-    /// the lines name.
+    /// in short why each round failed, for `/status/ready`, which anybody may
+    /// ask; the log's lines say it whole, with the settings `options` name.
     pub async fn until_it_answers<F, Fut>(
         &self,
         datastore: Datastore,
@@ -157,7 +157,7 @@ impl DatastoreWait {
                 }
                 self.pauses.bounded
             };
-            waits(&cause);
+            waits(failure.in_short);
             // The line the doctor and diagnose.sh read.
             let line = waiting_line(datastore, target, &failure, retry, options);
             if failure.is_transient_at_startup()
@@ -295,7 +295,7 @@ mod tests {
     }
 
     /// A datastore that answers once `failures` were said, in turn: how the
-    /// wait ended, each round's cause, and when each attempt was made.
+    /// wait ended, each round's cause in short, and when each attempt was made.
     async fn after(
         wait: &DatastoreWait,
         failures: &[&str],
@@ -356,8 +356,8 @@ mod tests {
         .await;
         assert_eq!(ended, Ok(()));
         assert_eq!(causes.len(), 5);
-        assert_eq!(causes[0], "connection refused (ECONNREFUSED)");
-        assert_eq!(causes[2], "authentication failed (WRONGPASS)");
+        assert_eq!(causes[0], "connection refused");
+        assert_eq!(causes[2], "authentication failed");
         // 5, 10, 20, 30 and 30 seconds, here milliseconds.
         assert_paused_at_least(&asked, &[ms(5), ms(10), ms(20), ms(30), ms(30)]);
     }
@@ -372,7 +372,7 @@ mod tests {
                     .to_string()
             )
         );
-        assert_eq!(causes.len(), 3);
+        assert_eq!(causes, ["unexpected error"; 3]);
         assert_paused_at_least(&asked, &[ms(5), ms(5), ms(5)]);
     }
 

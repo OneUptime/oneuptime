@@ -25,7 +25,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::support::{closed_port, Services, TestResult};
 
-fn postgres(tls: Option<PostgresTls>) -> PostgresSettings {
+pub(crate) fn postgres(tls: Option<PostgresTls>) -> PostgresSettings {
     PostgresSettings {
         host: "db.internal".into(),
         port: 6432,
@@ -347,7 +347,7 @@ fn blob_store_falls_back_when_default_dirs_are_not_writable_but_fails_loudly_whe
 
 /// Starts a fake PostgreSQL TLS listener serving a certificate signed by `ca`
 /// for the given Subject Alternative Names (`sans`).
-async fn postgres_over_tls_for_sans(ca: &TestCa, sans: &[&str]) -> TestResult<u16> {
+pub(crate) async fn postgres_over_tls_for_sans(ca: &TestCa, sans: &[&str]) -> TestResult<u16> {
     let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(sans)?));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();

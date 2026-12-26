@@ -13,7 +13,7 @@ use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
 use hyper_util::service::TowerToHyperService;
-use ou_app::datastore_wait::DatastoreWait;
+use ou_app::datastore_wait::{Datastore, DatastoreWait};
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
@@ -1006,15 +1006,14 @@ async fn serve_with_shutdown_and_drain_inner(
     ));
 
     // If Valkey is configured, label the startup gate immediately so the very
-    // first `/status/ready` probe names the Valkey endpoint while connecting.
+    // first `/status/ready` probe names Valkey while connecting.
     let initial_valkey = (config.role != AppRole::Home
         && !is_stateless_docs_only(config)
         && config.has_valkey_configured())
     .then(|| CacheMode::from_env(env).ok())
     .flatten();
-    if let Some(CacheMode::Valkey { url, .. }) = initial_valkey {
-        let endpoint = ou_app::datastores::valkey_endpoint_label(&url);
-        state.gate().set_waiting_for(format!("Valkey ({endpoint})"));
+    if matches!(initial_valkey, Some(CacheMode::Valkey { .. })) {
+        state.gate().set_waiting_for(Datastore::Valkey.name());
     }
 
     let compose_config = config.clone();
@@ -2478,8 +2477,8 @@ mod tests {
 
         // The HTTP port is open while Valkey is asked, and says so.
         let addr = format!("127.0.0.1:{http}");
-        let asked = format!("Valkey (127.0.0.1:{valkey})");
-        let ready_text = ready_once_it_says(&addr, &asked, Duration::from_secs(4)).await?;
+        let asked = r#""waitingFor":"Valkey""#;
+        let ready_text = ready_once_it_says(&addr, asked, Duration::from_secs(4)).await?;
         assert!(
             ready_text.contains("503 Service Unavailable"),
             "{ready_text}"
@@ -2493,8 +2492,8 @@ mod tests {
         let live_text = String::from_utf8_lossy(&live_buf);
         assert!(live_text.contains("200 OK"), "{live_text}");
 
-        let waits_for = format!("The server is starting: PostgreSQL (127.0.0.1:{postgres})");
-        let ready_text = ready_once_it_says(&addr, &waits_for, Duration::from_secs(20)).await?;
+        let waits_for = "The server is starting: PostgreSQL";
+        let ready_text = ready_once_it_says(&addr, waits_for, Duration::from_secs(20)).await?;
         assert!(!ready_text.contains("Valkey"), "{ready_text}");
 
         shutdown.trigger(&gate);
@@ -2504,7 +2503,7 @@ mod tests {
     }
 
     /// A server whose PostgreSQL does not answer waits for it, and says which
-    /// one and why on `/status/ready`, as the doctor's wait line says it.
+    /// one and why on `/status/ready`. Where it is, the wait line in the log says.
     #[tokio::test]
     async fn a_server_waits_for_postgresql_and_says_why_on_status_ready(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2540,14 +2539,13 @@ mod tests {
         });
 
         let addr = format!("127.0.0.1:{http_port}");
-        let said = format!(
-            "The server is starting: PostgreSQL (127.0.0.1:{closed_postgres_port}): connection refused (ECONNREFUSED)."
-        );
-        let ready_text = ready_once_it_says(&addr, &said, Duration::from_secs(10)).await?;
+        let said = "The server is starting: PostgreSQL: connection refused.";
+        let ready_text = ready_once_it_says(&addr, said, Duration::from_secs(10)).await?;
         assert!(
             ready_text.contains("503 Service Unavailable"),
             "{ready_text}"
         );
+        assert!(!ready_text.contains("127.0.0.1"), "{ready_text}");
 
         shutdown.trigger(&gate);
         let stopped = tokio::time::timeout(Duration::from_secs(5), server).await???;
