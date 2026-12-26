@@ -126,14 +126,17 @@ import {
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import {
+  WhoIsToldEvent,
   WhoIsToldOwnersSource,
   WhoIsToldResult,
 } from "../../../Types/Monitor/WhoIsTold";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  OnCallFireDrillFailure,
   OnCallFireDrillPolicy,
   OnCallFireDrillPreview,
   OnCallFireDrillRecord,
+  getOnCallFireDrillFailures,
 } from "../../../Types/OnCallDutyPolicy/OnCallFireDrill";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
@@ -441,6 +444,60 @@ describe("Run Fire Drill on the When this goes down card", () => {
     await renderCard([]);
 
     expect(screen.queryByTestId("run-fire-drill")).not.toBeInTheDocument();
+  });
+
+  /*
+   * An alert whose grouping rule notifies on the episode instead of each
+   * alert runs no policy of its own once it is in one (#18921).
+   */
+  test("of an alert left to its episode, is offered where the episode pages a policy, whatever the alert's own are", () => {
+    const failuresOf: (data: {
+      own: Array<string>;
+      ofEpisode: Array<string>;
+      alertsToOpen: number;
+    }) => Array<string> = (data: {
+      own: Array<string>;
+      ofEpisode: Array<string>;
+      alertsToOpen: number;
+    }): Array<string> => {
+      const told: WhoIsToldResult = whoIsTold(data.own);
+      const alert: WhoIsToldEvent = told.criteria[0]!.events[0]!;
+
+      alert.kind = OnCallTestPageRecordKind.Alert;
+      alert.groupingRule = {
+        id: "grouping-rule-1",
+        name: "Checkout outages",
+        kind: OnCallTestPageRecordKind.Alert,
+        episodePolicies: [],
+        notifiesOnEpisodeOnly: true,
+        episode: {
+          rules: [],
+          policies: whoIsTold(data.ofEpisode).criteria[0]!.events[0]!.policies,
+          recordsToOpen: data.alertsToOpen,
+        },
+      };
+
+      return getOnCallFireDrillFailures(told).map(
+        (failure: OnCallFireDrillFailure): string => {
+          return failure.key;
+        },
+      );
+    };
+    const offered: Array<string> = ["criteria-offline:Alert:template-1:0"];
+
+    expect(
+      failuresOf({ own: [], ofEpisode: [PLATFORM], alertsToOpen: 1 }),
+    ).toEqual(offered);
+    expect(
+      failuresOf({ own: [PRIMARY], ofEpisode: [], alertsToOpen: 1 }),
+    ).toEqual([]);
+    // Alerts that wait for an episode page their own policies meanwhile.
+    expect(
+      failuresOf({ own: [PRIMARY], ofEpisode: [], alertsToOpen: 3 }),
+    ).toEqual(offered);
+    expect(
+      failuresOf({ own: [], ofEpisode: [PLATFORM], alertsToOpen: 3 }),
+    ).toEqual([]);
   });
 
   test("is not offered over a draft of the monitor: a drill reads the monitor as it is saved (#7055)", async () => {

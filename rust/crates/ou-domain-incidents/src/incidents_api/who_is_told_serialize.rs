@@ -692,13 +692,18 @@ fn serialize_event(
         }
     }
 
-    let ws_rules = match_event_workspace_rules(
-        ctx.workspace_rules,
-        ctx.monitor,
-        ctx.first_states,
-        ev,
-        ctx.readable,
-    );
+    // No chat hears of an alert that is left to its episode.
+    let ws_rules = if ev.event.is_left_to_episode() {
+        Vec::new()
+    } else {
+        match_event_workspace_rules(
+            ctx.workspace_rules,
+            ctx.monitor,
+            ctx.first_states,
+            ev,
+            ctx.readable,
+        )
+    };
     for wr in &ws_rules {
         if let Some(id) = wr.get("id").and_then(Value::as_str) {
             acc.workspace_rule_ids.insert(id.to_lowercase());
@@ -730,8 +735,8 @@ fn serialize_event(
                 let rules = serialize_rule_list(&meta.label_rules, of.episode_label, ctx.readable);
                 obj.insert("labelRules".to_string(), Value::Array(rules));
             }
-            if meta.records_to_open > 1 {
-                obj.insert("recordsToOpen".to_string(), json!(meta.records_to_open));
+            if gr.records_to_open > 1 {
+                obj.insert("recordsToOpen".to_string(), json!(gr.records_to_open));
             }
             Value::Object(obj)
         });
@@ -740,6 +745,9 @@ fn serialize_event(
         gr_obj.insert("name".to_string(), json!(gr_name));
         gr_obj.insert("kind".to_string(), json!(ev.event.kind.as_str()));
         gr_obj.insert("episodePolicies".to_string(), Value::Array(ep_named));
+        if gr.notifies_on_episode_only {
+            gr_obj.insert("notifiesOnEpisodeOnly".to_string(), json!(true));
+        }
         if let Some(ep) = ep_obj {
             gr_obj.insert("episode".to_string(), ep);
         }

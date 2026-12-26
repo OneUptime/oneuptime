@@ -188,7 +188,7 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | **Politique d'astreinte** | Chaque politique que ces règles déclenchent : qui sa première règle d'escalade atteint en ce moment et par quel moyen, et qui elle n'atteint pas, et pourquoi. |
 | **Pages de statut** | Les pages de statut qui l'affichent, chacune avec le groupe de moniteurs par lequel elle affiche le moniteur. |
 | **Canaux de messagerie** | Les règles de notification Slack, Microsoft Teams, Mattermost et Matrix correspondantes qui publient lors des changements de statut, incidents ou alertes. |
-| **Règle de regroupement** | La règle de regroupement d'alertes ou d'incidents qui le regroupe en un épisode, et qui cet épisode alerte : les règles d'astreinte d'épisode qui lui correspondent, les règles d'étiquettes d'épisode dont les étiquettes les font correspondre, et chaque politique par laquelle il alerte, avec les personnes qu'elle atteint en ce moment. Une règle qui n'ouvre l'épisode qu'une fois plusieurs incidents ou alertes correspondants en cours dit combien. |
+| **Règle de regroupement** | La règle de regroupement d'alertes ou d'incidents qui le regroupe en un épisode, et qui cet épisode alerte : les règles d'astreinte d'épisode qui lui correspondent, les règles d'étiquettes d'épisode dont les étiquettes les font correspondre, et chaque politique par laquelle il alerte, avec les personnes qu'elle atteint en ce moment. Une règle qui n'ouvre l'épisode qu'une fois plusieurs incidents ou alertes correspondants en cours dit combien. Quand **Notifier sur l'épisode plutôt que chaque alerte** est activé dans une règle de regroupement d'alertes, la ligne dit aussi que les alertes de l'épisode n'alertent personne elles-mêmes, n'envoient pas d'e-mail aux propriétaires et ne publient rien dans le chat. |
 | **Règle d'incident** | Pour une alerte : la règle d'incident des alertes qui en déclare un incident, aussitôt ou une fois que l'alerte est restée ouverte, et cet incident, décrit comme tout incident. |
 | **Flux de travail** | Les flux de travail activés déclenchés lorsque ce moniteur met à jour son statut ou ouvre un incident ou une alerte publique. |
 | **Dépendances** | Les moniteurs en amont dont dépend ce moniteur, en indiquant quand l'un supprime actuellement les alertes. |
@@ -201,6 +201,7 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | Aucun critère ne change le statut ni n'ouvre d'incident ou d'alerte. | **Ouvrir les critères** |
 | Personne n'est alerté : aucune règle d'astreinte ne correspond, ou le projet n'a pas encore de politique d'astreinte. | **Configurer les alertes d'astreinte** |
 | Le moniteur ouvre des alertes, et seuls les incidents ont des règles d'astreinte. | **Configurer les alertes d'astreinte** |
+| Une règle de regroupement d'alertes notifie sur l'épisode plutôt que pour chaque alerte, et aucune politique d'astreinte ne s'exécute pour l'épisode. | **Ouvrir les règles de regroupement** |
 | Une politique d'astreinte n'a aucune règle d'escalade. | **Ouvrir la politique d'astreinte** |
 | Une politique d'astreinte n'atteint personne en ce moment. | **Ouvrir la politique d'astreinte** |
 | Une politique d'astreinte n'atteint personne en ce moment à un niveau d'escalade ultérieur. | **Ouvrir la politique d'astreinte** |

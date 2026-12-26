@@ -4,6 +4,10 @@ use super::*;
 // Monitors' chains (`getChainFindings`, `getOwnerNotEmailedFindings`)
 // ============================================================================
 
+/// The subject of the finding of a monitor whose alerts page nobody once they are in an episode
+/// (`SETUP_HEALTH_EPISODE_SUBJECT`), beside that of the alerts it opens outside one.
+const EPISODE_SUBJECT: &str = "alert_episode";
+
 pub(super) fn chain_monitor_record(chain: &WhoIsToldResult) -> Record {
     Record::new(
         RecordKind::Monitor,
@@ -103,6 +107,16 @@ pub(super) fn break_finding(facts: &Facts, brk: &Break, monitor: &Record) -> Opt
             WORDS_MONITOR_ALERTS_PAGE_NOBODY,
             values(),
         )
+        .build(),
+        BreakKind::EpisodePagesNobody => NewFinding::new(
+            Check::MonitorPagesNobody,
+            Level::WorthFixing,
+            monitor.clone(),
+            Fix::AlertGroupingRules,
+            WORDS_MONITOR_EPISODE_PAGES_NOBODY,
+            values(),
+        )
+        .subject(EPISODE_SUBJECT)
         .build(),
         BreakKind::PolicyHasNoLevels | BreakKind::PolicyReachesNobody => {
             let policy = policy_record(policy_id()?);

@@ -188,7 +188,7 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | **Bereikbaarheidsbeleid** | Elk beleid dat die regels uitvoeren: wie de eerste escalatieregel nu bereikt en waarmee, en wie hij niet bereikt, en waarom. |
 | **Statuspagina's** | De statuspagina's die het tonen, elk met de monitorgroep waarlangs ze de monitor toont. |
 | **Chatkanalen** | Overeenkomende meldingsregels voor Slack, Microsoft Teams, Mattermost en Matrix die berichten plaatsen bij statuswijzigingen, incidenten of meldingen. |
-| **Groeperingsregel** | De groeperingsregel voor waarschuwingen of incidenten die het in een episode groepeert, en wie die episode oproept: de bereikbaarheidsregels voor episodes die erbij passen, de labelregels voor episodes waarvan de labels ze laten overeenkomen, en elk beleid waarmee ze oproept, met wie dat beleid nu bereikt. Een regel die de episode pas opent zodra meerdere overeenkomende incidenten of waarschuwingen lopen, zegt hoeveel. |
+| **Groeperingsregel** | De groeperingsregel voor waarschuwingen of incidenten die het in een episode groepeert, en wie die episode oproept: de bereikbaarheidsregels voor episodes die erbij passen, de labelregels voor episodes waarvan de labels ze laten overeenkomen, en elk beleid waarmee ze oproept, met wie dat beleid nu bereikt. Een regel die de episode pas opent zodra meerdere overeenkomende incidenten of waarschuwingen lopen, zegt hoeveel. Staat bij een groeperingsregel voor waarschuwingen **Meld op de episode in plaats van elke waarschuwing** aan, dan zegt de rij ook dat de waarschuwingen in de episode zelf niemand oproepen, eigenaren geen e-mail sturen en niets in de chat plaatsen. |
 | **Incidentregel** | Bij een waarschuwing: de incidentregel voor waarschuwingen die er een incident van maakt, meteen of als de waarschuwing open blijft, en dat incident, beschreven zoals elk incident. |
 | **Workflows** | Ingeschakelde workflows die worden geactiveerd wanneer deze monitor zijn status bijwerkt of een openbaar incident of waarschuwing opent. |
 | **Afhankelijkheden** | Bovenliggende monitors waarvan deze monitor afhankelijk is, met vermelding wanneer er een momenteel waarschuwingen onderdrukt. |
@@ -201,6 +201,7 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | Geen criteria wijzigen de status of openen een incident of waarschuwing. | **Criteria openen** |
 | Niemand wordt opgeroepen: geen bereikbaarheidsregel komt overeen, of het project heeft nog geen bereikbaarheidsbeleid. | **Oproepen instellen** |
 | De monitor opent waarschuwingen, en alleen incidenten hebben bereikbaarheidsregels. | **Oproepen instellen** |
+| Een groeperingsregel voor waarschuwingen meldt op de episode in plaats van elke waarschuwing, en voor de episode wordt geen bereikbaarheidsbeleid uitgevoerd. | **Groeperingsregels openen** |
 | Een bereikbaarheidsbeleid heeft geen escalatieregels. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid bereikt nu niemand. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid bereikt op dit moment niemand in een later escalatieniveau. | **Bereikbaarheidsbeleid openen** |

@@ -352,6 +352,13 @@ export interface WhoIsToldGroupingRule {
    */
   episodePolicies: Array<WhoIsToldRule>;
   /*
+   * An alert grouping rule's "Notify on episode instead of each alert"
+   * (#13248): an alert in one of its episodes runs none of its own on-call
+   * policies, emails no owners and posts nothing in chat. Left out when it is
+   * off, as it always is for incidents.
+   */
+  notifiesOnEpisodeOnly?: boolean | undefined;
+  /*
    * The episode the rule opens, and whom it pages (#12124). Absent from an
    * older server's answer.
    */
@@ -594,6 +601,8 @@ export enum WhoIsToldBreakKind {
   NobodyPaged = "NobodyPaged",
   // An alert runs no policy, while incidents have on-call rules.
   OnlyIncidentsHaveRules = "OnlyIncidentsHaveRules",
+  // An alert's episode notifies instead of it, and runs no policy (#18921).
+  EpisodePagesNobody = "EpisodePagesNobody",
   // A policy has no escalation levels.
   PolicyHasNoLevels = "PolicyHasNoLevels",
   // A policy's first level reaches nobody right now.
@@ -617,6 +626,7 @@ export enum WhoIsToldFix {
   MonitorCriteria = "MonitorCriteria",
   IncidentOnCallRules = "IncidentOnCallRules",
   AlertOnCallRules = "AlertOnCallRules",
+  AlertGroupingRules = "AlertGroupingRules",
   /*
    * The project has no on-call policy yet, so an on-call rule would have
    * nothing to page: the on-call guided setup makes the first policy, with
@@ -1014,6 +1024,8 @@ export function getWhoIsToldBreakMessage(
         : `Nobody is paged: no on-call rule matches ${recordsWord(brk.recordKind)} from this monitor, and its criteria names no on-call policy. Add an on-call rule for ${recordsWord(brk.recordKind)}.`;
     case WhoIsToldBreakKind.OnlyIncidentsHaveRules:
       return "Nobody is paged for this monitor's alerts: only incidents have on-call rules. Add an on-call rule for alerts, or have the criteria open an incident.";
+    case WhoIsToldBreakKind.EpisodePagesNobody:
+      return "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes.";
     case WhoIsToldBreakKind.PolicyHasNoLevels:
       return `${policy} has no escalation rules, so it pages nobody. Add people, a team or a schedule to it.`;
     case WhoIsToldBreakKind.PolicyReachesNobody:
@@ -1137,6 +1149,36 @@ export function getWhoIsToldPagedPolicies(
 }
 
 /*
+ * WHETHER AN ALERT LEAVES EVERYBODY IT WOULD TELL TO ITS EPISODE (#18921):
+ * its grouping rule notifies on the episode instead of each alert, and the
+ * first alert opens one. The answer names none of its own policies, owners
+ * and chat channels then. A rule that waits for more alerts leaves each of
+ * them its own until they are enough.
+ */
+export function isWhoIsToldLeftToEpisode(
+  event: Pick<WhoIsToldEvent, "groupingRule">,
+): boolean {
+  return (
+    Boolean(event.groupingRule?.notifiesOnEpisodeOnly) &&
+    (event.groupingRule?.episode?.recordsToOpen || 0) <= 1
+  );
+}
+
+/*
+ * Whether nobody is paged for an alert once it is in an episode: its
+ * grouping rule notifies on the episode instead of each alert, and no policy
+ * runs for the episode.
+ */
+export function isWhoIsToldSilentInItsEpisode(
+  event: Pick<WhoIsToldEvent, "groupingRule">,
+): boolean {
+  return (
+    Boolean(event.groupingRule?.notifiesOnEpisodeOnly) &&
+    getWhoIsToldEpisodePolicies(event).length === 0
+  );
+}
+
+/*
  * Whether a level reaches nobody only because the schedules it pages are in
  * their off hours (#12654): each target that reaches nobody is one, so
  * nobody is meant to be on call, and a page waits for their on-call hours.
@@ -1208,6 +1250,11 @@ function getChannelsInUse(
  * episode that pages somebody (#12124): the episode's policies and people
  * are its breaks, beside its own - also when the grouping rule waits for
  * more matching records before it opens the episode, as the project chose.
+ *
+ * Alerts whose grouping rule notifies on the episode instead of each alert
+ * are a break when no policy runs for the episode, whatever their own
+ * policies are (#18921): nobody is paged for one that is in it.
+ *
  * `isHidden` leaves out what a reader may not see -
  * a private record that is not theirs (#7213): nothing it would page is
  * their break. It still counts as something the monitor does.
@@ -1273,6 +1320,12 @@ export function getWhoIsToldBreaks(data: {
     // Its own policies, then its episode's (#12124).
     const policies: Array<WhoIsToldPolicy> = getWhoIsToldPagedPolicies(event);
 
+    const silentInItsEpisode: Omit<WhoIsToldBreak, "message"> = {
+      kind: WhoIsToldBreakKind.EpisodePagesNobody,
+      fix: WhoIsToldFix.AlertGroupingRules,
+      recordKind: event.kind,
+    };
+
     if (policies.length === 0) {
       // Declared from an alert: the alert's break says nobody is paged.
       const isDeclaredIncident: boolean = events.some(
@@ -1295,6 +1348,9 @@ export function getWhoIsToldBreaks(data: {
           fix: WhoIsToldFix.OnCallGuidedSetup,
           recordKind: event.kind,
         });
+      } else if (isWhoIsToldLeftToEpisode(event)) {
+        // No on-call rule for alerts would page anybody for it.
+        add(silentInItsEpisode);
       } else if (
         event.kind === OnCallTestPageRecordKind.Alert &&
         data.projectHasIncidentOnCallRules &&
@@ -1317,6 +1373,11 @@ export function getWhoIsToldBreaks(data: {
       }
 
       continue;
+    }
+
+    // Its own policies page it only until it is in an episode.
+    if (isWhoIsToldSilentInItsEpisode(event) && !declaredIncidentPages) {
+      add(silentInItsEpisode);
     }
 
     for (const policy of policies) {

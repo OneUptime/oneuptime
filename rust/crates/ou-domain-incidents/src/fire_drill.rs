@@ -91,6 +91,30 @@ pub struct WhoIsToldDeclaration {
     pub incident: WhoIsToldEvent,
 }
 
+/// The episode a grouping rule opens for what opens (`WhoIsToldEpisode`), as far as a drill reads
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhoIsToldEpisode {
+    /// The policies it pages.
+    pub policies: Vec<WhoIsToldPolicy>,
+    /// How many ongoing records the rule waits for before it opens it; absent when it does not.
+    #[serde(default)]
+    pub records_to_open: Option<i64>,
+}
+
+/// The grouping rule that groups what opens (`WhoIsToldGroupingRule`), as far as a drill reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhoIsToldGroupingRule {
+    /// Whether it notifies on its episodes instead of each alert in them.
+    #[serde(default)]
+    pub notifies_on_episode_only: bool,
+    /// The episode it opens.
+    #[serde(default)]
+    pub episode: Option<WhoIsToldEpisode>,
+}
+
 /// One incident or alert a criteria opens (`WhoIsToldEvent`), as far as a drill reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +139,26 @@ pub struct WhoIsToldEvent {
     /// The incident an alert incident rule declares from this alert.
     #[serde(default)]
     pub declares: Option<Box<WhoIsToldDeclaration>>,
+    /// The grouping rule that groups it into an episode.
+    #[serde(default)]
+    pub grouping_rule: Option<WhoIsToldGroupingRule>,
+}
+
+impl WhoIsToldEvent {
+    /// The policies a drill of it tests (`getPoliciesToTest`): its own, or its episode's for an
+    /// alert that leaves everybody it would tell to its episode. They are tested at the alert's
+    /// severity, by each person's on-call rules for alerts.
+    pub(crate) fn policies_to_test(&self) -> &[WhoIsToldPolicy] {
+        let left_to = self
+            .grouping_rule
+            .as_ref()
+            .filter(|rule| rule.notifies_on_episode_only)
+            .and_then(|rule| rule.episode.as_ref())
+            .filter(|episode| episode.records_to_open.unwrap_or(0) <= 1);
+        left_to.map_or(self.policies.as_slice(), |episode| {
+            episode.policies.as_slice()
+        })
+    }
 }
 
 /// One criteria of the monitor, in the order they are checked (`WhoIsToldCriteria`).
@@ -180,7 +224,7 @@ pub fn fire_drill_event_key(
 /// that pages a policy and says the severity to test it at.
 fn is_drillable(event: &WhoIsToldEvent) -> bool {
     event.is_hidden != Some(true)
-        && !event.policies.is_empty()
+        && !event.policies_to_test().is_empty()
         && event
             .severity_id
             .as_deref()
@@ -309,7 +353,7 @@ pub fn fire_drill_policies(
     may_test: &mut dyn FnMut(&str) -> bool,
 ) -> Vec<OnCallFireDrillPolicy> {
     event
-        .policies
+        .policies_to_test()
         .iter()
         .map(|policy| OnCallFireDrillPolicy {
             policy_id: policy.id.clone(),
@@ -328,7 +372,8 @@ pub fn assert_may_test_every_policy(
     event: &WhoIsToldEvent,
     may_test: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(), DomainError> {
-    if event.policies.iter().all(|policy| may_test(&policy.id)) {
+    let mut policies = event.policies_to_test().iter();
+    if policies.all(|policy| may_test(&policy.id)) {
         return Ok(());
     }
     Err(DomainError::NotAuthorized(
@@ -376,7 +421,7 @@ pub fn fire_drill_event(failure: &FireDrillFailure<'_>) -> OnCallFireDrillEvent 
         record_kind: failure.event.kind,
         severity_name: failure.event.severity_name.clone(),
         title: failure.event.title.clone(),
-        policy_count: failure.event.policies.len(),
+        policy_count: failure.event.policies_to_test().len(),
         declared_by: failure
             .declaration
             .map(|declaration| OnCallFireDrillDeclaration {
@@ -621,6 +666,7 @@ pub fn build_who_is_told_from_monitor(
                                     policies,
                                     is_hidden: Some(false),
                                     declares: None,
+                                    grouping_rule: None,
                                 });
                             }
                         }
@@ -680,6 +726,7 @@ pub fn build_who_is_told_from_monitor(
                                     policies,
                                     is_hidden: Some(false),
                                     declares: None,
+                                    grouping_rule: None,
                                 });
                             }
                         }
@@ -725,6 +772,7 @@ pub fn build_who_is_told_from_monitor(
                 policies,
                 is_hidden: Some(false),
                 declares: None,
+                grouping_rule: None,
             }],
         });
     }

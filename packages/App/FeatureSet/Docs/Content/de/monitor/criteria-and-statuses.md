@@ -188,7 +188,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | **Bereitschaftsrichtlinie** | Jede Richtlinie, die diese Regeln ausführen: wen ihre erste Eskalationsregel gerade erreicht und auf welchem Weg, und wen sie nicht erreicht, und warum. |
 | **Statusseiten** | Die Statusseiten, die es zeigen, jede mit der Monitor-Gruppe, über die sie den Monitor zeigt. |
 | **Chat-Kanäle** | Passende Slack-, Microsoft Teams-, Mattermost- und Matrix-Benachrichtigungsregeln, die bei Statusänderungen, Vorfällen oder Warnungen senden. |
-| **Gruppierungsregel** | Die Warnungs- oder Vorfalls-Gruppierungsregel, die den Vorfall oder die Warnung zu einer Episode gruppiert, und wen diese Episode alarmiert: die Episoden-Bereitschaftsregeln, die darauf passen, die Episoden-Beschriftungsregeln, deren Beschriftungen sie passen lassen, und jede Richtlinie, über die sie alarmiert, mit den Personen, die diese gerade erreicht. Eine Regel, die die Episode erst öffnet, wenn mehrere passende Vorfälle oder Warnungen offen sind, nennt, wie viele. |
+| **Gruppierungsregel** | Die Warnungs- oder Vorfalls-Gruppierungsregel, die den Vorfall oder die Warnung zu einer Episode gruppiert, und wen diese Episode alarmiert: die Episoden-Bereitschaftsregeln, die darauf passen, die Episoden-Beschriftungsregeln, deren Beschriftungen sie passen lassen, und jede Richtlinie, über die sie alarmiert, mit den Personen, die diese gerade erreicht. Eine Regel, die die Episode erst öffnet, wenn mehrere passende Vorfälle oder Warnungen offen sind, nennt, wie viele. Ist bei einer Warnungs-Gruppierungsregel **Bei Episode statt jeder einzelnen Warnung benachrichtigen** eingeschaltet, sagt die Zeile auch, dass die Warnungen in der Episode nicht selbst alarmieren, keine E-Mails an Eigentümer senden und nichts im Chat posten. |
 | **Vorfallsregel** | Bei einer Warnung: die Vorfallsregel für Warnungen, die daraus einen Vorfall eröffnet, sofort oder wenn die Warnung offen bleibt, und dieser Vorfall, beschrieben wie jeder Vorfall. |
 | **Arbeitsabläufe** | Aktivierte Arbeitsabläufe, die ausgelöst werden, wenn dieser Monitor seinen Status ändert oder einen öffentlichen Vorfall oder eine Warnung eröffnet. |
 | **Abhängigkeiten** | Übergeordnete Monitore, von denen dieser Monitor abhängt, mit Hinweis, wenn einer derzeit Warnungen unterdrückt. |
@@ -201,6 +201,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | Keine Kriterien ändern den Status oder eröffnen einen Vorfall oder eine Warnung. | **Kriterien öffnen** |
 | Niemand wird alarmiert: Keine Bereitschaftsregel passt, oder das Projekt hat noch keine Bereitschaftsrichtlinie. | **Alarmierung einrichten** |
 | Der Monitor eröffnet Warnungen, und nur Vorfälle haben Bereitschaftsregeln. | **Alarmierung einrichten** |
+| Eine Warnungs-Gruppierungsregel benachrichtigt bei der Episode statt bei jeder einzelnen Warnung, und für die Episode läuft keine Bereitschaftsrichtlinie. | **Gruppierungsregeln öffnen** |
 | Eine Bereitschaftsrichtlinie hat keine Eskalationsregeln. | **Bereitschaftsrichtlinie öffnen** |
 | Eine Bereitschaftsrichtlinie erreicht gerade niemanden. | **Bereitschaftsrichtlinie öffnen** |
 | Eine Bereitschaftsrichtlinie erreicht gerade in einer späteren Eskalationsstufe niemanden. | **Bereitschaftsrichtlinie öffnen** |

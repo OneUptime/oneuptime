@@ -17,7 +17,7 @@ use super::episodes::{
 };
 use super::model::{
     get_breaks, Criteria, Declaration, Episode, Event, GroupingRule, OwnerAddedBy, OwnerIds,
-    ProjectFacts, RecordKind, Rule, WhoIsToldResult,
+    OwnersSource, ProjectFacts, RecordKind, Rule, WhoIsToldResult,
 };
 use super::owners::{
     device_id_for_monitor, event_owners, owner_rule_additions, EmailedOwners, NamedOwners,
@@ -366,7 +366,8 @@ impl<'a> Resolve<'a> {
     /// already; owned by whom it names, the network device its monitor watches and its owner
     /// rules add; labelled by its label rules; then the policies it names and those of each
     /// on-call rule that matches it - an alert's matched on who owns it too (`makeEvent`,
-    /// `resolvePaging`); and last the episode the grouping rule that matches it opens (#12124).
+    /// `resolvePaging`); and last the episode the grouping rule that matches it opens (#12124),
+    /// to which an alert is left when the rule notifies on the episode instead (#18921).
     async fn told(
         &mut self,
         monitor: &MonitorOfChain,
@@ -532,7 +533,7 @@ impl<'a> Resolve<'a> {
             .grouping_rule(&grouped, opened_by, opening.severity)
             .await?
             .unzip();
-        Ok(ResolvedCardEvent {
+        let mut told = ResolvedCardEvent {
             template_id: opening.template_id.to_string(),
             title: opening.title.to_string(),
             description: opening.description.to_string(),
@@ -556,7 +557,11 @@ impl<'a> Resolve<'a> {
                 grouping_rule,
                 ..Event::new(kind)
             },
-        })
+        };
+        if told.event.is_left_to_episode() {
+            told.leave_to_episode();
+        }
+        Ok(told)
     }
 
     /// The grouping rule that matches the record, and the episode it opens for it, as its create
@@ -598,6 +603,7 @@ impl<'a> Resolve<'a> {
         let grouping = Rule::from(rule);
         let named_policy_ids = rule.policy_ids.clone();
         let records_to_open = rule.records_to_open_episode;
+        let notifies_on_episode_only = rule.notifies_on_episode_only;
         let episode_policies: Vec<Rule> = named_policy_ids
             .iter()
             .map(|id| Rule {
@@ -617,6 +623,8 @@ impl<'a> Resolve<'a> {
         Ok(Some((
             GroupingRule {
                 id: grouping.id,
+                records_to_open,
+                notifies_on_episode_only,
                 episode: Some(Episode {
                     policies: paging.policies,
                 }),
@@ -626,7 +634,6 @@ impl<'a> Resolve<'a> {
                 episode_policies,
                 episode_rules: paging.rules,
                 label_rules,
-                records_to_open,
             },
         )))
     }
@@ -847,8 +854,6 @@ pub(crate) struct ResolvedCardGroupingMeta {
     pub(crate) episode_rules: Vec<Rule>,
     /// The episode label rules whose labels change which of those match.
     pub(crate) label_rules: Vec<Rule>,
-    /// How many ongoing records the rule waits for; one or less is no wait.
-    pub(crate) records_to_open: i64,
 }
 
 /// The incident an alert incident rule declares from an alert.
@@ -892,6 +897,27 @@ pub(crate) struct ResolvedCardEvent {
     pub(crate) grouping_rule_meta: Option<ResolvedCardGroupingMeta>,
     pub(crate) declares: Option<Box<ResolvedCardDeclaration>>,
     pub(crate) event: Event,
+}
+
+impl ResolvedCardEvent {
+    /// Leaves out whom the alert would page and email itself, with the rules that say so: its
+    /// episode notifies instead ([`Event::is_left_to_episode`]). Who will own it, its labels and
+    /// whether it is private stay: they say who may read it, and which incident an alert
+    /// incident rule declares from it.
+    fn leave_to_episode(&mut self) {
+        self.emailed = EmailedOwners {
+            source: OwnersSource::Named,
+            user_ids: Vec::new(),
+            team_ids: Vec::new(),
+            recipients: Vec::new(),
+        };
+        self.owner_rules.clear();
+        self.on_call_rules.clear();
+        self.owner_matches.clear();
+        self.label_rules.clear();
+        self.event.policies.clear();
+        self.event.owners_not_reached.clear();
+    }
 }
 
 /// A criteria of a monitor, and what it does (`WhoIsToldCriteria`).

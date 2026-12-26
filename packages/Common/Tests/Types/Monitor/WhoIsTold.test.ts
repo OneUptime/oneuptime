@@ -29,6 +29,7 @@ import {
   redactWhoIsTold,
   canWhoIsToldChannelSendNow,
   getWhoIsToldOwnersAsTold,
+  isWhoIsToldLeftToEpisode,
   isWhoIsToldPersonPagedAtOnce,
 } from "../../../Types/Monitor/WhoIsTold";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -1400,6 +1401,18 @@ describe("a break's sentence", () => {
       }),
     ).toBe(
       "Nobody is paged: no on-call rule matches alerts from this monitor, and its criteria names no on-call policy. Add an on-call rule for alerts.",
+    );
+  });
+
+  test("an episode that notifies instead of its alerts and pages nobody says both places that page for it (#18921)", () => {
+    expect(
+      getWhoIsToldBreakMessage({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+        recordKind: OnCallTestPageRecordKind.Alert,
+      }),
+    ).toBe(
+      "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes.",
     );
   });
 
@@ -2975,5 +2988,168 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
         ),
       ).not.toContain(WhoIsToldBreakKind.NobodyPaged);
     });
+  });
+});
+
+/*
+ * AN EPISODE THAT NOTIFIES INSTEAD OF ITS ALERTS (#18921). An alert that is
+ * in an episode of a grouping rule with "Notify on episode instead of each
+ * alert" runs no on-call policy of its own (#13248): its episode is all that
+ * pages, so an episode that pages nobody is a break whatever the alert's own
+ * policies are.
+ */
+describe("an alert whose grouping rule notifies on the episode instead of each alert (#18921)", () => {
+  const GROUPING_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000021";
+  const EPISODE_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000022";
+
+  // An alert such a rule groups. Its episode runs `episodePolicies`.
+  function quiet(
+    data: {
+      own?: Array<WhoIsToldPolicy>;
+      episodePolicies?: Array<WhoIsToldPolicy>;
+      recordsToOpen?: number;
+      declares?: WhoIsToldEvent["declares"];
+      notifiesOnEpisodeOnly?: boolean;
+    } = {},
+  ): WhoIsToldEvent {
+    return event({
+      kind: OnCallTestPageRecordKind.Alert,
+      rules: [],
+      policies: data.own || [],
+      declares: data.declares,
+      groupingRule: {
+        id: GROUPING_RULE_ID,
+        name: "Checkout outages",
+        kind: OnCallTestPageRecordKind.Alert,
+        episodePolicies: [],
+        notifiesOnEpisodeOnly: data.notifiesOnEpisodeOnly ?? true,
+        episode: {
+          rules: [],
+          policies: data.episodePolicies || [],
+          recordsToOpen: data.recordsToOpen,
+        },
+      },
+    });
+  }
+
+  function breaksOfAlert(
+    alert: WhoIsToldEvent,
+    project: { alertRules?: boolean; policies?: boolean } = {},
+  ): Array<WhoIsToldBreak> {
+    return breaksOf({ criteria: [criteria({ events: [alert] })], ...project });
+  }
+
+  test("is left to its episode from the first alert, unless the rule waits for more of them", () => {
+    expect(isWhoIsToldLeftToEpisode(quiet())).toBe(true);
+    expect(isWhoIsToldLeftToEpisode(quiet({ recordsToOpen: 1 }))).toBe(true);
+    // Until the third, each alert tells people itself.
+    expect(isWhoIsToldLeftToEpisode(quiet({ recordsToOpen: 3 }))).toBe(false);
+    expect(
+      isWhoIsToldLeftToEpisode(quiet({ notifiesOnEpisodeOnly: false })),
+    ).toBe(false);
+    expect(isWhoIsToldLeftToEpisode(event())).toBe(false);
+  });
+
+  test("is no break while its episode pages somebody", () => {
+    const paged: Array<WhoIsToldPolicy> = [
+      policy({ ruleIds: [EPISODE_RULE_ID] }),
+    ];
+
+    expect(breaksOfAlert(quiet({ episodePolicies: paged }))).toEqual([]);
+    expect(
+      breaksOfAlert(quiet({ episodePolicies: paged }), { alertRules: false }),
+    ).toEqual([]);
+    expect(
+      breaksOfAlert(
+        quiet({
+          own: [policy({ id: OTHER_POLICY_ID })],
+          episodePolicies: paged,
+          recordsToOpen: 3,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("is a break of the grouping rule when its episode pages nobody", () => {
+    const expected: Array<WhoIsToldBreak> = [
+      makeWhoIsToldBreak({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+        recordKind: OnCallTestPageRecordKind.Alert,
+      }),
+    ];
+
+    expect(breaksOfAlert(quiet())).toEqual(expected);
+    // An on-call rule for alerts would page nobody for it.
+    expect(breaksOfAlert(quiet(), { alertRules: false })).toEqual(expected);
+  });
+
+  test("in a project with no on-call policy yet, the first policy is what is missing", () => {
+    expect(breaksOfAlert(quiet(), { policies: false })).toEqual([
+      expect.objectContaining({
+        kind: WhoIsToldBreakKind.NobodyPaged,
+        fix: WhoIsToldFix.OnCallGuidedSetup,
+      }),
+    ]);
+  });
+
+  test("the policies alerts run until the episode opens don't make up for an episode that pages nobody", () => {
+    expect(
+      kindsOf(breaksOfAlert(quiet({ own: [policy()], recordsToOpen: 3 }))),
+    ).toEqual([WhoIsToldBreakKind.EpisodePagesNobody]);
+    // Their own breaks are said beside it.
+    expect(
+      kindsOf(
+        breaksOfAlert(
+          quiet({
+            own: [policy({ levelCount: 0, people: [] })],
+            recordsToOpen: 3,
+          }),
+        ),
+      ),
+    ).toEqual([
+      WhoIsToldBreakKind.EpisodePagesNobody,
+      WhoIsToldBreakKind.PolicyHasNoLevels,
+    ]);
+  });
+
+  test("alerts nobody is paged for, before or in an episode, are one break", () => {
+    expect(kindsOf(breaksOfAlert(quiet({ recordsToOpen: 3 })))).toEqual([
+      WhoIsToldBreakKind.NobodyPaged,
+    ]);
+  });
+
+  test("is no break when the incident it becomes pages somebody", () => {
+    const declares: WhoIsToldEvent["declares"] = {
+      rule: { id: RULE_ID, name: "Alerts become incidents" },
+      waitInMinutes: 0,
+      incident: event(),
+    };
+
+    expect(breaksOfAlert(quiet({ declares: declares }))).toEqual([]);
+    expect(
+      breaksOfAlert(
+        quiet({ own: [policy()], recordsToOpen: 3, declares: declares }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a reader who may not read the grouping rule still learns that it notifies on the episode instead", () => {
+    const shown: WhoIsToldResult = redactWhoIsTold({
+      result: resultWith([criteria({ events: [quiet()] })]),
+      readablePolicyIds: new Set<string>(),
+      readableRuleIds: new Set<string>(),
+      readableOwnerRuleIds: new Set<string>(),
+      readableStatusPageIds: new Set<string>(),
+      readableGroupingRuleIds: new Set<string>(),
+      readableEpisodeRuleIds: new Set<string>(),
+      readableEpisodeLabelRuleIds: new Set<string>(),
+    });
+
+    expect(shown.criteria[0]!.events[0]!.groupingRule).toMatchObject({
+      name: "",
+      notifiesOnEpisodeOnly: true,
+    });
+    expect(JSON.stringify(shown)).not.toContain("Checkout outages");
   });
 });

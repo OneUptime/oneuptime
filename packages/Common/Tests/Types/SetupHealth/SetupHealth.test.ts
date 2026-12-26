@@ -451,6 +451,46 @@ describe("the monitors' chains, as findings", () => {
     );
   });
 
+  // Their grouping rule notifies on the episode instead of each alert (#18921).
+  test("a monitor whose alerts are left to an episode that pages nobody is worth fixing in the grouping rules, beside its other alerts", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        policies: [{ id: PRIMARY, name: "Primary" }],
+        policyIdsRunByRules: [PRIMARY],
+        chains: [
+          chain({
+            breaks: [
+              brk({
+                kind: WhoIsToldBreakKind.EpisodePagesNobody,
+                recordKind: OnCallTestPageRecordKind.Alert,
+              }),
+              brk({
+                kind: WhoIsToldBreakKind.NobodyPaged,
+                recordKind: OnCallTestPageRecordKind.Alert,
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    const ofEpisode: SetupHealthFinding | undefined = findings.find(
+      (finding: SetupHealthFinding): boolean => {
+        return finding.fix === SetupHealthFix.AlertGroupingRules;
+      },
+    );
+
+    expect(findings).toHaveLength(2);
+    expect(ofEpisode).toMatchObject({
+      check: SetupHealthCheck.MonitorPagesNobody,
+      level: SetupHealthLevel.WorthFixing,
+      record: { kind: SetupHealthRecordKind.Monitor, id: CHECKOUT },
+      fixRecordId: "",
+    });
+    expect(ofEpisode!.sentence).toBe(
+      "Nobody is paged for the alerts of Checkout API once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    );
+  });
+
   test("a policy with no escalation rules is the policy's finding, said once with every monitor that runs it", () => {
     const noLevels: WhoIsToldBreak = brk({
       kind: WhoIsToldBreakKind.PolicyHasNoLevels,

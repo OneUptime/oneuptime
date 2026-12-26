@@ -2,7 +2,10 @@ import {
   WhoIsToldCriteria,
   WhoIsToldDeclaration,
   WhoIsToldEvent,
+  WhoIsToldPolicy,
   WhoIsToldResult,
+  getWhoIsToldEpisodePolicies,
+  isWhoIsToldLeftToEpisode,
 } from "../Monitor/WhoIsTold";
 import {
   OnCallTestPageCost,
@@ -26,6 +29,8 @@ import {
  *     failure pages (WhoIsToldService): the policies the criteria names and
  *     the ones the project's on-call rules add, matched by the rule engines'
  *     own matching (getMatchingRules) - the code a real failure is paged by.
+ *     An alert whose grouping rule notifies on its episode instead runs none
+ *     of these: the policies its episode pages are tested (#18921).
  *     Read afresh as the drill starts, never from the dialog's copy.
  *   - A TEST, AND NOTHING ELSE. Each policy's first level is paged as a test
  *     of the policy pages it: every message says TEST first, on every
@@ -221,6 +226,18 @@ export interface OnCallFireDrillFailure {
 }
 
 /*
+ * The policies a drill of an incident or alert tests: its own, or its
+ * episode's for an alert that leaves everybody it would tell to its episode
+ * (#18921). They are tested at the alert's severity, by each person's
+ * on-call rules for alerts.
+ */
+function getPoliciesToTest(event: WhoIsToldEvent): Array<WhoIsToldPolicy> {
+  return isWhoIsToldLeftToEpisode(event)
+    ? getWhoIsToldEpisodePolicies(event)
+    : event.policies;
+}
+
+/*
  * Whether a drill can rehearse an incident or alert: one the reader may see
  * (a private record that is not theirs is never offered, #7213), that pages
  * a policy and says the severity to test it at.
@@ -228,7 +245,7 @@ export interface OnCallFireDrillFailure {
 function isDrillable(event: WhoIsToldEvent): boolean {
   return (
     event.isHidden !== true &&
-    event.policies.length > 0 &&
+    getPoliciesToTest(event).length > 0 &&
     Boolean(event.severityId)
   );
 }

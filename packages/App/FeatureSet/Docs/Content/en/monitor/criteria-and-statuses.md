@@ -188,7 +188,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | **On-call policy** | Each policy those rules run: who its first and later escalation rules reach right now and by what, whether it repeats, and who it can't reach, and why. |
 | **Status pages** | The status pages that show it, each with the monitor group it shows the monitor through. |
 | **Chat channels** | Matching Slack, Microsoft Teams, Mattermost and Matrix notification rules that post on status changes, incidents or alerts. |
-| **Grouping rule** | The alert or incident grouping rule that groups it into an episode, and whom that episode pages: the episode on-call rules that match it, the episode label rules whose labels make them match, and each policy it pages, with who that policy reaches right now. A rule that opens the episode only once several matching incidents or alerts are ongoing says how many. |
+| **Grouping rule** | The alert or incident grouping rule that groups it into an episode, and whom that episode pages: the episode on-call rules that match it, the episode label rules whose labels make them match, and each policy it pages, with who that policy reaches right now. A rule that opens the episode only once several matching incidents or alerts are ongoing says how many. With **Notify on episode instead of each alert** on, the row of an alert grouping rule also says that the alerts in the episode don't page, email owners or post in chat themselves. |
 | **Incident Rule** | For an alert: the alert incident rule that declares an incident from it, right away or once the alert has stayed open, and that incident, told as any incident is. |
 | **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident or alert. |
 | **Dependencies** | Upstream monitors this monitor depends on, noting when one is currently suppressing alerts. |
@@ -201,6 +201,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | No criteria changes the status or opens an incident or alert. | **Open Criteria** |
 | Nobody is paged: no on-call rule matches, or the project has no on-call policy yet. | **Set Up Paging** |
 | The monitor opens alerts, and only incidents have on-call rules. | **Set Up Paging** |
+| An alert grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. | **Open Grouping Rules** |
 | An on-call policy has no escalation rules. | **Open On-Call Policy** |
 | An on-call policy reaches nobody right now. | **Open On-Call Policy** |
 | An on-call policy reaches nobody in a later escalation level right now. | **Open On-Call Policy** |
