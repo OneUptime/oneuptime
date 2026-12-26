@@ -7,8 +7,7 @@
 //!   a model refuses.
 //! - `governance`: `Project.enableAi` kill switch, atomic billing & locked auto-recharge with 1h
 //!   backoff, stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`,
-//!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, and
-//!   `AIRunPrivacyFilter`/`ReadAudience`.
+//!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53) and `UntrustedText`.
 //! - `redaction`: `ToolResultSerializer::redact`, Node's redaction rules in Node's order, and
 //!   `redact_and_omit_embedded_data`, with the data embedded in the text left out around them.
 //! - `prompt_text`: Node's `PromptText`: embedded files and long runs of base64 left out of what a
@@ -71,6 +70,7 @@ pub mod code_host_commits;
 pub mod code_reads;
 pub mod code_task;
 pub mod code_webhooks;
+mod command_reach;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
@@ -131,6 +131,7 @@ mod root_cause_post;
 pub mod run_attempts;
 pub mod run_limits;
 pub mod run_queue;
+pub mod run_readers;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
@@ -195,16 +196,15 @@ pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
     has_agent_truncation_marker, is_autonomous_ai_feature, quoted_untrusted_line, untrusted_line,
-    AIAgentRunLimits, AIAgentRunUsage, AIBillingService, AIRunLane, AIRunPrivacyFilter,
-    AIRunStopDecision, AIRunStopReason, AIRunTimeLimitSource, AgentLoopDetector, AgentLoopToolCall,
-    AgentLoopVerdict, AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot,
-    AiRunLimitSettings, AlwaysSucceedCharger, AutoRechargeCharger, DailyUsageLimits,
-    GovernanceError, LlmLogEntry, LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState,
-    ReadAudience, ToolOutputPage, ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE,
-    AI_AUTO_RECHARGE_FAILED_MESSAGE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
-    AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE,
-    AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
-    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
+    AIAgentRunLimits, AIAgentRunUsage, AIBillingService, AIRunLane, AIRunStopDecision,
+    AIRunStopReason, AIRunTimeLimitSource, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict,
+    AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot, AiRunLimitSettings,
+    AlwaysSucceedCharger, AutoRechargeCharger, DailyUsageLimits, GovernanceError, LlmLogEntry,
+    LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState, ToolOutputPage,
+    ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE, AI_AUTO_RECHARGE_FAILED_MESSAGE,
+    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE,
+    AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE,
     AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
     AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,

@@ -969,6 +969,23 @@ async fn a_kubectl_command_is_answered_with_what_it_printed() -> TestResult {
     .bind(cluster)
     .execute(&f.pool)
     .await?;
+    // A cluster is ready to be inspected only in a project with an LLM provider.
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (version, "projectId", name, slug, "llmType", "isGlobalLlm")
+           VALUES (1, $1, 'Project model', $2, 'OpenAI', FALSE)"#,
+    )
+    .bind(f.project)
+    .bind(f.project.simple().to_string())
+    .execute(&f.pool)
+    .await?;
+    // Its commands reach the clusters its incident is linked to, and no other.
+    sqlx::query(
+        r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId") VALUES ($1, $2)"#,
+    )
+    .bind(f.incident)
+    .bind(cluster)
+    .execute(&f.pool)
+    .await?;
     // The cluster's agent, taking the command and reporting what it printed.
     let agent = f.pool.clone();
     let agent = tokio::spawn(async move {
@@ -999,7 +1016,7 @@ async fn a_kubectl_command_is_answered_with_what_it_printed() -> TestResult {
     agent.await?;
     let calls = llm.calls_of(AI_INCIDENT_INVESTIGATION_FEATURE);
     assert!(
-        calls[0].messages[0].content.contains("use run_kubectl"),
+        calls[0].messages[0].content.contains("Use run_kubectl"),
         "the run is not told it can run commands"
     );
     let shown = calls[1]

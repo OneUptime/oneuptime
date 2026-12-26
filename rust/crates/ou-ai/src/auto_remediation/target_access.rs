@@ -823,6 +823,8 @@ pub struct ResourceRow {
     pub ai_command_allowlist: Vec<String>,
     /// Whether the resource is archived.
     pub is_archived: bool,
+    /// Whether a cloud connection reads it: only a cloud account has one.
+    pub has_cloud_connection: bool,
 }
 
 /// Live readiness status of one infrastructure resource (`ResourceAiAccessStatus`).
@@ -898,12 +900,17 @@ pub async fn load_resource_row(
         Some(cloud) => format!(r#" AND "provider" = '{}'"#, cloud.key()),
         None => String::new(),
     };
+    let connection_select = if resource_type.is_cloud() {
+        r#"("cloudConnectionId" IS NOT NULL) AS "hasCloudConnection""#
+    } else {
+        r#"FALSE AS "hasCloudConnection""#
+    };
 
     let row = sqlx::query(AssertSqlSafe(format!(
         r#"SELECT "_id", "name",
                   COALESCE("isAiInvestigationEnabled", TRUE) AS "isAiInvestigationEnabled",
                   "aiRemediationMode", "aiCommandAllowlist",
-                  {archive_select}
+                  {archive_select}, {connection_select}
              FROM "{table}"
             WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL{provider_filter}{archive_filter}"#
     )))
@@ -929,6 +936,7 @@ pub async fn load_resource_row(
         ai_remediation_mode: TargetRemediationMode::parse(mode_raw.as_deref()),
         ai_command_allowlist: parse_string_array(allowlist.as_ref()),
         is_archived: row.try_get("isArchived")?,
+        has_cloud_connection: row.try_get("hasCloudConnection")?,
     }))
 }
 
@@ -1010,6 +1018,13 @@ async fn build_resource_status(
     };
     let agent_name = kind.agent_display_name();
     let noun = kind.noun();
+    // An investigation reads a cloud account on the server, through its read-only connection: its
+    // agent is for the fixes alone.
+    let blocked_without_agent = if kind.is_cloud() {
+        GapBlocks::Remediation
+    } else {
+        GapBlocks::Both
+    };
     let mut gaps = Vec::new();
 
     match &agent {
@@ -1024,7 +1039,7 @@ async fn build_resource_status(
                 next_step: format!(
                     "Install and connect the {agent_name} on the {noun}'s AI agent page."
                 ),
-                blocks: GapBlocks::Both,
+                blocks: blocked_without_agent,
             });
         }
         Some(summary) => {
@@ -1039,7 +1054,7 @@ async fn build_resource_status(
                     next_step: format!(
                         "Check the {agent_name} process and reconnect it on the {noun}'s AI agent page."
                     ),
-                    blocks: GapBlocks::Both,
+                    blocks: blocked_without_agent,
                 });
             }
             if let Some(posture) = &summary.posture {
@@ -1056,7 +1071,7 @@ async fn build_resource_status(
                         next_step: format!(
                             "Verify network connectivity and credentials for the {agent_name}."
                         ),
-                        blocks: GapBlocks::Both,
+                        blocks: blocked_without_agent,
                     });
                 }
                 if remediation_mode != TargetRemediationMode::Disabled && !posture.allow_writes {
@@ -1077,6 +1092,19 @@ async fn build_resource_status(
                 }
             }
         }
+    }
+
+    if kind.is_cloud() && !resource.has_cloud_connection {
+        gaps.push(AiAccessGap {
+            code: "cloud_connection_missing",
+            title: format!("No cloud connection reads this {noun}"),
+            description: format!(
+                "OneUptime AI cannot look at {noun} \"{}\": no connection of the project reads it.",
+                resource.name
+            ),
+            next_step: "Connect it under Cloud → Connect: investigations read the account live through its read-only connection.".to_string(),
+            blocks: GapBlocks::Investigation,
+        });
     }
 
     if !resource.is_ai_investigation_enabled {

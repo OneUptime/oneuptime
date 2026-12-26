@@ -99,6 +99,9 @@ pub struct PgClickHouseToolExecutor {
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
         Option<(Arc<ou_db_pg::PgService>, ou_db_pg::InteractionProps)>,
+    /// What commands may reach, for a run nobody asked for; none for a person, whose commands
+    /// reach what they may read.
+    pub(super) command_reach: Option<Arc<crate::command_reach::CommandReach>>,
     /// The live reads this run made: commands of its own, counted against its quota.
     pub(super) live_reads: Arc<std::sync::atomic::AtomicI64>,
     /// Whether the spans of the company AI tools' services (their people's chats with Claude
@@ -202,6 +205,7 @@ impl PgClickHouseToolExecutor {
             docs_tool_reader: None,
             code_writer: None,
             viewer_resource_access: None,
+            command_reach: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
             billing_enabled: false,
@@ -443,6 +447,27 @@ impl PgClickHouseToolExecutor {
         props: ou_db_pg::InteractionProps,
     ) -> Self {
         self.viewer_resource_access = Some((service, props));
+        self
+    }
+
+    /// Runs commands only on what `reach` holds.
+    #[must_use]
+    pub(crate) fn with_command_reach(
+        mut self,
+        reach: Arc<crate::command_reach::CommandReach>,
+    ) -> Self {
+        self.command_reach = Some(reach);
+        self
+    }
+
+    /// Counts its live reads with those `live_reads` holds: one count for a run whose tools are
+    /// run by more than one executor.
+    #[must_use]
+    pub(crate) fn counting_live_reads(
+        mut self,
+        live_reads: Arc<std::sync::atomic::AtomicI64>,
+    ) -> Self {
+        self.live_reads = live_reads;
         self
     }
 

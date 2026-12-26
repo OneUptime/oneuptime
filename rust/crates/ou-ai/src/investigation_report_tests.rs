@@ -358,3 +358,68 @@ fn the_analysis_of_a_report_stands_under_oneuptime_s_heading() {
     let report = "## AI models\n\nThe model server is down.";
     assert_eq!(analysis_of(report), report);
 }
+
+fn citation(id: &str, tool_name: &str, row_count: u64, label: &str) -> ReportCitation {
+    ReportCitation {
+        id: id.to_string(),
+        tool_name: tool_name.to_string(),
+        label: label.to_string(),
+        row_count,
+    }
+}
+
+/// The last line of a report of `citations` made with `calls`.
+fn counted(citations: &[ReportCitation], calls: u64) -> String {
+    let report = build_branded_report("The pod is pending [C1].", None, citations, calls, None);
+    let last = report.lines().last().unwrap_or_default();
+    let counted =
+        last.trim_start_matches("*Investigated automatically by OneUptime AI — read-only, ");
+    counted
+        .trim_end_matches(". This is an AI-generated first pass; verify before acting.*")
+        .to_string()
+}
+
+#[test]
+fn a_report_describes_commands_by_what_became_of_them_and_counts_them_apart() {
+    let mixed = [
+        citation("C1", "query_metrics", 5, "Max(latency)"),
+        citation("C2", "run_kubectl", 12, "kubectl get pods"),
+        citation("C3", "run_kubectl", 40, "kubectl describe pod web-1"),
+        citation(
+            "C4",
+            "list_command_targets",
+            2,
+            "What OneUptime AI may inspect",
+        ),
+    ];
+    let report = build_branded_report("Pending [C1].", None, &mixed, 5, None);
+    for line in [
+        "- **[C1]** Max(latency) — 5 row(s)",
+        "- **[C2]** kubectl get pods — succeeded",
+        "- **[C3]** kubectl describe pod web-1 — succeeded",
+        "- **[C4]** What OneUptime AI may inspect — 2 resource(s)",
+    ] {
+        assert!(report.lines().any(|written| written == line), "{report}");
+    }
+    assert_eq!(
+        counted(&mixed, 5),
+        "2 queries run across your own telemetry and 2 kubectl commands run on your Kubernetes clusters"
+    );
+
+    // A report of telemetry alone reads as it did, and one of commands alone names no query.
+    let telemetry = [citation("C1", "search_logs", 3, "Logs")];
+    assert_eq!(
+        counted(&telemetry, 1),
+        "1 query run across your own telemetry"
+    );
+    let command = [citation("C1", "run_kubectl", 4, "kubectl get pods")];
+    assert_eq!(
+        counted(&command, 1),
+        "1 kubectl command run on your Kubernetes clusters"
+    );
+    let listing = [citation("C1", "list_command_targets", 1, "Targets")];
+    assert_eq!(
+        counted(&listing, 1),
+        "no telemetry queries, kubectl commands or infrastructure commands run"
+    );
+}

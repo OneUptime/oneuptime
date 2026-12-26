@@ -6,17 +6,17 @@
 //! verification judged it: how many of those fixes worked and how many did not, the newest named
 //! first. The planner reads the same record before it picks, and the person approving the pick
 //! reads it beside it. Only what verification judged counts, and a private incident or alert is
-//! never named nor counted; given the readers of the round's own signal, neither is one an owner
-//! or a label sets apart from any of them ([`FixAudience`]).
+//! never named nor counted, and neither is one that an owner or a label keeps from any of the
+//! readers of the round's own signal ([`RunReaders`]).
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use super::read_audience::FixAudience;
 use super::suggestion::Subject;
+use crate::run_readers::RunReaders;
 
 /// How far back the record reaches, in days (`REMEDIATION_TRACK_RECORD_LOOKBACK_DAYS`).
 pub const LOOKBACK_DAYS: i64 = 90;
@@ -307,7 +307,7 @@ pub struct ReadFor<'a> {
     /// The round's own incident or alert.
     pub subject: Option<Subject>,
     /// Who reads what names them.
-    pub audience: &'a FixAudience,
+    pub readers: &'a RunReaders,
 }
 
 /// The track record of each of `runbook_ids`, by runbook (`readRunbookTrackRecords`): how it
@@ -342,7 +342,46 @@ async fn read_runbook_fixes(
     read_for: ReadFor<'_>,
     runbook_ids: &[Uuid],
     now: DateTime<Utc>,
-) -> Result<HashMap<Uuid, Vec<EarlierRunbookFix>>, sqlx::Error> {
+) -> Result<HashMap<Uuid, Vec<EarlierRunbookFix>>, String> {
+    let ran = read_ran_fixes(pool, read_for, runbook_ids, now)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (mut incident_ids, mut alert_ids) = (Vec::new(), Vec::new());
+    for (_, fix) in &ran {
+        match fix.subject {
+            Subject::Incident(id) => incident_ids.push(id),
+            Subject::Alert(id) => alert_ids.push(id),
+        }
+    }
+    let mut numbers =
+        read_subject_numbers(read_for.readers, &INCIDENT_NUMBERS, &incident_ids).await?;
+    numbers.extend(read_subject_numbers(read_for.readers, &ALERT_NUMBERS, &alert_ids).await?);
+    let mut fixes: HashMap<Uuid, Vec<EarlierRunbookFix>> = HashMap::new();
+    for (runbook, fix) in ran {
+        // A private subject, or one its readers may not read: left out.
+        let Some(number) = numbers.get(&fix.subject) else {
+            continue;
+        };
+        let of_runbook = fixes.entry(runbook).or_default();
+        // The newest of each runbook speak for it.
+        if of_runbook.len() < MAX_FIXES_READ {
+            of_runbook.push(EarlierRunbookFix {
+                subject_number: number.clone(),
+                ..fix
+            });
+        }
+    }
+    Ok(fixes)
+}
+
+/// The fixes that ran the runbooks, the newest first, each with its runbook. What their
+/// incidents and alerts are called is not read yet.
+async fn read_ran_fixes(
+    pool: &PgPool,
+    read_for: ReadFor<'_>,
+    runbook_ids: &[Uuid],
+    now: DateTime<Utc>,
+) -> Result<Vec<(Uuid, EarlierRunbookFix)>, sqlx::Error> {
     let limit = (MAX_FIXES_READ * runbook_ids.len()).min(MAX_EARLIER_RUNBOOK_FIXES_READ);
     let (incident, alert) = match read_for.subject {
         Some(Subject::Incident(id)) => (Some(id), None),
@@ -350,7 +389,7 @@ async fn read_runbook_fixes(
         None => (None, None),
     };
     let rows = sqlx::query(
-        r#"SELECT s."_id", s."incidentId", s."alertId", s."runbookId", s."verificationStatus",
+        r#"SELECT s."incidentId", s."alertId", s."runbookId", s."verificationStatus",
                   COALESCE(s."approvedAt", s."createdAt") AS "ranAt"
              FROM "AutoRemediationSuggestion" s
             WHERE s."projectId" = $1 AND s."runbookId" = ANY($2) AND s."suggestionType" = 'Runbook'
@@ -373,105 +412,80 @@ async fn read_runbook_fixes(
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(pool)
     .await?;
-    let mut incident_ids = Vec::new();
-    let mut alert_ids = Vec::new();
-    for row in &rows {
-        if let Some(id) = row.try_get::<Option<Uuid>, _>("incidentId")? {
-            incident_ids.push(id);
-        } else if let Some(id) = row.try_get::<Option<Uuid>, _>("alertId")? {
-            alert_ids.push(id);
-        }
-    }
-    let numbers = read_subject_numbers(pool, read_for, &incident_ids, &alert_ids).await?;
-    let mut fixes: HashMap<Uuid, Vec<EarlierRunbookFix>> = HashMap::new();
-    for row in &rows {
-        let subject = match (
-            row.try_get::<Option<Uuid>, _>("incidentId")?,
-            row.try_get::<Option<Uuid>, _>("alertId")?,
-        ) {
-            (Some(id), _) => Subject::Incident(id),
-            (None, Some(id)) => Subject::Alert(id),
-            (None, None) => continue,
-        };
-        // A private subject, or one its readers may not read: left out.
-        let Some(number) = numbers.get(&subject) else {
-            continue;
-        };
-        let Some(runbook) = row.try_get::<Option<Uuid>, _>("runbookId")? else {
-            continue;
-        };
-        let of_runbook = fixes.entry(runbook).or_default();
-        // The newest of each runbook speak for it.
-        if of_runbook.len() >= MAX_FIXES_READ {
-            continue;
-        }
-        let status: Option<String> = row.try_get("verificationStatus")?;
-        of_runbook.push(EarlierRunbookFix {
-            subject,
-            subject_number: number.clone(),
-            ran_at: row
-                .try_get::<Option<DateTime<Utc>>, _>("ranAt")?
-                .unwrap_or(now),
-            outcome: if status.as_deref() == Some("Verified") {
-                TrackRecordOutcome::Worked
-            } else {
-                TrackRecordOutcome::DidNotWork
-            },
-        });
-    }
-    Ok(fixes)
+    rows.iter()
+        .map(|row| {
+            let incident: Option<Uuid> = row.try_get("incidentId")?;
+            let subject = match incident {
+                Some(id) => Subject::Incident(id),
+                None => Subject::Alert(row.try_get("alertId")?),
+            };
+            let verified: Option<String> = row.try_get("verificationStatus")?;
+            let ran_at: Option<DateTime<Utc>> = row.try_get("ranAt")?;
+            let fix = EarlierRunbookFix {
+                subject,
+                subject_number: None,
+                ran_at: ran_at.unwrap_or(now),
+                outcome: if verified.as_deref() == Some("Verified") {
+                    TrackRecordOutcome::Worked
+                } else {
+                    TrackRecordOutcome::DidNotWork
+                },
+            };
+            Ok((row.try_get("runbookId")?, fix))
+        })
+        .collect()
 }
 
-/// The numbers of the incidents and alerts the readers may read, by subject (`readSubjects`):
-/// one left out is not in the map.
+/// How a kind of record is numbered, and a subject of one of them.
+struct Numbers {
+    table: &'static str,
+    /// The number, and the number with the project's prefix.
+    columns: [&'static str; 2],
+    subject: fn(Uuid) -> Subject,
+}
+
+const INCIDENT_NUMBERS: Numbers = Numbers {
+    table: "Incident",
+    columns: ["incidentNumber", "incidentNumberWithPrefix"],
+    subject: Subject::Incident,
+};
+const ALERT_NUMBERS: Numbers = Numbers {
+    table: "Alert",
+    columns: ["alertNumber", "alertNumberWithPrefix"],
+    subject: Subject::Alert,
+};
+
+/// The numbers of the incidents or alerts the readers may read, by subject (`readSubjects`): one
+/// left out is not in the map.
 async fn read_subject_numbers(
-    pool: &PgPool,
-    read_for: ReadFor<'_>,
-    incident_ids: &[Uuid],
-    alert_ids: &[Uuid],
-) -> Result<HashMap<Subject, Option<String>>, sqlx::Error> {
-    let mut numbers = HashMap::new();
-    for (table, number, prefixed, ids) in [
-        (
-            "Incident",
-            "incidentNumber",
-            "incidentNumberWithPrefix",
-            incident_ids,
-        ),
-        ("Alert", "alertNumber", "alertNumberWithPrefix", alert_ids),
-    ] {
-        if ids.is_empty() {
-            continue;
-        }
-        let kept = read_for.audience.kept_or_every_row(table, "t", 3);
-        let sql = format!(
-            r#"SELECT t."_id", t."{prefixed}" AS "prefixed", t."{number}"::text AS "number"
-                 FROM "{table}" t
-                WHERE t."projectId" = $1 AND t."_id" = ANY($2) AND t."deletedAt" IS NULL
-                  AND COALESCE(t."isPrivate", FALSE) = FALSE AND {kept}"#
-        );
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(read_for.project_id)
-            .bind(ids)
-            .bind(read_for.audience.named_ids(table))
-            .fetch_all(pool)
-            .await?;
-        for row in rows {
-            let id: Uuid = row.try_get("_id")?;
-            let prefixed: Option<String> = row.try_get("prefixed")?;
-            let plain: Option<String> = row.try_get("number")?;
+    readers: &RunReaders,
+    numbers: &Numbers,
+    ids: &[Uuid],
+) -> Result<HashMap<Subject, Option<String>>, String> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let query = Map::from_iter([(
+        "_id".to_string(),
+        json!({ "_type": "Includes", "value": ids }),
+    )]);
+    let [number, prefixed] = numbers.columns;
+    let found = readers
+        .find(numbers.table, query, &["_id", number, prefixed], ids.len())
+        .await?;
+    Ok(found
+        .iter()
+        .filter_map(|record| {
+            let id = record.get("_id").and_then(Value::as_str)?;
+            let prefixed = record.get(prefixed).and_then(Value::as_str);
+            let number = record.get(number).and_then(Value::as_i64);
             let shown = prefixed
                 .filter(|number| !number.is_empty())
-                .or_else(|| plain.map(|number| format!("#{number}")));
-            let subject = if table == "Incident" {
-                Subject::Incident(id)
-            } else {
-                Subject::Alert(id)
-            };
-            numbers.insert(subject, shown);
-        }
-    }
-    Ok(numbers)
+                .map(str::to_string)
+                .or_else(|| number.map(|number| format!("#{number}")));
+            Some(((numbers.subject)(Uuid::parse_str(id).ok()?), shown))
+        })
+        .collect())
 }
 
 #[cfg(test)]
