@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::rows_kept::{rows_kept, KEPT_STATUS_HISTORY_DAYS};
-use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
+use ou_db_pg::{deleted_resource_limits, find_table, DeleteBy, InteractionProps, PgService};
 use serde_json::{json, Map};
 use uuid::Uuid;
 
@@ -611,7 +611,8 @@ pub async fn purge_soft_deleted_rows(
 
 /// `HardDelete:HardDeleteOlderItemsInDatabase`: deletes for good the rows older than their table
 /// keeps them ([`window_of`]), in the order of the service list, as far as [`PURGE_TIME_BUDGET`]
-/// and the deadline go; then the installation's health history older than it is kept.
+/// and the deadline go; then the installation's health history older than it is kept, and what
+/// limited the deleted resources that no telemetry is left of.
 pub async fn hard_delete_older_items(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -671,7 +672,18 @@ pub async fn purge_older_rows(
     }
     summary.report(report);
     let history = prune_installation_health_history(&deps.pool, deadline, report).await;
-    Ok(summary.purged.saturating_add(history))
+    let resources = match deleted_resource_limits::forget_old(&deps.pool).await {
+        Ok(forgotten) => forgotten,
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                "Retention: forgetting the resources deleted longest ago failed. It is tried again next run."
+            );
+            report.failed(format!("ou_deleted_resources: {error}"));
+            0
+        }
+    };
+    Ok(summary.purged.saturating_add(history + resources))
 }
 
 /// A run's summary line: at error when a table failed, so it shows at the stock `LOG_LEVEL`, and

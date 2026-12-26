@@ -113,6 +113,16 @@ pub trait ResourceScopeStore: Send + Sync {
         label_ids: &[String],
     ) -> Result<Vec<String>, String>;
 
+    /// The resources of `kind` in `project_id` that a block with `label_ids` keeps from somebody:
+    /// those that carry one of the labels, and the deleted ones that carried one, as their
+    /// telemetry is kept longer than they are.
+    async fn blocked_ids(
+        &self,
+        kind: &LabelledTable,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<Vec<String>, String>;
+
     /// The project's services whose conversations only its owners and admins read
     /// ([`ai_tool_services::restricted_ai_services`]), lowercased, each once, sorted.
     async fn restricted_ai_services(&self, project_id: &str) -> Result<Vec<String>, String>;
@@ -186,6 +196,40 @@ impl ResourceScopeStore for PgResourceScopeStore {
         sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(label_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// A resource that is only marked as deleted still has its labels. Of one whose row is gone,
+    /// they are written down ([`ou_db_pg::deleted_resource_limits`]).
+    async fn blocked_ids(
+        &self,
+        kind: &LabelledTable,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        let sql = format!(
+            r#"WITH labels AS (
+                 SELECT l."_id" FROM "Label" l WHERE l."_id" = ANY($2::uuid[]) AND l."deletedAt" IS NULL)
+               SELECT r."_id"::text FROM "{table}" r
+                WHERE r."projectId" = $1::uuid AND r."_id" IN (
+                  SELECT j."{source_fk}" FROM "{join_table}" j
+                   WHERE j."{target_fk}" IN (SELECT "_id" FROM labels))
+               UNION
+               SELECT d."resource_id"::text FROM "ou_deleted_resources" d
+                WHERE d."project_id" = $1::uuid AND d."kind" = $3 AND d."resource_id" IN (
+                  SELECT c."resource_id" FROM "ou_deleted_resource_labels" c
+                   WHERE c."label_id" IN (SELECT "_id" FROM labels))"#,
+            table = kind.table_name,
+            join_table = kind.join_table,
+            source_fk = kind.source_fk,
+            target_fk = kind.target_fk,
+        );
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(project_id)
+            .bind(label_ids)
+            .bind(&kind.table_name)
             .fetch_all(&self.pool)
             .await
             .map_err(|e| e.to_string())
@@ -388,10 +432,34 @@ impl ResourceKinds {
         Ok(ids)
     }
 
+    /// The resources of these kinds in `project` that a block with `label_ids` takes away, the
+    /// deleted ones among them.
+    async fn blocked(
+        &self,
+        store: &dyn ResourceScopeStore,
+        project: &str,
+        label_ids: &[String],
+    ) -> Result<BTreeSet<String>, AnalyticsApiError> {
+        let mut ids = BTreeSet::new();
+        if label_ids.is_empty() {
+            return Ok(ids);
+        }
+        for kind in &self.labelled {
+            ids.extend(
+                store
+                    .blocked_ids(kind, project, label_ids)
+                    .await
+                    .map_err(AnalyticsApiError::Internal)?,
+            );
+        }
+        Ok(ids)
+    }
+
     /// The resources of these kinds in `project` that `grants`, held by `user`, reach: a grant
     /// over the whole project every one, a label grant those carrying its labels, an Owned grant
     /// those `user` or the grant's own teams own - less those a block with labels takes away,
-    /// whatever else is held (`ModelPermission.getReadScope`).
+    /// whatever else is held (`ModelPermission.getReadScope`). What a label or an owner grants
+    /// ends when the resource is deleted. What a block takes away does not.
     pub(crate) async fn in_reach(
         &self,
         store: &dyn ResourceScopeStore,
@@ -400,7 +468,7 @@ impl ResourceKinds {
         grants: &ReadGrants,
     ) -> Result<TelemetryReadScope, AnalyticsApiError> {
         let blocked = self
-            .labelled(store, project, &grants.blocked_label_ids)
+            .blocked(store, project, &grants.blocked_label_ids)
             .await?;
         if grants.is_project_wide {
             return Ok(TelemetryReadScope {

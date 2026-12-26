@@ -30,6 +30,9 @@
 //!   label narrows it through them as well. All of it is one condition on the record's id
 //!   ([`ReadAudience::kept_condition`]).
 //!
+//! What is set apart stays so once it is deleted, as its telemetry is kept longer: its logs and
+//! traces, its exceptions, and what else names it by its id ([`crate::deleted_resource_limits`]).
+//!
 //! What is left out is never named, counted or reached through: each read's own query leaves it
 //! out. The names of the records joined onto a record that is read (an alert's monitor) are read
 //! with it, as the permission layer reads them for a person.
@@ -49,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::deleted_resource_limits::{self, has_telemetry, SetApartKinds};
 use crate::hooks::{CountBy, FindBy};
 use crate::labelled_references::labelled_references;
 use crate::metadata::{
@@ -143,6 +147,14 @@ pub enum AudienceCondition {
         /// What such a record meets to leave the row out, on the record.
         condition: Box<AudienceCondition>,
     },
+    /// The row's `column` names no deleted resource that `kinds` set apart
+    /// ([`crate::deleted_resource_limits`]).
+    NamesNoDeletedSetApart {
+        /// The row's key (`"primaryEntityId"`).
+        column: String,
+        /// The kinds set apart by an owner, and those by a label.
+        kinds: SetApartKinds,
+    },
     /// The row's `column` is one of `ids` (`QueryHelper.any`): its own id, for what the subject
     /// names; its project, for a record set apart in the audience's project. FALSE for none.
     ColumnIn {
@@ -206,6 +218,14 @@ impl AudienceCondition {
                 let condition = condition.compile(&record, binder)?;
                 Ok(format!(
                     "({named} IS NULL OR NOT EXISTS (SELECT 1 FROM {table} {record} WHERE {record}.\"_id\" = {named} AND {condition}))"
+                ))
+            }
+            Self::NamesNoDeletedSetApart { column, kinds } => {
+                let named = format!("{alias}.{}", quote_ident(column)?);
+                let resource = binder.next_alias("ad");
+                let is_set_apart = kinds.condition(&resource, binder);
+                Ok(format!(
+                    "({named} IS NULL OR NOT EXISTS (SELECT 1 FROM \"ou_deleted_resources\" {resource} WHERE {resource}.\"resource_id\" = {named} AND {is_set_apart}))"
                 ))
             }
             Self::ColumnIn { column, ids } => {
@@ -418,6 +438,40 @@ impl ReadAudience {
         self.is_narrowed_by_owners(table) || self.is_narrowed_by_labels(table)
     }
 
+    /// Whether an owner sets a record of the kind apart from somebody who reads it `through`
+    /// another record, or as itself.
+    fn is_set_apart_by_owners(&self, table: &PgTableDescriptor, through: NarrowedThrough) -> bool {
+        self.is_narrowed_by_owners(table)
+            || (through.owners
+                && OwnerTableRegistry::has_owner_tables(table.table_name)
+                && !leaves_reads_alone(table.table_name))
+    }
+
+    /// Whether a label does.
+    fn is_set_apart_by_labels(&self, table: &PgTableDescriptor, through: NarrowedThrough) -> bool {
+        self.is_narrowed_by_labels(table)
+            || (through.labels && table.access_control_column.is_some())
+    }
+
+    /// Of `kinds`, those whose resources stay set apart from somebody once they are deleted.
+    pub(crate) fn kinds_set_apart_when_deleted(
+        &self,
+        kinds: &[&'static PgTableDescriptor],
+        through: NarrowedThrough,
+    ) -> SetApartKinds {
+        let kinds = || kinds.iter().filter(|kind| has_telemetry(kind.table_name));
+        SetApartKinds {
+            by_owner: kinds()
+                .filter(|kind| self.is_set_apart_by_owners(kind, through))
+                .map(|kind| kind.table_name)
+                .collect(),
+            by_label: kinds()
+                .filter(|kind| self.is_set_apart_by_labels(kind, through))
+                .map(|kind| kind.table_name)
+                .collect(),
+        }
+    }
+
     /// The records of a kind the subject names itself, by id, lower case (`getNamedIds`).
     pub fn named_ids(&self, table: &PgTableDescriptor) -> &[String] {
         self.named
@@ -459,9 +513,7 @@ impl ReadAudience {
             });
         }
         if let Some(owners) = owner_tables(table) {
-            if self.is_narrowed_by_owners(table)
-                || (through.owners && !leaves_reads_alone(table.table_name))
-            {
+            if self.is_set_apart_by_owners(table, through) {
                 parts.push(AudienceCondition::OwnedByNobody {
                     user_table: owners.owner_user_table.to_string(),
                     team_table: owners.owner_team_table.to_string(),
@@ -470,7 +522,7 @@ impl ReadAudience {
             }
         }
         if let Some((join_table, source_fk)) = labels_join_table(table) {
-            if self.is_narrowed_by_labels(table) || through.labels {
+            if self.is_set_apart_by_labels(table, through) {
                 parts.push(AudienceCondition::CarriesNoLabels {
                     join_table,
                     source_fk,
@@ -534,18 +586,20 @@ impl ReadAudience {
             labels: is_read_with_any_of(table, &self.labelled_permissions),
         };
         let mut parts: Vec<AudienceCondition> = Vec::new();
-        for (column, kinds) in references(table) {
-            if let Some(condition) = self.names_none_left_out(column, &kinds, through) {
-                parts.push(condition);
+        let mut weigh = |column: &'static str, kinds: &[&'static PgTableDescriptor]| {
+            parts.extend(self.names_none_left_out(column, kinds, through));
+            if deleted_resource_limits::can_name_deleted(table, column) {
+                parts.extend(self.names_none_deleted(column, kinds, through));
             }
+        };
+        for (column, kinds) in references(table) {
+            weigh(column, &kinds);
         }
         let any_kind = any_kind_columns(table);
         if !any_kind.is_empty() {
             let kinds = every_kind();
             for column in any_kind {
-                if let Some(condition) = self.names_none_left_out(column, &kinds, through) {
-                    parts.push(condition);
-                }
+                weigh(column, &kinds);
             }
         }
         parts
@@ -573,6 +627,38 @@ impl ReadAudience {
             })
             .collect();
         (!parts.is_empty()).then_some(AudienceCondition::All(parts))
+    }
+
+    /// The row's `column` names no deleted resource of `kinds` that is set apart, or one the
+    /// subject names itself. `None` when none is set apart.
+    fn names_none_deleted(
+        &self,
+        column: &str,
+        kinds: &[&'static PgTableDescriptor],
+        through: NarrowedThrough,
+    ) -> Option<AudienceCondition> {
+        let set_apart = self.kinds_set_apart_when_deleted(kinds, through);
+        if set_apart.is_empty() {
+            return None;
+        }
+        let kept = AudienceCondition::NamesNoDeletedSetApart {
+            column: column.to_string(),
+            kinds: set_apart,
+        };
+        let named: Vec<Uuid> = kinds
+            .iter()
+            .flat_map(|kind| uuids(self.named_ids(kind)))
+            .collect();
+        if named.is_empty() {
+            return Some(kept);
+        }
+        Some(AudienceCondition::Any(vec![
+            kept,
+            AudienceCondition::ColumnIn {
+                column: column.to_string(),
+                ids: named,
+            },
+        ]))
     }
 
     /// WHOSE TELEMETRY THE AUDIENCE READS (`getTelemetryScope`): every resource's, less those set
@@ -767,6 +853,44 @@ mod tests {
         };
         let (sql, _) = compiled(condition).map_err(|error| error.to_string())?;
         assert!(sql.contains("\"ServiceLabel\""), "{sql}");
+        Ok(())
+    }
+
+    /// What is set apart stays so once it is deleted, in what names it by its id alone. A deleted
+    /// resource the subject names itself is read.
+    #[test]
+    fn a_deleted_resource_stays_set_apart_in_what_still_names_it() -> Result<(), String> {
+        let mut audience = ReadAudience {
+            project_id: project(),
+            owned_only_permissions: vec!["ProjectMember".to_string()],
+            labelled_permissions: vec!["ReadHost".to_string()],
+            ..ReadAudience::default()
+        };
+        let (exceptions, note) = (table("TelemetryException")?, table("ServiceAINote")?);
+        let sql_of = |audience: &ReadAudience, table: &'static PgTableDescriptor| {
+            let conditions = audience.conditions(table);
+            let ScopePredicate::ReadAudience(condition) = conditions.first().ok_or("none")? else {
+                return Err("not an audience condition".to_string());
+            };
+            compiled(condition).map_err(|error| error.to_string())
+        };
+        let (sql, params) = sql_of(&audience, exceptions)?;
+        assert!(sql.contains("\"ou_deleted_resources\""), "{sql}");
+        let kinds = |wanted: &str| {
+            params.iter().any(|param| {
+                matches!(param, SqlParam::TextArray(kinds) if kinds.iter().any(|kind| kind == wanted))
+            })
+        };
+        assert!(kinds("Service") && kinds("Host") && !kinds("Incident"));
+        let named = "5e2a0000-0000-4000-8000-0000000000b2";
+        assert!(!sql.contains("t.\"primaryEntityId\" = ANY("), "{sql}");
+        // A note goes with its service.
+        let (sql, _) = sql_of(&audience, note)?;
+        assert!(!sql.contains("\"ou_deleted_resources\""), "{sql}");
+
+        audience.named = BTreeMap::from([("Service".to_string(), vec![named.to_string()])]);
+        let (sql, _) = sql_of(&audience, exceptions)?;
+        assert!(sql.contains("t.\"primaryEntityId\" = ANY("), "{sql}");
         Ok(())
     }
 
