@@ -46,6 +46,7 @@ use super::row_changes::is_seen_since;
 use super::settings::settings_of;
 use super::store::{read_stores, Store, MAX_STORES_PER_EVALUATION};
 use crate::data_observability::personal_data_columns::read_new_personal_data_columns;
+use crate::security_entity_risk::score::entity_risk_key;
 use chrono::{DateTime, Duration, Utc};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Value};
@@ -705,9 +706,8 @@ async fn read_security_activity(
         .iter()
         .filter(|store| !store.store_key.is_empty())
         .map(|store| {
-            // `securityEntityKey`.
             let entity = data_store_entity_value(&store.store_key);
-            (entity.trim().to_lowercase(), store.id)
+            (entity_risk_key(&entity), store.id)
         })
         .collect();
     let rows: Vec<(String, Option<Value>)> = sqlx::query_as(
