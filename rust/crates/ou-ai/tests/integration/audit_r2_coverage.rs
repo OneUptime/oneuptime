@@ -3054,9 +3054,6 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
     mem.put_project(pid_m, InMemoryProject::default());
     mem.put_project_run_limits(pid_m, Default::default());
     assert!(mem.project_run_limit_settings(pid_m).await?.is_some());
-    assert!(!mem.claim_not_enabled_ai_notice(Uuid::new_v4()).await?);
-    assert!(mem.claim_not_enabled_ai_notice(pid_m).await?);
-    assert!(!mem.claim_not_enabled_ai_notice(pid_m).await?);
     mem.put_provider(LlmProviderRecord {
         id: Uuid::new_v4(),
         project_id: None,

@@ -87,9 +87,6 @@ pub async fn add_ai_credits(
 /// (`ProjectService.claimAiCreditsUsedUpNotice`).
 const CLAIM_AI_CREDITS_USED_UP_NOTICE: &str = r#"UPDATE "Project" SET "lowAiBalanceNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "lowAiBalanceNotificationSentToOwners" = false"#;
 
-/// Atomic single-winner claim for `notEnabledAiNotificationSentToOwners`.
-const CLAIM_NOT_ENABLED_AI_NOTICE: &str = r#"WITH "updated" AS (UPDATE "Project" SET "notEnabledAiNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "notEnabledAiNotificationSentToOwners" = false RETURNING "_id") SELECT "_id" FROM "updated""#;
-
 /// Atomic single-winner daily claim for `aiDailyTokenLimitReachedAt`
 /// (`ProjectService.markAiDailyLimitReached`).
 const MARK_AI_DAILY_TOKEN_LIMIT_REACHED: &str = r#"UPDATE "Project" SET "aiDailyTokenLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailyTokenLimitReachedAt" IS NULL OR "aiDailyTokenLimitReachedAt" < $3)"#;
@@ -277,15 +274,6 @@ impl ProjectAiStore for PgAiStore {
             .await
             .map_err(failed("Project"))?;
         Ok(())
-    }
-
-    async fn claim_not_enabled_ai_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
-        let claimed = sqlx::query(CLAIM_NOT_ENABLED_AI_NOTICE)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("Project"))?;
-        Ok(claimed.is_some())
     }
 
     async fn project_owner_recipients(

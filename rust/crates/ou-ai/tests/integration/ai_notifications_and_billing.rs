@@ -706,8 +706,12 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_once_a_day() -> TestResu
     assert!(notifier.emails().is_empty());
 
     // 5. Subsequent successful recharge resets failed/low/notEnabled flags in PG.
-    assert!(store.claim_not_enabled_ai_notice(project_id).await?);
-    assert!(!store.claim_not_enabled_ai_notice(project_id).await?);
+    sqlx::query(
+        r#"UPDATE "Project" SET "notEnabledAiNotificationSentToOwners" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     charger.set_behavior(ChargerBehavior::Succeed);
     billing.recharge_balance(project_id, 25.0).await?;
 
