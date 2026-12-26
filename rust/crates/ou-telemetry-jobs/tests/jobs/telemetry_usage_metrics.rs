@@ -2,13 +2,16 @@
 //! sent as `oneuptime.telemetry.usage.bytes`, as Node's
 //! `TelemetryUsageMetrics` posted it: a point per signal and resource of each
 //! finished five-minute bucket the ingest counted, for the projects that
-//! publish their usage, each bucket posted once.
+//! publish their usage, each bucket posted once, with a Valkey and without
+//! one.
 
 use crate::common::{
-    clickhouse_with, deps, run_job, unreachable_clickhouse, write_unchecked, AnyError, TestResult,
+    clickhouse_with, deps, run_job, stores_on, unreachable_clickhouse, write_unchecked, AnyError,
+    TestResult,
 };
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::CacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry::ingest_attribution::counter::{
     delete_usage, list_usage_projects, usage_bucket_id, usage_bucket_start,
@@ -96,19 +99,21 @@ async fn posted(ch: &ClickHouseClient, project: Uuid) -> Result<Vec<Value>, AnyE
 
 #[tokio::test]
 async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() -> TestResult {
+    for cache in each_server_cache().await? {
+        post_each_bucket_once(cache).await?;
+    }
+    Ok(())
+}
+
+async fn post_each_bucket_once(cache: Arc<dyn CacheBackend>) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["MetricItemV3"]).await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let client = valkey.client().clone();
 
     let project = seed_project(&pool, true).await?;
     let stopped = seed_project(&pool, true).await?;
     let service = seed_service(&pool, project).await?;
     let host = Uuid::new_v4();
-    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(client.clone()));
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Arc::clone(&cache));
 
     // Two finished buckets, the older first, and the one still counting.
     let now = Utc::now();
@@ -156,9 +161,7 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
     set_publishes(&pool, stopped, false).await?;
 
     let outcome = async {
-        let stores = deps(&pool)
-            .with_clickhouse(ch.clone())
-            .with_valkey(Arc::clone(&valkey));
+        let stores = stores_on(&pool, Arc::clone(&cache)).with_clickhouse(ch.clone());
         // At the test's own time, so no bucket ends while it runs.
         let swept = publish_all(&stores, &ch, now, &|| true).await?;
         assert_eq!((swept.stop_reason, swept.pages_failed), ("done", 0));
@@ -217,7 +220,7 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
 
         // Posted once: both projects' finished buckets are forgotten.
         for at in [earliest, earlier] {
-            let counting = list_usage_projects(&client, usage_bucket_id(at)).await?;
+            let counting = list_usage_projects(&*cache, usage_bucket_id(at)).await?;
             for id in [project, stopped] {
                 assert!(!counting.contains(&id.to_string()), "{counting:?}");
             }
@@ -228,13 +231,13 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
         // A sweep whose run ended posts nothing more, and forgets nothing.
         let ended = publish_all(&stores, &ch, now + Duration::minutes(5), &|| false).await?;
         assert_eq!((ended.stop_reason, ended.rows_written), ("deadline", 0));
-        let counting = list_usage_projects(&client, usage_bucket_id(now)).await?;
+        let counting = list_usage_projects(&*cache, usage_bucket_id(now)).await?;
         assert!(counting.contains(&project.to_string()));
 
-        // Without Valkey the counts are unknown: nothing is posted, never 0.
-        let without_valkey = PublishTelemetryUsageMetrics::new(deps(&pool).with_clickhouse(ch.clone()));
-        let ran = run_job(&without_valkey, PUBLISH_TELEMETRY_USAGE_METRICS, JobDeadline::none())
-            .await??;
+        // While the counts cannot be read they are unknown: nothing is posted, never 0.
+        let away = stores_on(&pool, Arc::new(ValkeyAway)).with_clickhouse(ch.clone());
+        let away = PublishTelemetryUsageMetrics::new(away);
+        let ran = run_job(&away, PUBLISH_TELEMETRY_USAGE_METRICS, JobDeadline::none()).await??;
         assert_eq!(
             ran.summary,
             format!("{PUBLISH_TELEMETRY_USAGE_METRICS}: counters-unavailable, 0 row(s) for 0 project(s) in 0 bucket(s).")
@@ -246,7 +249,7 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
     // The test's own counters, gone whatever it found.
     for at in [earliest, earlier, now, now + Duration::minutes(5)] {
         delete_usage(
-            &client,
+            &*cache,
             usage_bucket_id(at),
             &[project.to_string(), stopped.to_string()],
         )
@@ -258,10 +261,8 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
 #[tokio::test]
 async fn telemetry_usage_metrics_fails_without_clickhouse_and_counts_failed_pages() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let stores = deps(&pool);
+    let cache = Arc::clone(&stores.cache);
     let no_ch = PublishTelemetryUsageMetrics::new(deps(&pool));
     assert!(
         run_job(&no_ch, PUBLISH_TELEMETRY_USAGE_METRICS, JobDeadline::none())
@@ -280,7 +281,7 @@ async fn telemetry_usage_metrics_fails_without_clickhouse_and_counts_failed_page
         now - Duration::minutes(15),
         now - Duration::minutes(20),
     ];
-    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(valkey.client().clone()));
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Arc::clone(&cache));
     for bucket_time in buckets {
         count_batch(
             &gate,
@@ -292,11 +293,10 @@ async fn telemetry_usage_metrics_fails_without_clickhouse_and_counts_failed_page
         .await?;
     }
 
-    let stores = deps(&pool).with_valkey(Arc::clone(&valkey));
     let summary = publish_all(&stores, &bad_ch, now, &|| true).await?;
     for bucket_time in buckets {
         delete_usage(
-            valkey.client(),
+            &*cache,
             usage_bucket_id(bucket_time),
             &[project.to_string()],
         )

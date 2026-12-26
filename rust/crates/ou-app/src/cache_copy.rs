@@ -11,6 +11,8 @@ use ou_admin::delivery_ledger::LEDGER_KEYS_START;
 use ou_admin::process_registry::PROCESS_REGISTRY_KEYS;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::copied_values::PgCopiedValues;
+use ou_telemetry::budget_gate::{BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX};
+use ou_telemetry::ingest_attribution::counter::{USAGE_ACTIVE_SET_KEY_PREFIX, USAGE_KEY_PREFIX};
 use sqlx::PgPool;
 use tokio::time::MissedTickBehavior;
 
@@ -20,6 +22,10 @@ const COPY_EVERY: Duration = Duration::from_secs(10);
 /// How long the last copy may take while the server stops.
 const LAST_COPY_WITHIN: Duration = Duration::from_secs(3);
 
+/// How the keys start that are copied only as the server stops: what each resource sent in the
+/// last minutes, which is long and changes with every batch, until a job posts it as metrics.
+const COPIED_AS_IT_STOPS: [&str; 2] = [USAGE_KEY_PREFIX, USAGE_ACTIVE_SET_KEY_PREFIX];
+
 /// How the keys start that are copied. What they hold is counts, times, ids and names, and no
 /// secret: the copy is written as it is.
 pub fn copied_keys_start() -> impl Iterator<Item = &'static str> {
@@ -28,6 +34,9 @@ pub fn copied_keys_start() -> impl Iterator<Item = &'static str> {
         .into_iter()
         // The server's processes, and how each of their boots ended.
         .chain(PROCESS_REGISTRY_KEYS)
+        // What was sent today of each daily ingestion budget, and who was told so.
+        .chain([BUDGET_DAY_KEY_PREFIX, BUDGET_ACTIVE_SET_KEY_PREFIX])
+        .chain(COPIED_AS_IT_STOPS)
 }
 
 /// The copy in PostgreSQL of what a server without Valkey keeps in `cache`.
@@ -62,9 +71,20 @@ impl CacheCopy {
         }
     }
 
-    /// Copies what changed since the last time. What cannot be written is copied the next time.
+    /// Copies what changed since the last time, but for what is copied only as the server stops.
     pub async fn write(&self) -> Result<(), sqlx::Error> {
-        let changed = self.cache.changed();
+        let waits = |key: &str| {
+            COPIED_AS_IT_STOPS
+                .iter()
+                .any(|start| key.starts_with(start))
+        };
+        self.write_what(|key| !waits(key)).await
+    }
+
+    /// Copies what changed of the keys `is_due` names. What cannot be written is copied the next
+    /// time.
+    async fn write_what(&self, is_due: impl Fn(&str) -> bool) -> Result<(), sqlx::Error> {
+        let changed = self.cache.changed(is_due);
         let written = self.copies.write(&changed).await;
         if written.is_err() {
             self.cache.not_copied(changed);
@@ -89,7 +109,8 @@ impl CacheCopy {
 
     /// The last copy, once nothing on this server counts any more.
     pub async fn write_the_last(&self) {
-        let why = match tokio::time::timeout(LAST_COPY_WITHIN, self.write()).await {
+        let everything = self.write_what(|_| true);
+        let why = match tokio::time::timeout(LAST_COPY_WITHIN, everything).await {
             Ok(Ok(())) => return,
             Ok(Err(error)) => error.to_string(),
             Err(_) => format!("PostgreSQL did not answer within {LAST_COPY_WITHIN:?}"),

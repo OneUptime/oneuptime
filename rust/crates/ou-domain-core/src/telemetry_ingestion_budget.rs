@@ -25,11 +25,9 @@ use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
-use fred::interfaces::ClientLike;
-use fred::prelude::Error as FredError;
-use fred::types::{ClusterHash, CustomCommand};
+use futures::future::try_join_all;
 use ou_base_api::session_token::is_uuid_text;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::js;
 use ou_telemetry::{
     budget_day_key, compute_budget_day, BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
@@ -75,27 +73,10 @@ const QUEUE_REFUSAL_LOOKBACK_MS: i64 = 24 * 60 * 60 * 1000;
 /// (`TELEMETRY_INGEST_REFUSAL_STRETCH_GAP_MS`).
 const REFUSAL_STRETCH_GAP_MS: i64 = 15 * 60 * 1000;
 
-/// The fields of a day hash, in the order they are read (`DAY_FIELDS`).
-const DAY_FIELDS: [&str; 8] = [
-    "used",
-    "dropped",
-    "droppedRequests",
-    "throttledRequests",
-    "warnedAt",
-    "exhaustedAt",
-    "warningNoticeAt",
-    "exhaustedNoticeAt",
-];
+/// How many day hashes are read at once (`DAY_COUNTERS_PIPELINE_CHUNK`).
+const DAY_COUNTERS_READ_AT_ONCE: usize = 500;
 
-/// One day hash's fields, as `HMGET` reads them (the server's commands on
-/// hashes are reached through scripts, as the rest of its Valkey reads are).
-const HMGET_LUA: &str = "return redis.call('HMGET', KEYS[1], unpack(ARGV))";
-
-/// How many day hashes one pipeline reads (`DAY_COUNTERS_PIPELINE_CHUNK`).
-const DAY_COUNTERS_PIPELINE_CHUNK: usize = 500;
-
-/// How long a pipeline of day hashes may take before the counters are
-/// told as unread.
+/// How long reading them may take before the counters are told as unread.
 const DAY_COUNTERS_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether this server's ingest keeps the day counters of team and label
@@ -726,47 +707,22 @@ fn to_instant(value: Option<&str>) -> Option<i64> {
 }
 
 /// The counters of `keys`, in their order: a hash that does not exist reads
-/// as all zero; none when Valkey cannot be read, or any read fails - a
+/// as all zero; none when the cache cannot be read, or any read fails - a
 /// counter that could not be read is never shown as 0
 /// (`TelemetryIngestionBudgetCounter.readDayCounters`).
 pub(crate) async fn read_day_counters(
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: Option<&dyn CacheBackend>,
     keys: &[String],
 ) -> Option<Vec<DayCounters>> {
     if keys.is_empty() {
         return Some(Vec::new());
     }
-    let client = valkey?.client();
-    if !client.is_connected() {
-        return None;
-    }
+    let cache = cache?;
     let mut counters = Vec::with_capacity(keys.len());
-    for chunk in keys.chunks(DAY_COUNTERS_PIPELINE_CHUNK) {
-        let read = async {
-            let pipeline = client.pipeline();
-            for key in chunk {
-                // EVAL, sent to the node that holds the key.
-                let command = CustomCommand::new_static(
-                    "EVAL",
-                    ClusterHash::Custom(fred::util::redis_keyslot(key.as_bytes())),
-                    false,
-                );
-                let mut arguments = vec![HMGET_LUA.to_string(), "1".to_string(), key.clone()];
-                arguments.extend(DAY_FIELDS.iter().map(|field| (*field).to_string()));
-                let () = pipeline.custom(command, arguments).await?;
-            }
-            Ok::<_, FredError>(pipeline.try_all::<Vec<Option<String>>>().await)
-        };
-        let results = match tokio::time::timeout(DAY_COUNTERS_READ_TIMEOUT, read).await {
-            Ok(Ok(results)) if results.len() == chunk.len() => results,
-            Ok(Ok(results)) => {
-                tracing::warn!(
-                    "TelemetryIngestionBudgetStatus: the pipeline answered {} for {} day counters",
-                    results.len(),
-                    chunk.len()
-                );
-                return None;
-            }
+    for keys_at_once in keys.chunks(DAY_COUNTERS_READ_AT_ONCE) {
+        let read = try_join_all(keys_at_once.iter().map(|key| cache.hash_entries(key)));
+        let days = match tokio::time::timeout(DAY_COUNTERS_READ_TIMEOUT, read).await {
+            Ok(Ok(days)) => days,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "TelemetryIngestionBudgetStatus: could not read {} budget counter(s)", keys.len());
                 return None;
@@ -779,26 +735,19 @@ pub(crate) async fn read_day_counters(
                 return None;
             }
         };
-        for result in results {
-            let fields = match result {
-                Ok(fields) => fields,
-                Err(error) => {
-                    tracing::warn!(%error, "TelemetryIngestionBudgetStatus: could not read {} budget counter(s)", keys.len());
-                    return None;
-                }
-            };
-            let field = |index: usize| fields.get(index).and_then(|value| value.as_deref());
-            counters.push(DayCounters {
-                used_bytes: to_count(field(0)),
-                dropped_bytes: to_count(field(1)),
-                dropped_requests: to_count(field(2)),
-                throttled_requests: to_count(field(3)),
-                warning_crossed_at: to_instant(field(4)),
-                exhausted_at: to_instant(field(5)),
-                warning_notice_sent_at: to_instant(field(6)),
-                exhausted_notice_sent_at: to_instant(field(7)),
-            });
-        }
+        counters.extend(days.iter().map(|day| {
+            let field = |name: &str| day.get(name).map(String::as_str);
+            DayCounters {
+                used_bytes: to_count(field("used")),
+                dropped_bytes: to_count(field("dropped")),
+                dropped_requests: to_count(field("droppedRequests")),
+                throttled_requests: to_count(field("throttledRequests")),
+                warning_crossed_at: to_instant(field("warnedAt")),
+                exhausted_at: to_instant(field("exhaustedAt")),
+                warning_notice_sent_at: to_instant(field("warningNoticeAt")),
+                exhausted_notice_sent_at: to_instant(field("exhaustedNoticeAt")),
+            }
+        }));
     }
     Some(counters)
 }
@@ -1307,11 +1256,11 @@ enum ScopeOwner<'a> {
 /// A project's budgets today (`TelemetryIngestionBudgetStatusReader.getProjectStatus`).
 pub async fn read_project_budget_status(
     pool: &sqlx::PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: Option<&dyn CacheBackend>,
     project_id: Uuid,
     now_ms: i64,
 ) -> Result<Value, String> {
-    project_status_at(pool, valkey, project_id, now_ms)
+    project_status_at(pool, cache, project_id, now_ms)
         .await
         .map_err(|err| err.to_string())
 }
@@ -1322,13 +1271,12 @@ async fn project_status(
     pool: &sqlx::PgPool,
     project_id: Uuid,
 ) -> Result<Value, DomainError> {
-    let valkey = state.cache.as_ref().and_then(|cache| cache.as_valkey());
-    project_status_at(pool, valkey, project_id, state.now_ms()).await
+    project_status_at(pool, state.cache.as_deref(), project_id, state.now_ms()).await
 }
 
 async fn project_status_at(
     pool: &sqlx::PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: Option<&dyn CacheBackend>,
     project_id: Uuid,
     now_ms: i64,
 ) -> Result<Value, DomainError> {
@@ -1399,7 +1347,7 @@ async fn project_status_at(
             BUDGET_TOTAL_SIGNAL_SLUG,
         ));
     }
-    let counters = read_day_counters(valkey, &day_keys).await;
+    let counters = read_day_counters(cache, &day_keys).await;
     let queue_refusals = read_queue_refusals(pool, project_id, now_ms).await;
 
     let counters_at = |place: Option<usize>| -> Option<&DayCounters> {

@@ -3,7 +3,7 @@
 
 use crate::security_arrivals::iso;
 use chrono::{DateTime, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::CacheBackend;
 use ou_domain_core::telemetry_ingestion_budget::read_project_budget_status;
 use ou_security::telemetry_signals::SecurityTelemetrySourceKind;
 use parking_lot::Mutex;
@@ -808,22 +808,21 @@ fn log_failed_read(project_id: Uuid, error: &str) {
 /// available (`RefusedTelemetryReader.readBudgetStatus`).
 pub async fn read_budget_status(
     pool: &PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: &dyn CacheBackend,
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Option<Value> {
-    let valkey = valkey?;
     {
-        let mut cache = STATUS_CACHE.lock();
-        if let Some((stored_at, cached)) = cache.entries.get(&project_id) {
+        let mut read = STATUS_CACHE.lock();
+        if let Some((stored_at, cached)) = read.entries.get(&project_id) {
             if stored_at.elapsed() < REFUSED_TELEMETRY_STATUS_CACHE_TTL {
                 return Some(cached.clone());
             }
-            cache.entries.remove(&project_id);
+            read.entries.remove(&project_id);
         }
     }
 
-    match read_project_budget_status(pool, Some(valkey), project_id, now.timestamp_millis()).await {
+    match read_project_budget_status(pool, Some(cache), project_id, now.timestamp_millis()).await {
         Ok(status) => {
             if status.get("countersAvailable").and_then(Value::as_bool) == Some(true) {
                 let mut cache = STATUS_CACHE.lock();
@@ -852,14 +851,14 @@ pub async fn read_budget_status(
 /// (`RefusedTelemetryReader.observe`).
 pub async fn observe_refused_telemetry(
     pool: &PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: &dyn CacheBackend,
     project_id: Uuid,
     signal: &str,
     last_scan_result: Option<&Map<String, Value>>,
     now: DateTime<Utc>,
 ) -> RefusedTelemetryRecord {
     let record = read_refused_telemetry_record(last_scan_result);
-    let status = read_budget_status(pool, valkey, project_id, now).await;
+    let status = read_budget_status(pool, cache, project_id, now).await;
     fold_refused_telemetry(
         &record,
         status.as_ref(),
@@ -872,7 +871,7 @@ pub async fn observe_refused_telemetry(
 /// Folds the live counters into every given source (`RefusedTelemetryReader.readLive`).
 pub async fn read_live_refused_telemetry(
     pool: &PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: &dyn CacheBackend,
     project_id: Uuid,
     sources: &[RefusedTelemetrySource<'_>],
     now: DateTime<Utc>,
@@ -881,7 +880,7 @@ pub async fn read_live_refused_telemetry(
     for source in sources {
         let record = observe_refused_telemetry(
             pool,
-            valkey,
+            cache,
             project_id,
             source.signal,
             source.last_scan_result,
@@ -897,7 +896,7 @@ pub async fn read_live_refused_telemetry(
 /// folded with live budget counters (`RefusedTelemetryReader.readForProject`). Never fails.
 pub async fn read_refused_telemetry_for_project(
     pool: &PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: &dyn CacheBackend,
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Vec<RefusedTelemetry> {
@@ -954,12 +953,14 @@ pub async fn read_refused_telemetry_for_project(
             last_scan_result: result.as_ref(),
         })
         .collect();
-    read_live_refused_telemetry(pool, valkey, project_id, &borrowed, now).await
+    read_live_refused_telemetry(pool, cache, project_id, &borrowed, now).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::testing::ValkeyAway;
+    use ou_cache::LocalCacheBackend;
     use serde_json::json;
 
     fn dt(text: &str) -> DateTime<Utc> {
@@ -1336,14 +1337,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_pg_valkey_reads_budget_status_cache_and_project_refused_telemetry(
+    async fn live_pg_reads_budget_status_cache_and_project_refused_telemetry(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
-        let valkey_url = std::env::var("OU_TEST_VALKEY_URL")
-            .unwrap_or_else(|_| "redis://127.0.0.1:56379".into());
-        let valkey = ValkeyCacheBackend::connect(&valkey_url).await.ok();
+        let cache = LocalCacheBackend::new(100);
         clear_refused_telemetry_cache();
 
         let project_id = Uuid::new_v4();
@@ -1402,14 +1401,12 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        // First call populates status cache; second hits cached entry!
-        let _ = read_budget_status(&pool, None, project_id, now).await;
-        if let Some(ref vk) = valkey {
-            let first = read_budget_status(&pool, Some(vk), project_id, now).await;
-            let second = read_budget_status(&pool, Some(vk), project_id, now).await;
-            assert_eq!(first.is_some(), second.is_some());
-        }
-        let all = read_refused_telemetry_for_project(&pool, valkey.as_ref(), project_id, now).await;
+        // What the first call read serves the next ones.
+        let first = read_budget_status(&pool, &cache, project_id, now).await;
+        assert!(first.is_some());
+        let second = read_budget_status(&pool, &ValkeyAway, project_id, now).await;
+        assert_eq!(first, second);
+        let all = read_refused_telemetry_for_project(&pool, &cache, project_id, now).await;
         assert_eq!(all.len(), 2);
         assert!(all
             .iter()
