@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::call_keypad::{DomainKeypadAnswers, NOTIFICATION_ACKNOWLEDGED_MESSAGE};
 use ou_domain_incidents::custom_channel_actions::{
@@ -20,7 +21,7 @@ use ou_domain_incidents::custom_channel_actions::{
 use ou_domain_incidents::domain_jobs::check_sla_breaches;
 use ou_domain_incidents::link_pages::handle_acknowledge_post;
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
-use ou_notifications::chat_members::ChatMember;
+use ou_notifications::chat_members::{ChatMember, ChatRefusal};
 use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::{notification_router, NotificationRouterState};
@@ -659,4 +660,52 @@ async fn answer_in_chat(w: &OnCallWorld, way: Way, record: Uuid, person: Uuid) -
     } else {
         press_in_teams(w, person, action, record).await
     }
+}
+
+/// While Incidents is switched off on the server, Acknowledge pressed in a chat acknowledges
+/// nothing, neither the incident nor the page of whoever pressed. It holds for the press itself,
+/// which for somebody who had to connect their account first is carried out later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_answers_no_page_while_its_product_is_switched_off() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w.policy("Checkout", &[(&[ADA], 60)]).await?;
+    let record = w.open(Kind::Incident, Severity::Critical, &[]).await?;
+    w.start_policy(Kind::Incident, record, policy, &signed_in(DAN))
+        .await?;
+    w.wait_for_people(Kind::Incident, record, 1).await?;
+    w.settle().await;
+
+    let products = ServerProducts::new(Arc::clone(&w.service), "monitors", false);
+    let service = (*w.service).clone().with_server_products(products);
+    let moves = RecordMoves {
+        pool: &w.pool,
+        service: &service,
+        answers: &answers(&w),
+        base_url: None,
+    };
+    let member = ChatMember {
+        project_id: PROJECT,
+        user_id: ADA,
+        props: signed_in(ADA),
+    };
+    let button = RecordMove::of_action("AcknowledgeIncident").ok_or("no such button")?;
+    // In time, and after Cat was quicker.
+    for quicker in [None, Some(CAT)] {
+        if let Some(cat) = quicker {
+            let cat = signed_in(cat);
+            w.move_to(Kind::Incident, record, State::Acknowledged, &cat)
+                .await?;
+        }
+        let pressed = moves.run(&member, &button, record, None).await;
+        let off = "Incidents is switched off on this server. A server admin can switch";
+        assert!(
+            matches!(&pressed, Err(ChatRefusal::Said(why)) if why.starts_with(off)),
+            "{pressed:?}"
+        );
+        let pages = answered(&w, Kind::Incident, record).await?;
+        assert_eq!(pages, [("Ada".to_string(), None)]);
+        let acknowledged = w.moved_by(Kind::Incident, record, State::Acknowledged);
+        assert_eq!(acknowledged.await?, Vec::from_iter(quicker.map(Some)));
+    }
+    Ok(())
 }

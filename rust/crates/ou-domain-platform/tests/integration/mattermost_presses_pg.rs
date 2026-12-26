@@ -9,6 +9,7 @@ use std::sync::Arc;
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -22,8 +23,8 @@ use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::chat_members::{ChatMember, ChatRefusal};
 use ou_notifications::public_note_approval::{
-    PublicNoteApprovalPresses, PublicNoteApprovalValue, PublicNoteKind, PublicNotePress,
-    PublicNotePressed,
+    encode_public_note_approval_value, public_note_text_digest, PublicNoteApprovalPresses,
+    PublicNoteApprovalValue, PublicNoteKind, PublicNotePress, PublicNotePressed,
 };
 use ou_notifications::workflow_approval::{
     sign_unified_approval_action_payload, WorkflowApprovalPress, WorkflowApprovalPressed,
@@ -228,6 +229,11 @@ struct Mattermost {
 
 impl Mattermost {
     async fn over(pool: &PgPool) -> TestResult<Self> {
+        Self::on_a_server_with(pool, "everything").await
+    }
+
+    /// The same on a server that has only these products switched on.
+    async fn on_a_server_with(pool: &PgPool, products: &str) -> TestResult<Self> {
         let [project, ada, bob] = [(); 3].map(|()| Uuid::new_v4());
         let server = ChatServer::start().await?;
         let connection = json!({ "serverUrl": server.address, "accessToken": "the-bot" });
@@ -271,6 +277,7 @@ impl Mattermost {
             Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service))
+        .with_server_products(ServerProducts::new(Arc::clone(&service), products, false))
         .with_public_note_approvals(Arc::new(CarolApproves))
         .with_workflow_approvals(Arc::clone(&requests) as _);
         let mattermost = Self {
@@ -658,6 +665,46 @@ async fn a_record_is_moved_and_paged_about_from_mattermost() -> TestResult {
         assert!(moved.contains(&there), "{name}: {moved:?}");
         assert_eq!(mattermost.whispered(), Vec::<String>::new(), "{name}");
     }
+    Ok(())
+}
+
+/// While a product is switched off on the server, each button of its records' messages says so to
+/// whoever presses it, connected or not, and does nothing else.
+#[tokio::test]
+async fn a_message_of_a_product_that_is_switched_off_says_so_in_mattermost() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mattermost = Mattermost::on_a_server_with(&pool, "monitors").await?;
+    let [incident, alert, ..] = mattermost.one_of_each().await?;
+    let states = mattermost.made("IncidentStateTimeline", "incidentStateId", incident);
+    let states = states.await?;
+    let note = PublicNoteApprovalValue {
+        kind: PublicNoteKind::Incident,
+        project_id: mattermost.project,
+        record_id: incident.id,
+        note_id: Uuid::new_v4(),
+        submitted_at: "2026-10-03T09:20:00.000Z".to_string(),
+        step_id: Uuid::new_v4().to_string(),
+        is_final: true,
+        is_edit: false,
+        text_digest: public_note_text_digest("We are on it."),
+    };
+    let note = encode_public_note_approval_value(&note, &mattermost.key);
+    let (the_incident, the_alert) = (incident.id.to_string(), alert.id.to_string());
+    for (action_id, value, product) in [
+        ("AcknowledgeIncident", &the_incident, "Incidents"),
+        ("ResolveIncident", &the_incident, "Incidents"),
+        ("ViewAddIncidentNote", &the_incident, "Incidents"),
+        ("ApprovePublicNote", &note, "Incidents"),
+        ("AcknowledgeAlert", &the_alert, "Alerts"),
+    ] {
+        let off = format!("{product} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.");
+        for account in [ADA, "fay00000000000000000000001"] {
+            let told = mattermost.told(account, action_id, value).await?;
+            assert_eq!(told, off, "{action_id} by {account}");
+        }
+    }
+    let still = mattermost.made("IncidentStateTimeline", "incidentStateId", incident);
+    assert_eq!(still.await?, states);
     Ok(())
 }
 

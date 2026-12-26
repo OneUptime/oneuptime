@@ -496,3 +496,23 @@ async fn somebody_not_connected_is_asked_once_to_connect() -> TestResult {
     assert!(asked.starts_with(public), "{asked}");
     Ok(())
 }
+
+/// While Incidents is switched off on the server, a message that is pinned in an incident's
+/// channel is not saved: whoever pinned it is told so, connected or not.
+#[tokio::test]
+async fn a_pin_about_a_product_that_is_switched_off_saves_nothing() -> TestResult {
+    let chat = or_skip!(Chat::on_a_server_with("monitors", None).await?);
+    let w = &chat.on_call;
+    let [incident, ..] = w.one_of_each().await?;
+    w.posts_in(incident, &[CHANNEL]).await?;
+    for (count, account) in [(1, "U0ADA"), (2, "U0FAY")] {
+        let message = chat.writes(CHANNEL, "U0BOB", "Rolling back", None);
+        chat.reacts(account, "pushpin", CHANNEL, &message).await?;
+        let told = chat.whispered(count).await?;
+        let told = told.last().map(String::as_str).unwrap_or_default();
+        let off = "Incidents is switched off on this server. A server admin can switch";
+        assert!(told.starts_with(off), "{account}: {told}");
+    }
+    assert_eq!(w.count("IncidentInternalNote").await?, 0);
+    Ok(())
+}

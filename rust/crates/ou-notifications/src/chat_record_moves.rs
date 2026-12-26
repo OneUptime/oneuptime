@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::chat_answers::{Already, ChatAnswer, PressedRecord};
 use crate::chat_members::{
-    assert_may_create, create_as_member, not_found_refusal, read_as_member, ChatMember,
-    ChatRecordKind, ChatRefusal, TRY_AGAIN_MESSAGE,
+    assert_may_create, assert_table_is_on, create_as_member, not_found_refusal, read_as_member,
+    ChatMember, ChatRecordKind, ChatRefusal, TRY_AGAIN_MESSAGE,
 };
 use crate::connect_requests::WorkspacePendingActionKind;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
@@ -154,7 +154,8 @@ impl RecordMove {
 impl RecordMoves<'_> {
     /// Moves the record `id` as `mv` asks, as `member`. It writes the row of the state timeline
     /// that the Dashboard writes for the same change, so it is refused where the Dashboard's would
-    /// be, and all that follows from it follows. Whoever comes too late is told who was first.
+    /// be, and all that follows from it follows. Whoever comes too late is told who was first, but
+    /// not while the record's product is off: that is all anybody is told then.
     ///
     /// `pressed_at` is where the button was pressed, for Notification Logs; none for a command.
     pub async fn run(
@@ -165,6 +166,7 @@ impl RecordMoves<'_> {
         pressed_at: Option<PressedAt<'_>>,
     ) -> Result<RecordMoved, ChatRefusal> {
         let (pool, service, action) = (self.pool, self.service, mv.action());
+        assert_table_is_on(service.server_products(), mv.kind.table()).await?;
         read_as_member(service, pool, member, mv.kind, id, &[], &action).await?;
         let state_id = self.state_after(member.project_id, mv, &action).await?;
         let mut row = Map::new();

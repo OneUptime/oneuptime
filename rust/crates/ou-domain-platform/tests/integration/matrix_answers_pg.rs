@@ -9,6 +9,8 @@ use axum::body::Bytes;
 use axum::http::{Method, StatusCode, Uri};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::testing::ensure_project;
 use parking_lot::Mutex;
@@ -96,6 +98,7 @@ struct Project {
     id: Uuid,
     ada: Uuid,
     incident: Uuid,
+    state: Arc<PlatformDomainState>,
     router: Router,
     homeserver: ChatServer,
 }
@@ -162,12 +165,14 @@ impl Project {
             .execute(pool)
             .await?;
         }
+        let platform = HookedPlatform::over(pool)?;
         Ok(Self {
             pool: pool.clone(),
             id,
             ada,
             incident,
-            router: HookedPlatform::over(pool)?.router,
+            state: platform.state,
+            router: platform.router,
             homeserver,
         })
     }
@@ -311,6 +316,35 @@ async fn a_late_command_says_who_was_first_and_when() -> TestResult {
             .await?;
         assert_eq!(still, done, "{state}");
     }
+    Ok(())
+}
+
+/// While Incidents is switched off on the server, a command in an incident's room is answered with
+/// that, whether the account that gives it is linked or not, and changes nothing.
+#[tokio::test]
+async fn a_command_about_a_product_that_is_switched_off_says_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::start(&pool).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let products = ServerProducts::new(Arc::new(service), "monitors", false);
+    project.state.set_server_products(products);
+    let off = "<p>Incidents is switched off on this server. A server admin can switch it on in Admin Dashboard &gt; Settings &gt; Products. Nothing was deleted.</p>";
+    for sender in [ADA, "@eve:matrix.example.com"] {
+        for text in ["!ack", "!resolve", "!note Disk full"] {
+            let answer = project.answer_to("Created", sender, text).await?;
+            assert_eq!(answer["formatted_body"], off, "{text} by {sender}");
+        }
+    }
+    let changes: i64 = sqlx::query_scalar(
+        r#"SELECT (SELECT COUNT(*) FROM "IncidentStateTimeline")
+                + (SELECT COUNT(*) FROM "IncidentInternalNote")"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(changes, 0);
     Ok(())
 }
 

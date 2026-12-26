@@ -1,11 +1,13 @@
 //! Approve and Reject pressed on a public note's message in Slack, Microsoft Teams or Mattermost
 //! (Node's `WorkspacePublicNoteApprovalActions`). In this order:
 //!
-//! 1. a note that is gone is said to be;
-//! 2. whoever may not read it is told why, before anything else about it is told;
-//! 3. a note that is no longer what the message asked about is not decided: the answer says what
+//! 1. while the product of the note's record is switched off on the server, that is said, as on
+//!    the note's page;
+//! 2. a note that is gone is said to be;
+//! 3. whoever may not read it is told why, before anything else about it is told;
+//! 4. a note that is no longer what the message asked about is not decided: the answer says what
 //!    happened since;
-//! 4. otherwise the press decides as the note's page does ([`PublicNoteAsks::decide`]).
+//! 5. otherwise the press decides as the note's page does ([`PublicNoteAsks::decide`]).
 
 use super::chat_copies::{on_record, News, ToldTo};
 use super::decisions::{only_its_id, Decided, DECIDED_MEANWHILE};
@@ -15,7 +17,9 @@ use crate::state::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_markdown::{FeedMarkdown, MarkdownText};
-use ou_notifications::chat_members::{read_as_member, write_refusal, ChatMember, ChatRefusal};
+use ou_notifications::chat_members::{
+    assert_table_is_on, read_as_member, write_refusal, ChatMember, ChatRefusal,
+};
 use ou_notifications::installation_brand;
 use ou_notifications::public_note_approval::{
     PublicNoteApprovalPresses, PublicNoteApprovalValue, PublicNoteKind, PublicNotePress,
@@ -31,6 +35,8 @@ impl PublicNoteApprovalPresses for PublicNoteAsks {
         value: &PublicNoteApprovalValue,
         press: PublicNotePress<'_>,
     ) -> Result<PublicNotePressed, ChatRefusal> {
+        let products = self.0.service.server_products();
+        assert_table_is_on(products, value.kind.record_kind().table()).await?;
         let action = match press {
             PublicNotePress::Approve => "approve this public note",
             PublicNotePress::StartReject | PublicNotePress::Reject { .. } => {

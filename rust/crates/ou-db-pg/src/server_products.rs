@@ -418,6 +418,16 @@ pub fn product_off_message(off: OffProduct) -> String {
     }
 }
 
+/// Whether `message` is a [`product_off_message`]: it says all there is to say, so whoever passes
+/// it on adds nothing to it.
+pub fn is_product_off_message(message: &str) -> bool {
+    ProductKey::ALL.iter().any(|&product| {
+        let says = |reason| message == product_off_message(OffProduct { product, reason });
+        says(ServerProductOffReason::SwitchedOff)
+            || says(ServerProductOffReason::TelemetryIngestionStopped)
+    })
+}
+
 /// The products whose records a table holds - one, or the few that share it - or none for
 /// a table of no product, or one Node's list does not know (Node's
 /// `getProductsOfRecordTable`).

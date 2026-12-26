@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::chat_members::{member_in_project, ChatRefusal, ChatWorkspace};
+use crate::chat_members::{assert_table_is_on, member_in_project, ChatRefusal, ChatWorkspace};
 use crate::chat_reaction_notes::{
     clean_name, MessagePlace, NoteAsked, NoteKind, NoteRecord, ReactionNotes, ReadMessage,
     RecordKind, Saving,
@@ -511,15 +511,13 @@ impl MicrosoftTeamsReactionNotes {
         // project, as in every chat action; the project's own connection names the
         // organization.
         let workspace = ChatWorkspace::MicrosoftTeams(&auth.workspace_project_id);
-        let saved = match member_in_project(
-            &self.pool,
-            None,
-            workspace,
-            channel.project_id,
-            &reaction.user_id,
-        )
-        .await
-        {
+        let member = async {
+            let table = record.kind.chat_kind().table();
+            assert_table_is_on(self.service.server_products(), table).await?;
+            let (pool, person) = (&self.pool, reaction.user_id.as_str());
+            member_in_project(pool, None, workspace, channel.project_id, person).await
+        };
+        let saved = match member.await {
             Ok(member) => match notes.may_add(&member, &note).await {
                 Ok(()) => {
                     let message = said_in(&reaction.message);

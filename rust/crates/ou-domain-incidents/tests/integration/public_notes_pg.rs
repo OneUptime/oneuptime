@@ -11,15 +11,20 @@ use super::public_note_approvers_pg::{
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::server_products::ServerProducts;
+use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
 use ou_notifications::chat_members::{ChatMember, ChatRefusal};
 use ou_notifications::public_note_approval::{
     read_public_note_approval_value, PublicNoteApprovalPresses, PublicNoteApprovalValue,
     PublicNoteKind, PublicNotePress, PublicNotePressed, APPROVE_PUBLIC_NOTE,
 };
 use ou_notifications::workspace_bot_posts::verify_mattermost_action_press;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgConnection};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -338,13 +343,17 @@ impl World {
         value: &PublicNoteApprovalValue,
         press: PublicNotePress<'_>,
     ) -> TestResult<Result<PublicNotePressed, ChatRefusal>> {
-        let member = ChatMember {
+        let member = self.member(user).await?;
+        let asks = self.teller.public_note_asks();
+        Ok(asks.press(&member, value, press).await)
+    }
+
+    async fn member(&self, user: Uuid) -> TestResult<ChatMember> {
+        Ok(ChatMember {
             project_id: PROJ,
             user_id: user,
             props: self.props(Some(user)).await?,
-        };
-        let asks = self.teller.public_note_asks();
-        Ok(asks.press(&member, value, press).await)
+        })
     }
 
     /// `user` decides on `note` at `place`: what they are answered, or why they may not. In a
@@ -1296,6 +1305,34 @@ async fn a_chat_says_why_somebody_may_not_decide() -> TestResult {
         answered(world.press(BOB, &value, APPROVE).await?),
         Ok("This public note is no longer in OneUptime. It may have been deleted.".to_string())
     );
+    Ok(())
+}
+
+/// While Incidents is switched off on the server, a press in a chat decides no note of an
+/// incident, and is answered in the words of the note's page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_decides_no_note_of_a_product_that_is_switched_off() -> TestResult {
+    let world = ou_testkit::or_skip!(World::of_every_kind().await?);
+    world.step("Support", &[BOB], &[]).await?;
+    let note = json!({ "note": "Payments fail." });
+    let note = world.write(INCIDENTS, note).await?;
+    let value = world.asked(BOB, note).await?;
+    let bob = world.member(BOB).await?;
+
+    let products = ServerProducts::new(Arc::clone(&world.service), "monitors", false);
+    let service = (*world.service).clone().with_server_products(products);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let deps = ExecutorDeps::new(world.pool.clone(), Arc::new(service), cache);
+    let asks = PublicNoteAsks::from_executor_deps(&deps);
+    let off = "Incidents is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
+    for press in [APPROVE, PublicNotePress::StartReject, reject("No.")] {
+        let told = answered(asks.press(&bob, &value, press).await);
+        assert_eq!(told, Err(off.to_string()), "{press:?}");
+    }
+    assert!(!world.kept(INCIDENTS, note).await?.is_published);
+    // Once it is on again, the same message decides it.
+    answered(world.press(BOB, &value, APPROVE).await?)?;
+    assert!(world.kept(INCIDENTS, note).await?.is_published);
     Ok(())
 }
 
