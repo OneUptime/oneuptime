@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_telemetry::parse_stack_trace_all_languages;
 use ou_telemetry::pipelines::trim_js;
+use ou_telemetry::{innermost_part, parse_stack_trace_innermost_first};
 use serde_json::{json, Map, Value};
 
 use super::text::{
@@ -251,7 +251,7 @@ pub fn read_change_version_and_commit(
 /// The user message (`buildExceptionExplanationPrompt`): the evidence, section by section,
 /// every value cut and scrubbed.
 pub fn build_exception_explanation_prompt(evidence: &ExceptionExplanationEvidence) -> String {
-    let stack_trace = sanitize_stack_trace(utf16_prefix(
+    let stack_trace = sanitize_stack_trace(innermost_part(
         &evidence.stack_trace,
         MAX_PROMPT_STACK_TRACE_LENGTH,
     ));
@@ -323,7 +323,7 @@ pub fn build_exception_explanation_prompt(evidence: &ExceptionExplanationEvidenc
         ));
     }
 
-    let in_app_frames: Vec<_> = parse_stack_trace_all_languages(&stack_trace)
+    let in_app_frames: Vec<_> = parse_stack_trace_innermost_first(&stack_trace)
         .into_iter()
         .filter(|frame| frame.in_app)
         .take(MAX_PROMPT_IN_APP_FRAMES)
@@ -666,6 +666,22 @@ mod tests {
         }
         assert!(!prompt.contains("ada@example.com"), "{prompt}");
         assert!(!prompt.contains("Earlier triage"), "{prompt}");
+    }
+
+    #[test]
+    fn a_long_python_traceback_is_read_from_its_end() {
+        let mut thrown = evidence();
+        thrown.stack_trace = format!(
+            "Traceback (most recent call last):\n{}  File \"/app/orders.py\", line 9, in place\n    charge(cart)\n  File \"/app/pay.py\", line 42, in charge\n    raise Declined()\nDeclined: no",
+            "  File \"/usr/lib/python3.12/asyncio/events.py\", line 80, in _run\n".repeat(200)
+        );
+        let prompt = build_exception_explanation_prompt(&thrown);
+        for expected in [
+            "    raise Declined()\nDeclined: no",
+            "## The application's own frames, innermost first\n- /app/pay.py:42 in charge\n- /app/orders.py:9 in place",
+        ] {
+            assert!(prompt.contains(expected), "{expected}\n---\n{prompt}");
+        }
     }
 
     #[test]

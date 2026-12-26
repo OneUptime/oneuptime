@@ -246,9 +246,10 @@ pub use special_logs::{
     K8sSnapshotDedupCache, ParsedKubernetesEvent, RequestSnapshots,
 };
 pub use stack_trace_parser::{
-    detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
-    parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
-    DetectedMobileFault, MobileAppFaultKind,
+    detect_mobile_app_fault, innermost_part, is_app_code, looks_like_stack_trace,
+    parse_log_error_header, parse_stack_trace_all_languages, parse_stack_trace_innermost_first,
+    serialize_parsed_frames, to_readable_metrickit_stack_trace, DetectedMobileFault,
+    MobileAppFaultKind,
 };
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use validation::{
