@@ -19,11 +19,17 @@
 //! the table changed in between, and the collection's time is written - late by at most one
 //! interval, never early. Each change also teaches the table's usual update interval, a running
 //! average, which a freshness check compares to.
+//!
+//! The metrics are written before the known tables are: the next collection compares with what is
+//! written of a table, so a change that was noted first would never be told. What ClickHouse does
+//! not take of it is kept with the table ([`owed_changes`]).
 
 mod lineage;
+mod owed_changes;
 
 use lineage::*;
 pub use lineage::{format_database_endpoint, record_failure};
+use owed_changes::OwedChanges;
 
 use crate::data_observability::asset_facts::{
     apply_row_count_tolerance, data_asset_freshness, data_asset_late_at, data_table_key,
@@ -69,6 +75,9 @@ const MAX_STORE_NAME_LENGTH: usize = 100;
 pub const TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES: i64 = 5;
 /// How soon a collection that failed is tried again.
 pub const FAILED_COLLECTION_RETRY_IN_MINUTES: i64 = 15;
+
+/// What a store says after a collection whose metrics ClickHouse did not take.
+const METRICS_NOT_TAKEN: &str = "OneUptime could not store the metrics of this collection, so no alert has seen it yet. What changed in the tables is told to their alerts with the next collection.";
 
 /// `TableHealthStatus.Collected`.
 pub const TABLE_HEALTH_COLLECTED: &str = "Collected";
@@ -129,6 +138,8 @@ pub struct PreviousAssetState {
     pub row_count_change_tolerance_percent: Option<i64>,
     /// A Dataverse table's entity set name.
     pub entity_set_name: Option<String>,
+    /// What changed in it and was not told yet.
+    owed: OwedChanges,
 }
 
 /// What a collection does to one known table.
@@ -470,6 +481,7 @@ async fn read_existing_assets(
                         .try_get::<Option<i32>, _>("rowCountChangeTolerancePercent")?
                         .map(i64::from),
                     entity_set_name: row.try_get("entitySetName")?,
+                    owed: OwedChanges::read(state.as_ref()),
                 },
             })
         })
@@ -856,6 +868,254 @@ fn table_metric_row(
     })
 }
 
+/// A table of a collection that is one of the project's.
+struct FoundTable<'a> {
+    key: String,
+    asset_id: Uuid,
+    table: &'a CollectedTable,
+    plan: AssetPlan,
+    /// What the collection before left of it; none for one that is new.
+    previous: Option<&'a PreviousAssetState>,
+    /// The metric values this collection gives.
+    values: Vec<(&'static str, f64)>,
+}
+
+/// The tables of a collection.
+#[derive(Default)]
+struct FoundTables<'a> {
+    tables: Vec<FoundTable<'a>>,
+    /// The keys of all the store has, also of one that could not be created.
+    seen_keys: HashSet<String>,
+    /// How many new ones the project has no room for.
+    left_out: usize,
+    new_personal_data_columns: Vec<NewPersonalDataColumn>,
+}
+
+/// What each table's collection means, with an asset made for each that is new. Nothing is
+/// written of the known ones yet.
+async fn find_tables<'a>(
+    ctx: &IngestContext<'_>,
+    store: &IngestStore,
+    tables: &'a [CollectedTable],
+    seconds_since_stats_reset: Option<u64>,
+    existing: &'a [ExistingAsset],
+    collected_at: DateTime<Utc>,
+) -> FoundTables<'a> {
+    let existing_by_key: HashMap<&str, &ExistingAsset> = existing
+        .iter()
+        .filter(|asset| !asset.key.is_empty())
+        .map(|asset| (asset.key.as_str(), asset))
+        .collect();
+    // What the project may add, asked only when there is a new table to add.
+    let has_new_billed_table = tables.iter().any(|table| {
+        is_billed_as_watched_table(&table.kind)
+            && !existing_by_key.contains_key(data_table_key(&table.schema, &table.name).as_str())
+    });
+    let mut room_for_new_tables = if has_new_billed_table {
+        ctx.watched_tables
+            .room_for_new_tables(store.project_id)
+            .await
+    } else {
+        None
+    };
+    let mut found = FoundTables::default();
+    for table in tables {
+        let key = data_table_key(&table.schema, &table.name);
+        if !found.seen_keys.insert(key.clone()) {
+            continue;
+        }
+        let previous = existing_by_key
+            .get(key.as_str())
+            .map(|asset| &asset.previous);
+        let plan = plan_asset_update(previous, table, collected_at, seconds_since_stats_reset);
+        let asset_id = match previous {
+            Some(previous) => previous.id,
+            None => {
+                if is_billed_as_watched_table(&table.kind) {
+                    if room_for_new_tables == Some(0) {
+                        found.left_out += 1;
+                        found.seen_keys.remove(&key);
+                        continue;
+                    }
+                    room_for_new_tables = room_for_new_tables.map(|room| room - 1);
+                }
+                match create_asset(ctx, store, table, &plan, collected_at).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        tracing::error!(
+                            "Data Observability: could not record table {key} of store {}: {error}",
+                            store.id
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
+        // A table new to a store already read: a store's first collection finds nothing new.
+        if previous.is_none() && !existing_by_key.is_empty() && !table.columns_are_inferred {
+            let names: Vec<String> = table
+                .columns
+                .iter()
+                .flatten()
+                .map(|column| column.name.clone())
+                .collect();
+            found
+                .new_personal_data_columns
+                .extend(find_new_personal_data_columns(&key, &names, collected_at));
+        }
+        let values = table_metric_values(
+            table,
+            &plan,
+            collected_at,
+            previous.and_then(|p| p.row_count),
+            previous.and_then(|p| p.row_count_change_tolerance_percent),
+        );
+        found.tables.push(FoundTable {
+            key,
+            asset_id,
+            table,
+            plan,
+            previous,
+            values,
+        });
+    }
+    found
+}
+
+/// Writes the metrics of a collection's tables, with what the collections before still owe: how
+/// many rows ClickHouse took, none when it refused them.
+async fn tell_metrics(
+    ctx: &IngestContext<'_>,
+    store: &IngestStore,
+    tables: &[FoundTable<'_>],
+    collected_at: DateTime<Utc>,
+) -> Option<usize> {
+    let retention_days = MonitorMetricRetention::shared()
+        .retention_days(ctx.pool, Utc::now())
+        .await;
+    let mut rows: Vec<Value> = Vec::new();
+    for found in tables {
+        let owed = found.previous.map(|p| p.owed).unwrap_or_default();
+        for (name, value) in found.values.iter().copied().chain(owed.values()) {
+            rows.push(table_metric_row(
+                store,
+                found.asset_id,
+                found.table,
+                name,
+                value,
+                collected_at,
+                retention_days,
+            ));
+        }
+    }
+    let written = write_metric_rows(
+        ctx.writer,
+        store.project_id,
+        &rows,
+        &DATA_OBSERVABILITY_METRICS,
+        METRIC_ROWS_PER_INSERT,
+    )
+    .await;
+    match written {
+        Ok(()) => Some(rows.len()),
+        Err(error) => {
+            tracing::error!(
+                "Data Observability: the metrics of store {} were not taken, and what changed in its tables is told with the next collection: {error}",
+                store.id
+            );
+            None
+        }
+    }
+}
+
+/// Writes what a collection found of a table that is known already, and its timeline. `is_told`
+/// says whether ClickHouse has its metrics: what it does not have stays with the table.
+async fn write_known_table(
+    ctx: &IngestContext<'_>,
+    store: &IngestStore,
+    found: &mut FoundTable<'_>,
+    previous: &PreviousAssetState,
+    is_told: bool,
+    collected_at: DateTime<Utc>,
+    result: &mut TableHealthIngestResult,
+) {
+    let owed = if is_told {
+        OwedChanges::default()
+    } else {
+        previous.owed.with(&found.values)
+    };
+    if found.plan.needs_write || owed != previous.owed {
+        owed.keep_in(&mut found.plan.collection_state);
+        let written = update_asset(
+            ctx.pool,
+            found.asset_id,
+            found.table,
+            &found.plan,
+            collected_at,
+        )
+        .await;
+        if let Err(error) = written {
+            tracing::error!(
+                "Data Observability: could not record table {} of store {}: {error}",
+                found.key,
+                store.id
+            );
+            return;
+        }
+        result.updated += 1;
+    }
+    if found.plan.is_restored {
+        result.restored += 1;
+        let markdown = FeedMarkdown::template(
+            &["**", "** is back in ", "."],
+            &[
+                MarkdownArg::Text(&found.key),
+                MarkdownArg::Text(&store.name),
+            ],
+        );
+        write_feed_item(
+            ctx.service,
+            store.project_id,
+            found.asset_id,
+            "AssetRestored",
+            GREEN_500,
+            markdown.as_str(),
+            collected_at,
+        )
+        .await;
+    }
+    if !found.plan.column_changes.is_empty() {
+        result.schema_changes += found.plan.column_changes.len();
+        write_column_changes(
+            ctx.service,
+            store,
+            found.asset_id,
+            &found.plan.column_changes,
+            collected_at,
+        )
+        .await;
+    }
+}
+
+/// The columns a collection found added to a known table whose names say that they hold personal
+/// data. A column first seen in a sample of documents is not a change to the table.
+fn personal_data_columns_added(
+    found: &FoundTable<'_>,
+    collected_at: DateTime<Utc>,
+) -> Vec<NewPersonalDataColumn> {
+    if found.table.columns_are_inferred {
+        return Vec::new();
+    }
+    let added: Vec<String> = found
+        .plan
+        .column_changes
+        .iter()
+        .filter(|change| change.kind == ColumnChangeKind::Added)
+        .map(|change| change.column.clone())
+        .collect();
+    find_new_personal_data_columns(&found.key, &added, collected_at)
+}
+
 /// `TableHealthIngest.recordSnapshot`: one collection, written down.
 pub async fn record_snapshot(
     ctx: &IngestContext<'_>,
@@ -867,161 +1127,45 @@ pub async fn record_snapshot(
     let existing = read_existing_assets(ctx.pool, store)
         .await
         .map_err(|e| e.to_string())?;
-    let existing_by_key: HashMap<&str, &ExistingAsset> = existing
-        .iter()
-        .filter(|asset| !asset.key.is_empty())
-        .map(|asset| (asset.key.as_str(), asset))
-        .collect();
-    let retention_days = MonitorMetricRetention::shared()
-        .retention_days(ctx.pool, Utc::now())
-        .await;
-    let mut metric_rows: Vec<Value> = Vec::new();
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut asset_id_by_key: HashMap<String, Uuid> = HashMap::new();
-    let mut new_personal_data_columns: Vec<NewPersonalDataColumn> = Vec::new();
-    // What the project may add, asked only when there is a new table to add.
-    let has_new_billed_table = snapshot.tables.iter().any(|table| {
-        is_billed_as_watched_table(&table.kind)
-            && !existing_by_key.contains_key(data_table_key(&table.schema, &table.name).as_str())
-    });
-    let mut room_for_new_tables = if has_new_billed_table {
-        ctx.watched_tables
-            .room_for_new_tables(store.project_id)
-            .await
-    } else {
-        None
-    };
-    let mut tables_left_out = 0usize;
+    let FoundTables {
+        mut tables,
+        seen_keys,
+        left_out,
+        mut new_personal_data_columns,
+    } = find_tables(
+        ctx,
+        store,
+        &snapshot.tables,
+        snapshot.seconds_since_stats_reset,
+        &existing,
+        collected_at,
+    )
+    .await;
 
-    for table in &snapshot.tables {
-        let key = data_table_key(&table.schema, &table.name);
-        if !seen_keys.insert(key.clone()) {
-            continue;
-        }
-        let known = existing_by_key.get(key.as_str()).copied();
-        let previous = known.map(|asset| &asset.previous);
-        let plan = plan_asset_update(
-            previous,
-            table,
-            collected_at,
-            snapshot.seconds_since_stats_reset,
-        );
-        let asset_id = match previous {
-            None => {
-                if is_billed_as_watched_table(&table.kind) {
-                    if room_for_new_tables == Some(0) {
-                        tables_left_out += 1;
-                        seen_keys.remove(&key);
-                        continue;
-                    }
-                    room_for_new_tables = room_for_new_tables.map(|room| room - 1);
-                }
-                match create_asset(ctx, store, table, &plan, collected_at).await {
-                    Ok(id) => {
-                        result.created += 1;
-                        // A table new to a store already read: a store's first collection
-                        // finds nothing new.
-                        if !existing_by_key.is_empty() && !table.columns_are_inferred {
-                            let names: Vec<String> = table
-                                .columns
-                                .iter()
-                                .flatten()
-                                .map(|column| column.name.clone())
-                                .collect();
-                            new_personal_data_columns.extend(find_new_personal_data_columns(
-                                &key,
-                                &names,
-                                collected_at,
-                            ));
-                        }
-                        id
-                    }
-                    Err(error) => {
-                        tracing::error!(
-                            "Data Observability: could not record table {key} of store {}: {error}",
-                            store.id
-                        );
-                        continue;
-                    }
-                }
-            }
+    let written = tell_metrics(ctx, store, &tables, collected_at).await;
+    result.metric_rows = written.unwrap_or_default();
+    if written.is_none() {
+        snapshot.warnings.push(METRICS_NOT_TAKEN.to_string());
+    }
+    let mut asset_id_by_key: HashMap<String, Uuid> = HashMap::new();
+    for found in &mut tables {
+        match found.previous {
+            None => result.created += 1,
             Some(previous) => {
-                let asset_id = previous.id;
-                if plan.needs_write {
-                    match update_asset(ctx.pool, asset_id, table, &plan, collected_at).await {
-                        Ok(()) => result.updated += 1,
-                        Err(error) => {
-                            tracing::error!(
-                                "Data Observability: could not record table {key} of store {}: {error}",
-                                store.id
-                            );
-                            continue;
-                        }
-                    }
-                }
-                if plan.is_restored {
-                    result.restored += 1;
-                    let markdown = FeedMarkdown::template(
-                        &["**", "** is back in ", "."],
-                        &[MarkdownArg::Text(&key), MarkdownArg::Text(&store.name)],
-                    );
-                    write_feed_item(
-                        ctx.service,
-                        store.project_id,
-                        asset_id,
-                        "AssetRestored",
-                        GREEN_500,
-                        markdown.as_str(),
-                        collected_at,
-                    )
-                    .await;
-                }
-                if !plan.column_changes.is_empty() {
-                    result.schema_changes += plan.column_changes.len();
-                    write_column_changes(
-                        ctx.service,
-                        store,
-                        asset_id,
-                        &plan.column_changes,
-                        collected_at,
-                    )
-                    .await;
-                    // A column first seen in a sample of documents is not a change to the table.
-                    if !table.columns_are_inferred {
-                        let added: Vec<String> = plan
-                            .column_changes
-                            .iter()
-                            .filter(|change| change.kind == ColumnChangeKind::Added)
-                            .map(|change| change.column.clone())
-                            .collect();
-                        new_personal_data_columns.extend(find_new_personal_data_columns(
-                            &key,
-                            &added,
-                            collected_at,
-                        ));
-                    }
-                }
-                asset_id
+                write_known_table(
+                    ctx,
+                    store,
+                    found,
+                    previous,
+                    written.is_some(),
+                    collected_at,
+                    &mut result,
+                )
+                .await;
+                new_personal_data_columns.extend(personal_data_columns_added(found, collected_at));
             }
-        };
-        asset_id_by_key.insert(key.clone(), asset_id);
-        for (name, value) in table_metric_values(
-            table,
-            &plan,
-            collected_at,
-            previous.and_then(|p| p.row_count),
-            previous.and_then(|p| p.row_count_change_tolerance_percent),
-        ) {
-            metric_rows.push(table_metric_row(
-                store,
-                asset_id,
-                table,
-                name,
-                value,
-                collected_at,
-                retention_days,
-            ));
         }
+        asset_id_by_key.insert(found.key.clone(), found.asset_id);
     }
 
     // Still in the database, and no longer watched: forgotten, never dropped (#12552).
@@ -1047,22 +1191,11 @@ pub async fn record_snapshot(
         .await;
     }
 
-    if tables_left_out > 0 {
+    if left_out > 0 {
         snapshot.warnings.push(format!(
-            "{tables_left_out} more tables were left out: this project has used its free tables. Add a payment method under Project Settings > Billing and Invoices > Billing to watch them."
+            "{left_out} more tables were left out: this project has used its free tables. Add a payment method under Project Settings > Billing and Invoices > Billing to watch them."
         ));
     }
-
-    write_metric_rows(
-        ctx.writer,
-        store.project_id,
-        &metric_rows,
-        &DATA_OBSERVABILITY_METRICS,
-        METRIC_ROWS_PER_INSERT,
-    )
-    .await
-    .map_err(|e| e.0)?;
-    result.metric_rows = metric_rows.len();
 
     record_optional_lineage_and_spend(
         ctx,
@@ -1123,6 +1256,7 @@ mod tests {
             reads: ReadState::default(),
             row_count_change_tolerance_percent: None,
             entity_set_name: None,
+            owed: OwedChanges::default(),
         }
     }
 
@@ -1284,6 +1418,7 @@ mod tests {
             reads: ReadState::default(),
             row_count_change_tolerance_percent: None,
             entity_set_name: None,
+            owed: OwedChanges::default(),
         };
         let mut tbl = table(Some(100), Some(10));
         tbl.seconds_since_change = Some(60);

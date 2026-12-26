@@ -11,7 +11,7 @@
 use crate::catalog::{JobDomain, JobKind, JobSpec};
 use crate::queues::QueueName;
 
-pub(crate) static CORE_JOBS: [JobSpec; 353] = [
+pub(crate) static CORE_JOBS: [JobSpec; 354] = [
     JobSpec {
         name: "AI:EvaluateAdaptiveAutonomy",
         domain: JobDomain::Ai,
@@ -845,6 +845,15 @@ pub(crate) static CORE_JOBS: [JobSpec; 353] = [
         },
         queue: QueueName::Worker,
         timeout_ms: 3000000,
+        allow_overlap: false,
+        is_enterprise: false,
+    },
+    JobSpec {
+        name: "DataObservability:WriteOwedMetrics",
+        domain: JobDomain::DataObservability,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
         allow_overlap: false,
         is_enterprise: false,
     },
