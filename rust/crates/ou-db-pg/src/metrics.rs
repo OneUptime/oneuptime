@@ -1,116 +1,106 @@
-//! PostgreSQL client self-metrics (`db.client.operation.*`, `db.client.error.count`,
-//! `db.client.lock_contention.count`, `db.client.timeout.count`, and the `pending` waiter
-//! count for `db.client.connection.count`, #14608).
+//! PostgreSQL client self-metrics: `db.client.operation.*`, `db.client.error.count`,
+//! `db.client.lock_contention.count`, `db.client.timeout.count` and
+//! `db.client.connection.count` (#14608).
 //!
-//! `sqlx 0.9` reports a pool's `size()` and `num_idle()`, but not how many callers are waiting
-//! for a connection (`pending`). [`PgPoolWaiters`] tracks callers blocked in `pool.acquire()`
-//! when the pool is at capacity so `db.client.connection.count{state="pending"}` and
-//! `OneUptimeDatabaseConnectionsWaiting` report real wait queues.
+//! The server's own pools are watched ([`count_statements`]), so that every statement over their
+//! connections counts, whoever asks it, and every wait for one ([`pool_snapshot`]). What a probe
+//! or a data source asks a customer's database does not: those pools are not watched.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::Instant;
 
 use ou_runtime::app_metrics::database::{self, DbPoolRole, DbSystem, PostgresPoolSnapshot};
-use sqlx::pool::PoolConnection;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, StatementEnd, StatementWatcher, WatchedStatement};
 
-/// Tracks queries currently waiting to acquire a connection from one PostgreSQL pool.
-#[derive(Debug, Default, Clone)]
-pub struct PgPoolWaiters {
-    waiting: Arc<AtomicUsize>,
+/// The pool of `role` made with `options`, whose statements the metrics count, and the
+/// connections it could not lend.
+pub fn count_statements(options: PgPoolOptions, role: DbPoolRole) -> PgPoolOptions {
+    options.watched_by(Arc::new(CountedPool { role }))
 }
 
-struct WaiterGuard<'a> {
-    counter: &'a AtomicUsize,
-}
-
-impl Drop for WaiterGuard<'_> {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
+/// How many connections of `pool` are in use, and idle, and how many callers wait for one.
+pub fn pool_snapshot(pool: &PgPool, role: DbPoolRole) -> PostgresPoolSnapshot {
+    let count = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
+    let idle = count(pool.num_idle());
+    PostgresPoolSnapshot {
+        role,
+        used: u64::from(pool.size()).saturating_sub(idle),
+        idle,
+        pending: count(pool.num_waiting()),
     }
 }
 
-impl PgPoolWaiters {
-    /// Creates a fresh waiter counter.
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// Counts what is asked over the connections of the pool of `role`.
+struct CountedPool {
+    role: DbPoolRole,
+}
 
-    /// Number of callers currently blocked waiting for a connection.
-    pub fn count(&self) -> u64 {
-        u64::try_from(self.waiting.load(Ordering::Acquire)).unwrap_or(0)
-    }
-
-    /// Counts a caller as waiting when `pool` has no connection to lend and opens no more.
-    fn wait_for(&self, pool: &PgPool) -> Option<WaiterGuard<'_>> {
-        let is_full = pool.size() >= pool.options().get_max_connections();
-        (is_full && pool.num_idle() == 0).then(|| {
-            self.waiting.fetch_add(1, Ordering::AcqRel);
-            WaiterGuard {
-                counter: &self.waiting,
-            }
+impl StatementWatcher for CountedPool {
+    fn asked(&self, sql: &str) -> Box<dyn WatchedStatement> {
+        Box::new(CountedStatement {
+            operation: database::summarize_sql_operation(sql),
+            role: self.role,
+            asked_at: Instant::now(),
         })
     }
 
-    /// Acquires a connection from `pool`, incrementing `pending` while blocked if the pool is
-    /// already at capacity, and recording `acquire_timeout` / pool errors if acquire fails.
-    ///
-    /// Always through `acquire`: `try_acquire` lends a connection without the pool's test, also
-    /// one that PostgreSQL closed or stopped answering on while it was idle.
-    pub async fn acquire(
-        &self,
-        pool: &PgPool,
-        role: DbPoolRole,
-    ) -> Result<PoolConnection<Postgres>, sqlx::Error> {
-        let _guard = self.wait_for(pool);
-        let acquired = pool.acquire().await;
-        if let Err(ref err) = acquired {
-            record_pool_acquire_error(role, err);
-        }
-        acquired
-    }
-
-    /// Begins a transaction on `pool`, incrementing `pending` while blocked if the pool is
-    /// already at capacity, and recording `acquire_timeout` / pool errors if begin fails.
-    pub async fn begin<'c>(
-        &self,
-        pool: &PgPool,
-        role: DbPoolRole,
-    ) -> Result<Transaction<'c, Postgres>, sqlx::Error> {
-        let _guard = self.wait_for(pool);
-        let tx = pool.begin().await;
-        if let Err(ref err) = tx {
-            record_pool_acquire_error(role, err);
-        }
-        tx
-    }
-
-    /// Reads the current `used`, `idle`, and `pending` connection counts of `pool`.
-    pub fn snapshot(&self, pool: &PgPool, role: DbPoolRole) -> PostgresPoolSnapshot {
-        let total = u64::from(pool.size());
-        let idle = u64::try_from(pool.num_idle()).unwrap_or(0);
-        let used = total.saturating_sub(idle);
-        PostgresPoolSnapshot {
-            role,
-            used,
-            idle,
-            pending: self.count(),
+    fn not_lent(&self, error: &sqlx::Error) {
+        let error_type = describe_sqlx_error(error);
+        database::record_error(DbSystem::Postgres, "POOL", self.role, &error_type);
+        if matches!(error, sqlx::Error::PoolTimedOut) {
+            database::record_timeout(DbSystem::Postgres, "acquire_timeout");
         }
     }
 }
 
-fn record_pool_acquire_error(role: DbPoolRole, err: &sqlx::Error) {
-    let err_type = describe_sqlx_error(err);
-    database::record_error(DbSystem::Postgres, "POOL", role, &err_type);
-    if matches!(err, sqlx::Error::PoolTimedOut) {
-        database::record_timeout(DbSystem::Postgres, "acquire_timeout");
+/// One statement, from when it is asked.
+struct CountedStatement {
+    operation: &'static str,
+    role: DbPoolRole,
+    asked_at: Instant,
+}
+
+impl WatchedStatement for CountedStatement {
+    fn ended(self: Box<Self>, end: StatementEnd<'_>) {
+        let is_answered = matches!(end, StatementEnd::Answered);
+        database::record_operation(
+            DbSystem::Postgres,
+            self.operation,
+            self.role,
+            is_answered,
+            self.asked_at.elapsed(),
+        );
+        let error_type = match end {
+            StatementEnd::Answered => return,
+            StatementEnd::GivenUp => "Cancelled".to_string(),
+            StatementEnd::Failed(error) => {
+                count_what_it_failed_for(error);
+                describe_sqlx_error(error)
+            }
+        };
+        database::record_error(DbSystem::Postgres, self.operation, self.role, &error_type);
+    }
+}
+
+/// Counts a lock that was not free (`55P03`), a deadlock (`40P01`) and a statement that took too
+/// long, as PostgreSQL says (`57014`) or as it does not answer. That no connection was free is
+/// counted where the pool lent none.
+fn count_what_it_failed_for(error: &sqlx::Error) {
+    let code = error.as_database_error().and_then(|error| error.code());
+    match code.as_deref() {
+        Some(code @ ("55P03" | "40P01")) => database::record_lock_contention(code),
+        Some("57014") => database::record_timeout(DbSystem::Postgres, "query_timeout"),
+        None if crate::query_timeout::is_query_read_timeout(error) => {
+            database::record_timeout(DbSystem::Postgres, "query_timeout");
+        }
+        _ => {}
     }
 }
 
 /// Bounded `error.type` label for a `sqlx::Error`, matching Node's `describeDatabaseError`:
 /// 5-character SQLSTATE when PostgreSQL answered with one, else the error variant name.
-pub fn describe_sqlx_error(err: &sqlx::Error) -> String {
+fn describe_sqlx_error(err: &sqlx::Error) -> String {
     if let Some(code) = err.as_database_error().and_then(|db| db.code()) {
         if code.len() == 5 {
             return code.into_owned();
@@ -130,160 +120,196 @@ pub fn describe_sqlx_error(err: &sqlx::Error) -> String {
     }
 }
 
-/// Records `db.client.operation.count`, `db.client.operation.duration`, and on error
-/// `db.client.error.count`, `db.client.lock_contention.count` (`55P03` / `40P01`), and
-/// `db.client.timeout.count` (`57014` -> `query_timeout`, `PoolTimedOut` -> `acquire_timeout`).
-pub fn record_pg_query_result<T>(
-    operation: &str,
-    role: DbPoolRole,
-    duration: Duration,
-    result: &Result<T, sqlx::Error>,
-) {
-    database::record_operation(
-        DbSystem::Postgres,
-        operation,
-        role,
-        result.is_ok(),
-        duration,
-    );
-    if let Err(err) = result {
-        let err_type = describe_sqlx_error(err);
-        database::record_error(DbSystem::Postgres, operation, role, &err_type);
-        if let Some(code) = err.as_database_error().and_then(|db| db.code()) {
-            match code.as_ref() {
-                "55P03" | "40P01" => database::record_lock_contention(code.as_ref()),
-                "57014" => database::record_timeout(DbSystem::Postgres, "query_timeout"),
-                _ => {}
-            }
-        } else if matches!(err, sqlx::Error::PoolTimedOut) {
-            database::record_timeout(DbSystem::Postgres, "acquire_timeout");
-        } else if crate::query_timeout::is_query_read_timeout(err) {
-            database::record_timeout(DbSystem::Postgres, "query_timeout");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::TryStreamExt;
     use ou_testkit::TestPgDatabase;
-    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-    use tokio::sync::oneshot;
+    use sqlx::postgres::PgConnectOptions;
+    use std::time::Duration;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    /// What the metrics have counted of the pool of `role`.
+    #[derive(Clone, Copy)]
+    struct Counted(DbPoolRole);
+
+    impl Counted {
+        fn statements(self, operation: &str, outcome: &str) -> f64 {
+            database::OPERATION_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("db.operation.name", operation),
+                ("db.pool.role", self.0.as_str()),
+                ("outcome", outcome),
+            ])
+        }
+
+        fn errors(self, operation: &str, error_type: &str) -> f64 {
+            database::ERROR_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("db.operation.name", operation),
+                ("db.pool.role", self.0.as_str()),
+                ("error.type", error_type),
+            ])
+        }
+    }
+
+    fn timeouts(reason: &str) -> f64 {
+        database::TIMEOUT_COUNT.sum_of(&[("db.system.name", "postgresql"), ("reason", reason)])
+    }
+
     #[tokio::test]
-    async fn pg_pool_waiters_tracks_pending_connection_and_acquire_timeout_on_live_postgres(
-    ) -> TestResult {
+    async fn every_statement_over_a_counted_pool_counts_whoever_asks_it() -> TestResult {
         let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(Duration::from_millis(250))
-            .connect(db.url())
+        let role = DbPoolRole::Primary;
+        let counted = Counted(role);
+        let options = PgPoolOptions::new().max_connections(3);
+        let pool = count_statements(options, role).connect(db.url()).await?;
+
+        // As a job writes its own queries: over the pool, over a connection, in a transaction.
+        sqlx::query("CREATE TABLE beds (id int PRIMARY KEY)")
+            .execute(&pool)
+            .await?;
+        let mut transaction = pool.begin().await?;
+        sqlx::query("INSERT INTO beds SELECT generate_series(1, 5)")
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        let mut connection = pool.acquire().await?;
+        let ids: Vec<i32> = sqlx::query_scalar("SELECT id FROM beds")
+            .fetch_all(&mut *connection)
+            .await?;
+        assert_eq!(ids.len(), 5);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM beds")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 5);
+        // Whoever has read enough rows stops: that was no failure.
+        {
+            let mut rows = sqlx::query("SELECT id FROM beds").fetch(&pool);
+            assert!(rows.try_next().await?.is_some());
+        }
+        for (operation, times) in [
+            ("CREATE", 1.0),
+            ("BEGIN", 1.0),
+            ("INSERT", 1.0),
+            ("COMMIT", 1.0),
+            ("SELECT", 3.0),
+        ] {
+            assert_eq!(
+                counted.statements(operation, "success"),
+                times,
+                "{operation}"
+            );
+            assert_eq!(counted.statements(operation, "error"), 0.0, "{operation}");
+        }
+
+        // A pool nobody counts, as a data source has: nothing.
+        let theirs = PgPoolOptions::new().connect(db.url()).await?;
+        sqlx::query("SELECT id FROM beds").execute(&theirs).await?;
+        assert_eq!(counted.statements("SELECT", "success"), 3.0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_statement_that_fails_counts_with_what_it_failed_for() -> TestResult {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let role = DbPoolRole::Replica;
+        let counted = Counted(role);
+        let options: PgConnectOptions = db.url().parse()?;
+        let options = options.options([("statement_timeout", "300"), ("lock_timeout", "50")]);
+        let pool = count_statements(PgPoolOptions::new().max_connections(3), role)
+            .connect_with(options)
             .await?;
 
-        let waiters = PgPoolWaiters::new();
-        // Hold the single connection in the pool.
-        let held = waiters.acquire(&pool, DbPoolRole::Primary).await?;
-        let snap_full = waiters.snapshot(&pool, DbPoolRole::Primary);
-        assert_eq!(snap_full.used, 1);
-        assert_eq!(snap_full.idle, 0);
-        assert_eq!(snap_full.pending, 0);
+        assert!(sqlx::query("SELECT id FROM no_such_table")
+            .execute(&pool)
+            .await
+            .is_err());
+        assert_eq!(counted.errors("SELECT", "42P01"), 1.0);
 
-        // Start a second caller that must wait for the held connection.
-        let waiters_bg = waiters.clone();
-        let pool_bg = pool.clone();
-        let (entered_tx, entered_rx) = oneshot::channel();
-        let waiter_task = tokio::spawn(async move {
-            let _ = entered_tx.send(());
-            waiters_bg.acquire(&pool_bg, DbPoolRole::Primary).await
+        let before = timeouts("query_timeout");
+        assert!(sqlx::query("SELECT pg_sleep(5)")
+            .execute(&pool)
+            .await
+            .is_err());
+        assert_eq!(counted.errors("SELECT", "57014"), 1.0);
+        assert_eq!(timeouts("query_timeout") - before, 1.0);
+
+        let asked = sqlx::query("SELECT pg_sleep(0.25)").execute(&pool);
+        assert!(tokio::time::timeout(Duration::from_millis(50), asked)
+            .await
+            .is_err());
+        assert_eq!(counted.errors("SELECT", "Cancelled"), 1.0);
+        assert_eq!(counted.statements("SELECT", "error"), 3.0);
+
+        sqlx::query("CREATE TABLE beds (id int PRIMARY KEY)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO beds VALUES (1)")
+            .execute(&pool)
+            .await?;
+        let mut holder = pool.begin().await?;
+        sqlx::query("UPDATE beds SET id = 2")
+            .execute(&mut *holder)
+            .await?;
+        let locked = || {
+            database::LOCK_CONTENTION_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("db.response.status_code", "55P03"),
+            ])
+        };
+        let before = locked();
+        assert!(sqlx::query("UPDATE beds SET id = 3")
+            .execute(&pool)
+            .await
+            .is_err());
+        assert_eq!(counted.errors("UPDATE", "55P03"), 1.0);
+        assert_eq!(locked() - before, 1.0);
+        holder.rollback().await?;
+        assert_eq!(counted.statements("ROLLBACK", "success"), 1.0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn whoever_waits_for_a_connection_is_counted_until_he_has_it() -> TestResult {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let role = DbPoolRole::Default;
+        let options = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(500));
+        let pool = count_statements(options, role).connect(db.url()).await?;
+        let held = pool.acquire().await?;
+        let full = pool_snapshot(&pool, role);
+        assert_eq!((full.used, full.idle, full.pending), (1, 0, 0));
+
+        // A query a job writes itself waits as every other one does.
+        let asking = tokio::spawn({
+            let pool = pool.clone();
+            async move { sqlx::query("SELECT 1").execute(&pool).await }
         });
-        let _ = entered_rx.await;
-
-        // Observe pending == 1 while the second caller is blocked.
-        let mut saw_pending = false;
-        for _ in 0..40 {
-            if waiters.count() == 1 {
-                saw_pending = true;
+        let mut saw_it_wait = false;
+        for _ in 0..80 {
+            if pool_snapshot(&pool, role).pending == 1 {
+                saw_it_wait = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert!(saw_pending, "expected pending waiter count to reach 1");
-
-        // Release held connection -> waiter succeeds and pending returns to 0.
+        assert!(saw_it_wait);
         drop(held);
-        let conn2 = waiter_task.await??;
-        assert_eq!(waiters.count(), 0);
+        asking.await??;
+        assert_eq!(pool_snapshot(&pool, role).pending, 0);
 
-        // Now hold conn2 past acquire_timeout -> acquire_timeout metric increments.
-        let timeout_before = database::TIMEOUT_COUNT.sum_of(&[
-            ("db.system.name", "postgresql"),
-            ("reason", "acquire_timeout"),
-        ]);
-        let timed_out = waiters.acquire(&pool, DbPoolRole::Primary).await;
-        assert!(matches!(timed_out, Err(sqlx::Error::PoolTimedOut)));
-        assert_eq!(waiters.count(), 0);
-        assert_eq!(
-            database::TIMEOUT_COUNT.sum_of(&[
-                ("db.system.name", "postgresql"),
-                ("reason", "acquire_timeout")
-            ]) - timeout_before,
-            1.0
-        );
-        drop(conn2);
-
-        // Trigger a real PostgreSQL statement_timeout (57014) and lock_not_available (55P03).
-        let base_opts: PgConnectOptions = db.url().parse()?;
-        let timed_pool = PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(base_opts.options([("statement_timeout", "100"), ("lock_timeout", "50")]))
-            .await?;
-        let q_timeout_before = database::TIMEOUT_COUNT.sum_of(&[
-            ("db.system.name", "postgresql"),
-            ("reason", "query_timeout"),
-        ]);
-        let started = std::time::Instant::now();
-        let res = sqlx::query("SELECT pg_sleep(1)").execute(&timed_pool).await;
-        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &res);
-        assert!(res.is_err());
-        assert_eq!(
-            database::TIMEOUT_COUNT.sum_of(&[
-                ("db.system.name", "postgresql"),
-                ("reason", "query_timeout")
-            ]) - q_timeout_before,
-            1.0
-        );
-
-        // Trigger real 55P03 lock_not_available via SELECT ... FOR UPDATE NOWAIT.
-        sqlx::query("CREATE TABLE lock_test (id int primary key)")
-            .execute(&timed_pool)
-            .await?;
-        sqlx::query("INSERT INTO lock_test VALUES (1)")
-            .execute(&timed_pool)
-            .await?;
-        let mut tx = timed_pool.begin().await?;
-        sqlx::query("SELECT id FROM lock_test WHERE id = 1 FOR UPDATE")
-            .execute(&mut *tx)
-            .await?;
-        let lock_before = database::LOCK_CONTENTION_COUNT.sum_of(&[
-            ("db.system.name", "postgresql"),
-            ("db.response.status_code", "55P03"),
-        ]);
-        let started = std::time::Instant::now();
-        let contended = sqlx::query("SELECT id FROM lock_test WHERE id = 1 FOR UPDATE NOWAIT")
-            .execute(&timed_pool)
-            .await;
-        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &contended);
-        assert!(contended.is_err());
-        assert_eq!(
-            database::LOCK_CONTENTION_COUNT.sum_of(&[
-                ("db.system.name", "postgresql"),
-                ("db.response.status_code", "55P03"),
-            ]) - lock_before,
-            1.0
-        );
-        tx.rollback().await?;
+        let _held = pool.acquire().await?;
+        let before = timeouts("acquire_timeout");
+        let refused = sqlx::query("SELECT 1").execute(&pool).await;
+        assert!(matches!(refused, Err(sqlx::Error::PoolTimedOut)));
+        assert_eq!(timeouts("acquire_timeout") - before, 1.0);
+        let counted = Counted(role);
+        assert_eq!(counted.errors("POOL", "PoolTimedOut"), 1.0);
+        assert_eq!(counted.errors("SELECT", "PoolTimedOut"), 1.0);
+        assert_eq!(pool_snapshot(&pool, role).pending, 0);
         Ok(())
     }
 }

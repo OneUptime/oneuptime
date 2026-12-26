@@ -57,7 +57,7 @@ impl<'c> Transaction<'c, Postgres> {
         let ready = transaction.connection.get_mut().ready()?;
         let statement = begin_ansi_transaction_sql(ready.transaction_depth());
         ready
-            .ask(statement, |connection| {
+            .ask_watched(statement, |connection| {
                 PgTransactionManager::begin(connection, None)
             })
             .await?;
@@ -68,7 +68,9 @@ impl<'c> Transaction<'c, Postgres> {
     pub async fn commit(mut self) -> Result<(), Error> {
         let ready = self.connection.get_mut().ready()?;
         let statement = commit_ansi_transaction_sql(ready.transaction_depth().max(1));
-        ready.ask(statement, PgTransactionManager::commit).await?;
+        ready
+            .ask_watched(statement, PgTransactionManager::commit)
+            .await?;
         self.is_open = false;
         Ok(())
     }
@@ -81,7 +83,9 @@ impl<'c> Transaction<'c, Postgres> {
         }
         let ready = self.connection.get_mut().ready()?;
         let statement = rollback_ansi_transaction_sql(ready.transaction_depth().max(1));
-        ready.ask(statement, PgTransactionManager::rollback).await?;
+        ready
+            .ask_watched(statement, PgTransactionManager::rollback)
+            .await?;
         self.is_open = false;
         Ok(())
     }

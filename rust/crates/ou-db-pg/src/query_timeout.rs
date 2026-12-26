@@ -10,8 +10,6 @@
 //! [`CancelOnTimeoutPool`] also keeps a few connections for its next statements, so that
 //! whoever works through many of them does not have the pool test one before each.
 
-use crate::metrics::PgPoolWaiters;
-use ou_runtime::app_metrics::database::DbPoolRole;
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
 use sqlx::{PgConnection, PgPool, Postgres};
@@ -132,8 +130,6 @@ pub struct CancelOnTimeoutPool {
     explicit_query_timeout: Option<Option<Duration>>,
     idle: Arc<Mutex<VecDeque<CheckedConnection>>>,
     reaper_running: Arc<AtomicBool>,
-    waiters: PgPoolWaiters,
-    role: DbPoolRole,
 }
 
 impl fmt::Debug for CancelOnTimeoutPool {
@@ -153,8 +149,6 @@ impl CancelOnTimeoutPool {
             explicit_query_timeout: Some(normalized),
             idle: Arc::new(Mutex::new(VecDeque::new())),
             reaper_running: Arc::new(AtomicBool::new(false)),
-            waiters: PgPoolWaiters::new(),
-            role: DbPoolRole::Primary,
         }
     }
 
@@ -166,17 +160,7 @@ impl CancelOnTimeoutPool {
             explicit_query_timeout: None,
             idle: Arc::new(Mutex::new(VecDeque::new())),
             reaper_running: Arc::new(AtomicBool::new(false)),
-            waiters: PgPoolWaiters::new(),
-            role: DbPoolRole::Primary,
         }
-    }
-
-    /// Shares `waiters` with the pool gauge observer for `role` so
-    /// `db.client.connection.count{state="pending"}` reflects blocked acquires.
-    pub fn with_waiters(mut self, waiters: PgPoolWaiters, role: DbPoolRole) -> Self {
-        self.waiters = waiters;
-        self.role = role;
-        self
     }
 
     /// Overrides the per-statement query timeout on this wrapper (`None` disables).
@@ -345,7 +329,7 @@ impl CancelOnTimeoutPool {
         let mut checked = match self.pop_fresh_idle() {
             Some(cached) => cached,
             None => {
-                let conn = self.waiters.acquire(&self.pool, self.role).await?;
+                let conn = self.pool.acquire().await?;
                 let now = Instant::now();
                 CheckedConnection {
                     conn,

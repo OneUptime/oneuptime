@@ -1,8 +1,9 @@
 //! The pool, and the limit its connections have.
 
 use crate::answer::last_answer_wait;
-use crate::connection::PgConnection;
+use crate::connection::{Named, PgConnection};
 use crate::transaction::{Lent, Transaction};
+use crate::watcher::{StatementWatcher, Watched};
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::TryStreamExt;
@@ -13,6 +14,7 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,9 @@ const SUSPECT_ANSWER_WAIT: Duration = Duration::from_millis(300);
 pub struct PgPool {
     pool: sqlx_driver::PgPool,
     within: Option<Duration>,
+    watcher: Option<Arc<dyn StatementWatcher>>,
+    /// How many wait for a connection.
+    waiting: Arc<AtomicUsize>,
 }
 
 impl fmt::Debug for PgPool {
@@ -71,9 +76,27 @@ impl PgPool {
 
     fn lends(&self, connection: sqlx_driver::pool::PoolConnection<Postgres>) -> PoolConnection {
         PoolConnection {
-            connection: PgConnection::lent(connection, self.pool.clone(), self.within),
+            connection: PgConnection::lent(connection, self),
             database: PhantomData,
         }
+    }
+
+    /// How long PostgreSQL has for its next answer over a connection it lends.
+    pub(crate) fn limit(&self) -> Option<Duration> {
+        self.within
+    }
+
+    pub(crate) fn watcher(&self) -> Option<&Arc<dyn StatementWatcher>> {
+        self.watcher.as_ref()
+    }
+
+    /// Counts the caller as one who waits, when all connections are lent and no more are opened.
+    fn wait_for_one(&self) -> Option<WaitsForOne> {
+        let is_full = self.size() >= self.options().get_max_connections();
+        (is_full && self.num_idle() == 0).then(|| {
+            self.waiting.fetch_add(1, Ordering::AcqRel);
+            WaitsForOne(Arc::clone(&self.waiting))
+        })
     }
 
     /// A connection, once one is free.
@@ -82,8 +105,18 @@ impl PgPool {
     ) -> impl Future<Output = Result<PoolConnection<Postgres>, Error>> + Send + 'static {
         let pool = self.clone();
         async move {
-            let connection = pool.pool.acquire().await?;
-            Ok(pool.lends(connection))
+            let waits = pool.wait_for_one();
+            let connection = pool.pool.acquire().await;
+            drop(waits);
+            match connection {
+                Ok(connection) => Ok(pool.lends(connection)),
+                Err(error) => {
+                    if let Some(watcher) = pool.watcher() {
+                        watcher.not_lent(&error);
+                    }
+                    Err(error)
+                }
+            }
         }
     }
 
@@ -125,6 +158,11 @@ impl PgPool {
         self.pool.num_idle()
     }
 
+    /// How many wait for one now, as all are lent.
+    pub fn num_waiting(&self) -> usize {
+        self.waiting.load(Ordering::Acquire)
+    }
+
     /// How it opens its connections.
     pub fn connect_options(&self) -> Arc<PgConnectOptions> {
         self.pool.connect_options()
@@ -141,11 +179,31 @@ impl PgPool {
     }
 }
 
-/// How a [`PgPool`] is made: sqlx's settings, and the limit.
-#[derive(Clone, Debug, Default)]
+/// One of those who wait for a connection, until it is dropped.
+struct WaitsForOne(Arc<AtomicUsize>);
+
+impl Drop for WaitsForOne {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// How a [`PgPool`] is made: sqlx's settings, the limit and the watcher.
+#[derive(Clone, Default)]
 pub struct PgPoolOptions {
     options: sqlx_driver::postgres::PgPoolOptions,
     within: Option<Duration>,
+    watcher: Option<Arc<dyn StatementWatcher>>,
+}
+
+impl fmt::Debug for PgPoolOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgPoolOptions")
+            .field("options", &self.options)
+            .field("within", &self.within)
+            .field("is_watched", &self.watcher.is_some())
+            .finish()
+    }
 }
 
 impl PgPoolOptions {
@@ -164,6 +222,13 @@ impl PgPoolOptions {
     /// [`before_acquire`](Self::before_acquire).
     pub fn answer_within(mut self, limit: Option<Duration>) -> Self {
         self.within = limit;
+        self
+    }
+
+    /// Who is told of every statement over the pool's connections, and of every connection it
+    /// could not lend.
+    pub fn watched_by(mut self, watcher: Arc<dyn StatementWatcher>) -> Self {
+        self.watcher = Some(watcher);
         self
     }
 
@@ -240,9 +305,15 @@ impl PgPoolOptions {
 
     /// The same, opened with `options`.
     pub async fn connect_with(self, options: PgConnectOptions) -> Result<PgPool, Error> {
+        let watcher = self.watcher.clone();
         let (settings, within) = self.settings();
         let pool = settings.connect_with(options).await?;
-        Ok(PgPool { pool, within })
+        Ok(PgPool {
+            pool,
+            within,
+            watcher,
+            waiting: Arc::default(),
+        })
     }
 
     /// The pool on the database `url` names, which opens its connections when they are needed.
@@ -252,9 +323,14 @@ impl PgPoolOptions {
 
     /// The same, opened with `options`.
     pub fn connect_lazy_with(self, options: PgConnectOptions) -> PgPool {
+        let watcher = self.watcher.clone();
         let (settings, within) = self.settings();
-        let pool = settings.connect_lazy_with(options);
-        PgPool { pool, within }
+        PgPool {
+            pool: settings.connect_lazy_with(options),
+            within,
+            watcher,
+            waiting: Arc::default(),
+        }
     }
 
     /// sqlx's settings with a test of idle connections that ends, and the limit.
@@ -329,14 +405,17 @@ impl<'p> Executor<'p> for &'_ PgPool {
         E: 'q + Execute<'q, Postgres>,
     {
         let pool = self.clone();
-        Box::pin(sqlx_core::try_stream! {
+        let query = Named::new(query);
+        // From here, not from when a connection is free: the wait for it is the statement's too.
+        let statement = Watched::by(self.watcher(), query.text());
+        statement.answers(Box::pin(sqlx_core::try_stream! {
             let mut connection = pool.acquire().await?;
-            let mut answers = connection.fetch_many(query);
+            let mut answers = connection.unwatched().fetch_many(query);
             while let Some(answer) = answers.try_next().await? {
                 r#yield!(answer);
             }
             Ok(())
-        })
+        }))
     }
 
     fn fetch_optional<'e, 'q, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
@@ -346,7 +425,15 @@ impl<'p> Executor<'p> for &'_ PgPool {
         E: 'q + Execute<'q, Postgres>,
     {
         let pool = self.clone();
-        Box::pin(async move { pool.acquire().await?.fetch_optional(query).await })
+        let query = Named::new(query);
+        let statement = Watched::by(self.watcher(), query.text());
+        Box::pin(statement.answered(async move {
+            pool.acquire()
+                .await?
+                .unwatched()
+                .fetch_optional(query)
+                .await
+        }))
     }
 
     fn prepare_with<'e>(

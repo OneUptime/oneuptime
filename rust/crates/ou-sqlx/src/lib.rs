@@ -11,6 +11,9 @@
 //!
 //! A pool without a limit and a connection opened directly wait as sqlx does: a migration, an
 //! index build or a backup takes the time it needs.
+//!
+//! A pool can also have a watcher ([`PgPoolOptions::watched_by`]), which is told of every statement
+//! over its connections, whoever asks it.
 
 mod answer;
 mod connection;
@@ -19,12 +22,14 @@ mod listener;
 mod mysql_sign_in;
 pub mod pool;
 mod transaction;
+mod watcher;
 
 pub use answer::{query_read_timeout, QUERY_READ_TIMEOUT_MESSAGE};
 pub use connection::{ConnectOptions, Connection, PgConnection};
 pub use pool::PgPool;
 pub use sqlx_driver::*;
 pub use transaction::{Acquire, PgTransaction, Transaction};
+pub use watcher::{StatementEnd, StatementWatcher, WatchedStatement};
 
 /// PostgreSQL's types, as sqlx has them.
 pub mod postgres {
