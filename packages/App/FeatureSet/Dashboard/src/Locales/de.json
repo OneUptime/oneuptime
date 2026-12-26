@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "Die Bereitschaftsregeln, Monitore und Vorlagen, die diese Richtlinie auslösen. Sie alarmiert niemanden, bis eine davon sie auslöst.",
   "The one device at this address": "Das einzige Gerät unter dieser Adresse",
   "The ones you may add user overrides on. Untick any it should leave alone.": "Die Richtlinien, für die Sie Benutzerüberschreibungen hinzufügen dürfen. Entfernen Sie das Häkchen bei denen, die es in Ruhe lassen soll.",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "Die einzigen Methoden, die {{name}} dann noch erreichen könnten, nutzen ausgeschaltete Kanäle, daher erreichen Alarmierungen diese Person nicht, bis ein Kanal eingeschaltet wird oder sie eine andere Methode hinzufügt.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} bleiben dann nur Methoden, an die die letzten Alarmierungen nicht zugestellt wurden, daher erreichen Alarmierungen diese Person womöglich nicht, bis sie eine andere Methode hinzufügt.",
   "The only one there is": "Der einzige",
   "The only repository AI can work in.": "Das einzige Repository, in dem die KI arbeiten kann.",

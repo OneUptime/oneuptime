@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "قواعد آنکال، مانیتورها و قالب‌هایی که این سیاست را اجرا می‌کنند. تا وقتی یکی از آن‌ها اجرایش نکند، هیچ‌کس را فرا نمی‌خواند.",
   "The one device at this address": "تنها دستگاهی که این آدرس را دارد",
   "The ones you may add user overrides on. Untick any it should leave alone.": "سیاست‌هایی که می‌توانید روی آن‌ها جایگزینی کاربر اضافه کنید. تیک هر موردی را که نباید شامل شود بردارید.",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "تنها روش‌های باقی‌مانده‌ای که می‌توانند به {{name}} برسند روی کانال‌های خاموش خواهند بود، پس تا وقتی کانالی روشن نشود یا روش دیگری اضافه نکند فراخوانی‌ها به او نمی‌رسند.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "تنها روش‌هایی که برای {{name}} باقی می‌ماند روش‌هایی است که آخرین فراخوانی‌هایشان تحویل داده نشد، پس تا وقتی روش دیگری اضافه نکند ممکن است فراخوانی‌ها به او نرسد.",
   "The only one there is": "تنها موجود",
   "The only repository AI can work in.": "تنها مخزنی که هوش مصنوعی می‌تواند در آن کار کند.",

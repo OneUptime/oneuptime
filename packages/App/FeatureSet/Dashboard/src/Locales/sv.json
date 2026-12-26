@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "Jourreglerna, monitorerna och mallarna som utlöser den här policyn. Den larmar ingen förrän någon av dem utlöser den.",
   "The one device at this address": "Den enda enheten på den här adressen",
   "The ones you may add user overrides on. Untick any it should leave alone.": "De du får lägga till användaråsidosättningar på. Avmarkera dem som det ska låta vara.",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "De enda metoder som då skulle kunna nå {{name}} använder kanaler som är avstängda, så larm når inte personen förrän en kanal har slagits på eller en annan metod har lagts till.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} har då bara metoder kvar där de senaste larmen inte levererades, så larm kanske inte når personen förrän en annan metod har lagts till.",
   "The only one there is": "Den enda som finns",
   "The only repository AI can work in.": "Det enda repository som AI kan arbeta i.",

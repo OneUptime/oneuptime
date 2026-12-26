@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "वे ऑन-कॉल नियम, मॉनिटर और टेम्पलेट जो इस नीति को चलाते हैं। जब तक इनमें से कोई इसे नहीं चलाता, यह किसी को पेज नहीं करती।",
   "The one device at this address": "इस पते वाला एकमात्र डिवाइस",
   "The ones you may add user overrides on. Untick any it should leave alone.": "वे नीतियाँ जिन पर आप उपयोगकर्ता ओवरराइड जोड़ सकते हैं। जिन्हें यह न छुए, उनका टिक हटाएँ।",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "{{name}} तक पहुँच सकने वाली बची हुई विधियाँ सिर्फ़ बंद चैनलों पर होंगी, इसलिए जब तक कोई चैनल चालू नहीं किया जाता या वे कोई और विधि नहीं जोड़ते, पेज उन तक नहीं पहुँचेंगे।",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} के पास सिर्फ़ ऐसी विधियाँ बचेंगी जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए, इसलिए जब तक वे कोई और विधि नहीं जोड़ते, पेज शायद उन तक न पहुँचें।",
   "The only one there is": "अकेला जो है",
   "The only repository AI can work in.": "एकमात्र रिपॉज़िटरी जिसमें AI काम कर सकता है।",
