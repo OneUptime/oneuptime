@@ -37,6 +37,7 @@ import {
   getWhoIsToldEpisodePolicies,
   getWhoIsToldHeadline,
   getWhoIsToldPagingState,
+  isWhoIsToldLeftToEpisode,
 } from "Common/Types/Monitor/WhoIsTold";
 import WorkspaceType, {
   getWorkspaceTypeDisplayName,
@@ -195,7 +196,8 @@ const NOBODY_PAGED_SENTENCE: string = translationKey("Nobody is paged.");
  * that pages nobody itself may still page through it. Said after its own
  * paging, the grouping rule by name; one the reader can't see as such.
  * A rule that waits for more matching records opens the episode only once
- * that many are ongoing, and the card says so.
+ * that many are ongoing, and the card says so - and what an alert no longer
+ * tells itself, when its rule notifies on the episode instead (#18921).
  */
 export const EPISODE_WORDS: Readonly<{
   pagesPeople: string;
@@ -206,6 +208,8 @@ export const EPISODE_WORDS: Readonly<{
   noPolicyOfItsOwn: string;
   opensOnceAlerts: PluralTemplate;
   opensOnceIncidents: PluralTemplate;
+  notifiesInstead: string;
+  notifiesInsteadOnceOpen: string;
 }> = {
   pagesPeople: translationKey(
     "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.",
@@ -233,6 +237,13 @@ export const EPISODE_WORDS: Readonly<{
     other:
       "The episode opens only once {{count}} matching incidents are ongoing.",
   },
+  notifiesInstead: translationKey(
+    "The alert itself pages nobody, emails no owners and posts nothing in chat: its grouping rule notifies on the episode instead.",
+  ),
+  // Said after opensOnceAlerts.
+  notifiesInsteadOnceOpen: translationKey(
+    "From then on, alerts in it no longer page, email owners or post in chat themselves.",
+  ),
 };
 
 const STATUS_ONLY_SENTENCE: string = translationKey(
@@ -251,6 +262,7 @@ export const BREAK_SENTENCES: Readonly<{
   nobodyPagedAlerts: string;
   nobodyPagedNoPolicy: string;
   onlyIncidentsHaveRules: string;
+  episodePagesNobody: string;
   policyHasNoLevels: string;
   hiddenPolicyHasNoLevels: string;
   policyReachesNobody: string;
@@ -283,6 +295,9 @@ export const BREAK_SENTENCES: Readonly<{
   ),
   onlyIncidentsHaveRules: translationKey(
     "Nobody is paged for this monitor's alerts: only incidents have on-call rules.",
+  ),
+  episodePagesNobody: translationKey(
+    "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
   ),
   policyHasNoLevels: translationKey(
     "On-call policy {{policy}} has no escalation rules, so it pages nobody.",
@@ -562,6 +577,8 @@ export function getBreakSentence(
       return translator.translateTemplate(
         BREAK_SENTENCES.onlyIncidentsHaveRules,
       );
+    case WhoIsToldBreakKind.EpisodePagesNobody:
+      return translator.translateTemplate(BREAK_SENTENCES.episodePagesNobody);
     case WhoIsToldBreakKind.PolicyHasNoLevels:
       return brk.policyName
         ? translator.translateTemplate(BREAK_SENTENCES.policyHasNoLevels, {
@@ -639,6 +656,7 @@ const FIX_WORDS: Readonly<Record<WhoIsToldFix, string>> = {
   [WhoIsToldFix.MonitorCriteria]: translationKey("Open Criteria"),
   [WhoIsToldFix.IncidentOnCallRules]: translationKey("Set Up Paging"),
   [WhoIsToldFix.AlertOnCallRules]: translationKey("Set Up Paging"),
+  [WhoIsToldFix.AlertGroupingRules]: translationKey("Open Grouping Rules"),
   [WhoIsToldFix.OnCallGuidedSetup]: translationKey("Set Up Paging"),
   [WhoIsToldFix.OnCallPolicy]: translationKey("Open On-Call Policy"),
   [WhoIsToldFix.OnCallReadiness]: translationKey("Open Readiness"),
@@ -653,6 +671,7 @@ const FIX_PAGES: Readonly<Partial<Record<WhoIsToldFix, PageMap>>> = {
   [WhoIsToldFix.MonitorCriteria]: PageMap.MONITOR_VIEW_CRITERIA,
   [WhoIsToldFix.IncidentOnCallRules]: PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES,
   [WhoIsToldFix.AlertOnCallRules]: PageMap.ALERTS_SETTINGS_ON_CALL_RULES,
+  [WhoIsToldFix.AlertGroupingRules]: PageMap.ALERTS_SETTINGS_GROUPING_RULES,
   /*
    * No policy yet: the on-call guided setup makes the project's first, with
    * the rules that page it for every new incident and alert (#7369).
@@ -911,10 +930,32 @@ export function getEpisodeOpensSentence(
 }
 
 /*
+ * What a grouping rule that notifies on its episode instead of each alert
+ * (#18921) leaves the alerts to tell themselves: nothing - or, when it waits
+ * for more matching alerts, nothing once the episode is open. Null for a
+ * rule that leaves each alert its own notifications.
+ */
+export function getNotifiesInsteadSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string | null {
+  if (!rule.notifiesOnEpisodeOnly) {
+    return null;
+  }
+
+  return translator.translateTemplate(
+    isWhoIsToldLeftToEpisode({ groupingRule: rule })
+      ? EPISODE_WORDS.notifiesInstead
+      : EPISODE_WORDS.notifiesInsteadOnceOpen,
+  );
+}
+
+/*
  * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124), as getPagingSentence says
  * whom it pages itself: the grouping rule by name, and the people its
- * policies reach - then how many matching records it waits for. Empty when
- * no grouping rule groups it, or its episode pages no policy.
+ * policies reach - then how many matching records it waits for, and that
+ * from then on it notifies instead of the alerts. Empty when no grouping
+ * rule groups it, or its episode pages no policy.
  */
 function getEpisodeSentences(
   event: WhoIsToldEvent,
@@ -991,7 +1032,16 @@ function getEpisodeSentences(
 
   const opens: string | null = getEpisodeOpensSentence(rule, translator);
 
-  return opens ? [paging, opens] : [paging];
+  if (!opens) {
+    return [paging];
+  }
+
+  const notifiesInstead: string | null = getNotifiesInsteadSentence(
+    rule,
+    translator,
+  );
+
+  return notifiesInstead ? [paging, opens, notifiesInstead] : [paging, opens];
 }
 
 /*
@@ -1055,7 +1105,8 @@ export function getDeclaresSentence(
  * Who what opens tells, after what opens is said: its owners and who it
  * pages, itself and through the episode a grouping rule opens for it
  * (#12124) - or, for a private record the reader can't see, only that it
- * is private (#7213). An alert an incident rule turns into an incident
+ * is private (#7213). An alert left to its episode (#18921) says that in
+ * place of its owners. An alert an incident rule turns into an incident
  * says that next, and who the incident pages (#7216); its own "Nobody is
  * paged." is left out then, as nothing stops the incident's page.
  */
@@ -1067,7 +1118,9 @@ function getToldSentences(
     return [translator.translateTemplate(PRIVATE_WORDS.hiddenSentence)];
   }
 
-  const sentences: Array<string> = getOwnersSentences(event.owners, translator);
+  const sentences: Array<string> = isWhoIsToldLeftToEpisode(event)
+    ? [translator.translateTemplate(EPISODE_WORDS.notifiesInstead)]
+    : getOwnersSentences(event.owners, translator);
 
   if (!event.declares) {
     return [...sentences, ...getPagingSentences(event, translator, true)];

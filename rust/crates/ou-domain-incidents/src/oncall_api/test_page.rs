@@ -622,7 +622,7 @@ pub(super) async fn fire_drill_preview(
         .map(|p| (p.id.to_lowercase(), p))
         .collect();
     let mut allowed_policy_ids: HashSet<String> = HashSet::new();
-    for pol_ref in &failure.event.policies {
+    for pol_ref in failure.event.policies_to_test() {
         if policy_to_test(
             &state,
             &props,
@@ -723,8 +723,9 @@ pub(super) async fn fire_drill_start(
 
     // Every policy may be tested before any is: a drill never pages some of its policies and
     // is refused the rest.
-    let mut policies = Vec::with_capacity(failure.event.policies.len());
-    for pol_ref in &failure.event.policies {
+    let to_test = failure.event.policies_to_test();
+    let mut policies = Vec::with_capacity(to_test.len());
+    for pol_ref in to_test {
         policies.push(
             policy_to_test(
                 &state,
@@ -737,9 +738,7 @@ pub(super) async fn fire_drill_start(
         );
     }
 
-    let too_soon: Vec<String> = failure
-        .event
-        .policies
+    let too_soon: Vec<String> = to_test
         .iter()
         .map(|policy| {
             fire_drill_policy_too_soon_message(&policy.name, POLICY_LIMIT_INTERVAL_SECS as f64)

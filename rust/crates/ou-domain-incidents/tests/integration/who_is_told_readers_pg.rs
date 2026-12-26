@@ -23,7 +23,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 pub(crate) const PREVIEW: &str = "/on-call-test-page/fire-drill/preview";
-const START: &str = "/on-call-test-page/fire-drill/start";
+pub(crate) const START: &str = "/on-call-test-page/fire-drill/start";
 
 /// The server over the world's project, with a status its monitors are set to.
 pub(crate) struct Site {

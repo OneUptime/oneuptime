@@ -3,16 +3,23 @@
 //! project; and whom a monitor that is not saved yet would tell.
 
 use crate::on_call_world::{
-    policies_json, Kind, Level, Severity, TestResult, ADA, BOB, CAT, DAN, PROJECT,
+    policies_json, Kind, Level, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT,
 };
 use crate::who_is_told_pg::{add_monitor, object_id};
-use crate::who_is_told_readers_pg::{opens, Site, PREVIEW};
+use crate::who_is_told_readers_pg::{opens, Site, PREVIEW, START};
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 const DRAFT: &str = "/who-is-told/draft";
+
+/// The break of alerts that are left to an episode which pages nobody.
+const SILENT_EPISODE: [&str; 3] = [
+    "EpisodePagesNobody",
+    "AlertGroupingRules",
+    "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes.",
+];
 
 /// The project, with the monitor "Shop" and what tells people of its failures.
 struct Shop {
@@ -340,6 +347,24 @@ impl Shop {
     fn alert_episode(&self) -> Value {
         self.episode("Alert", self.groups_alerts, "Alerts together")
     }
+
+    /// Changes the grouping rule of the alerts.
+    async fn change_alert_grouping(&self, data: Value) -> TestResult {
+        let world = &self.site.world;
+        world
+            .change("AlertGroupingRule", self.groups_alerts, data)
+            .await
+    }
+
+    /// Takes the policy off the grouping rule of the alerts.
+    async fn page_no_alert_episode(&self) -> TestResult {
+        run(
+            &self.site.world.pool,
+            r#"DELETE FROM "AlertGroupingRuleOnCallDutyPolicy" WHERE "alertGroupingRuleId" = $1"#,
+            &[self.groups_alerts],
+        )
+        .await
+    }
 }
 
 /// Somebody a policy emails as the record opens.
@@ -600,6 +625,135 @@ async fn a_drill_says_how_long_an_alert_waits_until_it_is_an_incident() -> TestR
             }
         ])
     );
+    Ok(())
+}
+
+/// The breaks of a card that say that nobody is paged for what opens: what each is, where it is
+/// put right and what it says.
+fn breaks_of_records(card: &Value) -> Vec<[&str; 3]> {
+    let breaks = card["breaks"].as_array().into_iter().flatten();
+    breaks
+        .filter(|brk| brk["policyId"].is_null())
+        .map(|brk| ["kind", "fix", "message"].map(|key| brk[key].as_str().unwrap_or_default()))
+        .collect()
+}
+
+/// An alert that opens an episode which notifies instead of it pages by none of its own
+/// policies, emails no owners and is posted in no chat: the card tells whom its episode pages, a
+/// drill of it tests the episode's policies, and an episode that pages nobody is a break.
+#[tokio::test]
+async fn an_alert_left_to_its_episode_is_told_and_drilled_by_whom_the_episode_pages() -> TestResult
+{
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let reader = shop.site.with(ADA, "ProjectOwner")?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule" ("version", "projectId", "name", "eventType",
+               "workspaceType", "notificationRule")
+           VALUES (1, $1, 'Slowness', 'Alert', 'Slack', $2)"#,
+    )
+    .bind(PROJECT)
+    .bind(json!({
+        "shouldPostToExistingChannel": true, "existingChannelNames": "ops",
+        "filterCondition": "All",
+        "filters": [{
+            "checkOn": "Alert State", "conditionType": "Contains Any",
+            "value": [Kind::Alert.state(State::Created)],
+        }],
+    }))
+    .execute(&shop.site.world.pool)
+    .await?;
+    let card = || shop.site.card(&reader, shop.monitor);
+    let each = card().await?;
+    let slow = |card: &Value| card["criteria"][1]["events"][0].clone();
+    assert_eq!(slow(&each)["workspaceRules"][0]["name"], "Slowness");
+
+    shop.change_alert_grouping(json!({ "suppressAlertNotifications": true }))
+        .await?;
+    let instead = card().await?;
+    let mut episode = shop.alert_episode();
+    episode["notifiesOnEpisodeOnly"] = json!(true);
+    assert_eq!(
+        slow(&instead),
+        json!({
+            "kind": "Alert",
+            "id": "shop-slow",
+            "severityId": Kind::Alert.severity(Severity::Critical),
+            "title": "Shop is slow",
+            "severityName": "Critical",
+            "owners": { "source": "Named", "userNames": [], "teamNames": [] },
+            "ownerRules": [],
+            "rules": [],
+            "policies": [],
+            "statusPages": [],
+            "groupingRule": episode,
+            "declares": slow(&each)["declares"],
+        })
+    );
+    // Incidents are told as they were.
+    assert_eq!(instead["criteria"][0], each["criteria"][0]);
+    assert_eq!(breaks_of_records(&instead), Vec::<[&str; 3]>::new());
+
+    let key = "slow:Alert:shop-slow:0";
+    let drill = json!({ "monitorId": shop.monitor, "eventKey": key });
+    let ask = |uri: &'static str| {
+        let body = Some(drill.clone());
+        shop.site.ask(&reader, Method::POST, uri, body)
+    };
+    let (status, preview) = ask(PREVIEW).await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["eventKey"], key);
+    let of_episodes = json!([shop.of_episodes]);
+    let ids = |list: &Value| -> Value {
+        let policies = list.as_array().into_iter().flatten();
+        policies.map(|policy| policy["policyId"].clone()).collect()
+    };
+    assert_eq!(ids(&preview["policies"]), of_episodes);
+    let (status, started) = ask(START).await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(ids(&started["runs"]), of_episodes);
+
+    // The episode pages nobody. "Shop is slow" becomes an incident that pages Bob; "Private slow"
+    // becomes none, and the policy that its criteria names never runs.
+    shop.page_no_alert_episode().await?;
+    let silent = card().await?;
+    assert_eq!(breaks_of_records(&silent), [SILENT_EPISODE]);
+    let (status, preview) = ask(PREVIEW).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{preview}");
+    Ok(())
+}
+
+/// A rule that waits for three alerts leaves the first two their own policies, owners and chats,
+/// and says from when on its episode notifies instead.
+#[tokio::test]
+async fn alerts_tell_people_themselves_until_the_episode_that_notifies_instead_opens() -> TestResult
+{
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let reader = shop.site.with(ADA, "ProjectOwner")?;
+    let before = shop.site.card(&reader, shop.monitor).await?;
+    shop.change_alert_grouping(json!({
+        "suppressAlertNotifications": true,
+        "enableMinimumAlertCount": true,
+        "minimumAlertCount": 3,
+    }))
+    .await?;
+    let mut expected = before["criteria"][1].clone();
+    for at in 0..2 {
+        let grouping = &mut expected["events"][at]["groupingRule"];
+        grouping["notifiesOnEpisodeOnly"] = json!(true);
+        grouping["episode"]["recordsToOpen"] = json!(3);
+    }
+    let card = shop.site.card(&reader, shop.monitor).await?;
+    assert_eq!(card["criteria"][1], expected);
+    assert_eq!(breaks_of_records(&card), Vec::<[&str; 3]>::new());
+
+    // Its own policy pages for an alert, and nobody once three of them are an episode.
+    shop.page_no_alert_episode().await?;
+    let card = shop.site.card(&reader, shop.monitor).await?;
+    assert_eq!(
+        card["criteria"][1]["events"][1]["policies"],
+        json!([shop.critical_policy()])
+    );
+    assert_eq!(breaks_of_records(&card), [SILENT_EPISODE]);
     Ok(())
 }
 

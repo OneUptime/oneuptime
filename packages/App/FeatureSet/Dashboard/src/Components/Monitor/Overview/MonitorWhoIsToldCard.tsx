@@ -32,6 +32,7 @@ import {
   getGroupingRuleSentence,
   getLaterLevelHeading,
   getMaintenanceWindowText,
+  getNotifiesInsteadSentence,
   getOwnerMatchSentence,
   getOwnerNotEmailedFixLink,
   getOwnerNotEmailedSentences,
@@ -73,6 +74,7 @@ import {
   WhoIsToldWorkflow,
   WhoIsToldWorkspaceRule,
   getWhoIsToldEpisodePolicies,
+  isWhoIsToldLeftToEpisode,
 } from "Common/Types/Monitor/WhoIsTold";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -591,7 +593,9 @@ const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
 /*
  * The grouping rule that groups it (#7214), and - when the episode it
  * opens pages - whom that pages, under it (#12124): how many matching
- * records it waits for first, then the episode's own rows.
+ * records it waits for first, then the episode's own rows. A rule that
+ * notifies on the episode instead of each alert says what the alerts no
+ * longer tell themselves (#18921).
  */
 const GroupingRuleRows: FunctionComponent<{
   rule: WhoIsToldGroupingRule;
@@ -600,9 +604,14 @@ const GroupingRuleRows: FunctionComponent<{
   const rule: WhoIsToldGroupingRule = props.rule;
   const episode: WhoIsToldEpisode | undefined =
     rule.episode && rule.episode.policies.length > 0 ? rule.episode : undefined;
-  const opensLine: string | null = episode
-    ? getEpisodeOpensSentence(rule, translator)
-    : null;
+  const notifiesInsteadLine: string | null = getNotifiesInsteadSentence(
+    rule,
+    translator,
+  );
+  const opensLine: string | null =
+    episode || notifiesInsteadLine
+      ? getEpisodeOpensSentence(rule, translator)
+      : null;
 
   return (
     <>
@@ -617,6 +626,16 @@ const GroupingRuleRows: FunctionComponent<{
             data-testid="who-is-told-episode-opens"
           >
             {opensLine}
+          </p>
+        ) : (
+          <></>
+        )}
+        {notifiesInsteadLine ? (
+          <p
+            className="mt-0.5 text-xs text-gray-500"
+            data-testid="who-is-told-episode-notifies-instead"
+          >
+            {notifiesInsteadLine}
           </p>
         ) : (
           <></>
@@ -637,6 +656,11 @@ const EventBlock: FunctionComponent<{
   const translator: Translator = useTranslator();
   const event: WhoIsToldEvent = props.event;
   const isAlert: boolean = event.kind === OnCallTestPageRecordKind.Alert;
+  /*
+   * An alert left to its episode emails no owners and asks no on-call rule
+   * (#18921): its grouping rule's row says so, in place of these two.
+   */
+  const tellsItself: boolean = !isWhoIsToldLeftToEpisode(event);
   // Owners the page reaches first, whom the Created email leaves out (#8860).
   const pagedOwnersLine: string | null = getPagedOwnersSentence(
     event.owners,
@@ -715,24 +739,28 @@ const EventBlock: FunctionComponent<{
       data-kind={event.kind}
     >
       {opensRow}
-      <ChainRow label={translator.translateText("Emails") || "Emails"}>
-        <span dir="auto">{ownersText(event.owners, translator)}</span>
-        {/*
-         * An owner the page reaches first is not emailed as an owner too
-         * (#8860): said under whom the email reaches, so "Nobody" there
-         * never reads as nobody being told.
-         */}
-        {pagedOwnersLine ? (
-          <p
-            className="mt-0.5 text-xs text-gray-500"
-            data-testid="who-is-told-paged-owners"
-          >
-            {pagedOwnersLine}
-          </p>
-        ) : (
-          <></>
-        )}
-      </ChainRow>
+      {tellsItself ? (
+        <ChainRow label={translator.translateText("Emails") || "Emails"}>
+          <span dir="auto">{ownersText(event.owners, translator)}</span>
+          {/*
+           * An owner the page reaches first is not emailed as an owner too
+           * (#8860): said under whom the email reaches, so "Nobody" there
+           * never reads as nobody being told.
+           */}
+          {pagedOwnersLine ? (
+            <p
+              className="mt-0.5 text-xs text-gray-500"
+              data-testid="who-is-told-paged-owners"
+            >
+              {pagedOwnersLine}
+            </p>
+          ) : (
+            <></>
+          )}
+        </ChainRow>
+      ) : (
+        <></>
+      )}
       {event.ownerRules.length > 0 ? (
         <ChainRow
           label={translator.translateText("Owner Rules") || "Owner Rules"}
@@ -773,42 +801,46 @@ const EventBlock: FunctionComponent<{
       ) : (
         <></>
       )}
-      <ChainRow
-        label={translator.translateText("On-call rules") || "On-call rules"}
-        testId="who-is-told-rules"
-      >
-        <>
-          {event.rules.length > 0
-            ? namesText({
-                items: event.rules,
-                hiddenName: hiddenRuleName,
-                translator: translator,
-              })
-            : translator.translateText("None match") || ""}
-          {/*
-           * An Alert Owner rule matches on who owns the alert (#9407):
-           * which owner made it match, a line each, as the label rules'
-           * note says why theirs did.
-           */}
-          {(event.ownerMatches || []).map(
-            (match: WhoIsToldOwnerMatch): ReactElement => {
-              return (
-                <IsolatedLine
-                  key={`owner-match-${match.ruleId}`}
-                  as="p"
-                  text={getOwnerMatchSentence({
-                    match: match,
-                    rules: event.rules,
-                    translator: translator,
-                  })}
-                  className="mt-0.5 text-xs text-gray-500"
-                  dataTestId="who-is-told-owner-match"
-                />
-              );
-            },
-          )}
-        </>
-      </ChainRow>
+      {tellsItself ? (
+        <ChainRow
+          label={translator.translateText("On-call rules") || "On-call rules"}
+          testId="who-is-told-rules"
+        >
+          <>
+            {event.rules.length > 0
+              ? namesText({
+                  items: event.rules,
+                  hiddenName: hiddenRuleName,
+                  translator: translator,
+                })
+              : translator.translateText("None match") || ""}
+            {/*
+             * An Alert Owner rule matches on who owns the alert (#9407):
+             * which owner made it match, a line each, as the label rules'
+             * note says why theirs did.
+             */}
+            {(event.ownerMatches || []).map(
+              (match: WhoIsToldOwnerMatch): ReactElement => {
+                return (
+                  <IsolatedLine
+                    key={`owner-match-${match.ruleId}`}
+                    as="p"
+                    text={getOwnerMatchSentence({
+                      match: match,
+                      rules: event.rules,
+                      translator: translator,
+                    })}
+                    className="mt-0.5 text-xs text-gray-500"
+                    dataTestId="who-is-told-owner-match"
+                  />
+                );
+              },
+            )}
+          </>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
       <ChainRow label={policyLabel}>
         {event.policies.length > 0 ? (
           <div className="space-y-2">

@@ -314,6 +314,8 @@ string_enum! {
         IncidentOnCallRules => "IncidentOnCallRules",
         /// Alert on-call rules.
         AlertOnCallRules => "AlertOnCallRules",
+        /// Alert grouping rules.
+        AlertGroupingRules => "AlertGroupingRules",
         /// The on-call guided setup.
         OnCallGuidedSetup => "OnCallGuidedSetup",
         /// An on-call policy.
@@ -521,6 +523,8 @@ pub const WORDS_MONITOR_PAGES_NOBODY_INCIDENT: &str =
 /// `monitorPagesNobody.alert`.
 pub const WORDS_MONITOR_PAGES_NOBODY_ALERT: &str =
     "Nobody is paged when {{monitor}} goes down: no on-call rule matches its alerts.";
+/// `monitorEpisodePagesNobody`.
+pub const WORDS_MONITOR_EPISODE_PAGES_NOBODY: &str = "Nobody is paged for the alerts of {{monitor}} once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.";
 /// `monitorAlertsPageNobody`.
 pub const WORDS_MONITOR_ALERTS_PAGE_NOBODY: &str =
     "Nobody is paged for the alerts of {{monitor}}: only incidents have on-call rules.";
@@ -1669,6 +1673,10 @@ mod tests {
                 channel: Some(BreakChannel::Server(WhoIsToldServerChannel::Push)),
                 ..brk(BreakKind::ServerCannotSend)
             },
+            Break {
+                record_kind: Some(WhoIsToldRecordKind::Alert),
+                ..brk(BreakKind::EpisodePagesNobody)
+            },
         ];
         let facts = facts(vec![chain(breaks, Vec::new())]);
         let found = chain_findings(&facts, &facts.chains[0]);
@@ -1727,8 +1735,19 @@ mod tests {
                     "project",
                     "Push notifications are turned off on this server, so push pages are not sent."
                 ),
+                (
+                    Check::MonitorPagesNobody,
+                    "alert_episode",
+                    "m",
+                    "Nobody is paged for the alerts of Checkout once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode."
+                ),
             ]
         );
+        // An episode that pages nobody is put right on its grouping rule, and dismissed for
+        // itself: the alerts outside of it may page nobody too.
+        assert_eq!(found[8].level, Level::WorthFixing);
+        assert_eq!(found[8].fix, Fix::AlertGroupingRules);
+        assert_ne!(found[8].key, found[1].key);
         // With a policy, nobody paged is worth fixing by the alert rules; with none, the
         // guided setup makes the first.
         assert_eq!(found[1].level, Level::WorthFixing);
