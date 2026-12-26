@@ -895,11 +895,16 @@ impl NetworkInventoryStore for InMemoryCoreStore {
         project_id: &str,
         connection_id: Option<&str>,
         resource_id: &str,
+        before: &[CloudAddedMetric],
         metrics: Vec<CloudAddedMetric>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<bool, DomainError> {
         let pid = project_id.to_ascii_lowercase();
         let rid = resource_id.to_ascii_lowercase();
         let mut guard = self.inner.write();
+        let stored = guard.cloud_added_metrics.get(&pid);
+        if stored.is_some_and(|stored| stored != before) {
+            return Ok(false);
+        }
         let names: Vec<String> = metrics
             .iter()
             .filter(|m| {
@@ -919,7 +924,7 @@ impl NetworkInventoryStore for InMemoryCoreStore {
             }
         }
         guard.cloud_added_metrics.insert(pid, metrics);
-        Ok(())
+        Ok(true)
     }
 
     async fn get_resource_ai_agent(

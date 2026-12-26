@@ -381,6 +381,42 @@ pub(super) async fn cloud_metrics_published(
     Ok(Json(answer))
 }
 
+/// How often a change of a connection's added metrics is made again, each time on what somebody
+/// else saved since they were read.
+const ADDED_METRICS_TRIES: usize = 5;
+
+/// Saves what `change` makes of the metrics the resource's connection reads beyond its key metrics,
+/// with what else it answers. When somebody else saved others since they were read, it is asked
+/// again with those.
+async fn change_added_metrics<T>(
+    state: &CoreDomainState,
+    project_id: &str,
+    rid: &str,
+    props: &InteractionProps,
+    change: impl Fn(&CloudResourceMetricsContext) -> Result<(T, Vec<CloudAddedMetric>), DomainError>,
+) -> Result<(T, Vec<CloudAddedMetric>), DomainError> {
+    for _ in 0..ADDED_METRICS_TRIES {
+        let ctx = cloud_metrics_context(state, project_id, rid, props).await?;
+        let (answer, metrics) = change(&ctx)?;
+        let is_saved = state
+            .store
+            .save_cloud_connection_added_metrics(
+                project_id,
+                ctx.connection_id.as_deref(),
+                rid,
+                &ctx.added_metrics,
+                metrics.clone(),
+            )
+            .await?;
+        if is_saved {
+            return Ok((answer, metrics));
+        }
+    }
+    Err(DomainError::Conflict(
+        "Somebody else is changing what this cloud connection reads. Try again.".to_string(),
+    ))
+}
+
 pub(super) async fn cloud_metrics_add(
     State(state): State<Arc<CoreDomainState>>,
     Path(rid_raw): Path<String>,
@@ -409,51 +445,27 @@ pub(super) async fn cloud_metrics_add(
                     .to_string(),
             )
         })?;
-    let ctx = state
-        .store
-        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
-        .await?
-        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
-    let metric = build_cloud_added_metric_from_context(
-        &ctx,
-        AddCloudMetricInput {
+    let text = |field: &str| {
+        let text = payload.get(field).and_then(Value::as_str);
+        text.map(str::to_string)
+    };
+    let (added, next_metrics) = change_added_metrics(&state, &project_id, &rid, &props, |ctx| {
+        let input = AddCloudMetricInput {
             name: name.to_string(),
             scope: scope.to_string(),
-            namespace: payload
-                .get("namespace")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            aggregation: payload
-                .get("aggregation")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            split_by: payload
-                .get("splitBy")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            grain: payload
-                .get("grain")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            unit: payload
-                .get("unit")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            namespace: text("namespace"),
+            aggregation: text("aggregation"),
+            split_by: text("splitBy"),
+            grain: text("grain"),
+            unit: text("unit"),
             user_id: props.user_id.clone(),
             now_ms: state.now_ms(),
-        },
-    )?;
-    let sibling_ids: Vec<String> = ctx.sibling_resources.iter().map(|s| s.id.clone()).collect();
-    let (added, next_metrics) = add_cloud_added_metric(&ctx.added_metrics, metric, &sibling_ids)?;
-    state
-        .store
-        .save_cloud_connection_added_metrics(
-            &project_id,
-            ctx.connection_id.as_deref(),
-            &rid,
-            next_metrics.clone(),
-        )
-        .await?;
+        };
+        let metric = build_cloud_added_metric_from_context(ctx, input)?;
+        let siblings: Vec<String> = ctx.sibling_resources.iter().map(|s| s.id.clone()).collect();
+        add_cloud_added_metric(&ctx.added_metrics, metric, &siblings)
+    })
+    .await?;
     Ok(Json(json!({
         "added": added,
         "addedMetrics": next_metrics,
@@ -477,21 +489,10 @@ pub(super) async fn cloud_metrics_remove(
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| DomainError::BadData("Say which added metric to remove.".to_string()))?;
-    let ctx = state
-        .store
-        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
-        .await?
-        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
-    let next_metrics = remove_cloud_added_metric(&ctx.added_metrics, key);
-    state
-        .store
-        .save_cloud_connection_added_metrics(
-            &project_id,
-            ctx.connection_id.as_deref(),
-            &rid,
-            next_metrics.clone(),
-        )
-        .await?;
+    let ((), next_metrics) = change_added_metrics(&state, &project_id, &rid, &props, |ctx| {
+        Ok(((), remove_cloud_added_metric(&ctx.added_metrics, key)))
+    })
+    .await?;
     Ok(Json(json!({ "addedMetrics": next_metrics })))
 }
 
@@ -523,26 +524,12 @@ pub(super) async fn cloud_metrics_keep_for(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
-    let ctx = state
-        .store
-        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
-        .await?
-        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
-    let next_metrics = keep_cloud_added_metric_for(
-        &ctx.added_metrics,
-        key,
-        &selected_ids,
-        &ctx.sibling_resources,
-    )?;
-    state
-        .store
-        .save_cloud_connection_added_metrics(
-            &project_id,
-            ctx.connection_id.as_deref(),
-            &rid,
-            next_metrics.clone(),
-        )
-        .await?;
+    let ((), next_metrics) = change_added_metrics(&state, &project_id, &rid, &props, |ctx| {
+        let siblings = &ctx.sibling_resources;
+        let kept = keep_cloud_added_metric_for(&ctx.added_metrics, key, &selected_ids, siblings)?;
+        Ok(((), kept))
+    })
+    .await?;
     Ok(Json(json!({ "addedMetrics": next_metrics })))
 }
 
@@ -553,7 +540,7 @@ pub(super) async fn cloud_metrics_context(
     project_id: &str,
     rid: &str,
     props: &InteractionProps,
-) -> Result<crate::cloud_parity::CloudResourceMetricsContext, DomainError> {
+) -> Result<CloudResourceMetricsContext, DomainError> {
     state
         .store
         .get_cloud_resource_metrics_context_as_caller(project_id, rid, props)

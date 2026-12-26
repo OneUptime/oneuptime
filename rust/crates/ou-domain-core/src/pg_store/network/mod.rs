@@ -889,8 +889,9 @@ impl NetworkInventoryStore for PgCoreStore {
         project_id: &str,
         connection_id: Option<&str>,
         resource_id: &str,
+        before: &[CloudAddedMetric],
         metrics: Vec<CloudAddedMetric>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<bool, DomainError> {
         let pid = required_id(project_id)?;
         let conn_uuid = if let Some(cid) = connection_id {
             required_id(cid)?
@@ -912,14 +913,25 @@ impl NetworkInventoryStore for PgCoreStore {
                 )
             })?
         };
-        let stored = to_stored_cloud_added_metrics(&metrics);
-        sqlx::query(ADDED_METRICS)
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let stored: Option<Option<Value>> = sqlx::query_scalar(STORED_ADDED_METRICS)
             .bind(conn_uuid)
-            .bind(stored)
-            .execute(self.pool())
+            .fetch_optional(&mut *tx)
             .await
             .map_err(failed)?;
-        Ok(())
+        let is_as_read =
+            stored.is_some_and(|stored| read_cloud_added_metrics(stored.as_ref()) == before);
+        if !is_as_read {
+            return Ok(false);
+        }
+        sqlx::query(ADDED_METRICS)
+            .bind(conn_uuid)
+            .bind(to_stored_cloud_added_metrics(&metrics))
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
     }
 
     async fn upsert_cloud_connection(
