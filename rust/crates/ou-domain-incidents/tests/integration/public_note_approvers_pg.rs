@@ -651,6 +651,29 @@ impl World {
             .collect()
     }
 
+    /// The next email that tells `name` how a note they sent was decided, which is waited for and
+    /// taken off the list.
+    pub(crate) async fn told_the_decision(&self, name: &str) -> TestResult<EmailMessage> {
+        let address = format!("{name}@acme.test");
+        let is_it = |email: &EmailMessage| {
+            email.to == address && !email.subject.starts_with("Approval needed")
+        };
+        wait_until(&format!("an email to {name} about a decision"), || {
+            self.mailbox.sent.lock().iter().any(is_it)
+        })
+        .await?;
+        let mut sent = self.mailbox.sent.lock();
+        let index = sent.iter().position(is_it).ok_or("no email")?;
+        Ok(sent.remove(index))
+    }
+
+    /// Everybody who was emailed since the list was last emptied, once nobody is any more.
+    pub(crate) async fn everybody_emailed(&self) -> TestResult<BTreeSet<String>> {
+        self.settle().await?;
+        let sent = self.mailbox.sent.lock();
+        Ok(sent.iter().map(|email| email.to.clone()).collect())
+    }
+
     /// Waits until nothing was sent or written down for a while.
     pub(crate) async fn settle(&self) -> TestResult {
         let mut last = None;
