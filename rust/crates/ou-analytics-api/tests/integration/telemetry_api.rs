@@ -1,7 +1,7 @@
 use crate::audit_p0_security::{seed_labeled_project_resources, APP_A};
 use crate::common::{
-    inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers, HeaderCallers,
-    MockClickHouse, TEST_TENANT_ID,
+    inlined_statement, ndjson, owner_headers, profile_window, send_json, send_json_with_headers,
+    HeaderCallers, MockClickHouse, TEST_TENANT_ID,
 };
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -42,6 +42,10 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
                     "primaryEntityId": "svc-1"
                 })]),
             );
+        }
+        let stack = ["handleRequest@handler.rs:42", "main@main.rs:10"];
+        if let Some(answer) = profile_window(req, &stack, 500) {
+            return answer;
         }
         if req.contains("ProfileSampleItemV3") && req.contains("stacktraceHash") {
             return (
@@ -2708,23 +2712,14 @@ async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_bra
                 ]),
             );
         }
+        let stack = ["hot_fn@app.rs:42", "main@main.rs:1"];
+        if let Some(answer) = profile_window(req, &stack, 250) {
+            return answer;
+        }
         if req.contains("ProfileSampleItemV3") && req.contains("traceId") {
             return (
                 200,
                 ndjson(&[json!({"traceId": "trace-1", "sampleCount": 7})]),
-            );
-        }
-        if req.contains("ProfileSampleItemV3") && req.contains("stacktraceHash") {
-            return (
-                200,
-                ndjson(&[json!({
-                    "stacktrace": ["main@main.rs:1", "hot_fn@app.rs:42"],
-                    "stacktraceHash": "",
-                    "value": 250,
-                    "frameTypes": ["native", "native"],
-                    "labels": {"env": "prod"},
-                    "projectId": TEST_TENANT_ID
-                })]),
             );
         }
         if req.contains("RumSessionV1") {
@@ -3676,6 +3671,8 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
                 "frameTypes": ["app", "app"],
                 "totalValue": 500,
                 "sampleCount": 10,
+                "windowTotal": 500,
+                "windowSamples": 10,
                 "primaryEntityId": app_id,
                 "bucket": "2026-06-01 00:00:00",
                 "cnt": 5
@@ -3897,7 +3894,9 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     // Profiles: breakdownBy=profileType, diff-flamegraph without baselineEndTime,
     // function-comparison with new & gone functions, service-hot-spots with empty functions
     mock.set_responder(|req| {
-        if req.contains("GROUP BY primaryEntityId") {
+        if let Some(answer) = profile_window(req, &["fn_a@a.rs:1"], 80) {
+            answer
+        } else if req.contains("GROUP BY primaryEntityId") {
             (200, ndjson(&[json!({ "primaryEntityId": "22222222-2222-2222-2222-222222222222", "totalValue": 100, "sampleCount": 5 })]))
         } else {
             (

@@ -305,6 +305,28 @@ pub fn ndjson(rows: &[Value]) -> String {
     s
 }
 
+/// ClickHouse's answer to the two statements that read a window of profiles, for one with a sample
+/// of `value` in one stack of `frames`, or with none; nothing for any other statement.
+pub fn profile_window(statement: &str, frames: &[&str], value: u64) -> Option<(u16, String)> {
+    let samples = u64::from(!frames.is_empty());
+    let stack = json!({
+        "stacktrace": frames, "frameTypes": vec!["native"; frames.len()],
+        "totalValue": value, "sampleCount": samples,
+    });
+    let totals = json!({
+        "windowTotal": value, "windowSamples": samples,
+        "functionTotal": value, "functionSelf": 0, "functionSamples": samples,
+    });
+    let rows = if statement.contains("AS windowSamples") {
+        vec![totals]
+    } else if statement.contains("AS heaviest") {
+        vec![stack; usize::from(!frames.is_empty())]
+    } else {
+        return None;
+    };
+    Some((200, ndjson(&rows)))
+}
+
 /// Tells callers apart by the `x-ou-*` headers a test sends ([`parse_caller_headers`]).
 pub struct HeaderCallers;
 

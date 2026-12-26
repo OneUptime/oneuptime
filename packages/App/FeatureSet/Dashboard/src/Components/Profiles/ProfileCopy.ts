@@ -156,8 +156,9 @@ export const FLAME_UNNAMED_SHARE: string = translationKey(
 );
 export const FLAME_UNNAMED_DOCS_LINK: string =
   translationKey("How to add symbols");
+// Beneath a flame graph, and above one of two windows (DiffFlamegraph).
 export const FLAME_TRUNCATED: string = translationKey(
-  "This window has more call stacks than one graph can hold, so it draws the busiest, and shares are of those.",
+  "There are more call stacks than one graph can hold, so it draws the busiest. The empty part stands for the others, and shares are of all samples.",
 );
 // Beside the flame graph's title: opens how to read one (ProfileFlameHelp).
 export const FLAME_HELP_BUTTON: string = translationKey("How to read this");

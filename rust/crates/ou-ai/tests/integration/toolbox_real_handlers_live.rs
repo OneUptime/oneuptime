@@ -500,10 +500,11 @@ async fn live_ch_rollback_profiles_security_events_and_baseline_anomaly() -> Tes
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    const CH_TABLES: [&str; 6] = [
+    const CH_TABLES: [&str; 7] = [
         "ChangeEventV1",
         "ProfileSampleItemV3",
         "ProfileItemV3",
+        "ProfileStackV1",
         "SecurityEventItemV1",
         "MetricItemV3",
         "MetricBaselineHourly",
