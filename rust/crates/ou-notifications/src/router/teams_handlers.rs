@@ -32,6 +32,7 @@ use crate::public_note_approval::{
 };
 use crate::remediation_approval::{build_remediation_approval_card, is_remediation_action};
 use crate::router::{answers, header_str, json_error, NotificationRouterState};
+use crate::teams::chats::{self, ChatPeople, ChatTopic, HeardChat};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
@@ -765,8 +766,10 @@ fn chat_type_from_activity(activity: &Value) -> Option<&'static str> {
     }
 }
 
-/// Captures a Microsoft Teams group or personal chat into `miscData.availableChats` on every
-/// project connected to `tenant_id` (`MicrosoftTeamsUtil.captureChatFromBotActivity`).
+/// Keeps a Microsoft Teams group chat or personal chat in `miscData.availableChats` of every
+/// project connected to `tenant_id`, with the people in it
+/// (`MicrosoftTeamsUtil.captureChatFromBotActivity`). A message in a chat that is known already
+/// (`only_if_missing_or_stale`) asks Microsoft nothing.
 async fn capture_chat_from_bot_activity(
     state: &NotificationRouterState,
     pool: &PgPool,
@@ -776,141 +779,59 @@ async fn capture_chat_from_bot_activity(
     only_if_missing_or_stale: bool,
 ) {
     let tenant_id = tenant_id.trim();
-    if tenant_id.is_empty() {
-        return;
-    }
-    let Some(chat_type) = chat_type_from_activity(activity) else {
+    let Some(chat_type) = chat_type_from_activity(activity).filter(|_| !tenant_id.is_empty())
+    else {
         return;
     };
-    let chat_id = activity
-        .pointer("/conversation/id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if chat_id.is_empty() {
+    let said = |place: &str| {
+        let text = activity.pointer(place).and_then(Value::as_str)?.trim();
+        (!text.is_empty()).then_some(text)
+    };
+    let Some(chat_id) = said("/conversation/id") else {
         return;
-    }
-    let clean_service_url = service_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    };
+    let service_url = service_url.map(str::trim).filter(|url| !url.is_empty());
     let rows = tenant_teams_auth_rows(pool, tenant_id).await;
-    if rows.is_empty() {
+    let is_known = rows.iter().all(|(_, misc)| {
+        stored_chat(misc, chat_id).is_some_and(|chat| chats::is_known(chat, service_url))
+    });
+    if rows.is_empty() || (only_if_missing_or_stale && is_known) {
         return;
     }
 
-    if only_if_missing_or_stale {
-        let all_up_to_date = rows.iter().all(|(_, misc)| {
-            let Some(chats) = misc.get("availableChats").and_then(Value::as_object) else {
-                return false;
-            };
-            let Some(entry) = chats.get(chat_id).and_then(Value::as_object) else {
-                return false;
-            };
-            match clean_service_url.as_deref() {
-                Some(expected) => {
-                    entry
-                        .get("serviceUrl")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        == Some(expected)
-                }
-                None => true,
-            }
-        });
-        if all_up_to_date {
-            return;
-        }
-    }
-
-    let activity_topic = activity
-        .pointer("/conversation/name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let sender_name = activity
-        .pointer("/from/name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    let mut graph_topic: Option<String> = None;
-    if chat_type == "groupChat" && activity_topic.is_none() {
-        if let Some(teams) = state.teams_client.as_deref() {
-            if let Some((client_id, client_secret)) = state.teams_app.client() {
-                if let Ok(token) = teams
-                    .get_graph_access_token(tenant_id, client_id, client_secret)
-                    .await
-                {
-                    if let Ok(topic) = teams.get_chat_topic(&token, chat_id).await {
-                        graph_topic = topic;
-                    }
-                }
-            }
-        }
-    }
-
-    let added_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    for (row_id, misc_value) in rows {
-        let mut misc = match misc_value {
+    let is_personal = chat_type == "personal";
+    let topic = match said("/conversation/name") {
+        Some(name) => ChatTopic::Named(name.to_owned()),
+        None if is_personal => ChatTopic::NotRead,
+        None => group_chat_topic(state, tenant_id, chat_id).await,
+    };
+    let people = people_in_chat(state, activity, chat_id, service_url).await;
+    let heard = HeardChat {
+        id: chat_id,
+        is_personal,
+        service_url,
+        topic,
+        people,
+        sender: said("/from/name"),
+    };
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    // A project that does not have the chat yet starts with what another of the tenant knows.
+    let known_elsewhere = rows
+        .iter()
+        .find_map(|(_, misc)| stored_chat(misc, chat_id).cloned());
+    for (row_id, misc) in rows {
+        let stored = stored_chat(&misc, chat_id).or(known_elsewhere.as_ref());
+        let chat = heard.on_top_of(stored, &now);
+        let mut misc = match misc {
             Value::Object(map) => map,
             _ => Map::new(),
         };
-        let mut available = match misc.get("availableChats") {
-            Some(Value::Object(map)) => map.clone(),
+        let mut chats = match misc.remove("availableChats") {
+            Some(Value::Object(map)) => map,
             _ => Map::new(),
         };
-        let existing = available.get(chat_id).and_then(Value::as_object);
-        let existing_str = |key: &str| {
-            existing
-                .and_then(|e| e.get(key))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let resolved_topic = activity_topic
-            .clone()
-            .or_else(|| graph_topic.clone())
-            .or_else(|| existing_str("topic"));
-        let display_name = resolved_topic
-            .clone()
-            .or_else(|| {
-                if chat_type == "personal" {
-                    sender_name.clone()
-                } else {
-                    None
-                }
-            })
-            .or_else(|| existing_str("name"))
-            .unwrap_or_else(|| {
-                if chat_type == "personal" {
-                    "Personal chat".to_owned()
-                } else {
-                    "Group chat".to_owned()
-                }
-            });
-        let final_service_url = clean_service_url
-            .clone()
-            .or_else(|| existing_str("serviceUrl"));
-        let final_added_at = existing_str("addedAt").unwrap_or_else(|| added_at.clone());
-
-        let mut record = Map::new();
-        record.insert("id".into(), Value::String(chat_id.to_owned()));
-        record.insert("name".into(), Value::String(display_name));
-        record.insert("chatType".into(), Value::String(chat_type.to_owned()));
-        if let Some(topic) = resolved_topic {
-            record.insert("topic".into(), Value::String(topic));
-        }
-        if let Some(surl) = final_service_url {
-            record.insert("serviceUrl".into(), Value::String(surl));
-        }
-        record.insert("addedAt".into(), Value::String(final_added_at));
-
-        available.insert(chat_id.to_owned(), Value::Object(record));
-        misc.insert("availableChats".into(), Value::Object(available));
+        chats.insert(chat_id.to_owned(), Value::Object(chat));
+        misc.insert("availableChats".into(), Value::Object(chats));
 
         if let Err(error) = sqlx::query(
             r#"UPDATE "WorkspaceProjectAuthToken"
@@ -925,6 +846,60 @@ async fn capture_chat_from_bot_activity(
             tracing::warn!(%tenant_id, %row_id, %error, "Could not save Microsoft Teams availableChats.");
         }
     }
+}
+
+/// The chat `chat_id` as a connection keeps it.
+fn stored_chat<'a>(misc: &'a Value, chat_id: &str) -> Option<&'a Map<String, Value>> {
+    misc.get("availableChats")?.get(chat_id)?.as_object()
+}
+
+/// The name of a group chat, which Teams does not reliably send with what happens in it
+/// (`MicrosoftTeamsUtil.getGroupChatTopicFromGraph`).
+async fn group_chat_topic(
+    state: &NotificationRouterState,
+    tenant_id: &str,
+    chat_id: &str,
+) -> ChatTopic {
+    let (Some(teams), Some((client_id, client_secret))) =
+        (state.teams_client.as_deref(), state.teams_app.client())
+    else {
+        return ChatTopic::NotRead;
+    };
+    let read = async {
+        let token = teams
+            .get_graph_access_token(tenant_id, client_id, client_secret)
+            .await?;
+        teams.get_chat_topic(&token, chat_id).await
+    };
+    match read.await {
+        Ok(Some(topic)) => ChatTopic::Named(topic),
+        Ok(None) => ChatTopic::Unnamed,
+        Err(error) => {
+            tracing::debug!(%error, "Microsoft Teams did not tell the name of a group chat.");
+            ChatTopic::NotRead
+        }
+    }
+}
+
+/// Who is in the chat `chat_id`, without the bot; none when Teams does not tell.
+async fn people_in_chat(
+    state: &NotificationRouterState,
+    activity: &Value,
+    chat_id: &str,
+    service_url: Option<&str>,
+) -> Option<ChatPeople> {
+    let teams = state.teams_client.as_deref()?;
+    let service_url = teams.service_url_of(service_url).ok()?;
+    let token = teams_reply_token(state, teams).await?;
+    let members = teams.conversation_members(&service_url, chat_id, &token);
+    let members = members
+        .await
+        .inspect_err(
+            |error| tracing::debug!(%error, "Microsoft Teams did not tell who is in a chat."),
+        )
+        .ok()?;
+    let bot = activity.pointer("/recipient/id").and_then(Value::as_str);
+    Some(ChatPeople::of(members, bot))
 }
 
 /// Removes a Microsoft Teams chat from `miscData.availableChats` on every project connected

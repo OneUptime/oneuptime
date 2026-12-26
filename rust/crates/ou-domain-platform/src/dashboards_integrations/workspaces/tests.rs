@@ -406,6 +406,10 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                         StatusCode::OK,
                         Json(json!({ "id": "chat-1", "topic": "Refreshed War Room", "chatType": "group" })),
                     ),
+                    "chat-unnamed" => (
+                        StatusCode::OK,
+                        Json(json!({ "id": "chat-unnamed", "topic": null, "chatType": "group" })),
+                    ),
                     "chat-denied" => (
                         StatusCode::FORBIDDEN,
                         Json(json!({ "error": { "code": "Forbidden", "message": "Missing ChatSettings.Read.Chat" } })),
@@ -718,6 +722,11 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         },
         "availableChats": {
             "chat-1": { "id": "chat-1", "name": "Old Name", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" },
+            "chat-unnamed": {
+                "id": "chat-unnamed", "name": "Ops", "topic": "Ops", "chatType": "groupChat",
+                "addedAt": "2026-01-01T00:00:00Z", "memberCount": 7,
+                "memberNames": ["Ann Lopez", "Ben Kim", "Carla Diaz"]
+            },
             "chat-denied": { "id": "chat-denied", "name": "Beta Denied", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" },
             "chat-err": { "id": "chat-err", "name": "Gamma Err", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" }
         }
@@ -764,7 +773,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         j["chats"].is_array(),
         "GET /microsoft-teams/chats must return an array, got: {j}"
     );
-    assert_eq!(j["chats"].as_array().map(Vec::len), Some(3));
+    assert_eq!(j["chats"].as_array().map(Vec::len), Some(4));
     // POST /microsoft-teams/chats/refresh refreshes Graph topics & reports denied/failed chats.
     let (st, _, j) = call_route(
         &app,
@@ -782,6 +791,16 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     assert!(j["chats"].as_array().is_some_and(|arr| arr
         .iter()
         .any(|c| c["id"] == "chat-1" && c["name"] == "Refreshed War Room")));
+    // A chat whose name was taken away in Teams is called by the people in it again.
+    assert!(
+        j["chats"]
+            .as_array()
+            .is_some_and(|chats| chats.iter().any(|chat| {
+                chat["id"] == "chat-unnamed"
+                    && chat["name"] == "Ann Lopez, Ben Kim, Carla Diaz + 4 more"
+            })),
+        "{j}"
+    );
     // POST /microsoft-teams/chats/test accepts captured chat and rejects foreign chat.
     let (st, _, j) = call_route(
         &app,

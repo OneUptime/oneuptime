@@ -6,6 +6,9 @@ const MAX_TOKEN_CACHE_ENTRIES: usize = 2_048;
 /// Maximum per-tenant refresh mutexes kept per [`MicrosoftTeamsClient`] instance.
 const MAX_REFRESH_LOCK_ENTRIES: usize = 2_048;
 
+/// The most pages of a conversation's members read, 500 on each: more than Teams lets into one.
+const MOST_PAGES_OF_MEMBERS: usize = 100;
+
 #[derive(Debug, Clone)]
 pub(super) struct CachedToken {
     pub(super) access_token: String,
@@ -142,6 +145,17 @@ pub struct TeamsMember {
     pub aad_object_id: Option<String>,
     pub email: Option<String>,
     pub name: Option<String>,
+}
+
+impl TeamsMember {
+    fn read(member: &Value) -> Self {
+        Self {
+            aad_object_id: text_field(member, "aadObjectId")
+                .or_else(|| text_field(member, "objectId")),
+            email: text_field(member, "email").or_else(|| text_field(member, "userPrincipalName")),
+            name: text_field(member, "name"),
+        }
+    }
 }
 
 /// The text of a Teams message body, which is HTML: every tag and comment taken out, and an
@@ -564,13 +578,40 @@ impl MicrosoftTeamsClient {
             encode_uri_segment(member_id)
         );
         let member = self.get_from_bot_connector(&url, bot_token).await?;
-        Ok(TeamsMember {
-            aad_object_id: text_field(&member, "aadObjectId")
-                .or_else(|| text_field(&member, "objectId")),
-            email: text_field(&member, "email")
-                .or_else(|| text_field(&member, "userPrincipalName")),
-            name: text_field(&member, "name"),
-        })
+        Ok(TeamsMember::read(&member))
+    }
+
+    /// Everybody in a conversation the bot is in, the bot too, each with their id there
+    /// (`TeamsInfo.getPagedMembers`). `service_url` is one [`Self::service_url_of`] resolved.
+    pub async fn conversation_members(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+    ) -> Result<Vec<(String, TeamsMember)>, TeamsError> {
+        let first_page = format!(
+            "{}/v3/conversations/{}/pagedmembers?pageSize=500",
+            service_url.trim_end_matches('/'),
+            encode_uri_segment(conversation_id)
+        );
+        let mut url = first_page.clone();
+        let mut members = Vec::new();
+        for _ in 0..MOST_PAGES_OF_MEMBERS {
+            let page = self.get_from_bot_connector(&url, bot_token).await?;
+            let of_page = page.get("members").and_then(Value::as_array);
+            members.extend(of_page.into_iter().flatten().map(|member| {
+                let id = text_field(member, "id").unwrap_or_default();
+                (id, TeamsMember::read(member))
+            }));
+            let Some(next) = text_field(&page, "continuationToken") else {
+                break;
+            };
+            url = format!(
+                "{first_page}&continuationToken={}",
+                encode_uri_segment(&next)
+            );
+        }
+        Ok(members)
     }
 
     async fn get_from_bot_connector(
