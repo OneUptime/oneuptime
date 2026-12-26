@@ -5,18 +5,47 @@ use crate::hooks::{DeleteBy, FindBy};
 use crate::metadata::find_table;
 use crate::props::{DbError, InteractionProps};
 use crate::query::ScopePredicate;
+use crate::reads_with_delete::ReadsWithDelete;
 use crate::relation_id;
-use crate::service::PgService;
+use crate::service::{PgService, PostgresErrorTranslator};
+use async_trait::async_trait;
 use serde_json::{json, Map, Value};
+use sqlx::PgConnection;
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// The connection a delete is for, held from before the delete asks whether a repository uses it.
+/// A repository being saved with it holds it too, until it is stored: the delete waits for that,
+/// and then finds the repository. One saved from then on waits for the delete, and is refused
+/// once the connection is gone, instead of being left without one.
+#[derive(Debug)]
+struct HeldConnection(Uuid);
+
+#[async_trait]
+impl ReadsWithDelete for HeldConnection {
+    async fn before(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        sqlx::query(r#"SELECT 1 FROM "CodeRepositoryConnection" WHERE "_id" = $1 FOR UPDATE"#)
+            .bind(self.0)
+            .execute(connection)
+            .await
+            .map_err(|error| {
+                PostgresErrorTranslator::translate_sqlx(&error, Some("CodeRepositoryConnection"))
+            })?;
+        Ok(())
+    }
+
+    async fn after(&self, _connection: &mut PgConnection) -> Result<(), DbError> {
+        Ok(())
+    }
+}
 
 /// Deletes the connections of `project_id` that none of its repositories uses, so a token nobody
 /// needs is not kept (Node's `deleteUnusedConnections`). Called once repositories are deleted.
 ///
 /// The database says of each connection whether a repository uses it, however many the project
-/// has, and says it again as it deletes the connection: a repository connected meanwhile keeps
-/// its token. A delete that fails is logged, as Node logs it, and the others go on; returns how
-/// many were deleted.
+/// has, and says it again as it deletes the connection, which nobody else can give a repository
+/// then (`HeldConnection`): a repository connected meanwhile keeps its token. A delete that fails
+/// is logged, as Node logs it, and the others go on; returns how many were deleted.
 pub async fn delete_unused_code_connections(
     db: &PgService,
     project_id: Uuid,
@@ -41,6 +70,7 @@ pub async fn delete_unused_code_connections(
     {
         let mut delete_by = DeleteBy::by_id(id, InteractionProps::root());
         delete_by.narrowed_by.push(unused.clone());
+        delete_by.reads.push(Arc::new(HeldConnection(id)));
         match db.delete_by(connections, delete_by).await {
             Ok(gone) => deleted += gone,
             Err(error) => {
@@ -56,7 +86,6 @@ pub async fn delete_unused_code_connections(
 mod tests {
     use super::*;
     use crate::service::{InMemoryPgExecutor, PgServiceConfig};
-    use std::sync::Arc;
 
     const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
     const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
