@@ -1,19 +1,28 @@
 //! Issue #18813: a network site that goes down has its alert opened, and one that is back has it
-//! resolved, whatever fails and wherever the server stops while the site is rolled up.
+//! resolved, whatever fails and wherever the server stops while the site is rolled up. Issue
+//! #20125: so has one that is deleted.
 
 use super::{deps, device_answers, estate, run, site_status, timeline, waiting_jobs, Estate};
 use crate::support::{AnyError, TestResult};
 use chrono::Utc;
+use ou_db_pg::{
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use ou_domain_core::hooks::register_delete_and_media_hooks;
 use ou_domain_core::infra_jobs::site_rollups::{RECOMPUTE_DUE_ROLLUPS, RECOMPUTE_STALE_ROLLUPS};
 use ou_domain_core::network_site_rollup::{
     recompute_rollup_for_site, SiteRollupOutcome, SiteRollupWriter,
 };
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::NetworkInventoryStore;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -130,6 +139,36 @@ impl World {
         .bind(self.estate.resolved_state)
         .fetch_all(&self.pool)
         .await
+    }
+
+    /// Why `alert` was resolved, as its timeline says it.
+    async fn why_resolved(&self, alert: Uuid) -> Result<String, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT "rootCause" FROM "AlertStateTimeline"
+               WHERE "alertId" = $1 AND "alertStateId" = $2"#,
+        )
+        .bind(alert)
+        .bind(self.estate.resolved_state)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Deletes the sites whose `column` is `id`, as their pages do.
+    async fn delete_sites(&self, column: &str, id: Uuid) -> TestResult {
+        let mut hooks = PgHookRegistry::new();
+        register_delete_and_media_hooks(&mut hooks)?;
+        let config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        let executor = SqlxPgExecutor::new(self.pool.clone(), None);
+        let service = PgService::new(Arc::new(executor), config);
+        let sites = Map::from_iter([(column.to_string(), json!(id))]);
+        let table = find_table("NetworkSite").ok_or("the table of the sites")?;
+        service
+            .delete_by(table, DeleteBy::new(sites, InteractionProps::root()))
+            .await?;
+        Ok(())
     }
 
     async fn owners(&self, alert: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
@@ -475,5 +514,84 @@ async fn alerting_switched_on_or_off_during_an_outage_counts_from_the_next_chang
     world.goes_down().await?;
     let alert = world.hq().await?.1.ok_or("HQ names its alert")?;
     assert_eq!(world.alerts().await?, [(alert, true)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_site_has_its_alert_resolved_also_when_that_fails_at_first() -> TestResult {
+    let world = ou_testkit::or_skip!(World::open().await?);
+    world.goes_down().await?;
+    let alert = world.hq().await?.1.ok_or("HQ names its alert")?;
+    world
+        .delete_sites("projectId", world.estate.project)
+        .await?;
+
+    world
+        .fails("AlertStateTimeline", "INSERT", "TRUE", 1)
+        .await?;
+    let owed = world.owed().await?;
+    assert_eq!(owed.len(), 1);
+    assert!(world.job(&owed[0], 1).await?.is_err());
+    assert_eq!(world.alerts().await?, [(alert, true)]);
+    world.do_what_is_owed().await?;
+    assert_eq!(world.alerts().await?, [(alert, false)]);
+    assert_eq!(
+        world.why_resolved(alert).await?,
+        "Network site **HQ** was deleted. Nothing checks the site any more, so this alert was resolved."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_site_that_is_deleted_while_its_alert_is_opened_leaves_none_open() -> TestResult {
+    let world = ou_testkit::or_skip!(World::open().await?);
+    let (hq, writer) = (world.estate.root, world.writer());
+    device_answers(&world.pool, world.estate.down, false).await?;
+    let mut holds_alerts = world.pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "Alert" IN SHARE MODE"#)
+        .execute(&mut *holds_alerts)
+        .await?;
+    let is_deleted = async {
+        world.an_alert_waits_to_be_written().await?;
+        world
+            .delete_sites("projectId", world.estate.project)
+            .await?;
+        // There is no alert to resolve yet.
+        world.do_what_is_owed().await?;
+        holds_alerts.rollback().await?;
+        Ok::<_, AnyError>(())
+    };
+    let (went_down, is_deleted) = tokio::join!(
+        recompute_rollup_for_site(&writer, hq, Utc::now()),
+        is_deleted
+    );
+    is_deleted?;
+    assert_eq!(went_down?, SiteRollupOutcome::Changed(world.estate.offline));
+    let alerts = world.alerts().await?;
+    assert_eq!(alerts.len(), 1);
+    let (alert, is_open) = alerts[0];
+    assert!(!is_open);
+    assert_eq!(
+        world.why_resolved(alert).await?,
+        "The network site was deleted while this alert was being opened. Nothing checks the site any more, so this alert was resolved."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_site_that_is_deleted_as_an_empty_one_has_its_alert_resolved() -> TestResult {
+    let world = ou_testkit::or_skip!(World::open().await?);
+    world.goes_down().await?;
+    let alert = world.hq().await?.1.ok_or("HQ names its alert")?;
+    // The store below it goes, whose devices are at no site then, and nothing rolls HQ up before
+    // it goes too.
+    world.delete_sites("_id", world.estate.child).await?;
+    let (project, hq) = (world.estate.project, world.estate.root);
+    let deleted = PgCoreStore::new(world.pool.clone())
+        .delete_empty_network_sites(&project.to_string(), &[hq.to_string()])
+        .await?;
+    assert_eq!(deleted, 1);
+    world.do_what_is_owed().await?;
+    assert_eq!(world.alerts().await?, [(alert, false)]);
     Ok(())
 }

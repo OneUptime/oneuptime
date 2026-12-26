@@ -232,7 +232,7 @@ La carte **Alertes** de la page **Paramètres** d'un site a **Alerter en cas de 
 
 Elle n'alerte que sur le changement : l'activer pour un site déjà en mauvaise santé arme le prochain changement au lieu d'alerter sur le passé. Degraded n'est pas opérationnel : un site sous la politique de proportion alerte donc dès qu'un des équipements qui rendent compte est hors service, comme un site sous la politique du pire statut ; l'alerte reste ouverte, sans seconde alerte, pendant que le site passe de Degraded à Offline et inversement, et son titre nomme le statut que le site a atteint en premier.
 
-Quand plus rien sur un site ne rapporte de statut, parce que les moniteurs derrière ses équipements ont leur surveillance désactivée, sont archivés ou ont été supprimés, le site revient à aucun statut au lieu de garder le dernier, et son alerte ouverte se résout avec cette raison comme cause. Un équipement qui rapporte de nouveau un problème ouvre une nouvelle alerte.
+Quand plus rien sur un site ne rapporte de statut, parce que les moniteurs derrière ses équipements ont leur surveillance désactivée, sont archivés ou ont été supprimés, le site revient à aucun statut au lieu de garder le dernier, et son alerte ouverte se résout avec cette raison comme cause. Un équipement qui rapporte de nouveau un problème ouvre une nouvelle alerte. La suppression d'un site résout aussi son alerte ouverte.
 
 ## Dépannage
 

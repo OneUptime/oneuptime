@@ -46,6 +46,7 @@ pub(super) use crate::infra_jobs::connection_reads::{
     configured_read_interval_minutes, CLOUD_DUE_READS,
 };
 pub(super) use crate::network_parity::SiteTreeTurn;
+pub(super) use crate::network_site_rollup::alerts::OwedAlert;
 pub(super) use crate::shown_image_access::{
     build_pg_service, enrich_props_for_project, extract_row_uuid, is_access_refusal,
 };
@@ -60,9 +61,10 @@ pub(super) use chrono::{DateTime, Duration, SecondsFormat, Utc};
 pub(super) use ou_db_pg::{
     find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
 };
+use ou_markdown::MarkdownText;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::postgres::PgRow;
-pub(super) use sqlx::Row;
+pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
@@ -71,6 +73,33 @@ mod queries;
 mod tests;
 
 pub(crate) use queries::*;
+
+/// Deletes those of the sites `ids` that nothing uses, and answers how many. One whose last device
+/// has just left may still have its alert open, which is resolved then.
+async fn delete_empty_sites(
+    pool: &PgPool,
+    project: Uuid,
+    ids: &[Uuid],
+) -> Result<usize, DomainError> {
+    let mut transaction = pool.begin().await.map_err(failed)?;
+    let deleted: Vec<(Uuid, Option<String>, Option<Uuid>)> =
+        sqlx::query_as(SOFT_DELETE_EMPTY_SITES)
+            .bind(ids)
+            .bind(project)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?;
+    for (site_id, name, alert_id) in &deleted {
+        if let Some(alert_id) = *alert_id {
+            let site = (*site_id, name.as_deref());
+            OwedAlert::of_deleted_site(project, site, alert_id, &MarkdownText::default())
+                .queue_at_once_on(&mut transaction)
+                .await?;
+        }
+    }
+    transaction.commit().await.map_err(failed)?;
+    Ok(deleted.len())
+}
 
 #[async_trait]
 impl NetworkInventoryStore for PgCoreStore {
@@ -162,20 +191,14 @@ impl NetworkInventoryStore for PgCoreStore {
         site_ids: &[String],
     ) -> Result<usize, DomainError> {
         let ids: Vec<Uuid> = site_ids.iter().filter_map(|s| id_of(s)).collect();
-        if ids.is_empty() {
+        let Some(project) = id_of(project_id).filter(|_| !ids.is_empty()) else {
             return Ok(0);
-        }
-        let project = id_of(project_id);
+        };
         // A site that is just being put below one of them keeps that one.
-        let turn = SiteTreeTurn::wait_for(self.pool(), project.into_iter().collect()).await?;
-        let deleted = sqlx::query(SOFT_DELETE_EMPTY_SITES)
-            .bind(&ids)
-            .bind(project)
-            .execute(self.pool())
-            .await;
+        let turn = SiteTreeTurn::wait_for(self.pool(), [project].into()).await?;
+        let deleted = delete_empty_sites(self.pool(), project, &ids).await;
         turn.end().await;
-        let deleted = deleted.map_err(failed)?.rows_affected();
-        Ok(usize::try_from(deleted).unwrap_or(0))
+        deleted
     }
 
     async fn get_host_cloud_machine(
