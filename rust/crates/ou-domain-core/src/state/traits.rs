@@ -230,26 +230,12 @@ pub trait ProjectStore: Send + Sync {
     /// Whether `project_id` has a completed `ToolImportRun`.
     async fn has_finished_tool_import(&self, project_id: &str) -> Result<bool, DomainError>;
 
-    /// Whether an in-service on-call policy run by an enabled rule or active monitor
-    /// can page at least one reachable responder (`WelcomeChecklistService.hasPolicyThatPagesSomeone`).
-    /// A custom channel paging everyone reaches them only while `custom_channels_are_active`:
-    /// Node's check read readiness, which counts no custom channel while they are not.
-    async fn has_policy_that_pages_someone(
-        &self,
-        project_id: &str,
-        custom_channels_are_active: bool,
-    ) -> Result<bool, DomainError>;
+    /// The on-call policies in service that something runs when it breaks: an enabled rule, or
+    /// a monitor that is checked (`readPoliciesRunByRules`, `readPoliciesPagedByMonitors`).
+    async fn list_policies_that_run(&self, project_id: &str) -> Result<Vec<Uuid>, DomainError>;
 
     /// Whether `project_id` has any `TeamMember` invitation not yet accepted.
     async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError>;
-
-    /// Whether `user_id` is an accepted member of `project_id` with a verified phone
-    /// (`SMS`/`Call`/`WhatsApp`) or push device; `None` when not an accepted member.
-    async fn can_user_be_paged_by_phone_or_app(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<Option<bool>, DomainError>;
 }
 
 /// A password hashed again: the hash and salt it was read with, and its new
@@ -1716,29 +1702,14 @@ mod coverage_push_tests {
         async fn has_finished_tool_import(&self, project_id: &str) -> Result<bool, DomainError> {
             self.0.has_finished_tool_import(project_id).await
         }
-        async fn has_policy_that_pages_someone(
-            &self,
-            project_id: &str,
-            custom_channels_are_active: bool,
-        ) -> Result<bool, DomainError> {
-            self.0
-                .has_policy_that_pages_someone(project_id, custom_channels_are_active)
-                .await
+        async fn list_policies_that_run(&self, project_id: &str) -> Result<Vec<Uuid>, DomainError> {
+            self.0.list_policies_that_run(project_id).await
         }
         async fn has_pending_project_invitation(
             &self,
             project_id: &str,
         ) -> Result<bool, DomainError> {
             self.0.has_pending_project_invitation(project_id).await
-        }
-        async fn can_user_be_paged_by_phone_or_app(
-            &self,
-            project_id: &str,
-            user_id: &str,
-        ) -> Result<Option<bool>, DomainError> {
-            self.0
-                .can_user_be_paged_by_phone_or_app(project_id, user_id)
-                .await
         }
     }
 
@@ -2357,9 +2328,8 @@ mod coverage_push_tests {
         let _ = bare.list_project_milestones(pid).await?;
         let _ = bare.read_legacy_checklist_counts(pid).await?;
         let _ = bare.has_finished_tool_import(pid).await?;
-        let _ = bare.has_policy_that_pages_someone(pid, false).await?;
+        let _ = bare.list_policies_that_run(pid).await?;
         let _ = bare.has_pending_project_invitation(pid).await?;
-        let _ = bare.can_user_be_paged_by_phone_or_app(pid, uid).await?;
 
         let _ = bare.get_user(uid).await?;
         let _ = bare.list_users().await?;

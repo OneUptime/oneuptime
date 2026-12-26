@@ -2936,6 +2936,13 @@ impl IncidentsToolReader for StubIncidentsReader {
     ) -> Result<IncidentsToolRead, String> {
         Err("stub".to_string())
     }
+    async fn reach_of(
+        &self,
+        _project_id: Uuid,
+        _user_id: Uuid,
+    ) -> Result<Option<ou_notifications::paging_methods::Reach>, String> {
+        Err("stub".to_string())
+    }
 }
 
 #[derive(Debug)]

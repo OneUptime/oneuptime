@@ -11,8 +11,44 @@ use uuid::Uuid;
 
 use super::super::plan_limits::PlanLimits;
 use super::*;
+use crate::incidents_tool_reads::{
+    install_incidents_tool_reader, IncidentsToolRead, IncidentsToolReader, NOT_READ_HERE,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The incidents domain, by which nothing reaches `person`, the one it knows.
+#[derive(Debug)]
+struct Incidents {
+    project: Uuid,
+    person: Uuid,
+}
+
+#[async_trait::async_trait]
+impl IncidentsToolReader for Incidents {
+    async fn setup_health(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String> {
+        Err(NOT_READ_HERE.to_string())
+    }
+
+    async fn who_is_told(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _monitor: &str,
+    ) -> Result<IncidentsToolRead, String> {
+        Err(NOT_READ_HERE.to_string())
+    }
+
+    async fn reach_of(&self, project_id: Uuid, user_id: Uuid) -> Result<Option<Reach>, String> {
+        let is_known = project_id == self.project && user_id == self.person;
+        Ok(is_known.then(Reach::default))
+    }
+}
 
 fn obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
@@ -397,20 +433,51 @@ async fn covers_live_postgres_paging_counts_responders_reach_and_levels() -> Tes
     assert_eq!(resolved.teams.len(), 1);
     assert_eq!(resolved.not_found, vec!["Ghost User", "MissingTeam"]);
 
-    // 5. is_mobile_app_offered & describe_my_missing_reach (all channels missing -> warns SMS/Call/Push; empty asked -> NOTHING_REACHES_YOU).
+    // 5. is_mobile_app_offered & describe_missing_reach (each way asked for and not set up; without one, that nothing reaches them).
     assert!(is_mobile_app_offered(&paid_ctx).await);
-    let missing_all = describe_my_missing_reach(
-        &paid_ctx,
-        &[
-            SetupReachMethod::Sms,
-            SetupReachMethod::Call,
-            SetupReachMethod::Push,
-        ],
-    )
-    .await;
-    assert_eq!(missing_all.len(), 3);
-    let nothing = describe_my_missing_reach(&paid_ctx, &[]).await;
-    assert_eq!(nothing.len(), 1);
+    let every_way = [
+        SetupReachMethod::Sms,
+        SetupReachMethod::Call,
+        SetupReachMethod::Push,
+    ];
+    let reach_by = |verified: &[&str], arriving: &[&str]| Reach {
+        verified: verified.iter().map(ToString::to_string).collect(),
+        arriving: arriving.iter().map(ToString::to_string).collect(),
+    };
+    let all = ["SMS", "Call", "Push"];
+    let nothing = [NOTHING_REACHES_YOU];
+    let every_way_missing = [
+        NO_VERIFIED_PHONE_FOR_SMS,
+        NO_VERIFIED_PHONE_FOR_CALLS,
+        NO_MOBILE_APP,
+    ];
+    for (asked, reach, told) in [
+        (&every_way[..], reach_by(&[], &[]), &every_way_missing[..]),
+        (&[][..], reach_by(&[], &[]), &nothing[..]),
+        // An email address alone is no way they asked for, and pages reach them all the same.
+        (&[][..], reach_by(&["Email"], &["Email"]), &[][..]),
+        (&every_way[..], reach_by(&all, &all), &[][..]),
+        // A number that is verified is not missing; on a channel that is off, or when its last
+        // pages were lost, it does not page them either.
+        (&every_way[..], reach_by(&all, &["Call"]), &[][..]),
+        (&every_way[..], reach_by(&all, &[]), &nothing[..]),
+    ] {
+        let sentences = describe_missing_reach(&paid_ctx, asked, &reach).await;
+        let said: Vec<&str> = sentences.iter().map(|sentence| sentence.template).collect();
+        assert_eq!(said, told, "{asked:?} {reach:?}");
+    }
+    // Without the incidents domain there is no readiness to ask, and nothing is claimed. With it,
+    // it is asked of the person whose card it is.
+    let missing = describe_my_missing_reach(&paid_ctx, &every_way).await;
+    assert!(missing.is_empty());
+    let person = paid_ctx.user_id().ok_or("the person")?;
+    let incidents = Incidents {
+        project: project_id,
+        person,
+    };
+    assert!(install_incidents_tool_reader(Arc::new(incidents)));
+    let missing = describe_my_missing_reach(&paid_ctx, &every_way).await;
+    assert_eq!(missing.len(), every_way.len());
 
     // 6. add_levels_to_new_policy:
     //    (a) no-op when not escalating & repeat_times == 0.
@@ -487,46 +554,7 @@ async fn covers_live_postgres_paging_counts_responders_reach_and_levels() -> Tes
     .await?;
     assert_eq!(updated_wait, 5);
 
-    // 7. Verified SMS, Call, and Push rows -> describe_my_missing_reach returns empty!
-    sqlx::query(
-        r#"INSERT INTO "UserSMS" ("_id", "version", "projectId", "userId", "phone", "isVerified", "isAddedByAdmin", "verificationCode", "verificationFailedAttempts")
-           VALUES ($1, 1, $2, $3, '+15551112222', TRUE, FALSE, '123456', 0)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(me_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserCall" ("_id", "version", "projectId", "userId", "phone", "isVerified", "isAddedByAdmin", "verificationCode", "verificationFailedAttempts")
-           VALUES ($1, 1, $2, $3, '+15551112222', TRUE, FALSE, '123456', 0)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(me_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserPush" ("_id", "version", "projectId", "userId", "deviceToken", "deviceType", "isVerified", "criticalAlertSound", "criticalAlertVolume")
-           VALUES ($1, 1, $2, $3, 'push-tok', 'iOS', TRUE, 'default', 100)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(me_id)
-    .execute(&pool)
-    .await?;
-    let missing_after = describe_my_missing_reach(
-        &paid_ctx,
-        &[
-            SetupReachMethod::Sms,
-            SetupReachMethod::Call,
-            SetupReachMethod::Push,
-        ],
-    )
-    .await;
-    assert!(missing_after.is_empty());
-
-    // resolve_responders with include_me_when_none = true and empty names -> includes_me!
+    // 7. resolve_responders with include_me_when_none = true and empty names -> includes_me!
     let me_only = resolve_responders(&paid_ctx, &[], &[], true, &[], true).await?;
     assert!(me_only.includes_me);
 

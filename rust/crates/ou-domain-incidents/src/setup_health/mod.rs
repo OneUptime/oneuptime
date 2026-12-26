@@ -8,15 +8,18 @@
 //!
 //! A project's findings are worked out from its records ([`facts`]) and its monitors' chains
 //! ([`crate::who_is_told`]) by Node's rules ([`model`]), kept a minute and shared by whoever
-//! asks meanwhile ([`service`]).
+//! asks meanwhile ([`service`]) - Home's checklist among them, which says why a step is still
+//! open ([`DomainSetupFindings`]).
 
 mod facts;
 pub mod model;
+mod open_findings;
 pub mod schedule;
 pub(crate) mod service;
 pub mod tool;
 
 pub(crate) use facts::read_server_can_send_email;
+pub use open_findings::DomainSetupFindings;
 pub use service::{ProjectFindings, SetupHealthHub};
 
 use crate::incidents_api::is_uuid_text;
