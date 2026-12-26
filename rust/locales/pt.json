@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "Pressione {{acknowledgeKey}} para confirmar, ou {{escalateKey}} para escalonar.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "Pressione {{acknowledgeKey}} para confirmar, {{escalateKey}} para escalonar ou {{resolveKey}} para resolver.",
+  "Private alert": "Alerta privado",
+  "Private incident": "Incidente privado",
   "Probe behind: {{behindProbeNames}}": "Sonda atrasada: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "Sonda desconectada: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "Colocar o contêiner em quarentena no NeuVector",

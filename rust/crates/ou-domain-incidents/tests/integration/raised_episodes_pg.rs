@@ -58,7 +58,7 @@ pub(crate) async fn grouping_rule(w: &OnCallWorld, kind: Kind, more: Value) -> T
 }
 
 /// The episode the record is in.
-async fn episode_of(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Uuid> {
+pub(crate) async fn episode_of(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Uuid> {
     let (members, record_column) = kind.membership();
     let (_, episode_column, _) = kind.episode().state_timeline();
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -118,7 +118,7 @@ async fn severity_of(w: &OnCallWorld, episodes: Kind, episode: Uuid) -> TestResu
 }
 
 /// Has another server's worker run the follow-up jobs that wait.
-async fn run_jobs(w: &OnCallWorld) -> TestResult {
+pub(crate) async fn run_jobs(w: &OnCallWorld) -> TestResult {
     run_sql(
         w,
         r#"UPDATE "ou_jobs" SET "available_at" = now() WHERE "status" = 'queued'"#,

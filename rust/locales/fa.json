@@ -472,6 +472,8 @@
   "Preserve the evidence": "حفظ شواهد",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "برای تأیید {{acknowledgeKey}} را فشار دهید، یا برای تشدید {{escalateKey}} را فشار دهید.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "برای تأیید {{acknowledgeKey}}، برای تشدید {{escalateKey}} یا برای رفع {{resolveKey}} را فشار دهید.",
+  "Private alert": "هشدار خصوصی",
+  "Private incident": "حادثه خصوصی",
   "Probe behind: {{behindProbeNames}}": "عقب‌ماندن پراب: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "قطع اتصال پراب: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "قرنطینه کردن کانتینر در NeuVector",

@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "確認請按 {{acknowledgeKey}}，升級請按 {{escalateKey}}。",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "確認請按 {{acknowledgeKey}}，升級請按 {{escalateKey}}，解決請按 {{resolveKey}}。",
+  "Private alert": "私人警示",
+  "Private incident": "私人事件",
   "Probe behind: {{behindProbeNames}}": "探測器落後：{{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "探測器已中斷連線：{{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "在 NeuVector 中隔離容器",
