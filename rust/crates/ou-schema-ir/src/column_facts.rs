@@ -23,7 +23,7 @@ pub enum QueryOperatorFamily {
     Range,
     /// `Text` + `Range` (`JSON`).
     Json,
-    /// `EqualTo`, `IsNull`, `NotNull`, `Includes` (explicitly NO `NotEqual`!) (`Entity Array`).
+    /// `Presence` + `Includes`, all that a list of related records can be asked (`Entity Array`).
     EntityArray,
 }
 
@@ -97,8 +97,7 @@ impl QueryOperatorFamily {
                 "NotNull",
                 "Search",
             ],
-            // EntityArray explicitly omits `NotEqual`!
-            Self::EntityArray => &["EqualTo", "Includes", "IsNull", "NotNull"],
+            Self::EntityArray => &["Includes", "IsNull", "NotNull"],
         }
     }
 }
