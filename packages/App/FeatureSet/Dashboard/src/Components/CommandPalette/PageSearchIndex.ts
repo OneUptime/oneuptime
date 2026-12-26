@@ -3588,7 +3588,6 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "closed loop",
               "command center",
               "earned autonomy",
-              "auto merge",
               "pending approvals",
               "lessons learned",
               "self improving",

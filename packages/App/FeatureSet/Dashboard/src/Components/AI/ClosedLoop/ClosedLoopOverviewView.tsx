@@ -13,6 +13,7 @@ import AppLink from "../../AppLink/AppLink";
 import { AutonomyTrustLevel } from "Common/Types/AI/AutonomyTrustLevel";
 import {
   ClosedLoopAutonomyLaneSummary,
+  ClosedLoopAutonomyLevel,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
   ClosedLoopSandboxMode,
@@ -41,7 +42,6 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import Toggle from "Common/UI/Components/Toggle/Toggle";
 import {
   Translator,
   translatableTerm,
@@ -87,7 +87,7 @@ export interface ComponentProps {
   onDismissActionError?: (() => void) | undefined;
   onAdjustAutonomy: (
     lane: ClosedLoopAutonomyLaneSummary,
-    targetLevel: AutonomyTrustLevel,
+    targetLevel: ClosedLoopAutonomyLevel,
   ) => void;
   onDecideApproval: (
     item: ClosedLoopPendingApprovalItem,
@@ -95,10 +95,8 @@ export interface ComponentProps {
   ) => void;
 }
 
-function getTrustLevelTone(level: AutonomyTrustLevel): PillTone {
+function getTrustLevelTone(level: ClosedLoopAutonomyLevel): PillTone {
   switch (level) {
-    case AutonomyTrustLevel.AutoMergeCanary:
-      return PillTone.Success;
     case AutonomyTrustLevel.AutoPullRequestWithCiRepair:
       return PillTone.Info;
     case AutonomyTrustLevel.AutoPullRequest:
@@ -181,12 +179,7 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
         CLOSED_LOOP_COPY.sloFrozenCount,
         data.advancedSettings.frozenSloCount,
       )
-    : data.advancedSettings.projectAutoMergeOptIn
-      ? translator.translatePlural(
-          CLOSED_LOOP_COPY.autoMergeOptInOnCount,
-          data.advancedSettings.optedInTaskTypes.length,
-        )
-      : undefined;
+    : undefined;
 
   const moreSettingsItems: Array<FoldedSectionItem> = [
     foldedSectionItem(CLOSED_LOOP_COPY.safetyGuardsTitle, {
@@ -477,9 +470,6 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                           ),
                         )
                       : 0;
-                  const canShowAutoMergeToggle: boolean =
-                    lane.earnedLevel === AutonomyTrustLevel.AutoMergeCanary &&
-                    lane.isAllowlisted;
 
                   const tightenTooltip: string | undefined =
                     !data.canManageAutonomy
@@ -496,13 +486,6 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                         : !lane.canLoosen
                           ? CLOSED_LOOP_COPY.cannotLoosenNotEarnedTooltip
                           : undefined;
-
-                  const autoMergeTooltip: string | undefined =
-                    !data.canManageAutonomy
-                      ? CLOSED_LOOP_COPY.cannotManageTooltip
-                      : lane.isDemoted
-                        ? CLOSED_LOOP_COPY.cannotLoosenDemotedTooltip
-                        : undefined;
 
                   return (
                     <div
@@ -634,64 +617,38 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-3 self-end lg:shrink-0 lg:self-auto">
-                        {canShowAutoMergeToggle ? (
-                          <Toggle
-                            title={CLOSED_LOOP_COPY.autoMergeToggleTitle}
-                            value={lane.isOptedIn}
-                            disabled={
-                              !data.canManageAutonomy ||
-                              lane.isDemoted ||
-                              isAnyUpdating
-                            }
-                            tooltip={autoMergeTooltip}
-                            onChange={(checked: boolean): void => {
-                              props.onAdjustAutonomy(
-                                lane,
-                                checked
-                                  ? AutonomyTrustLevel.AutoMergeCanary
-                                  : AutonomyTrustLevel.AutoPullRequestWithCiRepair,
-                              );
-                            }}
-                            dataTestId={`closed-loop-auto-merge-toggle-${lane.taskType}`}
-                          />
-                        ) : (
-                          <></>
-                        )}
-
-                        <div className="flex items-center gap-2">
-                          <Button
-                            title={CLOSED_LOOP_COPY.tightenButton}
-                            buttonStyle={ButtonStyleType.OUTLINE}
-                            buttonSize={ButtonSize.Small}
-                            disabled={!lane.canTighten || isAnyUpdating}
-                            isLoading={isUpdating}
-                            tooltip={tightenTooltip}
-                            onClick={() => {
-                              const nextLevel: AutonomyTrustLevel = Math.max(
-                                AutonomyTrustLevel.Manual,
-                                lane.activeLevel - 1,
-                              ) as AutonomyTrustLevel;
-                              props.onAdjustAutonomy(lane, nextLevel);
-                            }}
-                            dataTestId={`closed-loop-tighten-${lane.taskType}`}
-                          />
-                          <Button
-                            title={CLOSED_LOOP_COPY.loosenButton}
-                            buttonStyle={ButtonStyleType.OUTLINE}
-                            buttonSize={ButtonSize.Small}
-                            disabled={!lane.canLoosen || isAnyUpdating}
-                            tooltip={loosenTooltip}
-                            onClick={() => {
-                              const nextLevel: AutonomyTrustLevel = Math.min(
-                                lane.earnedLevel,
-                                lane.activeLevel + 1,
-                              ) as AutonomyTrustLevel;
-                              props.onAdjustAutonomy(lane, nextLevel);
-                            }}
-                            dataTestId={`closed-loop-loosen-${lane.taskType}`}
-                          />
-                        </div>
+                      <div className="flex items-center gap-2 self-end lg:shrink-0 lg:self-auto">
+                        <Button
+                          title={CLOSED_LOOP_COPY.tightenButton}
+                          buttonStyle={ButtonStyleType.OUTLINE}
+                          buttonSize={ButtonSize.Small}
+                          disabled={!lane.canTighten || isAnyUpdating}
+                          isLoading={isUpdating}
+                          tooltip={tightenTooltip}
+                          onClick={() => {
+                            const nextLevel: ClosedLoopAutonomyLevel = Math.max(
+                              AutonomyTrustLevel.Manual,
+                              lane.activeLevel - 1,
+                            ) as ClosedLoopAutonomyLevel;
+                            props.onAdjustAutonomy(lane, nextLevel);
+                          }}
+                          dataTestId={`closed-loop-tighten-${lane.taskType}`}
+                        />
+                        <Button
+                          title={CLOSED_LOOP_COPY.loosenButton}
+                          buttonStyle={ButtonStyleType.OUTLINE}
+                          buttonSize={ButtonSize.Small}
+                          disabled={!lane.canLoosen || isAnyUpdating}
+                          tooltip={loosenTooltip}
+                          onClick={() => {
+                            const nextLevel: ClosedLoopAutonomyLevel = Math.min(
+                              lane.earnedLevel,
+                              lane.activeLevel + 1,
+                            ) as ClosedLoopAutonomyLevel;
+                            props.onAdjustAutonomy(lane, nextLevel);
+                          }}
+                          dataTestId={`closed-loop-loosen-${lane.taskType}`}
+                        />
                       </div>
                     </div>
                   );
@@ -724,33 +681,6 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                   tone={projectAiPill.tone}
                   text={projectAiPill.label}
                   dataTestId="closed-loop-project-ai-pill"
-                />
-              </dd>
-            </div>
-
-            <div className="space-y-1">
-              <dt className="text-xs font-medium text-gray-500">
-                {translator.translateText(CLOSED_LOOP_COPY.autoMergeOptInLabel)}
-              </dt>
-              <dd>
-                <Pill
-                  size={PillSize.Small}
-                  tone={
-                    data.advancedSettings.projectAutoMergeOptIn
-                      ? PillTone.Success
-                      : PillTone.Paused
-                  }
-                  isUserContent={true}
-                  text={
-                    data.advancedSettings.projectAutoMergeOptIn
-                      ? translator.translatePlural(
-                          CLOSED_LOOP_COPY.autoMergeOptInOnCount,
-                          data.advancedSettings.optedInTaskTypes.length,
-                        )
-                      : translator.translateText(
-                          CLOSED_LOOP_COPY.autoMergeOptInOffValue,
-                        ) || CLOSED_LOOP_COPY.autoMergeOptInOffValue
-                  }
                 />
               </dd>
             </div>
