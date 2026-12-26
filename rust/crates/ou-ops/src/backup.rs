@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use clap::Args;
 
-use crate::clickhouse::{export, is_name, native_backup, native_backup_stays_message, ClickHouse};
+use crate::clickhouse::{
+    export, forget_native_backup, is_name, native_backup, native_backup_stays_message, ClickHouse,
+};
 use crate::console::Console;
 use crate::doctor::in_container_fallback::APP_SERVICE;
 use crate::dumps::{
@@ -203,7 +205,16 @@ async fn backup(
             folder.join(&name).display()
         ));
         console.say("Reminder: back up config.env (especially ENCRYPTION_SECRET) separately. Without ENCRYPTION_SECRET, encrypted secrets in PostgreSQL cannot be decrypted after a restore.");
-        keep_days(&env.or("BACKUP_KEEP_DAYS", "14"), folder, &name, console);
+        let is_at_url = args.clickhouse_url.is_some();
+        keep_days(
+            &env.or("BACKUP_KEEP_DAYS", "14"),
+            folder,
+            &name,
+            &|ch_folder, console| {
+                forget_native_backup(install, context.runner, is_at_url, ch_folder, console);
+            },
+            console,
+        );
     }
     let mut clickhouse = "skipped";
     let mut native_destination: Option<String> = None;
@@ -367,11 +378,18 @@ async fn backup(
     exit
 }
 
-/// `backup_keep_days`: the dumps from more than BACKUP_KEEP_DAYS days before this one, deleted.
-fn keep_days(days: &str, folder: &Path, kept: &str, console: &mut Console<'_>) {
+/// `backup_keep_days`: the dumps from more than BACKUP_KEEP_DAYS days before this one, deleted,
+/// and `forget` told of each one's ClickHouse folder ([`prune`]).
+fn keep_days(
+    days: &str,
+    folder: &Path,
+    kept: &str,
+    forget: &dyn Fn(&Path, &mut Console<'_>),
+    console: &mut Console<'_>,
+) {
     let number = (1..=5).contains(&days.len()) && days.chars().all(|c| c.is_ascii_digit());
     match days.parse::<i64>() {
-        Ok(days) if number && days > 0 => prune(folder, days, kept, console),
+        Ok(days) if number && days > 0 => prune(folder, days, kept, forget, console),
         Ok(_) if number => {}
         _ => console.say(&format!("No backup was deleted: BACKUP_KEEP_DAYS is \"{days}\" in config.env, not a number of days (BACKUP_KEEP_DAYS=14 keeps two weeks).")),
     }

@@ -279,11 +279,12 @@ pub(super) async fn check_clickhouse_preflight(
                 Ok(dest) => dest,
                 Err(error) => return Some(r.fail(&error, 1, console).await),
             };
-        if !is_native_destination(&destination) {
+        // What was backed up to `Null` was not kept.
+        if destination == "Null" || !is_native_destination(&destination) {
             return Some(
                 r.fail(
                     &format!(
-                        "ClickHouse native restore destination is not valid: {}.",
+                        "{} is no ClickHouse backup to restore from: a native backup is at S3(...), Disk(...), File(...) or AzureBlobStorage(...), with no semicolons.",
                         shown_native_destination(&destination)
                     ),
                     1,
@@ -344,6 +345,15 @@ pub(super) async fn check_clickhouse_preflight(
         );
     }
     plan.ch_live_exists = there == 1;
+    let missing = match &ch_source {
+        ClickHouseSource::Native { destination, .. } if args.clickhouse_url.is_none() => {
+            missing_native_backup(r.install, r.context.runner, destination)
+        }
+        _ => None,
+    };
+    if let Some(missing) = missing {
+        return Some(r.fail(&missing, 1, console).await);
+    }
     match &ch_source {
         ClickHouseSource::Export(dir) => console.say(&format!(
             "ClickHouse answers, and {} holds its export.",
