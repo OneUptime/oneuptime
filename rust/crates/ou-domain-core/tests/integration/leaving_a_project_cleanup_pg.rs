@@ -9,10 +9,13 @@ use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay,
-    PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+    AuditUpdate, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
+    PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor,
 };
-use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
+use ou_domain_core::hooks::{
+    register_model_hooks_with_deps, CoreHookDeps, TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE,
+};
 use ou_model_hooks::{ScheduleRosterRefresher, ScheduleRosterRefresherRelay};
 use ou_schema_ir::pg_tables;
 use ou_testkit::or_skip;
@@ -196,6 +199,49 @@ impl World {
             .await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         Ok(())
+    }
+
+    /// Deletes a row of `table` as the API, Terraform and an identity provider's sync do.
+    async fn delete(&self, table: &str, id: Uuid) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let root = InteractionProps::root();
+        let deleted = self
+            .records
+            .delete_one_by_id(table, id, false, &root)
+            .await?;
+        assert_eq!(deleted, 1, "{}", table.table_name);
+        Ok(())
+    }
+
+    /// What the audit log was told of each new link of a shared calendar.
+    fn new_links(&self) -> Vec<AuditUpdate> {
+        let mut told = self.audit.updates();
+        told.retain(|told| told.include_columns == ["tokenHint", "rotatedAt"]);
+        told
+    }
+
+    /// Makes `memberships` invitations that nobody has accepted yet.
+    async fn only_invited(&self, memberships: &[Uuid]) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = ANY($1)"#,
+        )
+        .bind(memberships)
+        .execute(&self.scene.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Gives each of `people` everything somebody can have in the project.
+    async fn give_everything(&self, people: &[&Person]) -> TestResult<Records> {
+        let project = self.scene.project;
+        let mut conn = self.scene.pool.acquire().await?;
+        unchecked(&mut conn, true).await?;
+        let records = Records::put(&mut conn, project).await?;
+        for person in people {
+            records.name(&mut conn, project, person.id).await?;
+        }
+        unchecked(&mut conn, false).await?;
+        Ok(records)
     }
 }
 
@@ -400,37 +446,9 @@ async fn rows_naming(pool: &PgPool, user: Uuid) -> TestResult<BTreeMap<&'static 
     Ok(found)
 }
 
-/// However somebody leaves, the same is left of them: what is over, and what was sent to them.
-/// Who owns what, who is on call and how they are notified no longer name them, their calendar is
-/// off and their on-call time has ended. Whoever stays keeps all of theirs. A new table of a
-/// person's own, or of who owns something, has to be dealt with here too.
-#[tokio::test]
-async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
-    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let world = World::start(pool.clone()).await?;
-    let project = world.scene.project;
-    let owners = world.scene.team("ProjectOwner").await?;
-    let members = world.scene.team("ProjectMember").await?;
-    let (owner, _) = world.scene.person(false, &[owners]).await?;
-    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
-    let (removed, _) = world.scene.person(false, &[members]).await?;
-    let (stays, _) = world.scene.person(false, &[members]).await?;
-
-    let mut conn = pool.acquire().await?;
-    unchecked(&mut conn, true).await?;
-    let records = Records::put(&mut conn, project).await?;
-    for person in [&leaver, &removed, &stays] {
-        records.name(&mut conn, project, person.id).await?;
-    }
-    unchecked(&mut conn, false).await?;
-    drop(conn);
-    let had = rows_naming(&pool, stays.id).await?;
-    assert_eq!(had.len(), tables_naming_a_member().len());
-
-    world.leave(&leaver, memberships[0]).await?;
-    world.remove(&owner, removed.id).await?;
-
-    let left = BTreeMap::from([
+/// What is left of somebody who had everything ([`World::give_everything`]) and left.
+fn left_of_a_leaver() -> BTreeMap<&'static str, i64> {
+    BTreeMap::from([
         // On a record that is over: who ran it and owned it stays on the record.
         ("AlertEpisodeOwnerUser", 1),
         ("AlertOwnerUser", 1),
@@ -448,9 +466,35 @@ async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
         ("UserOnCallShiftReminderLog", 1),
         // Turned off, so that whatever subscribed to it empties itself.
         ("UserOnCallCalendarFeed", 1),
-    ]);
+    ])
+}
+
+/// However somebody leaves, the same is left of them: what is over, and what was sent to them.
+/// Who owns what, who is on call and how they are notified no longer name them, their calendar is
+/// off and their on-call time has ended. Whoever stays keeps all of theirs. A new table of a
+/// person's own, or of who owns something, has to be dealt with here too.
+#[tokio::test]
+async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let owners = world.scene.team("ProjectOwner").await?;
+    let members = world.scene.team("ProjectMember").await?;
+    let (owner, _) = world.scene.person(false, &[owners]).await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    let (removed, _) = world.scene.person(false, &[members]).await?;
+    let (stays, _) = world.scene.person(false, &[members]).await?;
+
+    let people = [&leaver, &removed, &stays];
+    let records = world.give_everything(&people).await?;
+    let had = rows_naming(&pool, stays.id).await?;
+    assert_eq!(had.len(), tables_naming_a_member().len());
+
+    world.leave(&leaver, memberships[0]).await?;
+    world.remove(&owner, removed.id).await?;
+
     for (how, person) in [("left", &leaver), ("was removed", &removed)] {
-        assert_eq!(rows_naming(&pool, person.id).await?, left, "who {how}");
+        let left = rows_naming(&pool, person.id).await?;
+        assert_eq!(left, left_of_a_leaver(), "who {how}");
         assert_eq!(
             records.open_ones_naming(&pool, person.id).await?,
             0,
@@ -601,10 +645,7 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
     let members = world.scene.team("ProjectMember").await?;
     let (leaver, memberships) = world.scene.person(false, &[members]).await?;
     let (invited, invitations) = world.scene.person(false, &[members]).await?;
-    sqlx::query(r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = $1"#)
-        .bind(invitations[0])
-        .execute(&pool)
-        .await?;
+    world.only_invited(&invitations).await?;
 
     let mut conn = pool.acquire().await?;
     unchecked(&mut conn, true).await?;
@@ -677,8 +718,7 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
     }
 
     // The audit log says of both that OneUptime made the new link, by its last characters.
-    let mut told = world.audit.updates();
-    told.retain(|told| told.include_columns == ["tokenHint", "rotatedAt"]);
+    let told = world.new_links();
     assert_eq!(told.len(), 2, "{told:?}");
     for ((table, id, _), told) in feeds[..2].iter().zip(&told) {
         assert_eq!(told.event.table_name, *table);
@@ -689,6 +729,160 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
         assert_ne!(told.after["tokenHint"], "link");
         assert!(told.after["rotatedAt"].is_string(), "{told:?}");
         assert_eq!(told.after.len(), 2, "{told:?}");
+    }
+    Ok(())
+}
+
+/// Somebody who has not joined a project yet can be put on call there and own things. They keep all
+/// of it while an invitation to one of its teams still waits for them, however the others end:
+/// declined by them, taken back, or gone with the team. With the last one they are out, as whoever
+/// leaves is.
+#[tokio::test]
+async fn somebody_invited_is_out_of_a_project_with_their_last_invitation() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let mut teams = Vec::new();
+    for permission in ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer"] {
+        teams.push(world.scene.team(permission).await?);
+    }
+    let (invited, invitations) = world.scene.person(false, &teams).await?;
+    world.only_invited(&invitations).await?;
+    world.give_everything(&[&invited]).await?;
+    let had = rows_naming(&pool, invited.id).await?;
+
+    world.leave(&invited, invitations[0]).await?;
+    assert_eq!(rows_naming(&pool, invited.id).await?, had, "declined");
+    world.delete("TeamMember", invitations[1]).await?;
+    assert_eq!(rows_naming(&pool, invited.id).await?, had, "taken back");
+    world.delete("Team", teams[2]).await?;
+    assert_eq!(rows_naming(&pool, invited.id).await?, had, "team deleted");
+
+    world.delete("TeamMember", invitations[3]).await?;
+    assert_eq!(rows_naming(&pool, invited.id).await?, left_of_a_leaver());
+    Ok(())
+}
+
+/// Somebody who joined a project is out of it with the last team they joined, though they are
+/// invited to another one that they have not joined.
+#[tokio::test]
+async fn a_member_is_out_of_a_project_with_the_last_team_they_joined() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let mut teams = Vec::new();
+    for permission in ["ProjectAdmin", "ProjectMember", "Viewer"] {
+        teams.push(world.scene.team(permission).await?);
+    }
+    let (member, memberships) = world.scene.person(false, &teams).await?;
+    world.only_invited(&memberships[2..]).await?;
+    world.give_everything(&[&member]).await?;
+    let had = rows_naming(&pool, member.id).await?;
+
+    world.delete("TeamMember", memberships[0]).await?;
+    assert_eq!(rows_naming(&pool, member.id).await?, had);
+    world.delete("TeamMember", memberships[1]).await?;
+    assert_eq!(rows_naming(&pool, member.id).await?, left_of_a_leaver());
+    let waiting: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "TeamMember" WHERE "userId" = $1"#)
+            .bind(member.id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(waiting, memberships[2..]);
+    Ok(())
+}
+
+/// Has a delete of memberships take a while before it is done, so that another one runs meanwhile.
+async fn memberships_go_slowly(pool: &PgPool) -> TestResult {
+    for sql in [
+        r#"CREATE FUNCTION slow_delete() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep(0.5); RETURN NULL; END $$"#,
+        r#"CREATE TRIGGER slow_delete AFTER DELETE ON "TeamMember"
+           FOR EACH STATEMENT EXECUTE FUNCTION slow_delete()"#,
+    ] {
+        sqlx::query(sql).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// A team that has to keep a member who joined it keeps one, also where its last two are removed
+/// at the same moment: one of them goes, and the other removal is refused.
+#[tokio::test]
+async fn of_the_last_two_members_a_team_has_to_keep_one_stays() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let owners = world.scene.team("ProjectOwner").await?;
+    sqlx::query(r#"UPDATE "Team" SET "shouldHaveAtLeastOneMember" = true WHERE "_id" = $1"#)
+        .bind(owners)
+        .execute(&pool)
+        .await?;
+    let mut memberships = Vec::new();
+    for _ in 0..3 {
+        let (_, theirs) = world.scene.person(false, &[owners]).await?;
+        memberships.extend(theirs);
+    }
+    // Whoever is only invited is no member it can keep.
+    world.only_invited(&memberships[2..]).await?;
+    memberships_go_slowly(&pool).await?;
+
+    let table = find_table("TeamMember").ok_or("no such table")?;
+    let root = InteractionProps::root();
+    let remove = |id| world.records.delete_one_by_id(table, id, false, &root);
+    let (one, other) = tokio::join!(remove(memberships[0]), remove(memberships[1]));
+
+    let refusal = DbError::BadData(TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE.to_string());
+    let stays = match (&one, &other) {
+        (Ok(1), Err(refused)) if *refused == refusal => memberships[1],
+        (Err(refused), Ok(1)) if *refused == refusal => memberships[0],
+        _ => return Err(format!("{one:?} and {other:?}").into()),
+    };
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "TeamMember" WHERE "teamId" = $1 AND "hasAcceptedInvitation""#,
+    )
+    .bind(owners)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(members, [stays]);
+    Ok(())
+}
+
+/// The last two memberships of somebody, both deleted at the same moment, are cleaned up after
+/// once: what they had is gone, and a shared calendar gets one new link.
+#[tokio::test]
+async fn the_last_two_memberships_deleted_at_once_are_cleaned_up_after_once() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let teams = [
+        world.scene.team("ProjectAdmin").await?,
+        world.scene.team("ProjectMember").await?,
+    ];
+    let (member, memberships) = world.scene.person(false, &teams).await?;
+    let (invited, invitations) = world.scene.person(false, &teams).await?;
+    world.only_invited(&invitations).await?;
+    world.give_everything(&[&member, &invited]).await?;
+    let mut conn = pool.acquire().await?;
+    unchecked(&mut conn, true).await?;
+    let calendar = json!({
+        "projectId": world.scene.project, "isEnabled": true, "rotateWhenMemberLeaves": true,
+        "tokenHash": "hash", "token": "the old link", "tokenHint": "link",
+    });
+    put(&mut conn, "ProjectOnCallCalendarFeed", calendar).await?;
+    unchecked(&mut conn, false).await?;
+    drop(conn);
+    memberships_go_slowly(&pool).await?;
+
+    for (who, person, theirs) in [
+        ("a member", member, memberships),
+        ("invited", invited, invitations),
+    ] {
+        let (one, other) = tokio::join!(
+            world.delete("TeamMember", theirs[0]),
+            world.delete("TeamMember", theirs[1])
+        );
+        one?;
+        other?;
+        let left = rows_naming(&pool, person.id).await?;
+        assert_eq!(left, left_of_a_leaver(), "{who}");
+        // The member's; nobody invited has ever had the link.
+        assert_eq!(world.new_links().len(), 1, "{who}");
     }
     Ok(())
 }

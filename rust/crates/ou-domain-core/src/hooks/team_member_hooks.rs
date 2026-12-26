@@ -5,7 +5,9 @@ use super::invitation_emails::{
 };
 use super::invited_name::name_unclaimed_account;
 use super::invited_phone::{add_invited_phone, read_invited_phone, InvitedPhone};
+use super::required_team_member::KeptTeamMember;
 use super::*;
+use crate::project_defaults::WhoLeft;
 use crate::set_up_with_record::MembershipSetUp;
 use ou_auth::joined_and_left::{tell_who_left, Leaver};
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
@@ -210,6 +212,14 @@ pub(super) struct DeletedTeamMemberSnapshot {
     pub(super) has_accepted_invitation: bool,
 }
 
+impl DeletedTeamMemberSnapshot {
+    /// Whose it is, and of which project.
+    fn person_and_project(&self) -> Option<(Uuid, Uuid)> {
+        let id = |text: &str| Uuid::parse_str(text.trim()).ok();
+        Some((id(&self.user_id)?, id(&self.project_id)?))
+    }
+}
+
 /// Taking someone out of a team lifts its blocks from them (Node's
 /// `TeamMemberService.assertRemoverMayLiftBlocks`): a block on one team wins over an allow on
 /// another, so once a person is out of a team that blocks a permission, what their other
@@ -310,7 +320,8 @@ pub(super) async fn assert_remover_may_lift_blocks(
     Ok(())
 }
 
-pub(super) struct TeamMemberDeleteCarry(Vec<DeletedTeamMemberSnapshot>);
+/// The memberships a delete removes, and who leaves a project with them.
+pub(super) struct TeamMemberDeleteCarry(Vec<DeletedTeamMemberSnapshot>, Arc<WhoLeft>);
 
 pub(super) fn extract_wrapped_text(val: Option<&Value>) -> Option<String> {
     match val? {
@@ -813,7 +824,8 @@ impl ModelHooks for TeamMemberHooks {
             })
             .collect();
 
-        // Enforce SCIM Push Groups lock and `Team.shouldHaveAtLeastOneMember` (#14487 Finding 3).
+        // Enforce SCIM Push Groups lock and `Team.shouldHaveAtLeastOneMember` (#14487 Finding 3):
+        // an identity provider alone decides who is in the teams it keeps.
         if !snapshots.is_empty() {
             let mut scim_cache: HashMap<String, bool> = HashMap::new();
             let mut project_ids: Vec<String> = Vec::new();
@@ -845,17 +857,29 @@ impl ModelHooks for TeamMemberHooks {
             }
             // A removal lifts the team's blocks from whoever stays.
             assert_remover_may_lift_blocks(&ctx, &snapshots, &delete_by.props).await?;
-            assert_teams_keep_required_member(&ctx, &snapshots, &scim_cache).await?;
+            let kept_by_people = snapshots.iter().filter(|member| {
+                let project = member.project_id.to_ascii_lowercase();
+                member.has_accepted_invitation && scim_cache.get(&project) != Some(&true)
+            });
+            let teams = kept_by_people.filter_map(|member| {
+                let team = member.team_id.as_deref()?;
+                Uuid::parse_str(team.trim()).ok()
+            });
+            delete_by.reads.push(Arc::new(KeptTeamMember::of(teams)));
         }
 
         if snapshots.is_empty() {
-            Ok(OnDelete::new(delete_by))
-        } else {
-            Ok(OnDelete::with_carry_forward(
-                delete_by,
-                CarryForward::new(TeamMemberDeleteCarry(snapshots)),
-            ))
+            return Ok(OnDelete::new(delete_by));
         }
+        let people = snapshots.iter();
+        let who_left = Arc::new(WhoLeft::of(
+            people.filter_map(DeletedTeamMemberSnapshot::person_and_project),
+        ));
+        delete_by.reads.push(who_left.clone());
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(TeamMemberDeleteCarry(snapshots, who_left)),
+        ))
     }
 
     async fn on_delete_success(
@@ -864,7 +888,7 @@ impl ModelHooks for TeamMemberHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(TeamMemberDeleteCarry(snapshots)) =
+        let Some(TeamMemberDeleteCarry(snapshots, who_left)) =
             on_delete.carry_forward.take::<TeamMemberDeleteCarry>()
         else {
             return Ok(());
@@ -902,30 +926,27 @@ impl ModelHooks for TeamMemberHooks {
             .after_team_members_changed(&Vec::from_iter(approver_projects))
             .await;
 
-        // Each person of each project once, however many of their memberships went, and whether
-        // one of those was accepted.
-        let mut leavers: BTreeMap<(String, String), bool> = BTreeMap::new();
-        for member in &removed {
-            let was_member = leavers
-                .entry((
+        // Everybody's permissions first, each person of each project once: nothing in one person's
+        // cleanup below may leave another with what the membership that went let them do.
+        let people: BTreeSet<(String, String)> = removed
+            .iter()
+            .map(|member| {
+                (
                     member.user_id.to_ascii_lowercase(),
                     member.project_id.to_ascii_lowercase(),
-                ))
-                .or_default();
-            *was_member |= member.has_accepted_invitation;
-        }
-        // Everybody's permissions first: nothing in one person's cleanup below may leave another
-        // with what the membership that went let them do.
-        for (user_id, project_id) in leavers.keys() {
+                )
+            })
+            .collect();
+        for (user_id, project_id) in &people {
             self.refresh_permissions(user_id, project_id).await;
         }
-        for ((user_id, project_id), had_accepted_membership) in &leavers {
+        for ((user_id, project_id), had_joined) in who_left.take() {
             leave_project(
                 ctx.service,
                 &self.schedule_roster_refresher,
-                user_id,
-                project_id,
-                *had_accepted_membership,
+                &user_id.to_string(),
+                &project_id.to_string(),
+                had_joined,
             )
             .await;
         }
@@ -1282,97 +1303,6 @@ pub(super) async fn is_scim_push_groups_enabled(
         )
         .await?;
     Ok(!found.rows.is_empty())
-}
-
-/// Enforces `Team.shouldHaveAtLeastOneMember` across every team touched by `snapshots`
-/// (matching Node's `TeamMemberService.onBeforeDelete` and `projects::enforce_team_minimum_member_invariant`).
-pub(super) async fn assert_teams_keep_required_member(
-    ctx: &HookContext<'_>,
-    snapshots: &[DeletedTeamMemberSnapshot],
-    scim_cache: &HashMap<String, bool>,
-) -> Result<(), DbError> {
-    let Some(team_table) = find_table("Team") else {
-        return Ok(());
-    };
-    let mut accepted_removed_by_team: HashMap<String, (String, String, usize)> = HashMap::new();
-    for snap in snapshots {
-        if !snap.has_accepted_invitation {
-            continue;
-        }
-        let Some(ref team_id) = snap.team_id else {
-            continue;
-        };
-        let key = team_id.to_ascii_lowercase();
-        let entry = accepted_removed_by_team
-            .entry(key)
-            .or_insert_with(|| (team_id.clone(), snap.project_id.clone(), 0));
-        entry.2 += 1;
-    }
-
-    for (team_id, project_id, removed_count) in accepted_removed_by_team.into_values() {
-        let mut tq = Map::new();
-        tq.insert("_id".to_string(), Value::String(team_id.clone()));
-        let mut tsel = Map::new();
-        tsel.insert("_id".to_string(), Value::Bool(true));
-        tsel.insert("shouldHaveAtLeastOneMember".to_string(), Value::Bool(true));
-        let team_row = ctx
-            .service
-            .find_by(
-                team_table,
-                tq,
-                Some(&tsel),
-                None,
-                0,
-                1,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?
-            .rows
-            .into_iter()
-            .next();
-        let requires_one = team_row
-            .as_ref()
-            .and_then(|r| r.get("shouldHaveAtLeastOneMember"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !requires_one {
-            continue;
-        }
-        let managed_by_scim = scim_cache
-            .get(&project_id.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(false);
-        if managed_by_scim {
-            continue;
-        }
-        let mut mq = Map::new();
-        mq.insert("teamId".to_string(), Value::String(team_id));
-        mq.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
-        let mut msel = Map::new();
-        msel.insert("_id".to_string(), Value::Bool(true));
-        let current_accepted = ctx
-            .service
-            .find_by(
-                ctx.table,
-                mq,
-                Some(&msel),
-                None,
-                0,
-                10_000,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?
-            .rows
-            .len();
-        if current_accepted.saturating_sub(removed_count) < 1 {
-            return Err(DbError::BadData(
-                TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE.to_string(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// How many people the plan of the project `project_id` has room for, asked for the account

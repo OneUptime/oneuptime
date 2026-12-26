@@ -15,6 +15,7 @@ use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate};
+use crate::reads_with_delete::ReadsWithDelete;
 use crate::record_rows::RowWithRecord;
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
 use crate::writes_with_record::WritesWithRecord;
@@ -306,6 +307,8 @@ pub struct DeleteBy {
     /// Jobs that go with the delete: queued in the transaction that deletes the rows, where it
     /// finds any. Only server code / hooks set them.
     pub jobs: Vec<JobWithRecord>,
+    /// What a hook finds out about other rows in the transaction that deletes the rows.
+    pub reads: Vec<Arc<dyn ReadsWithDelete>>,
 }
 
 impl DeleteBy {
@@ -320,6 +323,7 @@ impl DeleteBy {
             narrowed_by: Vec::new(),
             finds_deleted_rows: false,
             jobs: Vec::new(),
+            reads: Vec::new(),
         }
     }
 

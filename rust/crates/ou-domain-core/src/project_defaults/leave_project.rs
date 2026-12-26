@@ -8,6 +8,7 @@
 //! what its removal by hand sets off happens here too: an on-call policy's feed says who was
 //! taken off it, their on-call time ends, and a colleague they covered for is on call again.
 
+use super::who_left::is_out;
 use super::*;
 use chrono::Duration;
 use ou_db_pg::{announce_update, DeleteBy};
@@ -395,7 +396,8 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
 }
 
 /// Takes away what `user_id` leaves behind in `project_id`, once they are in none of its teams any
-/// more; somebody who left one team of several keeps everything.
+/// more; somebody who left one team of several keeps everything, and so does somebody who has not
+/// joined it yet while an invitation to one of its teams still waits for them.
 ///
 /// In Node's order: their own ways into the project first, then their places in its on-call
 /// schedules and policies, their roles and what they own, their chat accounts - after the posts
@@ -405,14 +407,14 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
 ///
 /// `rosters` works out who is on call in the schedules they were in, and tells whoever comes on
 /// call; while nothing has filled it, that is left to the job that tells such changes.
-/// `had_accepted_membership` is whether a membership that went was accepted: somebody who never
-/// joined never had the links of the project's shared calendars, so those stay as they are.
+/// `had_joined` is whether one of the memberships they had was accepted: somebody who never joined
+/// never had the links of the project's shared calendars, so those stay as they are.
 pub async fn leave_project(
     service: &PgService,
     rosters: &ScheduleRosterRefresherRelay,
     user_id: &str,
     project_id: &str,
-    had_accepted_membership: bool,
+    had_joined: bool,
 ) -> LeaveProjectReport {
     let mut report = LeaveProjectReport::default();
     let (Some(pool), Ok(user_id), Ok(project_id)) = (
@@ -427,6 +429,7 @@ pub async fn leave_project(
         pool,
         user_id,
         project_id,
+        had_joined,
     };
     if !leaver.has_left().await {
         return report;
@@ -438,9 +441,7 @@ pub async fn leave_project(
     if !leaver.has_left().await {
         return report;
     }
-    leaver
-        .leave_on_call(rosters, had_accepted_membership, &mut report)
-        .await;
+    leaver.leave_on_call(rosters, &mut report).await;
     if !leaver.has_left().await {
         return report;
     }
@@ -462,23 +463,23 @@ struct Leaver<'a> {
     pool: &'a PgPool,
     user_id: Uuid,
     project_id: Uuid,
+    had_joined: bool,
 }
 
 impl Leaver<'_> {
-    /// Whether they hold no accepted membership of any team of the project
-    /// (`isUserMemberOfProject`). When that cannot be read, they are left as they are.
+    /// Whether they are still out of the project ([`is_out`]). When that cannot be read, they are
+    /// left as they are.
     async fn has_left(&self) -> bool {
-        let is_member: Result<bool, sqlx::Error> = sqlx::query_scalar(
-            r#"SELECT EXISTS (SELECT 1 FROM "TeamMember"
-                 WHERE "projectId" = $1 AND "userId" = $2
-                   AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL)"#,
+        let has_joined: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT bool_or("hasAcceptedInvitation") FROM "TeamMember"
+                WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(self.project_id)
         .bind(self.user_id)
         .fetch_one(self.pool)
         .await;
-        match is_member {
-            Ok(is_member) => !is_member,
+        match has_joined {
+            Ok(has_joined) => is_out(self.had_joined, has_joined),
             Err(err) => {
                 self.log_failure("could not read whether they are still a member", &err);
                 false
@@ -582,7 +583,6 @@ impl Leaver<'_> {
     async fn leave_on_call(
         &self,
         rosters: &ScheduleRosterRefresherRelay,
-        had_accepted_membership: bool,
         report: &mut LeaveProjectReport,
     ) {
         report.ended_time_logs = self.end_time_logs().await;
@@ -595,7 +595,7 @@ impl Leaver<'_> {
         // them.
         self.refresh_rosters(rosters, schedules, report).await;
         report.personal_feed_disabled = self.turn_off_their_calendar().await;
-        if had_accepted_membership {
+        if self.had_joined {
             for table_name in [
                 "OnCallDutyPolicyScheduleCalendarFeed",
                 "ProjectOnCallCalendarFeed",

@@ -16,6 +16,7 @@ mod monitor_probe_ties;
 mod monitors_of_devices;
 mod notification_rule_emails;
 mod project_hooks;
+mod required_team_member;
 mod site_type_hierarchy;
 pub mod snmp_oid_validation;
 mod team_and_user_hooks;

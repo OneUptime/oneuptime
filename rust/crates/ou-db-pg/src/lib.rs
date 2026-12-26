@@ -73,6 +73,7 @@ pub mod read_audience;
 pub mod read_audience_reader;
 pub mod read_narrowing;
 pub mod read_replica;
+pub mod reads_with_delete;
 mod record_actor;
 mod record_memory;
 pub mod record_privacy;
