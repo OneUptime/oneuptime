@@ -200,6 +200,84 @@ pub(crate) fn is_channel_of_rule(channel: &WorkspaceRecordChannel, rule_id: &str
             .any(|id| id.eq_ignore_ascii_case(rule_id))
 }
 
+/// The conditions of a rule, as its JSON holds them.
+fn filters_of(rule: &Value) -> &[Value] {
+    rule.get("filters")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// Whether a record that holds `values` matches the conditions of `rule`, the JSON of a rule for
+/// records of `event_type` (`isRuleMatching`). Conditions must all match, or any one, as the rule
+/// says; a rule that says neither matches nothing, and one with no conditions matches every
+/// record.
+///
+/// An SLO's rule posts changes of its error budget policy unless it picks changes of its
+/// status, and a change of one kind is matched without the other kind's condition
+/// (`SloRuleChanges`).
+pub(crate) fn conditions_match(
+    event_type: WorkspaceEventType,
+    rule: &Value,
+    values: &RecordValues,
+) -> bool {
+    let filters = filters_of(rule);
+    let ignored = if event_type == WorkspaceEventType::ServiceLevelObjective {
+        let picks = |check_on: &str| {
+            filters.iter().any(|filter| {
+                filter.get("checkOn").and_then(Value::as_str) == Some(check_on)
+                    && !is_empty_condition(filter)
+            })
+        };
+        let is_status_change = !values
+            .get(SLO_STATUS_CHANGE)
+            .is_none_or(ConditionValue::is_empty);
+        let is_posted = if is_status_change {
+            picks(SLO_STATUS_CHANGE)
+        } else {
+            !picks(SLO_STATUS_CHANGE) || picks(SLO_POLICY_CHANGE)
+        };
+        if !is_posted {
+            return false;
+        }
+        Some(if is_status_change {
+            SLO_POLICY_CHANGE
+        } else {
+            SLO_STATUS_CHANGE
+        })
+    } else {
+        None
+    };
+    let filters: Vec<&Value> = filters
+        .iter()
+        .filter(|filter| {
+            ignored.is_none() || filter.get("checkOn").and_then(Value::as_str) != ignored
+        })
+        .collect();
+    if filters.is_empty() {
+        return true;
+    }
+    // A condition without a type is passed over.
+    let mut results = filters.iter().filter_map(|filter| {
+        let condition = filter
+            .get("conditionType")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())?;
+        let value = filter
+            .get("checkOn")
+            .and_then(Value::as_str)
+            .and_then(|check_on| values.get(check_on));
+        Some(condition_type(condition).is_some_and(|condition| {
+            does_condition_value_match(value, condition, filter_value(filter.get("value")).as_ref())
+        }))
+    });
+    match rule.get("filterCondition").and_then(Value::as_str) {
+        Some("All") => results.all(|is_matched| is_matched),
+        Some("Any") => results.any(|is_matched| is_matched),
+        _ => false,
+    }
+}
+
 impl ChannelRule {
     fn flag(&self, key: &str) -> bool {
         self.json.get(key).and_then(Value::as_bool) == Some(true)
@@ -224,88 +302,16 @@ impl ChannelRule {
             .collect()
     }
 
-    fn filters(&self) -> &[Value] {
-        self.json
-            .get("filters")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
     /// Whether one of its conditions checks `check_on`: a field no rule checks is not read.
     pub(crate) fn checks(&self, check_on: &str) -> bool {
-        self.filters()
+        filters_of(&self.json)
             .iter()
             .any(|filter| filter.get("checkOn").and_then(Value::as_str) == Some(check_on))
     }
 
-    /// Whether a record that holds `values` matches its conditions (`isRuleMatching`). Conditions
-    /// must all match, or any one, as the rule says; a rule that says neither matches nothing, and
-    /// one with no conditions matches every record.
-    ///
-    /// An SLO's rule posts changes of its error budget policy unless it picks changes of its
-    /// status, and a change of one kind is matched without the other kind's condition
-    /// (`SloRuleChanges`).
+    /// Whether a record that holds `values` matches its conditions ([`conditions_match`]).
     pub(crate) fn matches(&self, values: &RecordValues) -> bool {
-        let filters = self.filters();
-        let ignored = if self.event_type == WorkspaceEventType::ServiceLevelObjective {
-            let picks = |check_on: &str| {
-                filters.iter().any(|filter| {
-                    filter.get("checkOn").and_then(Value::as_str) == Some(check_on)
-                        && !is_empty_condition(filter)
-                })
-            };
-            let is_status_change = !values
-                .get(SLO_STATUS_CHANGE)
-                .is_none_or(ConditionValue::is_empty);
-            let is_posted = if is_status_change {
-                picks(SLO_STATUS_CHANGE)
-            } else {
-                !picks(SLO_STATUS_CHANGE) || picks(SLO_POLICY_CHANGE)
-            };
-            if !is_posted {
-                return false;
-            }
-            Some(if is_status_change {
-                SLO_POLICY_CHANGE
-            } else {
-                SLO_STATUS_CHANGE
-            })
-        } else {
-            None
-        };
-        let filters: Vec<&Value> = filters
-            .iter()
-            .filter(|filter| {
-                ignored.is_none() || filter.get("checkOn").and_then(Value::as_str) != ignored
-            })
-            .collect();
-        if filters.is_empty() {
-            return true;
-        }
-        // A condition without a type is passed over.
-        let mut results = filters.iter().filter_map(|filter| {
-            let condition = filter
-                .get("conditionType")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())?;
-            let value = filter
-                .get("checkOn")
-                .and_then(Value::as_str)
-                .and_then(|check_on| values.get(check_on));
-            Some(condition_type(condition).is_some_and(|condition| {
-                does_condition_value_match(
-                    value,
-                    condition,
-                    filter_value(filter.get("value")).as_ref(),
-                )
-            }))
-        });
-        match self.json.get("filterCondition").and_then(Value::as_str) {
-            Some("All") => results.all(|is_matched| is_matched),
-            Some("Any") => results.any(|is_matched| is_matched),
-            _ => false,
-        }
+        conditions_match(self.event_type, &self.json, values)
     }
 
     /// Whether it opens a channel for each record it matches.

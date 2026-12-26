@@ -15,7 +15,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
-use super::rule::{ChannelRule, RecordValues};
+use super::rule::{conditions_match, ChannelRule, RecordValues};
 use crate::rules::ConditionValue;
 
 /// How long a record that holds no list of channels is taken to be still setting up its own
@@ -440,6 +440,65 @@ impl RecordFacts {
             values.insert(check_on, ConditionValue::List(owner_ids));
         }
         values
+    }
+}
+
+/// Something the project's rules will post about, before it happens: an incident or alert that a
+/// monitor would open, or the monitor itself with its status changed. What one of its kind does not
+/// have stays empty.
+#[derive(Debug, Clone, Default)]
+pub struct ComingRecord {
+    /// Its title; a monitor's name.
+    pub title: String,
+    pub description: String,
+    /// The state it opens in.
+    pub state_id: Option<String>,
+    pub severity_id: Option<String>,
+    pub label_ids: Vec<String>,
+    /// The monitor that opens it, or that it is.
+    pub monitor_id: String,
+    /// The labels of the monitor that opens it.
+    pub monitor_label_ids: Vec<String>,
+    pub monitor_type: Option<String>,
+    /// The status a monitor changes to.
+    pub monitor_status_id: Option<String>,
+    /// Who will own it: the people, then the teams.
+    pub owner_ids: Vec<String>,
+}
+
+impl ComingRecord {
+    /// Tells of a rule for records of `event_type`, by its `notificationRule`, whether it will post
+    /// about this one: its conditions are asked as they are of the record once it is there.
+    pub fn rule_matcher(self, event_type: WorkspaceEventType) -> impl Fn(&Value) -> bool {
+        let (id, monitor_ids) = if event_type == WorkspaceEventType::Monitor {
+            (self.monitor_id, Vec::new())
+        } else {
+            (String::new(), vec![self.monitor_id])
+        };
+        let facts = RecordFacts {
+            event_type,
+            title: self.title,
+            description: self.description,
+            number: None,
+            number_with_prefix: None,
+            state_id: self.state_id,
+            state_name: None,
+            severity_id: self.severity_id,
+            severity_name: None,
+            is_private: false,
+            is_over: false,
+            channels: None,
+            created_at: None,
+            label_ids: self.label_ids,
+            monitor_ids,
+            monitor_label_ids: self.monitor_label_ids,
+            monitor_type: self.monitor_type,
+            monitor_status_id: self.monitor_status_id,
+            source: None,
+        };
+        let record = WorkspaceRecord::new(String::new(), event_type, id);
+        let values = facts.values(&record, Some(self.owner_ids));
+        move |rule| conditions_match(event_type, rule, &values)
     }
 }
 

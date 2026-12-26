@@ -63,6 +63,7 @@ pub mod push_support;
 pub mod push_switch;
 pub(crate) mod record_channels;
 pub use record_channels::notification_text::notification_line;
+pub use record_channels::record::ComingRecord;
 pub use record_channels::rule_test::{test_rule, RuleTestError};
 pub mod remediation_approval;
 pub mod rollup_category;
