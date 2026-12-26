@@ -1,6 +1,7 @@
 //! Per-channel message fit budgets (`MessageFit`, `TelegramMessageFit`,
 //! `WhatsAppTemplateFit`, `SlackFit`, and `MicrosoftTeamsMessageSize`).
 
+use crate::code_fence::CodeFence;
 use crate::guards::{cut_to_length, InlineImageDataUri, InlineImageMimeType};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -439,16 +440,17 @@ pub const fn is_slack_inline_image_supported(image: &InlineImageDataUri) -> bool
 
 fn split_table_cells(line: &str) -> Vec<String> {
     let trimmed = line.trim();
-    let inner = trimmed
-        .strip_prefix('|')
-        .unwrap_or(trimmed)
-        .strip_suffix('|')
-        .unwrap_or(trimmed);
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
     let mut cells = Vec::new();
     let mut current = String::new();
     let mut escaped = false;
     for ch in inner.chars() {
         if escaped {
+            // Only `|` is escaped for the table's sake. What is escaped for Markdown stays so.
+            if ch != '|' {
+                current.push('\\');
+            }
             current.push(ch);
             escaped = false;
             continue;
@@ -486,51 +488,66 @@ fn is_table_separator_line(line: &str) -> bool {
         })
 }
 
-/// Converts GFM pipe tables into Slack-friendly `**Header:** value` lines while
-/// preserving fenced code blocks untouched.
+/// A row of a table as a line for each cell that says something, after the row's `number`; none
+/// when no cell does.
+fn table_row_for_slack(headers: &[String], row: &str, number: Option<usize>) -> Option<String> {
+    let cells = split_table_cells(row).into_iter().enumerate();
+    let mut lines: Vec<String> = cells
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(column, value)| {
+            // The header is bold as a whole, and bold of its own would end that.
+            let header = headers.get(column).map(|header| header.replace("**", ""));
+            match header.filter(|header| !header.is_empty()) {
+                Some(header) => format!("**{header}:** {value}"),
+                None => value,
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    if let Some(number) = number {
+        lines.insert(0, format!("_{number}._"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// Writes GFM pipe tables, which Slack does not draw, as `**Header:** value` lines: an empty
+/// cell is left out, and each of several rows begins with its number. Code blocks stay as they
+/// are.
 pub fn convert_markdown_tables_for_slack(markdown: &str) -> String {
     let lines: Vec<&str> = markdown.split('\n').collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    let mut in_fence = false;
+    let mut fence: Option<CodeFence> = None;
     let mut i = 0usize;
 
-    while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+    while let Some(&line) = lines.get(i) {
+        fence = match fence {
+            Some(open) if open.is_closed_by(line) => None,
+            Some(open) => Some(open),
+            None => CodeFence::opened_by(line),
+        };
+        let next = lines.get(i + 1).copied().unwrap_or_default();
+        if fence.is_some() || !line.contains('|') || !is_table_separator_line(next) {
             out.push(line.to_owned());
             i += 1;
             continue;
         }
-        if !in_fence
-            && line.contains('|')
-            && i + 1 < lines.len()
-            && is_table_separator_line(lines[i + 1])
-        {
-            let headers = split_table_cells(line);
-            i += 2;
-            let mut row_idx = 0usize;
-            while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
-                let cells = split_table_cells(lines[i]);
-                if row_idx > 0 {
-                    out.push(String::new());
-                }
-                for (col, val) in cells.iter().enumerate() {
-                    let header = headers.get(col).map(String::as_str).unwrap_or("");
-                    if !header.is_empty() {
-                        out.push(format!("**{header}:** {val}"));
-                    } else if !val.is_empty() {
-                        out.push(val.clone());
-                    }
-                }
-                row_idx += 1;
-                i += 1;
-            }
-            continue;
+        let headers = split_table_cells(line);
+        let is_row = |line: &&&str| line.contains('|') && !line.trim().is_empty();
+        let rows: Vec<&str> = lines[i + 2..].iter().take_while(is_row).copied().collect();
+        let written: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let number = (rows.len() > 1).then_some(index + 1);
+                table_row_for_slack(&headers, row, number)
+            })
+            .collect();
+        if !written.is_empty() {
+            out.push(written.join("\n\n"));
         }
-        out.push(line.to_owned());
-        i += 1;
+        i += 2 + rows.len();
     }
 
     out.join("\n")
