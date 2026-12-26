@@ -28,13 +28,21 @@ function writeConfig(config) {
     throw new TypeError('validateStatus is not a function');
   }
   refuseFunctions(config, 'config');
-  return stringify(config, writeBytes);
+  const { params } = config;
+  return stringify(params instanceof URLSearchParams ? { ...config, params: String(params) } : config, writeBytes);
 }
 
 // The bytes of a value that is bytes, and nothing for any other.
 function bytesOf(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   return ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : undefined;
+}
+
+// Data that goes out as it is: bytes, or a form that the script has written with URLSearchParams.
+function readyData(data) {
+  if (data instanceof URLSearchParams) return { data: String(data), kind: 'form' };
+  const body = bytesOf(data);
+  return body && { data: body, kind: 'bytes' };
 }
 
 // Bytes inside a config or a form, such as a certificate, as Node writes a Buffer.
@@ -70,7 +78,7 @@ function readBody(id, reads) {
   }
 }
 
-// `first` and `second` are the config, or the data and the config. Of these, `kind` is what the data is: 'bytes', or '' for JSON.
+// `first` and `second` are the config, or the data and the config. Of these, `kind` is what the data is: 'bytes', 'form', or '' for JSON.
 async function send(method, url, first, second, kind = '') {
   const answer = parse(await later('request', method, typeof url, url, first, second, kind));
   const { id, status, statusText, headers, config, reads, failure } = answer;
@@ -98,14 +106,15 @@ function makeAxios(defaults) {
   // A request whose config holds its data.
   async function sendConfig(method, url, given) {
     const config = withDefaults(given);
-    const data = bytesOf(config?.data);
-    return data ? send(method, url, writeConfig({ ...config, data: undefined }), data, 'bytes') : send(method, url, writeConfig(config), '');
+    const ready = readyData(config?.data);
+    if (ready) return send(method, url, writeConfig({ ...config, data: undefined }), ready.data, ready.kind);
+    return send(method, url, writeConfig(config), '');
   }
   const request = async (config) => sendConfig('request', '', config);
   const withoutBody = (method) => async (url, config) => sendConfig(method, url, config);
   const withBody = (method) => async (url, data, config) => {
-    const body = bytesOf(data);
-    if (body) return send(method, url, body, writeConfig(withDefaults(config)), 'bytes');
+    const ready = readyData(data);
+    if (ready) return send(method, url, ready.data, writeConfig(withDefaults(config)), ready.kind);
     if (data) refuseFunctions(data, 'data');
     return send(method, url, data ? stringify(data, writeBytes) : '', writeConfig(withDefaults(config)));
   };

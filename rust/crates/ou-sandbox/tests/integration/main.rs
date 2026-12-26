@@ -12,6 +12,7 @@ mod es_collections_web_intl;
 mod es_language_and_methods;
 mod es_parity_vmrunner;
 mod es_regexp_values_and_runtime;
+mod forms;
 mod globals;
 #[cfg(target_os = "linux")]
 mod held_memory;
