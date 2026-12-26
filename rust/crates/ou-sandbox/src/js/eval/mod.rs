@@ -36,7 +36,7 @@ use crate::crypto_host::{
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
-    json_is_truthy, query_of_config, refusal_of, resolve_request_target, validate_and_strip_config,
+    json_is_truthy, query_of_params, refusal_of, resolve_request_target, validate_and_strip_config,
     HttpBridgeAnswer, HttpBridgeRequest, HttpBridgeResponse, HttpCallSize, SanitizedAxiosConfig,
 };
 use crate::js::ast::{
