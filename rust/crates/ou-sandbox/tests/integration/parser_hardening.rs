@@ -1,9 +1,9 @@
-//! A script cannot make the parser recurse without bound: however it nests,
-//! it gets a syntax error naming the depth limit, never a native stack
-//! overflow (which aborts the whole host process, every other run with it).
+//! However deep a script nests, it runs or says that it goes too deep: it
+//! never takes the server's own stack, which every other run would end with.
 
+use crate::words::without_place;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,74 +14,98 @@ async fn run(code: &str) -> SandboxResult {
         .await
 }
 
-fn is_depth_error(result: &SandboxResult) -> bool {
-    result
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e == "Expression nesting exceeds maximum depth (256)")
-}
-
+const TOO_DEEP: &str = "Maximum call stack size exceeded";
 const DEEP: usize = 20_000;
 
+/// Whatever nests deep is read and run, or the script says that it goes too deep, or that it takes
+/// too much memory: each function keeps the text it is written as.
 #[tokio::test]
-async fn every_recursive_construct_stops_at_the_depth_limit() {
-    let shapes: Vec<(&str, String)> = vec![
-        ("prefix operators", format!("return {}1;", "!".repeat(DEEP))),
+async fn every_recursive_construct_runs_or_says_it_goes_too_deep() {
+    let shapes: Vec<(&str, String, Value)> = vec![
+        (
+            "prefix operators",
+            format!("return {}1;", "!".repeat(DEEP)),
+            json!(true),
+        ),
         (
             "typeof chain",
             format!("return {}1;", "typeof ".repeat(DEEP)),
+            json!("string"),
         ),
-        ("await chain", format!("return {}1;", "await ".repeat(DEEP))),
+        (
+            "await chain",
+            format!("return {}1;", "await ".repeat(DEEP)),
+            json!(1),
+        ),
         (
             "exponent chain",
             format!("return 1{};", " ** 1".repeat(DEEP)),
+            json!(1),
         ),
         (
             "assignment chain",
-            format!("let a; {}1;", "a = ".repeat(DEEP)),
+            format!("let a; {}1; return a;", "a = ".repeat(DEEP)),
+            json!(1),
         ),
         (
             "ternary chain",
             format!("return {}0;", "1 ? 1 : ".repeat(DEEP)),
+            json!(1),
         ),
         (
             "nested arrays",
-            format!("return {}1{};", "[".repeat(DEEP), "]".repeat(DEEP)),
+            format!("return {}1{}.length;", "[".repeat(DEEP), "]".repeat(DEEP)),
+            json!(1),
         ),
         (
             "nested objects",
-            format!("return {}1{};", "{a:".repeat(DEEP), "}".repeat(DEEP)),
+            format!(
+                "return Object.keys({}1{});",
+                "{a:".repeat(DEEP),
+                "}".repeat(DEEP)
+            ),
+            json!(["a"]),
         ),
         (
             "nested calls",
             format!("return {}1{};", "String(".repeat(DEEP), ")".repeat(DEEP)),
+            json!("1"),
         ),
-        ("arrow chain", format!("return {}1;", "x => ".repeat(DEEP))),
+        (
+            "arrow chain",
+            format!("return typeof ({}1);", "x => ".repeat(DEEP)),
+            json!("function"),
+        ),
         (
             "nested parentheses",
             format!("return {}1{};", "(".repeat(DEEP), ")".repeat(DEEP)),
+            json!(1),
         ),
         (
             "nested template literals",
             format!("return {}1{};", "`${".repeat(DEEP), "}`".repeat(DEEP)),
+            json!("1"),
         ),
         (
             "nested blocks",
             format!("{}return 1;{}", "{".repeat(DEEP), "}".repeat(DEEP)),
+            json!(1),
         ),
         (
             "nested ifs",
             format!("{}return 1;", "if (true) ".repeat(DEEP)),
+            json!(1),
         ),
     ];
-    for (shape, code) in shapes {
+    for (shape, code, value) in shapes {
         let result = run(&code).await;
-        assert!(
-            is_depth_error(&result),
-            "{shape}: {:?}",
-            result.script_error
-        );
-        assert_eq!(result.return_value, json!(null), "{shape}");
+        match result.script_error.as_deref() {
+            None => assert_eq!(result.return_value, value, "{shape}"),
+            Some(message) => assert!(
+                message == TOO_DEEP || message.starts_with("Script memory limit exceeded"),
+                "{shape}: {message}"
+            ),
+        }
     }
 }
 
@@ -141,7 +165,6 @@ fn whatever_nests_is_parsed_in_a_time_in_line_with_its_length() -> Result<(), Bo
     let nested = |open: &str, middle: &str, close: &str, levels: usize| {
         format!("{}{middle}{}", open.repeat(levels), close.repeat(levels))
     };
-    let too_deep = "Expression nesting exceeds maximum depth (256)";
     let cases = [
         (
             format!("let a, x; {};", nested("[a = ", "[x + 1] = 1", "] = 1", 40)),
@@ -170,11 +193,11 @@ fn whatever_nests_is_parsed_in_a_time_in_line_with_its_length() -> Result<(), Bo
         ),
         (
             format!("return {};", nested("`${", "'}`'", "}`", 60_000)),
-            Err(too_deep),
+            Err(TOO_DEEP),
         ),
         (
             format!("return {};", nested("(", "1", ") / 1", 40_000)),
-            Err(too_deep),
+            Err(TOO_DEEP),
         ),
     ];
     for (code, expected) in cases {
@@ -187,30 +210,28 @@ fn whatever_nests_is_parsed_in_a_time_in_line_with_its_length() -> Result<(), Bo
                 assert_eq!(result.return_value, value, "{shape}");
             }
             Err(message) => {
-                assert_eq!(result.script_error.as_deref(), Some(message), "{shape}");
+                let error = without_place(result.script_error.as_deref());
+                assert_eq!(error, Some(message), "{shape}");
             }
         }
     }
     Ok(())
 }
 
-/// Templates in templates are read one after another, not each inside the one around it.
+/// The script's own text, and one that it makes, end the script when they nest too deep.
 #[tokio::test]
-async fn templates_nest_to_any_depth_without_the_stack() {
-    for (levels, message) in [
-        (90_000, "Unexpected end of input"),
-        (1_000_000, "Script exceeds maximum allowed token count"),
-    ] {
+async fn templates_that_nest_too_deep_end_the_script() {
+    for levels in [90_000, 1_000_000] {
         let open = "`${".repeat(levels);
         assert_eq!(
             run(&open).await.script_error.as_deref(),
-            Some(message),
+            Some(TOO_DEEP),
             "{levels} levels"
         );
         let made = format!("return new Function('`${{'.repeat({levels}));");
         assert_eq!(
             run(&made).await.script_error.as_deref(),
-            Some(message),
+            Some(TOO_DEEP),
             "{levels} levels, made by the script"
         );
     }
@@ -278,7 +299,7 @@ async fn a_template_ends_where_javascript_ends_it() {
         ("return `${{a: 1}`;", "Unexpected end of input"),
     ] {
         assert_eq!(
-            run(code).await.script_error.as_deref(),
+            without_place(run(code).await.script_error.as_deref()),
             Some(message),
             "{code}"
         );
@@ -332,23 +353,16 @@ async fn arrow_functions_are_still_told_from_parenthesised_expressions() {
     let bad = run("const f = (1) => 2;").await;
     assert_eq!(
         bad.script_error.as_deref(),
-        Some("Invalid destructuring assignment target")
+        Some("Invalid destructuring assignment target (line 1, column 12)")
     );
     let unclosed = run("const f = (a, b").await;
     assert!(unclosed.script_error.is_some());
 }
 
-/// A script of more than 200,000 tokens is refused before it is parsed, so
-/// the tokens a script can make the host hold stay bounded. VMRunner has no
-/// such limit; its isolate's memory bounds a script's source instead.
+/// The script's memory bounds how long it may be, and nothing else.
 #[tokio::test]
-async fn a_script_of_too_many_tokens_is_refused() {
-    let result = run(&"1;".repeat(100_001)).await;
-    assert_eq!(
-        result.script_error.as_deref(),
-        Some("Script exceeds maximum allowed token count")
-    );
-    let result = run(&format!("{}return 1;", "1;".repeat(99_990))).await;
+async fn a_script_of_a_million_statements_runs() {
+    let result = run(&format!("{}return 1;", "1;".repeat(1_000_000))).await;
     assert_eq!(result.script_error, None);
     assert_eq!(result.return_value, json!(1));
 }

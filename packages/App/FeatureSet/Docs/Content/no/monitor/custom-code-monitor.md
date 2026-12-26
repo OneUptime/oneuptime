@@ -231,6 +231,8 @@ Legg til ett filter per felt du vil sjekke; hvert filter kan ha sitt eget vilkå
 | `oneuptime.getTotpCode` | Genererer den gjeldende koden for en engangskodehemmelighet: `await oneuptime.getTotpCode("NAME")`. Se [Bruk av monitorhemmeligheter](#bruk-av-monitorhemmeligheter). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Vent inne i skriptet. En forsinkelse varer aldri lenger enn skriptets tidsavbrudd. |
 
+Selve språket er komplett: alt dagens JavaScript har, og `Intl` med alle språk og tidssoner. Med vilje utelatt er `Temporal`, `WebAssembly`, `Atomics` og moduler (`import`). `Intl.Segmenter` deler kinesiske, japanske, thailandske, laotiske, khmer- og burmesiske tekster i ord med sin egen ordbok, så et sjeldent ord kan bli delt et annet sted enn i en nettleser.
+
 ## Ting å tenke på
 
 - **Tidsavbrudd.** Et skript som kjører lenger enn 60 sekunder, stoppes, og kontrollen mislykkes med "Script execution timed out". På en selvhostet sonde endrer `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` grensen.

@@ -231,6 +231,8 @@ return {
 | `oneuptime.getTotpCode` | ワンタイムコードのシークレットの現在のコードを作ります：`await oneuptime.getTotpCode("NAME")`。[モニター シークレットを使う](#モニター-シークレットを使う) を参照してください。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | スクリプト内で待機します。待機がスクリプトのタイムアウトを超えることはありません。 |
 
+言語そのものは完全です。現在の JavaScript にあるものはすべて使え、`Intl` もすべての言語とタイムゾーンに対応しています。`Temporal`、`WebAssembly`、`Atomics`、モジュール (`import`) は意図的に省いています。`Intl.Segmenter` は、中国語、日本語、タイ語、ラオス語、クメール語、ビルマ語のテキストを独自の辞書で単語に分けるので、まれな単語はブラウザーとは違う位置で区切られることがあります。
+
 ## 考慮事項
 
 - **タイムアウト。** 60 秒を超えて実行されたスクリプトは停止され、チェックは "Script execution timed out" で失敗します。セルフホストのプローブでは、`PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` で上限を変更できます。

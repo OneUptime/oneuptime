@@ -231,6 +231,8 @@ Voeg één filter toe per veld dat u wilt controleren; elk filter kan een eigen 
 | `oneuptime.getTotpCode` | Maakt de huidige code van een geheim voor eenmalige codes: `await oneuptime.getTotpCode("NAME")`. Zie [Monitorgeheimen gebruiken](#monitorgeheimen-gebruiken). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Wachten binnen het script. Een vertraging loopt nooit voorbij de time-out van het script. |
 
+De taal zelf is volledig: alles wat het huidige JavaScript heeft, en `Intl` met alle talen en tijdzones. Met opzet weggelaten zijn `Temporal`, `WebAssembly`, `Atomics` en modules (`import`). `Intl.Segmenter` verdeelt Chinese, Japanse, Thaise, Laotiaanse, Khmer- en Birmaanse teksten in woorden met een eigen woordenboek, dus een zeldzaam woord kan op een andere plaats worden gesplitst dan in een browser.
+
 ## Om rekening mee te houden
 
 - **Time-out.** Een script dat langer dan 60 seconden loopt, wordt gestopt en de controle mislukt met "Script execution timed out". Op een zelfgehoste sonde verandert `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` de limiet.

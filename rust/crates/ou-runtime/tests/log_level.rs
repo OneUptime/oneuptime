@@ -202,6 +202,34 @@ async fn a_raise_never_logs_less_and_ends_when_told() -> TestResult {
     Ok(())
 }
 
+/// `LOG_LEVEL=DEBUG` shows what OneUptime does. What compiles the script engine writes tens of
+/// thousands of lines at the first script, so it stays quiet unless `RUST_LOG` asks for it.
+#[test]
+fn what_compiles_the_script_engine_stays_quiet_at_debug() {
+    let written = |rust_log: Option<&str>, log_level: &str| {
+        let (filter, _) = ou_runtime::log_filter(rust_log, Some(log_level));
+        let lines = Lines::default();
+        let logs = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_env_filter(filter)
+            .with_writer(lines.clone())
+            .finish();
+        tracing::subscriber::with_default(logs, || {
+            tracing::debug!(target: "ou_app::features", "what OneUptime does");
+            tracing::debug!(target: "cranelift_codegen::timing", "a step");
+            tracing::debug!(target: "regalloc2::ion", "a step");
+            tracing::debug!(target: "wasmtime_internal_cranelift::compiler", "a step");
+            tracing::warn!(target: "wasmtime::runtime", "what a person should hear of");
+        });
+        let text = lines.text();
+        ["what OneUptime does", "a step", "a person should hear"].map(|said| text.contains(said))
+    };
+    assert_eq!(written(None, "DEBUG"), [true, false, true]);
+    assert_eq!(written(None, "INFO"), [false, false, true]);
+    assert_eq!(written(None, "OFF"), [false, false, false]);
+    assert_eq!(written(Some("debug"), "INFO"), [true, true, true]);
+}
+
 /// Where the logs were not set up to follow a raise, applying one says it changed nothing.
 #[test]
 fn a_process_whose_logs_cannot_follow_a_raise_says_so() {

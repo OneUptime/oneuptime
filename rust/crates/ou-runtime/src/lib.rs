@@ -1021,6 +1021,20 @@ where
 /// The levels `LOG_LEVEL` takes, as Node's `CONFIG_LOG_LEVELS` lists them.
 const LOG_LEVELS: &str = "DEBUG, INFO, WARN, ERROR, OFF";
 
+/// What compiles the script engine. At DEBUG it tells of every step it takes for every function,
+/// tens of thousands of lines at a process's first script, among which nobody finds OneUptime's.
+const SCRIPT_COMPILER: &str = "cranelift=info,regalloc2=info,wasmtime=info";
+
+/// The `EnvFilter` directives for a level of `LOG_LEVEL`: DEBUG is asked for to see what OneUptime
+/// does, so what compiles the script engine stays at INFO. `RUST_LOG` can ask for that by name.
+pub fn directives_of_level(level: &str) -> String {
+    let level = level.to_ascii_lowercase();
+    match level.as_str() {
+        "debug" | "trace" => format!("{level},{SCRIPT_COMPILER}"),
+        _ => level,
+    }
+}
+
 /// What the logs let through: `rust_log` (`RUST_LOG`) when it is set and
 /// valid, for whoever debugs the Rust code; else `log_level` (`LOG_LEVEL`),
 /// read as Node's `readLogLevel` (Common/Server/EnvironmentConfig.ts) reads
@@ -1066,7 +1080,7 @@ pub fn log_filter_directives(
             );
         }
     };
-    (directive.to_string(), None)
+    (directives_of_level(directive), None)
 }
 
 #[cfg(test)]

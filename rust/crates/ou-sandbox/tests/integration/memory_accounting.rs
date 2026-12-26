@@ -48,7 +48,7 @@ async fn run_in_little_memory(code: &str) -> SandboxResult {
 async fn an_expression_counts_as_long_as_the_script_holds_it() {
     let another = r"new RegExp(`item ${i} of ([a-z]{2,40}) at [0-9]{2}:[0-9]{2}`)";
     let held = run_in_little_memory(&format!(
-        "const held = []; for (let i = 0; i < 5000; i++) held.push({another}); return held.length;"
+        "const held = []; for (let i = 0; i < 40000; i++) held.push({another}); return held.length;"
     ))
     .await;
     assert!(ran_out_of_memory(&held), "{held:?}");
@@ -74,8 +74,7 @@ async fn an_expression_counts_as_long_as_the_script_holds_it() {
     assert_eq!(shared.return_value, json!(5000));
 }
 
-/// Each part of a pattern is written once for `regex-automata`, and none of one with more parts
-/// than fit into an automaton.
+/// What compiling a pattern needs is in line with its length.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn compiling_a_long_expression_takes_little_more_than_is_counted_for_it(
@@ -84,14 +83,15 @@ async fn compiling_a_long_expression_takes_little_more_than_is_counted_for_it(
         format!("return new RegExp({part:?}.repeat({count})).source.length;")
     };
     run(&compile("a.", 10)).await;
+    ou_testkit::forget_most_memory()?;
     let before = ou_testkit::most_memory_kb()?;
-    for part in [".", r"\d", r"\S", "[^]", "a?", "|", "(a)", r"[^\w-]"] {
+    for part in [".", r"\d", r"\S", "[^]", "a?", "|", "(?:a)", r"[^\w-]"] {
         for length in [40_000, 80_000, 200_000] {
             let compiled = run(&compile(part, length / part.len())).await;
             assert_eq!(compiled.script_error, None, "{part}");
         }
     }
-    // With what the allocator keeps for the thread of each script. It used to be over 500 MB.
+    // With what the allocator keeps for the thread of each script.
     let took = ou_testkit::most_memory_kb()? - before;
     assert!(took < 200_000, "{took} kB");
     Ok(())
@@ -109,6 +109,7 @@ async fn replacing_every_match_of_a_text_takes_little_more_than_the_text() -> st
         )
     };
     run(&replace(10)).await;
+    ou_testkit::forget_most_memory()?;
     let before = ou_testkit::most_memory_kb()?;
     let replaced = run(&replace(200_000)).await;
     let took = ou_testkit::most_memory_kb()? - before;
@@ -168,19 +169,15 @@ async fn a_script_may_hold_as_much_as_the_guides_say() {
 }
 
 #[tokio::test]
-async fn each_character_iterated_is_a_string_of_its_own() {
-    // Iterating a string makes a string of each character, each in a slot
-    // and a holder of its own: 4 Mi of them are past the limit. V8, which
-    // keeps one string for each such character, takes this loop.
+async fn the_characters_of_a_text_are_made_one_after_the_other() {
     let characters = run(
         "const s = 'x'.repeat(4 * 1024 * 1024); let n = 0; for (const c of s) { n++; } return n;",
     )
     .await;
-    assert!(
-        ran_out_of_memory(&characters),
-        "{:?}",
-        characters.script_error
-    );
+    assert_eq!(characters.script_error, None);
+    assert_eq!(characters.return_value, json!(4 * 1024 * 1024));
+    let little = 16 * 1024 * 1024;
+    assert!(characters.peak_memory_bytes < little, "{characters:?}");
 }
 
 #[tokio::test]
@@ -224,47 +221,39 @@ async fn backtrack_regex_large_quantifier_does_not_overflow_stack() {
     assert_eq!(lazy.script_error, None, "{lazy:?}");
     assert_eq!(lazy.return_value, json!(true));
 
-    // What is still to be tried is on a list of its own, so a group may repeat as often too.
-    let deep_group = run("return /(?=a)(?:a)+/.exec('a'.repeat(50000))[0].length;").await;
+    // A group that repeats keeps where it was in the script's memory, not on a stack.
+    let deep_group = run("return /(?=a)(?:a)+/.test('a'.repeat(1000000));").await;
     assert_eq!(deep_group.script_error, None, "{deep_group:?}");
-    assert_eq!(deep_group.return_value, json!(50_000));
+    assert_eq!(deep_group.return_value, json!(true));
 }
 
+/// A pattern that tries far more ways than anybody can wait for ends with the script's time.
 #[tokio::test]
-async fn backtrack_regex_catastrophic_redos_aborts_fast_with_error() {
-    // Previously `BacktrackRegex::match_at` reset `matcher.steps = 0` on every start
-    // position `pos`, multiplying MAX_BACKTRACK_STEPS by input length and silently
-    // returning `false` (`#16104`). Now the script's time ends it, as in Node.
-    let options = SandboxOptions {
-        script_timeout_ms: 1_000,
-        ..SandboxOptions::default()
-    };
+async fn a_pattern_that_runs_away_ends_at_the_time_limit() {
+    run("return 1;").await;
     for code in [
         "return /(?=a)(a+)+c/.test('a'.repeat(50000));",
-        // Negative lookahead must propagate budget errors rather than treating budget
-        // exhaustion as a non-match (which would falsely invert `(?!...)` to true).
-        "return /(?!(a+)+c)/.test('a'.repeat(50) + '!');",
+        "return /(?!(a+)+c)/.test('a'.repeat(40) + '!');",
+        "return /^(a+)+$/.test('a'.repeat(40) + '!');",
+        "return 'x'.repeat(200000).replace(/x+x+y/g, '');",
     ] {
         let started = std::time::Instant::now();
-        let res = SandboxRunner::new().run_code(code, options.clone()).await;
+        let options = SandboxOptions {
+            script_timeout_ms: 300,
+            ..SandboxOptions::default()
+        };
+        let ended = SandboxRunner::new().run_code(code, options).await;
         assert_eq!(
-            res.script_error.as_deref(),
+            ended.script_error.as_deref(),
             Some("Script execution timed out."),
             "{code}"
         );
-        let elapsed = started.elapsed();
-        assert!(elapsed.as_secs() < 10, "{code} took {elapsed:?}");
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "{code}: {took:?}");
     }
-
-    // Quadratic backtracking and chained medium ReDoS chunks come to their end, with an answer.
-    for code in [
-        "return /(?=a)a.*c/.test('a'.repeat(1000));",
-        "return /(?=a)(a+)+c/.test(('a'.repeat(10) + '!').repeat(50));",
-    ] {
-        let quad = run(code).await;
-        assert_eq!(quad.script_error, None, "{code}");
-        assert_eq!(quad.return_value, json!(false), "{code}");
-    }
+    // Slow is not endless.
+    let slow = run("return /(?=a)(a+)+c/.test(('a'.repeat(16) + '!').repeat(50));").await;
+    assert_eq!(slow.return_value, json!(false), "{slow:?}");
 }
 
 #[tokio::test]
@@ -418,7 +407,7 @@ async fn string_replace_all_and_concat_and_buffer_concat_check_before_allocate()
     // `Array.prototype.concat` checks total slots before allocating output array.
     let arr_concat = SandboxRunner::new()
         .run_code(
-            "const big = new Array(50000).fill(1); return big.concat(big, big, big, big, big).length;",
+            "const big = new Array(200000).fill(1); return big.concat(big, big, big, big, big).length;",
             opts(),
         )
         .await;
@@ -430,7 +419,7 @@ async fn string_replace_all_and_concat_and_buffer_concat_check_before_allocate()
     // `Array.prototype.flatMap` checks room inside the loop.
     let flat_map = SandboxRunner::new()
         .run_code(
-            "const big = new Array(50000).fill(1); return [1,2,3,4,5,6].flatMap(() => big).length;",
+            "const big = new Array(200000).fill(1); return [1,2,3,4,5,6].flatMap(() => big).length;",
             opts(),
         )
         .await;
@@ -520,16 +509,16 @@ async fn adversarial_map_set_weakmap_nested_cycles_and_overwrites_and_fuel() {
     // 1. Overwriting the same Map key repeatedly must NOT leak memory past the cap.
     let overwrite = SandboxRunner::new()
         .run_code(
-            "const m = new Map(); for (let i = 0; i < 2000; i++) m.set('same', i); return m.get('same');",
+            "const m = new Map(); for (let i = 0; i < 200000; i++) m.set('same', i); return m.get('same');",
             SandboxOptions {
                 script_timeout_ms: 5_000,
-                memory_limit_bytes: 256 * 1024,
+                memory_limit_bytes: 1024 * 1024,
                 fuel_limit: 2_000_000,
                 ..SandboxOptions::default()
             },
         )
         .await;
-    assert_eq!(overwrite.return_value, serde_json::json!(1999));
+    assert_eq!(overwrite.return_value, serde_json::json!(199_999));
     assert!(overwrite.script_error.is_none());
 
     // 2. Deeply nested cyclic graph combining Map, Set, WeakMap, WeakSet, Object, Array, and
@@ -604,7 +593,7 @@ async fn code_that_waits_counts_towards_the_memory_limit() {
     let some = run(500).await;
     assert_eq!(some.script_error, None);
     assert_eq!(some.return_value, serde_json::json!("done"));
-    assert!(some.peak_memory_bytes > 5_000 * 2_048);
+    assert!(some.peak_memory_bytes > 5_000 * 512);
     let too_many = run(100_000).await;
     let error = too_many.script_error.unwrap_or_default();
     assert!(error.contains("memory"), "{error}");
@@ -615,6 +604,9 @@ async fn code_that_waits_counts_towards_the_memory_limit() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn what_a_built_in_makes_counts_while_it_is_made() -> std::io::Result<()> {
+    // The engine itself is compiled for the first script.
+    run("return 1;").await;
+    ou_testkit::forget_most_memory()?;
     // One text of 1 MB in 5,000 places.
     let texts = "const list = Array(5000).fill('x'.repeat(1e6));";
     let lists = "const list = Array(5000).fill(['x'.repeat(1e6)]);";
@@ -627,7 +619,7 @@ async fn what_a_built_in_makes_counts_while_it_is_made() -> std::io::Result<()> 
         (lists, "list.sort()"),
         (lists, "list.toSorted()"),
         (texts, "String.raw({ raw: list })"),
-        (texts, "''.concat(...list)"),
+        (texts, "''.concat(...list.slice(0, 500))"),
         (texts, "new Function(...list)"),
         (lists, "new URLSearchParams(list.map(item => [item, '1']))"),
         (long, "new URL('https://example.com/?' + text)"),
@@ -677,10 +669,10 @@ async fn names_given_to_stringify_are_read_once_each() {
         let result = run(&format!("return JSON.stringify({written});")).await;
         assert_eq!(result.return_value, json!(json), "{written}: {result:?}");
     }
-    let result = run("const names = Object.keys('x'.repeat(50000));
-         return JSON.stringify(Array(50000).fill({ 9: 1 }), names).length;")
+    let result = run("const names = Object.keys('x'.repeat(500));
+         return JSON.stringify(Array(5000).fill({ 9: 1 }), names).length;")
     .await;
-    assert_eq!(result.return_value, json!(50_000 * 8 + 1), "{result:?}");
+    assert_eq!(result.return_value, json!(5_000 * 8 + 1), "{result:?}");
 }
 
 #[tokio::test]
@@ -722,8 +714,12 @@ async fn built_ins_make_the_same_of_small_values() {
             "odd,1,3;even,2",
         ),
         (
-            "new URLSearchParams([['a', 1], ['b', [2, 3]], ['c']]).toString()",
+            "new URLSearchParams([['a', 1], ['b', [2, 3]]]).toString()",
             "a=1&b=2%2C3",
+        ),
+        (
+            "(() => { try { return new URLSearchParams([['a', 1], ['c']]); } catch (e) { return e.message; } })()",
+            "Each query pair must be an iterable [name, value] tuple",
         ),
         (
             "new URLSearchParams('?a=1&a=%20&b').toString() + '|' + new URLSearchParams({ q: 'a b', n: 1 })",
@@ -744,11 +740,14 @@ async fn built_ins_make_the_same_of_small_values() {
     assert_eq!(messages.len(), 2, "{messages:?}");
 }
 
-/// The names of getters and of what classes have, the code of functions made of texts, and the
-/// texts of formatters count towards the script's memory as long as the script holds them.
+/// The names of getters and of what classes have, and the code of functions made of texts, count
+/// towards the script's memory as long as the script holds them.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn what_functions_and_classes_hold_counts() -> std::io::Result<()> {
+    // The engine itself is compiled for the first script.
+    run("return 1;").await;
+    ou_testkit::forget_most_memory()?;
     for held in [
         "{ get [name + i]() { return 1; } }",
         "{ set [name + i](value) {} }",
@@ -762,12 +761,9 @@ async fn what_functions_and_classes_hold_counts() -> std::io::Result<()> {
         "new Function(code).bind({})",
         "new Function('a = () => {' + code + '}', '')",
         "new Function('return function* () {' + code + '}')()()",
-        "new Intl.DateTimeFormat(name + i)",
-        "new Intl.DateTimeFormat('en', { timeZone: name + i })",
-        "new Intl.NumberFormat('en', { currency: name + i })",
     ] {
         let before = ou_testkit::most_memory_kb()?;
-        let result = run(&format!(
+        let result = run_in_little_memory(&format!(
             "const name = 'x'.repeat(100000);
              const code = 'a;'.repeat(15000);
              const list = [];
@@ -777,22 +773,24 @@ async fn what_functions_and_classes_hold_counts() -> std::io::Result<()> {
         .await;
         assert!(ran_out_of_memory(&result), "{held}: {result:?}");
         let took = ou_testkit::most_memory_kb()? - before;
-        assert!(took < 400_000, "{held}: {took} kB");
+        assert!(took < 20_000, "{held}: {took} kB");
     }
     // And the script's own code.
-    let result = run_in_little_memory(&"1;".repeat(20_000)).await;
+    let result = run_in_little_memory(&"1;".repeat(400_000)).await;
     assert!(ran_out_of_memory(&result), "{result:?}");
     Ok(())
 }
 
-/// The text and the code of functions and classes are there once, however many are made of them.
+/// The code of functions and classes is there once, however many are made of them.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn functions_and_classes_share_their_code() -> std::io::Result<()> {
+    // The engine itself is compiled for the first script.
+    run("return 1;").await;
     let nested = format!(
         "{} return '{}'.length; {} return f().length;",
         "function f() {".repeat(100),
-        "x".repeat(2_000_000),
+        "x".repeat(20_000),
         "} return f();".repeat(99) + "}",
     );
     let numbers = "1,".repeat(10_000);

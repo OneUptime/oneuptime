@@ -212,7 +212,7 @@ async fn array_methods_full_edge_cases() {
     assert_eq!(v["shifted"], json!(1));
     assert_eq!(v["unLen"], json!(4));
     assert_eq!(v["rev"], json!([3, 2, 1]));
-    assert_eq!(v["spNeg"], json!([3, 4]));
+    assert_eq!(v["spNeg"], json!([]));
     assert_eq!(v["sorted"], json!([1, 2, 3]));
     assert_eq!(v["withErr"], json!("RangeError"));
     assert_eq!(v["cw"], json!([4, 5, 3, 4, 5]));
@@ -371,7 +371,8 @@ async fn classes_super_constructors_properties_instanceof_loops_and_destructurin
         Base.s = 3;
         const c = new Child("bob");
         const me = new MyErr("oops", { cause: "why" });
-        const nb = new NullBase();
+        let nullBaseErr = "";
+        try { new NullBase(); } catch (e) { nullBaseErr = e.message; }
 
         // Function constructor (`new Foo()`), returning object vs primitive, class-without-new TypeError
         function Pair(a, b) { this.sum = a + b; }
@@ -514,7 +515,7 @@ async fn classes_super_constructors_properties_instanceof_loops_and_destructurin
         return {
             cName: c.name, cComp: c.computed, superGreet: Child.greetChild(),
             superLabel: c.readSuperLabel(), meInfo: [me.name, me.message, me.cause],
-            nbProto: Object.getPrototypeOf(nb),
+            nullBaseErr,
             p1Sum: p1.sum, p2Custom: p2.custom, ctorErrCount: ctorErrs.length,
             wmVal: wmInit.get(kObj), wsHas: wsInit.has(kObj),
             reFlags: [reClone.flags, reEmpty.flags], dateStrLen: dateStr.length > 0, objCoerce,
@@ -525,6 +526,10 @@ async fn classes_super_constructors_properties_instanceof_loops_and_destructurin
         "#,
     )
     .await;
+    assert_eq!(
+        v["nullBaseErr"],
+        json!("Super constructor null of NullBase is not a constructor")
+    );
     assert_eq!(v["cName"], json!("bob"));
     assert_eq!(v["cComp"], json!(42));
     assert_eq!(v["superGreet"], json!("base+child"));

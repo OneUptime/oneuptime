@@ -8,6 +8,7 @@ pub mod error;
 pub mod host;
 pub mod http_bridge;
 pub mod js;
+mod script;
 mod shared_memory;
 
 pub use crypto_host::{
@@ -48,8 +49,9 @@ pub const MIN_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 /// The memory a script has unless its caller says otherwise (`128 MiB`).
 pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = MAX_MEMORY_LIMIT_BYTES;
-/// Default instruction/step fuel ceiling (`100,000,000` operations, #13959).
-pub const DEFAULT_FUEL_LIMIT: u64 = 100_000_000;
+/// How many steps a script may take unless its caller says otherwise: any number. Its time limit ends
+/// it, as in Node.js.
+pub const DEFAULT_FUEL_LIMIT: u64 = u64::MAX;
 
 /// Per-invocation options configuring timeouts, budgets, and host capabilities.
 #[derive(Debug, Clone)]
@@ -60,7 +62,8 @@ pub struct SandboxOptions {
     pub script_timeout_ms: u64,
     /// Optional remaining workflow budget in milliseconds (`min(script, remaining)` applies).
     pub remaining_workflow_ms: Option<u64>,
-    /// Maximum interpreter instruction/step fuel budget (`u64::MAX`: none).
+    /// How many steps the script may take (`u64::MAX`: any number): a call is one, a turn of a loop
+    /// one or two.
     pub fuel_limit: u64,
     /// Per-invocation heap memory ceiling in bytes: `128 MiB` for a
     /// workflow's, a monitor's and a Runner's script alike (ADR-004).
@@ -181,14 +184,10 @@ pub struct SandboxResult {
     pub waited_ms: u64,
 }
 
-/// Pluggable execution driver boundary (ADR-004 escape hatch).
-///
-/// The default implementation is [`BoundedJsDriver`]; a QuickJS-in-WASM (`wasmtime`)
-/// driver implements the exact same trait with identical [`SandboxOptions`] and
-/// [`SandboxResult`] contracts.
+/// What runs scripts (ADR-004). [`QuickJsDriver`] does.
 #[async_trait]
 pub trait ScriptEngineDriver: Send + Sync + Debug {
-    /// Short identifier of the underlying engine (e.g., `"bounded-js"`, `"quickjs-wasm"`).
+    /// Short identifier of the underlying engine (`"quickjs-wasm"`).
     fn engine_name(&self) -> &'static str;
 
     /// Executes `code` under `options`, returning a [`SandboxResult`] or hard engine error.
@@ -199,14 +198,14 @@ pub trait ScriptEngineDriver: Send + Sync + Debug {
     ) -> Result<SandboxResult, SandboxError>;
 }
 
-/// Built-in zero-unsafe bounded ECMAScript interpreter driver.
+/// Runs scripts in QuickJS, compiled to WebAssembly (`ou-js-engine`).
 #[derive(Debug, Default, Clone, Copy)]
-pub struct BoundedJsDriver;
+pub struct QuickJsDriver;
 
 #[async_trait]
-impl ScriptEngineDriver for BoundedJsDriver {
+impl ScriptEngineDriver for QuickJsDriver {
     fn engine_name(&self) -> &'static str {
-        "bounded-js"
+        "quickjs-wasm"
     }
 
     async fn execute(
@@ -215,6 +214,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
         options: SandboxOptions,
     ) -> Result<SandboxResult, SandboxError> {
         let timeout_ms = options.effective_timeout_ms()?;
+        let engine = script::engine().await?;
         let share = Share::new(
             options.project_id.unwrap_or_default(),
             options.remaining_workflow_ms.map(Duration::from_millis),
@@ -235,7 +235,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
             options.totp_provider,
         );
         let host = Arc::new(host.with_share(share));
-        let exec_res = js::execute_js(code, &options.args, Arc::clone(&host)).await;
+        let exec_res = script::execute(engine, code, &options.args, Arc::clone(&host)).await;
         let elapsed_ms = host.elapsed().as_millis() as u64;
         let waited_ms = host.memory.waited().as_millis() as u64;
         let log_messages = host.logs.lock().messages();
@@ -287,14 +287,14 @@ impl Default for SandboxRunner {
 }
 
 impl SandboxRunner {
-    /// Creates a runner using the built-in zero-unsafe [`BoundedJsDriver`].
+    /// Creates a runner that uses [`QuickJsDriver`].
     pub fn new() -> Self {
         Self {
-            driver: Arc::new(BoundedJsDriver),
+            driver: Arc::new(QuickJsDriver),
         }
     }
 
-    /// Creates a runner backed by a custom [`ScriptEngineDriver`] (e.g., QuickJS-in-WASM).
+    /// Creates a runner backed by a custom [`ScriptEngineDriver`].
     pub fn with_driver(driver: Arc<dyn ScriptEngineDriver>) -> Self {
         Self { driver }
     }

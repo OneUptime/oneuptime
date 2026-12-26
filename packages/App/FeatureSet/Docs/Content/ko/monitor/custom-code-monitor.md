@@ -231,6 +231,8 @@ return {
 | `oneuptime.getTotpCode` | 일회용 코드 시크릿의 현재 코드를 만듭니다: `await oneuptime.getTotpCode("NAME")`. [모니터 시크릿 사용](#모니터-시크릿-사용)을 참고하세요. |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | 스크립트 안에서 기다립니다. 지연이 스크립트의 타임아웃을 넘는 일은 없습니다. |
 
+언어 자체는 완전합니다. 현재 JavaScript에 있는 모든 것을 쓸 수 있고, `Intl`은 모든 언어와 시간대를 지원합니다. `Temporal`, `WebAssembly`, `Atomics`와 모듈(`import`)은 의도적으로 뺐습니다. `Intl.Segmenter`는 중국어, 일본어, 태국어, 라오어, 크메르어, 버마어 텍스트를 자체 사전으로 단어로 나누므로, 드문 단어는 브라우저와 다른 위치에서 나뉠 수 있습니다.
+
 ## 고려 사항
 
 - **타임아웃.** 60초보다 오래 실행되는 스크립트는 중지되고, 검사는 "Script execution timed out" 으로 실패합니다. 자체 호스팅 프로브에서는 `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` 로 제한을 바꿀 수 있습니다.

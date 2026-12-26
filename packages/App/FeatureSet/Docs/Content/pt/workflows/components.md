@@ -295,7 +295,7 @@ return {
 
 Um bloco seguinte lê o título curto como `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-O código roda em uma sandbox com `args`, `console.log` (gravado no log da execução), `axios` para requisições HTTP, `crypto` e `sleep`. Ele não tem sistema de arquivos nem processo, e as requisições dele seguem as mesmas regras de endereço do bloco API. Ele tem 5 segundos por padrão; uma instalação self-hosted muda isso com `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+O código roda em uma sandbox com `args`, `console.log` (gravado no log da execução), `axios` para requisições HTTP, `crypto` e `sleep`. Ele não tem sistema de arquivos nem processo, e as requisições dele seguem as mesmas regras de endereço do bloco API. Ele tem 5 segundos por padrão; uma instalação self-hosted muda isso com `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. A linguagem em si é completa, exceto pelo [que ficou de fora de propósito](/docs/monitor/custom-code-monitor#módulos-disponíveis-no-script).
 
 **Sucesso** dispara com o **Valor** devolvido, e **Erro** quando o código lança um erro ou estoura o tempo, com a mensagem em **Erro**. Para scripts mais pesados, use um [Runbook](/docs/runbooks/index).
 

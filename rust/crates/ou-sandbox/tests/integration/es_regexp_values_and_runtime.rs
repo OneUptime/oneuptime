@@ -170,8 +170,8 @@ async fn typed_arrays_all_eleven_kinds_values_and_object_protocols() {
         const u32 = new Uint32Array(2); u32[0] = 0; u32[1] = 4000000000;
         const f32 = new Float32Array(2); f32[0] = 1.5; f32[1] = -2.5;
         const f64 = new Float64Array(2); f64[0] = 3.14159; f64[1] = -0.25;
-        const bi64 = new BigInt64Array(2); bi64[0] = -1234567890123n; bi64[1] = 42;
-        const bu64 = new BigUint64Array(2); bu64[0] = 1234567890123n; bu64[1] = 99;
+        const bi64 = new BigInt64Array(2); bi64[0] = -1234567890123n; bi64[1] = 42n;
+        const bu64 = new BigUint64Array(2); bu64[0] = 1234567890123n; bu64[1] = 99n;
         // Out-of-bounds read & non-numeric key write on TypedArray
         const taOob = [i8[99] === undefined, i8["length"], (i8["nonIndex"] = 1)];
 
@@ -415,7 +415,7 @@ async fn parser_and_syntax_edge_cases() {
         "const [a = ] = [1];",
         "const { a: } = {};",
         "1 ++ 2",
-        "async => 1",
+        "async (1) => 1",
         "new (1",
     ] {
         let res = eval_js(bad).await;
@@ -581,16 +581,10 @@ async fn final_edge_cases_across_members_values_expressions_and_backtracker() {
     assert_eq!(v["serialized"]["px"], json!({ "ok": 1 }));
     assert_eq!(v["serialized"]["badDate"], json!(null));
 
-    // Returning a BigInt from script hits to_json BigInt error branch.
+    // A BigInt has no JSON: nothing is returned, as from Node's sandbox.
     let big_res = eval_js("return 123n;").await;
-    assert!(
-        big_res
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("BigInt")),
-        "expected BigInt serialization error, got {:?}",
-        big_res.script_error
-    );
+    assert_eq!(big_res.script_error, None);
+    assert!(!big_res.has_return_value, "{big_res:?}");
 
     // Promise.race with failing async HTTP bridge exercises rejected HTTP deferred op path.
     let race_res = SandboxRunner::new()

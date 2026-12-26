@@ -28,6 +28,12 @@ Two security-critical boundaries in OneUptime require specialized runtime isolat
      - **Memory cap:** a hard limit of 128 MB per invocation, as Node's `isolated-vm` had and as the guides to monitors and runbooks say, with zero shared heap across tenants.
      - **Network isolation:** zero direct WASI socket access; outbound HTTP is exposed strictly through a host callback routed through `ou-http-kit` (SSRF-guarded, DNS-pinned, redirect-blocked, response-capped) matching `VMHttpBridge.ts`.
      - **Zero filesystem / env / process access:** pure compute + explicitly bridged OneUptime helper APIs (`console.log` capture, `axios`/`http` bridge, `crypto` helpers).
+   - How it is built (`ou-js-engine`):
+     - `engine/build.sh` compiles QuickJS-ng at a pinned commit, `engine/quickjs.patch` and `engine/c/` with a pinned `wasi-sdk` into `engine/engine.wasm`, which is checked in, so nobody else needs a C compiler. CI builds it again whenever it changes and compares the two byte by byte.
+     - The patch and `engine/c/` give errors V8's words with the names of the script, and make everything that nests too deep an error the script can catch.
+     - `wasmtime`'s epoch interruption ends a script when its time is over, wherever it is. The engine counts its own steps as fuel, for a caller that wants a limit on them; the default is the time alone.
+     - What the engine asks of the host (time zones and languages, `axios`, `crypto`, timers, the log) goes through one function with bytes in and bytes out.
+     - `Temporal`, `WebAssembly`, `Atomics` and modules are left out on purpose.
 
 ## Consequences
 

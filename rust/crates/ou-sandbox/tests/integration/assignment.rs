@@ -91,15 +91,15 @@ async fn assigning_where_nothing_can_be_kept_fails_as_in_node() {
         // These do not compile.
         (
             "let a = 1; (a + 1) = 2;",
-            "Invalid left-hand side in assignment",
+            "Invalid left-hand side in assignment (line 1, column 20)",
         ),
         (
             "console.log('ran'); 1++;",
-            "Invalid left-hand side expression in postfix operation",
+            "Invalid left-hand side expression in postfix operation (line 1, column 22)",
         ),
         (
             "++1;",
-            "Invalid left-hand side expression in prefix operation",
+            "Invalid left-hand side expression in prefix operation (line 1, column 3)",
         ),
     ] {
         let result = run(code).await;
@@ -129,8 +129,7 @@ async fn an_optional_call_of_a_missing_method_is_undefined() {
 
 /// Array indices stop at 2^32 - 2: a larger integer key names an ordinary
 /// property, kept on the array without altering `length` or JSON array
-/// elements (matching Node / V8). A key at the very top of the machine's
-/// integers used to stop the interpreter's thread.
+/// elements (matching Node / V8). Only the elements a script sets take memory.
 #[tokio::test]
 async fn an_integer_key_past_the_array_indices_names_a_property() {
     for (code, expected) in [
@@ -146,22 +145,13 @@ async fn an_integer_key_past_the_array_indices_names_a_property() {
             "const a = []; a['4294967295'] = 1; return [a.length, a, a['4294967295']];",
             json!([0, [], 1]),
         ),
+        (
+            "const a = []; a['4294967294'] = 1; return [a.length, Object.keys(a)];",
+            json!([4_294_967_295_u32, ["4294967294"]]),
+        ),
     ] {
         let result = run(code).await;
         assert_eq!(result.script_error, None, "{code}");
         assert_eq!(result.return_value, expected, "{code}");
     }
-
-    // The last index is an index. Arrays here are dense, so it asks for an
-    // array 2^32 - 1 long and the script is refused before anything is
-    // allocated, where Node's sparse array answers 4294967295.
-    let result = run("const a = []; a['4294967294'] = 1; return a.length;").await;
-    assert!(
-        result
-            .script_error
-            .as_deref()
-            .is_some_and(|error| error.starts_with("Script memory limit exceeded")),
-        "{:?}",
-        result.script_error
-    );
 }

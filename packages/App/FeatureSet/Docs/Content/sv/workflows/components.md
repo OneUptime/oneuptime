@@ -295,7 +295,7 @@ return {
 
 Ett senare block läser den korta titeln som `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Koden körs i en sandlåda med `args`, `console.log` (skrivs till körningens logg), `axios` för HTTP-förfrågningar, `crypto` och `sleep`. Den har inget filsystem och ingen process, och dess förfrågningar följer samma adressregler som API-blocket. Den har 5 sekunder som standard; en självhostad installation ändrar det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Koden körs i en sandlåda med `args`, `console.log` (skrivs till körningens logg), `axios` för HTTP-förfrågningar, `crypto` och `sleep`. Den har inget filsystem och ingen process, och dess förfrågningar följer samma adressregler som API-blocket. Den har 5 sekunder som standard; en självhostad installation ändrar det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Själva språket är komplett, bortsett från [det som är utelämnat med avsikt](/docs/monitor/custom-code-monitor#moduler-som-är-tillgängliga-i-skriptet).
 
 **Framgång** aktiveras med det returnerade **Värde**, och **Fel** när koden kastar ett fel eller får slut på tid, med meddelandet i **Fel**. För tyngre skript använder du i stället en [Runbook](/docs/runbooks/index).
 

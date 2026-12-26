@@ -260,7 +260,7 @@ async fn parse_reads_values_as_v8_does() {
 }
 
 #[tokio::test]
-async fn parse_reads_values_nested_as_deep_as_a_variable_holds() {
+async fn parse_reads_values_that_nest_deep() {
     let code = |depth: usize| {
         format!(
             "const v = JSON.parse('['.repeat({depth}) + ']'.repeat({depth}));
@@ -269,19 +269,11 @@ async fn parse_reads_values_nested_as_deep_as_a_variable_holds() {
              return d;"
         )
     };
-    // serde_json stopped at 128 levels; V8 reads any depth, and a variable
-    // here holds 1,000.
-    for depth in [200, 1_000] {
+    for depth in [200, 1_001, 5_000] {
         let result = run(&code(depth)).await;
         assert_eq!(result.script_error, None, "{result:?}");
         assert_eq!(result.return_value, json!(depth));
     }
-    let result = run(&code(1_001)).await;
-    assert_eq!(
-        result.script_error.as_deref(),
-        Some("Value nesting exceeds the maximum depth (1000)"),
-        "{result:?}"
-    );
 }
 
 #[tokio::test]
