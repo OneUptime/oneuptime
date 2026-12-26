@@ -51,7 +51,6 @@ pub(super) use serde_json::{json, Map, Value};
 pub(super) use sha2::{Digest, Sha256};
 pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::collections::{HashMap, HashSet};
-pub(super) use std::net::IpAddr;
 use std::sync::Arc;
 pub(super) use tracing::warn;
 pub(super) use uuid::Uuid;
