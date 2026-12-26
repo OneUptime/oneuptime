@@ -1123,8 +1123,8 @@ async fn write_monitor_of_change(
 }
 
 /// Links a monitor to a template (`MonitorTemplateService.linkMonitorOnce`). With the template's
-/// settings it takes its steps, its interval and its probe agreement, and nothing else: labels,
-/// custom fields, name, description and owners stay the monitor's own.
+/// settings it takes its steps, its interval and its probe agreement, an empty one too, and nothing
+/// else: labels, custom fields, name, description and owners stay the monitor's own.
 async fn apply_link_template_to_monitor(
     deps: &ExecutorDeps,
     actor: &TemplateChangeActor,
@@ -1175,9 +1175,11 @@ async fn apply_link_template_to_monitor(
         if let Some(interval) = &tpl.monitoring_interval {
             patch.insert("monitoringInterval".to_string(), json!(interval));
         }
-        if let Some(agreement) = tpl.minimum_probe_agreement {
-            patch.insert("minimumProbeAgreement".to_string(), json!(agreement));
-        }
+        // An empty one says that all probes must agree.
+        patch.insert(
+            "minimumProbeAgreement".to_string(),
+            json!(tpl.minimum_probe_agreement),
+        );
     }
     let because = if is_linked_already {
         CriteriaReplacedBecause::SyncedFromTemplate

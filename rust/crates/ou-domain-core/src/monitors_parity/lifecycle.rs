@@ -64,8 +64,10 @@ pub fn build_monitor_steps_for_template_sync(
     Ok(merged)
 }
 
-/// What `fields` of `template` write to `monitor`: only what the template says. The step fields that
-/// it keeps out of a sync stay the monitor's, as do its own device or address, and what somebody
+/// What `fields` of `template` write to `monitor`: only what the template says. An empty probe
+/// agreement says that all probes must agree, and no labels say that it has none, so both are
+/// written; without steps or an interval the monitor keeps its own. The step fields that the template
+/// keeps out of a sync stay the monitor's, as do its own device or address, and what somebody
 /// typed into a custom field that the template gives no default (`MonitorTemplateService`'s
 /// `buildUpdateData`, `buildMonitorStepsUpdate` and `buildCustomFieldsUpdate`).
 pub fn template_fields_patch(
@@ -95,10 +97,8 @@ pub fn template_fields_patch(
                 None => None,
             },
             "monitoringInterval" => template.monitoring_interval.clone().map(Value::from),
-            "minimumProbeAgreement" => template.minimum_probe_agreement.map(Value::from),
-            "labels" => {
-                (!template.label_ids.is_empty()).then(|| Value::from(template.label_ids.clone()))
-            }
+            "minimumProbeAgreement" => Some(json!(template.minimum_probe_agreement)),
+            "labels" => Some(json!(template.label_ids)),
             "customFields" => {
                 if has_template_custom_field_defaults(template.custom_fields.as_ref()) {
                     overlay_template_custom_fields(
@@ -1041,6 +1041,20 @@ mod tests {
         assert_eq!(mon.monitoring_interval.as_deref(), Some("*/5 * * * *"));
         assert_eq!(mon.minimum_probe_agreement, Some(2));
         assert_eq!(mon.label_ids, vec!["lbl-1"]);
+
+        // All probes must agree, and no labels: a monitor gets that too. It keeps its interval.
+        let empty = MonitorTemplateRecord {
+            monitoring_interval: None,
+            minimum_probe_agreement: None,
+            label_ids: Vec::new(),
+            ..tpl.clone()
+        };
+        let fields = ["monitoringInterval", "minimumProbeAgreement", "labels"];
+        let fields = fields.map(str::to_string);
+        assert!(apply_template_fields_to_monitor(&empty, &mut mon, &fields).is_ok());
+        assert_eq!(mon.monitoring_interval.as_deref(), Some("*/5 * * * *"));
+        assert_eq!(mon.minimum_probe_agreement, None);
+        assert_eq!(mon.label_ids, Vec::<String>::new());
 
         // parse_template_change_settings: link, unlink + delete, errors
         let link_ok = parse_template_change_settings(
