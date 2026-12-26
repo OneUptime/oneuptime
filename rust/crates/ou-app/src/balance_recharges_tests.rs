@@ -10,7 +10,8 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_billing::MarketplaceBalanceType::{Ai, SmsOrCall};
 use ou_db_pg::InteractionProps;
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, ChannelGateOutcome, PaidMessagingChannel,
+    check_project_channel_gate_with_notice, ChannelGateOutcome, MessageForProject,
+    PaidMessagingChannel,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -114,9 +115,13 @@ async fn a_balance_is_recharged_for_whoever_asks(
     let sms = check_project_channel_gate_with_notice(
         &server.pool,
         project,
-        PaidMessagingChannel::Sms,
-        5,
-        true,
+        &MessageForProject {
+            channel: PaidMessagingChannel::Sms,
+            cost_cents: 5,
+            should_charge: true,
+            to: "+14155550100",
+            said: None,
+        },
         None,
         "https://oneuptime.example.com",
     )

@@ -10,6 +10,7 @@ use ou_notifications::installation_brand;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
+use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, deduct_project_messaging_balance, project_name,
     ChannelGateOutcome, PaidMessagingChannel,
@@ -151,10 +152,15 @@ impl ChannelDispatcher {
         let cost_cents = self.costs.sms_cost_cents(to_number, sms_text);
         let should_charge = self.billing_enabled && own.is_err();
 
-        let channel = PaidMessagingChannel::Sms;
-        if let Some((log_status, not_sent)) = self
-            .held_for_project(channel, cost_cents, should_charge, about, delivery)
-            .await
+        let said = super::logged_text(&logged_text, about);
+        let message = MessageForProject {
+            channel: PaidMessagingChannel::Sms,
+            cost_cents,
+            should_charge,
+            to: to_number,
+            said: Some(&said),
+        };
+        if let Some((log_status, not_sent)) = self.held_for_project(&message, about, delivery).await
         {
             return self
                 .unsent_sms(to_number, &logged_text, log_status, not_sent, about)
@@ -344,23 +350,20 @@ impl ChannelDispatcher {
         ChannelDeliveryOutcome::unsent(log_status, not_sent)
     }
 
-    /// Why the project's message on `channel` is not sent, if it is not, and the status its log
-    /// says: the project is blocked, it turned the channel off or its balance is too low, or
-    /// nobody can tell now.
+    /// Why the project's `message` is not sent, if it is not, and the status its log says: the
+    /// project is blocked, it turned the channel off or its balance is too low, or nobody can
+    /// tell now.
     pub(super) async fn held_for_project(
         &self,
-        channel: PaidMessagingChannel,
-        cost_cents: i32,
-        should_charge: bool,
+        message: &MessageForProject<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> Option<(&'static str, NotSent)> {
+        let channel = message.channel;
         let gate = check_project_channel_gate_with_notice(
             &self.pool,
             about.project_id?,
-            channel,
-            cost_cents,
-            should_charge,
+            message,
             self.mail_service.as_ref(),
             &self.public_base_url,
         );
@@ -368,9 +371,13 @@ impl ChannelDispatcher {
             Ok(ChannelGateOutcome::Allowed) => return None,
             Ok(ChannelGateOutcome::ProjectBlocked) => ("Error", "Project is blocked.".to_string()),
             Ok(ChannelGateOutcome::ChannelDisabled(why)) => ("Error", why),
-            Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                ("Low Balance", channel.low_balance_message().to_string())
-            }
+            Ok(ChannelGateOutcome::LowBalance {
+                current_cents,
+                required_cents,
+            }) => (
+                "Low Balance",
+                channel.low_balance_message(current_cents, required_cents),
+            ),
             Err(error) => return Some(("Error", could_not_verify(channel, &error))),
         };
         delivery.mark_not_sent();
@@ -743,10 +750,14 @@ impl ChannelDispatcher {
         let cost_cents = self.costs.call_cost_cents(to_number);
         let should_charge = self.billing_enabled && own.is_err();
 
-        let channel = PaidMessagingChannel::Call;
-        if let Some((log_status, not_sent)) = self
-            .held_for_project(channel, cost_cents, should_charge, about, delivery)
-            .await
+        let message = MessageForProject {
+            channel: PaidMessagingChannel::Call,
+            cost_cents,
+            should_charge,
+            to: to_number,
+            said: None,
+        };
+        if let Some((log_status, not_sent)) = self.held_for_project(&message, about, delivery).await
         {
             return self
                 .unplaced_call(to_number, &unsaid, log_status, not_sent, about)
