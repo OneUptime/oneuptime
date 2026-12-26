@@ -549,6 +549,13 @@ you are still on 16, do 16 → 17 first.
    knows only the old name turns the checks away as soon as the probe is
    updated, and the monitors go offline though the website is up. An API
    monitor that sets a `User-Agent` header of its own goes on sending that.
+9. **If you run OneUptime from manifests or `docker run` commands of your own,
+   with a cache named `redis`, set `VALKEY_HOST=redis` before you upgrade.**
+   Up to 18.7, OneUptime looked for its cache at `redis` when neither
+   `VALKEY_HOST` nor `REDIS_HOST` was set. From 18.8.0 it then runs without a
+   cache of that kind, and each replica keeps its counts, locks and live
+   updates to itself. With Docker Compose and the Helm chart, there is nothing
+   to do.
 
 ### Other changes in 18
 
@@ -3396,9 +3403,10 @@ These are not oversights, and none of them need action:
 - **Redis-protocol vocabulary:** `redis-cli`, the `redis_version` field in
   `INFO`, and the stored memory-baseline key that the health notifications
   compare against. Renaming that key would discard every instance's history.
-- **The default hostname is still `redis`**, for hand-written manifests and bare
-  `docker run` setups. It is only used when neither `VALKEY_HOST` nor
-  `REDIS_HOST` is set, which never happens in our own Compose or Helm.
+- **The default hostname stayed `redis`** up to 18.7, for hand-written manifests
+  and bare `docker run` setups that set neither `VALKEY_HOST` nor `REDIS_HOST`.
+  From 18.8.0 there is none: see
+  [What you need to do for 18](#what-you-need-to-do-for-18).
 - Internal class names and Postgres column names, which no reader sees and whose
   rename would cost a migration.
 

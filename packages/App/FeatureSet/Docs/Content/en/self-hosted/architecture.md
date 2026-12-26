@@ -1,6 +1,6 @@
 # Architecture
 
-A self-hosted OneUptime install is a handful of containers: one ingress that every request enters through, one app image that does the work, probes that run your monitors' checks, and three data stores. This page shows how they fit together, what each one does, and which connections cross your network.
+A self-hosted OneUptime install is a handful of containers: one ingress that every request enters through, one app image that does the work, probes that run your monitors' checks, and the data stores. This page shows how they fit together, what each one does, and which connections cross your network.
 
 ```mermaid title="A self-hosted OneUptime install"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>configuration,<br/>state and queues")]
             ClickHouse[("ClickHouse<br/>logs, metrics,<br/>traces")]
-            Valkey[("Valkey<br/>cache, counts<br/>and locks")]
+            Valkey[("Valkey<br/>(optional)<br/>cache, counts<br/>and locks")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## What this shows
 
 - People reach OneUptime through the **ingress**, which terminates TLS and routes each request to the app: the Dashboard, status pages, the API, and every ingest endpoint telemetry is sent to.
-- The **app** keeps its state and the queues of its background jobs in PostgreSQL, telemetry in ClickHouse, and its cache, counts and locks in Valkey (the BSD-licensed fork of Redis 7.2), which carries the live updates too.
+- The **app** keeps its state and the queues of its background jobs in PostgreSQL, and telemetry in ClickHouse. Its cache, counts and locks are in Valkey (the BSD-licensed fork of Redis 7.2) where one runs, which carries the live updates too. The Helm chart runs one. Docker Compose does not unless you turn it on, and the app then keeps them itself.
 - **Probes** can run inside your cluster (recommended) and/or elsewhere on your network. They can monitor:
   - Internal/private services behind your firewall.
   - External/public resources on the internet.
@@ -59,7 +59,7 @@ flowchart TB
 | Global Runner | `global-runner` | `globalRunner` | A [global Runner](/docs/runbooks/agents#global-runners): it runs the JavaScript steps of every project that picks no Runner of its own, each in a sandbox that reaches the internet only, and OneUptime AI's code fixes in every code repository that picks none. It holds its own key and nothing else of the server's. Bash, SSH and kubectl steps run on [Runners](/docs/runbooks/agents) you install where they should run. |
 | PostgreSQL | `postgres` | `postgresql`, or `postgresOperator.cnpg` | Projects, monitors, incidents, users and every other setting and state. The queues of the background jobs. |
 | ClickHouse | `clickhouse` | `clickhouse`, or `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profiles and monitor logs. |
-| Valkey | `valkey` | `valkey` | The cache, counts, locks and short-lived state such as pending push receipts. |
+| Valkey | `valkey` | `valkey`, off by default | The cache, counts, locks and short-lived state such as pending push receipts, where one runs. More than one replica of the app needs it. |
 | ClamAV | `clamav` | `clamav` (off by default) | Scans the files people send for malware before they are stored. It runs only when you turn it on: `COMPOSE_PROFILES=clamav` with Docker Compose, `clamav.enabled` with Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (off by default) | Places OneUptime's phone calls through your own SIP phone system, with the speech made on the server, for an installation that cannot reach a phone provider (see [Air-Gapped SMS and Calls](/docs/self-hosted/air-gapped-sms-and-calls)). It runs only when you turn it on: `COMPOSE_PROFILES=sip-voice-gateway` with Docker Compose, `sipVoiceGateway.enabled` with Helm. |
 

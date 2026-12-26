@@ -7,12 +7,12 @@ Hva du mister med en disk, et volum eller en hel server, hvor mye data hver måt
 - [Hvor mye en sikkerhetskopi kan miste](#hvor-mye-en-sikkerhetskopi-kan-miste): Gjenopprettingspunktet og en veiledende gjenopprettingstid for hver måte å ta sikkerhetskopi på.
 - [Øv på en gjenoppretting](#øv-på-en-gjenoppretting): Gjenopprett en sikkerhetskopi der den ikke erstatter noe, sjekk den, og ta tiden.
 - [Oppbevar disse utenfor serveren](#oppbevar-disse-utenfor-serveren): Sikkerhetskopiene, nøklene og lisensen.
-- [Når du bør slå på VALKEY_APPEND_ONLY](#når-du-bør-slå-på-valkey_append_only): Sjelden, for en omstart av Valkey mister ikke noe arbeid i kø.
+- [Når du bør slå på VALKEY_APPEND_ONLY](#når-du-bør-slå-på-valkey_append_only): Sjelden, og bare der en Valkey kjører. En omstart av den mister ikke noe arbeid i kø.
 :::
 
 ## Hva hvert volum inneholder
 
-OneUptime lagrer dataene sine i tre datalagre. PostgreSQL inneholder alt du konfigurerer: Mister du den uten en sikkerhetskopi, begynner du på nytt fra ingenting. ClickHouse inneholder telemetrien, som OneUptime kan kjøre uten. Valkey inneholder cacher, tellere og låser, som OneUptime lager på nytt.
+OneUptime lagrer dataene sine i to datalagre. PostgreSQL inneholder alt du konfigurerer: Mister du den uten en sikkerhetskopi, begynner du på nytt fra ingenting. ClickHouse inneholder telemetrien, som OneUptime kan kjøre uten. Der det også kjører en Valkey, som på Kubernetes, inneholder den cacher, tellere og låser, som OneUptime lager på nytt.
 
 ### Volumer på Docker Compose
 
@@ -23,10 +23,13 @@ Docker Compose lagrer hvert datalager i et Docker-volum som er oppkalt etter pro
 | `oneuptime_postgres` | Alt du konfigurerer: prosjekter, monitorer, hendelser, vaktpolicyer, statussider, brukere, opplastede filer og serverens egne innstillinger. | Alt. OneUptime starter på nytt som en ny server, uten kontoer. | Gjenopprett den siste sikkerhetskopien med `npm run restore` (se [Sikkerhetskopiering og gjenoppretting](/docs/installation/docker-compose#sikkerhetskopiering-og-gjenoppretting)), eller Enterprise Editions (se [Gjenopprett en sikkerhetskopi](/docs/installation/backups#gjenopprett-en-sikkerhetskopi)). | Nei: Den viser registreringssiden sin, slik en ny server gjør. Mens PostgreSQL ikke svarer, lister **OneUptime-tilstand** opp **PostgreSQL** (`postgres`). |
 | `oneuptime_postgres-17` | Dataene til PostgreSQL 17, når `npm run upgrade-postgres` har flyttet dit alt `oneuptime_postgres` inneholdt: `config.env` sier da `POSTGRES_VOLUME=postgres-17`. | Alt, slik det ville vært å miste `oneuptime_postgres` før flyttingen. Til du fjerner `oneuptime_postgres`, beholder den dataene fra før flyttingen, uten det som er skrevet siden. | Gjenopprett den siste sikkerhetskopien med `npm run restore`, som for `oneuptime_postgres`. | Nei, som for `oneuptime_postgres`. |
 | `oneuptime_clickhouse` | Logger, målinger, traces, unntak og monitorlogger, og ClickHouse Keepers oversikt over tabellene, som ClickHouse trenger for å skrive til dem. | Telemetrihistorikken. OneUptime oppretter tomme tabeller når den starter, og beholder ny telemetri fra da av. | Gjenopprett en ClickHouse-sikkerhetskopi (se [Gjenopprett ClickHouse på den nye serveren](/docs/installation/move#gjenopprett-clickhouse-på-den-nye-serveren)), eller start med tomme tabeller. | Nei. Mens ClickHouse ikke svarer: **ClickHouse** (`clickhouse`). Når disken fylles: **ClickHouse-disk** (`clickhouse-disk`). |
-| `oneuptime_valkey` | Ingenting, med mindre `VALKEY_APPEND_ONLY=yes`: da OneUptimes cache. | Høyst godkjenningene i arbeidsflyter som ingen har svart på ennå: jobbene som venter på å kjøre, er i PostgreSQL. | Ingenting å gjenopprette. OneUptime fyller cachen sin igjen. | Nei. Mens Valkey ikke svarer: **Valkey** (`valkey`). Når den ikke kan skrive til volumet: **Valkey-persistens** (`valkey-persistence-failed`). |
+| `oneuptime_valkey` | Ingenting, med mindre en Valkey kjører, med `ha` i `COMPOSE_PROFILES`, og `VALKEY_APPEND_ONLY=yes`: da OneUptimes cache. | Høyst godkjenningene i arbeidsflyter som ingen har svart på ennå: jobbene som venter på å kjøre, er i PostgreSQL. | Ingenting å gjenopprette. OneUptime fyller cachen sin igjen. | Nei. Mens Valkey ikke svarer: **Valkey** (`valkey`). Når den ikke kan skrive til volumet: **Valkey-persistens** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | ClamAVs signaturer for skadevare, når `COMPOSE_PROFILES=clamav` kjører den. | En ny nedlasting av signaturene. Opplastinger avvises til ClamAV svarer. | Ingenting å gjenopprette: ClamAV laster dem ned når den starter. | Nei. |
 | `oneuptime_sip-voice-gateway-voices` | Piper-stemmene som er lagt i den for SIP Voice Gateway, når `COMPOSE_PROFILES=sip-voice-gateway` kjører den. | Disse stemmene. Gatewayen leser opp samtalene sine med eSpeak-NG, som imaget dens har, til de legges i den igjen. | Legg Piper-filene `.onnx` og `.onnx.json`-filene deres i den igjen (se [Air-gapped SMS og anrop](/docs/self-hosted/air-gapped-sms-and-calls)). | Nei. |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_browser-runner-key` | Nøkkelen `probe-1` og `browser-runner` kjenner hverandre på, laget på nytt ved hver start. | Ingenting. | Ingenting å gjenopprette. | Nei. |
+
+Uten Valkey holder `app` det Valkey ville holdt, i sitt eget minne. Den skriver det til PostgreSQL når den stopper, så ingenting går tapt når du starter OneUptime på nytt eller oppdaterer det. Blir den drept, eller svikter serveren, blir alle den skulle til å varsle, likevel varslet: bare de siste sekundene av noen få tellinger går tapt, og den som logget inn akkurat da, begynner på nytt. Gir du OneUptime en Valkey senere, flytter neste oppstart det som ble tatt vare på, dit.
 
 To ting i mappen `oneuptime` betyr like mye:
 
@@ -170,7 +173,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 ## Når du bør slå på VALKEY_APPEND_ONLY
 
-Sjelden. Valkey holder OneUptimes cache, og kortlivede tellere og låser. Slik den leveres, lagrer den ingenting på disk, så en omstart av den, ved en omstart av serveren, en oppdatering av bildet eller et krasj, tømmer den, og OneUptime fyller den igjen underveis. Jobbene som venter på å kjøre, er i PostgreSQL, så ingen går tapt.
+Sjelden, og bare der en Valkey kjører: på Kubernetes, eller på Docker Compose med `ha` i `COMPOSE_PROFILES`. Uten en gjør innstillingen ingenting. Valkey holder OneUptimes cache, og kortlivede tellere og låser. Slik den leveres, lagrer den ingenting på disk, så en omstart av den, ved en omstart av serveren, en oppdatering av bildet eller et krasj, tømmer den, og OneUptime fyller den igjen underveis. Jobbene som venter på å kjøre, er i PostgreSQL, så ingen går tapt.
 
 Slå det på for å beholde godkjenningene i arbeidsflyter som ingen har svart på ennå, og tellerne, for eksempel tellerne for hastighetsgrensene, over en omstart. Med Docker Compose setter du det i `config.env`, og kjører deretter `npm start`:
 

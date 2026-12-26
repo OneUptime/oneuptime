@@ -1,6 +1,6 @@
 # Arquitectura
 
-Una instalación autoalojada de OneUptime es un puñado de contenedores: un ingress por el que entra cada petición, una imagen de aplicación que hace el trabajo, sondas que ejecutan las comprobaciones de tus monitores y tres almacenes de datos. Esta página muestra cómo encajan, qué hace cada uno y qué conexiones atraviesan tu red.
+Una instalación autoalojada de OneUptime es un puñado de contenedores: un ingress por el que entra cada petición, una imagen de aplicación que hace el trabajo, sondas que ejecutan las comprobaciones de tus monitores y los almacenes de datos. Esta página muestra cómo encajan, qué hace cada uno y qué conexiones atraviesan tu red.
 
 ```mermaid title="Una instalación autoalojada de OneUptime"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>configuración,<br/>estado y colas")]
             ClickHouse[("ClickHouse<br/>logs, métricas,<br/>trazas")]
-            Valkey[("Valkey<br/>caché, contadores<br/>y bloqueos")]
+            Valkey[("Valkey<br/>(opcional)<br/>caché, contadores<br/>y bloqueos")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## Qué muestra
 
 - Las personas llegan a OneUptime a través del **ingress**, que termina TLS y dirige cada petición a la aplicación: el Dashboard, las páginas de estado, la API y cada endpoint de ingesta al que se envía telemetría.
-- La **aplicación** guarda su estado y las colas de sus trabajos en segundo plano en PostgreSQL, la telemetría en ClickHouse, y su caché, sus contadores y sus bloqueos en Valkey (el fork con licencia BSD de Redis 7.2), que también transmite las actualizaciones en vivo.
+- La **aplicación** guarda su estado y las colas de sus trabajos en segundo plano en PostgreSQL, y la telemetría en ClickHouse. Su caché, sus contadores y sus bloqueos están en Valkey (el fork con licencia BSD de Redis 7.2) donde funciona uno, que también transmite las actualizaciones en vivo. El chart de Helm ejecuta uno. Docker Compose solo lo hace si lo activas, y si no, la aplicación los guarda ella misma.
 - Las **sondas** pueden ejecutarse dentro de tu clúster (recomendado) y/o en otro punto de tu red. Pueden monitorizar:
   - Servicios internos/privados detrás de tu cortafuegos.
   - Recursos externos/públicos en internet.
@@ -59,7 +59,7 @@ flowchart TB
 | Runner global | `global-runner` | `globalRunner` | Un [Runner global](/docs/runbooks/agents#runners-globales): ejecuta los pasos JavaScript de todos los proyectos que no eligen un Runner propio, cada uno en un sandbox que solo llega a internet, y las correcciones de código de OneUptime AI en cada repositorio de código que no elige ninguno. Tiene su propia clave y nada más del servidor. Los pasos Bash, SSH y kubectl se ejecutan en [Runners](/docs/runbooks/agents) que instalas donde deban ejecutarse. |
 | PostgreSQL | `postgres` | `postgresql`, o `postgresOperator.cnpg` | Proyectos, monitores, incidentes, usuarios y todos los demás ajustes y estados. Las colas de los trabajos en segundo plano. |
 | ClickHouse | `clickhouse` | `clickhouse`, o `clickhouseOperator.altinity` | Logs, métricas, trazas, excepciones, perfiles y logs de monitores. |
-| Valkey | `valkey` | `valkey` | La caché, los contadores, los bloqueos y el estado de corta duración, como los acuses de push pendientes. |
+| Valkey | `valkey` | `valkey`, desactivado de forma predeterminada | La caché, los contadores, los bloqueos y el estado de corta duración, como los acuses de push pendientes, donde funciona uno. Más de una réplica de la aplicación lo necesita. |
 | ClamAV | `clamav` | `clamav` (desactivado por defecto) | Analiza en busca de malware los archivos que envían las personas antes de guardarlos. Solo se ejecuta si lo activa: `COMPOSE_PROFILES=clamav` con Docker Compose, `clamav.enabled` con Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (desactivado por defecto) | Realiza las llamadas telefónicas de OneUptime a través de su propia centralita SIP, con la voz generada en el servidor, para una instalación que no puede llegar a un proveedor de telefonía (consulte [SMS y llamadas en entornos aislados](/docs/self-hosted/air-gapped-sms-and-calls)). Solo se ejecuta si lo activa: `COMPOSE_PROFILES=sip-voice-gateway` con Docker Compose, `sipVoiceGateway.enabled` con Helm. |
 
