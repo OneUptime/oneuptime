@@ -408,6 +408,7 @@ pub async fn process_network_device_poll(
                 );
             } else {
                 result.metric_points_written = points.len();
+                evaluator.metric_list().enter(&points).await;
             }
         }
     }
