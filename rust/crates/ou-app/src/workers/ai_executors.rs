@@ -397,6 +397,7 @@ pub(super) fn pull_request_sync(
     let mut sync = PullRequestSync::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
+        composition.datastores.cache_backend(),
     )
     .with_code_hosts(CodeHosts::guarded(
         composition.database.service(),
@@ -522,7 +523,7 @@ impl DomainJobExecutor for SyncPullRequestStatesExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let report = self
             .sync
-            .run(&|| ctx.deadline.has_passed())
+            .run(&ctx.deadline)
             .await
             .map_err(|error| HandlerError::Failed(error.to_string()))?;
         Ok(JobExecutionResult {

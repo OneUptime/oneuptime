@@ -116,6 +116,14 @@ impl<'a> RotationRun<'a> {
             self.stopped_at_deadline = true;
             return false;
         }
+        self.go_on_after(key).await;
+        self.started += 1;
+        true
+    }
+
+    /// Has the next run go on after the item of `key`: the last one started, unless the run
+    /// passed items by that are to have their turn first.
+    pub async fn go_on_after(&mut self, key: &str) {
         if let Err(err) = self
             .cache
             .set(&cursor_key(self.job_name), key.to_string(), CURSOR_TTL)
@@ -130,8 +138,6 @@ impl<'a> RotationRun<'a> {
             }
             self.cursor_save_failed = true;
         }
-        self.started += 1;
-        true
     }
 
     /// `finish`: after the last item, or the first not started.
@@ -220,6 +226,12 @@ mod tests {
             Some("k2")
         );
         run.finish(3);
+        run.go_on_after("k1").await;
+        assert_eq!(
+            read_cursor(&cache, "Cloud:Test").await.as_deref(),
+            Some("k1")
+        );
+        assert_eq!(run.started, 2);
 
         // Failing cache degrades gracefully: read_cursor returns None and begin still proceeds.
         let bad = FailingCache;
