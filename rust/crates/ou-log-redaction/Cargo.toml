@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+data-encoding.workspace = true
+memchr.workspace = true
 ou-config.workspace = true
 regex-automata.workspace = true
 serde_json.workspace = true
