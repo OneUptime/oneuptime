@@ -15,6 +15,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import DataBiConnection from "Common/Models/DatabaseModels/DataBiConnection";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import DeviceManagementConnection from "Common/Models/DatabaseModels/DeviceManagementConnection";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
@@ -49,7 +50,7 @@ import ProductKey from "Common/Types/Product/ProductKey";
 import AiResourceType from "Common/Types/ResourceAiAgent/AiResourceType";
 import { AppVersion } from "Common/UI/Config";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate from "Common/UI/Utils/PermissionGate";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { AgentVersionStatus } from "Common/Utils/AgentVersionUtil";
 
@@ -57,9 +58,10 @@ import { AgentVersionStatus } from "Common/Utils/AgentVersionUtil";
  * Loads every connected runtime and connector in the current project for the
  * unified Fleet Console (#11670).
  *
- * Each product source is queried in parallel and skipped when its product is
- * switched off on the server. A permission refusal or individual error drops
- * only that source so operators always see every runtime they can read.
+ * Each product source is queried in parallel, and skipped when its product is
+ * switched off on the server or the reader may not read what it lists. An
+ * error drops only that source, and the page says that one is missing, so
+ * operators always see every runtime they can read.
  */
 
 const FLEET_SOURCE_LIMIT: number = 200;
@@ -189,6 +191,20 @@ export async function loadProjectFleet(data: {
     return !data.offProducts.includes(product);
   };
 
+  /*
+   * Whether the reader may read what a source lists. Until their permissions
+   * have landed, the source is asked for.
+   */
+  const hasPermissions: boolean = PermissionGate.hasPermissionSnapshot();
+  const mayRead: (modelType: { new (): BaseModel }) => boolean = (modelType: {
+    new (): BaseModel;
+  }): boolean => {
+    return (
+      !hasPermissions ||
+      PermissionGate.check(new modelType(), ModelAction.Read).isAllowed
+    );
+  };
+
   let hadPartialFailure: boolean = false;
 
   const safeFetch: (
@@ -213,7 +229,7 @@ export async function loadProjectFleet(data: {
   const batches: Array<Array<FleetItem>> = await Promise.all([
     // 1. OpAMP / OTel Host Collectors
     safeFetch(
-      isEnabled(ProductKey.Hosts),
+      isEnabled(ProductKey.Hosts) && mayRead(Host),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<Host> = await ModelAPI.getList<Host>({
           modelType: Host,
@@ -266,7 +282,7 @@ export async function loadProjectFleet(data: {
 
     // 2. Kubernetes Agents
     safeFetch(
-      isEnabled(ProductKey.Kubernetes),
+      isEnabled(ProductKey.Kubernetes) && mayRead(KubernetesCluster),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<KubernetesCluster> =
           await ModelAPI.getList<KubernetesCluster>({
@@ -324,7 +340,7 @@ export async function loadProjectFleet(data: {
 
     // 3. Docker Hosts
     safeFetch(
-      isEnabled(ProductKey.Docker),
+      isEnabled(ProductKey.Docker) && mayRead(DockerHost),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<DockerHost> =
           await ModelAPI.getList<DockerHost>({
@@ -378,7 +394,7 @@ export async function loadProjectFleet(data: {
 
     // 4. Podman Hosts
     safeFetch(
-      isEnabled(ProductKey.Podman),
+      isEnabled(ProductKey.Podman) && mayRead(PodmanHost),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<PodmanHost> =
           await ModelAPI.getList<PodmanHost>({
@@ -432,7 +448,7 @@ export async function loadProjectFleet(data: {
 
     // 5. Docker Swarm Clusters
     safeFetch(
-      isEnabled(ProductKey.DockerSwarm),
+      isEnabled(ProductKey.DockerSwarm) && mayRead(DockerSwarmCluster),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<DockerSwarmCluster> =
           await ModelAPI.getList<DockerSwarmCluster>({
@@ -489,7 +505,7 @@ export async function loadProjectFleet(data: {
 
     // 6. Proxmox Clusters
     safeFetch(
-      isEnabled(ProductKey.Proxmox),
+      isEnabled(ProductKey.Proxmox) && mayRead(ProxmoxCluster),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<ProxmoxCluster> =
           await ModelAPI.getList<ProxmoxCluster>({
@@ -542,7 +558,7 @@ export async function loadProjectFleet(data: {
 
     // 7. VMware vCenters
     safeFetch(
-      isEnabled(ProductKey.VMware),
+      isEnabled(ProductKey.VMware) && mayRead(VMwareVCenter),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<VMwareVCenter> =
           await ModelAPI.getList<VMwareVCenter>({
@@ -595,7 +611,7 @@ export async function loadProjectFleet(data: {
 
     // 8. XCP-ng Pools
     safeFetch(
-      isEnabled(ProductKey.XcpNg),
+      isEnabled(ProductKey.XcpNg) && mayRead(XcpNgPool),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<XcpNgPool> = await ModelAPI.getList<XcpNgPool>(
           {
@@ -649,7 +665,7 @@ export async function loadProjectFleet(data: {
 
     // 9. OpenStack Clouds
     safeFetch(
-      isEnabled(ProductKey.OpenStack),
+      isEnabled(ProductKey.OpenStack) && mayRead(OpenStackCloud),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<OpenStackCloud> =
           await ModelAPI.getList<OpenStackCloud>({
@@ -706,7 +722,7 @@ export async function loadProjectFleet(data: {
 
     // 10. Ceph Clusters
     safeFetch(
-      isEnabled(ProductKey.Ceph),
+      isEnabled(ProductKey.Ceph) && mayRead(CephCluster),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<CephCluster> =
           await ModelAPI.getList<CephCluster>({
@@ -759,7 +775,7 @@ export async function loadProjectFleet(data: {
 
     // 11. Storage Arrays
     safeFetch(
-      isEnabled(ProductKey.StorageArrays),
+      isEnabled(ProductKey.StorageArrays) && mayRead(StorageArray),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<StorageArray> =
           await ModelAPI.getList<StorageArray>({
@@ -816,7 +832,7 @@ export async function loadProjectFleet(data: {
 
     // 12. Database Servers
     safeFetch(
-      isEnabled(ProductKey.Databases),
+      isEnabled(ProductKey.Databases) && mayRead(DatabaseServer),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<DatabaseServer> =
           await ModelAPI.getList<DatabaseServer>({
@@ -869,7 +885,7 @@ export async function loadProjectFleet(data: {
     ),
 
     // 13. Resource AI Agents
-    safeFetch(true, async (): Promise<Array<FleetItem>> => {
+    safeFetch(mayRead(ResourceAiAgent), async (): Promise<Array<FleetItem>> => {
       const result: ListResult<ResourceAiAgent> =
         await ModelAPI.getList<ResourceAiAgent>({
           modelType: ResourceAiAgent,
@@ -922,7 +938,7 @@ export async function loadProjectFleet(data: {
 
     // 14. Kubernetes AI Agents
     safeFetch(
-      isEnabled(ProductKey.Kubernetes),
+      isEnabled(ProductKey.Kubernetes) && mayRead(KubernetesAiAgent),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<KubernetesAiAgent> =
           await ModelAPI.getList<KubernetesAiAgent>({
@@ -987,7 +1003,7 @@ export async function loadProjectFleet(data: {
 
     // 15. Custom Probes
     safeFetch(
-      isEnabled(ProductKey.Monitors),
+      isEnabled(ProductKey.Monitors) && mayRead(Probe),
       async (): Promise<Array<FleetItem>> => {
         const canReadReportedVersion: boolean = PermissionGate.canReadColumn(
           new Probe(),
@@ -995,7 +1011,7 @@ export async function loadProjectFleet(data: {
         );
         const result: ListResult<Probe> = await ModelAPI.getList<Probe>({
           modelType: Probe,
-          query: { projectId: data.projectId, isGlobalProbe: false },
+          query: { projectId: data.projectId },
           select: {
             _id: true,
             name: true,
@@ -1014,13 +1030,16 @@ export async function loadProjectFleet(data: {
           })
           .map((row: Probe): FleetItem => {
             const id: string = row._id!.toString();
-            const release: ProbeReleaseComparison =
-              ProbeReportedVersionUtil.getReleaseStatus({
-                isGlobalProbe: false,
-                reportedVersion: row.reportedVersion || null,
-                lastAlive: row.lastAlive || null,
-                serverVersion: serverVersion,
-              });
+            // Nothing is said of a version that the reader may not read.
+            const release: ProbeReleaseComparison | null =
+              canReadReportedVersion
+                ? ProbeReportedVersionUtil.getReleaseStatus({
+                    isGlobalProbe: false,
+                    reportedVersion: row.reportedVersion || null,
+                    lastAlive: row.lastAlive || null,
+                    serverVersion: serverVersion,
+                  })
+                : null;
             const isConnected: boolean =
               row.connectionStatus === ProbeConnectionStatus.Connected;
 
@@ -1035,10 +1054,10 @@ export async function loadProjectFleet(data: {
                 ? FleetConnectionStatus.Connected
                 : FleetConnectionStatus.Disconnected,
               version: row.reportedVersion || null,
-              probeRecord: row,
-              isOutdated: release.status === ProbeReleaseStatus.Outdated,
+              probeRecord: canReadReportedVersion ? row : undefined,
+              isOutdated: release?.status === ProbeReleaseStatus.Outdated,
               latestVersion:
-                release.status === ProbeReleaseStatus.Outdated
+                release?.status === ProbeReleaseStatus.Outdated
                   ? release.serverRelease
                   : null,
               lastSeenAt: toDate(row.lastAlive),
@@ -1052,7 +1071,7 @@ export async function loadProjectFleet(data: {
 
     // 16. Project Runners
     safeFetch(
-      isEnabled(ProductKey.Runbooks),
+      isEnabled(ProductKey.Runbooks) && mayRead(Runner),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<Runner> = await ModelAPI.getList<Runner>({
           modelType: Runner,
@@ -1109,7 +1128,7 @@ export async function loadProjectFleet(data: {
 
     // 17. Cloud Connections
     safeFetch(
-      isEnabled(ProductKey.Cloud),
+      isEnabled(ProductKey.Cloud) && mayRead(CloudConnection),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<CloudConnection> =
           await ModelAPI.getList<CloudConnection>({
@@ -1159,7 +1178,7 @@ export async function loadProjectFleet(data: {
 
     // 18. Security Event Connections
     safeFetch(
-      isEnabled(ProductKey.SecurityEvents),
+      isEnabled(ProductKey.SecurityEvents) && mayRead(SecurityEventConnection),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<SecurityEventConnection> =
           await ModelAPI.getList<SecurityEventConnection>({
@@ -1209,7 +1228,7 @@ export async function loadProjectFleet(data: {
 
     // 19. Data BI Connections
     safeFetch(
-      isEnabled(ProductKey.DataObservability),
+      isEnabled(ProductKey.DataObservability) && mayRead(DataBiConnection),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<DataBiConnection> =
           await ModelAPI.getList<DataBiConnection>({
@@ -1260,7 +1279,7 @@ export async function loadProjectFleet(data: {
 
     // 20. Device Management Connections (MDM)
     safeFetch(
-      isEnabled(ProductKey.Inventory),
+      isEnabled(ProductKey.Inventory) && mayRead(DeviceManagementConnection),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<DeviceManagementConnection> =
           await ModelAPI.getList<DeviceManagementConnection>({
@@ -1310,7 +1329,7 @@ export async function loadProjectFleet(data: {
 
     // 21. Network Controller Connections
     safeFetch(
-      isEnabled(ProductKey.Network),
+      isEnabled(ProductKey.Network) && mayRead(NetworkControllerConnection),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<NetworkControllerConnection> =
           await ModelAPI.getList<NetworkControllerConnection>({
@@ -1360,7 +1379,7 @@ export async function loadProjectFleet(data: {
 
     // 22. LLM Observability Connections
     safeFetch(
-      isEnabled(ProductKey.Llm),
+      isEnabled(ProductKey.Llm) && mayRead(LlmObservabilityConnection),
       async (): Promise<Array<FleetItem>> => {
         const result: ListResult<LlmObservabilityConnection> =
           await ModelAPI.getList<LlmObservabilityConnection>({
