@@ -2,7 +2,9 @@
 //! (`/idp-logout`, `/global-idp-logout`), as Node's
 //! `SamlSingleLogoutEndpoint` answers it.
 use crate::f5_common::{App, TestResult, HOST, SECRET};
+use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
+use aws_lc_rs::signature::RSA_PKCS1_SHA512;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
@@ -14,8 +16,13 @@ use ou_auth::saml::{
     SamlSingleLogout, SAML2_ASSERTION_NS, SAML_BEARER_METHOD, SAML_PROTOCOL_NS,
     SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER, SAML_STATUS_SUCCESS,
 };
-use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
+use ou_auth::xml_dsig::{
+    build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem, canonicalize_xml,
+    parse_xml_strict, C14nOptions, DIGEST_SHA512, ENVELOPED_SIGNATURE_URI, EXC_C14N_URI,
+    SIG_RSA_SHA512, XMLDSIG_NS,
+};
 use ou_auth::{AuthConfig, HttpProtocol};
+use sha2::{Digest, Sha512};
 
 const PROJECT: &str = "3b8e2f41-6c1d-4a7e-9f20-5d4c3b2a1908";
 const TEAM: &str = "4c9f3a52-7d2e-4b8f-8a31-6e5d4c3b2a19";
@@ -44,6 +51,19 @@ impl Idp {
         sp: &SamlServiceProvider,
         email: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        let (assertion_id, assertion) = Self::assertion(sp, email);
+        let signature = build_enveloped_rsa_sha256_signature_xml(
+            &assertion,
+            &assertion_id,
+            &self.key,
+            Some(&cert_pem_to_raw_b64(&self.cert)?),
+        )?;
+        let assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}"));
+        Ok(Self::response_with(sp, &assertion))
+    }
+
+    /// An assertion naming `email`, not signed yet, after its ID.
+    fn assertion(sp: &SamlServiceProvider, email: &str) -> (String, String) {
         let now = Utc::now();
         let (nb, noa, at) = (
             (now - Duration::seconds(30)).to_rfc3339(),
@@ -55,16 +75,75 @@ impl Idp {
             r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
             sp.reply_url, sp.entity_id
         );
-        let signature = build_enveloped_rsa_sha256_signature_xml(
-            &assertion,
-            &assertion_id,
-            &self.key,
-            Some(&cert_pem_to_raw_b64(&self.cert)?),
-        )?;
-        let assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}"));
-        Ok(format!(
-            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{assertion_id}" Version="2.0" IssueInstant="{at}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
+        (assertion_id, assertion)
+    }
+
+    /// The sign-in response that brings `assertion`.
+    fn response_with(sp: &SamlServiceProvider, assertion: &str) -> String {
+        format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{}" Version="2.0" IssueInstant="{}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
+            uuid::Uuid::new_v4().simple(),
+            Utc::now().to_rfc3339(),
             sp.reply_url
+        )
+    }
+
+    /// `xml`, its element `id` signed after its Issuer with SHA-512, whose digest is longer than
+    /// a line of base64. Its lines end with `line_end`, which the signed form writes as
+    /// `signed_line_end`: both stand here as an identity provider writes them.
+    fn sign_in_lines(
+        &self,
+        xml: &str,
+        id: &str,
+        line_end: &str,
+        signed_line_end: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let in_lines = |base64: &str, line_end: &str| {
+            let lines: Vec<_> = base64
+                .as_bytes()
+                .chunks(76)
+                .map(String::from_utf8_lossy)
+                .collect();
+            lines.join(line_end)
+        };
+        let signed_xml = canonicalize_xml(
+            &parse_xml_strict(xml)?,
+            &C14nOptions {
+                exclusive: true,
+                with_comments: false,
+                inclusive_prefixes: Vec::new(),
+                omit_node_id: None,
+            },
+        )
+        .replacen(
+            "</saml:Issuer>",
+            &format!("</saml:Issuer>{signed_line_end}"),
+            1,
+        );
+        let digest = STANDARD.encode(Sha512::digest(signed_xml.as_bytes()));
+        let signed_info = |line_end: &str| {
+            let digest = in_lines(&digest, line_end);
+            format!(
+                r##"<ds:SignedInfo xmlns:ds="{XMLDSIG_NS}"><ds:CanonicalizationMethod Algorithm="{EXC_C14N_URI}"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm="{SIG_RSA_SHA512}"></ds:SignatureMethod><ds:Reference URI="#{id}"><ds:Transforms><ds:Transform Algorithm="{ENVELOPED_SIGNATURE_URI}"></ds:Transform><ds:Transform Algorithm="{EXC_C14N_URI}"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm="{DIGEST_SHA512}"></ds:DigestMethod><ds:DigestValue>{digest}</ds:DigestValue></ds:Reference></ds:SignedInfo>"##
+            )
+        };
+        let mut signature = vec![0_u8; self.key.public_modulus_len()];
+        self.key.sign(
+            &RSA_PKCS1_SHA512,
+            &SystemRandom::new(),
+            signed_info(signed_line_end).as_bytes(),
+            &mut signature,
+        )?;
+        let signature = format!(
+            r#"<ds:Signature xmlns:ds="{XMLDSIG_NS}">{}<ds:SignatureValue>{}</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature>"#,
+            signed_info(line_end),
+            in_lines(&STANDARD.encode(signature), line_end),
+            in_lines(&cert_pem_to_raw_b64(&self.cert)?, line_end),
+        );
+        Ok(xml.replacen(
+            "</saml:Issuer>",
+            &format!("</saml:Issuer>{line_end}{signature}"),
+            1,
         ))
     }
 
@@ -549,7 +628,55 @@ async fn a_request_whose_sessions_cannot_be_ended_is_answered_responder() -> Tes
     Ok(())
 }
 
+/// Java's XML signature library breaks each long base64 text, the SHA-512 digest it signs among
+/// them, with a carriage return, which it writes as `&#13;`, and a line feed. Somebody whose
+/// identity provider signs that way is signed in, and signed out by it; so is somebody whose
+/// identity provider ends its lines with CRLF, which count as line feeds. A message that was
+/// changed after it was signed is refused, however its lines end.
+async fn messages_signed_over_several_lines_are_taken() -> TestResult {
+    let (app, idp, sp, logout) = signed_in().await?;
+    let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
+    let other = "other@example.com";
+    for (index, (line_end, signed_line_end)) in [("&#13;\n", "&#xD;\n"), ("\r\n", "\n")]
+        .into_iter()
+        .enumerate()
+    {
+        let already = live_sessions(&app, MEMBER).await?;
+        let (id, assertion) = Idp::assertion(&sp, MEMBER);
+        let assertion = idp.sign_in_lines(&assertion, &id, line_end, signed_line_end)?;
+        let response = Idp::response_with(&sp, &assertion);
+        let changed = STANDARD.encode(response.replace(MEMBER, other));
+        let answer = post_form(&app, &acs, &[("SAMLResponse", &changed)]).await?;
+        assert_eq!(answer.0, StatusCode::BAD_REQUEST, "{line_end:?}");
+        assert!(
+            String::from_utf8_lossy(&answer.2).contains("DigestValue mismatch"),
+            "{line_end:?}"
+        );
+        assert!(app.store.find_user_by_email(other).await?.is_none());
+        let response = STANDARD.encode(response);
+        let answer = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
+        assert_eq!(answer.0, StatusCode::FOUND, "{line_end:?}");
+        assert_eq!(live_sessions(&app, MEMBER).await?, already + 1);
+
+        let id = format!("_lo_lines_{index}");
+        let request = idp.logout_request_xml(&sp, &id, MEMBER)?;
+        let request = idp.sign_in_lines(&request, &id, line_end, signed_line_end)?;
+        let changed = STANDARD.encode(request.replace(MEMBER, other));
+        let answer = post_form(&app, &logout, &[("SAMLRequest", &changed)]).await?;
+        let (xml, _) = answered(&answer)?;
+        assert!(answers(&xml, &id, SAML_STATUS_REQUESTER), "{xml}");
+        assert_eq!(live_sessions(&app, MEMBER).await?, already + 1);
+        let request = STANDARD.encode(request);
+        let answer = post_form(&app, &logout, &[("SAMLRequest", &request)]).await?;
+        let (xml, _) = answered(&answer)?;
+        assert!(answers(&xml, &id, SAML_STATUS_SUCCESS), "{xml}");
+        assert_eq!(live_sessions(&app, MEMBER).await?, 0);
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    messages_signed_over_several_lines_are_taken,
     only_a_provider_that_signs_out_takes_a_sign_out,
     a_message_that_cannot_be_read_ends_nothing,
     a_request_not_taken_is_answered_requester,
