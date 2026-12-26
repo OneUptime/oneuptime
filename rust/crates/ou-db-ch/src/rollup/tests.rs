@@ -426,7 +426,7 @@ fn distribution_and_percentile_queries_propagate_group_by_attribute_keys(
     let classic_plan = router.route_aggregate(&classic_req, &MetricRoutingHints::default())?;
     let classic_sql = &classic_plan.compiled.statement.sql;
     assert!(
-        classic_sql.contains("__classic_attributes AS __sample_attrs, time AS __sample_time"),
+        classic_sql.contains("__series AS __sample_attrs, time AS __sample_time"),
         "expected the series' own attributes sampled: {classic_sql}"
     );
     assert!(

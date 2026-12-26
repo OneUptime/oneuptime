@@ -7,7 +7,7 @@ use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use crate::platform_filter_labels::{openstack_labels, storage_array_labels, FilterLabel};
 use chrono::{DateTime, Utc};
-use ou_db_ch::AggregationInterval;
+use ou_db_ch::{AggregationInterval, PercentileSamples};
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
 use ou_telemetry::canonicalize_entity_value;
 use serde_json::{json, Map, Value};
@@ -978,16 +978,25 @@ pub(crate) async fn load_metric_catalog(
 /// `groupByAttributeKeys`, and `aggregatesWholeWindow` (single `Total` bucket).
 ///
 /// Uses the exact `MetricItemV3` column names (`explicitBounds`, `scale`, `positiveOffset`,
-/// `positiveBucketCounts`, `bucketCounts`, `summaryQuantiles`, `summaryValues`).
+/// `positiveBucketCounts`, `bucketCounts`, `summaryQuantiles`, `summaryValues`). `metric_name` is
+/// the metric the clauses take: a percentile of a Prometheus histogram's buckets is told by it.
 pub fn build_distribution_metric_sql(
+    metric_name: &str,
     where_clauses: &[String],
     agg_type: Option<&str>,
     group_by: &[String],
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
 ) -> String {
-    let data_points =
-        distribution_metric_select(where_clauses, agg_type, group_by, bucket_secs, now, false);
+    let data_points = distribution_metric_select(
+        metric_name,
+        where_clauses,
+        agg_type,
+        group_by,
+        bucket_secs,
+        now,
+        false,
+    );
     format!("{data_points} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}")
 }
 
@@ -995,6 +1004,7 @@ pub fn build_distribution_metric_sql(
 /// `aggVal` at `bucketMs`, with the attributes it is grouped by as `g_0`, `g_1` and so on. With
 /// `reads_kept_until` each also says until when its rows are kept, as `keptUntil`.
 pub(crate) fn distribution_metric_select(
+    metric_name: &str,
     where_clauses: &[String],
     agg_type: Option<&str>,
     group_by: &[String],
@@ -1022,55 +1032,37 @@ pub(crate) fn distribution_metric_select(
     let bucket_expr = bucket_ms_sql(bucket_secs, now);
 
     if let Some(level) = percentile_level {
-        let fanout = format!(
-            "multiIf(\
-                metricPointType = 'Histogram' AND notEmpty(bucketCounts), \
-                arrayMap(i -> tuple(\
-                    multiIf(\
-                        empty(explicitBounds), toFloat64(coalesce(value, sum, 0)), \
-                        i = 1, explicitBounds[1] / 2.0, \
-                        i > length(explicitBounds), explicitBounds[length(explicitBounds)] * 1.5, \
-                        (explicitBounds[i - 1] + explicitBounds[i]) / 2.0\
-                    ), \
-                    toFloat64(bucketCounts[i])\
-                ), arrayEnumerate(bucketCounts)), \
-                metricPointType = 'ExponentialHistogram' AND notEmpty(positiveBucketCounts), \
-                arrayMap(i -> tuple(\
-                    pow(pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))), toFloat64(coalesce(positiveOffset, 0)) + toFloat64(i) - 0.5), \
-                    toFloat64(positiveBucketCounts[i])\
-                ), arrayEnumerate(positiveBucketCounts)), \
-                metricPointType = 'Summary' AND notEmpty(summaryQuantiles) AND length(summaryQuantiles) = length(summaryValues), \
-                [tuple(toFloat64(summaryValues[if(arrayFirstIndex(q -> q >= {level}, summaryQuantiles) > 0, arrayFirstIndex(q -> q >= {level}, summaryQuantiles), length(summaryValues))]), 1.0)], \
-                isNotNull(value), [tuple(toFloat64(value), 1.0)], \
-                isNotNull(sum) AND coalesce(count, 0) > 0, [tuple(toFloat64(sum) / toFloat64(count), toFloat64(count))], \
-                CAST([], 'Array(Tuple(Float64, Float64))')\
-            )"
-        );
-
-        let mut inner_cols = vec![format!("{bucket_expr} AS bucketMs")];
-        let mut outer_select = vec![
-            "bucketMs".to_string(),
-            format!(
-                "quantileExactWeighted({level})(__pcl_pair.1, toUInt64(greatest(0, toInt64(round(__pcl_pair.2))))) AS aggVal"
-            ),
+        let samples = PercentileSamples::of_metric(metric_name, level);
+        let mut read = vec!["time".to_string(), samples.select];
+        let mut select_cols = vec![
+            format!("{bucket_expr} AS bucketMs"),
+            format!("{} AS aggVal", PercentileSamples::percentile(level)),
         ];
         let mut group_cols = vec!["bucketMs".to_string()];
         for (idx, attr_key) in group_by.iter().enumerate() {
             let alias = format!("g_{idx}");
-            inner_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
-            outer_select.push(alias.clone());
+            select_cols.push(format!("__series[{}] AS {alias}", ch_quote(attr_key)));
             group_cols.push(alias);
         }
         if reads_kept_until {
-            inner_cols.push("retentionDate".to_string());
-            outer_select.push(KEPT_UNTIL_SQL.to_string());
+            // The buckets of a scrape can arrive in several requests, each kept from its own time.
+            let kept = match samples.scrape {
+                Some(_) => "max(retentionDate)",
+                None => "retentionDate",
+            };
+            read.push(format!("{kept} AS __kept"));
+            select_cols.push("toUnixTimestamp(max(__kept)) AS keptUntil".to_string());
         }
+        let by_scrape = samples
+            .scrape
+            .map(|scrape| format!(" GROUP BY {scrape}, time"))
+            .unwrap_or_default();
         return format!(
-            "SELECT {} FROM (SELECT {}, arrayJoin({fanout}) AS __pcl_pair FROM MetricItemV3 WHERE {where_sql}) \
-             WHERE __pcl_pair.2 > 0 \
-             GROUP BY {}",
-            outer_select.join(", "),
-            inner_cols.join(", "),
+            "SELECT {} FROM (SELECT {} FROM MetricItemV3 WHERE {where_sql}{by_scrape}) \
+             ARRAY JOIN __samples AS __sample WHERE {} GROUP BY {}",
+            select_cols.join(", "),
+            read.join(", "),
+            PercentileSamples::COUNTED,
             group_cols.join(", "),
         );
     }

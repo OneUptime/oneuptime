@@ -198,7 +198,14 @@ fn an_slo_counts_the_requests_of_a_service_that_prometheus_scrapes() -> TestResu
             format!("projectId = '{project}'"),
             "name = 'checkout_seconds'".to_string(),
         ];
-        let median = build_distribution_metric_sql(&of_checkouts, Some("p50"), &[], None, now);
+        let median = build_distribution_metric_sql(
+            "checkout_seconds",
+            &of_checkouts,
+            Some("p50"),
+            &[],
+            None,
+            now,
+        );
         let read = rows_once(&clickhouse, &median, 1).await?;
         assert_eq!(read[0]["aggVal"], 0.75);
         Ok(())

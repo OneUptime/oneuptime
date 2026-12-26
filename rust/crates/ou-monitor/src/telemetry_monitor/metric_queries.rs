@@ -902,6 +902,7 @@ impl TelemetryMonitorEvaluator {
         };
 
         let dist_sql = build_distribution_metric_sql(
+            metric_name,
             &rows_read(METRIC_ROW_HAS_VALUE_SQL),
             aggregation_type,
             group_by,
