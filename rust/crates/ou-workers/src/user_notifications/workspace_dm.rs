@@ -191,12 +191,11 @@ impl ChannelDispatcher {
         }
 
         let workspace = WorkspaceType::from_value(workspace_type);
-        let send_res: Result<(Option<String>, String), NotSent> = match workspace_type {
+        let name = workspace.map_or(workspace_type, |known| workspace_display_name(known));
+        let send_res: Result<Option<String>, NotSent> = match workspace_type {
             _ if blocked.is_some() => Err(NotSent::for_good(blocked.unwrap_or_default())),
             _ if target_channel_or_user.trim().is_empty() => {
-                Err(NotSent::for_good(account_not_connected_line(
-                    workspace.map_or(workspace_type, |known| workspace_display_name(known)),
-                )))
+                Err(NotSent::for_good(account_not_connected_line(name)))
             }
             "Slack" => {
                 self.dispatch_slack_dm(
@@ -225,7 +224,7 @@ impl ChannelDispatcher {
         let sent = send_res.is_ok();
         let log_status = if sent { "Success" } else { "Error" };
         let (thread_id, status_message, another_try) = match send_res {
-            Ok((tid, msg)) => (tid, msg, AnotherTry::Never),
+            Ok(tid) => (tid, sent_on_line(name), AnotherTry::Never),
             Err(NotSent { why, another_try }) => {
                 (None, clip_text(&why, MAX_STATUS_MSG_LEN), another_try)
             }
@@ -241,6 +240,12 @@ impl ChannelDispatcher {
             }
         }
 
+        // The project's log is of messages to channels too.
+        let log_message = if sent {
+            format!("Direct message sent on {name}.")
+        } else {
+            status_message.clone()
+        };
         let log_id = Uuid::new_v4();
         let written = sqlx::query(
             r#"INSERT INTO "WorkspaceNotificationLog" (
@@ -269,7 +274,7 @@ impl ChannelDispatcher {
         .bind(thread_id.as_deref())
         .bind(logged_text(markdown_message, about))
         .bind(log_status)
-        .bind(clip_text(&status_message, MAX_STATUS_MSG_LEN))
+        .bind(log_message)
         .bind(about.incident_id)
         .bind(about.alert_id)
         .bind(about.alert_episode_id)
@@ -342,7 +347,7 @@ impl ChannelDispatcher {
         dm_blocks: Option<&WorkspaceDirectMessageBlocks>,
         delivery: &mut DeliveryDispatch,
         kept_dm_target: &mut Option<(String, String, Option<String>, Option<String>)>,
-    ) -> Result<(Option<String>, String), NotSent> {
+    ) -> Result<Option<String>, NotSent> {
         let auth = self
             .project_connection(project_id, WorkspaceType::Slack)
             .await?;
@@ -383,10 +388,7 @@ impl ChannelDispatcher {
                     Some(auth.workspace_project_id),
                     None,
                 ));
-                Ok((
-                    Some(res.ts.clone()),
-                    format!("Slack message sent ({}).", res.ts),
-                ))
+                Ok(Some(res.ts))
             }
             Err(error) => {
                 delivery.set_failure_reason(slack_failure_reason(&error));
@@ -404,7 +406,7 @@ impl ChannelDispatcher {
         payload: &WorkspaceDmPayload<'_>,
         about: &NotificationAbout,
         kept_dm_target: &mut Option<(String, String, Option<String>, Option<String>)>,
-    ) -> Result<(Option<String>, String), NotSent> {
+    ) -> Result<Option<String>, NotSent> {
         let WorkspaceDmPayload {
             target_channel_or_user,
             title,
@@ -529,10 +531,7 @@ impl ChannelDispatcher {
                     Some(auth.workspace_project_id),
                     Some(service_url),
                 ));
-                Ok((
-                    Some(activity_id.clone()),
-                    format!("Microsoft Teams message sent ({activity_id})."),
-                ))
+                Ok(Some(activity_id))
             }
             None => self
                 .teams_client
@@ -547,12 +546,7 @@ impl ChannelDispatcher {
                 )
                 .outside()
                 .await
-                .map(|res| {
-                    (
-                        Some(res.activity_id.clone()),
-                        format!("Microsoft Teams message sent ({}).", res.activity_id),
-                    )
-                })
+                .map(|res| Some(res.activity_id))
                 .map_err(refused),
         }
     }
@@ -574,7 +568,7 @@ impl ChannelDispatcher {
         project_id: Uuid,
         person: &str,
         markdown_message: &str,
-    ) -> Result<(Option<String>, String), NotSent> {
+    ) -> Result<Option<String>, NotSent> {
         let auth = self
             .project_connection(project_id, WorkspaceType::Mattermost)
             .await?;
@@ -612,10 +606,7 @@ impl ChannelDispatcher {
             .ok_or_else(|| not_readable("direct message channel"))?;
         let post = json!({ "channel_id": channel, "message": markdown_message });
         let posted = server.call(policy, Method::POST, "/api/v4/posts", Some(&post));
-        Ok((
-            id_in(&posted.outside().await?),
-            "Mattermost message sent.".to_string(),
-        ))
+        Ok(id_in(&posted.outside().await?))
     }
 
     async fn record_kept_live_dm(
