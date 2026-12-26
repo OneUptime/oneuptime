@@ -598,7 +598,9 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
         .execute_tool("list_directory", &json!({ "path": "." }), true, &mut repro)
         .await;
     assert!(!err);
-    assert!(!ls.contains(".git"));
+    assert!(ls.lines().any(|line| line == ".git/"), "{ls}");
+    assert!(ls.contains("escape-link.txt (link)"), "{ls}");
+    assert!(!ls.contains("config") && !ls.contains("secret"), "{ls}");
     // 5. find_files
     let (found, err) = rt
         .execute_tool(
