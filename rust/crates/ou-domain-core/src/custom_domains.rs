@@ -7,6 +7,8 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_model_hooks::resource_defaults::is_test_domain;
+use ou_model_hooks::{DomainTxtRecord, DomainTxtRecords};
+use ou_runtime::job_places::WaitsOutside;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -836,6 +838,28 @@ impl DomainVerifier for LiveDomainVerifier {
     }
 }
 
+/// The lookup before an update marks a domain as verified, through the API, Terraform or a
+/// workflow.
+#[async_trait]
+impl DomainTxtRecords for LiveDomainVerifier {
+    async fn look_up(&self, domain: &str, text: &str) -> DomainTxtRecord {
+        let now_ms = Utc::now().timestamp_millis();
+        let looked_up = self.resolver.check_txt(domain, text, now_ms);
+        let check = looked_up.outside().await;
+        match check.outcome {
+            DnsRecordCheckOutcome::Found => DomainTxtRecord::Found,
+            DnsRecordCheckOutcome::WrongValue | DnsRecordCheckOutcome::NotFound => {
+                DomainTxtRecord::Missing
+            }
+            DnsRecordCheckOutcome::NameNotFound
+            | DnsRecordCheckOutcome::LookupFailed
+            | DnsRecordCheckOutcome::NotCheckedYet => {
+                DomainTxtRecord::Unread(describe_dns_record_check_in_english(&check))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1120,6 +1144,26 @@ mod tests {
                 Some("EREFUSED".to_string())
             )
         );
+        Ok(())
+    }
+
+    /// What an update that marks a domain as verified is told of its TXT record.
+    #[tokio::test]
+    async fn a_missing_record_is_told_from_one_that_could_not_be_looked_up() -> std::io::Result<()>
+    {
+        let unread = |why: &str| DomainTxtRecord::Unread(why.to_string());
+        for (code, record, expected) in [
+            (0, Some("verification-1"), DomainTxtRecord::Found),
+            (0, Some("verification-of-another"), DomainTxtRecord::Missing),
+            (0, None, DomainTxtRecord::Missing),
+            (3, None, unread("We looked up acme.io, and it does not exist in DNS yet. Check that acme.io is your domain, and add a TXT record with the value verification-1 at its DNS provider.")),
+            (2, None, unread("We could not look up the TXT record of acme.io: the DNS server did not answer. Try again in a few minutes.")),
+        ] {
+            let server = server_saying(code, record).await?;
+            let verifier = LiveDomainVerifier::with_nameservers(vec![server]);
+            let found = verifier.look_up("acme.io", "verification-1").await;
+            assert_eq!(found, expected, "code {code}, record {record:?}");
+        }
         Ok(())
     }
 

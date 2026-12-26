@@ -13,6 +13,7 @@ use super::written_with_monitor::{
     write_with_monitor,
 };
 use super::*;
+use crate::deps::{DomainTxtRecord, DomainTxtRecords};
 use crate::monitor_rules::slos::check_monitor_type;
 use crate::monitor_steps::{
     check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
@@ -50,8 +51,8 @@ pub fn is_test_domain(domain: &str) -> bool {
 /// (`DOMAIN_NAME_REFUSAL_MESSAGE`).
 pub const DOMAIN_NAME_REFUSAL_MESSAGE: &str = "Domain must be a domain name such as example.com, sent as text or as {\"_type\": \"Domain\", \"value\": \"example.com\"}.";
 
-/// What an update that marks a domain verified by hand is told: the mark says that its TXT
-/// record was found, which Verify looks up.
+/// What an update that marks a domain as verified is told by a server that looks no TXT record
+/// up: the mark says that the domain's was found.
 pub const DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE: &str = "A domain is verified by its TXT record. Add the record, then choose Verify in Project Settings > Advanced > Domains.";
 
 /// A domain's name as it is saved and compared (`DomainService.normalizeName`).
@@ -90,9 +91,85 @@ pub(super) fn stored_domain(value: &Value) -> Result<String, DbError> {
 /// every address on it, and lets the project serve status pages, dashboards and forms under it:
 /// renamed, it is a domain nobody has proved, so the rename takes its verification away and
 /// its TXT record is looked up again, under the new name. Saving the same name back changes
-/// nothing.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DomainHooks;
+/// nothing. An update that marks a domain as verified, as Terraform and scripts do, is written
+/// once its TXT record was found; Verify looks it up too (`/domain/check-txt/:id`).
+#[derive(Debug, Clone, Default)]
+pub struct DomainHooks {
+    /// What looks the TXT records up.
+    txt_records: Option<Arc<dyn DomainTxtRecords>>,
+}
+
+impl DomainHooks {
+    /// The hooks, with `txt_records` looking up the record of a domain that is marked as verified.
+    pub fn new(txt_records: Option<Arc<dyn DomainTxtRecords>>) -> Self {
+        Self { txt_records }
+    }
+
+    /// Holds an update that marks `rows` as verified to those whose TXT record is there: the text
+    /// stored for each domain, looked up one after the other. The first that is not there refuses
+    /// the whole update.
+    async fn require_txt_records(
+        &self,
+        update_by: &mut UpdateBy,
+        rows: &[PgRow],
+    ) -> Result<(), DbError> {
+        // A domain is verified within a project: the one named, or the caller's.
+        let names_project = update_by
+            .query
+            .get("projectId")
+            .is_some_and(|project| !project.is_null());
+        if !names_project && update_by.props.tenant_id.is_none() {
+            return Err(DbError::BadData(
+                "Project ID is required to verify the domain.".to_string(),
+            ));
+        }
+        let mut names = Vec::with_capacity(rows.len());
+        for row in rows {
+            let name = extract_str(row.get("domain"))
+                .ok_or_else(|| DbError::BadData("Domain not found.".to_string()))?;
+            // One that is verified already is not verified by this update.
+            if row.get("isVerified") != Some(&Value::Bool(true)) {
+                self.require_txt_record(row, &name).await?;
+            }
+            names.push(format!("'{}'", name.replace('\'', "''")));
+        }
+        // Renamed since it was looked up, a domain is one nobody has proved: the database, which
+        // knows the name as the row is written, marks only those that were looked up.
+        if !names.is_empty() {
+            let is_looked_up = format!(r#""domain" IN ({})"#, names.join(", "));
+            update_by
+                .row_write_sql
+                .insert("isVerified".to_string(), is_looked_up);
+        }
+        Ok(())
+    }
+
+    /// Refuses to mark the domain `name` of `row` as verified without its TXT record. A name
+    /// reserved for tests has no record to find.
+    async fn require_txt_record(&self, row: &PgRow, name: &str) -> Result<(), DbError> {
+        let Some(text) = extract_str(row.get("domainVerificationText")) else {
+            let id = extract_str(row.get("_id")).unwrap_or_default();
+            return Err(DbError::BadData(format!(
+                "Domain verification text with id {id} not found."
+            )));
+        };
+        if is_test_domain(name) {
+            return Ok(());
+        }
+        let Some(records) = &self.txt_records else {
+            return Err(DbError::BadData(
+                DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE.to_string(),
+            ));
+        };
+        match records.look_up(name, &text).await {
+            DomainTxtRecord::Found => Ok(()),
+            DomainTxtRecord::Missing => Err(DbError::BadData(format!(
+                "Verification TXT record {text} not found in domain {name}. Please add a TXT record to verify the domain. If you have already added the TXT record, please wait for few hours to let DNS to propagate."
+            ))),
+            DomainTxtRecord::Unread(why) => Err(DbError::BadData(why)),
+        }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for DomainHooks {
@@ -131,7 +208,7 @@ impl ModelHooks for DomainHooks {
 
     async fn on_before_update(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         if update_by.props.is_root {
@@ -143,53 +220,38 @@ impl ModelHooks for DomainHooks {
                 .data
                 .insert("domain".to_string(), Value::String(name));
         }
-        // Whoever may update the domain may write the mark, as Node's API took it, but only
-        // its TXT record verifies it: Verify looks the record up (`/domain/check-txt/:id`), so
-        // a write that sets the mark is refused, pointing there. A name reserved for tests has
-        // no record to find, and is verified as written, as Node's `onBeforeUpdate` did.
-        if update_by.data.get("isVerified") == Some(&Value::Bool(true)) {
-            let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
-            let rows = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
-            let is_proved_by_hand = rows.iter().any(|row| {
-                !domain_name(row.get("domain")).is_some_and(|name| is_test_domain(&name))
-            });
-            if is_proved_by_hand {
-                return Err(DbError::BadData(
-                    DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE.to_string(),
-                ));
-            }
-        }
         Ok(OnUpdate::new(update_by))
     }
 
-    /// The verified mark is OneUptime's to write, so it is taken off once the caller's own
-    /// columns have passed their check.
+    /// The verified mark is taken off a domain that is renamed, whatever the update says of it,
+    /// and set where the TXT record is there. Both once the caller's own columns have passed
+    /// their check: a record is looked up only for somebody who may set the mark.
     async fn on_update_permitted(
         &self,
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        if update_by.props.is_root {
+        let name = domain_name(update_by.data.get("domain"));
+        let is_marked = update_by.data.get("isVerified") == Some(&Value::Bool(true));
+        if update_by.props.is_root || (name.is_none() && !is_marked) {
             return Ok(());
         }
-        let Some(name) = domain_name(update_by.data.get("domain")) else {
-            return Ok(());
-        };
-        let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+        let columns = ["domain", "domainVerificationText", "isVerified"];
+        let select = Map::from_iter(columns.map(|column| (column.to_string(), Value::Bool(true))));
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
             .await?;
-        if rows
-            .iter()
-            .any(|row| domain_name(row.get("domain")).as_deref() != Some(name.as_str()))
-        {
+        let is_renamed = name.is_some_and(|name| {
+            rows.iter()
+                .any(|row| domain_name(row.get("domain")).as_deref() != Some(name.as_str()))
+        });
+        if is_renamed {
             update_by
                 .data
                 .insert("isVerified".to_string(), Value::Bool(false));
+        } else if is_marked {
+            self.require_txt_records(update_by, &rows).await?;
         }
         Ok(())
     }

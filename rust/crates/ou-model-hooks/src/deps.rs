@@ -51,6 +51,25 @@ pub trait ServerEmailStatus: Send + Sync + fmt::Debug {
     async fn can_send_email(&self) -> bool;
 }
 
+/// What the lookup of a domain's TXT record found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainTxtRecord {
+    /// The record is there.
+    Found,
+    /// It is not: the domain has other TXT records, or none.
+    Missing,
+    /// The domain's TXT records could not be read, for what these words say: no DNS server
+    /// answered, or the domain does not exist.
+    Unread(String),
+}
+
+/// Looks up the TXT record that verifies a project's domain (Node's `Domain.verifyTxtRecord`).
+#[async_trait]
+pub trait DomainTxtRecords: Send + Sync + fmt::Debug {
+    /// Whether `domain` has a TXT record that says `text`.
+    async fn look_up(&self, domain: &str, text: &str) -> DomainTxtRecord;
+}
+
 /// What one saved graph of a workflow changed from the one before it, as its version history says
 /// it: a line for each change, and how many changes there were before the lines were cut. Asked
 /// with `true`, it says which cards were moved too (`WorkflowVersionService.describeChanges`).
@@ -191,6 +210,9 @@ pub struct ModelHookDeps {
     /// (`AccountWriteHooks::on_before_update`). `None` where nobody has to ask: on Cloud, which
     /// always can.
     pub server_email: Option<Arc<dyn ServerEmailStatus>>,
+    /// What looks up the TXT record of a domain that an update marks as verified. Without it no
+    /// update can: only Verify does then.
+    pub domain_txt_records: Option<Arc<dyn DomainTxtRecords>>,
     /// Which Enterprise features work now (`EnterpriseEdition.isFeatureActive`): a project's
     /// SCIM Push Groups locks its teams only while SCIM does ([`crate::scim_team_locks`]).
     pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
@@ -328,6 +350,12 @@ impl ModelHookDeps {
     /// The same, with `server_email` saying whether the server can send email.
     pub fn with_server_email(mut self, server_email: Arc<dyn ServerEmailStatus>) -> Self {
         self.server_email = Some(server_email);
+        self
+    }
+
+    /// The same, with `records` looking up the TXT record of a domain that is marked as verified.
+    pub fn with_domain_txt_records(mut self, records: Arc<dyn DomainTxtRecords>) -> Self {
+        self.domain_txt_records = Some(records);
         self
     }
 
