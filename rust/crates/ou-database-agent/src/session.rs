@@ -13,7 +13,7 @@
 use crate::rows::{Cell, Row};
 use crate::work::DatabaseAgentEngine;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgValueFormat};
 use sqlx::{
     AssertSqlSafe, Column, ConnectOptions, Connection, Executor, Row as _, TypeInfo, ValueRef,
@@ -73,13 +73,13 @@ impl std::fmt::Debug for ReadOnlySession {
     }
 }
 
-async fn within<T>(
+async fn within<T, E: Into<SessionError>>(
     limit: Duration,
     what: &str,
-    work: impl std::future::Future<Output = Result<T, sqlx::Error>>,
+    work: impl std::future::Future<Output = Result<T, E>>,
 ) -> Result<T, SessionError> {
     match tokio::time::timeout(limit, work).await {
-        Ok(result) => result.map_err(SessionError::from),
+        Ok(result) => result.map_err(Into::into),
         Err(_) => Err(SessionError(format!("{what} timed out."))),
     }
 }
@@ -92,13 +92,29 @@ fn whole_seconds(duration: Duration) -> u64 {
     duration.as_secs().max(1)
 }
 
+/// Connects to a MySQL or MariaDB server. One whose TLS cannot be used is reached without it
+/// where nobody asked for TLS, as MySQL's own clients do.
+pub async fn connect_mysql(options: &MySqlConnectOptions) -> Result<MySqlConnection, sqlx::Error> {
+    match options.connect().await {
+        Err(sqlx::Error::Tls(_)) if matches!(options.get_ssl_mode(), MySqlSslMode::Preferred) => {
+            let options = options.clone().ssl_mode(MySqlSslMode::Disabled);
+            options.connect().await
+        }
+        connected => connected,
+    }
+}
+
 impl ReadOnlySession {
-    /// Opens a read-only session to a PostgreSQL database.
-    pub async fn open_postgres(options: PgConnectOptions) -> Result<Self, SessionError> {
+    /// Opens a read-only session to a PostgreSQL database. `explain` says why one that cannot be
+    /// reached was not.
+    pub async fn open_postgres(
+        options: PgConnectOptions,
+        explain: fn(sqlx::Error) -> SessionError,
+    ) -> Result<Self, SessionError> {
         let options = options
             .application_name(APPLICATION_NAME)
             .statement_cache_capacity(0);
-        let connecting = ou_postgres_relay::connect(&options);
+        let connecting = async { ou_postgres_relay::connect(&options).await.map_err(explain) };
         let mut connection = within(CONNECT_TIMEOUT, "Connecting", connecting).await?;
         if let Err(error) = within(
             STATEMENT_TIMEOUT,
@@ -118,10 +134,15 @@ impl ReadOnlySession {
         })
     }
 
-    /// Opens a read-only session to a MySQL or MariaDB database (or server).
-    pub async fn open_mysql(options: MySqlConnectOptions) -> Result<Self, SessionError> {
+    /// Opens a read-only session to a MySQL or MariaDB database (or server). `explain` says why
+    /// one that cannot be reached was not.
+    pub async fn open_mysql(
+        options: MySqlConnectOptions,
+        explain: fn(sqlx::Error) -> SessionError,
+    ) -> Result<Self, SessionError> {
         let options = options.statement_cache_capacity(0);
-        let mut connection = within(CONNECT_TIMEOUT, "Connecting", options.connect()).await?;
+        let connecting = async { connect_mysql(&options).await.map_err(explain) };
+        let mut connection = within(CONNECT_TIMEOUT, "Connecting", connecting).await?;
         let setup = async {
             connection
                 .execute(sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY"))
@@ -811,7 +832,6 @@ pub(crate) mod fake_mysql {
 mod tests {
     use super::fake_mysql::*;
     use super::*;
-    use sqlx::mysql::MySqlSslMode;
     use std::str::FromStr;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -869,7 +889,7 @@ mod tests {
             return Ok(());
         };
         let opts = PgConnectOptions::from_str(&pg_url)?;
-        let mut session = ReadOnlySession::open_postgres(opts).await?;
+        let mut session = ReadOnlySession::open_postgres(opts, SessionError::from).await?;
         assert_eq!(session.engine(), DatabaseAgentEngine::Postgresql);
         let rows = session
             .rows(
@@ -977,7 +997,7 @@ mod tests {
             .username("root")
             .password("")
             .ssl_mode(MySqlSslMode::Disabled);
-        let mut session = ReadOnlySession::open_mysql(opts).await?;
+        let mut session = ReadOnlySession::open_mysql(opts, SessionError::from).await?;
         assert_eq!(session.engine(), DatabaseAgentEngine::Mysql);
 
         // Both text protocol (no params) and binary prepared protocol (with params).
@@ -1019,7 +1039,8 @@ mod tests {
             .username("root")
             .password("")
             .ssl_mode(MySqlSslMode::Disabled);
-        assert!(ReadOnlySession::open_mysql(fail_opts).await.is_err());
+        let refused = ReadOnlySession::open_mysql(fail_opts, SessionError::from).await;
+        assert!(refused.is_err());
         Ok(())
     }
 }

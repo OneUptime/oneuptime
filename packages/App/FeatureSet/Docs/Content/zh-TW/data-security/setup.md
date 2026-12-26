@@ -187,6 +187,8 @@
 - **從 OneUptime 的工作程序。** 在資料儲存區的 **設定** 中，將 **連線字串** 設為只能讀取的連線字串，例如 `postgresql://reader:password@db.internal:5432/app`，搜尋叢集則例如 `https://reader:password@search.internal:9200`。它會以加密形式儲存，且 API 從不傳回它。請為它提供一個只能讀取、不能做其他任何事的使用者。在 OneUptime Cloud 上，工作程序只能連到網際網路上的位址。
 - **從你網路中的探測器。** 在 **從探測器掃描** 下選擇探測器，並在 **探測器連線變數** 中輸入該探測器上保存連線字串的環境變數名稱。探測器會從你的網路內部讀取資料儲存區，只傳回它找到的內容：連線字串永遠不會到達 OneUptime。若要執行探測器，請參閱 [自訂探測器](/docs/probe/custom-probe)。較早版本的探測器只會接到資料庫：若要掃描搜尋叢集，請更新它。
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### 搜尋叢集的連線字串
 
 Elasticsearch 和 OpenSearch 沒有自己的連線字串，因此 OneUptime 採用 curl 連到叢集時所用的位址：在位址中帶上一個唯讀使用者，或在位址後面帶上 Elasticsearch API 金鑰，寫成 `id:key`，或寫成 Elasticsearch 發放的編碼值：

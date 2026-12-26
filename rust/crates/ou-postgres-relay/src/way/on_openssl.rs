@@ -2,6 +2,7 @@
 
 use super::{tls_error, Check, Server, Tls};
 use ou_tls::{Connector, Identity, Options, Roots, TlsError};
+use std::io;
 use tokio::net::TcpStream;
 
 /// Makes `server`, a connection to `host`, one of TLS. A CA that is given is trusted alone, as
@@ -36,4 +37,9 @@ pub(super) async fn connect(
     let connector = Connector::new(&roots, options).map_err(tls_error)?;
     let connection = connector.connect(host, server).await.map_err(tls_error)?;
     Ok(Box::new(connection))
+}
+
+/// Whether `error` is one of TLS, and not of the network.
+pub(super) fn is_of_tls(error: &io::Error) -> bool {
+    TlsError::of(error).is_some()
 }

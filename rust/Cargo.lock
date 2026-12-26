@@ -3790,14 +3790,18 @@ name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "native-tls",
  "ou-config",
  "ou-postgres-relay",
  "ou-sqlx",
  "ou-testkit",
+ "ou-tls",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "url",
 ]
 
 [[package]]

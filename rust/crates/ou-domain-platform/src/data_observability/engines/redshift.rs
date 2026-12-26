@@ -25,11 +25,11 @@ use crate::data_observability::table_health::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use ou_database_agent::connection_string::{postgres_error, postgres_options};
 use ou_database_agent::rows::{Cell, Row};
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgValueFormat};
+use sqlx::postgres::{PgConnection, PgRow, PgValueFormat};
 use sqlx::{AssertSqlSafe, Column, Connection, Executor, Row as SqlxRow, TypeInfo, ValueRef};
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::time::Duration;
 
 const REDSHIFT_SCHEMA_FILTER: &str =
@@ -163,7 +163,8 @@ impl RedshiftCatalog {
         verify_postgres_hosts_approved("redshift", connection_string, approved)
             .map_err(EngineError::plain)?;
         let normalized = normalize_redshift_connection_string(connection_string);
-        let options = PgConnectOptions::from_str(&normalized)
+        let options = postgres_options(&normalized)
+            .await
             .map_err(|e| EngineError::plain(e.to_string()))?
             .application_name(APPLICATION_NAME);
         let addresses =
@@ -184,7 +185,7 @@ impl RedshiftCatalog {
                     }
                     return Ok(Self { conn: Some(conn) });
                 }
-                Ok(Err(err)) => last_error = Some(err.to_string()),
+                Ok(Err(err)) => last_error = Some(postgres_error(err).to_string()),
                 Err(_) => last_error = Some("Connecting timed out.".to_string()),
             }
         }
