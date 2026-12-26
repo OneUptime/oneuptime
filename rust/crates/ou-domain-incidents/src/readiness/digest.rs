@@ -199,9 +199,9 @@ fn digest_of(summary: &ReadinessSummary, project: &str, link: &str) -> Option<Di
     }
 
     let gaps_mean = if summary.is_fallback_enabled {
-        "These people have no notification rule for some of what could page them. Those pages fall back to whatever they have verified, which ignores everything they configured about how and when they want to be reached."
+        "These people have no notification rule that works for some of what could page them. Those pages fall back to whatever they have verified, which ignores everything they configured about how and when they want to be reached."
     } else {
-        "This project has the on-call notification fallback switched OFF, so a page with no matching rule is not delivered on another channel - it is dropped. For these people, the gaps below are silent pages."
+        "This project has the on-call notification fallback switched OFF, so a page that no rule can send is not delivered on another channel - it is dropped. For these people, the gaps below are silent pages."
     };
     let sections = [
         (

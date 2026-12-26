@@ -537,7 +537,10 @@ export function getNobodyReachedFix(
       (warning: OnCallTestPageWarning): boolean => {
         return (
           warning.code === OnCallTestPageWarningCode.MethodNotVerified ||
-          warning.code === OnCallTestPageWarningCode.NoRuleNothingToFallBackTo
+          warning.code ===
+            OnCallTestPageWarningCode.NoRuleNothingToFallBackTo ||
+          warning.code ===
+            OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo
         );
       },
     );

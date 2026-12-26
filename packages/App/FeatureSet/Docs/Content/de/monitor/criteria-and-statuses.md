@@ -208,7 +208,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | Jemand, den eine Richtlinie alarmiert, ist nicht erreichbar: Er hat sich abgemeldet, hat keine verifizierte Methode, wird nur dort alarmiert, wo die letzten Alarmierungen nicht zugestellt wurden, oder hat keine Regel für den Schweregrad in einem Projekt ohne Rückfallebene. | **Einsatzbereitschaft öffnen** |
 | SMS, Anrufe, WhatsApp oder Telegram sind im Projekt ausgeschaltet. | **Benachrichtigungskanäle öffnen** |
 | Das Projekt hat kein Guthaben mehr für SMS und Anrufe (OneUptime Cloud). | **Abrechnung öffnen** |
-| Der Server kann noch keine E-Mails, SMS oder Anrufe senden. | **Admin-Dashboard öffnen**, für die Administratoren des Servers |
+| Der Server kann noch keine E-Mails, SMS oder Anrufe senden, oder Push-Benachrichtigungen sind auf ihm ausgeschaltet. | **Admin-Dashboard öffnen**, für die Administratoren des Servers |
 
 Eine Warnung, die eine Vorfallsregel für Warnungen in einen Vorfall verwandelt, der jemanden alarmiert, ist keine Unterbrechung: Stattdessen werden die Richtlinien des Vorfalls geprüft. Ebenso wenig ein Vorfall oder eine Warnung, für die nur die Episode alarmiert, die ihre Gruppierungsregel öffnet: Stattdessen werden die Richtlinien der Episode geprüft.
 

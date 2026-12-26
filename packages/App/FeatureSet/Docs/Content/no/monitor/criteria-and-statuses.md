@@ -208,7 +208,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | Noen som en policy tilkaller, kan ikke nås: vedkommende har reservert seg, har ingen verifisert metode, tilkalles bare der de siste tilkallingene ikke ble levert, eller har ingen regel for alvorlighetsgraden i et prosjekt uten reserveløsning. | **Åpne beredskap** |
 | SMS, anrop, WhatsApp eller Telegram er slått av i prosjektet. | **Åpne varslingskanaler** |
 | Prosjektet har ingen saldo igjen til SMS og anrop (OneUptime Cloud). | **Åpne fakturering** |
-| Serveren kan ikke sende e-post eller SMS eller ringe ennå. | **Åpne Admin-dashbordet**, for serverens administratorer |
+| Serveren kan ikke sende e-post eller SMS eller ringe ennå, eller push-varslinger er slått av på den. | **Åpne Admin-dashbordet**, for serverens administratorer |
 
 Et varsel som en hendelsesregel for varsler gjør om til en hendelse som tilkaller noen, er ikke et brudd: Da kontrolleres hendelsens egne policyer i stedet. Det er heller ikke en hendelse eller et varsel der bare episoden som grupperingsregelen åpner, tilkaller noen: Da kontrolleres episodens policyer i stedet.
 

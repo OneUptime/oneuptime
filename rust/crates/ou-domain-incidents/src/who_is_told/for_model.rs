@@ -182,7 +182,7 @@ fn describe_person(person: &Value) -> String {
         .map(channel_name)
         .collect();
     let fallback = if flag(person, "isFallback") {
-        " (what the fallback picks of their verified methods, as no rule of theirs covers this severity)"
+        " (what the fallback picks of their verified methods, as no rule of theirs can page them for this severity)"
     } else {
         ""
     };

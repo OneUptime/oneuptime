@@ -208,7 +208,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | Någon som en policy larmar kan inte nås: personen har avböjt, har ingen verifierad metod, larmas bara där de senaste larmen inte levererades eller har ingen regel för allvarlighetsgraden i ett projekt utan reservlösning. | **Öppna beredskap** |
 | SMS, samtal, WhatsApp eller Telegram är avstängda i projektet. | **Öppna aviseringskanaler** |
 | Projektet har inget saldo kvar för SMS och samtal (OneUptime Cloud). | **Öppna fakturering** |
-| Servern kan inte skicka e-post eller SMS eller ringa samtal än. | **Öppna administratörspanelen**, för serverns administratörer |
+| Servern kan inte skicka e-post eller SMS eller ringa samtal än, eller push-aviseringar är avstängda på den. | **Öppna administratörspanelen**, för serverns administratörer |
 
 Ett larm som en incidentregel för larm gör om till en incident som larmar någon är inget avbrott: då kontrolleras incidentens egna policyer i stället. Det är inte heller en incident eller ett larm där bara episoden som grupperingsregeln öppnar larmar någon: då kontrolleras episodens policyer i stället.
 

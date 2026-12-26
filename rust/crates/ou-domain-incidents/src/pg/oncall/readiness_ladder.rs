@@ -1,7 +1,23 @@
 //! On-call readiness evaluation and paging ladder storage for [`PgOnCallStore`].
 
 use super::*;
+use crate::readiness::RuleMethod;
 use crate::who_is_told::people::read_fallback_picks;
+
+/// The columns of a rule that name what it goes to, each with its channel.
+const RULE_METHOD_COLUMNS: [(&str, &str); 11] = [
+    ("userPushId", "Push"),
+    ("userEmailId", "Email"),
+    ("userSlackId", "Slack"),
+    ("userMicrosoftTeamsId", "Microsoft Teams"),
+    ("userMattermostId", "Mattermost"),
+    ("customNotificationChannelId", "Custom Channel"),
+    ("userSmsId", "SMS"),
+    ("userCallId", "Call"),
+    ("userWhatsAppId", "WhatsApp"),
+    ("userTelegramId", "Telegram"),
+    ("userWebhookId", "Webhook"),
+];
 
 impl PgOnCallStore {
     pub(super) async fn get_user_readiness_impl(
@@ -182,50 +198,31 @@ impl PgOnCallStore {
             })
         };
 
-        if rules.is_empty() {
-            let picks = read_fallback_picks(
-                &self.pool,
-                project_id,
-                user_id,
-                allow_unverified_admin_phone,
-                custom_channels_active,
-            )
-            .await?;
-            return Ok(TestPageUserPagingRules {
-                fallback: picks
-                    .iter()
-                    .filter_map(|pick| method(pick.channel.as_str(), uuid_of(&pick.method_id)?, 0))
-                    .collect(),
-                verified_channels: verified_channels.into_iter().collect(),
-                ..TestPageUserPagingRules::default()
-            });
-        }
-
-        const RULE_METHOD_COLS: [(&str, &str); 11] = [
-            ("userPushId", "Push"),
-            ("userEmailId", "Email"),
-            ("userSlackId", "Slack"),
-            ("userMicrosoftTeamsId", "Microsoft Teams"),
-            ("userMattermostId", "Mattermost"),
-            ("customNotificationChannelId", "Custom Channel"),
-            ("userSmsId", "SMS"),
-            ("userCallId", "Call"),
-            ("userWhatsAppId", "WhatsApp"),
-            ("userTelegramId", "Telegram"),
-            ("userWebhookId", "Webhook"),
-        ];
+        let picks = read_fallback_picks(
+            &self.pool,
+            project_id,
+            user_id,
+            allow_unverified_admin_phone,
+            custom_channels_active,
+        )
+        .await?;
         let mut methods = Vec::new();
         for row in &rules {
             let notify_after = row.try_get::<i32, _>("notify_after_minutes").unwrap_or(0);
-            methods.extend(RULE_METHOD_COLS.iter().filter_map(|(column, channel)| {
+            methods.extend(RULE_METHOD_COLUMNS.iter().filter_map(|(column, channel)| {
                 let id = row.try_get::<Option<Uuid>, _>(*column).ok().flatten()?;
                 method(channel, id, notify_after)
             }));
         }
         Ok(TestPageUserPagingRules {
-            has_rule: true,
+            has_rule: !rules.is_empty(),
+            is_opted_out: false,
             methods,
-            ..TestPageUserPagingRules::default()
+            fallback: picks
+                .iter()
+                .filter_map(|pick| method(pick.channel.as_str(), uuid_of(&pick.method_id)?, 0))
+                .collect(),
+            verified_channels: verified_channels.into_iter().collect(),
         })
     }
 
@@ -837,12 +834,20 @@ type ReadinessMethodQueryRow = (Uuid, Uuid, String, i32, Option<String>, bool, b
 /// Row returned for each user evaluated in `read_readiness`.
 type ReadinessUserRow = (Uuid, String, String, Option<String>, Option<Uuid>);
 
+/// The rules of a person for one kind of page and severity.
+#[derive(Debug, Default)]
+struct RulesOfCell {
+    /// What they go to, when there are any.
+    methods: Option<Vec<RuleMethod>>,
+    is_opt_out: bool,
+}
+
 /// Preloaded coverage, custom channels, and setup-reminder state for `read_readiness`.
 struct ReadinessContext {
     custom_channels: Vec<(Uuid, String, bool)>,
     incident_severities: Vec<(Uuid, String)>,
     alert_severities: Vec<(Uuid, String)>,
-    coverage_index: HashMap<(Uuid, String, Option<Uuid>), (bool, bool)>,
+    coverage_index: HashMap<(Uuid, String, Option<Uuid>), RulesOfCell>,
     custom_channels_by_user: HashMap<Uuid, HashSet<Uuid>>,
     reminder_by_user: HashMap<Uuid, DateTime<Utc>>,
 }
@@ -1083,14 +1088,15 @@ impl PgOnCallStore {
 
         // 7. User notification rules for coverage & custom channel association.
         let rule_types: Vec<&str> = LADDER_RULE_TYPES.iter().map(|(name, _)| *name).collect();
-        type RuleQueryRow = (Uuid, String, Option<Uuid>, Option<Uuid>, bool, Option<Uuid>);
-        let rule_rows: Vec<RuleQueryRow> = sqlx::query_as(
+        let columns = RULE_METHOD_COLUMNS.map(|(column, _)| format!(r#""{column}""#));
+        let rule_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "userId", "ruleType", "incidentSeverityId", "alertSeverityId",
-                      COALESCE("isOptOut", false), "customNotificationChannelId"
+                      COALESCE("isOptOut", false) AS is_opt_out, {}
                FROM "UserNotificationRule"
                WHERE "projectId" = $1 AND "userId" = ANY($2)
                  AND "ruleType" = ANY($3) AND "deletedAt" IS NULL"#,
-        )
+            columns.join(", ")
+        )))
         .bind(project_id)
         .bind(user_ids)
         .bind(&rule_types)
@@ -1098,25 +1104,44 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
 
-        let mut coverage_index: HashMap<(Uuid, String, Option<Uuid>), (bool, bool)> =
-            HashMap::new();
+        let mut coverage_index: HashMap<(Uuid, String, Option<Uuid>), RulesOfCell> = HashMap::new();
         let mut custom_channels_by_user: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-        for (uid, rule_type, inc_sev, alert_sev, is_opt_out, custom_ch_id) in rule_rows {
-            if let Some(cid) = custom_ch_id {
-                custom_channels_by_user.entry(uid).or_default().insert(cid);
-            }
+        for row in rule_rows {
+            let user_id: Uuid = row.try_get("userId").map_err(failed)?;
+            let rule_type: String = row.try_get("ruleType").map_err(failed)?;
             let is_incident = LADDER_RULE_TYPES
                 .iter()
-                .find(|(name, _)| *name == rule_type.as_str())
-                .is_some_and(|(_, is_inc)| *is_inc);
-            let sev = if is_incident { inc_sev } else { alert_sev };
-            let entry = coverage_index
-                .entry((uid, rule_type, sev))
-                .or_insert((false, false));
+                .any(|(name, is_incident)| *is_incident && *name == rule_type);
+            let severity: Option<Uuid> = row
+                .try_get(if is_incident {
+                    "incidentSeverityId"
+                } else {
+                    "alertSeverityId"
+                })
+                .map_err(failed)?;
+            let is_opt_out: bool = row.try_get("is_opt_out").map_err(failed)?;
+            let mut named = Vec::new();
+            for (column, channel) in RULE_METHOD_COLUMNS {
+                if let Some(id) = row.try_get::<Option<Uuid>, _>(column).map_err(failed)? {
+                    if channel == "Custom Channel" {
+                        custom_channels_by_user
+                            .entry(user_id)
+                            .or_default()
+                            .insert(id);
+                    }
+                    named.push(RuleMethod {
+                        channel,
+                        method_id: id.to_string(),
+                    });
+                }
+            }
+            let rules = coverage_index
+                .entry((user_id, rule_type, severity))
+                .or_default();
             if is_opt_out {
-                entry.1 = true;
+                rules.is_opt_out = true;
             } else {
-                entry.0 = true;
+                rules.methods.get_or_insert_default().extend(named);
             }
         }
 
@@ -1318,6 +1343,7 @@ fn assemble_readiness_facts(mut input: ReadinessAssemblyInput) -> Vec<ReadinessF
             user_methods.into_iter().map(|(_, m)| m).collect();
 
         let mut coverage = Vec::new();
+        let mut rule_methods = HashMap::new();
         for (rule_type, is_incident) in LADDER_RULE_TYPES {
             let severities = if is_incident {
                 &input.ctx.incident_severities
@@ -1325,19 +1351,21 @@ fn assemble_readiness_facts(mut input: ReadinessAssemblyInput) -> Vec<ReadinessF
                 &input.ctx.alert_severities
             };
             for (sev_id, sev_name) in severities {
-                let (has_rule, is_opt_out) = input
+                let rules = input
                     .ctx
                     .coverage_index
-                    .get(&(uid, rule_type.to_string(), Some(*sev_id)))
-                    .copied()
-                    .unwrap_or((false, false));
+                    .remove(&(uid, rule_type.to_string(), Some(*sev_id)))
+                    .unwrap_or_default();
                 coverage.push(ReadinessCoverageCellRecord {
                     rule_type: rule_type.to_string(),
                     severity_id: Some(sev_id.to_string()),
                     severity_name: Some(sev_name.clone()),
-                    has_rule,
-                    is_opt_out,
+                    has_rule: rules.methods.is_some(),
+                    is_opt_out: rules.is_opt_out,
                 });
+                if let Some(methods) = rules.methods {
+                    rule_methods.insert((rule_type.to_string(), sev_id.to_string()), methods);
+                }
             }
         }
 
@@ -1382,6 +1410,7 @@ fn assemble_readiness_facts(mut input: ReadinessAssemblyInput) -> Vec<ReadinessF
             standing,
             undelivered,
             paging_everyone: paging_everyone.clone(),
+            rule_methods,
         });
     }
     people

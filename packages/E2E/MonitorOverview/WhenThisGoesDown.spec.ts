@@ -489,7 +489,7 @@ test.describe("When this goes down", () => {
     await card.getByTestId("who-is-told-chain-toggle").click();
     await expect(card.getByTestId("who-is-told-fallback")).toHaveCount(1);
     await expect(card.getByTestId("who-is-told-fallback")).toHaveText(
-      "Picked by the fallback: no on-call rule of theirs covers this severity",
+      "Picked by the fallback: no on-call rule of theirs can page them for this severity",
     );
     await shoot(card, "fallback-1440");
   });

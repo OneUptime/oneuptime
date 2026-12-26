@@ -16,7 +16,7 @@ use super::levels::{
     LaterLevel, Level, LevelReader,
 };
 use super::model::{
-    person_reach, EscalationLevel, Person, PersonReachInputs, Policy, RecordKind, Rule,
+    person_reach, rules_page, EscalationLevel, Person, PersonReachInputs, Policy, RecordKind, Rule,
 };
 use super::people::{
     allows_unverified_admin_phones, page_rule_type, read_fallback_channels, read_person_preview,
@@ -348,29 +348,33 @@ impl<'a> Paging<'a> {
                 preview
             }
         };
-        let fallback =
-            if preview.has_no_rule && !preview.is_opted_out && self.context.is_fallback_enabled {
-                let fallback_key = format!("{user_key}|{}", page_rule_type(kind, is_episode));
-                match self.fallback_channels.get(&fallback_key) {
-                    Some(known) => known.clone(),
-                    None => {
-                        let allow_unverified = self.allows_unverified_admin_phones().await;
-                        let read = read_fallback_channels(
-                            self.pool,
-                            self.context.project_id,
-                            user,
-                            allow_unverified,
-                            self.server.custom_channels_are_active,
-                            &readiness.undelivered_method_ids,
-                        )
-                        .await?;
-                        self.fallback_channels.insert(fallback_key, read.clone());
-                        read
-                    }
+        let channels_off = &self.context.channels_off;
+        let is_opted_out = preview.is_opted_out && rules_page(&preview.methods, &[]).is_empty();
+        let falls_back = self.context.is_fallback_enabled
+            && !is_opted_out
+            && rules_page(&preview.methods, channels_off).is_empty();
+        let fallback = if falls_back {
+            let fallback_key = format!("{user_key}|{}", page_rule_type(kind, is_episode));
+            match self.fallback_channels.get(&fallback_key) {
+                Some(known) => known.clone(),
+                None => {
+                    let allow_unverified = self.allows_unverified_admin_phones().await;
+                    let read = read_fallback_channels(
+                        self.pool,
+                        self.context.project_id,
+                        user,
+                        allow_unverified,
+                        self.server.custom_channels_are_active,
+                        &readiness.undelivered_method_ids,
+                    )
+                    .await?;
+                    self.fallback_channels.insert(fallback_key, read.clone());
+                    read
                 }
-            } else {
-                FallbackChannels::default()
-            };
+            }
+        } else {
+            FallbackChannels::default()
+        };
         let reach = person_reach(&PersonReachInputs {
             rule_methods: &preview.methods,
             has_no_rule: preview.has_no_rule,
@@ -390,6 +394,7 @@ impl<'a> Paging<'a> {
             is_fallback: reach.is_fallback,
             is_reachable: reach.is_reachable,
             problem: reach.problem,
+            channels_off: reach.channels_off,
         };
         self.people.insert(key, person.clone());
         Ok(person)
