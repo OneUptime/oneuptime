@@ -2,6 +2,7 @@
 //! either never comes, so it is refused as it is saved (`Recurring.fromJSON`,
 //! `RestrictionTimes.fromJSON`).
 
+use super::periods::{EVENT, FIRST_EVENT};
 use super::{bad, SettingsChecks};
 use crate::js;
 use crate::report_schedule::{read_stored_recurring, IntervalType};
@@ -12,10 +13,12 @@ use serde_json::Value;
 pub(super) const CHECKS: &[SettingsChecks] = &[
     SettingsChecks::of("ScheduledMaintenance", |event| {
         check_rotations(event, &[REMINDERS_BEFORE_THE_EVENT])
-    }),
+    })
+    .and_together(&[EVENT]),
     SettingsChecks::of("ScheduledMaintenanceTemplate", |template| {
         check_rotations(template, &["recurringInterval", REMINDERS_BEFORE_THE_EVENT])
-    }),
+    })
+    .and_together(&[FIRST_EVENT]),
     SettingsChecks::of("AlertOnCallRule", check_working_hours),
     SettingsChecks::of("AlertEpisodeOnCallRule", check_working_hours),
     SettingsChecks::of("IncidentOnCallRule", check_working_hours),
