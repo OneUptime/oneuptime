@@ -14,7 +14,9 @@
 //! - whether they may read a model is ou-db-pg's table check (`RbacEngine::check_table_permission`
 //!   with what they hold, `HeldPermissionsUtil.holdsModelPermission`), and which records they
 //!   read is the [`PgService`] read they would make (`findBy` with their props), or for a
-//!   postmortem's edit the update check (`RbacEngine::check_update_permission`).
+//!   postmortem's edit the update they would make: its column
+//!   (`RbacEngine::check_update_permission`) and its incident
+//!   ([`PgService::find_one_updatable_by_id`]).
 
 use crate::access::{
     AccessChange, AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError,
@@ -30,9 +32,8 @@ use ou_auth::crypto_tokens::{
 use ou_auth::store::IdentityStore;
 use ou_base_api::{AuthResolver, ProjectAuthState, SsoCheckStatus};
 use ou_db_pg::{
-    compile_capped_count, find_table, CountExecRequest, DatabaseRequestType, HeldPermissions,
-    InteractionProps, PgExecutor, PgService, UserTenantAccessPermission,
-    OPERATIONAL_RESOURCE_WILDCARDS,
+    find_table, DatabaseRequestType, DbError, HeldPermissions, InteractionProps, PgService,
+    UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -67,9 +68,6 @@ pub struct RealtimeAuthSources {
     pub resolver: Arc<dyn AuthResolver>,
     /// The database layer the API reads records through.
     pub service: Arc<PgService>,
-    /// The executor `service` runs on, for the one count it does not expose (the incidents a
-    /// postmortem edit would reach, counted as Node's `countBy` counts them as root).
-    pub executor: Arc<dyn PgExecutor>,
 }
 
 /// Node's realtime checks over the API's own session, project and permission reads.
@@ -267,43 +265,35 @@ impl PgRealtimeAuthProvider {
             .any(|id| id.eq_ignore_ascii_case(incident_id)))
     }
 
-    /// How many incidents the update the API would make of the incident's postmortem note for
-    /// `reader` reaches (`PostmortemCollaboration.canEditPostmortem`): the update checked with
-    /// their props (`ModelPermission.checkUpdateQueryPermissions`), its rows counted as root;
-    /// `None` when the check refuses it or the count fails.
-    async fn postmortem_edit_reach(
+    /// Whether the API would accept a change of the incident's postmortem note from `reader`: the
+    /// note is a column they may change, and the data layer finds the incident among the records
+    /// a change of theirs reaches, by labels, owners and the rule for private records.
+    async fn may_change_postmortem(
         &self,
         reader: &RealtimeReader,
-        incident_id: &str,
-    ) -> Option<u64> {
-        let table = find_table(INCIDENT_TABLE)?;
-        let query = Map::from_iter([
-            ("_id".to_string(), Value::from(incident_id)),
-            (
-                "projectId".to_string(),
-                Value::from(reader.project_id.as_str()),
-            ),
-        ]);
-        let data = Map::from_iter([("postmortemNote".to_string(), Value::from(""))]);
-        let update = self
-            .sources
-            .service
-            .rbac()
-            .check_update_permission(table, &query, &data, reader.props())
-            .ok()?;
-        let root = InteractionProps::root();
-        let compiled = compile_capped_count(table, &update.branches, Some(1), &root, false).ok()?;
-        let request = CountExecRequest {
-            table,
-            compiled,
-            branches: update.branches,
-            up_to: Some(1),
-            props: root,
-            include_deleted: false,
-            use_read_replica: false,
+        incident_id: Uuid,
+    ) -> Result<bool, AuthProviderError> {
+        let Some(table) = find_table(INCIDENT_TABLE) else {
+            return Ok(false);
         };
-        self.sources.executor.count(&request).await.ok()
+        let service = &self.sources.service;
+        let query = Map::from_iter([("_id".to_string(), Value::from(incident_id.to_string()))]);
+        let note = Map::from_iter([("postmortemNote".to_string(), Value::from(""))]);
+        let columns = service
+            .rbac()
+            .check_update_permission(table, &query, &note, reader.props());
+        if let Err(error) = columns {
+            return no_if_refused(error);
+        }
+        match service
+            .find_one_updatable_by_id(table, incident_id, &id_select(), reader.props())
+            .await
+        {
+            Ok(found) => Ok(found.is_some()),
+            Err(error) => no_if_refused(error),
+        }
     }
+
     /// Loads and memoizes `reader`'s analytics read scope for `model_name`, returning `Ok(None)`
     /// when no analytics access resolver is configured. Errors are never memoized.
     async fn analytics_read_scope(
@@ -559,36 +549,35 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         reader: &RealtimeReader,
         incident_id: &str,
     ) -> Result<PostmortemAccess, AuthProviderError> {
-        let incident_id = incident_id.trim().to_ascii_lowercase();
-        let read_key = format!("postmortem-document-read:{incident_id}");
-        let can_read = match reader.get_remembered_answer(&read_key) {
-            Some(answer) => answer,
-            None => {
-                let answer = self.may_read_incident(reader, &incident_id).await?;
-                reader.set_remembered_answer(read_key, answer);
-                answer
-            }
+        let Ok(incident) = Uuid::try_parse(incident_id.trim()) else {
+            return Ok(PostmortemAccess::Denied);
         };
-        if !can_read {
+        let incident_id = incident.to_string();
+        let may_read = self.may_read_incident(reader, &incident_id).await?;
+        reader.set_remembered_answer(postmortem_read_key(&incident_id), may_read);
+        if !may_read {
             return Ok(PostmortemAccess::Denied);
         }
-
-        // Kept with their reader, so an edit a moment later does not ask again.
-        let edit_key = format!("postmortem-document-edit:{incident_id}");
-        let can_edit = match reader.get_remembered_answer(&edit_key) {
-            Some(answer) => answer,
-            None => {
-                let reach = self.postmortem_edit_reach(reader, &incident_id).await;
-                let answer = reach.is_some_and(|count| count > 0);
-                reader.set_remembered_answer(edit_key, answer);
-                answer
-            }
-        };
-        Ok(if can_edit {
+        Ok(if self.may_change_postmortem(reader, incident).await? {
             PostmortemAccess::ReadWrite
         } else {
             PostmortemAccess::ReadOnly
         })
+    }
+
+    async fn may_read_postmortem(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Result<bool, AuthProviderError> {
+        let incident_id = incident_id.trim().to_ascii_lowercase();
+        let key = postmortem_read_key(&incident_id);
+        if let Some(answer) = reader.get_remembered_answer(&key) {
+            return Ok(answer);
+        }
+        let answer = self.may_read_incident(reader, &incident_id).await?;
+        reader.set_remembered_answer(key, answer);
+        Ok(answer)
     }
 
     async fn describe_person(&self, user_id: &str) -> crate::postmortem::AwarenessPerson {
@@ -692,6 +681,27 @@ fn session_facts_of(claims: &UserSessionClaims) -> Option<SessionFacts> {
 /// A read of ids alone.
 fn id_select() -> Map<String, Value> {
     Map::from_iter([("_id".to_string(), Value::Bool(true))])
+}
+
+/// What a reader remembers of whether they may read the incident's postmortem.
+fn postmortem_read_key(incident_id: &str) -> String {
+    format!("postmortem-document-read:{incident_id}")
+}
+
+/// A change that is refused is one they may not make; one that could not be asked about is an
+/// error.
+fn no_if_refused(error: DbError) -> Result<bool, AuthProviderError> {
+    match error {
+        DbError::BadData(_)
+        | DbError::Forbidden(_)
+        | DbError::NotAuthenticated(_)
+        | DbError::NotAuthorized(_)
+        | DbError::NotFound(_)
+        | DbError::PaymentRequired(_)
+        | DbError::SsoRequired(_)
+        | DbError::TenantNotFound(_) => Ok(false),
+        error => Err(failed(error)),
+    }
 }
 
 /// A lookup that failed: an error, never an answer.
