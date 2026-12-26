@@ -2,11 +2,12 @@
 //! says them: which writes of its records make each, and what an agent that sends one is told.
 //! `RustAlwaysAskGuard.test.ts` holds the fixture to the TypeScript.
 
+use crate::tools_do_what_they_say::{call, rpc, state};
 use ou_mcp::always_ask::{
     asks_in_every_mode_refusal, find_always_ask_changes, AlwaysAskCondition, AlwaysAskPage,
     ALWAYS_ASK_CHANGES,
 };
-use ou_mcp::{McpCatalog, McpOperation};
+use ou_mcp::{build_router, McpOperation};
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -105,15 +106,26 @@ fn every_change_names_records_and_columns_this_server_has() -> TestResult {
             }
         }
     }
-    // What its tools refuse is said where an agent reads the record's fields.
-    let catalog = McpCatalog::build_from_schema_ir();
-    let label = catalog.describe_resource("Label").ok_or("no Label")?;
+    Ok(())
+}
+
+/// What its tools refuse is said where an agent reads the record's fields.
+#[tokio::test]
+async fn a_record_is_described_with_the_changes_a_person_is_asked_about() -> TestResult {
+    let described = |name: &'static str| async move {
+        let asked = call(
+            1,
+            "oneuptime_describe_resource",
+            json!({ "resource": name }),
+        );
+        let (_, answer) = rpc(&build_router(state().0), asked, None).await?;
+        Ok::<_, Box<dyn std::error::Error>>(answer["result"]["structuredContent"]["usage"].clone())
+    };
     assert_eq!(
-        label["asksAPerson"],
+        described("Label").await?["asksAPerson"],
         "OneUptime asks a person before these in every mode, so its tools refuse them and name the page in OneUptime where the person makes the change; do not retry one or make it another way. A label that says production renamed or deleted: an update of name, of a label whose name says production (such as \"Production\", \"prod\" or \"env: live\"), to a name that does not. A label that says production renamed or deleted: a delete of a label whose name says production. Every other write is made as usual."
     );
-    let monitor = catalog.describe_resource("Monitor").ok_or("no Monitor")?;
-    assert_eq!(monitor.get("asksAPerson"), None);
+    assert_eq!(described("Monitor").await?.get("asksAPerson"), None);
     Ok(())
 }
 

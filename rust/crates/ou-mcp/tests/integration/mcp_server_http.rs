@@ -446,7 +446,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     let txt = whoami_json["result"]["content"][0]["text"]
         .as_str()
         .ok_or("text")?;
-    assert!(txt.contains("\"hasDelegationToken\":true") && txt.contains("\"canWrite\":false"));
+    assert!(txt.contains("\"access\":\"read-only\""), "{txt}");
 
     let ro_write = app
         .clone()
