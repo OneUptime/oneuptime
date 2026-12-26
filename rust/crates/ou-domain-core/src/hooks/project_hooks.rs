@@ -573,9 +573,8 @@ impl ModelHooks for ProjectHooks {
         Ok(OnFind::new(find_by))
     }
 
-    /// Blocks direct `paymentProviderPlanId` updates when billing is enabled and
-    /// triggers `rechargeIfBalanceIsLow` when SMS/Call or AI Auto Recharge is
-    /// turned on (`ProjectService.onBeforeUpdate`, #14264).
+    /// Checks and tidies the project's settings, and refuses a plan written directly on a
+    /// server that bills its projects (`ProjectService.onBeforeUpdate`).
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
@@ -670,10 +669,18 @@ impl ModelHooks for ProjectHooks {
             validate_sso_requirement_on_update(ctx, &mut update_by).await?;
         }
 
-        self.charge_auto_recharge_turned_on(ctx, &mut update_by)
-            .await?;
-
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// Recharges a low balance as Auto Recharge is turned on or saved again: only now, when the
+    /// caller may write every column of the update (`ProjectService.onUpdatePermitted`), so
+    /// nobody is charged for a save that is refused.
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        self.charge_auto_recharge_turned_on(ctx, update_by).await
     }
 
     /// Announces `SignInRulesChanged` / `ProjectBlockChanged` so cached project
