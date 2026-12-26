@@ -11,6 +11,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::testing::store_record;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -20,8 +21,8 @@ use ou_domain_incidents::incidents_api::{
 };
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::state::{
-    AiActivityLogEntry, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
-    ReferenceAiDraftProvider, ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
+    IncidentsDomainState, IncidentsSharedParts, ManualClock, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
 };
 use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::closed_loop_tools::GET_AI_OUTCOMES_TOOL_NAME;
@@ -98,7 +99,6 @@ struct Keys {
 
 struct World {
     pool: PgPool,
-    store: Arc<PgIncidentsStore>,
     app: Router,
     keys: Keys,
     project: Uuid,
@@ -196,10 +196,9 @@ async fn world() -> Result<Option<(ou_testkit::TestPgDatabase, World)>, Box<dyn 
             ..PgServiceConfig::default()
         },
     ));
-    let store = Arc::new(PgIncidentsStore::new(pool.clone()));
     let incidents = IncidentsDomainState::new(
         resolver.clone(),
-        store.clone(),
+        Arc::new(PgIncidentsStore::new(pool.clone())),
         Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
         Arc::new(ReferenceAiDraftProvider),
         Arc::new(ReferenceTranscriptProvider::default()),
@@ -230,7 +229,6 @@ async fn world() -> Result<Option<(ou_testkit::TestPgDatabase, World)>, Box<dyn 
         database,
         World {
             pool,
-            store,
             app: build_router(state),
             keys,
             project,
@@ -296,20 +294,19 @@ impl World {
         hours_ago: i64,
     ) -> Result<Uuid, Box<dyn std::error::Error>> {
         let id = Uuid::new_v4();
-        self.store
-            .add_ai_activity_log(AiActivityLogEntry {
-                id: id.to_string(),
-                project_id: self.project.to_string(),
-                subject_kind: "incident".to_string(),
-                subject_id: incident.to_string(),
-                kind: "Investigation".to_string(),
-                outcome: "Confirmed".to_string(),
-                model: "gpt-5.1".to_string(),
-                summary: summary.to_string(),
-                created_at: now() - Duration::hours(hours_ago),
-                ..AiActivityLogEntry::default()
-            })
-            .await?;
+        let run = json!({
+            "_id": id,
+            "version": 1,
+            "projectId": self.project,
+            "runType": "Investigation",
+            "status": "Completed",
+            "humanVerdict": "Confirmed",
+            "modelName": "gpt-5.1",
+            "analysisTldr": summary,
+            "triggeredByIncidentId": incident,
+            "createdAt": (now() - Duration::hours(hours_ago)).to_rfc3339(),
+        });
+        store_record(&self.pool, "AIRun", run.as_object().ok_or("a row")?).await?;
         Ok(id)
     }
 

@@ -18,7 +18,7 @@ use super::{
     build_for_project, window_start, Commands, FixTask, Input, ProjectInput, ProjectInsights,
     Subject,
 };
-use crate::code_task::reads::{Runs, CODE_FIX};
+use crate::code_task::reads::CODE_FIX;
 use crate::investigation_card::SubjectKind;
 use crate::unified_approval::{row_text, row_time};
 
@@ -31,10 +31,13 @@ const MAX_ROWS: usize = 1000;
 /// The most monitors, and the most services, whose names are read.
 const MAX_NAMES: usize = 200;
 
-const FIX_TASK_COLUMNS: [&str; 5] = [
+const FIX_TASK_COLUMNS: [&str; 8] = [
     "_id",
     "status",
     "createdAt",
+    "completedAt",
+    "taskNumber",
+    "codeFixTaskType",
     "triggeredByIncidentId",
     "triggeredByAlertId",
 ];
@@ -81,6 +84,14 @@ impl About {
             SubjectKind::Incident => self.incident,
             SubjectKind::Alert => self.alert,
         }
+    }
+
+    /// The incident, or the alert, that `row` is about.
+    pub(super) fn subject(self, kind: SubjectKind, row: &PgRow) -> Option<String> {
+        if kind == SubjectKind::Alert && id_in(row, self.incident).is_some() {
+            return None;
+        }
+        id_in(row, self.column(kind))
     }
 }
 
@@ -315,11 +326,7 @@ impl Reads<'_> {
             .iter()
             .filter_map(|task| uuid(&id_in(task, "_id")?))
             .collect();
-        let runs = Runs {
-            pool: &self.by.pool,
-            project_id: self.by.project_id,
-        };
-        let replies = runs.replies_read(&ids).await?;
+        let replies = self.code_runs().replies_read(&ids).await?;
         let task = |task: &PgRow| {
             let newest =
                 uuid(&id_in(task, "_id")?).and_then(|id| replies.get(&id)?.newest.as_ref());

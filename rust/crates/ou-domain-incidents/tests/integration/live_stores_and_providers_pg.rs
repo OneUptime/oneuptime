@@ -44,12 +44,12 @@ use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::user_on_call_pending::USER_ON_CALL_EXECUTE_PENDING;
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
-    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, DomainError,
-    DraftKind, DraftRequest, HolidayCalendarRecord, IncidentRecord, IncidentsDomainState,
-    IncidentsSharedParts, IncidentsStore, ManualClock, NoteAudience, NotificationDispatcher,
-    OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord, PrivacyScope, ProjectRecord,
-    ReadinessMethodRecord, ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind,
-    StoredUserOverride, UserReadinessProfile,
+    AffectedResourceEntry, AiDraftProvider, AlertRecord, DomainError, DraftKind, DraftRequest,
+    HolidayCalendarRecord, IncidentRecord, IncidentsDomainState, IncidentsSharedParts,
+    IncidentsStore, ManualClock, NoteAudience, NotificationDispatcher, OnCallPolicyRecord,
+    OnCallStore, PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ReadinessMethodRecord,
+    ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind, StoredUserOverride,
+    UserReadinessProfile,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveAiDraftProvider};
@@ -290,14 +290,14 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
 }
 
 // ============================================================================
-// 3. AI Activity Logs (AIRun, AIAgentTaskPullRequest, AutoRemediationSuggestion, RunnerJob)
+// 3. AI Activity, AI Insights and AI Results (AIRun, AIAgentTaskPullRequest,
+//    AutoRemediationSuggestion, RunnerJob)
 // ============================================================================
 
 #[tokio::test]
 async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
     seed_base_project(&pool).await?;
-    let store = PgIncidentsStore::new(pool.clone());
 
     let inv_both_id = Uuid::new_v4();
     let fix_task_parent_id = Uuid::new_v4();
@@ -305,13 +305,13 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     let pr_id = Uuid::new_v4();
     let suggestion_id = Uuid::new_v4();
     let cmd_via_sugg_id = Uuid::new_v4();
-    let cmd_via_payload_id = Uuid::new_v4();
+    let cmd_via_run_id = Uuid::new_v4();
     let cmd_manual_ignored_id = Uuid::new_v4();
 
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"-- Investigation with BOTH incident & alert IDs -> incident wins!
            INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "humanVerdict", "modelName", "analysisTldr", "triggeredByIncidentId", "triggeredByAlertId", "version", "createdAt", "updatedAt")
-           VALUES ('{inv_both_id}', '{PROJ}', 'Investigation', 'Completed', 'confirmed', 'claude-sonnet', 'Connection pool leak', '{INC_1}', '{ALERT_1}', 1, '2026-06-10T10:05:00Z', '2026-06-10T10:05:00Z');
+           VALUES ('{inv_both_id}', '{PROJ}', 'Investigation', 'Completed', 'Confirmed', 'claude-sonnet', 'Connection pool leak', '{INC_1}', '{ALERT_1}', 1, '2026-06-10T10:05:00Z', '2026-06-10T10:05:00Z');
 
            -- FixTask parent (codeTaskId IS NULL) + reply (codeTaskId = parent) with PR attached to reply
            INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "modelName", "title", "triggeredByIncidentId", "version", "createdAt", "updatedAt")
@@ -319,121 +319,26 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
            INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "codeTaskId", "triggeredByIncidentId", "version", "createdAt", "updatedAt")
            VALUES ('{fix_task_reply_id}', '{PROJ}', 'CodeFix', 'Completed', '{fix_task_parent_id}', '{INC_1}', 1, '2026-06-10T10:04:30Z', '2026-06-10T10:04:30Z');
            INSERT INTO "AIAgentTaskPullRequest" ("_id", "projectId", "aiRunId", "title", "productionStatus", "productionSummary", "version", "createdAt", "updatedAt")
-           VALUES ('{pr_id}', '{PROJ}', '{fix_task_reply_id}', 'PR #42', 'verified', 'Error rate dropped to 0%', 1, '2026-06-10T10:04:45Z', '2026-06-10T10:04:45Z');
+           VALUES ('{pr_id}', '{PROJ}', '{fix_task_reply_id}', 'PR #42', 'Verified', 'Error rate dropped to 0%', 1, '2026-06-10T10:04:45Z', '2026-06-10T10:04:45Z');
 
            -- AutoRemediationSuggestion for alert
            INSERT INTO "AutoRemediationSuggestion" ("_id", "projectId", "alertId", "status", "executionMode", "verificationStatus", "rationaleMarkdown", "ruleNameSnapshot", "version", "createdAt", "updatedAt")
-           VALUES ('{suggestion_id}', '{PROJ}', '{ALERT_1}', 'Executed', 'Automatic', 'holding', 'Restarted stuck worker', 'Restart Worker Rule', 1, '2026-06-10T10:03:00Z', '2026-06-10T10:03:00Z');
+           VALUES ('{suggestion_id}', '{PROJ}', '{ALERT_1}', 'Approved', 'Suggest', 'Verified', 'Restarted stuck worker', 'Restart Worker Rule', 1, '2026-06-10T10:03:00Z', '2026-06-10T10:03:00Z');
 
-           -- RunnerJob (AiRemediation via suggestion), RunnerJob (AiInvestigation via payload), and non-AI Manual RunnerJob (excluded!)
-           INSERT INTO "RunnerJob" ("_id", "projectId", "stepId", "stepType", "status", "script", "timeoutInMs", "claimDeadlineAt", "origin", "autoRemediationSuggestionId", "payload", "version", "createdAt", "updatedAt")
-           VALUES ('{cmd_via_sugg_id}', '{PROJ}', 'step-1', 'Script', 'Succeeded', 'kubectl rollout restart', 30000, now(), 'AiRemediation', '{suggestion_id}', '{{"displayCommand":"kubectl rollout restart deploy/api"}}'::jsonb, 1, '2026-06-10T10:02:00Z', '2026-06-10T10:02:00Z'),
-                  ('{cmd_via_payload_id}', '{PROJ}', 'step-2', 'Script', 'Succeeded', 'df -h', 30000, now(), 'AiInvestigation', NULL, '{{"incidentId":"{INC_1}","alertId":"{ALERT_1}","model":"gpt-4o-mini"}}'::jsonb, 1, '2026-06-10T10:01:00Z', '2026-06-10T10:01:00Z'),
-                  ('{cmd_manual_ignored_id}', '{PROJ}', 'step-3', 'Script', 'Succeeded', 'echo hi', 30000, now(), 'Manual', NULL, '{{"incidentId":"{INC_1}"}}'::jsonb, 1, '2026-06-10T10:00:00Z', '2026-06-10T10:00:00Z');"#
+           -- RunnerJob of the fix, RunnerJob of the investigation, and a non-AI RunnerJob (excluded!)
+           INSERT INTO "RunnerJob" ("_id", "projectId", "stepId", "stepType", "status", "script", "timeoutInMs", "claimDeadlineAt", "origin", "autoRemediationSuggestionId", "aiRunId", "payload", "version", "createdAt", "updatedAt")
+           VALUES ('{cmd_via_sugg_id}', '{PROJ}', 'step-1', 'Bash', 'Succeeded', 'kubectl rollout restart', 30000, now(), 'AiRemediation', '{suggestion_id}', NULL, '{{"displayCommand":"kubectl rollout restart deploy/api"}}'::jsonb, 1, '2026-06-10T10:02:00Z', '2026-06-10T10:02:00Z'),
+                  ('{cmd_via_run_id}', '{PROJ}', 'step-2', 'Bash', 'Succeeded', 'df -h', 30000, now(), 'AiInvestigation', NULL, '{inv_both_id}', NULL, 1, '2026-06-10T10:01:00Z', '2026-06-10T10:01:00Z'),
+                  ('{cmd_manual_ignored_id}', '{PROJ}', 'step-3', 'Bash', 'Succeeded', 'echo hi', 30000, now(), 'Manual', NULL, '{inv_both_id}', NULL, 1, '2026-06-10T10:00:00Z', '2026-06-10T10:00:00Z');"#
     )))
     .execute(&pool)
     .await?;
 
-    let logs = store.list_ai_activity_logs(PROJ).await?;
-    assert_eq!(logs.len(), 5, "reply CodeFix and Manual RunnerJob excluded");
-
-    assert_eq!(logs[0].id, inv_both_id.to_string());
-    assert_eq!(logs[0].kind, "Investigation");
-    assert_eq!(logs[0].subject_kind, "incident");
-    assert_eq!(logs[0].subject_id, INC_1);
-    assert_eq!(logs[0].outcome, "confirmed");
-    assert_eq!(logs[0].model, "claude-sonnet");
-    assert_eq!(logs[0].summary, "Connection pool leak");
-
-    assert_eq!(logs[1].id, fix_task_parent_id.to_string());
-    assert_eq!(logs[1].kind, "FixTask");
-    assert_eq!(logs[1].outcome, "verified");
-    assert_eq!(logs[1].summary, "Error rate dropped to 0%");
-
-    assert_eq!(logs[2].id, suggestion_id.to_string());
-    assert_eq!(logs[2].kind, "Fix");
-    assert_eq!(logs[2].subject_kind, "alert");
-    assert_eq!(logs[2].subject_id, ALERT_1);
-    assert_eq!(logs[2].outcome, "holding");
-
-    assert_eq!(logs[3].id, cmd_via_sugg_id.to_string());
-    assert_eq!(logs[3].kind, "Command");
-    assert_eq!(logs[3].subject_kind, "alert");
-    assert_eq!(logs[3].summary, "kubectl rollout restart deploy/api");
-
-    assert_eq!(logs[4].id, cmd_via_payload_id.to_string());
-    assert_eq!(logs[4].kind, "Command");
-    assert_eq!(logs[4].subject_kind, "incident");
-    assert_eq!(logs[4].subject_id, INC_1);
-    assert_eq!(logs[4].model, "gpt-4o-mini");
-    assert_eq!(logs[4].summary, "df -h");
-
-    // Verify `add_ai_activity_log` roundtrip for Fix & Command.
-    let new_fix_id = Uuid::new_v4().to_string();
-    let new_cmd_id = Uuid::new_v4().to_string();
-    let t = Utc
-        .with_ymd_and_hms(2026, 6, 10, 11, 0, 0)
-        .single()
-        .ok_or("invalid time")?;
-    store
-        .add_ai_activity_log(AiActivityLogEntry {
-            id: new_fix_id.clone(),
-            project_id: PROJ.to_string(),
-            subject_kind: "incident".to_string(),
-            subject_id: INC_1.to_string(),
-            kind: "Fix".to_string(),
-            outcome: "holding".to_string(),
-            model: "Restart Rule".to_string(),
-            summary: "Scaled pods".to_string(),
-            created_at: t,
-            ..AiActivityLogEntry::default()
-        })
-        .await?;
-    store
-        .add_ai_activity_log(AiActivityLogEntry {
-            id: new_cmd_id.clone(),
-            project_id: PROJ.to_string(),
-            subject_kind: "alert".to_string(),
-            subject_id: ALERT_1.to_string(),
-            kind: "Command".to_string(),
-            outcome: "Succeeded".to_string(),
-            model: "gpt-4o".to_string(),
-            summary: "uptime".to_string(),
-            created_at: t + Duration::seconds(10),
-            ..AiActivityLogEntry::default()
-        })
-        .await?;
-
-    let all = store.list_ai_activity_logs(PROJ).await?;
-    assert_eq!(all.len(), 7);
-    assert_eq!(all[0].id, new_cmd_id);
-    assert_eq!(all[0].kind, "Command");
-    assert_eq!(all[1].id, new_fix_id);
-    assert_eq!(all[1].kind, "Fix");
-
-    // Verify #14407 Finding 3: valid product enum literals stored on AutoRemediationSuggestion & RunnerJob.
-    let fix_mode: String = sqlx::query_scalar(
-        r#"SELECT "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(&new_fix_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(fix_mode, "Suggest");
-    let (cmd_step_type, cmd_status): (String, String) =
-        sqlx::query_as(r#"SELECT "stepType", "status" FROM "RunnerJob" WHERE "_id" = $1::uuid"#)
-            .bind(&new_cmd_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(cmd_step_type, "Bash");
-    assert_eq!(cmd_status, "Succeeded");
-
-    // End-to-end HTTP verification of Dashboard contracts for Logs, Insights, Outcomes, and Records (#14083).
     let policy_id = Uuid::new_v4();
     let held_run_id = Uuid::new_v4();
     let ai_insight_id = Uuid::new_v4();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "Incident" SET "aiInvestigationDecision" = '{{"code":"monitor_cooldown"}}'::jsonb WHERE "_id" = '{INC_1}';
-           INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
            VALUES ('{policy_id}', '{PROJ}', 'AI Held Policy', 'ai-held-policy', 1, '2026-06-10T09:00:00Z', '2026-06-10T09:00:00Z');
            INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "aiHoldOutcome", "version", "createdAt", "updatedAt")
            VALUES ('{held_run_id}', '{PROJ}', '{policy_id}', '{INC_1}', 'Executed', 'Resolved while held', 'Incident Created', 'Resolved by AI', 1, '2026-06-10T10:06:00Z', '2026-06-10T10:06:00Z');
@@ -518,17 +423,48 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
         }
     };
 
+    let listed = |body: &Value| -> Vec<(Value, Value)> {
+        let entries = body["entries"].as_array().cloned().unwrap_or_default();
+        let entries = entries.into_iter();
+        entries
+            .map(|entry| (entry["kind"].clone(), entry["id"].clone()))
+            .collect()
+    };
     let (st, logs_body) = post_json(app.clone(), "/ai-activity/incident/logs", json!({})).await?;
     assert_eq!(st, StatusCode::OK, "{logs_body}");
     assert_eq!(logs_body["subjectKind"], "incident");
     assert_eq!(logs_body["hiddenKinds"], json!([]));
-    assert!(logs_body["entries"]
-        .as_array()
-        .is_some_and(|e| e.len() >= 3));
-    assert!(logs_body["entries"].as_array().is_some_and(|arr| {
-        arr.iter()
-            .any(|e| e["kind"] == "FixTask" && e["production"]["status"] == "verified")
-    }));
+    assert_eq!(
+        listed(&logs_body),
+        [
+            (json!("Investigation"), json!(inv_both_id)),
+            (json!("FixTask"), json!(fix_task_parent_id)),
+            (json!("Command"), json!(cmd_via_run_id)),
+        ],
+        "the later turn of the task and the command of a person are not listed"
+    );
+    let entries = &logs_body["entries"];
+    assert_eq!(entries[0]["subject"]["id"], INC_1);
+    assert_eq!(entries[0]["summary"], "Connection pool leak");
+    assert_eq!(entries[0]["humanVerdict"], "Confirmed");
+    assert_eq!(entries[1]["production"]["status"], "Verified");
+    assert_eq!(entries[2]["command"], "df -h");
+
+    let (st, logs_body) = post_json(app.clone(), "/ai-activity/alert/logs", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{logs_body}");
+    assert_eq!(
+        listed(&logs_body),
+        [
+            (json!("Fix"), json!(suggestion_id)),
+            (json!("Command"), json!(cmd_via_sugg_id)),
+        ],
+        "an investigation about both is the incident's"
+    );
+    let entries = &logs_body["entries"];
+    assert_eq!(entries[0]["subject"]["id"], ALERT_1);
+    assert_eq!(entries[0]["ruleName"], "Restart Worker Rule");
+    assert_eq!(entries[0]["verificationStatus"], "Verified");
+    assert_eq!(entries[1]["command"], "kubectl rollout restart deploy/api");
 
     let (st, ins_body) =
         post_json(app.clone(), "/ai-activity/incident/insights", json!({})).await?;
@@ -539,14 +475,13 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     assert_eq!(ins_body["totals"]["fixTasks"], 1);
     assert_eq!(ins_body["fixTaskOutcomes"]["pullRequestsOpened"], 1);
     assert_eq!(ins_body["trend"].as_array().map(Vec::len), Some(30));
-    assert_eq!(
-        ins_body["preventiveInsights"][0]["title"],
-        "Latency drift on checkout"
-    );
+    // An open finding is about no incident: the page of what it is about lists it.
+    assert_eq!(ins_body["preventiveInsights"], json!([]));
 
     let (st, out_body) = post_json(app.clone(), "/ai-activity/outcomes", json!({})).await?;
     assert_eq!(st, StatusCode::OK, "{out_body}");
     assert_eq!(out_body["pages"]["resolvedByAi"], 1);
+    assert_eq!(out_body["remediationFixes"]["verified"], 1);
     assert_eq!(out_body["pullRequestFixes"]["verified"], 1);
     assert_eq!(out_body["rootCauses"]["confirmed"], 1);
     assert_eq!(out_body["weeks"].as_array().map(Vec::len), Some(12));

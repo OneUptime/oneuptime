@@ -213,22 +213,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<StatusPageSummary>, DomainError>;
     /// Upserts a status page summary.
     async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError>;
-
-    /// Lists AI activity logs for a project.
-    async fn list_ai_activity_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<AiActivityLogEntry>, DomainError>;
-    /// Appends an AI activity log entry.
-    async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError>;
-    /// Supplementary AI insights/outcomes rows (not-started reasons, PR fixes) for a project
-    /// (#14083). Which held pages and open findings there are is asked as the reader instead.
-    async fn list_ai_activity_extras(
-        &self,
-        _project_id: &str,
-    ) -> Result<AiActivityStoreExtras, DomainError> {
-        Ok(AiActivityStoreExtras::default())
-    }
 }
 
 /// Thread-safe in-memory test implementation of `IncidentsStore` (production servers use
@@ -252,18 +236,9 @@ pub struct InMemoryIncidentsStore {
     incident_severities: RwLock<HashMap<String, Vec<(String, String)>>>,
     alert_severities: RwLock<HashMap<String, Vec<(String, String)>>>,
     status_pages: RwLock<HashMap<String, StatusPageSummary>>,
-    ai_logs: RwLock<Vec<AiActivityLogEntry>>,
-    ai_extras: RwLock<HashMap<String, AiActivityStoreExtras>>,
 }
 
 impl InMemoryIncidentsStore {
-    /// Stores supplementary AI activity rows for a project (used in tests).
-    pub fn set_ai_activity_extras(&self, project_id: &str, extras: AiActivityStoreExtras) {
-        self.ai_extras
-            .write()
-            .insert(project_id.to_lowercase(), extras);
-    }
-
     /// Seeds an incident or alert severity in `project_id` (used in tests).
     pub fn seed_project_severity(
         &self,
@@ -828,41 +803,5 @@ impl IncidentsStore for InMemoryIncidentsStore {
         page.project_id = page.project_id.to_lowercase();
         self.status_pages.write().insert(page.id.clone(), page);
         Ok(())
-    }
-
-    async fn list_ai_activity_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<AiActivityLogEntry>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let mut logs: Vec<AiActivityLogEntry> = self
-            .ai_logs
-            .read()
-            .iter()
-            .filter(|l| l.project_id == pid)
-            .cloned()
-            .collect();
-        logs.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
-        Ok(logs)
-    }
-
-    async fn add_ai_activity_log(&self, mut entry: AiActivityLogEntry) -> Result<(), DomainError> {
-        entry.id = entry.id.to_lowercase();
-        entry.project_id = entry.project_id.to_lowercase();
-        entry.subject_id = entry.subject_id.to_lowercase();
-        self.ai_logs.write().push(entry);
-        Ok(())
-    }
-
-    async fn list_ai_activity_extras(
-        &self,
-        project_id: &str,
-    ) -> Result<AiActivityStoreExtras, DomainError> {
-        Ok(self
-            .ai_extras
-            .read()
-            .get(&project_id.to_lowercase())
-            .cloned()
-            .unwrap_or_default())
     }
 }

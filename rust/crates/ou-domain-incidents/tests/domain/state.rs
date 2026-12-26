@@ -25,16 +25,15 @@ use ou_domain_incidents::state::{
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
     is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
-    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, CallSummaryStatus, DomainClock,
-    DomainError, DraftKind, DraftRequest, EpisodeKind, EscalationRuleRecord,
-    IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
-    MonitorSummary, NoteAudience, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
-    PagingLadderStep, PostmortemActionItemRecord, ProjectReadinessSettings, ProjectRecord,
-    ProviderTranscriptResult, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
-    ReferenceTranscriptProvider, StateTimelineRecordKind as Kind, StateTimelineRow,
-    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider, UserReadinessProfile,
-    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    AffectedResourceEntry, AiDraftProvider, CallSummaryStatus, DomainClock, DomainError, DraftKind,
+    DraftRequest, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    IncidentsSharedParts, ManualClock, MonitorSummary, NoteAudience, NotificationDispatcher,
+    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, PostmortemActionItemRecord,
+    ProjectReadinessSettings, ProjectRecord, ProviderTranscriptResult,
+    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
+    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
+    TranscriptProvider, UserReadinessProfile, AUTHENTICATION_REQUIRED_MESSAGE,
+    READ_ONLY_CREDENTIAL_MESSAGE, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use ou_runtime::testing::{answered, unexplained};
@@ -1043,13 +1042,10 @@ async fn the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order() -> 
     Ok(())
 }
 
-// In memory only: Node finds affected resources across its resource tables and reads AI
-// activity from its own logs; the Rust store reads neither yet.
+// In memory only: in PostgreSQL they are the rows of the resources' own tables.
 #[tokio::test]
-async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_order() -> TestResult {
+async fn affected_resources_are_kept_one_of_each_in_a_stable_order() -> TestResult {
     let (_, store, ..) = in_memory();
-    let t0 = at(2026, 5, 1, 0, 0)?;
-    let incident_id = "d1111111-1111-4111-8111-111111111111";
     let resource = |name: &str| AffectedResourceEntry {
         id: "a0000001-0000-4000-8000-000000000001".to_string(),
         project_id: PROJ.to_string(),
@@ -1070,40 +1066,6 @@ async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_ord
         .collect();
     assert_eq!(names, vec!["web-1b".to_string(), "checkout".to_string()]);
 
-    for (id, minutes) in [
-        ("a1000001-0000-4000-8000-000000000001", 0),
-        ("a1000002-0000-4000-8000-000000000002", 5),
-        ("a1000000-0000-4000-8000-000000000000", 5),
-    ] {
-        store
-            .add_ai_activity_log(AiActivityLogEntry {
-                id: id.to_string(),
-                project_id: PROJ.to_string(),
-                subject_kind: "incident".to_string(),
-                subject_id: incident_id.to_string(),
-                kind: "investigation".to_string(),
-                outcome: "heldPage".to_string(),
-                model: "m".to_string(),
-                summary: "s".to_string(),
-                created_at: t0 + Duration::minutes(minutes),
-                ..AiActivityLogEntry::default()
-            })
-            .await?;
-    }
-    let logs: Vec<String> = store
-        .list_ai_activity_logs(PROJ)
-        .await?
-        .into_iter()
-        .map(|l| l.id)
-        .collect();
-    assert_eq!(
-        logs,
-        vec![
-            "a1000000-0000-4000-8000-000000000000",
-            "a1000002-0000-4000-8000-000000000002",
-            "a1000001-0000-4000-8000-000000000001"
-        ]
-    );
     Ok(())
 }
 

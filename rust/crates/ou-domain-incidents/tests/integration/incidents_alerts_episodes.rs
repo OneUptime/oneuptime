@@ -19,11 +19,10 @@ use ou_domain_incidents::sla::{
     IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus,
 };
 use ou_domain_incidents::state::{
-    AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
-    EpisodeRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
-    MonitorSummary, NoteKind, NoteRecord, NumberKind, NumberSequenceConfig,
-    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary,
+    AffectedResourceEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeRecord, FileRecord,
+    IncidentRecord, IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
+    NumberKind, NumberSequenceConfig, PostmortemActionItemRecord, PrivacyScope, ProjectRecord,
+    StateDefinition, StateTimelineRecordKind, StatusPageSummary,
 };
 use ou_domain_incidents::state_timeline::{
     can_access_related_record, NumberPrefixUtil, StateMoveState, StateMoveUtil,
@@ -664,7 +663,7 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
     let (resolver, owner_jwt) = build_wave3_auth()?;
     let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
         ou_domain_incidents::testing::bundle(resolver, "enc-secret");
-    // What a public note reaches is read from PostgreSQL alone.
+    // What a public note reaches, and what OneUptime AI did, is read from PostgreSQL alone.
     let reach_status = match ou_domain_incidents::testing::pool() {
         Some(_) => StatusCode::OK,
         None => StatusCode::SERVICE_UNAVAILABLE,
@@ -860,20 +859,6 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
             kind: "monitor".to_string(),
             name: "Checkout API".to_string(),
             subtitle: Some("https://api.example.com".to_string()),
-        })
-        .await?;
-    inc_store
-        .add_ai_activity_log(AiActivityLogEntry {
-            id: "ai-1".to_string(),
-            project_id: PROJ_ID.to_string(),
-            subject_kind: "incident".to_string(),
-            subject_id: INC_1.to_string(),
-            kind: "investigation".to_string(),
-            outcome: "confirmedRootCause".to_string(),
-            model: "gpt-4o".to_string(),
-            summary: "Found pool exhaustion".to_string(),
-            created_at: t0,
-            ..AiActivityLogEntry::default()
         })
         .await?;
 
@@ -1166,7 +1151,7 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
         ),
     ] {
         let (st, _) = req_json(&app, Method::POST, path, owner, Some(payload)).await?;
-        assert_eq!(st, StatusCode::OK, "failed route {path}");
+        assert_eq!(st, reach_status, "failed route {path}");
     }
 
     // Grouping flapping & auto-resolve evaluation

@@ -218,6 +218,11 @@ async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
 // `IncidentAlertAiActivityAPI`
 // ============================================================================
 
+/// The id of an incident that is gone.
+const GONE: &str = "d9999999-9999-4999-8999-999999999999";
+const INCIDENT_ID: &str = "triggeredByIncidentId";
+const ALERT_ID: &str = "triggeredByAlertId";
+
 /// `parseLogsRequest` and `parseRecordsRequest` check a request against Node's lists:
 /// the log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`), the parts and each part's outcomes
 /// (`AI_OUTCOMES_PARTS`, `AI_OUTCOMES_PART_OUTCOMES`), and `skip` as a JavaScript whole
@@ -227,50 +232,23 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
     const AI_2: &str = "c1000000-0000-4000-8000-000000000002";
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .add_ai_activity_log(ai_log(
-            AI_1,
-            ("incident", INC_1),
-            "Investigation",
-            "confirmed",
-            t0(),
-        ))
-        .await?;
-    w.store
-        .add_ai_activity_log(ai_log(
-            AI_2,
-            ("incident", INC_1),
-            "FixTask",
-            "verified",
-            t0() - chrono::Duration::hours(1),
-        ))
-        .await?;
+    let an_hour_ago = t0() - chrono::Duration::hours(1);
+    let is_kept = keep_ai_runs(&[
+        (AI_1, "Investigation", (INCIDENT_ID, INC_1), t0()),
+        (AI_2, "CodeFix", (INCIDENT_ID, INC_1), an_hour_ago),
+    ])
+    .await?;
     let owner = w.owner()?;
 
+    let logs = "/ai-activity/incident/logs";
     let answer = w
-        .post(
-            "/ai-activity/incident/logs",
-            &owner,
-            json!({ "kinds": ["investigation"] }),
-        )
+        .post(logs, &owner, json!({ "kinds": ["investigation"] }))
         .await?;
     assert_refused(
         &answer,
         StatusCode::BAD_REQUEST,
         "kinds must be a list of: Investigation, Fix, FixTask, Command.",
     );
-    let (status, body) = w
-        .post(
-            "/ai-activity/incident/logs",
-            &owner,
-            json!({ "kinds": ["FixTask", "Command"] }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
-    assert_eq!(body["hiddenKinds"], json!([]));
-    assert_eq!(body["nextBefore"], Value::Null);
-
     let uri = "/ai-activity/outcomes/records";
     let answer = w
         .post(
@@ -294,24 +272,6 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
             &format!("The outcome must be one of the outcomes of {part}, as the page counts them."),
         );
     }
-    // The Data Security parts are read from Node's tables through the app's database service:
-    // `tests/ai_outcomes_pg.rs` asks them.
-    for (part, outcome) in [
-        ("pages", "holding"),
-        ("remediationFixes", "skipped"),
-        ("pullRequestFixes", "awaitingDeploy"),
-        ("rootCauses", "wrong"),
-    ] {
-        let (status, body) = w
-            .post(uri, &owner, json!({ "part": part, "outcome": outcome }))
-            .await?;
-        assert_eq!(status, StatusCode::OK, "{part}");
-        assert_eq!(
-            body,
-            json!({ "part": part, "outcome": outcome, "total": 0, "records": [], "nextSkip": null })
-        );
-    }
-
     let not_a_skip = "The skip field must be a whole number from 0 to 5000.";
     for skip in [json!(5001), json!(2.5), json!(-1), json!("1")] {
         let answer = w
@@ -323,24 +283,46 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
             .await?;
         assert_refused(&answer, StatusCode::BAD_REQUEST, not_a_skip);
     }
+
+    if !is_kept {
+        let (status, _) = w.post(logs, &owner, json!({})).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        return Ok(());
+    }
     let (status, body) = w
-        .post(
-            uri,
-            &owner,
-            json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 0.0 }),
-        )
+        .post(logs, &owner, json!({ "kinds": ["FixTask", "Command"] }))
         .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of(&body["records"]), vec![AI_1]);
-    let (status, body) = w
-        .post(
-            uri,
-            &owner,
-            json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 5000 }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["records"], json!([]));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
+    assert_eq!(body["hiddenKinds"], json!([]));
+    assert_eq!(body["nextBefore"], Value::Null);
+    // `ai_outcomes_pg.rs` asks for the parts about Data Security.
+    for (part, outcome) in [
+        ("pages", "holding"),
+        ("remediationFixes", "skipped"),
+        ("pullRequestFixes", "awaitingDeploy"),
+        ("rootCauses", "wrong"),
+    ] {
+        let (status, body) = w
+            .post(uri, &owner, json!({ "part": part, "outcome": outcome }))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{part}: {body}");
+        assert_eq!(
+            body,
+            json!({ "part": part, "outcome": outcome, "total": 0, "records": [], "nextSkip": null })
+        );
+    }
+    for (skip, listed) in [(json!(0.0), vec![AI_1]), (json!(5000), Vec::new())] {
+        let (status, body) = w
+            .post(
+                uri,
+                &owner,
+                json!({ "part": "rootCauses", "outcome": "confirmed", "skip": skip }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids_of(&body["records"]), listed);
+    }
     Ok(())
 }
 
@@ -358,27 +340,14 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     secret.privacy = private_to(&[OWNER], &[]);
     w.store.upsert_incident(secret).await?;
     w.store.upsert_alert(alert(ALERT_1)).await?;
-    let hours = chrono::Duration::hours;
-    for (id, subject, created_at) in [
-        (AI_1, ("incident", INC_1), t0()),
-        (AI_2, ("incident", INC_2), t0() - hours(1)),
-        (AI_3, ("alert", ALERT_1), t0() - hours(2)),
-        (
-            AI_4,
-            ("incident", "d9999999-9999-4999-8999-999999999999"),
-            t0() - hours(3),
-        ),
-    ] {
-        w.store
-            .add_ai_activity_log(ai_log(
-                id,
-                subject,
-                "Investigation",
-                "confirmed",
-                created_at,
-            ))
-            .await?;
-    }
+    let ago = |hours| t0() - chrono::Duration::hours(hours);
+    let is_kept = keep_ai_runs(&[
+        (AI_1, "Investigation", (INCIDENT_ID, INC_1), t0()),
+        (AI_2, "Investigation", (INCIDENT_ID, INC_2), ago(1)),
+        (AI_3, "Investigation", (ALERT_ID, ALERT_1), ago(2)),
+        (AI_4, "Investigation", (INCIDENT_ID, GONE), ago(3)),
+    ])
+    .await?;
     let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
     let incident_viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
     let read_alerts = refusal("read", "alerts", "Project Owner, Project Admin, Project Member, Viewer, Alert Admin, Alert Member, Alert Viewer, Read Alert");
@@ -399,6 +368,9 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
             StatusCode::UNPROCESSABLE_ENTITY,
             &read_alerts,
         );
+    }
+    if !is_kept {
+        return Ok(());
     }
 
     let records = json!({ "part": "rootCauses", "outcome": "confirmed" });

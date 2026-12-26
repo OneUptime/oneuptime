@@ -11,12 +11,11 @@ pub(super) use super::{
     IN_ORDER, SYSTEM_ACTOR,
 };
 pub(super) use crate::state::{
-    AffectedResourceEntry, AiActivityLogEntry, AiActivityStoreExtras, AiPullRequestFixRow,
-    CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord,
-    FeedItemRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
-    MonitorSummary, NoteKind, NoteRecord, NumberKind, PostmortemActionItemRecord, PrivacyScope,
-    ProjectRecord, RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind,
-    StateTimelineRow, StatusPageSummary,
+    AffectedResourceEntry, CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord,
+    EpisodeRecord, FeedItemRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord,
+    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, NumberKind, PostmortemActionItemRecord,
+    PrivacyScope, ProjectRecord, RootCauseSuggestionStatus, StateDefinition,
+    StateTimelineRecordKind, StateTimelineRow, StatusPageSummary,
 };
 pub(super) use crate::state::{AlertRecord, NumberSequenceConfig};
 pub(super) use async_trait::async_trait;
@@ -603,23 +602,5 @@ impl IncidentsStore for PgIncidentsStore {
 
     async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError> {
         self.upsert_status_page_impl(page).await
-    }
-
-    async fn list_ai_activity_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<AiActivityLogEntry>, DomainError> {
-        self.list_ai_activity_logs_impl(project_id).await
-    }
-
-    async fn list_ai_activity_extras(
-        &self,
-        project_id: &str,
-    ) -> Result<AiActivityStoreExtras, DomainError> {
-        self.list_ai_activity_extras_impl(project_id).await
-    }
-
-    async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError> {
-        self.add_ai_activity_log_impl(entry).await
     }
 }
