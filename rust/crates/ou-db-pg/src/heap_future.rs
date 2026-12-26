@@ -134,10 +134,11 @@ mod tests {
                 size_of_val(&service.delete_by(table, DeleteBy::by_id(id, props.clone()))),
             ),
         ];
-        for (name, size) in sizes {
-            println!("{name}: {size} bytes");
-            assert!(size <= MAX_SERVICE_FUTURE_BYTES, "{name}: {size} bytes");
-        }
+        let too_large: Vec<(&str, usize)> = sizes
+            .into_iter()
+            .filter(|(_, size)| *size > MAX_SERVICE_FUTURE_BYTES)
+            .collect();
+        assert!(too_large.is_empty(), "in bytes: {too_large:?}");
         Ok(())
     }
 
