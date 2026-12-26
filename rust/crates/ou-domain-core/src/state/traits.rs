@@ -1,6 +1,8 @@
 //! Area storage traits (`ProjectStore`, `UserStore`, `ChannelStore`, `GlobalConfigStore`, `SettingsStore`, `MonitorStore`, `NetworkInventoryStore`, `CoreStore`).
 
 use super::*;
+use ou_auth::account_mail::{JobOf, SpentBackupCode};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::product_usage::{usage_of, ProductUsage};
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 
@@ -331,6 +333,16 @@ pub trait UserStore: Send + Sync {
         user_id: &str,
         change: AccountChange<'_>,
     ) -> Result<bool, DomainError>;
+    /// [`UserStore::change_account`], with `told` queued in the same write when the change is
+    /// made: the email that tells the account's owner.
+    async fn change_account_and_tell(
+        &self,
+        user_id: &str,
+        change: AccountChange<'_>,
+        _told: Option<&JobWithRecord>,
+    ) -> Result<bool, DomainError> {
+        self.change_account(user_id, change).await
+    }
     /// Records in the audit log of each person's projects that their saved sign-in settings
     /// were cleared; nothing on an edition with no audit log.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
@@ -349,6 +361,27 @@ pub trait UserStore: Send + Sync {
         user_id: &str,
         code_hash: &str,
     ) -> Result<bool, DomainError>;
+    /// [`UserStore::consume_backup_code`], with the job that `told` gives of how many are left
+    /// queued in the same write: the email that tells the account's owner. `None` when no code
+    /// was spent.
+    async fn spend_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        _told: &JobOf<'_, usize>,
+    ) -> Result<Option<SpentBackupCode>, DomainError> {
+        if !self.consume_backup_code(user_id, code_hash).await? {
+            return Ok(None);
+        }
+        let user = self.get_user(user_id).await;
+        if let Err(error) = &user {
+            tracing::error!(%user_id, %error, "Backup codes could not be counted, so their owner was not told that one was used.");
+        }
+        let left = |user: Option<UserRecord>| user.map_or(0, |user| user.backup_code_hashes.len());
+        Ok(Some(SpentBackupCode {
+            left: user.ok().map(left),
+        }))
+    }
     /// Writes the sign count `user_id`'s key with row ID `credential_id`
     /// last answered with (Node's `updateOneById` of `counter`).
     async fn set_webauthn_counter(
@@ -364,6 +397,16 @@ pub trait UserStore: Send + Sync {
         user_id: &str,
         session_id: &str,
     ) -> Result<bool, DomainError>;
+    /// [`UserStore::revoke_live_session`], with `told` queued in the same write when this call
+    /// ended the session: the email that tells the account's owner.
+    async fn revoke_live_session_and_tell(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        _told: Option<&JobWithRecord>,
+    ) -> Result<bool, DomainError> {
+        self.revoke_live_session(user_id, session_id).await
+    }
     /// Counts distinct non-master-admin, non-deleted users with at least one
     /// live non-SSO session (`UserSessionService.countPeopleSignedInWithoutSso`).
     async fn count_people_with_sessions_without_sso(&self) -> Result<usize, DomainError>;

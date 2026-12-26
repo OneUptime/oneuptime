@@ -1,11 +1,11 @@
 //! UserAPI self and admin handlers.
 
 use super::*;
-use crate::account_emails::{admin_profile_updated_email_content, tell_owner};
+use crate::account_emails::{admin_profile_updated_email_content, change_account_and_tell};
 use ou_db_pg::typed_values::phone;
 use ou_db_pg::{check_text_length, DbError};
-use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::owed_emails::OwedEmail;
 
 // ============================================================================
 // UserAPI — Self & Admin Handlers
@@ -19,7 +19,11 @@ pub(crate) async fn require_user(
         .store
         .get_user(user_id)
         .await?
-        .ok_or_else(|| DomainError::NotFound("User not found.".to_string()))
+        .ok_or_else(user_not_found)
+}
+
+pub(super) fn user_not_found() -> DomainError {
+    DomainError::NotFound("User not found.".to_string())
 }
 
 /// Changes what `change` is about of an account that was there a moment ago.
@@ -31,7 +35,7 @@ pub(super) async fn change_account(
     if state.store.change_account(user_id, change).await? {
         return Ok(());
     }
-    Err(DomainError::NotFound("User not found.".to_string()))
+    Err(user_not_found())
 }
 
 pub(super) async fn is_two_factor_required_for(
@@ -856,20 +860,15 @@ async fn send_bulk_profile_updated_email(
         ("subject".to_string(), json!(subject)),
         ("message".to_string(), json!(message)),
     ]);
-    let outgoing = OutgoingEmail {
-        to_email: target_email.to_string(),
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            ..EmailEnvelope::default()
-        },
-        ..OutgoingEmail::default()
+    let envelope = EmailEnvelope {
+        subject: subject.to_string(),
+        is_subject_literal: true,
+        template_type: Some("SimpleMessage.hbs".to_string()),
+        vars,
+        ..EmailEnvelope::default()
     };
-    if let Err(error) = mail.send(&outgoing, &EmailSendOptions::default()).await {
-        tracing::warn!(%error, "Failed to send admin bulk profile updated email");
-    }
+    mail.send_or_owe(&OwedEmail::new(target_email, envelope))
+        .await;
 }
 
 /// The picture of a person with none (`Common/UI/Images/users/blank-profile.svg`), and of one
@@ -1307,10 +1306,10 @@ pub(super) async fn admin_set_password(
         salt: &salt,
         reason: "Password changed",
     };
-    change_account(&state, &target_uid, new_password).await?;
     // A first password changes nothing; and where a server admin set it from is not said.
-    if had_password {
-        tell_owner(&state, &user, AccountSecurityEvent::PasswordChanged, None);
+    let told = had_password.then_some(AccountSecurityEvent::PasswordChanged);
+    if !change_account_and_tell(&state, &user, new_password, (told, None)).await? {
+        return Err(user_not_found());
     }
     Ok(Json(json!({})))
 }
