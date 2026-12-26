@@ -18,6 +18,7 @@ use crate::security_case_step_checks::types::{
 };
 use crate::security_signals::entities::{SecurityEntity, ENTITY_IP_ADDRESS};
 use crate::security_threat_intel_lookup::find_active_indicators_by_values;
+use crate::text_start::strip_prefix_ascii_case;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::recent_changes::ChangeFields;
 use ou_code_host::pull_request_state::PullRequestState;
@@ -579,16 +580,12 @@ fn code_host_name(hosted_at: Option<&str>) -> String {
 }
 
 fn read_pr_row(r: &sqlx::postgres::PgRow, is_linked: bool) -> FixPullRequest {
-    let raw_url: String = r
+    let url: String = r
         .try_get::<Option<String>, _>("pullRequestUrl")
         .ok()
         .flatten()
+        .filter(|url| strip_prefix_ascii_case(url, "https://").is_some())
         .unwrap_or_default();
-    let url = if raw_url.len() >= 8 && raw_url[..8].eq_ignore_ascii_case("https://") {
-        raw_url
-    } else {
-        String::new()
-    };
     let state: String = r
         .try_get::<Option<String>, _>("pullRequestState")
         .ok()

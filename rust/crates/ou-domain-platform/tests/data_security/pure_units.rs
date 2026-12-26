@@ -889,6 +889,26 @@ async fn telemetry_leak_types_places_repositories_and_prompts_cover_all_branches
         to_leak_file_path("file:///app/src/index.ts"),
         "src/index.ts"
     );
+    // A folder may be named in any script.
+    for (path, read) in [
+        (r"C:\ビルド\Orders\Api.cs", "ビルド/Orders/Api.cs"),
+        ("/app/构建/Api.cs", "构建/Api.cs"),
+        ("сборка/Api.cs", "сборка/Api.cs"),
+    ] {
+        assert_eq!(to_leak_file_path(path), read);
+        assert_eq!(to_leak_file_path(&format!("file://{path}")), read);
+    }
+    let trace = r"System.InvalidOperationException: the card was refused
+   at Orders.Api.Charge(String card) in C:\ビルド\Orders\Api.cs:line 12";
+    let of_dotnet = json!({"readStackTrace": trace});
+    assert_eq!(
+        read_own_frames(of_dotnet.as_object().ok_or("an object")?),
+        [TelemetryLeakFrame {
+            file_path: "ビルド/Orders/Api.cs".to_string(),
+            function_name: Some("Orders.Api.Charge(String card)".to_string()),
+            line_number: Some(12),
+        }]
+    );
     assert_eq!(get_scrubbed_page(""), "[redacted]");
     assert_eq!(
         get_scrubbed_page("https://app.io/orders/123#!/checkout?k=1"),

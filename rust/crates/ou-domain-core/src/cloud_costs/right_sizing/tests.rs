@@ -114,6 +114,7 @@ fn all_five_size_ladders_match_node() {
     assert!(get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_B2ms")).is_burstable);
     assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_D3_v2")).is_known);
     assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_E16-4s_v5")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("m-カスタム_v5")).is_known);
 
     // Azure App Service plan
     assert_eq!(

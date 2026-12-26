@@ -180,6 +180,7 @@ pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod text_start;
 pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;

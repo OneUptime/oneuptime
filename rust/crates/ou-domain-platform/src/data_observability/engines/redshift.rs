@@ -23,6 +23,7 @@ use crate::data_observability::lineage::QUERY_HISTORY_SOURCE;
 use crate::data_observability::table_health::{
     TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
+use crate::text_start::strip_prefix_ascii_case;
 use async_trait::async_trait;
 use ou_database_agent::connection_string::{postgres_error, postgres_options};
 use ou_database_agent::rows::{Cell, Row};
@@ -53,11 +54,10 @@ pub fn read_redshift_size(cell: &Cell) -> Option<u64> {
 /// Normalizes a `redshift://` scheme to `postgresql://`.
 pub fn normalize_redshift_connection_string(connection_string: &str) -> String {
     let trimmed = connection_string.trim();
-    if trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("redshift://") {
-        format!("postgresql://{}", &trimmed[11..])
-    } else {
-        trimmed.to_string()
-    }
+    strip_prefix_ascii_case(trimmed, "redshift://").map_or_else(
+        || trimmed.to_string(),
+        |address| format!("postgresql://{address}"),
+    )
 }
 
 fn pg_view_lineage_sql(schema_filter: &str) -> String {
@@ -459,6 +459,16 @@ mod tests {
             file_err.contains("sslrootcert"),
             "expected file-param refusal, got: {file_err}"
         );
+
+        // What is wrong is said the same whatever script the database's name is written in.
+        let mut said = Vec::new();
+        for name in ["売上", "sales"] {
+            let mistyped = format!("dbname={name} host=cluster.example.com");
+            let refused = RedshiftCatalog::open(&mistyped, &approved).await.err();
+            said.extend(refused.map(EngineError::into_message));
+        }
+        assert_eq!(said.len(), 2);
+        assert_eq!(said[0], said[1]);
 
         for payload in [
             "host=cluster.example.com hostaddr=169.254.169.254 dbname=dev",

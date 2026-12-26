@@ -2787,6 +2787,72 @@ async fn a_leak_fix_covers_the_leaks_whose_issues_its_caller_reads() -> TestResu
 }
 
 #[tokio::test]
+async fn a_leak_fix_names_the_file_of_a_leak_whatever_script_its_folders_are_named_in() -> TestResult
+{
+    let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let Some(platform) = Platform::start(Some(ch.clone())).await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::parse_str(platform.project)?;
+    let caller = platform.member("SecurityMember").await?;
+    let service = insert_service(&platform.pool, project_id, "orders-api").await?;
+    let exceptions = insert_telemetry_store(
+        &platform.pool,
+        project_id,
+        kind::TELEMETRY_EXCEPTIONS,
+        service,
+        true,
+        "orders-api Exceptions",
+    )
+    .await?;
+    let issue = Uuid::new_v4();
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId",
+                   "issueKey", "checkId", "title", "status", "severity", "riskScore")
+               VALUES ('{issue}', 1, '{{project}}', '{exceptions}', 'i1',
+                       '{SENSITIVE_DATA_IN_TELEMETRY}', 'Emails in the exceptions of orders-api',
+                       'Open', 'High', 80)"#
+        )])
+        .await?;
+    insert_finding(
+        &platform.pool,
+        project_id,
+        exceptions,
+        "email-address",
+        "Email Address",
+        "Contact and identity",
+        "message",
+        None,
+        Some(Utc::now()),
+        false,
+    )
+    .await?;
+    // .NET names the folder the program was built in.
+    let mut exception = exception_row(
+        platform.project,
+        &service.to_string(),
+        "Card failed for alice@acme.io",
+        r"   at Orders.Api.Charge(String card) in C:\ビルド\Orders\Api.cs:line 12",
+        json!({}),
+        Utc::now() - Duration::minutes(5),
+    );
+    exception["parsedFrames"] = json!("[]");
+    store_ch_rows(&ch, "ExceptionItemV3", &[exception]).await?;
+
+    let path = format!("/data-security-issue/{issue}/fix-plan");
+    let (status, answer) = platform.post_api(&caller, &path, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let place = &answer["plan"]["leaks"][0]["places"][0];
+    assert_eq!(
+        (&place["filePath"], &place["lineNumber"]),
+        (&json!("ビルド/Orders/Api.cs"), &json!(12)),
+        "{answer}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn telemetry_scrub_it_and_metric_drop_cover_impact_readers_rules_and_error_paths(
 ) -> TestResult {
     let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);

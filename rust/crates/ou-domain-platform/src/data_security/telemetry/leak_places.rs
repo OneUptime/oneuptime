@@ -17,6 +17,7 @@ use super::leak_types::{
 use super::scanner::TelemetrySampleSource;
 use crate::data_security::rum_session_places::is_rum_session_tag_location;
 use crate::data_security::telemetry_scrub_target::METRIC_NAME_LOCATION;
+use crate::text_start::strip_prefix_ascii_case;
 use ou_ai::code_task::normalize_path;
 use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::text_scanner::{
@@ -113,12 +114,8 @@ pub fn to_leak_file_path(value: &str) -> String {
     if value.is_empty() {
         return String::new();
     }
-    let stripped = if value.len() >= 7 && value[..7].eq_ignore_ascii_case("file://") {
-        &value[7..]
-    } else {
-        value
-    };
-    let Some(normalized) = normalize_path(stripped) else {
+    let path = strip_prefix_ascii_case(value, "file://").unwrap_or(value);
+    let Some(normalized) = normalize_path(path) else {
         return String::new();
     };
     utf16_prefix(&normalized, MAX_TELEMETRY_LEAK_PATH_LENGTH).to_string()

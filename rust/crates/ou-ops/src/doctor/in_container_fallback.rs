@@ -188,15 +188,22 @@ fn match_postgres_refusal(text: &str) -> Option<&'static str> {
     None
 }
 
+/// What follows `word` in `text`, whatever its case. A database answers in its own language, so
+/// `text` may be written in any script.
+fn after<'t>(text: &'t str, word: &str) -> Option<&'t str> {
+    let start = text.get(..word.len())?;
+    start
+        .eq_ignore_ascii_case(word)
+        .then(|| text[word.len()..].trim_start())
+}
+
 fn psql_line_of(line: &str) -> String {
-    let mut rest = line.trim();
-    if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case("psql:") {
-        rest = rest[5..].trim_start();
-        if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("error:") {
-            rest = rest[6..].trim_start();
-        }
-    }
-    rest.split_whitespace().collect::<Vec<_>>().join(" ")
+    let line = line.trim();
+    let said = match after(line, "psql:") {
+        Some(said) => after(said, "error:").unwrap_or(said),
+        None => line,
+    };
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Parses output of [`POSTGRES_CHECK_SCRIPT`] (`postgresAnswerOf`).
