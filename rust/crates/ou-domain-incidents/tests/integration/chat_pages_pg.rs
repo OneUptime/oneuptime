@@ -44,11 +44,22 @@ pub(crate) const OPS: &str = "C0OPS";
 /// How long a test waits for what happens behind a request.
 const SOON: Duration = Duration::from_secs(20);
 
+/// What stands for a method among what Slack was asked, for a message that somebody wrote.
+const WRITTEN: &str = "written";
+
 /// What Slack was asked, in order: the method and what it was sent.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Slack(Arc<Mutex<Vec<(String, Value)>>>);
 
 impl Slack {
+    /// Somebody writes a message, or another app does. Its `ts`.
+    pub(crate) fn shows(&self, message: Value) -> String {
+        let mut asked = self.0.lock();
+        let ts = moment(asked.len());
+        asked.push((WRITTEN.to_string(), message));
+        ts
+    }
+
     /// What `method` was sent.
     pub(crate) fn sent(&self, method: &str) -> Vec<Value> {
         let asked = self.0.lock();
@@ -84,6 +95,44 @@ fn moment(index: usize) -> String {
     format!("1700000000.{index:06}")
 }
 
+/// The thread that is `asked_for`, the oldest message first and five to a page, each of which
+/// starts with the first message of the thread.
+fn thread(asked: &[(String, Value)], asked_for: &Value) -> Value {
+    const A_PAGE: usize = 5;
+    let mut messages: Vec<Value> = Vec::new();
+    for (index, (method, message)) in asked.iter().enumerate() {
+        let ts = moment(index);
+        let (user, bot_id) = match method.as_str() {
+            WRITTEN => (message["user"].clone(), message["bot_id"].clone()),
+            "chat.postMessage" => (json!("U0BOT"), json!("B0BOT")),
+            "chat.delete" => {
+                messages.retain(|shown| shown["ts"] != message["ts"]);
+                continue;
+            }
+            _ => continue,
+        };
+        let is_first = asked_for["ts"] == ts.as_str();
+        let is_reply = asked_for["ts"] == message["thread_ts"];
+        if message["channel"] == asked_for["channel"] && (is_first || is_reply) {
+            messages
+                .push(json!({ "user": user, "bot_id": bot_id, "text": message["text"], "ts": ts }));
+        }
+    }
+    let cursor = asked_for["cursor"].as_str();
+    let from = cursor.and_then(|cursor| cursor.parse().ok()).unwrap_or(1);
+    let next = from + A_PAGE - 1;
+    let page: Vec<&Value> = messages
+        .iter()
+        .take(1)
+        .chain(messages.iter().take(next).skip(from))
+        .collect();
+    let next = (next < messages.len()).then(|| next.to_string());
+    json!({
+        "ok": true, "messages": page,
+        "response_metadata": { "next_cursor": next.unwrap_or_default() },
+    })
+}
+
 /// Answers as Slack's Web API does, and takes the answers to a command at `/answers`.
 async fn answer(Shared(slack): Shared<Slack>, uri: Uri, body: Bytes) -> Json<Value> {
     let method = uri.path().trim_start_matches("/api/").to_string();
@@ -97,6 +146,7 @@ async fn answer(Shared(slack): Shared<Slack>, uri: Uri, body: Bytes) -> Json<Val
     asked.push((method.clone(), body.clone()));
     Json(match method.as_str() {
         "chat.postMessage" => json!({ "ok": true, "channel": body["channel"], "ts": ts }),
+        "conversations.replies" => thread(&asked, &body),
         "users.info" if body["user"] == "U0CAT" => json!({ "ok": true, "user": {
             "id": "U0CAT", "name": "cat", "profile": { "email": "Cat@example.com" },
         } }),

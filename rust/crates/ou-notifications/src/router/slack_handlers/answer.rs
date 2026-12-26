@@ -302,26 +302,24 @@ impl SlackPlace {
         })
     }
 
-    /// Tells why something was not done, and returns the words. Whoever has not connected their
-    /// account is asked to connect it for `press`, in `project_id` or else in the first project
-    /// the workspace has.
+    /// Tells why something was not done, and returns whether they were told, and the words.
+    /// Whoever has not connected their account is asked to connect it for `press`, in
+    /// `project_id` or else in the first project the workspace has.
     pub(super) async fn refuse(
         &self,
         state: &NotificationRouterState,
         refusal: &ChatRefusal,
         press: &ConnectPress,
         project_id: Option<Uuid>,
-    ) -> String {
+    ) -> (bool, String) {
         if *refusal == ChatRefusal::NotConnected {
             if let Some((blocks, text)) = self.connect_prompt(state, press, project_id).await {
-                self.show(&blocks, &text).await;
-                return text;
+                return (self.show(&blocks, &text).await, text);
             }
         }
         let workspace = ChatWorkspace::SlackRequest(&self.sender.workspace);
         let why = ChatAnswer::plain(&refusal.text(workspace));
-        self.answer(&why).await;
-        why.text
+        (self.answer(&why).await, why.text)
     }
 
     /// What asks them to connect their account. None in a workspace connected to no project.

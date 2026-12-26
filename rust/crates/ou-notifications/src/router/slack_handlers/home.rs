@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::commands;
+use super::conversations::MessageQuestion;
 use super::questions::slack_bot_user_id_for_project;
 use crate::chat_commands::{parse, ChatCommand, CommandInput, CommandStyle, SLACK_COMMAND};
 use crate::chat_home::connect_blocks;
@@ -123,8 +124,8 @@ async fn draw(
     }
 }
 
-/// Under what a hello is remembered, which names nobody.
-fn key_of(what: &str, team_id: &str, id: &str) -> String {
+/// Under what something of Slack's is remembered, which names nobody.
+pub(super) fn key_of(what: &str, team_id: &str, id: &str) -> String {
     let whom = json!([team_id, id]).to_string();
     format!("{what}-{}", sha256_hex(whom.as_bytes()))
 }
@@ -368,28 +369,19 @@ pub(super) fn is_help(message: &str) -> bool {
 
 /// Answers a direct message that asks for the help in its thread. It reads nothing of a project,
 /// so whoever has not connected their account has it too.
-pub(super) fn send_help(
-    state: &Arc<NotificationRouterState>,
-    workspace: &SlackRequestWorkspace,
-    channel_id: &str,
-    thread_ts: &str,
-) {
-    let (state, workspace) = (Arc::clone(state), workspace.clone());
-    let (channel_id, thread_ts) = (channel_id.to_owned(), thread_ts.to_owned());
-    ou_runtime::requests::spawn(async move {
-        let Some((pool, _)) = database_of(&state) else {
-            return;
-        };
-        let workspace = ChatWorkspace::SlackRequest(&workspace);
-        let bot_token = slack_bot_token_for_workspace(pool, &state, workspace).await;
-        let Some(bot_token) = bot_token else {
-            return;
-        };
-        let help = commands::help(SLACK_COMMAND, product_name_of(&state));
-        let thread = (channel_id.as_str(), Some(thread_ts.as_str()));
-        let blocks = [PostBlock::Markdown(help.markdown)];
-        post(&state, &bot_token, thread, &blocks, &help.text).await;
-    });
+pub(super) async fn send_help(state: &NotificationRouterState, asked: &MessageQuestion) {
+    let Some((pool, _)) = database_of(state) else {
+        return;
+    };
+    let workspace = ChatWorkspace::SlackRequest(&asked.workspace);
+    let bot_token = slack_bot_token_for_workspace(pool, state, workspace).await;
+    let Some(bot_token) = bot_token else {
+        return;
+    };
+    let help = commands::help(SLACK_COMMAND, product_name_of(state));
+    let thread = (asked.channel_id.as_str(), Some(asked.answered_in()));
+    let blocks = [PostBlock::Markdown(help.markdown)];
+    post(state, &bot_token, thread, &blocks, &help.text).await;
 }
 
 #[cfg(test)]
