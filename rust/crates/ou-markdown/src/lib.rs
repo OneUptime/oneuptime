@@ -3,6 +3,7 @@
 //! safe email Markdown/CID/plain-text rendering, and per-channel message fit
 //! budgets (`ou-markdown`).
 
+mod code_fence;
 pub mod email;
 pub mod escape;
 pub mod feed_lead;
@@ -13,6 +14,7 @@ pub mod series_labels;
 mod unicode;
 mod visitors;
 
+pub use code_fence::CodeFence;
 pub use email::{
     decode_character_references, render_email_markdown, to_carried_logo, CarriedLogo,
     EmailCarriedLogos, EmailHtmlWithInlineImages, EmailInlineImage, EmailInlineImageLimits,
