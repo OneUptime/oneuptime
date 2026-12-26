@@ -51,7 +51,7 @@ sequenceDiagram
 | होस्ट नेटवर्किंग | प्रोब को होस्ट के अपने इंटरफ़ेस और मिरर किया गया पोर्ट देखने देता है। इसके बिना प्रोब केवल अपने कंटेनर का नेटवर्क देखता है। |
 | `NET_RAW` क्षमता | tcpdump को कैप्चर करने देती है। Docker इसे डिफ़ॉल्ट रूप से देता है। Kubernetes का Pod Security restricted मानक इसे हटा देता है, इसलिए इसे जोड़ें। |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+आधिकारिक प्रोब इमेज root के अलावा किसी उपयोगकर्ता (`65532`) के रूप में चलती है और `NET_RAW` को `tcpdump` को सौंपती है, इसलिए कंटेनर को root की ज़रूरत नहीं होती। 26 से पहले की Docker रिलीज़ के साथ `no-new-privileges` हटा दें: यह root के अलावा हर उपयोगकर्ता से क्षमता को दूर रखता है।
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump इंटरफ़ेस नहीं खोल सका। प्रोब के कंटेनर को `NET_RAW` क्षमता दें: Docker में `--cap-add NET_RAW`, Docker Compose में `cap_add`, Kubernetes में `securityContext.capabilities.add`।
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+अगर कंटेनर के पास क्षमता है और कैप्चर फिर भी विफल होता है, तो क्षमता प्रोब तक नहीं पहुँचती: उसकी इमेज रिलीज़ 18.8 से पुरानी है, या 26 से पहले की Docker रिलीज़ में `no-new-privileges` उसे रोकता है। इमेज अपडेट करें और `no-new-privileges` हटा दें, या कंटेनर को भी root के रूप में चलाएँ (Docker में `--user root`, Docker Compose में `user: root`, Kubernetes में `securityContext.runAsUser: 0`)।
 :::
 
 :::details "The interface does not exist on the probe"

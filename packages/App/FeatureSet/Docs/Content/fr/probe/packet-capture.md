@@ -51,7 +51,7 @@ La personne qui exploite la sonde active les captures là où la sonde s'exécut
 | Réseau de l'hôte | Permet à la sonde de voir les interfaces de l'hôte lui-même, et un port dupliqué. Sans cela, la sonde ne voit que le réseau de son conteneur. |
 | La capacité `NET_RAW` | Permet à tcpdump de capturer. Docker l'accorde par défaut. Le standard Pod Security « restricted » de Kubernetes la retire : ajoutez-la. |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+L'image officielle de la sonde s'exécute avec un autre utilisateur que root (`65532`) et transmet `NET_RAW` à `tcpdump` : le conteneur n'a donc pas besoin de root. Avec une version de Docker antérieure à 26, retirez `no-new-privileges` : cette option prive de la capacité tout utilisateur autre que root.
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ La sonde tourne sans `PROBE_PACKET_CAPTURE_ENABLED=true`. Redémarrez-la avec le
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump n'a pas pu ouvrir l'interface. Donnez au conteneur de la sonde la capacité `NET_RAW` : `--cap-add NET_RAW` avec Docker, `cap_add` avec Docker Compose, `securityContext.capabilities.add` avec Kubernetes.
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+Si le conteneur a la capacité et que la capture échoue toujours, la capacité n'arrive pas jusqu'à la sonde : son image est antérieure à la version 18.8, ou `no-new-privileges` la retient avec une version de Docker antérieure à 26. Mettez l'image à jour et retirez `no-new-privileges`, ou exécutez aussi le conteneur en root (`--user root` avec Docker, `user: root` avec Docker Compose, `securityContext.runAsUser: 0` avec Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"
