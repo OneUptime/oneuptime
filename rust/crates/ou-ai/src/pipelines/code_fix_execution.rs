@@ -42,8 +42,8 @@ use crate::run_attempts::classify_failure;
 use crate::run_transcript::{clamp_payload, new_messages};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
-    provider_for_metered_agent_path, AiAgentRecord, AiRunRecord, AppendRunEventInput, LlmLogRecord,
-    PullRequestRecord, RunCompletionUsage,
+    provider_for_metered_agent_path, AiAgentRecord, AiRunRecord, AppendRunEventInput,
+    CodeFixRepositoryRecord, LlmLogRecord, PullRequestRecord, RunCompletionUsage,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::AiError;
@@ -61,9 +61,40 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// The run that a token for `repo` is for, while the worker holds it: the one it names, or else
+/// the one that a project's own worker works on there, as a Runner before 13.0.5 and an AI agent of
+/// OneUptime 11 name none. A global Runner always names its run.
+async fn run_of_token(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    named: Option<&str>,
+    repo: &CodeFixRepositoryRecord,
+) -> Result<Option<AiRunRecord>, AiError> {
+    let store = &state.pipeline_store;
+    let run_id = match (named, agent) {
+        (Some(named), _) => Some(named.to_string()),
+        (None, Some(agent)) if !agent.is_global_runner() => {
+            let (project_id, repository_id) = (&repo.project_id, Some(repo.id.as_str()));
+            store
+                .active_code_fix_run_of_agent(&agent.id, project_id, None, repository_id)
+                .await?
+        }
+        (None, _) => None,
+    };
+    let Some(run_id) = run_id else {
+        return Ok(None);
+    };
+    let run = store.get_run(&run_id).await?;
+    Ok(run.filter(|run| {
+        run.run_type.eq_ignore_ascii_case("CodeFix")
+            && run.project_id.eq_ignore_ascii_case(&repo.project_id)
+            && authorize_agent_run(agent, run, CodeFixRunAccess::Work).is_ok()
+    }))
+}
+
 /// `POST /api/ai-agent-data/get-repository-token` (Node's `AIAgentDataAPI`): what a worker
-/// pushes a fix's branch with, handed only for a repository of a run it holds, that it may
-/// work in (its Runner setting in Code).
+/// pushes a fix's branch with, handed only for a repository of a run it holds
+/// ([`run_of_token`]), that it may work in (its Runner setting in Code).
 ///
 /// A GitHub repository's is a token of the GitHub App's installation for that one
 /// repository, doing no more than the run needs ([`github_token_scope`]); the installation
@@ -83,24 +114,18 @@ pub(super) async fn code_fix_get_repository_token(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
-    let task_id = opt_str(&body, "taskId")
-        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let code_repository_id = opt_str(&body, "codeRepositoryId")
         .ok_or_else(|| AiError::BadData("codeRepositoryId is required".to_string()))?;
     // Without a run of the worker's own the repository reads as missing, as it does when it is
     // another project's.
     let not_found = || AiError::BadData("Code repository not found".to_string());
-    let run = state
-        .pipeline_store
-        .get_run(task_id)
-        .await?
-        .filter(|run| authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Work).is_ok())
-        .ok_or_else(not_found)?;
     let repo = state
         .pipeline_store
         .get_code_repository(code_repository_id)
         .await?
-        .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(not_found)?;
+    let run = run_of_token(&state, agent.as_ref(), opt_str(&body, "taskId"), &repo)
+        .await?
         .ok_or_else(not_found)?;
     // Only the worker the repository picks works in it, whatever handed it the run: the
     // token is the only way into the repository.
