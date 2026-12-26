@@ -10,8 +10,9 @@ use async_trait::async_trait;
 use ou_ai::run_queue::PROVIDER_MISSING;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, InteractionProps};
 use ou_domain_platform::data_security::ai::executor::{register_executors, JOBS};
+use ou_domain_platform::data_security::ai::owners::actions::{read_store_owner_changes, Maker};
 use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_workers::catalog::{find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry};
 use parking_lot::Mutex;
@@ -380,6 +381,49 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
                 && entry["reason"] == json!("AlreadyProposed")),
         "{decisions:?}"
     );
+    Ok(())
+}
+
+/// Somebody picked as an owner who is not in the project is refused: by name when they were in it
+/// before, and as "a person" when the project never knew them.
+#[tokio::test]
+async fn an_owner_picked_for_a_store_is_named_when_the_project_knows_them() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let (member, _) = people(&h).await?;
+    let outside = Uuid::new_v4();
+    h.run(&[&format!(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified")
+           VALUES ('{outside}', 1, 'outside@example.com', 'Outside Person', '{outside}', true)"#
+    )])
+    .await?;
+    let (props, user_id) = (InteractionProps::root(), member.to_string());
+    let maker = Maker {
+        service: &h.deps.service,
+        pool: &h.pool,
+        project_id: h.project,
+        props: &props,
+        user_id: &user_id,
+    };
+    let picked = |owner: Uuid| {
+        let changes = json!({ "owners": [{ "kind": "User", "id": owner.to_string() }] });
+        let maker = &maker;
+        async move { read_store_owner_changes(maker, &changes).await }
+    };
+    let refused = |who: &str| {
+        Err(DbError::BadData(format!(
+            "{who} is no longer a member of this project, so nothing was done. Pick another owner."
+        )))
+    };
+
+    assert_eq!(picked(member).await?.len(), 1);
+    assert_eq!(picked(outside).await, refused("A person this would add"));
+    h.run(&[&format!(
+        r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = '{member}'"#
+    )])
+    .await?;
+    assert_eq!(picked(member).await, refused("Example User"));
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! Adding people to record workspace channels (`ChannelMembers::add`).
 
 use super::*;
+use ou_db_pg::project_people::known_among;
 
 impl ChannelMembers {
     /// Adds people to one of the record's own Slack, Mattermost or Matrix channels (`add`): each user
@@ -108,11 +109,14 @@ impl ChannelMembers {
         Ok(people)
     }
 
-    /// The people being added, as OneUptime knows them (`addEachPerson`'s reads).
+    /// The people being added, as OneUptime knows them (`addEachPerson`'s reads): somebody the
+    /// project does not know has no name here.
     async fn roster(&self, project_id: Uuid, people: &[Uuid]) -> Result<Roster, AddError> {
         let read = async {
+            let known = known_among(&self.pool, project_id, people).await?;
+            let known: Vec<Uuid> = known.into_iter().collect();
             Ok::<_, sqlx::Error>(Roster {
-                people: people::people(&self.pool, people).await?,
+                people: people::people(&self.pool, &known).await?,
                 members: people::members(&self.pool, project_id, people)
                     .await?
                     .into_iter()
