@@ -34,6 +34,8 @@ pub struct ProjectLlmCallContext {
     pub incident_id: Option<Uuid>,
     /// The alert the run is about; never with an incident.
     pub alert_id: Option<Uuid>,
+    /// The scheduled maintenance event the run is about.
+    pub scheduled_maintenance_id: Option<Uuid>,
     /// The AI run the calls belong to.
     pub ai_run_id: Option<Uuid>,
     /// The provider a rule or a person chose, used when the project may use it.
@@ -58,6 +60,7 @@ impl ProjectLlmCallContext {
             user_id: None,
             incident_id: None,
             alert_id: None,
+            scheduled_maintenance_id: None,
             ai_run_id: None,
             llm_provider_id: None,
             is_llm_provider_pinned: false,
@@ -81,6 +84,7 @@ impl ProjectLlmCallContext {
         } else {
             self.alert_id
         };
+        log_request.scheduled_maintenance_id = self.scheduled_maintenance_id;
         log_request.ai_run_id = self.ai_run_id;
         log_request.llm_provider_id = self.llm_provider_id;
         log_request.is_llm_provider_pinned = self.is_llm_provider_pinned;
