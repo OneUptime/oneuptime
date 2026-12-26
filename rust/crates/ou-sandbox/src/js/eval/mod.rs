@@ -37,18 +37,20 @@ use crate::http_bridge::{
 };
 use crate::js::ast::{
     ArrayItem, ArrayPatternItem, AssignOp, BinOp, BindingPattern, ClassDef, Expr, FnDef,
-    MemberKind, ObjEntry, ObjectPatternItem, PropertyKey, Stmt, TemplatePart, UnaryOp, VarKind,
+    FunctionCode, MemberKind, ObjEntry, ObjectPatternItem, PropertyKey, Stmt, TemplatePart,
+    UnaryOp, VarKind,
 };
 use crate::js::axios;
 use crate::js::builtins;
 use crate::js::date;
 use crate::js::heap::{
-    self, bump_nesting_epoch, ArrayBufferCell, Charged, Footprint, JsArrayData, JsObjectData,
-    MapCell, ObjectProto, SetCell, Shared, SharedCell, Tracked, OBJECT_ENTRY_BYTES,
+    self, bump_nesting_epoch, AccessorPair, ArrayBufferCell, Charged, Footprint, JsArrayData,
+    JsObjectData, MapCell, ObjectProto, SetCell, Shared, SharedCell, Tracked, OBJECT_ENTRY_BYTES,
 };
 use crate::js::json;
-use crate::js::parser::{parse_body, parse_generator_body, parse_param_list_str};
+use crate::js::parser::{parse_engine_function, parse_function};
 use crate::js::regexp::{expand_replacement_into, JsRegExp, RegExpMatch};
+use crate::js::source::Source;
 use crate::js::utf16::{
     char_string_at, code_point_at, code_unit_at, utf16_cmp, utf16_ends_with, utf16_index_of,
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,
@@ -70,7 +72,7 @@ use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::pin::Pin;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize};
@@ -239,13 +241,11 @@ impl Evaluator {
         let prototype_obj = (!def.is_arrow).then(|| SharedCell::new_object(JsObjectData::new()));
         Arc::new(JsFunction {
             name: def.name.clone(),
-            params: Arc::clone(&def.params),
-            body: Arc::clone(&def.body),
+            code: Arc::clone(&def.code),
             closure: self.closure_over(env),
             is_arrow: def.is_arrow,
             is_async: def.is_async,
             is_generator: def.is_generator,
-            source: def.source.clone(),
             bound_this: None,
             bound_args: Vec::new(),
             super_class,
@@ -615,7 +615,7 @@ mod tests {
         let evaluator = evaluator();
         let root = evaluator.create_root_env(&Value::Null)?;
         let watched = Arc::downgrade(&root);
-        let returned = evaluator.run_program(&program, root).await?;
+        let returned = evaluator.run_program(&program.body, root).await?;
         assert!(returned.strict_eq(&JsValue::Number(4.0)));
         assert!(
             watched.upgrade().is_some(),

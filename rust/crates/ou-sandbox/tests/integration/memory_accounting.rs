@@ -776,3 +776,142 @@ async fn built_ins_make_the_same_of_small_values() {
     assert_eq!(logged.log_messages[0], r#"a {"b":1} [2] null"#);
     assert_eq!(messages.len(), 2, "{messages:?}");
 }
+
+/// The names of getters and of what classes have, the code of functions made of texts, and the
+/// texts of formatters count towards the script's memory as long as the script holds them.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_functions_and_classes_hold_counts() -> std::io::Result<()> {
+    for held in [
+        "{ get [name + i]() { return 1; } }",
+        "{ set [name + i](value) {} }",
+        "Object.defineProperty({}, name + i, { get() { return 1; } })",
+        "class { [name + i]() {} }",
+        "class { get [name + i]() { return 1; } }",
+        "class { set [name + i](value) {} }",
+        "class { static [name + i]() {} }",
+        "class { static get [name + i]() { return 1; } }",
+        "new Function(code)",
+        "new Function(code).bind({})",
+        "new Function('a = () => {' + code + '}', '')",
+        "new Function('return function* () {' + code + '}')()()",
+        "new Intl.DateTimeFormat(name + i)",
+        "new Intl.DateTimeFormat('en', { timeZone: name + i })",
+        "new Intl.NumberFormat('en', { currency: name + i })",
+    ] {
+        let before = ou_testkit::most_memory_kb()?;
+        let result = run(&format!(
+            "const name = 'x'.repeat(100000);
+             const code = 'a;'.repeat(15000);
+             const list = [];
+             for (let i = 0; i < 20000; i++) list.push({held});
+             return list.length;"
+        ))
+        .await;
+        assert!(ran_out_of_memory(&result), "{held}: {result:?}");
+        let took = ou_testkit::most_memory_kb()? - before;
+        assert!(took < 400_000, "{held}: {took} kB");
+    }
+    // And the script's own code.
+    let result = run_in_little_memory(&"1;".repeat(20_000)).await;
+    assert!(ran_out_of_memory(&result), "{result:?}");
+    Ok(())
+}
+
+/// The text and the code of functions and classes are there once, however many are made of them.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn functions_and_classes_share_their_code() -> std::io::Result<()> {
+    let nested = format!(
+        "{} return '{}'.length; {} return f().length;",
+        "function f() {".repeat(100),
+        "x".repeat(2_000_000),
+        "} return f();".repeat(99) + "}",
+    );
+    let numbers = "1,".repeat(10_000);
+    let each = |made: &str| {
+        format!(
+            "const code = 'a => 1;'.repeat(5000);
+             const list = [];
+             for (let i = 0; i < 1000; i++) {{ {made}; }}
+             return 1;"
+        )
+    };
+    for code in [
+        nested,
+        each(&format!("list.push(class {{ numbers = [{numbers}]; }})")),
+        each("list.push(new URLSearchParams('a=1'))"),
+        each("list.push(new TextEncoder(), new TextDecoder())"),
+        each("if (i < 100) new Function(code)"),
+    ] {
+        let before = ou_testkit::most_memory_kb()?;
+        let result = run(&code).await;
+        let shown: String = code.chars().take(200).collect();
+        assert_eq!(result.script_error, None, "{shown}");
+        let took = ou_testkit::most_memory_kb()? - before;
+        assert!(took < 80_000, "{shown}: {took} kB");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn functions_and_classes_show_the_text_they_are_written_as() {
+    for (code, text) in [
+        (
+            "function add(a, b) { return a + b; } return String(add);",
+            "function add(a, b) { return a + b; }",
+        ),
+        (
+            "const add = a => b => a + b; return add + ' | ' + add(1);",
+            "a => b => a + b | b => a + b",
+        ),
+        (
+            "return String({ \u{e9}t\u{e9}(a) { return a; } }.\u{e9}t\u{e9});",
+            "\u{e9}t\u{e9}(a) { return a; }",
+        ),
+        (
+            "class A { b = 1; static c() { return class D {}; } } return A + ' | ' + A.c();",
+            "class A { b = 1; static c() { return class D {}; } } | class D {}",
+        ),
+        (
+            "return String(new Function('a', 'b', 'return a'));",
+            "function anonymous(a,b\n) {\nreturn a\n}",
+        ),
+        (
+            "const make = new Function('a = c => c', 'return b => a(b)'); return make() + ' | ' + make()(2);",
+            "b => a(b) | 2",
+        ),
+        ("return new Function('a // the first', 'return a')(3) + '';", "3"),
+        (
+            "return (a => a).bind(1) + ' | ' + new URLSearchParams('').get;",
+            "function () { [native code] } | function get() { [native code] }",
+        ),
+        (
+            "try { new Function('/*', '*/) {'); } catch (error) { return error.name; }",
+            "SyntaxError",
+        ),
+        (
+            "try { new Function('a) { } (b', ''); } catch (error) { return error.name; }",
+            "SyntaxError",
+        ),
+        (
+            "const o = { get a() { return 1; }, set a(b) { this.c = b; }, get d() { return 2; } };
+             o.a = 5; return [o.a, o.c, o.d].join();",
+            "1,5,2",
+        ),
+        (
+            "class A { static get a() { return 1; } static b() { return 2; } static c = 3; #d = 4; e = this.#d;
+             get f() { return this.e + 1; } set g(h) { this.e = h; } }
+             const a = new A(); a.g = 9; return [A.a, A.b(), A.c, a.e, a.f].join();",
+            "1,2,3,9,10",
+        ),
+        (
+            "const f = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+             return f.format(1234.5) + new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).format(new Date(0));",
+            "$1,234.501/1/1970",
+        ),
+    ] {
+        let result = run(code).await;
+        assert_eq!(result.return_value, json!(text), "{code}: {result:?}");
+    }
+}
