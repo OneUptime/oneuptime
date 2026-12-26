@@ -225,7 +225,7 @@ OneUptime Cloud에서 프로젝트가 **Growth** 플랜보다 낮아서 API 키�
 :::
 
 :::details 주소는 응답했지만 OneUptime의 응답이 아닌 경우
-`Error: https://... answered with a web page, not as OneUptime does.`는 다른 무언가가 명령에 응답했다는 뜻입니다. 다른 웹사이트이거나, OneUptime 앞에서 먼저 로그인을 요구하는 프록시입니다. OneUptime은 명령을 받지 못했으므로 저장되거나 변경되거나 삭제된 것이 없으며, 종료 코드는 `1`입니다. `oneuptime whoami`로 URL을 확인하세요. 프록시가 로그인을 요구한다면 CLI의 요청은 로그인 없이 통과시키세요. 요청에 담긴 키가 누가 보냈는지 말해 줍니다.
+`Error: https://... answered with a web page, not as OneUptime does.`는 다른 무언가가 명령에 응답했다는 뜻입니다. 다른 웹사이트이거나, OneUptime 앞에서 먼저 로그인을 요구하는 프록시입니다. OneUptime은 명령을 받지 못했으므로 저장되거나 변경되거나 삭제된 것이 없으며, 종료 코드는 `1`입니다. `oneuptime whoami`로 URL을 확인하세요. 프록시가 로그인을 요구한다면 CLI의 요청은 로그인 없이 통과시키세요. 요청에 담긴 키가 누가 보냈는지 말해 줍니다. 주소 앞에 `API error (502)`, `(503)` 또는 `(504)`가 있으면 OneUptime 앞의 프록시가 OneUptime에서 응답을 받지 못한 것입니다. OneUptime이 시작 중이거나 멈춰 있을 수 있습니다. 1분 뒤에 다시 시도하세요.
 :::
 
 :::details 서버의 인증서가 받아들여지지 않음

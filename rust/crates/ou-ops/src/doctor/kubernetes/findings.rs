@@ -885,6 +885,7 @@ pub async fn request_from_here(url: &str) -> AddressAnswer {
     };
     let client = match tls
         .onto(reqwest::Client::builder())
+        .user_agent(crate::http::own_name())
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(ADDRESS_TIMEOUT)

@@ -225,7 +225,7 @@ Een omgevingsvariabele of een vlag vervangt de waarde van de context. `env | gre
 :::
 
 :::details Het adres antwoordde, maar niet zoals OneUptime dat doet
-`Error: https://... answered with a web page, not as OneUptime does.` betekent dat iets anders op de opdracht antwoordde: een andere website, of een proxy vóór OneUptime die eerst om aanmelding vraagt. OneUptime heeft de opdracht nooit gezien, dus er is niets opgeslagen, gewijzigd of verwijderd, en de exitcode is `1`. Controleer de URL met `oneuptime whoami`. Vraagt een proxy om aanmelding, laat de verzoeken van de CLI dan zonder aanmelding door: de sleutel erin zegt wie ze heeft verstuurd.
+`Error: https://... answered with a web page, not as OneUptime does.` betekent dat iets anders op de opdracht antwoordde: een andere website, of een proxy vóór OneUptime die eerst om aanmelding vraagt. OneUptime heeft de opdracht nooit gezien, dus er is niets opgeslagen, gewijzigd of verwijderd, en de exitcode is `1`. Controleer de URL met `oneuptime whoami`. Vraagt een proxy om aanmelding, laat de verzoeken van de CLI dan zonder aanmelding door: de sleutel erin zegt wie ze heeft verstuurd. Staat `API error (502)`, `(503)` of `(504)` voor het adres, dan kreeg een proxy vóór OneUptime er geen antwoord van: OneUptime start misschien net of staat stil. Probeer het over een minuut opnieuw.
 :::
 
 :::details Het certificaat van de server werd niet geaccepteerd

@@ -775,6 +775,7 @@ OneUptime 前面的 Web 应用防火墙（例如 Cloudflare 的防火墙或 AWS 
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP 语音网关](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 每个名称只需匹配到斜杠为止：斜杠后面的版本会随每次发布而变化。任何人都可以发送这些名称，所以该规则应当只跳过针对机器人和浏览器的检查；每个程序的密钥由 OneUptime 自行检查。OpenTelemetry Collector 和 SDK 发送它们自己的名称，而探测器[替其他系统转发的内容](/docs/probe/incoming-request-ingress)会保留发送方的 `User-Agent`。
 

@@ -5,8 +5,10 @@
 use std::io::ErrorKind;
 use std::time::Duration;
 
+use ou_config::EnvSource;
 use ou_http_kit::{
-    causes, through_the_outbound_proxy, tls_failure_code, with_roots, CertificateCheck, TrustRoots,
+    causes, outbound_user_agent, through_the_outbound_proxy, tls_failure_code, with_roots,
+    CertificateCheck, TrustRoots,
 };
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
@@ -99,6 +101,7 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
         false => CertificateCheck::of_process(),
     };
     let client = through_the_outbound_proxy(with_roots(reqwest::Client::builder(), check, &roots))
+        .user_agent(own_name())
         .redirect(Policy::none())
         .timeout(request.timeout)
         .build()
@@ -127,6 +130,13 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
     let body = String::from_utf8_lossy(&bytes).into_owned();
     let json = serde_json::from_str(&body).ok();
     Ok(Answer { status, body, json })
+}
+
+/// What the requests of these programs say sends them, such as
+/// `OneUptime/19.0.0 (+https://oneuptime.com)`. A firewall in front of OneUptime may turn away
+/// one that does not say it, and OneUptime would seem not to answer at its address.
+pub(crate) fn own_name() -> String {
+    outbound_user_agent(&EnvSource::from_os_pairs(std::env::vars_os()).app_version())
 }
 
 /// The Node error code of a failed request.
@@ -163,5 +173,42 @@ pub fn io_code_of(kind: ErrorKind) -> &'static str {
         ErrorKind::HostUnreachable => "EHOSTUNREACH",
         ErrorKind::NetworkUnreachable => "ENETUNREACH",
         _ => "ERROR",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_http_kit::testing::{CalledServer, TestError};
+
+    #[tokio::test]
+    async fn every_request_says_that_oneuptime_sends_it() -> Result<(), TestError> {
+        let oneuptime = CalledServer::answering("{}").await?;
+        let asked = |method: reqwest::Method, path: &str| Request {
+            method,
+            url: format!("{}{path}", oneuptime.url()),
+            host: "oneuptime.example.com".to_string(),
+            headers: Vec::new(),
+            body: None,
+            limit: 1024,
+            timeout: REQUEST_TIMEOUT,
+            ca: None,
+        };
+        ask(&asked(reqwest::Method::GET, "/api/version")).await?;
+        ask_accepting_any_cert(&asked(reqwest::Method::GET, "/status/live")).await?;
+        let sent = exchange(&asked(reqwest::Method::POST, "/backups")).await;
+        assert!(sent.is_ok(), "{sent:?}");
+
+        let name = own_name();
+        assert!(name.starts_with("OneUptime/"), "{name}");
+        assert_eq!(
+            oneuptime.callers(),
+            [
+                format!("GET /api/version {name}"),
+                format!("GET /status/live {name}"),
+                format!("POST /backups {name}"),
+            ]
+        );
+        Ok(())
     }
 }

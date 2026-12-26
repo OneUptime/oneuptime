@@ -775,6 +775,7 @@ Application Load Balancer завершает TLS с сертификатом и�
 | [Runner-ы](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
 | [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
 | [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
 
 Сравнивайте каждое имя только до косой черты: версия после неё меняется с каждым выпуском. Такие имена может отправить кто угодно, поэтому пусть правило пропускает только проверки на ботов и браузеры; ключ каждой программы OneUptime проверяет сам. OpenTelemetry Collector-ы и SDK отправляют собственные имена, а то, что зонд [передаёт за другие системы](/docs/probe/incoming-request-ingress), сохраняет `User-Agent` своего отправителя.
 

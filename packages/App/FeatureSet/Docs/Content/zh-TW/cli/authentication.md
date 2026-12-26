@@ -225,7 +225,7 @@ oneuptime whoami --check
 :::
 
 :::details 該位址有回應，但不是 OneUptime 的回應
-`Error: https://... answered with a web page, not as OneUptime does.` 表示回應該命令的是別的東西：另一個網站，或是 OneUptime 前面要求先登入的代理伺服器。OneUptime 從未收到該命令，因此沒有儲存、變更或刪除任何內容，結束代碼為 `1`。用 `oneuptime whoami` 檢查 URL。如果是代理伺服器要求登入，請讓 CLI 的請求不必登入即可通過：請求中的金鑰會說明是誰傳送的。
+`Error: https://... answered with a web page, not as OneUptime does.` 表示回應該命令的是別的東西：另一個網站，或是 OneUptime 前面要求先登入的代理伺服器。OneUptime 從未收到該命令，因此沒有儲存、變更或刪除任何內容，結束代碼為 `1`。用 `oneuptime whoami` 檢查 URL。如果是代理伺服器要求登入，請讓 CLI 的請求不必登入即可通過：請求中的金鑰會說明是誰傳送的。如果位址前面有 `API error (502)`、`(503)` 或 `(504)`，表示 OneUptime 前面的代理伺服器沒有得到它的回應：OneUptime 可能正在啟動或已停止。請一分鐘後重試。
 :::
 
 :::details 伺服器的憑證未被接受
