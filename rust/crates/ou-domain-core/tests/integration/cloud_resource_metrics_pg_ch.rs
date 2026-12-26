@@ -1309,6 +1309,34 @@ async fn readers_finds_all_reader_kinds_respects_caller_rbac_and_computes_keep_f
         })
     );
 
+    // A resource that they may not open has no name in the list, and stays in it: the metric is
+    // kept for it like for the others.
+    sqlx::query(
+        r#"INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(billing_id)
+    .bind(label_secret)
+    .execute(&pool)
+    .await?;
+    let (st, scoped_readers) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{orders_id}/readers"),
+        scoped_admin_jwt,
+        project_id,
+        Some(json!({ "key": type_swap_key })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{scoped_readers}");
+    assert_eq!(
+        scoped_readers["keepFor"]["resources"],
+        json!([
+            { "id": orders_id.to_string(), "name": "orders" },
+            { "id": reports_id.to_string(), "name": "reports" },
+            { "id": billing_id.to_string(), "name": "" },
+        ])
+    );
+
     // Scoped admin cannot inspect readers of a CloudResource hidden by label block.
     let (st, secret_err) = send_json(
         &app,

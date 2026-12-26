@@ -12,6 +12,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PermissionRefreshRelay, PgService};
 use ou_domain_core::monitors_probes::{
     AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE, DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE,
+    TEMPLATE_CHANGE_NOT_FOUND_MESSAGE,
 };
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_import::auto_import::AutoImporter;
@@ -619,6 +620,50 @@ async fn the_monitors_of_a_rule_are_told_to_who_reads_the_rule() -> TestResult {
         assert_eq!(status, expected, "{form}");
         assert_eq!((&form["count"], &form["message"]), (&count, &message));
     }
+    Ok(())
+}
+
+/// Whoever stops a change is answered as whoever reads it: with the lines of the monitors that
+/// they may read. A change of a template that they may not read is not there for them.
+#[tokio::test]
+async fn a_stopped_change_is_told_as_it_is_read() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    acme.finds(&["10.0.2.1", "10.0.2.2"]).await?;
+    acme.gives_the_rule(None).await?;
+    let somebody = acme.somebody_for_the_monitor_of("10.0.2.1").await?;
+    let monitors = [
+        acme.scene.team("ReadProjectMonitor").await?,
+        acme.scene.team("EditProjectMonitor").await?,
+    ];
+    let (of_the_monitors, _) = acme.scene.person(false, &monitors).await?;
+    let change = acme.asks_to_delete_the_template(&acme.owner).await?;
+    let read = format!("/api/monitor-template-change/change/{change}");
+    let stop = format!("{read}/stop");
+
+    let stopped = acme.scene.ask(&of_the_monitors, Method::POST, &stop, None);
+    let (status, answer) = stopped.await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["message"], TEMPLATE_CHANGE_NOT_FOUND_MESSAGE);
+    let (_, answer) = acme
+        .scene
+        .ask(&acme.owner, Method::GET, &read, None)
+        .await?;
+    assert_eq!(answer["change"]["status"], "Queued", "{answer}");
+
+    let stopped = acme.scene.ask(&somebody, Method::POST, &stop, None);
+    let (status, told) = stopped.await?;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["change"]["status"], "Stopped", "{told}");
+    let lines = |answer: &Value| answer["change"]["lines"].as_array().map(Vec::len);
+    assert_eq!(lines(&told), Some(1), "{told}");
+    let (_, read_by_them) = acme.scene.ask(&somebody, Method::GET, &read, None).await?;
+    assert_eq!(told["change"]["lines"], read_by_them["change"]["lines"]);
+    let (_, answer) = acme
+        .scene
+        .ask(&acme.owner, Method::GET, &read, None)
+        .await?;
+    assert_eq!(lines(&answer), Some(2), "{answer}");
     Ok(())
 }
 
