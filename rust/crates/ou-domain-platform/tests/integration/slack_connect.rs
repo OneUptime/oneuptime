@@ -37,7 +37,7 @@ use ou_domain_platform::state::{
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::chat_members::ChatWorkspace;
-use ou_notifications::slack_home::{get_chosen_project, resolve_home_member};
+use ou_notifications::chat_project::{get_chosen_project, resolve_home_member};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;

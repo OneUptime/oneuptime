@@ -910,8 +910,8 @@ async fn slack_enterprise_grid_events_ask_to_connect_user_groups_and_commands() 
         .body(Body::from(cmd_body))?;
     let cmd_reply = send(&app, req).await?;
     assert_eq!(cmd_reply.status, StatusCode::OK);
-    // Found the connected org project -> asks the unlinked user to connect their account
-    // (NOT "This Slack workspace is not connected to a OneUptime project yet.")!
+    // Found the projects the org is connected to: the unlinked user is told to connect their
+    // account in one of them, and not that the workspace is not connected yet.
     assert_eq!(cmd_reply.text(), "");
     let told = || {
         let calls = fake.calls.lock();
@@ -924,9 +924,8 @@ async fn slack_enterprise_grid_events_ask_to_connect_user_groups_and_commands() 
     until(|| told().is_some()).await;
     let told = told().unwrap_or_default();
     assert!(
-        told.starts_with("Connect your Slack account in Grid ")
-            && told.ends_with(" to declare an incident"),
-        "expected Enterprise Grid org to resolve connected project; got: {told}"
+        told.starts_with("This Slack workspace is connected to more than one OneUptime project, and your Slack account isn't connected in any of them yet."),
+        "{told}"
     );
     Ok(())
 }

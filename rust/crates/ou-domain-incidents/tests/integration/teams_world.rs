@@ -14,6 +14,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::chat_ai::ChatAiAnswerer;
 use ou_notifications::on_call_pages::OnCallPagesRelay;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::teams::signed_bot::{SignedBot, BOT_APP_ID};
@@ -130,6 +131,17 @@ impl Microsoft {
         shown.into_iter().map(|(_, card)| card).collect()
     }
 
+    /// The answers of OneUptime AI in `place`, which are no cards, as they were sent.
+    pub(crate) fn answers_in(&self, place: Place) -> Vec<Value> {
+        let asked = self.0.lock();
+        let answers = asked.iter().filter(|asked| {
+            let conversation = asked.path.strip_prefix("/v3/conversations/");
+            let is_here = conversation.is_some_and(|path| path.starts_with(place.id()));
+            is_here && asked.body.pointer("/channelData/feedbackLoop").is_some()
+        });
+        answers.map(|asked| asked.body.clone()).collect()
+    }
+
     /// What those cards say.
     pub(crate) fn said_in(&self, place: Place) -> Vec<String> {
         self.cards_in(place).iter().map(said).collect()
@@ -233,9 +245,17 @@ pub(crate) fn field<'a>(card: &'a Value, id: &str) -> Option<&'a Value> {
     fields.iter().find(|field| field["id"] == id)
 }
 
+/// The buttons in `part` of a card, those of its body before those below it.
+fn actions_of(part: &Value) -> Vec<&Value> {
+    let within = ["body", "columns", "items"].into_iter();
+    let within = within.filter_map(|name| part[name].as_array()).flatten();
+    let own = part["actions"].as_array().into_iter().flatten();
+    within.flat_map(actions_of).chain(own).collect()
+}
+
 /// What a card's buttons say.
 pub(crate) fn buttons(card: &Value) -> Vec<&str> {
-    let actions = card["actions"].as_array().into_iter().flatten();
+    let actions = actions_of(card).into_iter();
     actions
         .filter_map(|action| action["title"].as_str())
         .collect()
@@ -256,11 +276,15 @@ pub(crate) struct Teams {
 impl Teams {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
-        Self::on_a_server_with("everything").await
+        Self::on_a_server_with("everything", None).await
     }
 
-    /// The same on a server that has only these products switched on.
-    pub(crate) async fn on_a_server_with(products: &str) -> TestResult<Option<Self>> {
+    /// The same on a server that has only these products switched on, and answers questions with
+    /// `chat_ai`.
+    pub(crate) async fn on_a_server_with(
+        products: &str,
+        chat_ai: Option<Arc<dyn ChatAiAnswerer>>,
+    ) -> TestResult<Option<Self>> {
         let Some(on_call) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -305,6 +329,7 @@ impl Teams {
         let products = ServerProducts::new(Arc::clone(&service), products, false);
         let state = NotificationRouterState {
             cache: Some(shared),
+            chat_ai,
             server_products: Some(products),
             bot_verifier: Some(Arc::new(bot.verifier())),
             teams_client: Some(Arc::new(client)),
@@ -325,35 +350,45 @@ impl Teams {
             address,
             app: notification_router(Arc::new(state)),
         };
-        let connection = json!({
-            "projectId": PROJECT, "workspaceType": "MicrosoftTeams",
-            "workspaceProjectId": ORGANIZATION, "authToken": "graph",
-            "miscData": {
-                "tenantId": ORGANIZATION, "botId": BOT_APP_ID, "serviceUrl": teams.address,
-                "installedTeams": { PLATFORM: {
-                    "graphTeamId": PLATFORM, "teamsThreadId": PLATFORM_THREAD,
-                    "name": "Platform", "serviceUrl": teams.address,
-                } },
-            },
-        });
-        let world = &teams.on_call;
-        world
-            .create_row("WorkspaceProjectAuthToken", connection)
-            .await?;
+        teams.connect_project(PROJECT).await?;
         teams.connect(ADA).await?;
         teams.connect(BOB).await?;
         let owns = json!({
             "projectId": PROJECT, "teamId": TEAM, "permission": "ProjectOwner",
             "isBlockPermission": false,
         });
-        world.create_row("TeamPermission", owns).await?;
+        teams.on_call.create_row("TeamPermission", owns).await?;
         Ok(Some(teams))
     }
 
+    /// Connects the organization to a project.
+    pub(crate) async fn connect_project(&self, project: Uuid) -> TestResult {
+        let connection = json!({
+            "projectId": project, "workspaceType": "MicrosoftTeams",
+            "workspaceProjectId": ORGANIZATION, "authToken": "graph",
+            "miscData": {
+                "tenantId": ORGANIZATION, "botId": BOT_APP_ID, "serviceUrl": self.address,
+                "installedTeams": { PLATFORM: {
+                    "graphTeamId": PLATFORM, "teamsThreadId": PLATFORM_THREAD,
+                    "name": "Platform", "serviceUrl": self.address,
+                } },
+            },
+        });
+        self.on_call
+            .create_row("WorkspaceProjectAuthToken", connection)
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn connect(&self, person: Uuid) -> TestResult {
+        self.connect_in(PROJECT, person).await
+    }
+
+    /// Connects somebody's Microsoft Teams account in a project.
+    pub(crate) async fn connect_in(&self, project: Uuid, person: Uuid) -> TestResult {
         let (_, account) = accounts(person);
         let connection = json!({
-            "projectId": PROJECT, "userId": person, "workspaceType": "MicrosoftTeams",
+            "projectId": project, "userId": person, "workspaceType": "MicrosoftTeams",
             "workspaceUserId": account, "authToken": "graph", "miscData": {},
         });
         self.on_call
@@ -442,8 +477,8 @@ impl Teams {
         card: &Value,
         (title, fields): (&str, Value),
     ) -> TestResult {
-        let mut actions = card["actions"].as_array().into_iter().flatten();
-        let button = actions
+        let button = actions_of(card)
+            .into_iter()
             .find(|action| action["title"] == title)
             .ok_or_else(|| format!("no {title} on {card}"))?;
         let mut value = button["data"].clone();

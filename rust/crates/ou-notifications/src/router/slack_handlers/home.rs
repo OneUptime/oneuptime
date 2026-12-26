@@ -13,7 +13,8 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{commands, slack_bot_user_id_for_project};
+use super::commands;
+use super::questions::slack_bot_user_id_for_project;
 use crate::chat_commands::{parse, ChatCommand, CommandInput, CommandStyle, SLACK_COMMAND};
 use crate::chat_home::connect_blocks;
 use crate::chat_members::{connected_projects, member_in_workspace, ChatRefusal, ChatWorkspace};

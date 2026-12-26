@@ -1,17 +1,27 @@
 //! The bot's Home in Microsoft Teams, and its hello where somebody adds the app (Node's
 //! `MicrosoftTeamsHome`). What a Home shows, every chat shares: [`crate::chat_home`].
+//!
+//! It shows one project, and its buttons act there. Somebody who is in several of the projects
+//! their organization is connected to switches it under the line that names the project
+//! ([`crate::chat_project::resolve_home_member`]).
 
 use ou_db_pg::workspace_messaging::WorkspaceType;
-use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_markdown::{fit_text_to_length, FeedMarkdown, MarkdownArg};
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::commands::Asked;
 use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
+use super::which_project::member_of;
 use crate::chat_commands::CommandStyle;
-use crate::chat_home::{not_connected_blocks, HomeButtons};
-use crate::chat_members::{member_in_workspace, ChatRefusal};
-use crate::chat_reader::ChatReader;
+use crate::chat_home::{not_connected_blocks, Home, HomeButtons};
+use crate::chat_members::ChatRefusal;
+use crate::chat_project::{
+    remember_chosen_project, resolve_home_member, switch_refused, NamedProject, NoMember,
+    ResolvedHome,
+};
 use crate::connect_requests::{ConnectPress, WorkspaceConnectRequestAgainKind};
 use crate::router::workspace_common::{chat_reader_of, database_of, product_name_of};
 use crate::router::NotificationRouterState;
@@ -26,6 +36,7 @@ pub(super) const DECLARE_INCIDENT: &str = "home-declare-incident";
 pub(super) const PAGE_SOMEONE: &str = "home-page-someone";
 pub(super) const WHO_IS_ON_CALL: &str = "home-who-is-on-call";
 pub(super) const REFRESH: &str = "home-refresh";
+pub(super) const SWITCH_PROJECT: &str = "home-switch-project";
 
 const BUTTONS: HomeButtons = HomeButtons {
     declare_incident: DECLARE_INCIDENT,
@@ -34,6 +45,9 @@ const BUTTONS: HomeButtons = HomeButtons {
     who_is_on_call: WHO_IS_ON_CALL,
     refresh: Some(REFRESH),
 };
+
+/// The most a button or a list shows of a project's name.
+const MAX_NAME_LENGTH: usize = 75;
 
 /// Whether somebody asks for their Home: the word alone, in any case.
 pub(super) fn is_home(typed: &str) -> bool {
@@ -47,13 +61,154 @@ pub(super) fn connect_press() -> ConnectPress {
         .again(WorkspaceConnectRequestAgainKind::Command, HOME)
 }
 
-/// Shows the member's Home. Refreshed, it takes the place of the card it was pressed on.
-pub(super) async fn show(reader: &ChatReader<'_>, place: &TeamsPlace<'_>, is_refreshed: bool) {
-    let home = reader.home().await;
-    let card = full_width_card(&home.blocks(CommandStyle::MicrosoftTeams, BUTTONS));
-    let text = home.text();
-    if !is_refreshed || !place.replace_pressed_card(&card, &text).await {
+/// Shows whoever sent `message` their Home, for which nobody is asked a project. Refreshed or
+/// switched, it takes the place of the card it was pressed on.
+pub(super) async fn answer(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    message: &TeamsMessage,
+    place: &mut TeamsPlace<'_>,
+    asked: Asked<'_>,
+) -> Result<(), NoMember> {
+    let is_switch = matches!(asked, Asked::SwitchHome(_));
+    let chosen: Option<Uuid> = match asked {
+        Asked::SwitchHome(project_id) => project_id.trim().parse().ok(),
+        // Of the project the card shows, or not at all.
+        Asked::RefreshHome if message.project_id.is_some() => {
+            Some(member_of(state, pool, message).await?.project_id)
+        }
+        _ => None,
+    };
+    let home = home_of(state, pool, message, chosen).await;
+    let is_shared = message.projects.as_ref().is_ok_and(|all| all.len() > 1);
+    let home = home.map_err(|refusal| match refusal {
+        ChatRefusal::NotConnected if is_shared => NoMember::ConnectedInNone,
+        refusal => refusal.into(),
+    })?;
+    let project_id = home.member.project_id;
+    let is_switched = is_switch && chosen == Some(project_id);
+    if is_switched && home.is_in_several_projects {
+        let teams = WorkspaceType::MicrosoftTeams.as_str();
+        remember_chosen_project(pool, teams, message.sender_id(), project_id).await;
+    }
+    let is_new = matches!(asked, Asked::Home);
+    show(state, place, &home, is_new, is_switch && !is_switched).await;
+    Ok(())
+}
+
+async fn home_of(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    message: &TeamsMessage,
+    chosen: Option<Uuid>,
+) -> Result<ResolvedHome, ChatRefusal> {
+    let auth = state.auth_resolver.as_deref();
+    let (workspace, person) = (message.workspace(), message.sender_id());
+    resolve_home_member(pool, auth, workspace, person, chosen).await
+}
+
+/// Draws a Home, a new card or in the place of the one that was pressed.
+async fn show(
+    state: &NotificationRouterState,
+    place: &mut TeamsPlace<'_>,
+    home: &ResolvedHome,
+    is_new: bool,
+    is_switch_refused: bool,
+) {
+    let Some(reader) = chat_reader_of(state, &home.member) else {
+        return;
+    };
+    place.project_id = Some(home.member.project_id);
+    let read = reader.home().await;
+    let (card, text) = (home_card(&read, home, is_switch_refused), read.text());
+    if is_new || !place.replace_pressed_card(&card, &text).await {
         place.show(&card, Some(&text)).await;
+    }
+}
+
+/// The card of a Home, with what switches it under the line that names its project.
+fn home_card(read: &Home<'_>, home: &ResolvedHome, is_switch_refused: bool) -> Value {
+    let mut blocks = vec![read.greeting()];
+    if is_switch_refused {
+        let notice = switch_refused(WorkspaceType::MicrosoftTeams);
+        blocks.push(PostBlock::Markdown(notice));
+    }
+    blocks.extend(read.project_line());
+    // The card has an element for each of these.
+    let next = blocks.len();
+    blocks.extend(read.body(CommandStyle::MicrosoftTeams, BUTTONS));
+    let mut card = full_width_card(&blocks);
+    let others: Vec<&NamedProject> = home
+        .choices
+        .iter()
+        .filter(|project| project.project_id != home.member.project_id)
+        .collect();
+    if let (Some(switch), Some(body)) = (switch_of(&others), card["body"].as_array_mut()) {
+        body.insert(next.min(body.len()), switch);
+    }
+    // The other buttons need nothing chosen in the list, and send nothing of it.
+    if others.len() > 1 {
+        for button in card["actions"].as_array_mut().into_iter().flatten() {
+            if button["type"] == "Action.Submit" {
+                button["associatedInputs"] = json!("none");
+            }
+        }
+    }
+    card
+}
+
+/// What switches a Home to one of `others`: a button for the only one, or else a list with a
+/// button beside it, as a list in a card does nothing by itself.
+fn switch_of(others: &[&NamedProject]) -> Option<Value> {
+    let name_of = |project: &NamedProject| fit_text_to_length(&project.name, MAX_NAME_LENGTH, "…");
+    match others {
+        [] => None,
+        [other] => Some(json!({
+            "type": "ActionSet",
+            "spacing": "Small",
+            "actions": [{
+                "type": "Action.Submit",
+                "title": format!("Switch to {}", name_of(other)),
+                "data": { "action": SWITCH_PROJECT, "actionValue": other.project_id },
+            }],
+        })),
+        _ => {
+            let choices: Vec<Value> = others
+                .iter()
+                .map(|project| json!({ "title": name_of(project), "value": project.project_id }))
+                .collect();
+            let column = |width: &str, item: Value| {
+                json!({
+                    "type": "Column",
+                    "width": width,
+                    "verticalContentAlignment": "Center",
+                    "items": [item],
+                })
+            };
+            let list = json!({
+                "type": "Input.ChoiceSet",
+                // What a button of the card would send under this name.
+                "id": "actionValue",
+                "style": "compact",
+                "placeholder": "Switch project",
+                "isRequired": true,
+                "errorMessage": "Choose a project to switch to.",
+                "choices": choices,
+            });
+            let button = json!({
+                "type": "ActionSet",
+                "actions": [{
+                    "type": "Action.Submit",
+                    "title": "Switch",
+                    "data": { "action": SWITCH_PROJECT },
+                }],
+            });
+            Some(json!({
+                "type": "ColumnSet",
+                "spacing": "Small",
+                "columns": [column("stretch", list), column("auto", button)],
+            }))
+        }
     }
 }
 
@@ -70,7 +225,7 @@ pub(super) async fn welcome(state: &NotificationRouterState, message: &TeamsMess
     let Ok(projects) = message.projects.as_deref() else {
         return;
     };
-    let Some(place) = TeamsPlace::of(state, message).await else {
+    let Some(mut place) = TeamsPlace::of(state, message).await else {
         return;
     };
     let is_personal = message.conversation_type() == "personal";
@@ -78,17 +233,9 @@ pub(super) async fn welcome(state: &NotificationRouterState, message: &TeamsMess
         let Some((pool, _)) = database_of(state) else {
             return;
         };
-        let member = member_in_workspace(
-            pool,
-            state.auth_resolver.as_deref(),
-            message.workspace(),
-            message.sender_id(),
-        );
-        match (member.await, projects) {
-            (Ok(member), _) => {
-                if let Some(reader) = chat_reader_of(state, &member) {
-                    show(&reader, &place, false).await;
-                }
+        match (home_of(state, pool, message, None).await, projects) {
+            (Ok(home), _) => {
+                show(state, &mut place, &home, true, false).await;
                 return;
             }
             (Err(ChatRefusal::NotConnected), [project_id]) => {
@@ -177,6 +324,41 @@ mod tests {
         for typed in ["", "home page is down", "homes", "go home"] {
             assert!(!is_home(typed), "{typed}");
         }
+    }
+
+    #[test]
+    fn a_home_is_switched_with_a_button_or_a_list() {
+        let project = |number, name: &str| NamedProject {
+            project_id: Uuid::from_u128(number),
+            name: name.to_owned(),
+        };
+        let (staging, long) = (project(1, "Staging"), project(2, &"x".repeat(80)));
+        assert_eq!(switch_of(&[]), None);
+        assert_eq!(
+            switch_of(&[&staging]),
+            Some(json!({
+                "type": "ActionSet",
+                "spacing": "Small",
+                "actions": [{
+                    "type": "Action.Submit",
+                    "title": "Switch to Staging",
+                    "data": { "action": "home-switch-project", "actionValue": staging.project_id },
+                }],
+            }))
+        );
+        let several = switch_of(&[&staging, &long]).unwrap_or_default();
+        let list = &several["columns"][0]["items"][0];
+        assert_eq!(list["id"], "actionValue");
+        let cut = format!("{}…", "x".repeat(MAX_NAME_LENGTH - 1));
+        assert_eq!(
+            list["choices"],
+            json!([
+                { "title": "Staging", "value": staging.project_id },
+                { "title": cut, "value": long.project_id },
+            ])
+        );
+        let button = &several["columns"][1]["items"][0]["actions"][0];
+        assert_eq!(button["data"], json!({ "action": "home-switch-project" }));
     }
 
     #[test]

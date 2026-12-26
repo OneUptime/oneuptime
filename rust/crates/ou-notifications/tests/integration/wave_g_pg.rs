@@ -470,7 +470,7 @@ async fn live_pg_chat_members_matrix_room_name_mattermost_not_in_team_and_record
     stub_auth.mode.store(2, Ordering::SeqCst);
     assert!(matches!(
         member_props(&pool, Some(&stub_auth), project_id, user_id).await,
-        Err(ChatRefusal::Said(_))
+        Err(ChatRefusal::Unavailable(_))
     ));
 
     // 2. Mock Matrix + Mattermost server for:
