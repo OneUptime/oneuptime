@@ -49,6 +49,7 @@ impl PgMonitorEvaluator {
             response,
             verdict,
             hold_status,
+            sets_status_only,
             agreement,
             now,
             mut evaluation,
@@ -108,7 +109,13 @@ impl PgMonitorEvaluator {
             .extend(keeping.map(|series| series.fingerprint.as_str()));
         let mut record_fingerprints: HashMap<Uuid, String> = HashMap::new();
 
-        if verdict.per_series_mode {
+        if sets_status_only {
+            let status_met = verdict.status_met.as_ref();
+            let status = self
+                .set_status(&judged, status_met, "", &mut summary)
+                .await?;
+            evaluation.status_changed_to = status.changed_to;
+        } else if verdict.per_series_mode {
             let is_back = self
                 .apply_per_series_verdict(
                     &judged,
@@ -224,7 +231,7 @@ impl PgMonitorEvaluator {
             &mut summary,
             &evaluation,
             agreement,
-            false,
+            sets_status_only,
             &record_fingerprints,
             now,
             started,
@@ -242,7 +249,7 @@ impl PgMonitorEvaluator {
             previous_status: previous_status.as_deref(),
             evaluation: &evaluation,
             agreement,
-            agreement_pending: false,
+            agreement_pending: sets_status_only,
             evaluation_summary: Some(summary),
             configured_destination,
         })
