@@ -7,6 +7,7 @@ mod ai_docs_types;
 mod cloud_responses;
 mod discovery;
 mod evaluation;
+mod flows;
 mod group_naming;
 mod grouping;
 mod owners;
