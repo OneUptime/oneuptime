@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{from}} से {{to}} के बीच हुआ {{count}} इवेंट",
   "{{spare}} of memory to spare without the largest host": "सबसे बड़े होस्ट के बिना भी {{spare}} मेमोरी बचती है",
   "{{spent}} of {{amount}}": "{{amount}} में से {{spent}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}} से {{end}} तक {{amount}} में से {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}} में {{amount}} में से {{spent}}",
   "{{spent}} so far, on course for {{amount}}": "अब तक {{spent}}, अनुमानित {{amount}}",
   "{{stage}} failed": "{{stage}} विफल",
