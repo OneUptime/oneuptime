@@ -1,6 +1,6 @@
 //! GitHub App OAuth flow, `LiveGitHubClient`, GitHub webhooks, and code-host webhooks,
 //! split into `oauth_state`, `oauth_routes`, `github_webhooks`, `installation_repositories`,
-//! `code_host_webhooks`, and `live_client`.
+//! `code_host_webhooks`, `once`, and `live_client`.
 
 mod code_host_webhooks;
 mod github_webhooks;
@@ -8,6 +8,7 @@ pub(crate) mod installation_repositories;
 mod live_client;
 mod oauth_routes;
 mod oauth_state;
+mod once;
 #[cfg(test)]
 mod tests;
 
@@ -51,12 +52,11 @@ pub const GITHUB_INSTALLATION_CHOICE_QUERY_PARAM: &str = "github_installations";
 /// The parameter with which the page asks `/installation-choices` for that choice.
 const INSTALLATION_CHOICES_TOKEN_PARAM: &str = "choice";
 
-/// Delivery dedupe cache prefix (6 hours, Node's `GitHubWebhookHandler`).
+/// Under which the shared cache remembers a delivery of GitHub (Node's `GitHubWebhookHandler`).
 pub const DELIVERY_DEDUPE_PREFIX: &str = "github-webhook-delivery-";
 const CODE_HOST_DELIVERY_DEDUPE_PREFIX: &str = "code-host-webhook-delivery-";
 const DEPLOYMENT_STATUS_DEDUPE_PREFIX: &str = "github-deployment-status-event-";
 const RELEASE_DEDUPE_PREFIX: &str = "github-release-event-";
-const DELIVERY_DEDUPE_TTL_SECS: u64 = 6 * 60 * 60;
 
 /// Redirect error codes matching Node's `ConnectCallbackError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
