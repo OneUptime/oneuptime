@@ -199,11 +199,22 @@ pub struct MaintenanceEventTimes {
     pub ends_at: DateTime<Utc>,
 }
 
-/// Outcome of evaluating a due template (`MaintenanceTemplateSchedule.getDueEvent`).
+impl MaintenanceEventTimes {
+    /// Whether the event's work is over at `now`. An event that ends before it starts, which a
+    /// template from before #17755 may have, is over as it starts.
+    fn is_over(&self, now: DateTime<Utc>) -> bool {
+        self.ends_at.max(self.starts_at) <= now
+    }
+}
+
+/// What the recurring job does for a template whose next time has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DueMaintenanceEvent {
+    /// The event to create now, where there is one.
     pub event: Option<MaintenanceEventTimes>,
-    pub next_event_at: DateTime<Utc>,
+    /// When the template creates the event after it, which may have come already; never where
+    /// the calendar ends before that.
+    pub next_event_at: Option<DateTime<Utc>>,
 }
 
 impl MaintenanceTemplateSchedule {
@@ -255,87 +266,102 @@ impl MaintenanceTemplateSchedule {
         }
     }
 
-    /// Finds the smallest occurrence index whose `scheduled_at` is strictly greater than `after`.
-    pub fn event_index_after(&self, after: DateTime<Utc>) -> u32 {
-        if self.first_event_scheduled_at > after {
-            return 0;
+    /// The index of the first event from `from` on that `is_it`, where every event after that one
+    /// is as well; none where the calendar ends before.
+    fn first_event_index(
+        &self,
+        from: u32,
+        is_it: impl Fn(&MaintenanceEventTimes) -> bool,
+    ) -> Option<u32> {
+        if is_it(&self.event_at(from)) {
+            return Some(from);
         }
-        // Exponential search then binary search for O(log N) exact index even across years.
-        let mut low: u32 = 0;
-        let mut high: u32 = 1;
-        while self.event_at(high).scheduled_at <= after {
-            low = high;
-            match high.checked_mul(2) {
-                Some(next) if next <= 10_000_000 => high = next,
-                _ => {
-                    high = 10_000_000;
-                    break;
-                }
+        // Twice as far with each step, then halved: few steps, also across years of hours.
+        let (mut before, mut step) = (from, 1u32);
+        let mut found = loop {
+            let ahead = before.checked_add(step)?;
+            if is_it(&self.event_at(ahead)) {
+                break ahead;
             }
-        }
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if self.event_at(mid).scheduled_at <= after {
-                low = mid + 1;
+            before = ahead;
+            step = step.saturating_mul(2);
+        };
+        while found - before > 1 {
+            let middle = before + (found - before) / 2;
+            if is_it(&self.event_at(middle)) {
+                found = middle;
             } else {
-                high = mid;
+                before = middle;
             }
         }
-        low
+        Some(found)
     }
 
-    /// Returns the next scheduled creation timestamp strictly after `now`.
-    pub fn next_event_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        self.event_at(self.event_index_after(now)).scheduled_at
+    /// When the schedule's first event after `now` is created.
+    pub fn next_event_at(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let next = self.first_event_index(0, |event| event.scheduled_at > now)?;
+        Some(self.event_at(next).scheduled_at)
     }
 
-    /// Returns the event nearest to `at` (earlier on a tie).
-    fn event_nearest(&self, at: DateTime<Utc>) -> MaintenanceEventTimes {
-        let after = self.event_index_after(at);
-        let next = self.event_at(after);
-        if after == 0 {
+    /// The index of the event created nearest to `at`, the earlier on a tie.
+    fn event_index_nearest(&self, at: DateTime<Utc>) -> u32 {
+        let Some(next) = self.first_event_index(0, |event| event.scheduled_at > at) else {
+            return 0;
+        };
+        let Some(previous) = next.checked_sub(1) else {
             return next;
-        }
-        let prev = self.event_at(after - 1);
-        let dist_prev = (at - prev.scheduled_at).num_milliseconds().abs();
-        let dist_next = (next.scheduled_at - at).num_milliseconds().abs();
-        if dist_prev <= dist_next {
-            prev
+        };
+        let to_next = self.event_at(next).scheduled_at - at;
+        if at - self.event_at(previous).scheduled_at <= to_next {
+            previous
         } else {
             next
         }
     }
 
-    /// Evaluates what the recurring job should create for a template whose `due_at` has arrived
-    /// at `now`, matching `MaintenanceTemplateSchedule.getDueEvent`.
+    /// The event `index`, and when the one after it is created.
+    fn event_and_next(&self, index: u32) -> (MaintenanceEventTimes, Option<DateTime<Utc>>) {
+        let event = self.event_at(index);
+        let next = self.event_at(index.saturating_add(1)).scheduled_at;
+        (event, Some(next).filter(|next| *next > event.scheduled_at))
+    }
+
+    /// What the job does at `now` for a template whose next time, `due_at`, has come: it creates
+    /// the first event from there on whose work is not over, once that one is due, and the
+    /// template then waits for the event after it. So each event that can still be kept is
+    /// created, however long no job ran.
+    ///
+    /// A template saved before it had a time zone may hold a time its old steps worked out, hours
+    /// or days away from its event on the calendar. It stands for the event nearest to it: one
+    /// still to come is created on its own day, and one that is due already at the time held,
+    /// with the first event's distances from it (`MaintenanceTemplateSchedule.getDueEvent`).
     pub fn due_event(&self, due_at: DateTime<Utc>, now: DateTime<Utc>) -> DueMaintenanceEvent {
-        let nearest = self.event_nearest(due_at);
-        let next_event_at = self.next_event_at(now);
-
-        let diff_ms = (nearest.scheduled_at - due_at).num_milliseconds().abs();
-        if diff_ms <= SAME_EVENT_TOLERANCE_MS {
-            return DueMaintenanceEvent {
-                event: Some(nearest),
-                next_event_at,
-            };
-        }
-
-        if nearest.scheduled_at > now {
-            return DueMaintenanceEvent {
-                event: None,
-                next_event_at,
-            };
-        }
-
-        let lead = self.first_event_starts_at - self.first_event_scheduled_at;
-        let end_offset = self.first_event_ends_at - self.first_event_scheduled_at;
-        DueMaintenanceEvent {
-            event: Some(MaintenanceEventTimes {
+        let nearest = self.event_index_nearest(due_at);
+        let (of_schedule, next_event_at) = self.event_and_next(nearest);
+        let distance_ms = (of_schedule.scheduled_at - due_at).num_milliseconds().abs();
+        if distance_ms > SAME_EVENT_TOLERANCE_MS && of_schedule.scheduled_at <= now {
+            let held = MaintenanceEventTimes {
                 scheduled_at: due_at,
-                starts_at: due_at + lead,
-                ends_at: due_at + end_offset,
-            }),
-            next_event_at,
+                starts_at: due_at + (self.first_event_starts_at - self.first_event_scheduled_at),
+                ends_at: due_at + (self.first_event_ends_at - self.first_event_scheduled_at),
+            };
+            if !held.is_over(now) {
+                return DueMaintenanceEvent {
+                    event: Some(held),
+                    next_event_at,
+                };
+            }
+        }
+        let first = self.first_event_index(nearest, |event| !event.is_over(now));
+        match first.map(|index| self.event_and_next(index)) {
+            Some((event, next_event_at)) if event.scheduled_at <= now => DueMaintenanceEvent {
+                event: Some(event),
+                next_event_at,
+            },
+            still_to_come => DueMaintenanceEvent {
+                event: None,
+                next_event_at: still_to_come.map(|(event, _)| event.scheduled_at),
+            },
         }
     }
 }
@@ -435,6 +461,113 @@ mod tests {
         // 7 days before (June 3) is in the past; 1 day before (June 9 12:00) is earlier than 2 hours before (June 10 10:00).
         let next = next_subscriber_notification_before_event(starts, Some(&raw), now);
         assert_eq!(next, Some(utc("2026-06-09T12:00:00Z")?));
+        Ok(())
+    }
+
+    /// Goes from event to event as the job does: when each it creates at `now` starts, and the
+    /// time the template then waits for.
+    fn starts_created(
+        schedule: &MaintenanceTemplateSchedule,
+        due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> (Vec<DateTime<Utc>>, Option<DateTime<Utc>>) {
+        let (mut starts, mut next) = (Vec::new(), Some(due_at));
+        while let Some(due_at) = next.filter(|at| *at <= now) {
+            let due = schedule.due_event(due_at, now);
+            starts.extend(due.event.map(|event| event.starts_at));
+            next = due.next_event_at;
+        }
+        (starts, next)
+    }
+
+    #[test]
+    fn after_a_time_off_each_event_whose_work_is_still_to_come_is_created(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every day from 02:00 to 04:00, planned three days ahead.
+        let schedule = MaintenanceTemplateSchedule {
+            first_event_scheduled_at: utc("2026-06-01T01:00:00Z")?,
+            first_event_starts_at: utc("2026-06-04T02:00:00Z")?,
+            first_event_ends_at: utc("2026-06-04T04:00:00Z")?,
+            recurring_interval: RecurringInterval {
+                unit: RecurrenceIntervalUnit::Day,
+                count: 1,
+            },
+            timezone: Tz::UTC,
+        };
+        let due_at = utc("2026-06-02T01:00:00Z")?;
+
+        // On time, the one event that is due.
+        let on_time = starts_created(&schedule, due_at, utc("2026-06-02T01:00:30Z")?);
+        let next = Some(utc("2026-06-03T01:00:00Z")?);
+        assert_eq!(on_time, (vec![utc("2026-06-05T02:00:00Z")?], next));
+
+        // Eight days later, in the middle of the work of 10 June: that of the 5th to the 9th is
+        // over, and the event of the 13th was due this morning.
+        let late = starts_created(&schedule, due_at, utc("2026-06-10T03:00:00Z")?);
+        let starts = vec![
+            utc("2026-06-10T02:00:00Z")?,
+            utc("2026-06-11T02:00:00Z")?,
+            utc("2026-06-12T02:00:00Z")?,
+            utc("2026-06-13T02:00:00Z")?,
+        ];
+        assert_eq!(late, (starts, Some(utc("2026-06-11T01:00:00Z")?)));
+
+        // Work that is over as the job comes to it is not planned any more.
+        let over = starts_created(&schedule, due_at, utc("2026-06-10T04:00:00Z")?);
+        assert_eq!(over.0.first(), Some(&utc("2026-06-11T02:00:00Z")?));
+        Ok(())
+    }
+
+    #[test]
+    fn a_time_that_is_none_of_the_schedule_stands_for_the_event_nearest_to_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every day from 02:00 to 04:00, created at 01:00.
+        let schedule = MaintenanceTemplateSchedule {
+            first_event_scheduled_at: utc("2026-06-01T01:00:00Z")?,
+            first_event_starts_at: utc("2026-06-01T02:00:00Z")?,
+            first_event_ends_at: utc("2026-06-01T04:00:00Z")?,
+            recurring_interval: RecurringInterval {
+                unit: RecurrenceIntervalUnit::Day,
+                count: 1,
+            },
+            timezone: Tz::UTC,
+        };
+        let tomorrow = Some(utc("2026-06-06T01:00:00Z")?);
+
+        // Two hours after its event: created then, once.
+        let held = utc("2026-06-05T03:00:00Z")?;
+        let created = starts_created(&schedule, held, held);
+        assert_eq!(created, (vec![utc("2026-06-05T04:00:00Z")?], tomorrow));
+
+        // Two hours before its event: created on its own time.
+        let held = utc("2026-06-04T23:00:00Z")?;
+        let created = starts_created(&schedule, held, held);
+        assert_eq!(created, (Vec::new(), Some(utc("2026-06-05T01:00:00Z")?)));
+
+        // Found when the work planned from the time held is over, and the event's own is not.
+        let created = starts_created(&schedule, held, utc("2026-06-05T03:00:00Z")?);
+        assert_eq!(created, (vec![utc("2026-06-05T02:00:00Z")?], tomorrow));
+        Ok(())
+    }
+
+    #[test]
+    fn a_schedule_whose_next_event_is_beyond_the_calendar_has_one_event(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let at = utc("2026-06-01T01:00:00Z")?;
+        let schedule = MaintenanceTemplateSchedule {
+            first_event_scheduled_at: at,
+            first_event_starts_at: utc("2026-06-01T02:00:00Z")?,
+            first_event_ends_at: utc("2026-06-01T04:00:00Z")?,
+            recurring_interval: RecurringInterval {
+                unit: RecurrenceIntervalUnit::Year,
+                count: u32::MAX,
+            },
+            timezone: Tz::UTC,
+        };
+        assert_eq!(schedule.next_event_at(at - Duration::hours(1)), Some(at));
+        let created = starts_created(&schedule, at, at);
+        assert_eq!(created, (vec![utc("2026-06-01T02:00:00Z")?], None));
+        assert_eq!(schedule.next_event_at(at), None);
         Ok(())
     }
 

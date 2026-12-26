@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "وقتی تعمیر و نگهداری به پایان برسد، رویداد به این وضعیت می‌رود. می‌توان نام آن را تغییر داد، اما نمی‌توان آن را حذف کرد.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "وقتی تعمیر و نگهداری یک رویداد شروع می‌شود، به این وضعیت می‌رود، پس نمی‌توان آن را بایگانی کرد.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "وقتی تعمیر و نگهداری آغاز شود، رویداد به این وضعیت می‌رود. می‌توان نام آن را تغییر داد، اما نمی‌توان آن را حذف کرد.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "یک رویداد باید در {{date}} ایجاد می‌شد، اما هنوز ایجاد نشده است. OneUptime هر دقیقه دوباره تلاش می‌کند.",
   "An event that never reaches this moment gets no number, rather than a zero.": "رویدادی که هرگز به این لحظه نرسد، به‌جای صفر هیچ عددی نمی‌گیرد.",
   "An event your project named in a log pipeline: {{name}}.": "رویدادی که پروژهٔ شما در یک پایپ‌لاین لاگ نام‌گذاری کرده است: {{name}}.",
   "An example of what this page shows once it is in use.": "نمونه‌ای از آنچه این صفحه پس از استفاده نشان می‌دهد.",

@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "유지 관리가 끝나면 이벤트가 이 상태로 이동합니다. 이름은 바꿀 수 있지만 삭제할 수는 없습니다.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "유지 관리가 시작되면 이벤트가 이 상태로 바뀌므로 보관할 수 없습니다.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "유지 관리가 시작되면 이벤트가 이 상태로 이동합니다. 이름은 바꿀 수 있지만 삭제할 수는 없습니다.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "{{date}}에 이벤트가 생성되었어야 하지만 아직 생성되지 않았습니다. OneUptime은 매분 다시 시도합니다.",
   "An event that never reaches this moment gets no number, rather than a zero.": "이 시점에 도달하지 않는 이벤트는 0이 아니라 값이 없게 됩니다.",
   "An event your project named in a log pipeline: {{name}}.": "프로젝트가 로그 파이프라인에서 이름을 붙인 이벤트입니다: {{name}}.",
   "An example of what this page shows once it is in use.": "이 페이지를 사용하기 시작하면 보이는 내용의 예시입니다.",

@@ -103,7 +103,8 @@ pub struct CreateBy {
     /// `CreatedNotificationHold`, as the `Caller`, e.g. `ToolImportApplier::create_policy`).
     pub caller_holds_follow_up: bool,
     /// What the create is decided by together with its `INSERT` (Node's `getCreateLimit`): its
-    /// `on_before_create` hooks add to it (`ProjectCountLimit::hold`).
+    /// `on_before_create` hooks add to it (`ProjectCountLimit::hold`), and so may the server code
+    /// that asks for the create.
     pub limits: Vec<Arc<dyn CreateLimit>>,
     /// What else is written with the record, in the transaction that writes it. Only server code /
     /// hooks set them.
