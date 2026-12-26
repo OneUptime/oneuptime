@@ -27,6 +27,9 @@ use ou_db_pg::{InteractionProps, PgService};
 use ou_model_hooks::report_schedule;
 use ou_notifications::workspace_bot_posts::{BotPost, WorkspaceBotPosts};
 use ou_notifications::workspace_channel_posts::{as_sentences, NoTeam};
+use ou_notifications::workspace_summary_setup::{
+    lookback_days, read_channel_names, read_summary_items, send_problem, NO_PROJECT_REASON,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -40,85 +43,11 @@ pub use content::{
     SummaryKind, SUMMARY_LIST_LIMIT,
 };
 
-/// `WORKSPACE_SUMMARY_NO_PROJECT_REASON`.
-pub const NO_PROJECT_REASON: &str = "Summary project ID not found";
-/// `WORKSPACE_SUMMARY_NO_CHANNELS_REASON`.
-pub const NO_CHANNELS_REASON: &str = "The summary has no channel to post in.";
-/// `WORKSPACE_SUMMARY_NO_ITEMS_REASON`.
-pub const NO_ITEMS_REASON: &str = "The summary has no items picked under What to Include.";
-
-/// The days a summary covers when it says none it can (`DEFAULT_LOOKBACK_DAYS`).
-pub const DEFAULT_LOOKBACK_DAYS: i64 = 7;
-/// The most days a summary covers (`MAX_LOOKBACK_DAYS`).
-pub const MAX_LOOKBACK_DAYS: i64 = 365;
-
 /// The longest status message a Notification Log keeps (`ColumnLength.LongText`).
 const LOG_TEXT_LIMIT: usize = 500;
 
 /// How many due summaries are read at a time (`BATCH_SIZE`).
 const DUE_BATCH_SIZE: i64 = 500;
-
-/// Texts of a list - or the comma-separated names of one text, for channels -
-/// each trimmed, none blank, in their order (`readTexts`).
-fn read_texts<'a>(values: impl Iterator<Item = &'a str>) -> Vec<String> {
-    values
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// The channels a summary names: a list's texts, or the names between the
-/// commas of one text (`WorkspaceSummarySetup.readChannelNames`).
-pub fn read_channel_names(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::String(text)) => read_texts(text.split(',')),
-        Some(Value::Array(values)) => read_texts(values.iter().filter_map(Value::as_str)),
-        _ => Vec::new(),
-    }
-}
-
-/// What a summary includes: a list's texts, or one text as one item
-/// (`WorkspaceSummarySetup.readSummaryItems`).
-pub fn read_summary_items(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::String(text)) => read_texts(std::iter::once(text.as_str())),
-        Some(Value::Array(values)) => read_texts(values.iter().filter_map(Value::as_str)),
-        _ => Vec::new(),
-    }
-}
-
-/// The days a stored summary covers (`getLookbackDays`): its own, a year at
-/// most, and 7 for one stored with less than a day, or with none.
-pub fn lookback_days(value: Option<&Value>) -> i64 {
-    let days = match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
-        _ => None,
-    };
-    match days {
-        Some(days) if days.fract() == 0.0 && days >= 1.0 => (days as i64).min(MAX_LOOKBACK_DAYS),
-        _ => DEFAULT_LOOKBACK_DAYS,
-    }
-}
-
-/// Why a summary cannot be sent as it is set up, or none
-/// (`WorkspaceSummarySetup.getSendProblem`).
-pub fn send_problem(
-    has_project: bool,
-    channel_names: &[String],
-    summary_items: &[String],
-) -> Option<&'static str> {
-    if !has_project {
-        Some(NO_PROJECT_REASON)
-    } else if channel_names.is_empty() {
-        Some(NO_CHANNELS_REASON)
-    } else if summary_items.is_empty() {
-        Some(NO_ITEMS_REASON)
-    } else {
-        None
-    }
-}
 
 /// The channels a summary posts in, each once however it is written - a
 /// Slack name with or without its `#`, a Mattermost one with `#` or `~`,
@@ -637,33 +566,6 @@ mod tests {
             ["~ops", "dev"]
         );
         assert_eq!(names("MicrosoftTeams", &["#ops", "ops"]), ["#ops", "ops"]);
-    }
-
-    #[test]
-    fn a_stored_summary_never_covers_a_window_in_the_future() {
-        assert_eq!(lookback_days(Some(&json!(14))), 14);
-        assert_eq!(lookback_days(Some(&json!(0))), DEFAULT_LOOKBACK_DAYS);
-        assert_eq!(lookback_days(Some(&json!(-3))), DEFAULT_LOOKBACK_DAYS);
-        assert_eq!(lookback_days(Some(&json!(4000))), MAX_LOOKBACK_DAYS);
-        assert_eq!(lookback_days(Some(&json!(" 30 "))), 30);
-        assert_eq!(lookback_days(None), DEFAULT_LOOKBACK_DAYS);
-    }
-
-    #[test]
-    fn channels_and_items_are_read_however_they_were_stored() {
-        assert_eq!(
-            read_channel_names(Some(&json!("#ops, dev ,,"))),
-            ["#ops", "dev"]
-        );
-        assert_eq!(read_channel_names(Some(&json!([" ops ", 5, ""]))), ["ops"]);
-        assert_eq!(read_summary_items(Some(&json!("All"))), ["All"]);
-        assert!(read_summary_items(None).is_empty());
-        assert_eq!(send_problem(false, &[], &[]), Some(NO_PROJECT_REASON));
-        assert_eq!(send_problem(true, &[], &[]), Some(NO_CHANNELS_REASON));
-        assert_eq!(
-            send_problem(true, &["ops".to_string()], &[]),
-            Some(NO_ITEMS_REASON)
-        );
     }
 
     #[test]
