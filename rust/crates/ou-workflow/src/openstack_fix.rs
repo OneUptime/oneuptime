@@ -453,7 +453,7 @@ async fn run_in_memory_fallback(
         );
         if let Err(err) = ctx
             .model_store
-            .update_many("AIRun", ctx.principal, &run_query, &run_link, 1)
+            .update_many("AIRun", ctx.principal, &run_query, &run_link, 0, 1)
             .await
         {
             tracing::error!(%err, "Failed to link AIRun to AutoRemediationSuggestion");

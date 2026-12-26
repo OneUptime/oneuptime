@@ -62,6 +62,7 @@ impl BaseModelStore for Refuses {
         _: &Map<String, Value>,
         _: &Map<String, Value>,
         _: usize,
+        _: usize,
     ) -> Result<usize, WorkflowError> {
         Err(self.0.clone())
     }
