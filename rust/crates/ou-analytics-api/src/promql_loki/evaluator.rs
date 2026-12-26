@@ -3,6 +3,7 @@
 //! the same expression shows on the PromQL page and in Grafana.
 
 use std::str::FromStr;
+use std::time::Duration;
 
 use ou_db_ch::ClickHouseClient;
 use sqlx::PgPool;
@@ -15,6 +16,10 @@ use super::{
     PromEvalError, RichPromExpr, SeriesBySelector, StoredMetricsCache, TelemetryServiceFilter,
 };
 use crate::kept_lists::KeptLists;
+
+/// How long it may take to find when an expression did not return its series. What it answers is
+/// known by then, and waits for this.
+const MAX_TIME_TO_FIND: Duration = Duration::from_secs(5);
 
 /// Evaluates PromQL over the metrics of any project, for nobody in particular.
 #[derive(Debug, Clone)]
@@ -68,6 +73,10 @@ pub struct PromqlTimes {
 pub struct PromqlAnswer {
     /// By their labels.
     pub series: Vec<EvalSeries>,
+    /// For each of the series, the times at which the expression did not return it although the
+    /// data was there that it is worked out from: a comparison in it did not hold, for example. In
+    /// milliseconds since 1970.
+    pub not_returned: Vec<Vec<i64>>,
     /// What the labels of the series it was read from are made of.
     pub origins: LabelOrigins,
 }
@@ -113,11 +122,29 @@ impl PromqlEvaluator {
         let query_ms = (times.start_ms, times.end_ms);
         let read = SeriesBySelector::read(source, &expression.0, query_ms).await?;
         let expression = expression.0.clone();
-        let series = work_out(move |time| {
-            Evaluation::of(&expression, &read, query_ms, time).over(&evaluated_at)
+        let (series, not_returned) = work_out(move |time| {
+            let series = Evaluation::of(&expression, &read, query_ms, time).over(&evaluated_at)?;
+            let time = time.at_most(MAX_TIME_TO_FIND);
+            let found = Evaluation::of(&expression, &read, query_ms, &time)
+                .not_returned(&series, &evaluated_at);
+            let not_returned = found.unwrap_or_else(|error| {
+                // What the expression answers stands, and is judged as if its data had been
+                // missing.
+                tracing::warn!(
+                    project = %project_id,
+                    %error,
+                    "when a PromQL expression did not return its series could not be found"
+                );
+                vec![Vec::new(); series.len()]
+            });
+            Ok((series, not_returned))
         })
         .await?;
-        Ok(PromqlAnswer { series, origins })
+        Ok(PromqlAnswer {
+            series,
+            not_returned,
+            origins,
+        })
     }
 }
 
