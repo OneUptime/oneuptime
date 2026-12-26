@@ -558,6 +558,7 @@ fn sdp_offers_and_answers_are_nodes() -> TestResult {
             local_ip: str_of(input, "localIp")?.to_string(),
             local_rtp_port: u16::try_from(input["localRtpPort"].as_u64().unwrap_or_default())?,
             session_id: input["sessionId"].as_str().map(str::to_string),
+            session_version: None,
             dtmf_payload_type: input["dtmfPayloadType"].as_u64().map(|pt| pt as u32),
             srtp_mode: SipSrtpMode::parse_lenient(input["srtpMode"].as_str().unwrap_or("off")),
             crypto_attributes: vec![fixed.clone()],
