@@ -501,6 +501,11 @@ pub(super) async fn handle_create(
     data.remove("id");
 
     let told_of_it = state.tells_of_writes(&props).then(|| props.clone());
+    let answer_for_caller = if props.reads_everything() {
+        answer_of_create_to_administrator
+    } else {
+        answer_of_create
+    };
     let mut create_by = CreateBy::new(data, props);
     create_by.fields_left_out = initial_left_out;
     // What the request sends beside the record, never what a hook keeps between its stages.
@@ -528,7 +533,7 @@ pub(super) async fn handle_create(
                 let created = Written::Created(&res.record);
                 extra_headers.extend(state.write_warning(table, created, props).await);
             }
-            let wire_record = encode_row_for_wire(table, answer_of_create(table, res.record));
+            let wire_record = encode_row_for_wire(table, answer_for_caller(table, res.record));
             json_response(
                 StatusCode::OK,
                 AsSent(&Value::Object(wire_record)),
