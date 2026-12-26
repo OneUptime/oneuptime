@@ -160,7 +160,7 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
     .await?;
     sqlx::query(
         r#"INSERT INTO "CloudAccount" ("_id", version, "projectId", name, provider, "accountId", environment, "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
-           VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
+           VALUES ($1, 1, $2, 'AWS Prod', 'aws', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
     )
     .bind(account_id)
     .bind(project_id)
@@ -761,7 +761,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
 
     sqlx::query(
         r#"INSERT INTO "CloudAccount" ("_id", version, "projectId", name, provider, "accountId", environment, "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
-           VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
+           VALUES ($1, 1, $2, 'AWS Prod', 'aws', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
     )
     .bind(aws_acct).bind(project_id).execute(&pool).await?;
     sqlx::query(
@@ -771,7 +771,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     .bind(project_id).bind(aws_acct).bind(now).execute(&pool).await?;
     sqlx::query(
         r#"INSERT INTO "CloudResource" ("_id", version, "projectId", name, slug, "resourceIdentifier", "providerResourceId", "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudRegion", "cloudResourceType", "cloudTags")
-           VALUES ($1, 1, $2, 'checkout-ecs', 'checkout-ecs', 'arn:aws:ecs:us-east-1:123456789012:service/prod/checkout', 'arn:aws:ecs:us-east-1:123456789012:service/prod/checkout', 'resource', 'AWS', '123456789012', 'us-east-1', 'ecs-service', '{"managed-by":"terraform"}'::jsonb)"#,
+           VALUES ($1, 1, $2, 'checkout-ecs', 'checkout-ecs', 'arn:aws:ecs:us-east-1:123456789012:service/prod/checkout', 'arn:aws:ecs:us-east-1:123456789012:service/prod/checkout', 'resource', 'aws', '123456789012', 'us-east-1', 'ecs-service', '{"managed-by":"terraform"}'::jsonb)"#,
     )
     .bind(cloud_res).bind(project_id).execute(&pool).await?;
     sqlx::query(

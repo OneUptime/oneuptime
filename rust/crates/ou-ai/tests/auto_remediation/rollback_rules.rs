@@ -377,7 +377,7 @@ async fn an_approved_cloud_change_is_undone_to_the_value_it_replaced() -> TestRe
         let account: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId",
                    "aiRemediationMode")
-               VALUES (1, $1, 'prod', 'AWS', '123456789012', $2) RETURNING "_id""#,
+               VALUES (1, $1, 'prod', 'aws', '123456789012', $2) RETURNING "_id""#,
         )
         .bind(world.project_id)
         .bind(mode)

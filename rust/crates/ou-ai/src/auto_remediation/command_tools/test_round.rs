@@ -232,10 +232,13 @@ impl Round {
             .await?;
         }
         if let Some(target) = &target {
-            let (columns, values) = match target.resource_type {
-                AiResourceType::OpenStackCloud => ("slug", "'prod'"),
-                kind if kind.is_cloud() => (r#"provider, "accountId""#, "'AWS', '123456789012'"),
-                _ => (r#"slug, "hostIdentifier""#, "'prod', 'prod'"),
+            let (columns, values) = match (target.resource_type, target.resource_type.cloud()) {
+                (_, Some(cloud)) => (
+                    r#"provider, "accountId""#,
+                    format!("'{}', '123456789012'", cloud.key()),
+                ),
+                (AiResourceType::OpenStackCloud, None) => ("slug", "'prod'".to_string()),
+                _ => (r#"slug, "hostIdentifier""#, "'prod', 'prod'".to_string()),
             };
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{}" ("_id", version, "projectId", name, {columns})
