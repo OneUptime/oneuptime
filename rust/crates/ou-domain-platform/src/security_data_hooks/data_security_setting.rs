@@ -2,10 +2,11 @@
 //! `DataSecuritySettingService.ts` at `9d77202ce4e`): a project's Data Security settings, one
 //! row. The scan limits are held to ranges a scan can honour - enough to find data, never
 //! enough to read a store whole or hold a worker for an hour - and content scanning turned
-//! back on makes the project's probe-scanned stores due at once, their probes told within
+//! back on makes the project's stores due at once, the probes that scan some of them told within
 //! seconds rather than at their fallback poll.
 
 use super::common::{id_of, now, select, table, SecurityDataHookDeps};
+use super::content_scans_due::ScansDue;
 use super::data_rows::{any_of, root};
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
 use async_trait::async_trait;
@@ -142,9 +143,10 @@ impl ModelHooks for DataSecuritySettingHooks {
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         check_limits(&update_by.data)?;
+        ScansDue::Project.go_with(&mut update_by);
         Ok(OnUpdate::new(update_by))
     }
 

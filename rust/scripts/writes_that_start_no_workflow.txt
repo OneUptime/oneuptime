@@ -342,6 +342,7 @@ rust/crates/ou-domain-platform/src/data_security/ai/shared_document.rs
 
 rust/crates/ou-domain-platform/src/data_security/content_scan/claim.rs
   claim_due_stores: UPDATE DataStore - held while it is scanned; the end of the scan tells when it is due next
+  make_due_where_unread: UPDATE DataStore - due now; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/data_security/discovery.rs
   mark_configuration_read: UPDATE DataStore - told by record_cloud_reads
@@ -454,6 +455,9 @@ rust/crates/ou-domain-platform/src/security_case_step_checks/runner.rs
 
 rust/crates/ou-domain-platform/src/security_case_targets.rs
   check_case: UPDATE SecurityCase - Node: SecurityCaseTargetCheck.checkCase, without hooks
+
+rust/crates/ou-domain-platform/src/security_data_hooks/content_scans_due.rs
+  write: UPDATE DataStore - due now; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/security_data_hooks/data_observability_setting.rs
   clear_failing_rows_of_project: UPDATE DataCheck - Node: DataCheckService.clearFailingRowsOfProject, without hooks

@@ -14,6 +14,7 @@
 
 use super::access::{sync_read_access, AccessEntry, FoundAccess, UnreadAccess};
 use super::cloud::note_read_in_part;
+use super::content_scan::claim::make_due_where_unread;
 use super::declared_stores::Declare;
 use super::feed::{write_store_event, StoreEvent};
 use super::integrations::dashboard_of;
@@ -391,6 +392,11 @@ impl Discovery<'_> {
         }
         if existing.is_archived {
             changed.insert("isArchived".to_string(), json!(false));
+        }
+        if let Some(connection) = changed.get("cloudConnectionId").and_then(Value::as_str) {
+            make_due_where_unread(self.pool, existing.id, connection, self.now)
+                .await
+                .map_err(|error| error.to_string())?;
         }
         (self.row(existing.id))
             .write(Value::Object(changed))
