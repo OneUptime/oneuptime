@@ -207,7 +207,7 @@ async fn send(
 
 fn irc_error(reason: String) -> ComponentRunOutcome {
     ComponentRunOutcome {
-        return_values: json!({ "error": reason }),
+        return_values: json!({ "error": reason }).into(),
         execute_port: "error".to_string(),
         execute_port_reason: Some(reason),
         suspend_for_ms: None,

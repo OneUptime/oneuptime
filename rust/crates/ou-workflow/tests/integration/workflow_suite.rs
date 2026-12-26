@@ -5,6 +5,7 @@
 use async_trait::async_trait;
 use axum::{routing::get, Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_config::js_json::JsValue;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
@@ -165,7 +166,8 @@ async fn template_prevents_second_order_injection_and_handles_json_slots_and_eac
             ],
             "customFields": { "Release 1.2": "v1.2.3" },
             "emptyAlert": { "monitor": null }
-        }),
+        })
+        .into(),
     );
     let root = sm.to_json_object();
 
@@ -365,10 +367,11 @@ fn redaction_overlapping_secrets_sensitive_values_and_512kib_head_tail_cap() {
     let mut sv = SensitiveValues::new();
     assert!(sv.is_empty());
     let base64_blob = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5";
-    let step_output = json!({
+    let step_output: JsValue = json!({
         "files": [{ "name": "a.png", "data": base64_blob }],
         "short": "abc"
-    });
+    })
+    .into();
     sv.carry(&step_output, &["files", "short"]);
     assert!(!sv.is_empty());
     assert!(sv.is_carried(&step_output["files"]));
@@ -430,7 +433,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-cycle".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -460,7 +463,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-disabled".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -479,7 +482,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-disabled".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: true,
             is_dry_run: false,
             call_chain: vec![],
@@ -530,7 +533,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-dry".to_string(),
             workflow_log_id: None,
-            data: json!({ "severity": "critical" }),
+            data: json!({ "severity": "critical" }).into(),
             is_test_run: true,
             is_dry_run: true,
             call_chain: vec![],
@@ -581,7 +584,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-unhandled-err".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -648,7 +651,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-sleep".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -709,7 +712,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     let huge_resume = ResumeState {
         component_return_values: BTreeMap::from([(
             "big".to_string(),
-            Value::String("Z".repeat(WORKFLOW_MAX_RESUME_DATA_BYTES + 100)),
+            "Z".repeat(WORKFLOW_MAX_RESUME_DATA_BYTES + 100).into(),
         )]),
         ..ResumeState::default()
     };
@@ -781,7 +784,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-approval".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: true,
             is_dry_run: false,
             call_chain: vec![],
@@ -951,7 +954,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-parent".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -979,7 +982,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .execute(ExecuteWorkflowRequest {
             workflow_id: "c0000000-0000-4000-8000-000000000003".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: depth_10_chain,
@@ -1023,7 +1026,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-custom-role".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -1055,7 +1058,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         workflow_status: status,
         logs: String::new(),
         step_trace: vec![],
-        trigger_values: json!({}),
+        trigger_values: json!({}).into(),
         resume_data: resume_mins_ago.map(|_| json!({ "pendingStack": [] })),
         resume_at: resume_mins_ago.map(|m| now - ChronoDuration::minutes(m)),
         created_at: now - ChronoDuration::minutes(created_mins_ago),
@@ -1501,7 +1504,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-components".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],
@@ -1576,7 +1579,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-priv-trigger".to_string(),
             workflow_log_id: None,
-            data: json!({ "_id": PRIVATE_INCIDENT_ID }),
+            data: json!({ "_id": PRIVATE_INCIDENT_ID }).into(),
             is_test_run: true,
             is_dry_run: false,
             call_chain: vec![],

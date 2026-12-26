@@ -1,22 +1,28 @@
 //! Tolerant JSON / JSON5 parser for user-typed workflow step JSON arguments
 //! (`#14458` Finding 7, Node's `JSONFunctions.parse` JSON5 fallback).
 //!
-//! Accepts standard JSON first (fast path via `serde_json::from_str`), and on failure
+//! Accepts standard JSON first, as `JSON.parse` reads it, and on failure
 //! normalizes common JSON5 syntax before parsing:
 //! - Single-line (`// ...`) and block (`/* ... */`) comments outside string literals
 //! - Single-quoted string literals (`'hello'`)
 //! - Unquoted JavaScript identifier object keys (`{ foo: 1, $bar_2: 'x' }`)
 //! - Trailing commas before `}` and `]`
 
+use ou_config::js_json::{self, JsValue};
 use serde_json::Value;
 
 /// Parses `input` as JSON, falling back to JSON5-tolerant normalization when strict JSON fails.
 pub fn parse_tolerant_json(input: &str) -> Result<Value, String> {
-    if let Ok(val) = serde_json::from_str::<Value>(input) {
-        return Ok(val);
+    parse_tolerant(input).map(Value::from)
+}
+
+/// [`parse_tolerant_json`], an object's keys in the order they were written in.
+pub(crate) fn parse_tolerant(input: &str) -> Result<JsValue, String> {
+    if let Some(value) = js_json::parse(input) {
+        return Ok(value);
     }
     let normalized = normalize_json5_to_json(input)?;
-    serde_json::from_str::<Value>(&normalized).map_err(|err| err.to_string())
+    serde_json::from_str(&normalized).map_err(|error| error.to_string())
 }
 
 fn is_ident_start(c: char) -> bool {

@@ -320,7 +320,7 @@ async fn a_javascript_steps_request_trusts_what_the_runner_trusts() -> TestResul
         // through.
         options.http_policy.allowlist = AllowlistEntry::parse("127.0.0.1").into_iter().collect();
         let result = SandboxRunner::new().run_code(&script, options).await;
-        answers.push((result.script_error, result.return_value));
+        answers.push((result.script_error, Value::from(result.return_value)));
     }
     assert_eq!(
         answers,

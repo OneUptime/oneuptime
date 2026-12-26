@@ -9,6 +9,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
+use ou_config::js_json;
 use ou_http_kit::{encode_cluster_key_header_value, sign_oneuptime_webhook, CLUSTER_KEY_HEADER};
 use ou_workflow::{
     build_router, AuthenticatedMember, ExecuteWorkflowRequest, InMemoryBaseModelStore,
@@ -233,7 +234,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 finished_at: now,
                 stored: None,
             }],
-            trigger_values: json!({ "replay": 99 }),
+            trigger_values: json!({ "replay": 99 }).into(),
             resume_data: None,
             resume_at: None,
             created_at: now,
@@ -413,7 +414,7 @@ async fn public_webhook_strips_cluster_key_answers_5_handshakes_and_refuses_sign
         .ok_or("missing request-headers")?;
     assert!(!hdrs.contains_key(CLUSTER_KEY_HEADER));
     assert!(!hdrs.contains_key(&x_ck));
-    assert_eq!(hdrs.get("x-safe-header"), Some(&json!("keep-me")));
+    assert_eq!(hdrs.get("x-safe-header"), Some(&"keep-me".into()));
     assert_eq!(
         queued.request.data["request-body"]["Type"],
         json!("Notification")
@@ -663,10 +664,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .await?;
     assert_eq!(email_resp.status(), StatusCode::OK);
     let mail_job = queue.pop_front().ok_or("missing email job")?;
-    assert!(!mail_job
-        .request
-        .data
-        .to_string()
+    assert!(!js_json::stringify(&mail_job.request.data)
         .contains("0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6"));
     assert!(mail_job.request.data["to"]
         .as_str()
@@ -882,7 +880,7 @@ async fn a_run_started_by_an_email_has_every_value_and_nobodys_address(
     // Somebody who tries the workflow out types a few of the values, into a run of its own.
     let by_hand = ExecuteWorkflowRequest {
         workflow_log_id: None,
-        data: json!({ "from": "Vendor <Alerts@Vendor.example>", "subject": 42 }),
+        data: json!({ "from": "Vendor <Alerts@Vendor.example>", "subject": 42 }).into(),
         ..job.request.clone()
     };
     for (request, logged) in [

@@ -326,7 +326,8 @@ pub fn json_number(value: f64) -> serde_json::Value {
         return serde_json::Value::Null;
     }
     let normalized = if value == 0.0 { 0.0 } else { value };
-    if is_safe_integer(normalized) {
+    // Below 2^63 a whole number is an `i64` to the digit.
+    if normalized.fract() == 0.0 && normalized.abs() < 9_223_372_036_854_775_808.0 {
         return serde_json::Value::Number(serde_json::Number::from(normalized as i64));
     }
     serde_json::Number::from_f64(normalized)
@@ -561,6 +562,10 @@ mod tests {
         assert_eq!(json_number(-0.0), serde_json::json!(0));
         assert_eq!(json_number(-0.5), serde_json::json!(-0.5));
         assert_eq!(json_number(1e300), serde_json::json!(1e300));
+        assert_eq!(
+            json_number(9_007_199_254_740_992.0).to_string(),
+            "9007199254740992"
+        );
         assert_eq!(json_number(f64::NAN), serde_json::Value::Null);
         assert_eq!(json_number(f64::INFINITY), serde_json::Value::Null);
         assert_eq!(json_number(f64::NEG_INFINITY), serde_json::Value::Null);

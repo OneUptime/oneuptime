@@ -106,7 +106,7 @@ async fn run(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-oauth".to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: vec![],

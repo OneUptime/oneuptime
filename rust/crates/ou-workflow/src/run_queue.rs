@@ -27,6 +27,7 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PlanType};
 use ou_jobs::EnqueueJob;
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerQueueBackend;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
@@ -425,8 +426,8 @@ pub fn runs_allowed(plan: PlanType) -> i64 {
 
 /// `getRunAgainColumns`: the values a run started with, as the JSON text its log row keeps so
 /// it can be run again, unless they are too long to keep.
-pub fn run_again_values(return_values: &Map<String, Value>) -> Option<String> {
-    let text = Value::Object(return_values.clone()).to_string();
+pub fn run_again_values(return_values: &impl Serialize) -> Option<String> {
+    let text = serde_json::to_string(return_values).ok()?;
     (crate::js::utf16_len(&text) <= MAX_TRIGGER_VALUES_LENGTH).then_some(text)
 }
 

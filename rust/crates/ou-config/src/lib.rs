@@ -7,6 +7,7 @@ pub mod datastores;
 pub mod escape;
 pub mod js;
 pub mod js_json;
+mod js_remade;
 pub mod json5;
 pub mod limits;
 pub mod oldest_key_map;

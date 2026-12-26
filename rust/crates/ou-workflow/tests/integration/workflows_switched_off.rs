@@ -336,7 +336,7 @@ async fn start(starting_value: &str) -> Fallible<Option<Server>> {
             workflow_status: WorkflowStatus::Success,
             logs: String::new(),
             step_trace: Vec::new(),
-            trigger_values: json!({ "note": "the first run" }),
+            trigger_values: json!({ "note": "the first run" }).into(),
             resume_data: None,
             resume_at: None,
             created_at: now,

@@ -494,7 +494,7 @@ mod tests {
             .await?;
             assert_eq!(outcome.execute_port, "success", "{log:?}");
             let id = outcome.return_values["model"]["_id"].clone();
-            let asked = Map::from_iter([("_id".to_string(), id)]);
+            let asked = Map::from_iter([("_id".to_string(), Value::from(id))]);
             let created = self.held.find_many(table, &run, &asked, None, 1).await?;
             let created = created.first().ok_or("no record")?;
             let mut lists = BTreeMap::new();

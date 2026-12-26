@@ -112,7 +112,7 @@ async fn run(bridge: &Arc<AddingUp>, script: &str) -> Result<Value, String> {
     let result = SandboxRunner::new().run_code(script, options).await;
     match result.script_error {
         Some(error) => Err(error),
-        None => Ok(result.return_value),
+        None => Ok(result.return_value.into()),
     }
 }
 

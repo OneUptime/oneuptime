@@ -103,7 +103,7 @@ fn started_by_hand() -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: "wf-outbound".to_string(),
         workflow_log_id: None,
-        data: json!({}),
+        data: json!({}).into(),
         is_test_run: false,
         is_dry_run: false,
         call_chain: vec![],
@@ -483,10 +483,8 @@ async fn nothing_a_run_keeps_holds_a_chat_webhooks_url() -> TestResult {
                 .iter()
                 .find(|step| step.node_id == "chat")
                 .ok_or("the chat step is not in the trace")?;
-            assert_eq!(
-                (step.execute_port.as_str(), &step.return_values),
-                (port, &values)
-            );
+            assert_eq!(step.execute_port, port);
+            assert_eq!(step.return_values, values);
             let kept = serde_json::to_string(&run)?;
             assert!(!kept.contains(hook), "{kept}");
             assert!(!kept.contains("INTERNAL-DETAIL"), "{kept}");

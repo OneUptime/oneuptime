@@ -6,6 +6,7 @@
 //! run's [`crate::principal::RunPrincipal`] so every RBAC rule, private-record check,
 //! feed entry, on-call policy trigger, and webhook runs identically to a user action.
 
+use ou_config::js_json::JsValue;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -352,11 +353,11 @@ pub(crate) async fn run_from_another_tool(
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let mut outcome = act(kind, args, ctx).await?;
-    if let Some(record) = outcome.return_values.get_mut("record") {
-        *record = match record.take() {
-            Value::Null => Value::Null,
-            found => model_of(kind.table_name(), found),
-        };
+    if let JsValue::Object(values) = &mut outcome.return_values {
+        if let Some(found) = values.take("record").filter(|found| !found.is_null()) {
+            let record = model_of(kind.table_name(), found.into());
+            values.insert("record".to_string(), record.into());
+        }
     }
     Ok(outcome)
 }
@@ -1018,7 +1019,7 @@ mod tests {
         );
         assert_eq!(
             opened.return_values["record"]["isVisibleOnStatusPage"],
-            false
+            json!(false)
         );
 
         // 2. Same outside-id opened again -> unchanged, no duplicate incident
