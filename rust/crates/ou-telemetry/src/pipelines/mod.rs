@@ -11,6 +11,7 @@ mod grok_patterns;
 mod llm_prices;
 mod log_trace_pipelines;
 mod metric_llm;
+mod room_for_rules;
 mod scrub_rules;
 mod scrub_services;
 

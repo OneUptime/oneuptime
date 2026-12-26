@@ -26,11 +26,11 @@ use thiserror::Error;
 pub const MAX_UNPACKED_BYTES: usize = 256 * 1024 * 1024;
 
 /// What a record takes beside its texts: its ids, its times and its other columns.
-const RECORD_BYTES: usize = 1024;
+pub(crate) const RECORD_BYTES: usize = 1024;
 /// What an event or a link of a span takes beside its texts.
 const EVENT_BYTES: usize = 256;
 /// What an attribute, a frame of a stack or a text takes beside its letters.
-const PART_BYTES: usize = 48;
+pub(crate) const PART_BYTES: usize = 48;
 const NUMBER_BYTES: usize = 8;
 /// What an object, a list or a text of a JSON body takes once it is read, with the room that is
 /// kept for more fields or entries, and what any other value takes.
@@ -61,6 +61,19 @@ pub fn note_request_refused(project_id: &str, refusal: &dyn Display) {
         LazyLock::new(|| Mutex::new(HashMap::new()));
     if is_news(&mut LOGGED.lock(), project_id, Instant::now()) {
         tracing::warn!(project_id, %refusal, "A telemetry request was refused for its size");
+    }
+}
+
+/// Logs that the rules of a project would have added more to a record than they may. A project
+/// whose rules keep doing so is one line in ten minutes, not one a record.
+pub(crate) fn note_rules_held_back(project_id: &str) {
+    static LOGGED: LazyLock<Mutex<HashMap<String, Instant>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    if is_news(&mut LOGGED.lock(), project_id, Instant::now()) {
+        tracing::warn!(
+            project_id,
+            "The scrub rules, pipelines or metric rules of a project would have added more to a record than they may: the rest was left out"
+        );
     }
 }
 
