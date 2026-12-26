@@ -51,8 +51,8 @@ pub enum ProbeStores<'a> {
 }
 
 /// `getMakeDueNowStatement`: the stores a probe scans, due now in `columns` unless they are due
-/// already; the probes they are on, each once. A store no probe scans is left as it is: its
-/// schedule is the workers'.
+/// already; the probes they are on, each once. The schedule of the others is the workers'
+/// (`content_scans_due`).
 pub async fn make_due_now(
     pool: &PgPool,
     stores: ProbeStores<'_>,

@@ -159,6 +159,35 @@ ORDER BY "due"."dueAt" ASC NULLS FIRST"#
         .await
 }
 
+/// The scan of a store that is read through another cloud connection from now on: due at once,
+/// where that one lets a scan in and none read the store for as long as the project's scans are
+/// apart.
+pub(crate) async fn make_due_where_unread(
+    pool: &PgPool,
+    data_store_id: Uuid,
+    cloud_connection_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "DataStore" ds
+           SET "nextContentScanAt" = $2
+           FROM "CloudConnection" c
+           WHERE ds."_id" = $1 AND ds."nextContentScanAt" > $2
+             AND c."_id" = $3::uuid AND c."deletedAt" IS NULL
+             AND c."isEnabled" = true AND c."config"->>'dataSecurity' = 'content'
+             AND (ds."contentScannedAt" IS NULL
+               OR ds."contentScannedAt" <= $2 - make_interval(hours => COALESCE(
+                 (SELECT s."contentScanIntervalInHours" FROM "DataSecuritySetting" s
+                  WHERE s."projectId" = ds."projectId" AND s."deletedAt" IS NULL LIMIT 1), 24)))"#,
+    )
+    .bind(data_store_id)
+    .bind(now)
+    .bind(cloud_connection_id)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
 /// `isDataStoreContentScannableByWorkers`: whether OneUptime's workers may read this store's
 /// content now.
 pub async fn is_scannable_by_workers(

@@ -33,6 +33,9 @@ use uuid::Uuid;
 /// What a store with no way to read it is recorded as.
 const NO_WAY_IN: &str = "Content scanning needs the connection's content permission, or a connection string for a store you run.";
 
+/// What a cloud's store is recorded as while its connection is turned off.
+const CONNECTION_OFF: &str = "The store's cloud connection is turned off, so OneUptime does not read what the store holds. Turn the connection on in Cloud, under Connect.";
+
 /// What a cloud's store with no id there is recorded as.
 const NO_CLOUD_ID: &str =
     "OneUptime does not know this store's id in its cloud, so its content cannot be scanned.";
@@ -98,8 +101,21 @@ struct Store {
     cloud_connection_config: Option<Value>,
     cloud_connection_secrets: Option<String>,
     has_cloud_content: bool,
+    is_connection_off: bool,
     exclusions: Vec<String>,
     previous_state: Option<Map<String, Value>>,
+}
+
+impl Store {
+    /// What a scan reads the store through, and whether that lets one in.
+    fn way_in(&self) -> (Option<&str>, Option<Uuid>, bool, bool) {
+        (
+            self.connection_string.as_deref(),
+            self.cloud_connection_id,
+            self.is_connection_off,
+            self.has_cloud_content,
+        )
+    }
 }
 
 async fn read_store(
@@ -112,7 +128,8 @@ async fn read_store(
                   s."connectionString", s."scanExclusions", s."contentScanState",
                   s."cloudConnectionId", c."provider" AS "connProvider",
                   c."config" AS "connConfig", c."secrets" AS "connSecrets",
-                  COALESCE(c."config"->>'dataSecurity' = 'content', false) AS "hasCloudContent"
+                  COALESCE(c."config"->>'dataSecurity' = 'content', false) AS "hasCloudContent",
+                  COALESCE(NOT c."isEnabled", false) AS "isConnectionOff"
            FROM "DataStore" s
            LEFT JOIN "CloudConnection" c ON c."_id" = s."cloudConnectionId"
              AND c."projectId" = s."projectId" AND c."deletedAt" IS NULL
@@ -144,6 +161,7 @@ async fn read_store(
             cloud_connection_config: row.try_get("connConfig")?,
             cloud_connection_secrets: row.try_get("connSecrets")?,
             has_cloud_content: row.try_get("hasCloudContent")?,
+            is_connection_off: row.try_get("isConnectionOff")?,
             exclusions: exclusions
                 .as_ref()
                 .and_then(Value::as_array)
@@ -269,6 +287,9 @@ async fn sample_store(
     let Some(conn_id) = store.cloud_connection_id else {
         return not(SKIPPED, NO_WAY_IN.to_string(), true);
     };
+    if store.is_connection_off {
+        return not(SKIPPED, CONNECTION_OFF.to_string(), true);
+    }
     if !store.has_cloud_content {
         return not(SKIPPED, NO_WAY_IN.to_string(), true);
     }
@@ -428,7 +449,13 @@ pub async fn scan_store(
     setup.model =
         create_server_model_context(setup.wants_model, BudgetScope::Content, ctx.env).await;
     let sampled = sample_store(ctx, project_id, &store, &setup).await;
-    if !is_scannable().await.map_err(failed)? {
+    // What came through a way in that was changed or closed meanwhile is not kept: the next scan
+    // says what the store holds.
+    let store_now = read_store(ctx, project_id, data_store_id)
+        .await
+        .map_err(failed)?;
+    let is_way_in_the_same = store_now.is_some_and(|now| now.way_in() == store.way_in());
+    if !is_way_in_the_same || !is_scannable().await.map_err(failed)? {
         return Ok(ScanOutcome::NotScanned);
     }
     let now = Utc::now();

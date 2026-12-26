@@ -38,6 +38,8 @@
 //! - `DataAsset` and `DataStore`: [`data_asset`], [`data_store`], their labels and owners given
 //!   by the project's rules through the shared engine (`ou_model_hooks::resource_rules`), and a
 //!   probe's stores made due at once ([`probe_stores`]).
+//! - `CloudConnection`: a change that lets its stores' content be scanned makes them due, as one
+//!   of a store or of the project's settings does (`content_scans_due`).
 //! - `DataSecurityIssue`: [`data_security_issue`].
 //! - `SecurityEventDestination`, `SecurityEventConnection`: [`security_event_destination`],
 //!   [`security_event_connection`], the addresses their forms name held to what the server may
@@ -54,6 +56,7 @@
 
 pub mod common;
 pub mod compliance_catalog;
+mod content_scans_due;
 pub mod data_asset;
 pub mod data_bi_connection;
 pub mod data_check;
@@ -113,6 +116,7 @@ pub mod threat_intel_feed;
 pub use common::SecurityDataHookDeps;
 
 use crate::data_observability::set_up_on_save::{RecordKind, SetUpOnSaveHooks};
+use content_scans_due::ConnectionScansDueHooks;
 use data_asset::DataAssetHooks;
 use data_bi_connection::DataBiConnectionHooks;
 use data_check::DataCheckHooks;
@@ -235,6 +239,7 @@ pub fn register_model_hooks(
         Arc::new(SecurityUserErasureRequestHooks),
     )?;
     registry.register_additional("DataStore", Arc::new(DataStoreHooks::new(deps.clone())))?;
+    registry.register_additional("CloudConnection", Arc::new(ConnectionScansDueHooks))?;
     registry.register_additional(
         "DataSecurityIssue",
         Arc::new(DataSecurityIssueHooks::new(deps.clone())),

@@ -1,7 +1,7 @@
 //! `DataObservabilitySetting` and `DataSecuritySetting`: a project's settings are refused, in
 //! Node's words, outside their ranges; failing-row capture turned off deletes the rows the
-//! project's checks kept, and content scanning turned on makes its probe-scanned stores due at
-//! once and tells their probes.
+//! project's checks kept, content scanning turned on makes its stores due at once and tells the
+//! probes that scan some of them, and scans asked for more often are due sooner (#20406).
 
 use crate::support::{
     admin, new_id, oneuptime, refusal, Harness, TestResult, OTHER_PROJECT, PROJECT,
@@ -137,7 +137,7 @@ async fn store(
 }
 
 #[tokio::test]
-async fn turning_content_scanning_on_makes_the_projects_probe_stores_due_now() -> TestResult {
+async fn turning_content_scanning_on_makes_the_projects_stores_due_now() -> TestResult {
     let Some(h) = Harness::start().await? else {
         return Ok(());
     };
@@ -195,15 +195,17 @@ async fn turning_content_scanning_on_makes_the_projects_probe_stores_due_now() -
         &admin(),
     )
     .await?;
-    assert!(near(
-        moment(&h.row("DataStore", &due_later).await?, "nextContentScanAt"),
-        started
-    ));
+    for due_now in [&due_later, &unprobed] {
+        assert!(near(
+            moment(&h.row("DataStore", due_now).await?, "nextContentScanAt"),
+            started
+        ));
+    }
     assert!(near(
         moment(&h.row("DataStore", &due_sooner).await?, "nextContentScanAt"),
         sooner
     ));
-    for untouched in [&unprobed, &elsewhere, &gone] {
+    for untouched in [&elsewhere, &gone] {
         assert!(near(
             moment(&h.row("DataStore", untouched).await?, "nextContentScanAt"),
             later
@@ -221,5 +223,37 @@ async fn turning_content_scanning_on_makes_the_projects_probe_stores_due_now() -
         h.cache.get(&format!("probe-pending-work:{theirs}")).await?,
         None
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scans_asked_for_more_often_are_due_that_long_after_the_last_ones() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    const TABLE: &str = "DataSecuritySetting";
+    let settings = json!({"projectId": PROJECT, "contentScanIntervalInHours": 720});
+    let setting = h.create(TABLE, settings, &oneuptime()).await?;
+    let now = Utc::now();
+    let mut stores = Vec::new();
+    for (scanned, due) in [(480, 240), (6, 714), (6, 2)] {
+        let store = store(&h, PROJECT, None, now + Duration::hours(due), false).await?;
+        let scanned = (now - Duration::hours(scanned)).to_rfc3339();
+        h.exec(
+            r#"UPDATE "DataStore" SET "contentScannedAt" = $2::timestamptz WHERE "_id" = $1::uuid"#,
+            &[&store, &scanned],
+        )
+        .await?;
+        stores.push(store);
+    }
+    for (interval, due_in_hours) in [(24, [0, 18, 2]), (240, [0, 18, 2])] {
+        let data = json!({"contentScanIntervalInHours": interval});
+        h.update(TABLE, &setting, data, &admin()).await?;
+        for (store, hours) in stores.iter().zip(due_in_hours) {
+            let due = moment(&h.row("DataStore", store).await?, "nextContentScanAt");
+            let late = due.map(|due| (due - now - Duration::hours(hours)).num_seconds().abs());
+            assert!(late.is_some_and(|late| late <= 60), "{due:?} of {hours}");
+        }
+    }
     Ok(())
 }
