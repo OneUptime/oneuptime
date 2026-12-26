@@ -3,18 +3,15 @@
 //!
 //! OneUptime's own email carries the fields that are marked to be in it, in the order the
 //! project lists them; a page's own template places any field by its Template Variable. A date
-//! and time is written in each of the page's time zones, and in six when it chose none.
-//!
-//! A Date - a day with no time - is stored as the midnight of the day that was picked, on the
-//! clock of whoever picked it, as a UTC instant. Whose clock that was is not stored, so it is
-//! read as the nearest midnight it can have been: the day picked anywhere from UTC-10:59 to
-//! UTC+13.
+//! and time is written in each of the page's time zones, and in six when it chose none. A Date is
+//! the day that was picked ([`calendar_day`]).
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_i18n::dates::{write_date, write_digits, Clock, DateShape};
 use ou_i18n::ServerTranslator;
 use ou_markdown::escape::{escape_markdown_value, safe_html_escape};
+use ou_model_hooks::custom_fields::dates::{calendar_day, moment};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -22,9 +19,6 @@ use uuid::Uuid;
 
 use super::database;
 use crate::subscriber_messages::{MessageValue, TemplateValues};
-
-/// What a Date's instant is moved by before its UTC day is read.
-const PICKED_DAY_SHIFT_HOURS: i64 = 13;
 
 /// The time zones a date is written in for a page that chose none.
 const DEFAULT_TIMEZONES: [&str; 6] = [
@@ -210,8 +204,8 @@ impl CustomField {
                 Some(answer) => Written::plain(&translator.translate_text(answer)),
                 None => Written::plain(&plain),
             },
-            "Date" => Written::plain(&calendar_date(value)),
-            "DateTime" => match instant(value) {
+            "Date" => Written::plain(calendar_day(value).as_ref().unwrap_or(&plain)),
+            "DateTime" => match moment(value) {
                 Some(at) => {
                     let dates = dates_on_page(at, timezones, translator.language());
                     let lines: Vec<String> =
@@ -308,37 +302,6 @@ fn yes_or_no(value: &Value) -> Option<&'static str> {
     }
 }
 
-/// The instant a Date or DateTime value holds; a time with no zone is the server's, in UTC.
-fn instant(value: &Value) -> Option<DateTime<Utc>> {
-    let text = value.as_str()?.trim();
-    match DateTime::parse_from_rfc3339(text) {
-        Ok(at) => Some(at.with_timezone(&Utc)),
-        Err(_) => wall_clock(text).map(|at| at.and_utc()),
-    }
-}
-
-/// A day, or a time on it, that names no time zone: "2026-09-27", "2026-09-27T23:30".
-fn wall_clock(text: &str) -> Option<NaiveDateTime> {
-    if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-        return Some(day.and_time(NaiveTime::MIN));
-    }
-    let text = text.replacen(' ', "T", 1);
-    ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
-        .iter()
-        .find_map(|format| NaiveDateTime::parse_from_str(&text, format).ok())
-}
-
-/// A Date value as the day that was picked, "2026-09-27". One that is no date reads as it is.
-fn calendar_date(value: &Value) -> String {
-    let named = value.as_str().map(str::trim).and_then(wall_clock);
-    let picked = named.or_else(|| {
-        instant(value)?
-            .checked_add_signed(Duration::hours(PICKED_DAY_SHIFT_HOURS))
-            .map(|day| day.naive_utc())
-    });
-    picked.map_or_else(|| text(value), |day| day.format("%Y-%m-%d").to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,30 +360,33 @@ mod tests {
     }
 
     #[test]
-    fn a_date_is_the_day_that_was_picked() {
-        for (stored, day) in [
-            // Stored as the day, or as its midnight in UTC, by an API client.
-            ("2026-09-27", "2026-09-27"),
-            (" 2026-09-27 ", "2026-09-27"),
-            ("2026-09-27T00:00:00.000Z", "2026-09-27"),
-            ("2026-09-27 23:30", "2026-09-27"),
-            ("2026-09-27T00:00:00-04:00", "2026-09-27"),
-            // As the form stores the day picked in Berlin, New York, Kolkata, Auckland in summer
-            // and Honolulu.
-            ("2026-09-26T22:00:00.000Z", "2026-09-27"),
-            ("2026-09-27T04:00:00.000Z", "2026-09-27"),
-            ("2026-09-26T18:30:00.000Z", "2026-09-27"),
-            ("2026-09-26T11:00:00.000Z", "2026-09-27"),
-            ("2026-09-27T10:00:00.000Z", "2026-09-27"),
-            ("next week", "next week"),
+    fn a_date_reads_the_same_however_it_is_written_and_what_is_none_reads_as_it_is() {
+        let zones = ["Asia/Tokyo".to_owned()];
+        let english = ServerTranslator::for_reader(Some("en"));
+        let night = "Dec 20, 2026, 11:00 AM JST";
+        for (field_type, value, said) in [
+            ("Date", "2026-09-26T22:00:00.000Z", "2026-09-27"),
+            ("Date", "2026-09-27T00:00:00.000+0200", "2026-09-27"),
+            ("Date", "Sep 27, 2026", "2026-09-27"),
+            ("Date", "next week", "next week"),
+            ("DateTime", "2026-12-20T02:00:00.000Z", night),
+            ("DateTime", "2026-12-20T03:00:00.000+0100", night),
+            ("DateTime", "2026-12-20T02:00Z", night),
+            ("DateTime", "tonight", "tonight"),
         ] {
-            assert_eq!(calendar_date(&json!(stored)), day, "{stored:?}");
+            let field = CustomField {
+                field_type: Some(field_type.to_owned()),
+                value: Some(json!(value)),
+                ..CustomField::default()
+            };
+            let written = field.written(&zones, &english).unwrap_or_default();
+            assert_eq!(written.value.text, said, "{value}");
         }
     }
 
     #[test]
     fn a_moment_is_written_in_the_zones_and_the_language_of_a_page() {
-        let at = instant(&json!("2025-11-05T13:04:00Z")).unwrap_or_default();
+        let at = moment(&json!("2025-11-05T13:04:00Z")).unwrap_or_default();
         let zones = ["Asia/Singapore", "Europe/Berlin"].map(str::to_owned);
         assert_eq!(
             dates_on_page(at, &zones, "en"),

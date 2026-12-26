@@ -2,8 +2,7 @@
 //! `*CustomField` definitions (`Common/Types/CustomField/CustomFieldValueValidator.ts`).
 
 use super::custom_field_mapping::canonicalize_value;
-use crate::custom_fields::dropdown_options;
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use crate::custom_fields::{dates, dropdown_options};
 use ou_db_pg::custom_field_files::{
     is_custom_field_value_empty, read_file_id, CUSTOM_FIELD_MAX_FILES,
 };
@@ -108,25 +107,7 @@ fn is_boolean_value(value: &Value) -> bool {
 }
 
 fn is_date_value(value: &Value) -> bool {
-    let Some(raw) = value.as_str() else {
-        return false;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if DateTime::parse_from_rfc3339(trimmed).is_ok()
-        || DateTime::parse_from_rfc2822(trimmed).is_ok()
-        || NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
-        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S").is_ok()
-        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
-        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S").is_ok()
-        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M").is_ok()
-        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M").is_ok()
-    {
-        return true;
-    }
-    false
+    dates::moment(value).is_some()
 }
 
 fn validate_dropdown(definition: &CustomFieldDefinition, value: &Value) -> Option<String> {
@@ -424,5 +405,39 @@ mod tests {
         );
         assert_eq!(errs3.len(), 1);
         assert!(errs3[0].message.contains("\"unknown\""));
+    }
+
+    #[test]
+    fn a_date_is_taken_however_it_is_written_and_what_is_no_date_is_refused() {
+        let fields = [def("Due", "Date", None), def("Called", "DateTime", None)];
+        for written in [
+            "2026-10-01T14:30:00.000Z",
+            "2026-10-01T14:30:00+02:00",
+            "2026-10-01T14:30Z",
+            "2026-10-01T14:30+02:00",
+            "2026-10-01T14:30:00.000+0200",
+            "2026-10-01T14:30",
+            "2026-10-01 14:30:00",
+            "2026-10-01",
+            "2026-10",
+            "10/01/2026",
+            "Oct 1, 2026",
+        ] {
+            let sent = json!({ "Due": written, "Called": written });
+            let errors = validate_custom_field_values(&fields, &sent, None);
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+
+        let sent = json!({ "Due": "next week", "Called": 5 });
+        let errors = validate_custom_field_values(&fields, &sent, None);
+        let mut messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+        messages.sort_unstable();
+        assert_eq!(
+            messages,
+            [
+                r#""Called" holds a date and time, but was sent "5"."#,
+                r#""Due" holds a date, but was sent "next week"."#,
+            ]
+        );
     }
 }
