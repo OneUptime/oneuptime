@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Gezeichnet wird nur, was aktiv war.** Eine Ansicht zeigt die Dienste und Ressourcen, die im Zeitraum gemeldet haben, und die Verbindungen, die darin gesehen wurden. Schalten Sie **Inaktive anzeigen** ein, um auch die stillen zu zeichnen.
-- **Aufrufe werden über ein aktuelles Fenster gezählt.** OneUptime sucht alle 10 Minuten nach Aufrufen zwischen Diensten, und die Verkehrszahlen umfassen die letzten 15 Minuten, nicht den ganzen Zeitraum.
+- **Aufrufe werden über ein aktuelles Fenster gezählt.** OneUptime sucht alle 10 Minuten nach Aufrufen zwischen Diensten, und die Verkehrszahlen umfassen die letzten 15 Minuten, nicht den ganzen Zeitraum. Eine Verbindung ohne Aufrufe in dieser Zeit bleibt grau auf der Karte und sagt das.
 - **Die Netzwerkansicht ist live.** Sie zeigt Ihre Geräte so, wie sie gerade verbunden sind, und hat daher keinen Zeitraum.
 
 ## Bevor Sie beginnen

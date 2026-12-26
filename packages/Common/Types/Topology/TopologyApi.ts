@@ -225,7 +225,11 @@ export interface TopologyServiceMapEntityJSON extends TopologyEntityJSON {
   identifyingAttributes?: Record<string, string> | undefined;
 }
 
-/** An in-range `depends-on` relationship whose caller is a service. */
+/*
+ * An in-range `depends-on` relationship whose caller is a service. Its
+ * figures, as everywhere below, are those of the latest 15 minutes: null
+ * when no calls were counted in them.
+ */
 export interface TopologyDependencyJSON {
   from: string;
   to: string;

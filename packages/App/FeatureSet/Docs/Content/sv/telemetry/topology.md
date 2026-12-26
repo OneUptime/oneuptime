@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Bara det som var aktivt ritas.** En vy visar de tjänster och resurser som skickade data under tidsintervallet, och de anslutningar som sågs under det. Slå på **Visa inaktiva** för att också rita de tysta.
-- **Anrop räknas över ett nyligt fönster.** OneUptime letar efter anrop mellan tjänster var 10:e minut, och trafiksiffrorna täcker de senaste 15 minuterna, inte hela tidsintervallet.
+- **Anrop räknas över ett nyligt fönster.** OneUptime letar efter anrop mellan tjänster var 10:e minut, och trafiksiffrorna täcker de senaste 15 minuterna, inte hela tidsintervallet. En anslutning utan anrop i dem ligger kvar på kartan, i grått, och säger det.
 - **Nätverksvyn är live.** Den visar dina enheter som de är anslutna nu, så den har inget tidsintervall.
 
 ## Innan du börjar

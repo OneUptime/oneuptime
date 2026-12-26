@@ -29592,6 +29592,7 @@
   "No call yet": "No call yet",
   "No calls between services in this time range": "此时间范围内服务之间没有调用",
   "No calls between these services were recorded in the selected time range.": "No calls between these services were recorded in the selected time range.",
+  "No calls counted in the latest 15 minutes": "最近 15 分钟内未统计到调用",
   "No calls observed": "未观测到调用",
   "No calls to this policy yet.": "此策略还没有来电。",
   "No cap": "No cap",

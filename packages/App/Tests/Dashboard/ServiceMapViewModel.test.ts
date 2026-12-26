@@ -279,10 +279,26 @@ describe("traffic and status", () => {
     expect(entry(model(), "worker").status).toBe("isolated");
   });
 
-  test("a call without counts still marks its callee as called", () => {
+  test("a connection without calls in the latest minutes stays, and gives neither end a status", () => {
     const result: ServiceMapModel = model(ENTITIES, [calls("web", "api")]);
-    expect(entry(result, "api").status).toBe("healthy");
+    expect(edgeIds(result)).toEqual(["web->api"]);
+    expect(result.edges[0]!.calls).toBe(0);
+    expect(result.edges[0]!.health).toBe("unknown");
+    expect(entry(result, "web").dependencies).toBe(1);
+    expect(entry(result, "web").status).toBe("isolated");
     expect(entry(result, "api").callers).toBe(1);
+    expect(entry(result, "api").status).toBe("isolated");
+    expect(entry(result, "api").needsAttention).toBe(false);
+  });
+
+  test("a service's status is that of the calls the latest minutes had", () => {
+    const result: ServiceMapModel = model(ENTITIES, [
+      calls("web", "api"),
+      calls("api", "postgres", 10, 0, 4),
+    ]);
+    // It only made calls in them, whoever called it before.
+    expect(entry(result, "api").status).toBe("entry");
+    expect(entry(result, "postgres").status).toBe("healthy");
   });
 
   test("incidents and alerts need attention and sort first", () => {
