@@ -55,6 +55,8 @@ flowchart TB
 
 新安装运行 `postgres:17`：`npm start` 会在 PostgreSQL 首次启动之前，在 `config.env` 中设置 `POSTGRES_VERSION=17`。`config.env` 中没有 `POSTGRES_VERSION` 的安装运行 `postgres:15`，直到 `npm run upgrade-postgres` 把它迁移到 PostgreSQL 17 和 `postgres-17` 卷，如[将 PostgreSQL 升级到更新的主要版本](#将-postgresql-升级到更新的主要版本)所述。独立快速开始运行 `postgres:15`。
 
+没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey 时，下一次启动会把保存的内容移到那里。
+
 > [!NOTE]
 > 要运行 `valkey` 服务，请在 `config.env` 中把 `ha` 加入 `COMPOSE_PROFILES`，并设置 `VALKEY_HOST=valkey`。它运行 [Valkey](https://valkey.io)，即 Redis 7.2 的 BSD 许可分支，通过 `VALKEY_*` 设置进行配置。任何支持 Redis 协议的服务器都可以使用：如果你愿意，可以把 `VALKEY_HOST` 指向托管的 Redis。这些设置在 13.0.0 之前名为 `REDIS_*`；旧名称仍然会被读取，容器也仍然响应主机名 `redis`。较旧的 `config.env` 无需修改：当其中的 `VALKEY_HOST` 或 `REDIS_HOST` 指向 `valkey` 服务而没有任何东西启动它时，`npm start` 会清空该设置并说明这一点。
 

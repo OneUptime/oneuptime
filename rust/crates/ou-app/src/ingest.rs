@@ -14,7 +14,7 @@
 //!   Firehose, Pub/Sub, Vercel, Pyroscope, change and security events,
 //!   OpenLineage, dbt, Kubernetes cost, Fivetran, Airbyte, OpAMP, dSYMs,
 //!   Android log sessions, and MQTT over WebSocket backed by `PgDsymStore`,
-//!   `ValkeyDedupStore` (or in-process dedup ledgers in single-node mode), and
+//!   `CacheDedupStore`, and
 //!   `PgSecondaryFeedStore` (keeping `/metrics/queue-size` strictly under
 //!   `/telemetry` so it never collides with the App's root
 //!   `/metrics/queue-size`).
@@ -44,7 +44,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::oidc::{verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet, GOOGLE_ISSUERS};
 use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
-use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures, PubSubBackend};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::{
     ClickHouseClient, ClickHouseError, TelemetryWriterClient, TelemetryWriterSettings, WalConfig,
@@ -157,18 +157,10 @@ impl ReplayValkey for CacheReplayValkey {
             .map_err(|err| ValkeyError(err.to_string()))
     }
 
-    /// Whether an erasure took a session, which is all a set is asked. Without a Valkey the
-    /// erasure writes that into this process's cache (`write_erasure_tombstones_with_cache`): each
-    /// session at a key of its own, as [`Self::add_members`] keeps a member, and all of a
-    /// project's as a list at the set's key.
+    /// Whether an erasure took a session, which is all a set is asked.
     async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError> {
-        if self.get(&format!("{key}:{member}")).await?.is_some() {
-            return Ok(true);
-        }
-        let listed = self.get(key).await?;
-        Ok(listed
-            .and_then(|listed| serde_json::from_str::<Vec<String>>(&listed).ok())
-            .is_some_and(|members| members.iter().any(|known| known == member)))
+        let is_member = self.cache.set_contains(key, member).await;
+        is_member.map_err(|err| ValkeyError(err.to_string()))
     }
 
     async fn charge(&self, counters: &[ReplayCounter]) -> Result<Option<usize>, ChargeError> {
@@ -185,7 +177,7 @@ impl ReplayValkey for CacheReplayValkey {
             .map_err(|err| ValkeyError(err.to_string()))
     }
 
-    /// The cache keeps no sets: each member is a key of its own.
+    /// Each member is a key of its own, which says whether it is new.
     async fn add_members(
         &self,
         key: &str,
@@ -1132,11 +1124,7 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
                 .with_realtime(context.database.realtime_model_emitter()),
         ),
         context.datastores.postgres.clone(),
-        context
-            .datastores
-            .cache
-            .as_ref()
-            .map(|valkey| valkey.client().clone()),
+        context.datastores.server_cache(),
         Arc::new(GoogleJwksOidcVerifier::production()),
         shedding,
     )
@@ -1320,8 +1308,8 @@ pub fn compatible_router(context: &Context<'_>) -> Router {
 }
 
 /// The secondary telemetry routes on PostgreSQL (`PgDsymStore`,
-/// `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey (`ValkeyDedupStore`) or
-/// single-node dedup ledgers, and ClickHouse. Keeps
+/// `PgSecondaryFeedStore`, `PgJobEnqueuer`), the server's cache (`CacheDedupStore`)
+/// and ClickHouse. Keeps
 /// `/metrics/queue-size` strictly under `/telemetry` so it never collides with
 /// the App's root queue-size route. A dSYM upload carries at most
 /// `SOURCE_MAP_MAX_FILES_PER_REQUEST` files (#14400). Product analytics
@@ -1553,9 +1541,7 @@ mod tests {
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_ingest::replay_valkey::is_session_erased;
     use ou_security::event_normalizer::SecurityEventFormat;
-    use ou_telemetry_jobs::rum::tombstone::{
-        erased_sessions_key, write_erasure_tombstones_with_cache,
-    };
+    use ou_telemetry_jobs::rum::tombstone::write_erasure_tombstones;
     #[cfg(target_os = "linux")]
     use ou_testkit::CapturedLog;
     use serde_json::json;
@@ -2154,7 +2140,7 @@ mod tests {
         assert!(!is_session_erased(&replay, &project, "session-1").await?);
 
         let erased = ["session-1".to_string(), "session-2".to_string()];
-        write_erasure_tombstones_with_cache(None, Some(local.as_ref()), &project, &erased).await?;
+        write_erasure_tombstones(local.as_ref(), &project, &erased).await?;
         for (of, session, is_erased) in [
             (&project, "session-1", true),
             (&project, "session-2", true),
@@ -2167,12 +2153,6 @@ mod tests {
                 "{session}"
             );
         }
-
-        // Of a session whose own key the cache let go, the project's list still says it.
-        local
-            .delete(&format!("{}:session-1", erased_sessions_key(&project)))
-            .await?;
-        assert!(is_session_erased(&replay, &project, "session-1").await?);
         Ok(())
     }
 }

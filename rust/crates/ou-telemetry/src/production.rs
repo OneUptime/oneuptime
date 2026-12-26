@@ -326,6 +326,7 @@ pub fn build_production_otlp_router(
             ),
             service_cache,
         )
+        .with_versions_kept_in(Arc::clone(&config.cache))
         .with_dashboard_url(config.dashboard_url),
     );
 

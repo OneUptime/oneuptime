@@ -9,6 +9,7 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
+use ou_cache::LocalCacheBackend;
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, InMemoryTelemetryKeyStore, MemoryIngestBuffer, SheddingController,
     TelemetryKeyPolicy, TelemetryState,
@@ -511,7 +512,7 @@ impl Host {
             keys,
             Arc::new(MemoryIngestBuffer::new()),
             pool.clone(),
-            None,
+            Arc::new(LocalCacheBackend::new(1_000)),
             Arc::new(BasicJwtOidcVerifier::new()),
             Arc::new(SheddingController::new()),
         );

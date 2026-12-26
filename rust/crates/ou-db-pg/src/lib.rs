@@ -70,6 +70,7 @@ pub mod relation_id;
 pub mod release;
 pub mod rule_emptied_limits;
 pub mod schema_migrations;
+pub mod seal;
 pub mod server_products;
 pub mod service;
 pub mod session;

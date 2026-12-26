@@ -140,9 +140,9 @@ fn prune_empty_channel(
 }
 
 /// Where a server without Valkey keeps what the next server needs when this one is killed.
-pub trait KeptStore: CacheBackend + AtomicCacheBackend + std::fmt::Debug {}
+pub trait KeptStore: CacheBackend + AtomicCacheBackend + KeptSets + std::fmt::Debug {}
 
-impl<T: CacheBackend + AtomicCacheBackend + std::fmt::Debug> KeptStore for T {}
+impl<T: CacheBackend + AtomicCacheBackend + KeptSets + std::fmt::Debug> KeptStore for T {}
 
 /// The keys of `namespaces` are in `store`, and never in the memory.
 #[derive(Clone)]
@@ -273,9 +273,9 @@ impl LocalCacheBackend {
         }
     }
 
-    /// The same store, but for the values of `namespaces`: they are read and written in `store`
-    /// alone, so that they outlive this process. The key of such a value is its namespace, `-`
-    /// and its name.
+    /// The same store, but for the texts and the sets of `namespaces`: they are read and written
+    /// in `store` alone, so that they outlive this process. The key of such a value is its
+    /// namespace, `-` or `:`, and its name.
     pub fn keeping_in(
         self,
         store: Arc<dyn KeptStore>,
@@ -290,10 +290,10 @@ impl LocalCacheBackend {
     /// Where the value of `key` is, when it is not in this process's memory.
     fn kept_outside(&self, key: &str) -> Option<&dyn KeptStore> {
         let kept = self.kept_outside.as_ref()?;
-        let is_kept = kept.namespaces.iter().any(|namespace| {
-            key.strip_prefix(namespace)
-                .is_some_and(|name| name.starts_with('-'))
-        });
+        let is_kept = kept
+            .namespaces
+            .iter()
+            .any(|namespace| is_in_namespace(key, namespace));
         is_kept.then(|| kept.store.as_ref())
     }
 
@@ -389,6 +389,10 @@ impl CacheBackend for LocalCacheBackend {
         let answer = script.run_in_rust(&mut own, &keys, &args);
         own.keep(|key| self.note_change(key));
         answer
+    }
+
+    fn kept_set(&self, key: &str) -> Option<&dyn KeptSets> {
+        self.kept_outside(key).map(|kept| kept as &dyn KeptSets)
     }
 }
 
@@ -642,9 +646,20 @@ impl AtomicCacheBackend for LocalCacheBackend {
     }
 }
 
+/// A lock whose key a copy is kept of is a memory, such as "this request was taken already": it is
+/// kept as a value, as Valkey keeps every lock, and outlives the process with the others. Any
+/// other ends with the process.
 #[async_trait]
 impl DistributedLock for LocalCacheBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        if self.is_copied(key) {
+            let token = Uuid::new_v4().to_string();
+            let is_free = self.set_if_absent(key, token.clone(), ttl).await?;
+            return Ok(is_free.then(|| LockLease {
+                key: key.to_string(),
+                token,
+            }));
+        }
         let mut guard = self.locks.lock();
         let now = Instant::now();
         guard.maybe_prune(now);
@@ -668,6 +683,9 @@ impl DistributedLock for LocalCacheBackend {
     }
 
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
+        if self.is_copied(&lease.key) {
+            return self.delete_if_value(&lease.key, &lease.token).await;
+        }
         let mut guard = self.locks.lock();
         let now = Instant::now();
         guard.maybe_prune(now);
@@ -685,6 +703,21 @@ impl DistributedLock for LocalCacheBackend {
     }
 
     async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
+        if self.is_copied(&lease.key) {
+            let _no_script = self.scripts.read();
+            let extended = self
+                .cache
+                .entry_by_ref(&lease.key)
+                .and_compute_with(|held| {
+                    if held.is_some_and(|held| held.value().holds(&lease.token)) {
+                        Op::Put(TimedEntry::kept_for(ttl, lease.token.clone()))
+                    } else {
+                        Op::Nop
+                    }
+                });
+            self.note_change(&lease.key);
+            return Ok(matches!(extended, CompResult::ReplacedWith(_)));
+        }
         let mut guard = self.locks.lock();
         let now = Instant::now();
         guard.maybe_prune(now);

@@ -1,7 +1,8 @@
 //! The single-node backend: in-process cache with TTLs, lease locks, and broadcast pub/sub.
 
 use ou_cache::{
-    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, LockLease, PubSubBackend,
+    AtomicCacheBackend, CacheBackend, CacheStructures, DistributedLock, LocalCacheBackend,
+    LockLease, PubSubBackend,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -93,6 +94,18 @@ async fn the_values_of_some_namespaces_outlive_the_process() -> TestResult {
     assert!(!next.delete_if_value("levels-3", "bob").await?);
     assert!(next.delete_if_value("levels-3", "alice").await?);
     assert_eq!(cache.get("levels-3").await?, None);
+
+    // Its sets too, and the keys that have a colon after the namespace.
+    let erased = "levels:erased";
+    cache.set_add_with_expiry(erased, "session-1", ttl).await?;
+    cache.set_add_with_expiry(erased, "session-2", ttl).await?;
+    let gone = ["session-2".to_string()];
+    cache.set_remove(erased, &gone).await?;
+    let next = server();
+    assert!(next.set_contains(erased, "session-1").await?);
+    assert!(!next.set_contains(erased, "session-2").await?);
+    assert_eq!(next.set_members(erased).await?, ["session-1"]);
+    assert_eq!(outside.set_members(erased).await?, ["session-1"]);
     Ok(())
 }
 
