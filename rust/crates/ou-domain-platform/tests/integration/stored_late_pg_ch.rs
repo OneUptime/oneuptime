@@ -415,6 +415,67 @@ async fn what_is_never_stored_keeps_no_reader_for_good() -> TestResult {
     Ok(())
 }
 
+/// A project turns its logs and its SIEM on while a server has not stored for some minutes. What
+/// arrived before is not for them, so their pages say nothing of it. Of what arrived since they say
+/// what they went on without.
+#[tokio::test]
+async fn what_is_turned_on_says_nothing_of_the_time_before() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = [EVENTS, LOGS, INDICATORS];
+    let (_chdb, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let world = World::new(pool, clickhouse).await?;
+    let turn_on = async |minutes: i32| {
+        for turned_on in [
+            r#"UPDATE "SecurityLogSource" SET "cursor" = to_char(
+                   (now() - make_interval(mins => $1)) AT TIME ZONE 'UTC',
+                   'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#,
+            r#"UPDATE "SecurityEventDestination" SET "cursor" = to_char(
+                   (now() - make_interval(mins => $1)) AT TIME ZONE 'UTC',
+                   'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#,
+        ] {
+            let turned_on = sqlx::query(turned_on).bind(minutes);
+            turned_on.execute(&world.pool).await?;
+        }
+        Ok::<_, sqlx::Error>(())
+    };
+    // From when on each says that something was left out: nothing when it says nothing.
+    let said = async || {
+        let read = r#"
+            SELECT coalesce("SecurityLogSource"."lastScanResult"->>'skippedFrom', ''),
+                coalesce("SecurityEventDestination"."lastSendResult"->'storedTooLate'->>'arrivedFrom', '')
+            FROM "SecurityLogSource", "SecurityEventDestination""#;
+        sqlx::query_as::<_, (String, String)>(read)
+            .fetch_one(&world.pool)
+            .await
+    };
+    let nothing = || (String::new(), String::new());
+
+    world.says("stands", 10).await?;
+    turn_on(0).await?;
+    for _ in 0..2 {
+        world.read_on(Utc::now()).await?;
+        assert_eq!(said().await?, nothing());
+    }
+
+    // It has not stored for an hour, while another one stores. They were turned on again five
+    // minutes ago, and go on.
+    let longer = r#"UPDATE "ou_stored_telemetry" SET "stored_up_to" = now() - interval '61 minutes'
+                    WHERE "holder" = 'stands'"#;
+    sqlx::query(longer).execute(&world.pool).await?;
+    for _ in 0..2 {
+        world.says("stores", 0).await?;
+    }
+    turn_on(5).await?;
+    let [_, _, logs_since, siem_since] = world.places().await?;
+    for _ in 0..2 {
+        world.read_on(Utc::now()).await?;
+        let (logs, siem) = said().await?;
+        assert_eq!(logs.parse::<DateTime<Utc>>()?, logs_since);
+        assert_eq!(siem.parse::<DateTime<Utc>>()?, siem_since);
+    }
+    Ok(())
+}
+
 /// A feed goes by when events came, not by when they happened, and one check that failed is made
 /// again over the same events.
 #[tokio::test]

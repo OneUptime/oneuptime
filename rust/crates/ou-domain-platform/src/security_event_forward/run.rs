@@ -13,7 +13,7 @@ use super::arrivals::{Arrivals, PAGE_SIZE};
 use super::not_sent::{moment, NotSent, MOST_IN_A_ROW};
 use super::send::{DestinationTransport, SendResult, RETRY_DELAYS};
 use super::siems::{self, DestinationSettings, Siem};
-use crate::security_arrivals::{iso, read_iso, ArrivalPlace};
+use crate::security_arrivals::{iso, read_iso, ArrivalPlace, ReadsSince};
 use crate::security_automatic_response::owners;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -197,6 +197,7 @@ impl Failing {
 struct Progress {
     sent_from: DateTime<Utc>,
     cursor: DateTime<Utc>,
+    reads_since: ReadsSince,
     stopped: StoppedAt,
     not_sent: NotSent,
     /// The events behind the place that a SIEM which refused every other took ahead of their turn.
@@ -221,6 +222,7 @@ impl Progress {
         Self {
             sent_from: cursor,
             cursor,
+            reads_since: ReadsSince::read(previous, cursor),
             stopped: StoppedAt::read(previous, cursor),
             not_sent: NotSent::read(previous),
             sent_ahead: sent_ahead
@@ -237,6 +239,7 @@ impl Progress {
     }
 
     fn write_place(&self, result: &mut Map<String, Value>) {
+        self.reads_since.write(self.cursor, result);
         self.stopped.write(result);
         self.not_sent.write(result);
         result.insert("sentAhead".to_string(), json!(self.sent_ahead));
@@ -586,7 +589,8 @@ pub(super) async fn forward_destination(
             failure.map(|failure| failure.chars().take(MAX_ERROR_LENGTH).collect())
         }
     };
-    if let Some(arrived) = storing.passed(progress.cursor) {
+    let passed = storing.passed(progress.cursor);
+    if let Some(arrived) = progress.reads_since.of(passed) {
         progress.not_sent.stored_too_late(arrived, now);
     }
     progress.not_sent.tidy(now);

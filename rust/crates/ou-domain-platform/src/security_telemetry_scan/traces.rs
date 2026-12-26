@@ -153,15 +153,16 @@ async fn leave_requests_to_their_logs(
     events
 }
 
-/// The forged requests the app made the call of (`markFetchedForgeries`).
+/// The forged requests the app made the call of (`markFetchedForgeries`): an error when their
+/// traces cannot be read, as nobody knows then whether it did.
 async fn mark_fetched_forgeries(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     events: &mut [NormalizedEvent],
-) {
+) -> Result<(), String> {
     let signal = SecurityTelemetrySignal::ServerSideRequestForgery;
     let Some((traces, range)) = traces_of(events, signal) else {
-        return;
+        return Ok(());
     };
     let statement = spans_of_traces(
         clickhouse.database(),
@@ -170,16 +171,10 @@ async fn mark_fetched_forgeries(
         range,
         MAX_SPANS_READ_PER_FORGERY,
     );
-    let found = match clickhouse
+    let found = clickhouse
         .query_statement_json_values(&statement, &settings())
         .await
-    {
-        Ok(found) => found,
-        Err(error) => {
-            tracing::warn!(%project_id, error = %error, "TraceSecurityScan: could not read the traces of the project's forgery attempts; each is stored as attempted");
-            return;
-        }
-    };
+        .map_err(|error| format!("The traces of the requests could not be read: {error}"))?;
     let mut calls: HashMap<String, String> = HashMap::new();
     for span in found.iter().map(span_of) {
         let called = read_metadata_call_of(&span);
@@ -195,23 +190,24 @@ async fn mark_fetched_forgeries(
             mark_ssrf_fetched(event, called);
         }
     }
+    Ok(())
 }
 
 /// A page's events as they are stored (`TraceSecurityScan.prepareEvents`):
 /// leaves requests already reported by logs, judges sensitive-file answers, marks fetched SSRF
 /// calls, follows web attacks into their full request trace, preserves sensitive-file outcomes,
 /// resolves address & user vault Hash tokens, and names IP-address scrub rules on remaining
-/// hidden addresses.
+/// hidden addresses. Answers them with what could not be read about them.
 pub async fn prepare_events(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     sites: &mut SensitiveFileSites,
     events: Vec<NormalizedEvent>,
-) -> Vec<NormalizedEvent> {
+) -> (Vec<NormalizedEvent>, Option<String>) {
     let unjudged = leave_requests_to_their_logs(clickhouse, project_id, events).await;
     let mut events = sites.judge(unjudged).await;
-    mark_fetched_forgeries(clickhouse, project_id, &mut events).await;
+    let fetched = mark_fetched_forgeries(clickhouse, project_id, &mut events).await;
 
     // Follow only WebAttack events into their request trace (matching TraceSecurityScan.ts:245).
     let mut web_attack_indices: Vec<usize> = Vec::new();
@@ -222,16 +218,18 @@ pub async fn prepare_events(
             web_attacks.push(event.clone());
         }
     }
+    let mut followed = Ok(0);
     if !web_attacks.is_empty() {
-        let _followed = follow_events(deps, clickhouse, project_id, &mut web_attacks).await;
+        followed = follow_events(deps, clickhouse, project_id, &mut web_attacks).await;
         for (idx, updated) in web_attack_indices.into_iter().zip(web_attacks) {
             events[idx] = updated;
         }
     }
 
     keep_sensitive_file_outcomes(&mut events);
-    let _named_addresses = name_hashed_addresses(deps, clickhouse, project_id, &mut events).await;
-    let _named_users = name_hashed_users(&deps.pool, clickhouse, project_id, &mut events).await;
+    let addresses = name_hashed_addresses(deps, clickhouse, project_id, &mut events).await;
+    let users = name_hashed_users(&deps.pool, clickhouse, project_id, &mut events).await;
     name_scrub_rules(&deps.pool, project_id, &mut events).await;
-    events
+    let unread = fetched.and(followed).and(addresses).and(users).err();
+    (events, unread)
 }

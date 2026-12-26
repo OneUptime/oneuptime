@@ -32,8 +32,9 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const TABLES: [&str; 5] = [
+const TABLES: [&str; 6] = [
     "SpanItemV3",
+    "ExceptionItemV3",
     "NetworkFlowV1",
     "AuditLogV2",
     "RumSessionV1",
@@ -175,6 +176,37 @@ fn span_row(project: Uuid, service: Uuid, span: &Span<'_>, at: DateTime<Utc>) ->
     })
 }
 
+/// The proxies the project trusts, then the traces of the requests, cannot be read: no event is
+/// stored without them, and the next scan reads the same spans (#18860).
+async fn nothing_is_stored_half(
+    pool: &PgPool,
+    ch: &ClickHouseClient,
+    project: Uuid,
+    deps: &ExecutorDeps,
+) -> TestResult {
+    let stored = events_of(ch, project).await?;
+    let column = r#"ALTER TABLE "Project" RENAME COLUMN "#;
+    let renamed = |from: &str, to: &str| format!(r#"{column} "{from}" TO "{to}""#);
+    let proxies = "securityTrustedProxies";
+    sqlx::query(sqlx::AssertSqlSafe(renamed(proxies, "away")))
+        .execute(pool)
+        .await?;
+    let without_proxies = scan_telemetry_for_security_events(deps, BUDGET).await?;
+    sqlx::query(sqlx::AssertSqlSafe(renamed("away", proxies)))
+        .execute(pool)
+        .await?;
+    ch.execute("RENAME TABLE ExceptionItemV3 TO ExceptionItemV3Away")
+        .await?;
+    let without_traces = scan_telemetry_for_security_events(deps, BUDGET).await?;
+    ch.execute("RENAME TABLE ExceptionItemV3Away TO ExceptionItemV3")
+        .await?;
+    for scan in [without_proxies, without_traces] {
+        assert_eq!((scan.sources_failed, scan.events_found), (1, 0), "{scan:?}");
+    }
+    assert_eq!(events_of(ch, project).await?, stored);
+    Ok(())
+}
+
 #[tokio::test]
 async fn attacks_in_a_projects_traces_are_security_events_stored_once() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -275,6 +307,7 @@ async fn attacks_in_a_projects_traces_are_security_events_stored_once() -> TestR
     .await?;
 
     let deps = deps(&pool, &ch);
+    nothing_is_stored_half(&pool, &ch, project, &deps).await?;
     let summary = scan_telemetry_for_security_events(&deps, BUDGET).await?;
     assert_eq!(
         (
@@ -866,11 +899,7 @@ async fn trace_scan_follows_requests_resolves_vaults_names_scrub_rules_and_trust
 ) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mut tables = TABLES.to_vec();
-    tables.extend_from_slice(&[
-        "ExceptionItemV3",
-        "SecurityAddressVaultV1",
-        "SecurityUserVaultV1",
-    ]);
+    tables.extend_from_slice(&["SecurityAddressVaultV1", "SecurityUserVaultV1"]);
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
 
     clear_trusted_proxies_cache();
