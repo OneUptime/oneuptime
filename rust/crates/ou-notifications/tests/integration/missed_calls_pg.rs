@@ -29,6 +29,28 @@ const HOTLINE: &str = "+14155550102";
 const CALLER: &str = "+14155550999";
 const ALICE: &str = "+14155551001";
 
+/// Runs the job queued to tell of a missed call as the worker does, and answers how many it told.
+pub async fn run_by_worker(
+    worker: &ExecutorDeps,
+    queue: &str,
+    payload: Value,
+) -> Result<u64, BoxError> {
+    let (_, mut registry) = WorkerRuntime::default_in_memory_executors();
+    register_executors(&mut registry, worker);
+    let spec = *registry
+        .extra_jobs()
+        .iter()
+        .find(|spec| spec.name == TELL_OWNERS_OF_MISSED_CALL_JOB)
+        .ok_or("the worker knows the job")?;
+    assert_eq!(spec.queue.as_str(), queue);
+    let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, JobDeadline::none());
+    Ok(registry
+        .resolve(spec)
+        .execute(spec, &ctx)
+        .await?
+        .records_processed)
+}
+
 /// Acme's Support Hotline: a policy with a Twilio number, whose one rule rings Alice.
 struct Hotline {
     _db: TestPgDatabase,
@@ -295,21 +317,7 @@ impl Hotline {
         let [(queue, payload)] = jobs.as_slice() else {
             return Err(format!("one job tells of the call: {jobs:?}").into());
         };
-        let (_, mut registry) = WorkerRuntime::default_in_memory_executors();
-        register_executors(&mut registry, &self.worker);
-        let spec = *registry
-            .extra_jobs()
-            .iter()
-            .find(|spec| spec.name == TELL_OWNERS_OF_MISSED_CALL_JOB)
-            .ok_or("the worker knows the job")?;
-        assert_eq!(spec.queue.as_str(), queue);
-        let ctx =
-            WorkerJobContext::new(spec.name, spec.queue, payload.clone(), JobDeadline::none());
-        Ok(registry
-            .resolve(spec)
-            .execute(spec, &ctx)
-            .await?
-            .records_processed)
+        run_by_worker(&self.worker, queue, payload.clone()).await
     }
 
     /// The one email that left since this was last asked: whom it went to, its subject and its
