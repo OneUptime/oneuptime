@@ -196,6 +196,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
+        "rust/crates/ou-network-events/src/vendor_health_template.rs",
+        1,
+        "the patterns of the device templates, which the server brings along",
+    ),
+    (
         "rust/crates/ou-network-events/src/syslog/vendor.rs",
         2,
         "the patterns of the syslog catalog",

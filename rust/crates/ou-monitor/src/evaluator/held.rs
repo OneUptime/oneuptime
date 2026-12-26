@@ -830,7 +830,7 @@ impl PgMonitorEvaluator {
             return points;
         }
         match reader.write_monitor_metrics(&points).await {
-            Ok(_) => self.metric_list.enter(&points).await,
+            Ok(()) => self.metric_list.enter(&points).await,
             Err(err) => tracing::warn!(
                 monitor_id = %monitor_id,
                 point_count = points.len(),
