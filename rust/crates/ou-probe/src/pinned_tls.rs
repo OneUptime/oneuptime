@@ -7,7 +7,7 @@
 //! keep-alive connection management live in a single audited module.
 
 use crate::monitors::ssl::parse_x509_der;
-use crate::trusted_ca::TrustedCas;
+use crate::trusted_ca::{roots_with, TrustedCas};
 use bytes::Bytes;
 use chrono::SecondsFormat;
 use http::header::{HeaderName, HeaderValue};
@@ -15,14 +15,9 @@ use http::{Method, Request};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
-use parking_lot::Mutex;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
-use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
-};
+use ou_http_kit::connect_to_one_of;
+use ou_tls::{Check, Connector, Options, TlsStream};
+use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -34,7 +29,6 @@ use std::time::Duration;
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_rustls::TlsConnector;
 
 #[cfg(test)]
 #[path = "pinned_tls_coverage_tests.rs"]
@@ -118,7 +112,7 @@ impl PinPolicy {
     }
 }
 
-/// Certificate rejection detail captured during TLS verification.
+/// Why a peer's certificate is not accepted.
 #[derive(Debug, Clone)]
 pub enum CertRejection {
     /// No fingerprint pin was configured and WebPKI/CA verification failed (or cert was empty).
@@ -140,7 +134,7 @@ pub enum CertRejection {
 /// Scheme configuration for [`PinnedHttpClient`].
 #[derive(Clone)]
 pub enum TransportScheme {
-    /// Verified TLS 1.2+ with WebPKI + [`TrustedCas`] and optional SHA-256 pinning.
+    /// Verified TLS 1.2+ with the certificates the probe trusts and optional SHA-256 pinning.
     Https {
         /// WebPKI-only or explicit SHA-256 fingerprint pin list.
         pin_policy: PinPolicy,
@@ -177,11 +171,11 @@ pub struct PinnedHttpConfig {
     pub host: String,
     /// Target TCP port.
     pub port: u16,
-    /// SSRF-validated IP addresses to dial in order.
+    /// SSRF-validated IP addresses, of which the first that answers is taken.
     pub pinned_addresses: Vec<IpAddr>,
     /// HTTPS (verified/pinned) or plain HTTP mode.
     pub scheme: TransportScheme,
-    /// Per-address TCP/TLS connect timeout.
+    /// How long connecting may take, the TLS handshake included.
     pub connect_timeout: Duration,
     /// Default per-request deadline (may be overridden per [`PinnedHttpRequest`]).
     pub default_request_timeout: Duration,
@@ -648,95 +642,6 @@ pub fn judge_peer_certificate(
     }
 }
 
-struct PinnedTlsVerifier {
-    pin_policy: PinPolicy,
-    strict: Arc<WebPkiServerVerifier>,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-    observer: Option<CertificateObserver>,
-    verdict_error: Arc<Mutex<Option<CertRejection>>>,
-}
-
-impl fmt::Debug for PinnedTlsVerifier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PinnedTlsVerifier")
-            .field("pin_policy", &self.pin_policy)
-            .field("has_observer", &self.observer.is_some())
-            .finish()
-    }
-}
-
-impl ServerCertVerifier for PinnedTlsVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, RustlsError> {
-        let strict_res = self.strict.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        );
-        let (authorized, auth_err) = match &strict_res {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err.to_string())),
-        };
-        match judge_peer_certificate(
-            end_entity.as_ref(),
-            authorized,
-            auth_err.as_deref(),
-            &self.pin_policy,
-            self.observer.as_ref(),
-        ) {
-            Ok(()) => Ok(ServerCertVerified::assertion()),
-            Err(rejection) => {
-                *self.verdict_error.lock() = Some(rejection);
-                Err(RustlsError::General(
-                    "peer certificate rejected by probe pinned-TLS verifier".to_string(),
-                ))
-            }
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
 /// Verified HTTPS or plain HTTP/1.1 keep-alive client pinned to SSRF-validated IP addresses.
 pub struct PinnedHttpClient {
     config: PinnedHttpConfig,
@@ -749,12 +654,6 @@ impl fmt::Debug for PinnedHttpClient {
             .field("config", &self.config)
             .finish()
     }
-}
-
-struct TlsHandshakeContext {
-    connector: TlsConnector,
-    server_name: ServerName<'static>,
-    verdict_error: Arc<Mutex<Option<CertRejection>>>,
 }
 
 impl PinnedHttpClient {
@@ -799,66 +698,59 @@ impl PinnedHttpClient {
         res
     }
 
-    fn build_tls_connector(
+    /// What the TLS connections are made with. It takes any certificate:
+    /// [`judge_peer_certificate`] decides once the handshake is done, before anything is sent.
+    fn tls_connector(&self, trusted_cas: &TrustedCas) -> Result<Connector, PinnedHttpError> {
+        // No certificate can name such a host.
+        ServerName::try_from(self.config.host.as_str()).map_err(|error| self.tls_failed(&error))?;
+        let options = Options {
+            check: Check::Skipped,
+            alpn: vec![b"http/1.1".to_vec()],
+            ..Options::default()
+        };
+        Connector::new(&roots_with(trusted_cas.certificates()), options)
+            .map_err(|error| self.tls_failed(&error))
+    }
+
+    /// TLS over `tcp`, if the certificate shown is one to accept.
+    async fn secured(
         &self,
+        tcp: TcpStream,
+        connector: &Connector,
         pin_policy: &PinPolicy,
-        trusted_cas: &TrustedCas,
-        on_certificate: Option<&CertificateObserver>,
-    ) -> Result<TlsHandshakeContext, PinnedHttpError> {
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let mut root_store =
-            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        for cert in trusted_cas.certificates() {
-            let _ = root_store.add(cert.clone());
-        }
-        let strict = WebPkiServerVerifier::builder_with_provider(
-            Arc::new(root_store),
-            Arc::clone(&provider),
-        )
-        .build()
-        .map_err(|e| PinnedHttpError::TlsFailed {
-            host: self.config.host.clone(),
-            port: self.config.port,
-            detail: e.to_string(),
-        })?;
-
-        let verdict_error: Arc<Mutex<Option<CertRejection>>> = Arc::new(Mutex::new(None));
-        let verifier = Arc::new(PinnedTlsVerifier {
-            pin_policy: pin_policy.clone(),
-            strict,
-            provider: Arc::clone(&provider),
-            observer: on_certificate.cloned(),
-            verdict_error: Arc::clone(&verdict_error),
-        });
-        let mut tls_config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| PinnedHttpError::TlsFailed {
-                host: self.config.host.clone(),
-                port: self.config.port,
-                detail: e.to_string(),
-            })?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
-        tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = TlsConnector::from(Arc::new(tls_config));
-
-        let server_name = if let Ok(ip) = self.config.host.parse::<IpAddr>() {
-            ServerName::IpAddress(ip.into())
-        } else {
-            ServerName::try_from(self.config.host.clone()).map_err(|e| {
-                PinnedHttpError::TlsFailed {
+        observer: Option<&CertificateObserver>,
+    ) -> Result<TlsStream<TcpStream>, PinnedHttpError> {
+        let tls = connector
+            .connect(&self.config.host, tcp)
+            .await
+            .map_err(|error| match error.kind() {
+                ErrorKind::TimedOut => PinnedHttpError::ConnectTimedOut {
                     host: self.config.host.clone(),
                     port: self.config.port,
-                    detail: e.to_string(),
-                }
-            })?
-        };
-        Ok(TlsHandshakeContext {
-            connector,
-            server_name,
-            verdict_error,
-        })
+                    timeout: self.config.connect_timeout,
+                },
+                _ => self.tls_failed(&error),
+            })?;
+        let shown = tls.session().certificates();
+        // Node's `authorizationError` is the code.
+        let problem = (tls.problem()).map(|why| why.code().unwrap_or_else(|| why.to_string()));
+        judge_peer_certificate(
+            shown.first().map(Vec::as_slice).unwrap_or_default(),
+            problem.is_none(),
+            problem.as_deref(),
+            pin_policy,
+            observer,
+        )
+        .map_err(PinnedHttpError::CertificateRejected)?;
+        Ok(tls)
+    }
+
+    fn tls_failed(&self, error: &dyn fmt::Display) -> PinnedHttpError {
+        PinnedHttpError::TlsFailed {
+            host: self.config.host.clone(),
+            port: self.config.port,
+            detail: error.to_string(),
+        }
     }
 
     async fn open_sender(&self) -> Result<SendRequest<Full<Bytes>>, PinnedHttpError> {
@@ -867,80 +759,51 @@ impl PinnedHttpClient {
                 pin_policy,
                 trusted_cas,
                 on_certificate,
-            } => {
-                Some(self.build_tls_connector(pin_policy, trusted_cas, on_certificate.as_ref())?)
-            }
+            } => Some((
+                self.tls_connector(trusted_cas)?,
+                pin_policy,
+                on_certificate.as_ref(),
+            )),
             TransportScheme::PlainHttp => None,
         };
 
-        let mut last_error: Option<PinnedHttpError> = None;
-        for &ip in &self.config.pinned_addresses {
-            if let Some(ref tls) = tls_parts {
-                *tls.verdict_error.lock() = None;
-            }
-            let addr = SocketAddr::new(ip, self.config.port);
-            let connect_res = tokio::time::timeout(self.config.connect_timeout, async {
-                let tcp = TcpStream::connect(addr).await.map_err(|e| {
-                    classify_io_error(
-                        &self.config.host,
-                        self.config.port,
-                        self.config.connect_timeout,
-                        &e,
-                    )
-                })?;
-                let _ = tcp.set_nodelay(true);
-                match &tls_parts {
-                    Some(tls_ctx) => {
-                        let tls = tls_ctx
-                            .connector
-                            .connect(tls_ctx.server_name.clone(), tcp)
-                            .await
-                            .map_err(|e| {
-                                if let Some(rejection) = tls_ctx.verdict_error.lock().take() {
-                                    return PinnedHttpError::CertificateRejected(rejection);
-                                }
-                                if e.kind() == ErrorKind::TimedOut {
-                                    return PinnedHttpError::ConnectTimedOut {
-                                        host: self.config.host.clone(),
-                                        port: self.config.port,
-                                        timeout: self.config.connect_timeout,
-                                    };
-                                }
-                                PinnedHttpError::TlsFailed {
-                                    host: self.config.host.clone(),
-                                    port: self.config.port,
-                                    detail: e.to_string(),
-                                }
-                            })?;
-                        handshake_http1(tls, &self.config.host, self.config.port).await
-                    }
-                    None => handshake_http1(tcp, &self.config.host, self.config.port).await,
-                }
-            })
-            .await;
-
-            match connect_res {
-                Ok(Ok(sender)) => return Ok(sender),
-                Ok(Err(err @ PinnedHttpError::CertificateRejected(_))) => return Err(err),
-                Ok(Err(err)) => last_error = Some(err),
-                Err(_) => {
-                    last_error = Some(PinnedHttpError::ConnectTimedOut {
-                        host: self.config.host.clone(),
-                        port: self.config.port,
-                        timeout: self.config.connect_timeout,
-                    });
-                }
-            }
-        }
-
-        Err(
-            last_error.unwrap_or_else(|| PinnedHttpError::ConnectionFailed {
+        let addresses: Vec<SocketAddr> = (self.config.pinned_addresses.iter())
+            .map(|&ip| SocketAddr::new(ip, self.config.port))
+            .collect();
+        if addresses.is_empty() {
+            return Err(PinnedHttpError::ConnectionFailed {
                 code: "EADDRNOTAVAIL",
                 host: self.config.host.clone(),
                 port: self.config.port,
                 detail: format!("{} has no address to connect to.", self.config.host),
-            }),
-        )
+            });
+        }
+        tokio::time::timeout(self.config.connect_timeout, async {
+            let tcp = connect_to_one_of(&addresses).await.map_err(|e| {
+                classify_io_error(
+                    &self.config.host,
+                    self.config.port,
+                    self.config.connect_timeout,
+                    &e,
+                )
+            })?;
+            let _ = tcp.set_nodelay(true);
+            match &tls_parts {
+                Some((connector, pin_policy, observer)) => {
+                    let tls = self.secured(tcp, connector, pin_policy, *observer).await?;
+                    handshake_http1(tls, &self.config.host, self.config.port).await
+                }
+                None => handshake_http1(tcp, &self.config.host, self.config.port).await,
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(PinnedHttpError::ConnectTimedOut {
+                host: self.config.host.clone(),
+                port: self.config.port,
+                timeout: self.config.connect_timeout,
+            })
+        })
     }
 
     fn host_header(&self) -> String {
@@ -1173,9 +1036,13 @@ mod tests {
     use axum::Router;
     use hyper::server::conn::http1 as hyper_http1;
     use hyper::service::service_fn;
-    use rustls::pki_types::PrivateKeyDer;
+    use ou_http_kit::testing::SilentAddress;
+    use parking_lot::Mutex;
+    use rustls::crypto::aws_lc_rs;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::AsyncWriteExt;
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
     use tower::ServiceExt as _;
@@ -1449,6 +1316,41 @@ mod tests {
         assert_eq!(r3.body, "small-ok");
 
         server_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_next_address_is_asked_when_one_does_not_answer() -> TestResult {
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let port = server.local_addr()?.port();
+        let silent = SilentAddress::on(port).await?;
+        let answering = tokio::spawn(async move {
+            let (mut asked, _) = server.accept().await?;
+            let _ = asked.read(&mut [0u8; 1024]).await?;
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+            asked.write_all(answer).await
+        });
+        let connect_timeout = Duration::from_secs(5);
+        let client = PinnedHttpClient::new(PinnedHttpConfig {
+            host: "vcenter.example.com".to_string(),
+            port,
+            pinned_addresses: vec![silent.address().ip(), IpAddr::from([127, 0, 0, 1])],
+            scheme: TransportScheme::PlainHttp,
+            connect_timeout,
+            default_request_timeout: Duration::from_secs(5),
+            max_response_bytes: 1024,
+            send_accept_encoding_identity: false,
+            send_connection_keep_alive: false,
+        });
+        let started = Instant::now();
+        let answer = client.send(&get_req("/sdk")).await;
+        assert_eq!(answer.map_err(|e| format!("{e:?}"))?.body, "ok");
+        assert!(
+            started.elapsed() < connect_timeout,
+            "{:?}",
+            started.elapsed()
+        );
+        answering.await??;
         Ok(())
     }
 

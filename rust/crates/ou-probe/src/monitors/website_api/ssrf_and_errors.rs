@@ -1262,19 +1262,30 @@ pub(super) fn classify_error_text(raw: &str, is_timeout: bool) -> AttemptFailure
     }
 }
 
-/// Why a request to `host` failed with `err`, given what is wrong with the server's certificate, if
-/// that is known.
+/// Whether `err` is about the OCSP response the server was asked for.
+pub(super) fn is_of_unreadable_ocsp(err: &reqwest::Error) -> bool {
+    causes(err).any(|cause| cause.downcast_ref() == Some(&TlsError::UnreadableOcsp))
+}
+
+/// Why a request to `host` failed with `err`.
 pub(super) fn classify_reqwest_error(
     err: &reqwest::Error,
     host: &str,
     is_ipv6_dest: bool,
     timeout: Duration,
-    fault: Option<CertificateFault>,
 ) -> AttemptFailure {
-    if let Some(fault) = fault {
-        return classify_certificate_fault(fault);
+    // Of a site with several addresses the most telling one decides, and each is named.
+    let of_a_site = |none: &&NotConnected| !none.is_of_the_proxy();
+    let none_connected = causes(err).find_map(NotConnected::inside);
+    if let Some(none_connected) = none_connected.filter(of_a_site) {
+        if let Some(one) = most_telling(none_connected.unreached()) {
+            let failure = classify_io_error(&one.error, host, one.address.is_ipv6(), None);
+            return AttemptFailure {
+                raw_error_message: Some(unanswered_reason(err, &[]).to_string()),
+                ..failure
+            };
+        }
     }
-
     if err.is_timeout() {
         let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(0);
         return AttemptFailure {
@@ -1288,11 +1299,21 @@ pub(super) fn classify_reqwest_error(
         };
     }
 
-    match reasons_of(err).find_map(said_by_tls) {
-        Some(RustlsError::InvalidCertificate(why)) => {
-            return classify_certificate_fault(CertificateFault::of(why, host, None, &[]));
-        }
+    let hung_up = |words: &str| AttemptFailure {
+        phase: RequestFailedPhase::TcpConnection,
+        error_code: Some("ECONNRESET".to_string()),
+        failure_cause: words.to_string(),
+        error_description: DESC_CONNECTION_RESET.to_string(),
+        raw_error_message: Some(words.to_string()),
+        is_timeout: false,
+        refusal: None,
+    };
+    match causes(err).find_map(|cause| cause.downcast_ref::<TlsError>()) {
+        Some(TlsError::Closed) => return hung_up(CLOSED_IN_HANDSHAKE),
         Some(error) => {
+            if let Some(fault) = CertificateFault::of(error) {
+                return classify_certificate_fault(fault);
+            }
             return AttemptFailure {
                 phase: RequestFailedPhase::TlsHandshake,
                 error_code: Some("TLS_ERROR".to_string()),
@@ -1305,17 +1326,9 @@ pub(super) fn classify_reqwest_error(
         }
         None => {}
     }
-    let hung_up = |words: &str| AttemptFailure {
-        phase: RequestFailedPhase::TcpConnection,
-        error_code: Some("ECONNRESET".to_string()),
-        failure_cause: words.to_string(),
-        error_description: DESC_CONNECTION_RESET.to_string(),
-        raw_error_message: Some(words.to_string()),
-        is_timeout: false,
-        refusal: None,
-    };
-    if let Some(error) = reasons_of(err).find_map(|reason| reason.downcast_ref()) {
-        let error = first_given(error);
+    let told = causes(err).filter_map(|cause| cause.downcast_ref::<std::io::Error>());
+    // The innermost is what the connection said.
+    if let Some(error) = told.last() {
         if err.is_connect() && error.kind() == std::io::ErrorKind::UnexpectedEof {
             return hung_up(CLOSED_IN_HANDSHAKE);
         }

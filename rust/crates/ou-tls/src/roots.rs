@@ -5,10 +5,14 @@ use crate::level;
 use crate::limits::{self, Limits};
 use openssl::ssl::SslContext;
 use openssl::x509::X509;
+use std::cmp::Ordering;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
+
+/// What [`Roots::of_process`] gives, once it was asked for.
+static PROCESS: OnceLock<Roots> = OnceLock::new();
 
 /// The certificates a client trusts: authorities, or servers' own. They are read once; clones,
 /// and all connections made with them, share what was read.
@@ -55,20 +59,37 @@ impl Roots {
     /// the file `NODE_EXTRA_CA_CERTS` names. The file is read once, when the first client asks,
     /// as Node read it once when it started. Node's warning about it is logged then.
     pub fn of_process() -> Self {
-        static PROCESS: OnceLock<Roots> = OnceLock::new();
         PROCESS
             .get_or_init(|| {
-                let file = std::env::var_os("NODE_EXTRA_CA_CERTS").filter(|file| !file.is_empty());
-                let Some(file) = file.map(PathBuf::from) else {
-                    return Self::public();
-                };
-                let (roots, warning) = Self::public().with_file(&file);
+                let (roots, warning) = Self::public().with_nodes_extra();
                 if let Some(warning) = warning {
                     tracing::warn!("{warning}");
                 }
                 roots
             })
             .clone()
+    }
+
+    /// Has [`Roots::of_process`] hold what this machine trusts as well, as Node did with
+    /// `--use-openssl-ca`: the certificates of the file `SSL_CERT_FILE` and of the folders
+    /// `SSL_CERT_DIR` name, or else the system's own. For the start of a program: once a client
+    /// has asked for the process's roots, they stay as they are. What is wrong with the file
+    /// `NODE_EXTRA_CA_CERTS` names is the program's to say.
+    pub fn trust_the_systems() {
+        PROCESS.get_or_init(|| {
+            let found = rustls_native_certs::load_native_certs().certs;
+            let found = read_der(found.iter().map(AsRef::as_ref));
+            Self::public().and_new(found).with_nodes_extra().0
+        });
+    }
+
+    /// These and the certificates of the file `NODE_EXTRA_CA_CERTS` names, if it is set, and
+    /// what was wrong with the file.
+    fn with_nodes_extra(&self) -> (Self, Option<String>) {
+        match std::env::var_os("NODE_EXTRA_CA_CERTS").filter(|file| !file.is_empty()) {
+            Some(file) => self.with_file(Path::new(&file)),
+            None => (self.clone(), None),
+        }
     }
 
     /// The certificates of `pem` alone, up to the first OpenSSL cannot read, as Node reads its
@@ -117,19 +138,44 @@ impl Roots {
         Arc::clone(&self.limited)
     }
 
+    /// Those with the name that the certificate `der` gives as its issuer's, each as DER.
+    pub fn issuers_of(&self, der: &[u8]) -> Vec<Vec<u8>> {
+        let Ok(certificate) = X509::from_der(der) else {
+            return Vec::new();
+        };
+        let issuer = certificate.issuer_name();
+        self.certificates
+            .iter()
+            .filter(|known| (known.subject_name().try_cmp(issuer)).is_ok_and(Ordering::is_eq))
+            .filter_map(|known| known.to_der().ok())
+            .collect()
+    }
+
     /// These and `more`, which are trusted for every name, whatever these are trusted for.
+    /// Without a new one among them, what the connections share stays theirs too.
     fn and(&self, more: Vec<X509>) -> Self {
-        if more.is_empty() {
-            return self.clone();
-        }
         let limited = (self.limited.iter())
             .filter(|(root, _)| !more.contains(root))
             .cloned()
             .collect();
-        Self {
-            limited,
-            ..Self::of(self.certificates.iter().cloned().chain(more).collect())
+        let mut all = self.certificates.to_vec();
+        for certificate in more {
+            if !all.contains(&certificate) {
+                all.push(certificate);
+            }
         }
+        let roots = match all.len() == self.certificates.len() {
+            true => self.clone(),
+            false => Self::of(all),
+        };
+        Self { limited, ..roots }
+    }
+
+    /// These and the new ones of `more`: a system's list has public authorities too, and does
+    /// not tell that one is trusted for some names alone.
+    fn and_new(&self, mut more: Vec<X509>) -> Self {
+        more.retain(|certificate| !self.certificates.contains(certificate));
+        self.and(more)
     }
 
     /// What all connections that trust these share. It is made for the first of them. Those
@@ -241,7 +287,26 @@ mod tests {
     use crate::testing::{Certificate, Server, Speaks, TestError, Wanted, HOST};
     use crate::{Connector, Options};
     use openssl::x509::X509;
+    use std::sync::Arc;
     use tokio::net::TcpStream;
+
+    /// Whoever adds what is trusted already shares the connections' settings, which take time
+    /// and memory to make.
+    #[test]
+    fn what_is_trusted_already_is_not_added_again() -> Result<(), TestError> {
+        let own = Certificate::self_signed(Wanted::authority("House Root"))?.der()?;
+        let roots = Roots::public().with_der([own.as_slice()]);
+        let known = roots.der();
+        let same = roots.with_der([own.as_slice()]);
+        assert!(Arc::ptr_eq(&roots.context, &same.context));
+        let same = roots.with_der(known.iter().map(Vec::as_slice));
+        assert!(Arc::ptr_eq(&roots.context, &same.context));
+        assert_eq!(
+            roots.certificates.len(),
+            Roots::public().certificates.len() + 1
+        );
+        Ok(())
+    }
 
     #[test]
     fn every_public_authority_is_read() {
@@ -271,6 +336,8 @@ mod tests {
         for (roots, expected) in [
             (limited.clone(), "permitted subtree violation"),
             (limited.and(read(&another)?), "permitted subtree violation"),
+            // The system's list has it too.
+            (limited.and_new(root.clone()), "permitted subtree violation"),
             // Somebody names it as an authority to trust.
             (limited.and(root), ""),
         ] {

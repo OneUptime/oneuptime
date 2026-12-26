@@ -7,8 +7,7 @@
 //!   + live TCP WHOIS / HTTP RDAP client.
 
 use crate::monitors::network::{
-    connect_in_order, connection_order, describe_attempts, wildcard_bind_addr, HostResolver,
-    SystemResolver, CONNECT_ATTEMPT_TIMEOUT,
+    describe_attempts, wildcard_bind_addr, HostResolver, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
@@ -27,7 +26,7 @@ use crate::wire::{
 };
 use bytes::Bytes;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{connect_in_turn, in_nodes_order, SsrfPolicy};
 use parking_lot::Mutex;
 use rand::Rng;
 use reqwest::Client;

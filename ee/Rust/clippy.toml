@@ -1,2 +1,7 @@
 # Keep production functions <= 300 lines (#14410), matching rust/clippy.toml.
 too-many-lines-threshold = 300
+# It is shared out among all addresses a client is given, so each would have a part of it alone
+# (#17559), matching rust/clippy.toml.
+disallowed-methods = [
+  { path = "reqwest::ClientBuilder::connect_timeout", reason = "use ou_http_kit::connecting_within", allow-invalid = true },
+]

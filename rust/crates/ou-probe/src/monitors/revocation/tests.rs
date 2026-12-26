@@ -271,7 +271,7 @@ fn read(pki: &TestPki, name: &str) -> TestResult<(CertificateInfo, Issuer)> {
     let der = pki.certificate(name)?;
     let certificate = CertificateInfo::parse(&der)?;
     let issuer =
-        Issuer::of(&certificate, &der, &[pki.certificate("int")?], &[], &[]).ok_or("no issuer")?;
+        Issuer::of(&certificate, &der, &[pki.certificate("int")?], &[]).ok_or("no issuer")?;
     Ok((certificate, issuer))
 }
 
@@ -340,29 +340,21 @@ fn the_issuer_is_the_certificate_whose_key_signed_this_one() -> TestResult {
 
     // Sent out of order, or beside another authority of the same name.
     let sent = [root.clone(), stranger.clone(), int.clone()];
-    let issuer = Issuer::of(&good, &der, &sent, &[], &[]);
+    let issuer = Issuer::of(&good, &der, &sent, &[]);
     assert_eq!(key_of(issuer), Some(int_key.clone()));
     // Not sent, but trusted.
-    let trusted = [CertificateDer::from(int.clone())];
-    let issuer = Issuer::of(&good, &der, &[], &trusted, &[]);
-    assert_eq!(key_of(issuer), Some(int_key.clone()));
-    // As one of the public authorities, of which only the name and the key are kept.
-    let trusted = CertificateDer::from(int.clone());
-    let anchor = rustls::RootCertStore::empty();
-    let mut anchors = anchor;
-    anchors.add(trusted)?;
-    let issuer = Issuer::of(&good, &der, &[], &[], &anchors.roots);
+    let issuer = Issuer::of(&good, &der, &[], std::slice::from_ref(&int));
     assert_eq!(key_of(issuer), Some(int_key));
 
     // Only another authority of its name.
     let stranger_key = CertificateInfo::parse(&stranger)?.public_key;
-    let issuer = Issuer::of(&good, &der, std::slice::from_ref(&stranger), &[], &[]);
+    let issuer = Issuer::of(&good, &der, std::slice::from_ref(&stranger), &[]);
     assert_eq!(key_of(issuer), Some(stranger_key));
     // None, and none but itself.
-    assert_eq!(Issuer::of(&good, &der, &[], &[], &[]), None);
+    assert_eq!(Issuer::of(&good, &der, &[], &[]), None);
     let root_info = CertificateInfo::parse(&root)?;
-    let itself = [CertificateDer::from(root.clone())];
-    assert_eq!(Issuer::of(&root_info, &root, &[], &itself, &[]), None);
+    let itself = std::slice::from_ref(&root);
+    assert_eq!(Issuer::of(&root_info, &root, &[], itself), None);
     Ok(())
 }
 
@@ -536,7 +528,7 @@ fn a_crl_is_the_issuers_only_published_and_signed_by_it() -> TestResult {
     let int = pki.certificate("int")?;
     let certificate = CertificateInfo::parse(&int)?;
     let root =
-        Issuer::of(&certificate, &int, &[pki.certificate("root")?], &[], &[]).ok_or("no issuer")?;
+        Issuer::of(&certificate, &int, &[pki.certificate("root")?], &[]).ok_or("no issuer")?;
     assert_eq!(
         crl::verify(&der, &certificate, &root).map(|_| ()),
         Err("was published by another issuer than the certificate's".to_string())

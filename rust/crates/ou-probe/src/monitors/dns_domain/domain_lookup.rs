@@ -1311,8 +1311,8 @@ pub(super) async fn query_whois_raw(
     timeout: Duration,
 ) -> Result<String, DomainLookupFailure> {
     let deadline = tokio::time::Instant::now() + timeout;
-    let attempt_timeout = CONNECT_ATTEMPT_TIMEOUT.min(timeout);
-    let mut stream = tokio::time::timeout_at(deadline, connect_in_order(servers, attempt_timeout))
+    let connecting = connect_in_turn(servers, Some(deadline));
+    let mut stream = tokio::time::timeout_at(deadline, connecting)
         .await
         .map_err(|_| {
             let label = match servers {
@@ -1463,11 +1463,7 @@ pub(super) async fn resolve_whois_server_with_resolver(
     .await
     {
         TargetHostCheck::Allowed(ips) => {
-            let addrs: Vec<SocketAddr> = ips
-                .into_iter()
-                .map(|ip| SocketAddr::new(ip, port))
-                .collect();
-            let ordered = connection_order(&addrs);
+            let ordered = in_nodes_order(ips.into_iter().map(|ip| SocketAddr::new(ip, port)));
             if ordered.is_empty() {
                 return Err(DomainLookupFailure {
                     message: format!("WHOIS DNS lookup for {trimmed} returned no addresses"),

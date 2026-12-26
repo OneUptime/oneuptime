@@ -4,6 +4,7 @@ use crate::{reach, serving, TestResult};
 use ou_tls::testing::{Certificate, Speaks, TestError, Wanted, HOST};
 use ou_tls::{Connector, Options, Roots};
 use std::io::Write;
+use std::path::PathBuf;
 
 const TAKEN: &str = "TLS_AES_256_GCM_SHA384";
 
@@ -73,5 +74,54 @@ async fn a_process_trusts_its_extra_certificates() -> TestResult {
         child.status.success() && said.contains("1 passed"),
         "{said}"
     );
+    Ok(())
+}
+
+/// A program that says so trusts what its machine trusts, beside the public authorities and
+/// those of `NODE_EXTRA_CA_CERTS`. As above, the test runs itself again with both set.
+#[tokio::test]
+async fn a_program_can_trust_what_its_machine_trusts() -> TestResult {
+    const VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"];
+    if let Some(folder) = std::env::var_os(CHILD).map(PathBuf::from) {
+        Roots::trust_the_systems();
+        for variable in VARIABLES {
+            let read = Certificate::from_pem(&std::fs::read(folder.join(variable))?)?;
+            assert!(is_taken(&read, &Roots::of_process()).await?, "{variable}");
+        }
+        assert!(Roots::of_process().der().len() >= Roots::public().der().len() + 2);
+        return Ok(());
+    }
+    let folder = tempfile::tempdir()?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child.args([
+        "roots::a_program_can_trust_what_its_machine_trusts",
+        "--exact",
+    ]);
+    child.env(CHILD, folder.path());
+    for variable in VARIABLES {
+        let own = Certificate::self_signed(Wanted::authority(variable))?;
+        let file = folder.path().join(variable);
+        std::fs::write(&file, format!("{}{}", own.pem()?, own.key_pem()?))?;
+        child.env(variable, file);
+    }
+    let child = child.output()?;
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_certificate_s_issuers_are_found_by_their_name() -> TestResult {
+    let authority = |name| Certificate::self_signed(Wanted::authority(name));
+    let (one, other, same_name) = (authority("One")?, authority("Other")?, authority("One")?);
+    let known = [one.der()?, other.der()?, same_name.der()?];
+    let roots = Roots::of_der(known.iter().map(Vec::as_slice));
+    let certificate = one.sign(Wanted::default())?.der()?;
+    let [one, _, same_name] = known;
+    assert_eq!(roots.issuers_of(&certificate), [one, same_name]);
+    assert!(roots.issuers_of(b"no certificate").is_empty());
     Ok(())
 }

@@ -15,7 +15,9 @@ use crate::wire::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
+use ou_http_kit::{
+    classify_ip, connect_in_turn, in_nodes_order, AddressTier, SsrfPolicy, Unreached,
+};
 use rand::Rng;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -90,91 +92,15 @@ pub(crate) fn wildcard_bind_addr(peer: SocketAddr) -> SocketAddr {
     }
 }
 
-/// How long Node's `net.connect` gives each of a name's addresses but the last before it
-/// moves on to the next: `net.getDefaultAutoSelectFamilyAttemptTimeout()` on Node 26, which
-/// the TS probe ran on (`node:26-bookworm-slim`).
-pub(crate) const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// The order Node's `net.connect` tries a name's addresses in (`lookupAndConnectMultiple`,
-/// automatic family selection): each address once, the two families taking turns, starting
-/// with the family of the resolver's first answer.
-pub(crate) fn connection_order(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
-    let Some(first) = addrs.first() else {
-        return Vec::new();
-    };
-    let mut first_family: Vec<SocketAddr> = Vec::new();
-    let mut other_family: Vec<SocketAddr> = Vec::new();
-    for addr in addrs {
-        let family = if addr.is_ipv4() == first.is_ipv4() {
-            &mut first_family
-        } else {
-            &mut other_family
-        };
-        if !family.iter().any(|seen| seen.ip() == addr.ip()) {
-            family.push(*addr);
-        }
-    }
-    let mut order = Vec::with_capacity(first_family.len() + other_family.len());
-    let mut others = other_family.into_iter();
-    for addr in first_family {
-        order.push(addr);
-        order.extend(others.next());
-    }
-    order.extend(others);
-    order
-}
-
-/// An address a connect tried, and why it did not connect.
-#[derive(Debug)]
-pub(crate) struct ConnectAttemptError {
-    /// The address tried.
-    pub(crate) addr: SocketAddr,
-    /// Why it did not connect (`TimedOut` when its attempt's time ran out).
-    pub(crate) error: std::io::Error,
-}
-
-/// Connects to the first of `addrs` (in [`connection_order`]) that accepts, as Node's
-/// `net.connect` does (`internalConnectMultiple`): a lone address gets a plain connect; of
-/// several, each but the last gets `attempt_timeout`, and a refusal or any other error moves
-/// straight on to the next address. The caller bounds the whole connect.
-pub(crate) async fn connect_in_order(
-    addrs: &[SocketAddr],
-    attempt_timeout: Duration,
-) -> Result<TcpStream, Vec<ConnectAttemptError>> {
-    let mut errors = Vec::new();
-    for (index, &addr) in addrs.iter().enumerate() {
-        let attempt = TcpStream::connect(addr);
-        let result = if index + 1 < addrs.len() {
-            tokio::time::timeout(attempt_timeout, attempt)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!("no answer within {} ms", attempt_timeout.as_millis()),
-                    ))
-                })
-        } else {
-            attempt.await
-        };
-        match result {
-            Ok(stream) => return Ok(stream),
-            Err(error) => errors.push(ConnectAttemptError { addr, error }),
-        }
-    }
-    Err(errors)
-}
-
 /// Each failed attempt as Node says it (`connect ECONNREFUSED 192.0.2.7:443`), in the order they
 /// were made.
-pub(crate) fn describe_attempts(errors: &[ConnectAttemptError]) -> String {
+pub(crate) fn describe_attempts(errors: &[Unreached]) -> String {
     errors
         .iter()
-        .map(
-            |ConnectAttemptError { addr, error }| match io_error_code(error) {
-                Some(code) if !code.starts_with("OS_") => format!("connect {code} {addr}"),
-                _ => format!("connect {addr}: {error}"),
-            },
-        )
+        .map(|Unreached { address, error }| match io_error_code(error) {
+            Some(code) if !code.starts_with("OS_") => format!("connect {code} {address}"),
+            _ => format!("connect {address}: {error}"),
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -189,7 +115,7 @@ pub(crate) enum HostConnectError {
     /// The lookup did not finish before the deadline.
     LookupTimedOut,
     /// Every address failed, in the order tried.
-    Refused(Vec<ConnectAttemptError>),
+    Refused(Vec<Unreached>),
     /// The deadline passed while connecting; `addrs` are the addresses there were to try.
     TimedOut { addrs: Vec<SocketAddr> },
 }
@@ -198,11 +124,11 @@ impl HostConnectError {
     /// The addresses of a host that did not answer at all; none when something else went wrong.
     fn unanswered(&self) -> Vec<IpAddr> {
         let went_silent =
-            |attempt: &ConnectAttemptError| attempt.error.kind() == std::io::ErrorKind::TimedOut;
+            |attempt: &Unreached| attempt.error.kind() == std::io::ErrorKind::TimedOut;
         match self {
             Self::TimedOut { addrs } => addrs.iter().map(SocketAddr::ip).collect(),
             Self::Refused(errors) if errors.iter().all(went_silent) => {
-                errors.iter().map(|attempt| attempt.addr.ip()).collect()
+                errors.iter().map(|attempt| attempt.address.ip()).collect()
             }
             _ => Vec::new(),
         }
@@ -342,7 +268,7 @@ const PORT_NO_IPV6_ROUTE: &str = "There was no IPv6 route for the TCP connection
 /// `None` when an address failed otherwise.
 pub(crate) fn probe_side_failure(
     host: &str,
-    errors: &[ConnectAttemptError],
+    errors: &[Unreached],
 ) -> Option<(String, &'static str)> {
     let kinds = errors
         .iter()
@@ -354,9 +280,9 @@ pub(crate) fn probe_side_failure(
         .position(|kind| *kind == ProbeSideKind::NetworkUnreachable)
         .unwrap_or(0);
     let (kind, attempt) = (kinds.get(least_certain)?, errors.get(least_certain)?);
-    let is_ipv6 = attempt.addr.is_ipv6();
-    let is_one_family = errors.iter().all(|other| other.addr.is_ipv6() == is_ipv6);
-    let addr = is_one_family.then_some(attempt.addr);
+    let is_ipv6 = attempt.address.is_ipv6();
+    let is_one_family = (errors.iter()).all(|other| other.address.is_ipv6() == is_ipv6);
+    let addr = is_one_family.then_some(attempt.address);
     let sentence = describe_probe_network_failure(host, &attempt.error, addr, true)?;
     let meaning = match (kind, is_one_family && is_ipv6) {
         (ProbeSideKind::NoSourceAddress, true) => PORT_PROBE_COULD_NOT_CONNECT_IPV6,
@@ -387,7 +313,7 @@ pub(crate) async fn addresses_of(
             }
         }
     };
-    let order = connection_order(&addrs);
+    let order = in_nodes_order(addrs);
     if order.is_empty() {
         return Err(HostConnectError::NoAddresses);
     }
@@ -404,8 +330,8 @@ pub(crate) async fn connect_host(
 ) -> Result<HostConnection, HostConnectError> {
     let (order, resolved_at) = addresses_of(resolver, host, port, deadline).await?;
     let first_attempt_at = Instant::now();
-    match tokio::time::timeout_at(deadline, connect_in_order(&order, CONNECT_ATTEMPT_TIMEOUT)).await
-    {
+    let connecting = connect_in_turn(&order, Some(deadline));
+    match tokio::time::timeout_at(deadline, connecting).await {
         Ok(Ok(stream)) => Ok(HostConnection {
             stream,
             resolved_at,
@@ -1658,8 +1584,8 @@ pub fn parse_traceroute_output(
 mod tests {
     use super::*;
     use crate::test_support::{
-        hanging_script_fifo, joined, read_until_script_exits, saturated_listener, write_script,
-        FakeResolver, HANGING_SCRIPT,
+        hanging_script_fifo, joined, read_until_script_exits, saturated_listener,
+        saturated_listener_on, write_script, FakeResolver, HANGING_SCRIPT,
     };
     use tokio::net::TcpListener;
 
@@ -1716,41 +1642,6 @@ mod tests {
     async fn closed_port(ip: IpAddr) -> std::io::Result<u16> {
         let listener = TcpListener::bind(SocketAddr::new(ip, 0)).await?;
         Ok(listener.local_addr()?.port())
-    }
-
-    #[test]
-    fn connection_order_alternates_families_from_the_first_answer() -> TestResult {
-        let parsed: Result<Vec<SocketAddr>, _> = [
-            "[2001:db8::1]:443",
-            "[2001:db8::2]:443",
-            "192.0.2.1:443",
-            "192.0.2.1:443",
-            "[2001:db8::1]:443",
-            "192.0.2.2:443",
-            "192.0.2.3:443",
-        ]
-        .iter()
-        .map(|addr| addr.parse())
-        .collect();
-        let addrs = parsed?;
-        let order: Vec<String> = connection_order(&addrs)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        // Node: each address once, families taking turns, IPv6 first because it came first.
-        assert_eq!(
-            order,
-            [
-                "[2001:db8::1]:443",
-                "192.0.2.1:443",
-                "[2001:db8::2]:443",
-                "192.0.2.2:443",
-                "192.0.2.3:443"
-            ]
-        );
-        assert_eq!(connection_order(&addrs[2..4]), vec![addrs[2]]);
-        assert!(connection_order(&[]).is_empty());
-        Ok(())
     }
 
     #[tokio::test]
@@ -2130,22 +2021,35 @@ mod tests {
 
     #[tokio::test]
     async fn a_name_whose_addresses_all_hang_times_out_naming_the_host() -> TestResult {
-        let (silent, _queued) = saturated_listener().await?;
-        let port = silent.local_addr()?.port();
-        let res = check_port_with(
-            &FakeResolver::answering(&[LOOPBACK, "127.0.0.2".parse()?]),
-            "db.internal",
-            port,
-            Duration::from_millis(200),
-            0,
-            SLOW_CONNECT_RETRY_AFTER,
-        )
-        .await;
-        assert!(res.is_timeout);
-        assert_eq!(
-            res.failure_cause,
-            format!("TCP connect to db.internal:{port} timed out")
-        );
+        let of_db = FakeResolver::answering(&[LOOPBACK, "127.0.0.2".parse()?]);
+        // Both hang where the listener has all of this machine's addresses. Where it has the
+        // first alone, the second refuses, and each is told with its own reason.
+        for (address, cause) in [
+            (
+                Ipv4Addr::UNSPECIFIED,
+                "TCP connect to db.internal:{port} timed out",
+            ),
+            (
+                Ipv4Addr::LOCALHOST,
+                "Error: connect ETIMEDOUT 127.0.0.1:{port}; connect ECONNREFUSED 127.0.0.2:{port}",
+            ),
+        ] {
+            let (silent, _queued) = saturated_listener_on(address).await?;
+            let port = silent.local_addr()?.port();
+            let time = Duration::from_millis(200);
+            let res = check_port_with(
+                &of_db,
+                "db.internal",
+                port,
+                time,
+                0,
+                SLOW_CONNECT_RETRY_AFTER,
+            );
+            let res = res.await;
+            assert!(res.is_timeout);
+            let cause = cause.replace("{port}", &port.to_string());
+            assert_eq!(res.failure_cause, cause);
+        }
         Ok(())
     }
 
@@ -2916,12 +2820,12 @@ mod tests {
             "ex.com",
             443,
             HostConnectError::Refused(vec![
-                ConnectAttemptError {
-                    addr: v6_addr,
+                Unreached {
+                    address: v6_addr,
                     error: std::io::Error::new(std::io::ErrorKind::NetworkUnreachable, "no route"),
                 },
-                ConnectAttemptError {
-                    addr: v6_addr,
+                Unreached {
+                    address: v6_addr,
                     error: std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no addr"),
                 },
             ]),
