@@ -69,8 +69,8 @@ use crate::network_parity::{
 use crate::openstack_notice_writer::decide as decide_openstack_notices;
 use crate::openstack_notices::{NoticeAddress, NoticeChannel};
 use crate::openstack_reach::{
-    blast_radius as openstack_blast_radius, maintenance_reach as openstack_maintenance_reach,
-    ReachPart,
+    blast_radius as openstack_blast_radius, events_covering_host,
+    maintenance_reach as openstack_maintenance_reach, ReachPart,
 };
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
 use crate::state::{ConnectionTestContext, CoreDomainState, NetworkDiscoveryImportRecord};

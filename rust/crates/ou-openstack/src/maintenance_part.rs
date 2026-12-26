@@ -6,6 +6,7 @@
 //! (`openStackParts`), because an inventory row is dropped when a part stops being reported: the
 //! work planned on a host has to outlive the row.
 
+use crate::health_rules::short_host_name;
 use ou_kubernetes::js_builtins::trim;
 use serde::Serialize;
 use serde_json::Value;
@@ -78,9 +79,35 @@ pub fn read_maintenance_parts(value: Option<&Value>) -> Vec<MaintenancePart> {
     parts
 }
 
+/// The machine a host's name means (`getOpenStackMachineOfHost`), in lower case. A hypervisor is
+/// named in full and a service by the short name, and a `cinder-volume` is `host@backend`. An
+/// address is a name of its own.
+pub fn machine_of_host(name: &str) -> String {
+    let host = trim(name);
+    let machine = match host.split_once('@') {
+        Some((machine, _)) if !machine.is_empty() => machine,
+        _ => host,
+    };
+    short_host_name(Some(machine)).to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_is_known_by_its_short_name_or_its_whole_address() {
+        for (name, machine) in [
+            ("compute-01", "compute-01"),
+            (" Compute-01.example.internal ", "compute-01"),
+            ("compute-01.example.internal@ceph#volumes", "compute-01"),
+            ("192.0.2.7", "192.0.2.7"),
+            ("2001:db8::7", "2001:db8::7"),
+            ("", ""),
+        ] {
+            assert_eq!(machine_of_host(name), machine, "{name}");
+        }
+    }
 
     #[test]
     fn maintenance_part_kind_as_str_matches_stored_names() {

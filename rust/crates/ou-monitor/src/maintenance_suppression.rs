@@ -26,7 +26,7 @@ use crate::criteria::PerSeriesMatch;
 use crate::criteria_types::monitor_type;
 use crate::json::truthy;
 use ou_cache::CacheBackend;
-use ou_domain_core::openstack_reach::hosts_of_zone;
+use ou_domain_core::openstack_reach::{hosts_of_zone, machine_of_host};
 use ou_workers::monitor_resources::refs::series_refs;
 use ou_workers::monitor_resources::steps::{step_refs, steps_of};
 use ou_workers::monitor_resources::{ResolvedResources, ResourceKind};
@@ -419,24 +419,6 @@ pub fn get_suppressed_fingerprints_for_maintained_resources(
     suppressed
 }
 
-/// Short machine name of an OpenStack host (`getOpenStackMachineOfHost`): strips `@backend`
-/// suffix and domain portion after the first `.`, lower-cased.
-pub fn openstack_machine_of_host(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let before_at = trimmed
-        .split_once('@')
-        .map_or(trimmed, |(host, _)| host)
-        .trim();
-    before_at
-        .split_once('.')
-        .map_or(before_at, |(short, _)| short)
-        .trim()
-        .to_ascii_lowercase()
-}
-
 /// Whether one OpenStack series is about a machine inside `parts`
 /// (`isOpenStackSeriesOnMaintainedPart`).
 pub fn is_openstack_series_on_maintained_part(
@@ -464,7 +446,7 @@ pub fn is_openstack_series_on_maintained_part(
     let machines: Vec<String> = OPENSTACK_SERIES_HOST_LABELS
         .iter()
         .filter_map(|k| read_label(k))
-        .map(|raw| openstack_machine_of_host(&raw))
+        .map(|raw| machine_of_host(&raw))
         .filter(|m| !m.is_empty())
         .collect();
     if machines.is_empty() {
@@ -477,7 +459,7 @@ pub fn is_openstack_series_on_maintained_part(
             return false;
         }
         part.host_names.iter().any(|host_name| {
-            let machine = openstack_machine_of_host(host_name);
+            let machine = machine_of_host(host_name);
             !machine.is_empty() && machines.contains(&machine)
         })
     })
@@ -1411,6 +1393,20 @@ mod tests {
             &HashSet::from(["fp-hit".to_string(), "fp-other-host".to_string()]),
             &suppressed,
         ));
+    }
+
+    #[test]
+    fn an_event_on_a_host_named_by_its_address_is_on_that_host_only() {
+        let parts = [OpenStackMaintainedPart {
+            region_name: None,
+            host_names: vec!["192.0.2.7".to_string()],
+        }];
+        let is_quiet = |host: &str| {
+            let labels = Map::from_iter([("host".to_string(), json!(host))]);
+            is_openstack_series_on_maintained_part(&labels, &parts)
+        };
+        assert!(is_quiet("192.0.2.7"));
+        assert!(!is_quiet("192.0.2.8"));
     }
 
     #[test]
