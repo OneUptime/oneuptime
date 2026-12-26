@@ -273,7 +273,7 @@ L'option **Toutes les valeurs** ne correspond qu'une fois la fenêtre réellemen
 
 :::details L'agent ne remonte rien
 - Vérifiez que le service tourne : `sudo oneuptime-infrastructure-agent status`.
-- Lisez son journal : `sudo oneuptime-infrastructure-agent logs -n 50`. Une ligne `Metrics successfully pushed to OneUptime server` signifie que OneUptime a reçu un rapport, pas qu'il l'a accepté : OneUptime répond avant de vérifier la clé secrète. C'est l'onglet **Métriques** du moniteur traçant le serveur qui montre qu'il les a acceptés.
+- Lisez son journal : `sudo oneuptime-infrastructure-agent logs -n 50`. Une ligne `Metrics successfully pushed to OneUptime server` signifie que OneUptime a vérifié la clé secrète et accepté un rapport. L'onglet **Métriques** du moniteur trace le serveur dès que OneUptime a traité ce rapport.
 - L'agent vérifie la clé secrète au démarrage et s'arrête si OneUptime la refuse, en journalisant `Secret key is invalid`. Comparez la clé avec celle de la page **Paramètres** du moniteur, sous **Réinitialiser la clé secrète du moniteur de serveur**. Tant que OneUptime est injoignable, l'agent journalise `The secret key could not be verified with OneUptime yet` et réessaie.
 - Assurez-vous que le serveur peut joindre votre URL OneUptime en HTTPS et qu'aucun pare-feu ne bloque les connexions sortantes.
 :::

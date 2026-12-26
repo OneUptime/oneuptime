@@ -273,7 +273,7 @@ macOS では、1 つのディスクのボリュームが空き容量を共有す
 
 :::details エージェントが報告しない
 - サービスが実行中か確認します：`sudo oneuptime-infrastructure-agent status`。
-- ログを読みます：`sudo oneuptime-infrastructure-agent logs -n 50`。`Metrics successfully pushed to OneUptime server` という行は、OneUptime がレポートを受け取ったことを示すだけで、受け入れたことは示しません。OneUptime はシークレットキーを確認する前に応答するためです。受け入れられたことは、モニターの **メトリクス** タブにサーバーのグラフが表示されることで分かります。
+- ログを読みます：`sudo oneuptime-infrastructure-agent logs -n 50`。`Metrics successfully pushed to OneUptime server` という行は、OneUptime がシークレットキーを確認し、レポートを受け入れたことを示します。OneUptime がそのレポートを処理すると、モニターの **メトリクス** タブにサーバーのグラフが表示されます。
 - エージェントは起動時にシークレットキーを確認し、OneUptime に拒否されると `Secret key is invalid` をログに記録して終了します。キーを、モニターの **設定** ページの **サーバーモニターのシークレットキーをリセット** にあるものと比べてください。OneUptime に接続できない間は、エージェントは `The secret key could not be verified with OneUptime yet` をログに記録して再試行します。
 - サーバーが HTTPS で OneUptime の URL に到達でき、ファイアウォールが送信方向の接続をブロックしていないことを確認します。
 :::

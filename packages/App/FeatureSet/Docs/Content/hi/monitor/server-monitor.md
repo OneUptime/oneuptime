@@ -273,7 +273,7 @@ macOS पर किसी डिस्क के वॉल्यूम उसक
 
 :::details एजेंट रिपोर्ट नहीं कर रहा
 - जाँचें कि सेवा चल रही है: `sudo oneuptime-infrastructure-agent status`।
-- इसका लॉग पढ़ें: `sudo oneuptime-infrastructure-agent logs -n 50`। `Metrics successfully pushed to OneUptime server` वाली पंक्ति का मतलब है कि OneUptime को रिपोर्ट मिली, यह नहीं कि उसने उसे स्वीकार किया: OneUptime सीक्रेट कुंजी जाँचने से पहले जवाब देता है। मॉनिटर के **मेट्रिक्स** टैब में सर्वर के चार्ट दिखना बताता है कि रिपोर्ट स्वीकार की गईं।
+- इसका लॉग पढ़ें: `sudo oneuptime-infrastructure-agent logs -n 50`। `Metrics successfully pushed to OneUptime server` वाली पंक्ति का मतलब है कि OneUptime ने सीक्रेट कुंजी जाँचकर एक रिपोर्ट स्वीकार कर ली है। OneUptime के रिपोर्ट प्रोसेस करते ही मॉनिटर के **मेट्रिक्स** टैब में सर्वर के चार्ट दिखने लगते हैं।
 - एजेंट शुरू होते समय सीक्रेट कुंजी की जाँच करता है और अगर OneUptime उसे अस्वीकार करता है तो `Secret key is invalid` लॉग करके बंद हो जाता है। कुंजी की तुलना मॉनिटर के **सेटिंग्स** पेज पर **सर्वर मॉनिटर सीक्रेट कुंजी रीसेट करें** के नीचे दी गई कुंजी से करें। जब तक OneUptime तक नहीं पहुँचा जा सकता, एजेंट `The secret key could not be verified with OneUptime yet` लॉग करता है और फिर से कोशिश करता है।
 - सुनिश्चित करें कि सर्वर HTTPS पर आपके OneUptime URL तक पहुँच सकता है, और कोई फ़ायरवॉल बाहर जाने वाले कनेक्शन को रोक नहीं रहा।
 :::

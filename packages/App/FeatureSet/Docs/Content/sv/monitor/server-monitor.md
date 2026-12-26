@@ -273,7 +273,7 @@ Ett processfilter kontrollerar varje process på servern, inte bara de 100 som e
 
 :::details Agenten rapporterar inte
 - Kontrollera att tjänsten körs: `sudo oneuptime-infrastructure-agent status`.
-- Läs loggen: `sudo oneuptime-infrastructure-agent logs -n 50`. En rad `Metrics successfully pushed to OneUptime server` betyder att OneUptime har tagit emot en rapport, inte att det har godkänt den: OneUptime svarar innan det kontrollerar den hemliga nyckeln. Att monitorns flik **Mätvärden** visar diagram över servern visar att det har godkänt dem.
+- Läs loggen: `sudo oneuptime-infrastructure-agent logs -n 50`. En rad `Metrics successfully pushed to OneUptime server` betyder att OneUptime har kontrollerat den hemliga nyckeln och tagit emot en rapport. Monitorns flik **Mätvärden** visar diagram över servern så snart OneUptime har behandlat den.
 - Agenten kontrollerar den hemliga nyckeln när den startar och avslutas om OneUptime avvisar den, med loggraden `Secret key is invalid`. Jämför nyckeln med den på monitorns sida **Inställningar**, under **Återställ hemlig nyckel för serverövervakning**. Så länge OneUptime inte kan nås loggar agenten `The secret key could not be verified with OneUptime yet` och försöker igen.
 - Se till att servern kan nå din OneUptime-URL över HTTPS och att ingen brandvägg blockerar utgående anslutningar.
 :::

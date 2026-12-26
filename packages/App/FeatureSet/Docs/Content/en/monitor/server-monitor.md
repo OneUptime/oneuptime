@@ -273,7 +273,7 @@ A process filter checks every process on the server, not only the 100 a report l
 
 :::details The agent is not reporting
 - Check that the service runs: `sudo oneuptime-infrastructure-agent status`.
-- Read its log: `sudo oneuptime-infrastructure-agent logs -n 50`. A line `Metrics successfully pushed to OneUptime server` means OneUptime received a report, not that it accepted it: OneUptime answers before it checks the secret key. The monitor's **Metrics** tab charting the server shows that it accepted them.
+- Read its log: `sudo oneuptime-infrastructure-agent logs -n 50`. A line `Metrics successfully pushed to OneUptime server` means OneUptime checked the secret key and took a report. The monitor's **Metrics** tab charts the server as soon as OneUptime has worked through it.
 - The agent checks the secret key when it starts and exits if OneUptime rejects it, logging `Secret key is invalid`. Compare the key with the one on the monitor's **Settings** page, under **Reset Server Monitor Secret Key**. While OneUptime cannot be reached, the agent logs `The secret key could not be verified with OneUptime yet` and tries again.
 - Make sure the server can reach your OneUptime URL over HTTPS, and that no firewall blocks outbound connections.
 :::
