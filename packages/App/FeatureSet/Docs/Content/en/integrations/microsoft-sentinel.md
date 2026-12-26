@@ -224,7 +224,10 @@ The sample file, one row with every column of the table:
 ]
 ```
 
-- The Logs Ingestion API takes up to 1 MB a call, so rows go in batches of up to 500. A batch Azure refuses is split until the row it will not take is found and left out, and throttling (`429`) is tried again.
+- The Logs Ingestion API takes up to 1 MB a call, so rows go in batches of up to 500. A batch Azure refuses is split until the row it will not take is found, and throttling (`429`) is tried again.
+- An event Azure refuses is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
+- When Azure does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Azure answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
+- What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
 - A `403` means the application lacks **Monitoring Metrics Publisher** on the rule, and a `404` a wrong immutable ID or stream.
 - Incidents OneUptime imported from Microsoft Sentinel are never sent back to it.
 

@@ -256,6 +256,8 @@ export function destinationTestDisabledReason(data: {
 export enum SecurityEventDestinationHealth {
   Paused = "Paused",
   Failing = "Failing",
+  // The SIEM takes events, but not each of them: View Error names the others.
+  Partial = "Some events not sent",
   Sending = "Sending",
   // Tried, nothing to send yet: no detection since it was set up.
   Waiting = "Waiting for events",
@@ -279,6 +281,12 @@ export const SECURITY_EVENT_DESTINATION_HEALTH_TEXTS: Record<
       "The last send failed. Open View Error to see why, fix the settings, then send a test event.",
     ),
   },
+  [SecurityEventDestinationHealth.Partial]: {
+    title: translationKey("Some events not sent"),
+    description: translationKey(
+      "Your SIEM did not get every event. Open View Error to see how many, since when and why.",
+    ),
+  },
   [SecurityEventDestinationHealth.Sending]: {
     title: translationKey("Sending"),
     description: translationKey(
@@ -297,10 +305,18 @@ export const SECURITY_EVENT_DESTINATION_HEALTH_TEXTS: Record<
   },
 };
 
+/*
+ * lastError says two things: why the last send failed, and which events the
+ * SIEM did not get while it took others. The last result tells them apart.
+ */
 export function getSecurityEventDestinationHealth(
   destination: Pick<
     SecurityEventDestination,
-    "isEnabled" | "lastError" | "lastSentAt" | "lastAttemptAt"
+    | "isEnabled"
+    | "lastError"
+    | "lastSentAt"
+    | "lastAttemptAt"
+    | "lastSendResult"
   >,
 ): SecurityEventDestinationHealth {
   if (destination.isEnabled === false) {
@@ -308,7 +324,11 @@ export function getSecurityEventDestinationHealth(
   }
 
   if (destination.lastError) {
-    return SecurityEventDestinationHealth.Failing;
+    const result: JSONObject = destination.lastSendResult || {};
+
+    return result["failure"] === "" && Number(result["notSent"]) > 0
+      ? SecurityEventDestinationHealth.Partial
+      : SecurityEventDestinationHealth.Failing;
   }
 
   if (destination.lastSentAt) {
@@ -330,6 +350,7 @@ export function getSecurityEventDestinationHealthColor(
       return Red;
     case SecurityEventDestinationHealth.Sending:
       return Green;
+    case SecurityEventDestinationHealth.Partial:
     case SecurityEventDestinationHealth.Paused:
       return Yellow;
     default:

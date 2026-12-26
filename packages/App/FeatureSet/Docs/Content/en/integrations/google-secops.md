@@ -260,7 +260,9 @@ Under **What to send**, keep **Detections only**, what your rules and threat int
 
 - A destination sends the events that arrive from the moment it is saved, never the project's history, and sends new ones every minute.
 - Alerts OneUptime imported from Google SecOps are never sent back to it.
-- When Google SecOps does not answer or refuses a batch, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Google SecOps answered.
+- An event Google SecOps refuses is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
+- When Google SecOps does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Google SecOps answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
+- What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
 
 ## Troubleshooting
 

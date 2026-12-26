@@ -167,7 +167,10 @@ Klicka på **Skicka en testhändelse**: en informativ händelse går till Splunk
 :::
 
 - **HEC-URL** måste använda `https`, med ett certifikat som OneUptime litar på: certifikatkontroller hoppas aldrig över.
-- Händelser skickas i omgångar om upp till 500. En händelse som Splunk avvisar utelämnas och nämns i **Visa fel**, en upptagen collector (`503`) försöks igen, och en avvisad token eller ett avvisat index stoppar sändningen tills du rättar det.
+- Händelser skickas i omgångar om upp till 500, och en upptagen collector (`503`) försöks igen.
+- En händelse som Splunk avvisar nämns i **Visa fel**, och **Status** visar **Vissa händelser inte skickade**. OneUptime skickar den igen efter fem minuter, sedan mer sällan, i upp till 7 dagar; upp till 200 händelser väntar åt gången.
+- När Splunk inte svarar, eller avvisar inställningarna eller alla händelser, behåller målet sin plats och försöker igen vid nästa körning. Dess **Status** visar då **Misslyckas**, och **Visa fel** visar vad Splunk svarade. Efter en timme får dina Säkerhetsadministratörer, eller dina Projektägare där det inte finns någon, ett e-postmeddelande.
+- Det som kom in för mer än ett dygn sedan och ännu inte har kunnat skickas skickas inte längre. **Visa fel** säger hur många händelser det var och när de kom in.
 - Notable events som OneUptime har importerat från Splunk skickas aldrig tillbaka dit.
 
 ## Felsökning

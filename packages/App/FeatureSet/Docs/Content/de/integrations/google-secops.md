@@ -260,7 +260,9 @@ Behalten Sie unter **Was gesendet wird** die Auswahl **Nur Erkennungen**, also w
 
 - Ein Ziel sendet die Ereignisse, die ab dem Speichern eintreffen, nie den bisherigen Verlauf des Projekts, und sendet neue jede Minute.
 - Warnungen, die OneUptime aus Google SecOps importiert hat, werden nie dorthin zurückgesendet.
-- Antwortet Google SecOps nicht oder lehnt es einen Stapel ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Google SecOps geantwortet hat.
+- Ein Ereignis, das Google SecOps ablehnt, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
+- Antwortet Google SecOps nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Google SecOps geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
+- Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
 
 ## Fehlerbehebung
 

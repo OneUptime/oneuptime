@@ -86,6 +86,7 @@ mod security_entity_risk_refresh;
 mod security_event_connection_hooks;
 mod security_event_destination_hooks;
 mod security_event_forward_google_secops;
+mod security_event_forward_refused;
 mod security_event_service_rules;
 mod security_hunts_pg_ch;
 mod security_log_scan_pg_ch;

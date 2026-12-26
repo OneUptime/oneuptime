@@ -706,6 +706,14 @@ async fn setup_health_full_senders_domains_certs_workspaces_telemetry_and_fleet_
     .execute(&pool)
     .await?;
     sqlx::query(
+        r#"INSERT INTO "SecurityEventDestination" ("projectId", "name", "provider", "secrets", "isEnabled", "lastError", "version")
+           VALUES ($1, 'Splunk', 'splunk', '{}', TRUE, 'Splunk refused 1 event', 1),
+                  ($1, 'Sentinel', 'microsoft-sentinel', '{}', FALSE, 'An old error', 1)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
         r#"INSERT INTO "DataStore" ("_id", "projectId", "name", "storeKey", "kind", "environment", "exposure", "sensitivity", "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled", "createdAt", "updatedAt", "version")
            VALUES (gen_random_uuid(), $1, 'Warehouse', 'wh-1', 'Snowflake', 'Production', 'Internal', 'Internal', 0, 0, 0, FALSE, FALSE, FALSE, FALSE, TRUE, NOW(), NOW(), 1)"#,
     )
@@ -853,6 +861,15 @@ async fn setup_health_full_senders_domains_certs_workspaces_telemetry_and_fleet_
     .await?;
     assert_eq!(sum_status, StatusCode::OK);
     assert!(sum_body["counts"].is_object());
+    let destinations: Vec<&str> = findings
+        .iter()
+        .filter(|finding| finding["check"] == "security_event_destination_failed")
+        .filter_map(|finding| finding["sentence"].as_str())
+        .collect();
+    assert_eq!(
+        destinations,
+        ["SIEM destination Splunk does not get every security event."]
+    );
 
     let (rec_status, _) = http_call(
         &router,

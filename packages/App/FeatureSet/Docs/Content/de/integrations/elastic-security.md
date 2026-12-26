@@ -182,7 +182,10 @@ Die Berechtigungen des Schlüssels, für den Standard-Datenstrom:
 ```
 
 - Dokumente gehen in Stapeln von bis zu 500, jedes mit der eigenen ID seines Ereignisses, sodass ein zweimal gesendetes Ereignis einmal gespeichert wird.
-- Ein Dokument, das Elasticsearch nicht zuordnen kann, wird ausgelassen und in **Fehler anzeigen** genannt, und eines, das es gerade nicht annehmen kann (`429`), wird erneut gesendet.
+- Ein Dokument, das Elasticsearch gerade nicht annehmen kann (`429`), wird erneut versucht.
+- Ein Dokument, das Elasticsearch nicht zuordnen kann, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
+- Antwortet Elasticsearch nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Elasticsearch geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
+- Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
 - Warnungen, die OneUptime aus Elastic Security importiert hat, werden nie an Elastic Security zurückgesendet.
 
 ## Fehlerbehebung

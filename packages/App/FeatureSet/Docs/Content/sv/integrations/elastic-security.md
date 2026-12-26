@@ -182,7 +182,10 @@ Nyckelns behörigheter, för standarddataströmmen:
 ```
 
 - Dokument skickas i omgångar om upp till 500, vart och ett med sin händelses eget id, så att en händelse som skickas två gånger lagras en gång.
-- Ett dokument som Elasticsearch inte kan mappa utelämnas och nämns i **Visa fel**, och ett som den inte kan ta emot just nu (`429`) skickas igen.
+- Ett dokument som Elasticsearch inte kan ta emot just nu (`429`) försöks igen.
+- Ett dokument som Elasticsearch inte kan mappa nämns i **Visa fel**, och **Status** visar **Vissa händelser inte skickade**. OneUptime skickar det igen efter fem minuter, sedan mer sällan, i upp till 7 dagar; upp till 200 händelser väntar åt gången.
+- När Elasticsearch inte svarar, eller avvisar inställningarna eller alla händelser, behåller målet sin plats och försöker igen vid nästa körning. Dess **Status** visar då **Misslyckas**, och **Visa fel** visar vad Elasticsearch svarade. Efter en timme får dina Säkerhetsadministratörer, eller dina Projektägare där det inte finns någon, ett e-postmeddelande.
+- Det som kom in för mer än ett dygn sedan och ännu inte har kunnat skickas skickas inte längre. **Visa fel** säger hur många händelser det var och när de kom in.
 - Larm som OneUptime har importerat från Elastic Security skickas aldrig tillbaka dit.
 
 ## Felsökning

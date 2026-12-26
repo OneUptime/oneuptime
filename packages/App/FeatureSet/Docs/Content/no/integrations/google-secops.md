@@ -260,7 +260,9 @@ Behold **Bare deteksjoner** under **Hva som skal sendes**, altså det reglene og
 
 - Et mål sender hendelsene som kommer inn fra det øyeblikket det lagres, aldri prosjektets historikk, og sender nye hvert minutt.
 - Varsler som OneUptime har importert fra Google SecOps, sendes aldri tilbake dit.
-- Når Google SecOps ikke svarer eller avviser en bunt, beholder målet plassen sin og prøver igjen ved neste kjøring. **Status** viser da **Feiler**, og **Vis feil** viser hva Google SecOps svarte.
+- En hendelse Google SecOps avviser, nevnes i **Vis feil**, og **Status** viser **Noen hendelser ikke sendt**. OneUptime sender den på nytt etter fem minutter, deretter sjeldnere, i opptil 7 dager; opptil 200 hendelser venter om gangen.
+- Når Google SecOps ikke svarer, eller avviser innstillingene eller alle hendelser, beholder målet plassen sin og prøver igjen ved neste kjøring. **Status** viser da **Feiler**, og **Vis feil** viser hva Google SecOps svarte. Etter en time får Sikkerhetsadministratorene dine, eller Prosjekteierne dine der det ikke finnes noen, en e-post.
+- Det som kom inn for mer enn et døgn siden og ennå ikke kunne sendes, sendes ikke lenger. **Vis feil** sier hvor mange hendelser det var, og når de kom inn.
 
 ## Feilsøking
 
