@@ -1061,6 +1061,121 @@ async fn a_level_none_of_whose_pages_was_delivered_moves_on_at_once() -> TestRes
     Ok(())
 }
 
+/// The only page of Ada's level is a WhatsApp message, which Meta takes and then reports that it
+/// could not deliver: Grace, at the next level, is paged now. Once three in a row went that way,
+/// On-Call Readiness names Ada's number, and why.
+#[tokio::test]
+async fn a_level_whose_only_page_whatsapp_did_not_deliver_moves_on_at_once() -> TestResult {
+    use ou_domain_incidents::readiness;
+    use ou_notifications::messaging_push::WhatsAppClient;
+    use ou_notifications::provider_webhooks::{Webhook, PUBLIC_BASE};
+    use ou_notifications::router::{notification_router, NotificationRouterState};
+    use ou_notifications::PgWhatsAppStatusStore;
+    use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let w = ou_testkit::or_skip!(world().await?);
+    w.looks_levels_again();
+    let run = w.start().await?;
+    let (mut page, _) = w.notification_of(&run, ADA).await?;
+    let (phone, server) = (Uuid::new_v4(), Uuid::nil());
+    // Ada has a WhatsApp number and no email, and is to be sent a message now.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "UserWhatsApp" ("_id", "projectId", "userId", "phone", "verificationCode",
+               "isVerified", "version")
+           VALUES ('{phone}', '{PROJ}', '{ADA}', '+14155550100', '123456', true, 1);
+           INSERT INTO "GlobalConfig" ("_id", "version") VALUES ('{server}', 1)
+           ON CONFLICT ("_id") DO NOTHING;
+           UPDATE "GlobalConfig" SET "metaWhatsAppAccessToken" = 'token',
+               "metaWhatsAppPhoneNumberId" = '1';
+           UPDATE "Project" SET "enableWhatsAppNotifications" = true;
+           UPDATE "UserOnCallLogTimeline" SET "userEmailId" = NULL, "userWhatsAppId" = '{phone}',
+               "status" = 'Sending', "statusMessage" = 'Sending'
+           WHERE "_id" = '{page}';"#
+    )))
+    .execute(&w.pool)
+    .await?;
+    let taken = Arc::new(AtomicUsize::new(1));
+    let meta = Router::new().fallback(move || {
+        let id = format!("wamid.{}", taken.fetch_add(1, Ordering::SeqCst));
+        async move { axum::Json(json!({ "messages": [{ "id": id }] })) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, meta).await });
+    let (pool, env) = (w.pool.clone(), EnvSource::new());
+    let sender = ChannelDispatcher::new(pool, None, &env, false, PUBLIC_BASE)
+        .with_whatsapp_client(WhatsAppClient::new(address));
+    let routes = NotificationRouterState {
+        whatsapp_app_secret: Some("secret-1".to_owned()),
+        whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(w.pool.clone())),
+        ..NotificationRouterState::default()
+    };
+    let routes = routes.with_pg_stores(w.pool.clone(), Arc::clone(&w.service), None);
+    let routes = notification_router(Arc::new(routes));
+
+    for message in 1..=3 {
+        if message > 1 {
+            // Ada's next page.
+            page = sqlx::query_scalar(
+                r#"INSERT INTO "UserOnCallLogTimeline" ("projectId", "userId",
+                       "userNotificationLogId", "onCallDutyPolicyId",
+                       "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+                       "userNotificationEventType", "triggeredByIncidentId", "userWhatsAppId",
+                       "status", "statusMessage", "version")
+                   SELECT "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyId",
+                       "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+                       "userNotificationEventType", "triggeredByIncidentId", "userWhatsAppId",
+                       'Sending', 'Sending', 1
+                   FROM "UserOnCallLogTimeline" WHERE "_id" = $1
+                   RETURNING "_id""#,
+            )
+            .bind(page)
+            .fetch_one(&w.pool)
+            .await?;
+        }
+        let about = NotificationAbout {
+            project_id: Some(Uuid::parse_str(PROJ)?),
+            user_on_call_log_timeline_id: Some(page),
+            ..NotificationAbout::default()
+        };
+        let (to, says) = ("+14155550100", "API Outage");
+        let sent = sender
+            .send_whatsapp(to, "outage", "en", says, &[], &HashMap::new(), says, &about)
+            .await;
+        assert!(sent.sent, "{}", sent.status_message);
+
+        let failed = json!({
+            "id": format!("wamid.{message}"), "status": "failed",
+            "timestamp": Utc::now().timestamp().to_string(),
+            "errors": [{ "code": 131_026, "title": "Message undeliverable" }],
+        });
+        let event = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{ "changes": [{ "value": { "statuses": [failed] } }] }],
+        });
+        let report = Webhook::with_json("WhatsApp", "secret-1", "/whatsapp/webhook", &event)?;
+        let answer = routes.clone().oneshot(report.request()?).await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let lines = w.lines(&run).await?;
+        assert!(w.is_on(&run, RULE_2).await?, "{message}: {lines:?}");
+    }
+
+    let store = PgOnCallStore::new(w.pool.clone(), String::new(), None);
+    let readiness = readiness::summary(&store, PROJ, Some(POLICY), Utc::now()).await?;
+    let mut people = readiness.people.iter();
+    let ada = people.find(|person| person.user_name == "Ada Lovelace");
+    let reasons = &ada.ok_or("Ada is on the policy")?.reasons;
+    let why = " were not delivered (Meta error 131026: Meta could not deliver the message to this number, for example because it does not use WhatsApp)";
+    assert!(
+        reasons.iter().any(|reason| {
+            reason.starts_with("The last 3 WhatsApp messages to +1") && reason.ends_with(why)
+        }),
+        "{reasons:?}"
+    );
+    Ok(())
+}
+
 /// A page that may still reach its person holds the level to its wait: Ada's rules email her
 /// again in ten minutes.
 #[tokio::test]

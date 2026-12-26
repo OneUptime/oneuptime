@@ -190,7 +190,7 @@ async fn pure_helpers_links_refusals_health_delivery_twiml_and_speech_fallback()
     let moved = WhatsAppStatusMoved {
         from: None,
         project_id: Some(Uuid::new_v4()),
-        is_on_call_page: true,
+        page: Some(Uuid::new_v4()),
         created_at: Some(Utc::now()),
     };
     count_whatsapp_report(
