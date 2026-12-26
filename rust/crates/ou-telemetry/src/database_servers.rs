@@ -19,7 +19,9 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
     create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GRAY_500, GREEN_500,
 };
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
 use sqlx::types::Uuid;
@@ -698,6 +700,7 @@ impl DatabaseServerWrites<'_> {
         let agent_version = collector.and_then(|report| clean_short_text(report.agent_version));
         let db_version = collector.and_then(|report| clean_short_text(report.db_version));
         let id = Uuid::new_v4();
+        let mut transaction = self.pool.begin().await?;
         let inserted = sqlx::query(
             r#"INSERT INTO "DatabaseServer"
                    (_id, "createdAt", "updatedAt", version, "projectId", name, slug,
@@ -722,9 +725,19 @@ impl DatabaseServerWrites<'_> {
         .bind(collector.is_some())
         .bind(agent_version)
         .bind(db_version)
-        .execute(self.pool)
+        .execute(&mut *transaction)
         .await?;
         let created_here = inserted.rows_affected() > 0;
+        if created_here {
+            queue_rules_of_discovered_resource(
+                &mut transaction,
+                "DatabaseServer",
+                &project_id.to_string(),
+                &id.to_string(),
+            )
+            .await?;
+        }
+        transaction.commit().await?;
         let row = if created_here {
             self.find_row(project_id, id).await?
         } else {

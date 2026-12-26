@@ -26,7 +26,9 @@ use super::{host_collector_config_hash, HostCollectorConfigStatus, HostCollector
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{announce_insert, Slug};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use rand::Rng;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
@@ -357,13 +359,20 @@ impl HostCollectorAgentStore {
             return Ok(id);
         }
         let slug = Slug::get_slug(identifier, Some(SHORT_TEXT));
-        let created = sqlx::query_scalar::<_, Uuid>(CREATE_HOST_SQL)
-            .bind(project_id)
-            .bind(identifier)
-            .bind(slug)
-            .fetch_one(&self.pool)
-            .await;
-        match created {
+        let create = async {
+            let mut transaction = self.pool.begin().await?;
+            let id = sqlx::query_scalar::<_, Uuid>(CREATE_HOST_SQL)
+                .bind(project_id)
+                .bind(identifier)
+                .bind(slug)
+                .fetch_one(&mut *transaction)
+                .await?;
+            let record = id.to_string();
+            queue_rules_of_discovered_resource(&mut transaction, "Host", project_id, &record)
+                .await?;
+            transaction.commit().await.map(|()| id)
+        };
+        match create.await {
             Ok(id) => {
                 // Its feed says how it came, as `HostService` wrote it when the collector made one,
                 // and its project's label and owner rules are applied (`onCreateSuccess`).

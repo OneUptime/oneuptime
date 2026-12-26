@@ -3,6 +3,7 @@ use ou_db_pg::announce_insert;
 use ou_db_pg::column_lineage::{
     mappings_json, merge_column_mappings, read_column_mappings, ColumnMapping,
 };
+use ou_model_hooks::resource_rules::queue_rules_of_discovered_resource;
 
 struct RecordedPipelineRun {
     is_new_run: bool,
@@ -127,6 +128,7 @@ impl PgSecondaryFeedStore {
         let new_id = Uuid::new_v4();
         let merged_inputs = merge_dataset_labels(None, inputs);
         let merged_outputs = merge_dataset_labels(None, outputs);
+        let mut transaction = self.pool.begin().await?;
         sqlx::query(
             r#"INSERT INTO "DataPipeline"
                  ("_id", "projectId", "jobNamespace", "jobName", "pipelineKey", "inputs", "outputs", "runCount", "firstSeenAt", "version", "createdByActorType")
@@ -144,8 +146,16 @@ impl PgSecondaryFeedStore {
             merged_outputs.into_iter().map(Value::String).collect(),
         ))
         .bind(at)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
+        queue_rules_of_discovered_resource(
+            &mut transaction,
+            "DataPipeline",
+            project_id,
+            &new_id.to_string(),
+        )
+        .await?;
+        transaction.commit().await?;
         self.pipeline_first_seen(project_id, new_id).await;
         announce_insert("DataPipeline", &[new_id]).await;
         Ok(KeptPipeline {

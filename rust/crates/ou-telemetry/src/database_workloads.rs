@@ -29,7 +29,9 @@ use ou_databases::text::{first_units, trim as js_trim};
 use ou_db_pg::Slug;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, GREEN_500};
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use serde_json::{Map, Value};
 use sqlx::types::Uuid;
 use sqlx::Row;
@@ -973,6 +975,7 @@ impl DatabaseServerWrites<'_> {
         };
         let member_keys = merge_member_keys(None, data.member_keys_seen_now, now);
         let id = Uuid::new_v4();
+        let mut transaction = self.pool.begin().await.map_err(failed)?;
         let inserted = sqlx::query(
             r#"INSERT INTO "DatabaseServer"
                    (_id, "createdAt", "updatedAt", version, "projectId", name, slug,
@@ -1008,9 +1011,20 @@ impl DatabaseServerWrites<'_> {
                 .and_then(|alias| alias.parsed.port)
                 .map(i32::from),
         )
-        .execute(self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        if inserted.rows_affected() > 0 {
+            queue_rules_of_discovered_resource(
+                &mut transaction,
+                "DatabaseServer",
+                &data.project_id.to_string(),
+                &id.to_string(),
+            )
+            .await
+            .map_err(failed)?;
+        }
+        transaction.commit().await.map_err(failed)?;
         if inserted.rows_affected() == 0 {
             // A racing run created this workload's row first.
             let existing = self
