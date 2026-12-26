@@ -32,10 +32,10 @@ const SECRET: &str = "test-secret";
 
 /// The service that the project's teams and memberships are written through, with the hooks that
 /// the server has on them.
-struct Teams(PgService);
+pub(crate) struct Teams(PgService);
 
 impl Teams {
-    fn of(world: &OnCallWorld) -> TestResult<Self> {
+    pub(crate) fn of(world: &OnCallWorld) -> TestResult<Self> {
         let mut hooks = PgHookRegistry::new();
         let postgres = ModelHookDeps::new().with_postgres(world.pool.clone());
         register_base_model_hooks(&mut hooks, &postgres)?;
@@ -54,7 +54,12 @@ impl Teams {
     }
 
     /// Puts `person` in `team`, or invites them to it. The membership.
-    async fn add(&self, team: Uuid, person: Uuid, has_accepted: bool) -> TestResult<Uuid> {
+    pub(crate) async fn add(
+        &self,
+        team: Uuid,
+        person: Uuid,
+        has_accepted: bool,
+    ) -> TestResult<Uuid> {
         let membership = json!({
             "projectId": PROJECT,
             "teamId": team,
@@ -89,7 +94,7 @@ impl Teams {
         Ok(())
     }
 
-    async fn delete(&self, table: &str, id: Uuid) -> TestResult {
+    pub(crate) async fn delete(&self, table: &str, id: Uuid) -> TestResult {
         let props = InteractionProps::root();
         self.0
             .delete_one_by_id(Self::table(table)?, id, false, &props)

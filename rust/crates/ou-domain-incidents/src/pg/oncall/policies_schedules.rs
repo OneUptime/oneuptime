@@ -191,6 +191,17 @@ impl PgOnCallStore {
         self.policies(r#"p."projectId" = $1"#, id).await
     }
 
+    pub(super) async fn list_policies_in_service_impl(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallPolicyRecord>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        self.policies(r#"p."projectId" = $1 AND NOT p."isArchived""#, id)
+            .await
+    }
+
     /// Writes the policy's name, its repeats and its owner teams. Node keeps no working
     /// hours on a policy (an on-call rule pages during them): a policy is read with none.
     pub(super) async fn upsert_policy_impl(

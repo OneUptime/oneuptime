@@ -24,6 +24,14 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// Lists policies in `project_id`.
     async fn list_policies(&self, project_id: &str)
         -> Result<Vec<OnCallPolicyRecord>, DomainError>;
+    /// Lists the policies of `project_id` that page anybody: an archived one pages nobody. A store
+    /// that keeps no archived policies has no others.
+    async fn list_policies_in_service(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallPolicyRecord>, DomainError> {
+        self.list_policies(project_id).await
+    }
     /// Upserts a policy.
     async fn upsert_policy(&self, policy: OnCallPolicyRecord) -> Result<(), DomainError>;
 
