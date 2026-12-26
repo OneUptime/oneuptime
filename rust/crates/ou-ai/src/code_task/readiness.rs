@@ -97,6 +97,10 @@ pub const REPOSITORY_FILES_NOT_READ_DETAIL: &str = "No connected repository coul
 /// repository is told without them.
 const TRACE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How the repository of a run was found when neither the files of what it fixes nor the
+/// service's name say so.
+const STARTED_IN_REPOSITORY_EVIDENCE: &str = "The repository this task was started in";
+
 /// The project readiness route's refusal of a caller who is not a person
 /// (`AIReadinessAPI`).
 const NOT_A_USER_MESSAGE: &str = "AI readiness requires a logged-in user session.";
@@ -374,6 +378,20 @@ pub struct ResolvableRepository {
     pub name: String,
     pub organization_name: String,
     pub repository_name: String,
+}
+
+impl ResolvableRepository {
+    /// It, as found by `method`: no folder of it is known.
+    fn resolution(&self, method: &'static str, evidence: String) -> RepositoryResolution {
+        RepositoryResolution {
+            id: self.id,
+            organization_name: self.organization_name.clone(),
+            repository_name: self.repository_name.clone(),
+            method,
+            evidence,
+            folder: None,
+        }
+    }
 }
 
 impl CodeFixReadiness {
@@ -886,6 +904,63 @@ impl CodeFixReadiness {
         Ok(resolve_by_name_with_evidence(service_name, &resolvable))
     }
 
+    /// How the code of an exception's run was found, as its Runner is told it: in the repository
+    /// the run was started in, `repository_id`, else in the one it resolves to now
+    /// ([`Self::resolve_for_run_with_evidence`]). None when nothing resolves, or when AI can no
+    /// longer work in the run's own.
+    pub(crate) async fn resolution_of_run(
+        &self,
+        project_id: Uuid,
+        repository_id: Option<Uuid>,
+        trace: ExceptionTrace<'_>,
+        service_name: Option<&str>,
+        allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
+    ) -> Result<Option<RepositoryResolution>, DbError> {
+        let Some(repository_id) = repository_id else {
+            return self
+                .resolve_for_run_with_evidence(project_id, trace, service_name, allowance)
+                .await;
+        };
+        let resolvable = self.resolvable_repositories(project_id).await?;
+        let Some(own) = resolvable
+            .iter()
+            .find(|repository| repository.id == repository_id)
+        else {
+            return Ok(None);
+        };
+        let named = resolve_by_name_with_evidence(service_name, &resolvable)
+            .filter(|named| named.id == repository_id)
+            .unwrap_or_else(|| {
+                own.resolution(
+                    "only-repository",
+                    STARTED_IN_REPOSITORY_EVIDENCE.to_string(),
+                )
+            });
+        self.found_by_files(project_id, named, trace)
+            .await
+            .map(Some)
+    }
+
+    /// `found`, as found by the files `trace` names when that repository has them, with the
+    /// folder they are in; as it was found when it has none of them.
+    pub(crate) async fn found_by_files(
+        &self,
+        project_id: Uuid,
+        found: RepositoryResolution,
+        trace: ExceptionTrace<'_>,
+    ) -> Result<RepositoryResolution, DbError> {
+        let own = [ResolvableRepository {
+            id: found.id,
+            name: String::new(),
+            organization_name: found.organization_name.clone(),
+            repository_name: found.repository_name.clone(),
+        }];
+        let (by_files, _) = self.repository_of_trace(project_id, &trace, &own).await?;
+        Ok(by_files
+            .and_then(|by_files| by_files.resolution(&own))
+            .unwrap_or(found))
+    }
+
     /// What the agent check reads of the repository an exception resolved to.
     async fn repository_runner_facts(
         &self,
@@ -1044,11 +1119,12 @@ pub(crate) async fn read_main_branch_trees(
 }
 
 /// The repository a stack trace's files were found in, by its id, with the ends of their
-/// paths found there, in the trace's order (`matchedSuffixes`).
+/// paths found there, in the trace's order (`matchedSuffixes`), and the folder they are in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TraceRepository {
     id: Uuid,
     matched: Vec<String>,
+    folder: Option<String>,
 }
 
 impl TraceRepository {
@@ -1059,16 +1135,16 @@ impl TraceRepository {
             .iter()
             .find(|repository| repository.id == self.id)?;
         Some(RepositoryResolution {
-            id: repository.id,
-            organization_name: repository.organization_name.clone(),
-            repository_name: repository.repository_name.clone(),
-            method: "stack-trace",
-            evidence: format!(
-                "Matched {} in {}/{}",
-                self.matched.join(", "),
-                repository.organization_name,
-                repository.repository_name
-            ),
+            folder: self.folder.clone(),
+            ..repository.resolution(
+                "stack-trace",
+                format!(
+                    "Matched {} in {}/{}",
+                    self.matched.join(", "),
+                    repository.organization_name,
+                    repository.repository_name
+                ),
+            )
         })
     }
 }
@@ -1104,6 +1180,7 @@ async fn repository_of_candidates(
         read.trees.get(found.index).map(|(id, _)| TraceRepository {
             id: *id,
             matched: found.matched,
+            folder: found.folder,
         })
     });
     Ok((found, read.trees.len() < read.asked))
@@ -1165,6 +1242,8 @@ pub struct RepositoryResolution {
     pub method: &'static str,
     /// How, in words: `Matched src/billing/charge.ts in acme/checkout`.
     pub evidence: String,
+    /// The folder the files are in, when it was found by them (`servicePathInRepository`).
+    pub folder: Option<String>,
 }
 
 /// [`resolve_by_name`], with the method and the evidence: the name a unique repository matched
@@ -1183,23 +1262,17 @@ pub fn resolve_by_name_with_evidence(
                 .map(|candidate| (repository, candidate))
         });
         if let (Some((repository, candidate)), None) = (exact.next(), exact.next()) {
-            return Some(RepositoryResolution {
-                id: repository.id,
-                organization_name: repository.organization_name.clone(),
-                repository_name: repository.repository_name.clone(),
-                method: "name-match",
-                evidence: format!("Service name matches the repository name \"{candidate}\""),
-            });
+            return Some(repository.resolution(
+                "name-match",
+                format!("Service name matches the repository name \"{candidate}\""),
+            ));
         }
     }
     match repositories {
-        [only] => Some(RepositoryResolution {
-            id: only.id,
-            organization_name: only.organization_name.clone(),
-            repository_name: only.repository_name.clone(),
-            method: "only-repository",
-            evidence: "Only repository connected to this project".to_string(),
-        }),
+        [only] => Some(only.resolution(
+            "only-repository",
+            "Only repository connected to this project".to_string(),
+        )),
         _ => None,
     }
 }
