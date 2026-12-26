@@ -692,9 +692,10 @@ async fn whoever_may_not_read_the_layers_changes_none() -> TestResult {
             StatusCode::UNPROCESSABLE_ENTITY,
             "{records}: {body}"
         );
-        // The project of a layer is a column they may not read.
-        let refusal = "You do not have permissions to query on - projectId.";
-        assert!(message_of(&body).starts_with(refusal), "{records}: {body}");
+        let refusal = format!(
+            "You do not have permission to {records}: changing or deleting a record needs permission to read it too."
+        );
+        assert!(message_of(&body).starts_with(&refusal), "{records}: {body}");
     }
     assert_eq!(w.version().await?, version);
     Ok(())

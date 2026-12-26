@@ -1149,8 +1149,10 @@ async fn nobody_is_charged_for_an_auto_recharge_that_may_not_be_saved() -> TestR
             key_of_an_admin.clone(),
         ] {
             let saved = update(&service, "Project", PROJECT, columns.clone(), &caller).await?;
+            let manages_billing =
+                "You need one of these permissions: Project Owner, Manage Billing.";
             assert!(
-                matches!(saved, Err(DbError::NotAuthorized(_))),
+                matches!(&saved, Err(DbError::BadData(why)) if why.ends_with(manages_billing)),
                 "{columns}: {saved:?}"
             );
         }

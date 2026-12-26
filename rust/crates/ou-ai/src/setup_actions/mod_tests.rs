@@ -114,6 +114,14 @@ fn setup_actions_mod_pure_helpers_and_conversions_are_covered() {
         ActionFailure::from(DbError::BadData("x".to_string())),
         ActionFailure::BadData(_)
     ));
+    // Asking again cannot help somebody who may not write the column.
+    assert!(matches!(
+        ActionFailure::from(DbError::BadData(
+            "User is not allowed to update on name column of Monitor. You need one of these permissions: Project Owner."
+                .to_string()
+        )),
+        ActionFailure::NotAuthorized(_)
+    ));
     assert!(matches!(
         ActionFailure::from(DbError::Database("x".to_string())),
         ActionFailure::Failed(_)

@@ -2275,8 +2275,8 @@ async fn an_owners_edit_of_a_workspace_notification_rule_clears_its_broken_state
         .await;
     assert_eq!(
         refused_write,
-        Err(DbError::NotAuthorized(
-            "You do not have permission to update column 'brokenReason' on Workspace Notification Rule."
+        Err(DbError::BadData(
+            "User is not allowed to update on brokenReason column of Workspace Notification Rule. No permission allows it: the column is changed by the server, not by a request."
                 .to_string()
         ))
     );

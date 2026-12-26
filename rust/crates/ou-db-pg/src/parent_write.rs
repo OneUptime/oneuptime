@@ -308,7 +308,7 @@ impl PgService {
             return Ok(());
         }
         Err(DbError::BadData(refusal_message(
-            Some(&table.singular_name.to_lowercase()),
+            Some(&table.record_in_sentence()),
             &refused,
         )))
     }

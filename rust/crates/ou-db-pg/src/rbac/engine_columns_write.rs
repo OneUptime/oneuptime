@@ -1439,13 +1439,12 @@ impl RbacEngine {
                     ));
                 }
                 if perms.is_empty() || !held.is_granted_any(&perms, update_wc) {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "You do not have permission to update column '{}' on {}.",
-                            col.name, table.singular_name
-                        ),
-                    ));
+                    return Err(DbError::BadData(column_write_refusal(
+                        DatabaseRequestType::Update.verb(),
+                        col.name,
+                        table.singular_name,
+                        &perms,
+                    )));
                 }
                 self.check_column_billing_permission(
                     table,

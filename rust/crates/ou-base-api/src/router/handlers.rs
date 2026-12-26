@@ -228,6 +228,10 @@ fn wire_response(wire: WireErrorResponse) -> Response {
 
 pub(super) fn fault_of_db_error(err: &DbError) -> (FaultClass, &'static str) {
     match err {
+        // Bad data to the client, and a permission doing its work to whoever runs the server.
+        DbError::BadData(_) if refused_column(err).is_some() => {
+            (FaultClass::ExpectedDenial, "ColumnWriteRefusedException")
+        }
         DbError::BadData(_) => (FaultClass::UserError, "BadDataException"),
         DbError::ReauthenticationRequired { .. } => (
             FaultClass::ExpectedDenial,
