@@ -16,7 +16,7 @@ use hyper_util::service::TowerToHyperService;
 use ou_app::datastore_wait::{Datastore, DatastoreWait};
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
-use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
+use ou_config::{AppConfig, AppRole, ConfigError, EnvSource, FeatureSet};
 use ou_db_ch::ReleaseTables;
 use ou_notifications::email_logos;
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
@@ -1371,9 +1371,30 @@ where
 /// subcommand, as the process's arguments and environment say. `enterprise`
 /// is the Enterprise module the build has, if any, from which (with the
 /// environment) the server decides its edition.
-#[tokio::main]
-pub async fn run(enterprise: Enterprise) -> ExitCode {
+pub fn run(enterprise: Enterprise) -> ExitCode {
     ou_runtime::start_program();
+    // Before there is a thread that could read the environment while the file's settings are put
+    // into it.
+    let env =
+        env_file(std::env::args_os().collect()).map(|file| EnvSource::from_process_env_and(&file));
+    run_in_runtime(env, enterprise)
+}
+
+/// The file whose settings the server, the probe or `migrate` is told to take (`--env-file`): no
+/// other command takes any.
+fn env_file(args: Vec<OsString>) -> Option<PathBuf> {
+    let (args, _) = normalize_legacy_npm_migrate_args(args);
+    let cli = Cli::try_parse_from(args).ok()?;
+    let takes_settings = matches!(cli.command, None | Some(Command::Migrate { .. }));
+    cli.env_file.filter(|_| takes_settings)
+}
+
+/// [`run`], with `env` for the process's environment where a file's settings were added to it.
+#[tokio::main]
+async fn run_in_runtime(
+    env: Option<Result<EnvSource, ConfigError>>,
+    enterprise: Enterprise,
+) -> ExitCode {
     // One database, read for another process of this server: it needs no setting.
     let first = std::env::args_os().nth(1);
     if first.as_deref() == Some(OsStr::new(ou_oracle_reader::READ_ORACLE_FLAG)) {
@@ -1390,7 +1411,7 @@ pub async fn run(enterprise: Enterprise) -> ExitCode {
     // as a test's composition does not (#14998).
     ou_app::record_this_process();
     email_logos::draw_logos_with_this_program();
-    let mut env = EnvSource::from_process_env();
+    let mut env = env.unwrap_or_else(EnvSource::from_process_env);
     match &mut env {
         Ok(env) => match run_cli(std::env::args_os(), env, enterprise).await {
             Ok(output) => {

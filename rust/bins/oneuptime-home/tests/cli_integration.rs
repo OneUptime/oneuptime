@@ -26,18 +26,26 @@ fn oneuptime_home_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
 fn check_config_reads_the_env_file() -> Result<(), Box<dyn std::error::Error>> {
     let env_file =
         std::env::temp_dir().join(format!("oneuptime-home-{}-config.env", std::process::id()));
-    std::fs::write(&env_file, "# local overrides\nHOME_PORT=1555\n")?;
+    // The second is read from the environment itself.
+    std::fs::write(
+        &env_file,
+        "# local overrides\nHOME_PORT=1555\nLOG_LEVEL=loud\n",
+    )?;
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime-home"))
         .arg("--env-file")
         .arg(&env_file)
         .arg("--check-config")
         .env_remove("PORT")
         .env_remove("HOME_PORT")
+        .env_remove("RUST_LOG")
+        .env_remove("LOG_LEVEL")
         .output();
     std::fs::remove_file(&env_file)?;
     let out = out?;
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8(out.stdout)?.contains("\"port\":1555"));
+    let printed = String::from_utf8(out.stdout)?;
+    assert!(printed.contains("\"port\":1555"), "{printed}");
+    assert!(printed.contains("LOG_LEVEL=\"loud\""), "{printed}");
     Ok(())
 }
 

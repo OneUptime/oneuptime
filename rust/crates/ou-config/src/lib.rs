@@ -48,7 +48,7 @@ use std::fs;
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use settings_read::switch_not_understood;
@@ -261,6 +261,8 @@ pub struct EnvSource {
     secret_files: Vec<SecretFileRead>,
     /// PostgreSQL's password, where it was read from a file.
     database_password_file: Option<PasswordFile>,
+    /// The files [`Self::load_dotenv_file`] has read.
+    dotenv_files: Vec<PathBuf>,
 }
 
 impl EnvSource {
@@ -293,6 +295,28 @@ impl EnvSource {
         Ok(source)
     }
 
+    /// [`Self::from_process_env`] for a program that is given a `config.env`-style file: puts
+    /// the settings of the file `path` into this process's environment first, so that they count
+    /// too where the environment itself is read. One that is there already wins, as in
+    /// [`Self::load_dotenv_file`].
+    ///
+    /// For the start of a program, while it has no other thread: that could read the environment
+    /// just as it changes.
+    pub fn from_process_env_and(path: &Path) -> Result<Self, ConfigError> {
+        let mut file = Self::new();
+        file.load_dotenv_file(path)?;
+        for (name, value) in &file.values {
+            // An environment holds no text with a NUL in it.
+            let fits = !name.contains('\0') && !value.contains('\0');
+            if fits && std::env::var_os(name).is_none() {
+                std::env::set_var(name, value);
+            }
+        }
+        let mut source = Self::from_process_env()?;
+        source.dotenv_files = file.dotenv_files;
+        Ok(source)
+    }
+
     /// `from_pairs` for names and values as the operating system holds them.
     /// One that is not UTF-8 is read with U+FFFD for the bytes that are not,
     /// as Node's `process.env` reads it, instead of ending the process.
@@ -308,8 +332,12 @@ impl EnvSource {
     }
 
     /// Loads key=value pairs from a `config.env`-style file (ignoring blank lines and `#` comments).
-    /// Existing keys in `self` take precedence over file defaults.
+    /// Existing keys in `self` take precedence over file defaults. A file is read once: a pipe
+    /// gives its settings no second time.
     pub fn load_dotenv_file(&mut self, path: &Path) -> Result<(), ConfigError> {
+        if self.dotenv_files.iter().any(|read| read == path) {
+            return Ok(());
+        }
         let raw = fs::read_to_string(path).map_err(|err| ConfigError::FileRead {
             path: path.display().to_string(),
             reason: err.to_string(),
@@ -329,6 +357,7 @@ impl EnvSource {
                 self.values.entry(key.to_string()).or_insert(val);
             }
         }
+        self.dotenv_files.push(path.to_path_buf());
         Ok(())
     }
 
@@ -1689,6 +1718,37 @@ mod tests {
         // Exercise from_process_env
         let proc_env = EnvSource::from_process_env()?;
         let _ = format!("{proc_env:?}");
+        Ok(())
+    }
+
+    /// The settings of the file a program is given are its environment's too, and it wins where
+    /// it has one already. The file is read once.
+    #[test]
+    fn a_file_of_settings_is_put_into_the_environment() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let file = folder.path().join("config.env");
+        fs::write(
+            &file,
+            "export OU_CONFIG_TEST_FROM_A_FILE='as the file says'\nPATH=as the file says\nOU_CONFIG_TEST_\0=1\n",
+        )?;
+        let path = std::env::var("PATH")?;
+
+        let mut env = EnvSource::from_process_env_and(&file)?;
+        let said = Some("as the file says");
+        assert_eq!(env.get("OU_CONFIG_TEST_FROM_A_FILE"), said);
+        assert_eq!(
+            std::env::var("OU_CONFIG_TEST_FROM_A_FILE").ok().as_deref(),
+            said
+        );
+        assert_eq!(env.get("PATH"), Some(path.as_str()));
+        assert_eq!(std::env::var("PATH")?, path);
+
+        fs::remove_file(&file)?;
+        env.load_dotenv_file(&file)?;
+        assert!(matches!(
+            EnvSource::from_process_env_and(&file),
+            Err(ConfigError::FileRead { .. })
+        ));
         Ok(())
     }
 
