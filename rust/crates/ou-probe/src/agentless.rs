@@ -68,6 +68,7 @@ use crate::xcp_ng::{
     XcpNgCollectorState, XCP_NG_PROBE_COLLECTION_CONCURRENCY,
 };
 use chrono::{SecondsFormat, Utc};
+use ou_database_agent::probe_variable;
 use parking_lot::Mutex;
 #[cfg(test)]
 use serde_json::json;
@@ -1191,7 +1192,7 @@ impl AgentlessCoordinator {
 /// Validates a Data Security / Data Observability connection environment variable name
 /// (uppercase shell variable, max 64 chars, never matching reserved probe settings).
 pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    data_security::is_valid_probe_connection_variable(name.trim())
+    probe_variable::is_valid_probe_connection_variable(name.trim())
 }
 
 /// Expands an IPv4 CIDR block, octet range, IP range, or single IP into a bounded host list
