@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod message_settings;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Every name is this machine.
@@ -397,24 +399,33 @@ async fn run_chat_step_within(
     component_id: &str,
     webhook_url: &str,
 ) -> Result<WorkflowLogRecord, WorkflowError> {
-    let store = Arc::new(InMemoryWorkflowStore::default());
-    let queue = Arc::new(InMemoryWorkflowQueue::default());
-    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
     let policy = SsrfPolicy {
         allowlist: vec![AllowlistEntry::ExactHost("wf-api.test".to_string())],
         ..SsrfPolicy::default()
     };
-    engine.integration_backend = Arc::new(
-        LiveIntegrationBackend::new()
-            .with_ssrf_policy(policy)
-            .with_dns_lookup(Arc::new(Loopback))
-            .with_enforce_provider_hosts(false)
-            .with_chat_webhook_tries(Tries {
-                first_wait: Duration::from_millis(1),
-                ..WayOut::ChatPost.tries()
-            }),
-    );
+    let backend = LiveIntegrationBackend::new()
+        .with_ssrf_policy(policy)
+        .with_dns_lookup(Arc::new(Loopback))
+        .with_enforce_provider_hosts(false)
+        .with_chat_webhook_tries(Tries {
+            first_wait: Duration::from_millis(1),
+            ..WayOut::ChatPost.tries()
+        });
     let args = json!({ "webhook-url": webhook_url, "text": "Deploy finished" });
+    run_step_on(backend, timeout_ms, component_id, args).await
+}
+
+/// The same, of a step with the settings `args`, on `backend`.
+async fn run_step_on(
+    backend: LiveIntegrationBackend,
+    timeout_ms: Option<u64>,
+    component_id: &str,
+    args: Value,
+) -> Result<WorkflowLogRecord, WorkflowError> {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
+    engine.integration_backend = Arc::new(backend);
     store.upsert_workflow(workflow(
         vec![
             node("t", "manual", json!({})),
