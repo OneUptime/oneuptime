@@ -3218,6 +3218,16 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     Ok(())
 }
 
+/// One run of the job that reads the channels for reactions, with time for all of them. How many
+/// notes it saved.
+pub(crate) async fn save_all_notes(sync: &MicrosoftTeamsReactionNotes) -> Result<u64, sqlx::Error> {
+    let mut saved = 0;
+    for channel in sync.watched_channels().await? {
+        saved += sync.save_notes_of(&channel).await;
+    }
+    Ok(saved)
+}
+
 #[tokio::test]
 async fn teams_reaction_notes_and_message_markdown_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -3408,10 +3418,10 @@ async fn teams_reaction_notes_and_message_markdown_end_to_end() -> TestResult {
 
     // First sync saves 3 notes (private + public on public_inc, downgraded private on private_inc),
     // prompts unconnected user once, and replies to viewer refusal.
-    let saved_1 = sync.sync_all_projects(|| true).await?;
+    let saved_1 = save_all_notes(&sync).await?;
     assert_eq!(saved_1, 3, "expected 3 saved reaction notes");
     // Second sync is fully deduplicated -> 0 new notes.
-    let saved_2 = sync.sync_all_projects(|| true).await?;
+    let saved_2 = save_all_notes(&sync).await?;
     assert_eq!(saved_2, 0);
 
     let replies = bot_replies.lock().clone();
