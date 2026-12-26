@@ -36,7 +36,7 @@ Ogni sonda esegue un raccoglitore di flussi. Ascolta su tre porte UDP, e ogni po
 La sonda decodifica i record, rimoltiplica i conteggi campionati per il tasso di campionamento, somma ogni pochi secondi i record di una stessa conversazione e li invia a OneUptime. Ogni record viene associato a un dispositivo in base all'indirizzo da cui il suo dispositivo lo invia - per sFlow, l'indirizzo dell'agente nel datagramma:
 
 1. un dispositivo interrogato dalla sonda il cui hostname è quell'indirizzo (o si risolve in esso), o che lo elenca in **Altri indirizzi** nella sua pagina **Impostazioni**;
-2. sulla tua sonda (personalizzata), qualsiasi dispositivo del progetto con quell'indirizzo come hostname o tra i suoi altri indirizzi;
+2. sulla tua sonda (personalizzata), qualsiasi dispositivo del progetto con quell'indirizzo come hostname o tra i suoi altri indirizzi (se i siti numerano le loro reti allo stesso modo, solo uno in un sito in cui la sonda interroga dispositivi o è la sonda predefinita);
 3. altrimenti, sulla tua sonda, i flussi vengono conservati per la pagina Traffico della rete, in **Mittenti di flussi**, finché non indichi a quale dispositivo appartengono. Una sonda globale li scarta.
 
 I flussi sono conservati per 30 giorni, e una pagina mostra al massimo 31 giorni.

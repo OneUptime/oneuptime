@@ -539,6 +539,8 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     let idx_one = ProjectDeviceIndex::from_rows(&[ProjectDeviceRow {
         id: mid,
         project_id: pid,
+        site_id: None,
+        probe_id: None,
         name: Some("Sw1".to_string()),
         hostname: Some("10.0.0.1".to_string()),
         other_addresses: None,

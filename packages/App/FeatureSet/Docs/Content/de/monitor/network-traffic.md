@@ -36,7 +36,7 @@ Jede Sonde betreibt einen Flow-Collector. Er lauscht auf drei UDP-Ports, und jed
 Die Sonde dekodiert die Datensätze, rechnet abgetastete Zahlen mit der Abtastrate wieder hoch, fasst die Datensätze einer Verbindung alle paar Sekunden zusammen und sendet sie an OneUptime. Jeder Datensatz wird einem Gerät anhand der Adresse zugeordnet, von der sein Gerät ihn sendet - bei sFlow die Agent-Adresse im Datagramm:
 
 1. einem Gerät, das die Sonde abfragt und dessen Hostname diese Adresse ist (oder zu ihr auflöst) oder das sie auf seiner **Einstellungen**-Seite unter **Weitere Adressen** führt;
-2. auf Ihrer eigenen (benutzerdefinierten) Sonde einem beliebigen Gerät des Projekts, das diese Adresse als Hostnamen oder unter seinen weiteren Adressen hat;
+2. auf Ihrer eigenen (benutzerdefinierten) Sonde einem beliebigen Gerät des Projekts, das diese Adresse als Hostnamen oder unter seinen weiteren Adressen hat (nummerieren Standorte ihre Netze gleich, nur einem an einem Standort, an dem die Sonde Geräte abfragt oder Standardsonde ist);
 3. andernfalls werden die Flows auf Ihrer eigenen Sonde für die Datenverkehr-Seite des Netzwerks unter **Flow-Absender** aufbewahrt, bis Sie sagen, zu welchem Gerät sie gehören. Eine globale Sonde verwirft sie.
 
 Flows werden 30 Tage lang aufbewahrt, und eine Seite zeigt höchstens 31 Tage.

@@ -16,7 +16,10 @@
 
 use super::{
     find_table, json, pg_service_for_monitors, CoreDomainState, DateTime, HashMap, HashSet,
-    InteractionProps, Map, PgPool, PgService, Serialize, UpdateBy, Uuid, Value,
+    InteractionProps, Map, PgPool, PgService, UpdateBy, Uuid, Value,
+};
+use crate::device_address_scope::{
+    seen_from, AmbiguousAddress, DeviceAt, ProbeReach, SeenAt, WhySeen,
 };
 use crate::monitors_parity::{DEVICE_ADDRESS_MONITOR_TYPES, DEVICE_URL_MONITOR_TYPES};
 use chrono::Utc;
@@ -203,14 +206,6 @@ fn log_tie_not_worked_out(monitor: Uuid, error: &(dyn std::error::Error + Send +
     );
 }
 
-/// A device at the address a monitor checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CandidateDevice {
-    pub(crate) id: Uuid,
-    site_id: Option<Uuid>,
-    probe_id: Option<Uuid>,
-}
-
 /// What a monitor's probes see at the address it checks (`DeviceSeenFrom`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SeenFromProbes {
@@ -226,6 +221,19 @@ pub(crate) enum SeenFromProbes {
 }
 
 impl SeenFromProbes {
+    fn of(seen: SeenAt) -> Self {
+        match seen {
+            SeenAt::Device(device, WhySeen::OnlyOneAtTheAddress) if device.site_id.is_some() => {
+                Self::MaybeOneInASite(device.id)
+            }
+            SeenAt::Device(device, _) => Self::Device(device.id),
+            SeenAt::Ambiguous(devices, why) => {
+                Self::Ambiguous(devices.iter().map(|device| device.id).collect(), why)
+            }
+            SeenAt::None => Self::None,
+        }
+    }
+
     /// The device, when they see one.
     fn device(&self) -> Option<Uuid> {
         match self {
@@ -233,17 +241,6 @@ impl SeenFromProbes {
             Self::Ambiguous(..) | Self::MaybeOneInASite(_) | Self::None => None,
         }
     }
-}
-
-/// Why probes cannot tell the devices at an address apart (`AmbiguousAddressReason`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) enum AmbiguousAddress {
-    /// They poll several of them.
-    PollSeveral,
-    /// Several of them are in sites the probes look into.
-    SeveralInTheirSites,
-    /// Nothing says where the probes look.
-    ReachUnknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,12 +265,6 @@ impl TieChange {
             Self::Untie { .. } => None,
         }
     }
-}
-
-#[derive(Debug, Clone, Default)]
-struct MultiProbeReach {
-    sites: HashSet<Option<Uuid>>,
-    is_known: bool,
 }
 
 /// Whether OneUptime may set, move, or clear a monitor's network-device tie
@@ -428,120 +419,6 @@ pub(crate) fn monitor_checked_host(
     single_host
 }
 
-/// `DeviceAddressScope.pickDeviceSeenFrom` with `WhenReachUnknown::OnlyDeviceInNoSite`.
-fn pick_device_seen_from_probes(
-    candidates: &[CandidateDevice],
-    probe_ids: &HashSet<Uuid>,
-    reach: &MultiProbeReach,
-) -> SeenFromProbes {
-    if candidates.is_empty() {
-        return SeenFromProbes::None;
-    }
-
-    // 1. A device polled directly by one of the monitor's probes.
-    let polled: Vec<Uuid> = candidates
-        .iter()
-        .filter(|d| d.probe_id.is_some_and(|pid| probe_ids.contains(&pid)))
-        .map(|d| d.id)
-        .collect();
-    match polled.as_slice() {
-        [only] => return SeenFromProbes::Device(*only),
-        [_, _, ..] => return SeenFromProbes::Ambiguous(polled, AmbiguousAddress::PollSeveral),
-        [] => {}
-    }
-
-    // 2. When reach is known: unique device in a site the probes reach; else none.
-    if reach.is_known {
-        let in_reach: Vec<Uuid> = candidates
-            .iter()
-            .filter(|d| reach.sites.contains(&d.site_id))
-            .map(|d| d.id)
-            .collect();
-        return match in_reach.as_slice() {
-            [only] => SeenFromProbes::Device(*only),
-            [_, _, ..] => {
-                SeenFromProbes::Ambiguous(in_reach, AmbiguousAddress::SeveralInTheirSites)
-            }
-            [] => SeenFromProbes::None,
-        };
-    }
-
-    // 3. When reach is unknown (`WhenReachUnknown.OnlyDeviceInNoSite`): only tie when a single
-    //    unplaced (`siteId IS NULL`) device exists at the address.
-    match candidates {
-        [only] if only.site_id.is_some() => SeenFromProbes::MaybeOneInASite(only.id),
-        [only] => SeenFromProbes::Device(only.id),
-        several => SeenFromProbes::Ambiguous(
-            several.iter().map(|device| device.id).collect(),
-            AmbiguousAddress::ReachUnknown,
-        ),
-    }
-}
-
-/// Multi-probe reach query matching `NetworkDeviceService.readProbeReach` + `toProbeReach`.
-async fn probe_reach_multi(
-    pool: &PgPool,
-    project_id: Uuid,
-    probe_ids: &[Uuid],
-    sites: &[Uuid],
-) -> Result<MultiProbeReach, sqlx::Error> {
-    if probe_ids.is_empty() {
-        return Ok(MultiProbeReach::default());
-    }
-    let facts = sqlx::query(
-        r#"SELECT
-             EXISTS (SELECT 1 FROM "NetworkDevice" WHERE "projectId" = $1 AND "probeId" = ANY($2::uuid[])
-                       AND "siteId" IS NOT NULL AND "deletedAt" IS NULL) AS "inSites",
-             EXISTS (SELECT 1 FROM "NetworkDevice" WHERE "projectId" = $1 AND "probeId" = ANY($2::uuid[])
-                       AND "siteId" IS NULL AND "deletedAt" IS NULL) AS "inNoSite",
-             EXISTS (SELECT 1 FROM "NetworkSite" WHERE "projectId" = $1 AND "probeId" = ANY($2::uuid[])
-                       AND "deletedAt" IS NULL) AS "isDefault""#,
-    )
-    .bind(project_id)
-    .bind(probe_ids)
-    .fetch_one(pool)
-    .await?;
-
-    let reached: Vec<Uuid> = if sites.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_scalar(
-            r#"WITH RECURSIVE up AS (
-                 SELECT s."_id" AS "site", s."probeId", s."parentSiteId", 0 AS "depth"
-                 FROM "NetworkSite" s
-                 WHERE s."_id" = ANY($3::uuid[]) AND s."projectId" = $1 AND s."deletedAt" IS NULL
-                 UNION ALL
-                 SELECT up."site", p."probeId", p."parentSiteId", up."depth" + 1
-                 FROM up JOIN "NetworkSite" p ON p."_id" = up."parentSiteId" AND p."deletedAt" IS NULL
-                 WHERE up."probeId" IS NULL AND up."depth" < 64
-               )
-               SELECT "site" FROM up WHERE "probeId" = ANY($2::uuid[])
-               UNION
-               SELECT "siteId" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "probeId" = ANY($2::uuid[]) AND "siteId" = ANY($3::uuid[])
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(probe_ids)
-        .bind(sites)
-        .fetch_all(pool)
-        .await?
-    };
-
-    let in_no_site: bool = facts.try_get("inNoSite")?;
-    let in_a_site = facts.try_get::<bool, _>("inSites")?
-        || facts.try_get::<bool, _>("isDefault")?
-        || !reached.is_empty();
-    let mut reached_sites: HashSet<Option<Uuid>> = reached.into_iter().map(Some).collect();
-    if in_no_site && !in_a_site {
-        reached_sites.insert(None);
-    }
-    Ok(MultiProbeReach {
-        sites: reached_sites,
-        is_known: in_a_site || in_no_site,
-    })
-}
-
 /// Works out which device a monitor checks, and ties it to that one when it is another. Only a
 /// tie that OneUptime may change is changed, and only while it is as it was read: a change
 /// somebody makes meanwhile stays.
@@ -643,7 +520,7 @@ pub(crate) async fn devices_at(
     pool: &PgPool,
     project_id: Uuid,
     host: &str,
-) -> Result<Vec<CandidateDevice>, sqlx::Error> {
+) -> Result<Vec<DeviceAt>, sqlx::Error> {
     let bare_lower = bare_host(host).to_ascii_lowercase();
     if bare_lower.is_empty() {
         return Ok(Vec::new());
@@ -665,7 +542,7 @@ pub(crate) async fn devices_at(
     .await?;
     rows.iter()
         .map(|row| {
-            Ok(CandidateDevice {
+            Ok(DeviceAt {
                 id: row.try_get("_id")?,
                 site_id: row.try_get("siteId")?,
                 probe_id: row.try_get("probeId")?,
@@ -716,30 +593,11 @@ async fn see_device_at(
 pub(crate) async fn seen_from_probes(
     pool: &PgPool,
     project_id: Uuid,
-    candidates: &[CandidateDevice],
+    candidates: &[DeviceAt],
     probes: &[Uuid],
 ) -> Result<SeenFromProbes, sqlx::Error> {
-    let probe_id_set: HashSet<Uuid> = probes.iter().copied().collect();
-    let decided_by_polled = candidates
-        .iter()
-        .any(|d| d.probe_id.is_some_and(|pid| probe_id_set.contains(&pid)));
-    let reach = if decided_by_polled {
-        MultiProbeReach::default()
-    } else {
-        let candidate_sites: Vec<Uuid> = candidates
-            .iter()
-            .filter_map(|d| d.site_id)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        probe_reach_multi(pool, project_id, probes, &candidate_sites).await?
-    };
-
-    Ok(pick_device_seen_from_probes(
-        candidates,
-        &probe_id_set,
-        &reach,
-    ))
+    let reach = ProbeReach::read(pool, project_id, probes, &[candidates]).await?;
+    Ok(SeenFromProbes::of(seen_from(candidates, probes, &reach)))
 }
 
 /// Writes the tie-change line on `MonitorFeed` (best effort, matching Node
@@ -1004,95 +862,35 @@ mod tests {
     }
 
     #[test]
-    fn pick_device_seen_from_probes_respects_polled_site_and_unknown_reach() {
-        let p_a = Uuid::new_v4();
-        let p_b = Uuid::new_v4();
-        let s_a = Uuid::new_v4();
-        let s_b = Uuid::new_v4();
-        let d_a = CandidateDevice {
+    fn a_monitor_is_tied_to_no_device_of_a_site_on_a_guess() {
+        let [placed, unplaced] = [Some(Uuid::new_v4()), None].map(|site_id| DeviceAt {
             id: Uuid::new_v4(),
-            site_id: Some(s_a),
-            probe_id: Some(p_a),
-        };
-        let d_b = CandidateDevice {
-            id: Uuid::new_v4(),
-            site_id: Some(s_b),
-            probe_id: Some(p_b),
-        };
-        let d_unplaced = CandidateDevice {
-            id: Uuid::new_v4(),
-            site_id: None,
+            site_id,
             probe_id: None,
-        };
-
-        // 1. Direct poll wins even across two sites at same IP
-        assert_eq!(
-            pick_device_seen_from_probes(
-                &[d_a.clone(), d_b.clone()],
-                &HashSet::from([p_b]),
-                &MultiProbeReach::default(),
-            ),
-            SeenFromProbes::Device(d_b.id)
-        );
-
-        // 2. Unknown reach + placed device -> not tied (`OnlyDeviceInNoSite`)
-        assert_eq!(
-            pick_device_seen_from_probes(
-                std::slice::from_ref(&d_a),
-                &HashSet::new(),
-                &MultiProbeReach::default(),
-            ),
-            SeenFromProbes::MaybeOneInASite(d_a.id)
-        );
-
-        // 3. Unknown reach + sole unplaced device -> tied!
-        assert_eq!(
-            pick_device_seen_from_probes(
-                std::slice::from_ref(&d_unplaced),
-                &HashSet::new(),
-                &MultiProbeReach::default(),
-            ),
-            SeenFromProbes::Device(d_unplaced.id)
-        );
-
-        // 4. Known site reach -> unique device in reached site
-        let reach = MultiProbeReach {
-            sites: HashSet::from([Some(s_a)]),
-            is_known: true,
-        };
-        let both = [d_a.clone(), d_b.clone()];
-        assert_eq!(
-            pick_device_seen_from_probes(&both, &HashSet::new(), &reach),
-            SeenFromProbes::Device(d_a.id)
-        );
-
-        // 5. Several fit alike -> none is picked, and it says which and why
-        let ids = vec![d_a.id, d_b.id];
-        let both_sites = MultiProbeReach {
-            sites: HashSet::from([Some(s_a), Some(s_b)]),
-            is_known: true,
-        };
-        for (probes, reach, reason) in [
+        });
+        for (seen, expected) in [
             (
-                HashSet::from([p_a, p_b]),
-                &both_sites,
-                AmbiguousAddress::PollSeveral,
+                SeenAt::Device(placed, WhySeen::OnlyOneAtTheAddress),
+                SeenFromProbes::MaybeOneInASite(placed.id),
             ),
             (
-                HashSet::new(),
-                &both_sites,
-                AmbiguousAddress::SeveralInTheirSites,
+                SeenAt::Device(unplaced, WhySeen::OnlyOneAtTheAddress),
+                SeenFromProbes::Device(unplaced.id),
             ),
             (
-                HashSet::new(),
-                &MultiProbeReach::default(),
-                AmbiguousAddress::ReachUnknown,
+                SeenAt::Device(placed, WhySeen::OnlyOneInTheirSites),
+                SeenFromProbes::Device(placed.id),
             ),
+            (
+                SeenAt::Ambiguous(vec![placed, unplaced], AmbiguousAddress::ReachUnknown),
+                SeenFromProbes::Ambiguous(
+                    vec![placed.id, unplaced.id],
+                    AmbiguousAddress::ReachUnknown,
+                ),
+            ),
+            (SeenAt::None, SeenFromProbes::None),
         ] {
-            assert_eq!(
-                pick_device_seen_from_probes(&both, &probes, reach),
-                SeenFromProbes::Ambiguous(ids.clone(), reason)
-            );
+            assert_eq!(SeenFromProbes::of(seen), expected);
         }
     }
 }

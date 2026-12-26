@@ -10,9 +10,10 @@
 use super::details::{
     match_machine, AddressFindings, DeviceAtAddress, MachineMatch, OTHER_MACHINE,
 };
-use super::devices::{devices_it_may_be, sites_reached, ListedDevice};
+use super::devices::{devices_it_may_be, ListedDevice};
 use super::hosts::{device_name, fallback_device_name, DiscoveredHost, ImportScan};
 use super::names::DeviceNameSource;
+use crate::device_address_scope::sites_reached;
 use crate::infra_jobs::discovered_inventory::{
     merge_discovered_details, DiscoveredDetailsPatch, WhenHeld,
 };
@@ -276,7 +277,7 @@ async fn out_of_place(
     }
     let sites: Vec<Uuid> = sites.into_iter().collect();
     let ids: Vec<Uuid> = marked.iter().map(|device| device.device.id).collect();
-    let reached = sites_reached(pool, scan.project_id, probe, &sites, &ids).await?;
+    let reached = sites_reached(pool, scan.project_id, &[probe], &sites, &ids).await?;
     Ok(marked
         .iter()
         .filter(polled)

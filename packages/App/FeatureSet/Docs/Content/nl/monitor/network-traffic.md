@@ -36,7 +36,7 @@ Elke sonde draait een flowcollector. Die luistert op drie UDP-poorten, en elke p
 De sonde decodeert de records, vermenigvuldigt gesamplede aantallen terug met de samplingfactor, telt de records van één gesprek om de paar seconden op en stuurt ze naar OneUptime. Elk record wordt aan een apparaat gekoppeld op basis van het adres waarvandaan het apparaat het stuurt - bij sFlow het agentadres in het datagram:
 
 1. een apparaat dat de sonde bevraagt en waarvan de hostnaam dat adres is (of ernaar resolvet), of dat het vermeldt onder **Overige adressen** op zijn **Instellingen**-pagina;
-2. op je eigen (aangepaste) sonde, elk apparaat in het project met dat adres als hostnaam of onder zijn overige adressen;
+2. op je eigen (aangepaste) sonde, elk apparaat in het project met dat adres als hostnaam of onder zijn overige adressen (nummeren locaties hun netwerken hetzelfde, dan alleen een apparaat op een locatie waar de sonde apparaten bevraagt of de standaardsonde is);
 3. anders worden de flows op je eigen sonde bewaard voor de Verkeer-pagina van het netwerk, onder **Afzenders van flows**, tot je zegt bij welk apparaat ze horen. Een globale sonde gooit ze weg.
 
 Flows worden 30 dagen bewaard, en één pagina toont hooguit 31 dagen.

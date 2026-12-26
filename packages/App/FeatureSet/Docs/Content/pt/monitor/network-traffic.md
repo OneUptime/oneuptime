@@ -36,7 +36,7 @@ Cada sonda executa um coletor de fluxos. Ele escuta em três portas UDP, e cada 
 A sonda decodifica os registros, multiplica de volta as contagens amostradas pela taxa de amostragem, soma os registros de uma mesma conversa a cada poucos segundos e os envia ao OneUptime. Cada registro é associado a um dispositivo pelo endereço de onde o dispositivo o envia - no sFlow, o endereço do agente no datagrama:
 
 1. um dispositivo consultado pela sonda cujo nome do host é esse endereço (ou resolve para ele), ou que o lista em **Outros endereços** na sua página de **Configurações**;
-2. na sua própria sonda (personalizada), qualquer dispositivo do projeto com esse endereço como nome do host ou entre seus outros endereços;
+2. na sua própria sonda (personalizada), qualquer dispositivo do projeto com esse endereço como nome do host ou entre seus outros endereços (quando os sites numeram suas redes da mesma forma, só um em um site onde a sonda consulta dispositivos ou é a sonda padrão);
 3. caso contrário, na sua própria sonda, os fluxos são guardados para a página de Tráfego da rede, em **Emissores de fluxos**, até você dizer a qual dispositivo pertencem. Uma sonda global os descarta.
 
 Os fluxos são guardados por 30 dias, e uma página mostra no máximo 31 dias.

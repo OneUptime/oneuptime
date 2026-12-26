@@ -36,7 +36,7 @@ Every probe runs a flow collector. It listens on three UDP ports, and every port
 The probe decodes the records, multiplies sampled counts back up by the sampling rate, sums the records of one conversation every few seconds, and sends them to OneUptime. Each record is matched to a device by the address its device sends it from - for sFlow, the agent address in the datagram:
 
 1. a device the probe polls whose hostname is that address (or resolves to it), or that lists it under **Other Addresses** on its **Settings** page;
-2. on your own (custom) probe, any device in the project with that address as its hostname or among its Other Addresses;
+2. on your own (custom) probe, any device in the project with that address as its hostname or among its Other Addresses (where sites number their networks alike, only one in a site where the probe polls devices or is the default probe);
 3. otherwise, on your own probe, the flows are kept for the network's Traffic page, under **Sending flows**, until you say which device they belong to. A global probe drops them.
 
 Flows are kept for 30 days, and one page shows at most 31 days.

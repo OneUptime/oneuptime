@@ -36,7 +36,7 @@ Chaque sonde exécute un collecteur de flux. Il écoute sur trois ports UDP, et 
 La sonde décode les enregistrements, remultiplie les comptes échantillonnés par le taux d'échantillonnage, additionne les enregistrements d'une même conversation toutes les quelques secondes et les envoie à OneUptime. Chaque enregistrement est associé à un appareil par l'adresse depuis laquelle son appareil l'envoie - pour sFlow, l'adresse de l'agent dans le datagramme :
 
 1. un appareil que la sonde interroge et dont le nom d'hôte est cette adresse (ou se résout en elle), ou qui la liste sous **Autres adresses** sur sa page **Paramètres** ;
-2. sur votre propre sonde (personnalisée), n'importe quel appareil du projet ayant cette adresse comme nom d'hôte ou parmi ses autres adresses ;
+2. sur votre propre sonde (personnalisée), n'importe quel appareil du projet ayant cette adresse comme nom d'hôte ou parmi ses autres adresses (si des sites numérotent leurs réseaux de la même façon, seulement un appareil d'un site où la sonde interroge des appareils ou dont elle est la sonde par défaut) ;
 3. sinon, sur votre propre sonde, les flux sont conservés pour la page Trafic du réseau, sous **Émetteurs de flux**, jusqu'à ce que vous indiquiez à quel appareil ils appartiennent. Une sonde globale les ignore.
 
 Les flux sont conservés 30 jours, et une page affiche au plus 31 jours.
