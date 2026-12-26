@@ -4,6 +4,7 @@ use chrono::DateTime;
 
 use super::super::*;
 use super::{at_each, EvalValue, Evaluation, PromEvalError};
+use crate::promql_check::promql_function;
 
 /// How many groups the pattern of `label_replace` may have: the memory it takes to match a value
 /// grows with them.
@@ -20,6 +21,11 @@ pub(super) struct Call<'c> {
 impl<'c> Call<'c> {
     fn refusal(self, why: &str) -> PromEvalError {
         PromEvalError::BadData(format!("{}() {why}", self.name))
+    }
+
+    /// The refusal of a function that there is not.
+    fn unknown(self) -> PromEvalError {
+        PromEvalError::BadData(format!("Unsupported PromQL function: {}", self.name))
     }
 
     /// The argument at `place`, refused where there is none.
@@ -167,6 +173,10 @@ fn absent(input: &[EvalSeries], labels: LabelMap, steps: &[i64]) -> EvalValue {
 impl Evaluation<'_> {
     pub(super) fn call(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
         let name = call.name.to_ascii_lowercase();
+        // The check of an imported query reads the same list.
+        if promql_function(&name).is_none() {
+            return Err(call.unknown());
+        }
         if let Some(function) = RangeFunction::of(&name) {
             return self.over_range(call, function);
         }
@@ -205,10 +215,7 @@ impl Evaluation<'_> {
             "sort_by_label_desc" => self.sort_by_label(call, true),
             "label_join" => self.label_join(call),
             "label_replace" => self.label_replace(call),
-            _ => Err(PromEvalError::BadData(format!(
-                "Unsupported PromQL function: {}",
-                call.name
-            ))),
+            _ => Err(call.unknown()),
         }
     }
 

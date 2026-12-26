@@ -429,6 +429,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::promql_check::{
+        find_promql_import_problem, promql_function, PromValueType, PROMQL_FUNCTION_NAMES,
+    };
 
     const MINUTE_MS: i64 = 60_000;
     // Aligned to a minute, like the steps of a subquery.
@@ -787,6 +790,43 @@ mod tests {
             let is_expected =
                 (value - expected).abs() < 1e-9 || (value.is_nan() && expected.is_nan());
             assert!(is_expected, "{query}: {value}, not {expected}");
+        }
+        Ok(())
+    }
+
+    /// The check of an imported query lets each of them through, and a model that writes a query
+    /// is told of them.
+    #[test]
+    fn every_function_of_the_list_is_run() -> Result<(), Box<dyn std::error::Error>> {
+        let samples = [(0, 1.0), (60, 2.0), (120, 3.0)];
+        let series = vec![raw_series("m", "a", &samples)];
+        let series = SeriesBySelector::named([("m".to_string(), series)].into());
+        let time_ms = START_MS + 2 * MINUTE_MS;
+        let answer =
+            |query: &str| evaluate(query, &series, (time_ms, time_ms), |all| all.at(time_ms));
+
+        for name in PROMQL_FUNCTION_NAMES {
+            let signature = promql_function(name).ok_or(*name)?;
+            let argument = |of_type: &PromValueType| match of_type {
+                PromValueType::Scalar => "0.5",
+                PromValueType::InstantVector => "m",
+                PromValueType::RangeVector => "m[5m]",
+                PromValueType::String => "'x'",
+            };
+            let arguments: Vec<&str> = signature.arg_types.iter().map(argument).collect();
+            let query = format!("{name}({})", arguments.join(", "));
+            assert_eq!(find_promql_import_problem(&query), None, "{query}");
+            let returned = match answer(&query)? {
+                EvalValue::Scalar(_) => PromValueType::Scalar,
+                EvalValue::Vector(_) => PromValueType::InstantVector,
+                EvalValue::Matrix(_) => PromValueType::RangeVector,
+                EvalValue::String(_) => PromValueType::String,
+            };
+            assert_eq!(returned, signature.return_type, "{query}");
+        }
+        for query in ["no_such_function(m)", "histogram_sum(m)", "sum_over(m[5m])"] {
+            assert!(find_promql_import_problem(query).is_some(), "{query}");
+            assert!(answer(query).is_err(), "{query}");
         }
         Ok(())
     }
