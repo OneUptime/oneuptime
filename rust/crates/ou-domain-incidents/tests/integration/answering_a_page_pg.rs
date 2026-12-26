@@ -319,6 +319,27 @@ async fn a_record_left_open_is_said_and_acknowledged_by_the_next_press() -> Test
     Ok(())
 }
 
+/// What an answer in the app left open is acknowledged by the button behind the link of the email:
+/// where one way got stuck, another goes on.
+#[tokio::test]
+async fn what_the_app_left_open_is_acknowledged_by_the_link() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    let kind = Kind::Incident;
+    let incident = open(&w, kind, &[policy]).await?;
+    fail(&w, 1000, "INSERT", kind.state_timeline().0, "true").await?;
+    let (status, said) = acknowledge(&w, Way::App, kind, incident, ADA).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+    recover(&w).await?;
+
+    let (status, said) = acknowledge(&w, Way::Link, kind, incident, ADA).await?;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    is_answered(&w, Way::Link, kind, incident).await?;
+    let page = linked_page(&w, kind, incident, ADA).await?;
+    assert!(page.contains("Already acknowledged"), "{page}");
+    Ok(())
+}
+
 /// A record that was acknowledged and opened again since is nobody's half answer: whoever opens
 /// their old link acknowledges nothing.
 #[tokio::test]

@@ -7,7 +7,7 @@ use crate::policy_runs::execute_pending::{
 };
 use crate::policy_runs::page_again::ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN;
 use crate::rules::load_state_definitions;
-use crate::state::{is_acknowledged_among, DomainError};
+use crate::state::{is_acknowledged_among, is_resolved_among, DomainError, StateDefinition};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -159,24 +159,42 @@ pub(crate) async fn read_acknowledger(
     Ok(last.and_then(|last| last.by_user_id))
 }
 
-/// An acknowledgement of a record.
+/// A record moved on to another state, or a page answered.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Acknowledgement {
+pub(crate) struct Moved {
     /// When.
     pub(crate) at: DateTime<Utc>,
-    /// Who; `None` for an API key, a workflow and OneUptime itself.
+    /// By whom; `None` for an API key, a workflow and OneUptime itself.
     pub(crate) by_user_id: Option<Uuid>,
 }
 
-/// When a record was acknowledged last, and by whom, by its state timeline: when it was moved to
-/// a state that counts as acknowledged from one that does not. Moving on from there, to a state
-/// the project made itself, is no new acknowledgement.
+/// When a record was acknowledged and resolved last, and by whom.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LastMoves {
+    pub(crate) acknowledgement: Option<Moved>,
+    pub(crate) resolution: Option<Moved>,
+}
+
+/// When a record was acknowledged last, and by whom.
 pub(crate) async fn read_last_acknowledgement(
     pool: &PgPool,
     project_id: Uuid,
     kind: PendingRecordKind,
     record_id: Uuid,
-) -> Result<Option<Acknowledgement>, DomainError> {
+) -> Result<Option<Moved>, DomainError> {
+    let moves = read_last_moves(pool, project_id, kind, record_id).await?;
+    Ok(moves.acknowledgement)
+}
+
+/// The last moves of a record by its state timeline (`readRecordStanding`): when it was moved to
+/// a state that counts as acknowledged, or as resolved, from one that does not. Moving on from
+/// there, to a state the project made itself, is no new acknowledgement.
+pub(crate) async fn read_last_moves(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+) -> Result<LastMoves, DomainError> {
     let (timeline, record_column, state_column) = match kind {
         PendingRecordKind::Incident => ("IncidentStateTimeline", "incidentId", "incidentStateId"),
         PendingRecordKind::Alert => ("AlertStateTimeline", "alertId", "alertStateId"),
@@ -201,14 +219,19 @@ pub(crate) async fn read_last_acknowledgement(
     .fetch_all(pool)
     .await
     .map_err(pg_err("acknowledgement_clocks"))?;
-    let is_acknowledged =
-        |(state_id, ..): &&TimelineRow| is_acknowledged_among(&states, &state_id.to_string());
-    Ok(latest_first
-        .iter()
-        .skip_while(|row| !is_acknowledged(row))
-        .take_while(is_acknowledged)
-        .last()
-        .map(|&(_, at, by_user_id)| Acknowledgement { at, by_user_id }))
+    let last_move_to = |counts: fn(&[StateDefinition], &str) -> bool| {
+        let is_there = |(state_id, ..): &&TimelineRow| counts(&states, &state_id.to_string());
+        latest_first
+            .iter()
+            .skip_while(|row| !is_there(row))
+            .take_while(is_there)
+            .last()
+            .map(|&(_, at, by_user_id)| Moved { at, by_user_id })
+    };
+    Ok(LastMoves {
+        acknowledgement: last_move_to(is_acknowledged_among),
+        resolution: last_move_to(is_resolved_among),
+    })
 }
 
 /// A row of a state timeline: the state, since when, and who moved the record there.
