@@ -253,20 +253,7 @@ pub async fn arm_request(
     if secret.is_empty() {
         return Err(CloudError::settings("Client secret is required."));
     }
-    let cloud = {
-        let value = settings.config_text("cloud").to_lowercase();
-        if value.is_empty() {
-            "public".to_string()
-        } else {
-            value
-        }
-    };
-    if cloud != "public" && cloud != "usgov" {
-        return Err(CloudError::settings(format!(
-            "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
-        )));
-    }
-    let us_government = cloud == "usgov";
+    let us_government = settings.is_azure_government()?;
     let token = sign_in(clouds, settings, us_government).await?;
     let url = format!(
         "{}{path_and_query}",
@@ -360,19 +347,7 @@ async fn open(
     if settings.secret_text("clientSecret").is_empty() {
         return Err(CloudError::settings("Client secret is required."));
     }
-    let cloud = {
-        let value = settings.config_text("cloud").to_lowercase();
-        if value.is_empty() {
-            "public".to_string()
-        } else {
-            value
-        }
-    };
-    if cloud != "public" && cloud != "usgov" {
-        return Err(CloudError::settings(format!(
-            "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
-        )));
-    }
+    let us_government = settings.is_azure_government()?;
     let arm_id = target.arm_id.as_deref().unwrap_or("").trim().to_string();
     if target.provider != AZURE || arm_id.is_empty() || !is_resource_id(&arm_id) {
         return Err(CloudError::settings(format!(
@@ -392,7 +367,6 @@ async fn open(
             target.account
         )));
     }
-    let us_government = cloud == "usgov";
     let token = sign_in(clouds, settings, us_government).await?;
     Ok(AzureCall {
         management: clouds.endpoints.azure_management(us_government),

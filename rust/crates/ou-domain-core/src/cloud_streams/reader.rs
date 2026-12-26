@@ -647,10 +647,14 @@ async fn try_read_azure(
         let problem = describe_cloud_error(&error);
         Failure::Other(error.message, problem)
     })?;
+    let us_government = settings.is_azure_government().map_err(|error| {
+        let problem = describe_cloud_error(&error);
+        Failure::Other(error.message, problem)
+    })?;
     let stream = EventHubsStream {
         clouds: deps.clouds,
         settings: &settings,
-        us_government: settings.config_text("cloud").eq_ignore_ascii_case("usgov"),
+        us_government,
         connector: deps.connector,
     };
 

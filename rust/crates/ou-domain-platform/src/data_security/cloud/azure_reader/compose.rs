@@ -754,9 +754,7 @@ pub(super) async fn read_stores(
     );
     let budget = options.budget.unwrap_or(&default_budget);
 
-    let us_gov = settings
-        .config_text("cloud")
-        .eq_ignore_ascii_case("us-government");
+    let us_gov = settings.is_azure_government()?;
     let management = clouds.endpoints.azure_management(us_gov);
     let token = sign_in(clouds, settings, us_gov).await?;
     let arm = ArmClient {

@@ -508,7 +508,7 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
     let mut next_state = state.clone();
     let mut warnings = Vec::new();
     let mut found: HashMap<String, (MonitoredResource, ResourceToRead)> = HashMap::new();
-    let us_government = settings.config_text("cloud").eq_ignore_ascii_case("usgov");
+    let us_government = settings.is_azure_government()?;
     let management = clouds.endpoints.azure_management(us_government);
     let secret = settings.secret_text("clientSecret");
     let mut completely_listed_accounts = Vec::new();
