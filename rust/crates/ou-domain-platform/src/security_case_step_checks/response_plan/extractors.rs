@@ -17,6 +17,7 @@ use crate::security_signals::entities::{
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_ai::report_text::next_steps_section;
+use ou_markdown::links_as_labels;
 use ou_security::log_parsers::client_address_trust::{
     canonical_address, get_security_address_scope, read_claimed_client_address,
     SecurityAddressScope,
@@ -374,57 +375,34 @@ pub(super) fn strip_list_marker(line: &str) -> &str {
     line
 }
 
-pub(super) fn strip_citations(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'[' {
-            if let Some(rel_close) = text[i + 1..].find(']') {
-                let inner = &text[i + 1..i + 1 + rel_close];
-                let is_citation = !inner.is_empty()
-                    && inner.split(',').all(|part| {
-                        let p = part.trim();
-                        p.starts_with('C')
-                            && p.len() >= 2
-                            && p.len() <= 4
-                            && p[1..].bytes().all(|b| b.is_ascii_digit())
-                    });
-                if is_citation {
-                    i += rel_close + 2;
-                    continue;
-                }
-            }
-        }
-        if let Some(ch) = text[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out
+/// The length of the citations and the bracket after them, `C1, C2]`, that `text` begins with.
+fn citations_length(text: &str) -> Option<usize> {
+    let is_of_a_citation =
+        |c: char| c == 'C' || c == ',' || c.is_ascii_digit() || c.is_whitespace();
+    let is_citation = |part: &str| {
+        let digits = part.trim().strip_prefix('C').unwrap_or_default();
+        (1..=3).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    let close = text.find(|c: char| !is_of_a_citation(c))?;
+    let are_citations = text[close..].starts_with(']') && text[..close].split(',').all(is_citation);
+    are_citations.then_some(close + 1)
 }
 
-pub(super) fn strip_markdown_links(text: &str) -> String {
+fn strip_citations(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(open_br) = rest.find('[') {
-        out.push_str(&rest[..open_br]);
-        let after_br = &rest[open_br + 1..];
-        if let Some(close_br) = after_br.find(']') {
-            let label = &after_br[..close_br];
-            let after_close = &after_br[close_br + 1..];
-            if let Some(after_paren) = after_close.strip_prefix('(') {
-                if let Some(close_paren) = after_paren.find(')') {
-                    out.push_str(label);
-                    rest = &after_paren[close_paren + 1..];
-                    continue;
-                }
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        match citations_length(after) {
+            Some(length) => {
+                out.push_str(&rest[..open]);
+                rest = &after[length..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
             }
         }
-        out.push('[');
-        rest = after_br;
     }
     out.push_str(rest);
     out
@@ -434,7 +412,7 @@ pub(super) fn strip_markdown_links(text: &str) -> String {
 pub fn to_plain_step_text(line: &str) -> String {
     let without_marker = strip_list_marker(line);
     let without_citations = strip_citations(without_marker);
-    let without_links = strip_markdown_links(&without_citations);
+    let without_links = links_as_labels(&without_citations);
     let without_emphasis = without_links
         .replace("**", "")
         .replace("__", "")

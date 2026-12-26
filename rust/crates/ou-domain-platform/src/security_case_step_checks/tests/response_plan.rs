@@ -820,3 +820,28 @@ fn a_block_of_code_goes_on_with_the_step_above_it() {
         ]
     );
 }
+
+#[test]
+fn a_step_is_read_once_from_start_to_end() {
+    for (step, plain) in [
+        (
+            "Block it [C1], then [C12, C3] rotate.",
+            "Block it, then rotate.",
+        ),
+        (
+            "Read [C1234] and [ C4 ] [C5,x] [] [C",
+            "Read [C1234] and [C5,x] [] [C",
+        ),
+        (
+            "- See [the docs [C2]](https://example.com) [C",
+            "See the docs [C",
+        ),
+    ] {
+        assert_eq!(to_plain_step_text(step), plain);
+    }
+    for piece in ["[", "[C1,"] {
+        let step = to_plain_step_text(&piece.repeat(4 << 20));
+        assert_eq!(step.chars().count(), 300, "{piece}");
+        assert!(step.starts_with(piece) && step.ends_with('…'), "{step}");
+    }
+}

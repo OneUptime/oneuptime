@@ -237,6 +237,35 @@ fn the_classes_a_pages_code_writes_are_read_as_node_reads_them() -> TestResult {
 }
 
 #[test]
+fn a_pages_own_html_is_read_once_from_start_to_end() {
+    let classes = |html: &str| status_page_custom_code_classes(Some(html), None, None);
+    for html in [
+        r#"<p class="lead">Gone on Monday = 2 &amp;c</p>"#,
+        r#"<p on=1 class="lead" title="on">on</p>"#,
+        "<p class=lead&#65&;>& ;&lead</p>",
+    ] {
+        let kept = classes(html).unwrap_or_default();
+        assert!(
+            kept.iter().any(|class| class.starts_with("lead")),
+            "{html}: {kept:?}"
+        );
+    }
+    for html in [
+        "<p onclick=run()>",
+        "<p/onclick = run()>",
+        "<p title='a'ONCLICK=run()>",
+        "<a href='java&#115;cript:run()'>",
+        "<a href='java&#x73;cript:run()'>",
+    ] {
+        assert_eq!(classes(html), None, "{html}");
+    }
+    for piece in ["&", "&a", "on", " on", " one"] {
+        let html = piece.repeat((8 << 20) / piece.len());
+        assert_eq!(classes(&html), Some(Vec::new()), "{piece}");
+    }
+}
+
+#[test]
 fn the_installations_own_hosts_are_told_as_node_tells_them() -> TestResult {
     let node = node()?;
     for case in cases(&node, "isPrimaryStatusPageHost")? {

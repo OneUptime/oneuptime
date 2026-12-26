@@ -94,6 +94,9 @@ fn is_name_byte(b: u8) -> bool {
     !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>' | b'=')
 }
 
+/// The longest entity that is decoded, from its `&` to its `;`.
+const MAX_ENTITY_LENGTH: usize = 13;
+
 /// Decodes standard XML named and numeric entities (`decodeXmlEntities`).
 pub fn decode_xml_entities(value: &str) -> String {
     if !value.contains('&') {
@@ -111,17 +114,12 @@ pub fn decode_xml_entities(value: &str) -> String {
         let amp = index + rel_amp;
         out.push_str(&value[index..amp]);
 
-        let rest = &value[amp..];
-        let Some(rel_semi) = rest.find(';') else {
+        let mut nearest = value[amp..].bytes().take(MAX_ENTITY_LENGTH);
+        let Some(rel_semi) = nearest.position(|byte| byte == b';') else {
             out.push('&');
             index = amp + 1;
             continue;
         };
-        if rel_semi > 12 {
-            out.push('&');
-            index = amp + 1;
-            continue;
-        }
         let entity = &value[amp + 1..amp + rel_semi];
         let decoded: Option<char> = if let Some(hex) = entity
             .strip_prefix("#x")

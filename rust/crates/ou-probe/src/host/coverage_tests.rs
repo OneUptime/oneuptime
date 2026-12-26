@@ -1518,3 +1518,13 @@ async fn host_d5_covers_live_ssh_executor_connect_banner_key_and_error_paths() -
     bad_srv.abort();
     Ok(())
 }
+
+#[test]
+fn a_hosts_answer_is_read_once_from_start_to_end() {
+    assert_eq!(
+        decode_xml_entities("&#x10FFFF;&#1114111;&#x0010FFFF; & ;&lt"),
+        "\u{10FFFF}\u{10FFFF}&#x0010FFFF; & ;&lt"
+    );
+    let answer = "&".repeat(8 << 20);
+    assert!(decode_xml_entities(&answer) == answer);
+}
