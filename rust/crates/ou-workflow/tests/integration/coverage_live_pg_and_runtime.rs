@@ -1083,8 +1083,9 @@ async fn worker_executor_and_oauth2_token_cover_parsing_handlers_and_http_errors
             edges: Vec::new(),
         },
     });
-    let engine = Arc::new(WorkflowEngine::in_memory(store, queue));
-    let exec = Arc::new(WorkflowJobExecutor::new(engine).with_timeout_ms(15_000));
+    let mut engine = WorkflowEngine::in_memory(store, queue);
+    engine.config.workflow_timeout_ms = 15_000;
+    let exec = Arc::new(WorkflowJobExecutor::new(Arc::new(engine)));
     assert!(format!("{exec:?}").contains("WorkflowJobExecutor"));
 
     // Parse bare, envelope, snake_case, camelCase, and invalid shapes

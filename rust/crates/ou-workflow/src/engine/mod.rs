@@ -40,7 +40,8 @@ use crate::run_memory::OF_ALL_RUNS;
 use crate::template::{OAuth2TokenRefresher, MAX_SETTINGS_MB};
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowStatus,
-    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
+    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, LONGEST_WORKFLOW_TIMEOUT_MS,
+    WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use chrono::{DateTime, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
@@ -173,7 +174,8 @@ impl WorkflowEngineConfig {
                 .filter(|&v| v > 0)
                 .unwrap_or(default)
         };
-        let workflow_timeout_ms = parse_u64("WORKFLOW_TIMEOUT_IN_MS", DEFAULT_WORKFLOW_TIMEOUT_MS);
+        let workflow_timeout_ms = parse_u64("WORKFLOW_TIMEOUT_IN_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
+            .min(LONGEST_WORKFLOW_TIMEOUT_MS);
         let script_timeout_ms =
             parse_u64("WORKFLOW_SCRIPT_TIMEOUT_IN_MS", DEFAULT_SCRIPT_TIMEOUT_MS);
         let ssrf_policy =
