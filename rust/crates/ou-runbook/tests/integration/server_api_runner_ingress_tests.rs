@@ -94,7 +94,6 @@ impl Ingress {
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
-            diagnostic_log_lines: Vec::new(),
         });
         id
     }

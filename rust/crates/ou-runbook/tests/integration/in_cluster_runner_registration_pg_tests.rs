@@ -498,7 +498,6 @@ async fn a_runner_this_server_named_otherwise_before_is_still_its_clusters() -> 
                 takes_code_fixes: None,
                 connection_status: RunnerConnectionStatus::Connected,
                 last_alive: seconds_ago(Some(600)),
-                diagnostic_log_lines: Vec::new(),
             })
             .await?;
         if !is_in_cluster {

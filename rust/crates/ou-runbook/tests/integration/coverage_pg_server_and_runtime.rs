@@ -292,7 +292,6 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(now),
-            diagnostic_log_lines: vec!["line-1".to_string()],
         })
         .await?;
     store
@@ -1356,7 +1355,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
 
@@ -1481,7 +1479,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
     let (st_wrong_owner, wrong_owner_body) = send_json(
@@ -2980,7 +2977,6 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
-        diagnostic_log_lines: Vec::new(),
     });
 
     let rb_id = Uuid::new_v4();

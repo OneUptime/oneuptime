@@ -472,7 +472,6 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         });
     }
 
@@ -789,7 +788,6 @@ async fn live_pg_runbook_variable_store_encryption_rotation_and_claim_credential
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
 
@@ -968,7 +966,6 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
 
@@ -1257,7 +1254,6 @@ impl UpgradedProject {
                     takes_code_fixes: None,
                     connection_status: RunnerConnectionStatus::Connected,
                     last_alive: Some(Utc::now()),
-                    diagnostic_log_lines: Vec::new(),
                 })
                 .await?;
         }

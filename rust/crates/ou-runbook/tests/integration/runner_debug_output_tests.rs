@@ -103,7 +103,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         takes_code_fixes: Some(true),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
-        diagnostic_log_lines: Vec::new(),
     };
 
     let k8s_agent = RegisteredKubernetesAiAgent {

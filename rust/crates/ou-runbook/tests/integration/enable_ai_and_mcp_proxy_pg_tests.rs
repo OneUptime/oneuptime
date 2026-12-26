@@ -131,7 +131,6 @@ async fn server_on(
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
     Ok((store, server.router(), runner_id))
@@ -639,7 +638,6 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
 
@@ -1036,7 +1034,6 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
 

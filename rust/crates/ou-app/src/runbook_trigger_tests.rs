@@ -83,7 +83,6 @@ impl World {
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         };
         store.upsert_runner(&runner).await?;
         let script = r#"[ "$ONEUPTIME_TRIGGER" = Manual ] && restart-api"#;

@@ -678,7 +678,6 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Disconnected,
         last_alive: None,
-        diagnostic_log_lines: Vec::new(),
     });
 
     let server_listener = TcpListener::bind("127.0.0.1:0").await?;

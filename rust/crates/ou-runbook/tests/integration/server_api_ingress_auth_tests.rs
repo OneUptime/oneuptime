@@ -55,7 +55,6 @@ impl Ingress {
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: None,
-            diagnostic_log_lines: Vec::new(),
         });
         let k8s_agent_id = Uuid::new_v4();
         state.upsert_kubernetes_ai_agent(RegisteredKubernetesAiAgent {

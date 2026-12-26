@@ -331,7 +331,6 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
     Ok(runner)
