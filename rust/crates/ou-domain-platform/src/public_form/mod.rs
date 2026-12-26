@@ -5,7 +5,6 @@
 //! `FormSubmissionAnswer`, and `FormSubmissionNote`).
 
 mod builder;
-mod file_content;
 mod files;
 mod note;
 mod saved_templates;
@@ -32,6 +31,7 @@ pub(crate) use targets::{
 pub use validation::*;
 pub(crate) use validation::{clean_single_line_answer, is_whole_email_address};
 
+use ou_security::file_content::CUSTOM_FIELD_FILE_MIME_TYPES;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -116,37 +116,6 @@ pub(super) const FORM_FAVICON_IMAGE_TYPES: &[&str] = &[
     "image/svg+xml",
     "image/x-icon",
     "image/vnd.microsoft.icon",
-];
-
-/// The kinds of file a form takes, as a file custom field does (`CUSTOM_FIELD_FILE_TYPES`):
-/// documents, pictures, text and data, archives and packet captures. Each is checked by what the
-/// file holds as well (`file_content`).
-pub(super) const CUSTOM_FIELD_FILE_MIME_TYPES: &[&str] = &[
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.oasis.opendocument.text",
-    "application/rtf",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.spreadsheet",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.presentation",
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/bmp",
-    "image/tiff",
-    "image/avif",
-    "image/heic",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "application/json",
-    "application/zip",
-    "application/vnd.tcpdump.pcap",
 ];
 
 /// What kind of record a form creates (`FormTargetType`).

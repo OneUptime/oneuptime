@@ -1,875 +1,444 @@
-//! `get-files-from-markdown` and `get-attachments-from-record` workflow steps (`#11256`, `#11477`).
+//! The steps that hand a workflow the files of a record, to send in an email: Get Files From
+//! Markdown, the pictures the record's Markdown shows (`GetFilesFromMarkdown`, #11256), and Get
+//! Attachments From Record, the files the record holds (`GetAttachmentsFromRecord`, #11477).
 //!
-//! Both steps read the target record through [`crate::components::BaseModelStore`] using the
-//! workflow's [`crate::principal::RunPrincipal`] (enforcing project isolation, RBAC, and
-//! private-record isolation), extract referenced project files, validate MIME types and byte
-//! limits, and return `{ files, count, leftOut }` on `"success"` or `{ error }` on `"error"`.
+//! The record is read as the run's caller: one a Find One step could not read, such as a private
+//! incident or one of a table the workflow's role may not read, is not read here either.
+//!
+//! - Record Type that names no kind of record the step reads, or an empty Record ID: the step
+//!   cannot work as it is set up, and the run stops with the reason.
+//! - A Record ID that is not an ID, or a record the workflow cannot read: Error, with the reason.
+//! - Otherwise Success: the files are in Files, and those that are not handed out in Left Out,
+//!   where the run's log names each of them with the reason too.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use base64::Engine as _;
+use ou_config::js_json::{JsObject, JsValue};
+use ou_db_pg::{can_show_markdown_files, find_table};
+use ou_schema_ir::PgTableDescriptor;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::components::{ComponentRunContext, ComponentRunOutcome, StoredWorkflowFile};
+use crate::base_model::ERROR_RUNNING_COMPONENT;
+use crate::builder::template_syntax::find_template_placeholders;
+use crate::components::{ComponentRunContext, ComponentRunOutcome};
+use crate::js::{js_trim, utf16_len};
+use crate::record_attachments::can_hold_attachments;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
-/// Maximum size of a single handed-out file (10 MiB).
-pub(crate) const WORKFLOW_FILE_MAX_SIZE_BYTES: usize = 10 * 1024 * 1024;
-/// Maximum combined size of all handed-out files in one step call (10 MiB).
-pub(crate) const WORKFLOW_FILES_MAX_TOTAL_BYTES: usize = 10 * 1024 * 1024;
-/// Maximum number of files handed out in one step call.
-pub(crate) const WORKFLOW_FILES_MAX_COUNT: usize = 20;
-/// Maximum number of file references inspected per step call.
-pub(crate) const WORKFLOW_FILES_MAX_REFERENCES: usize = 100;
+/// The most characters of a value that is not an ID a message repeats.
+const QUOTED_ID_MAX_LENGTH: usize = 80;
 
-/// Tables whose Markdown columns or custom fields can show images.
-const KNOWN_MARKDOWN_TABLES: &[&str] = &[
-    "Incident",
-    "IncidentInternalNote",
-    "IncidentPublicNote",
-    "IncidentEpisode",
-    "IncidentEpisodeInternalNote",
-    "IncidentEpisodePublicNote",
-    "Alert",
-    "AlertInternalNote",
-    "AlertEpisode",
-    "AlertEpisodeInternalNote",
-    "ScheduledMaintenance",
-    "ScheduledMaintenanceInternalNote",
-    "ScheduledMaintenancePublicNote",
-    "StatusPageAnnouncement",
-    "Monitor",
-    "Service",
-    "OnCallDutyPolicy",
-];
-
-/// Columns commonly holding Markdown content across OneUptime tables.
-const MARKDOWN_COLUMN_CANDIDATES: &[&str] = &[
-    "description",
-    "note",
-    "rootCause",
-    "remediationNotes",
-    "postmortemNote",
-    "message",
-    "body",
-    "summary",
-    "details",
-    "content",
-    "markdown",
-];
-
-/// Columns commonly holding file attachment lists across OneUptime tables.
-const ATTACHMENT_COLUMN_CANDIDATES: &[&str] = &["attachments", "postmortemAttachments", "files"];
-
-/// Raster image MIME types accepted by `get-files-from-markdown` (never SVG).
-const SAFE_IMAGE_MIME_TYPES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/bmp",
-    "image/tiff",
-    "image/avif",
-    "image/heic",
-    "image/x-icon",
-];
-
-/// Additional document/data MIME types accepted by `get-attachments-from-record` (never SVG/HTML/JS).
-const SAFE_ATTACHMENT_DOCUMENT_MIME_TYPES: &[&str] = &[
-    "application/pdf",
-    "text/plain",
-    "text/csv",
-    "text/markdown",
-    "application/json",
-    "application/xml",
-    "text/xml",
-    "application/zip",
-    "application/gzip",
-    "application/msword",
-    "application/vnd.ms-excel",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/octet-stream",
-];
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum FileReferenceKey {
-    AccessToken(String),
-    FileId(String),
+/// The kinds of record a step reads, and its words for them.
+struct RecordKinds {
+    /// Whether the records of a table can have the files the step hands out.
+    can_have_files: fn(&PgTableDescriptor) -> bool,
+    /// Which kind of record to pick.
+    with_the_files: &'static str,
+    /// What the records of another kind are not.
+    with_files: &'static str,
 }
 
-#[derive(Debug, Clone)]
-struct FileReference {
-    key: FileReferenceKey,
-    fields: Vec<String>,
+const SHOWING_IMAGES: RecordKinds = RecordKinds {
+    can_have_files: can_show_markdown_files,
+    with_the_files: "whose Markdown shows the images",
+    with_files: "whose Markdown can show images",
+};
+
+const HOLDING_FILES: RecordKinds = RecordKinds {
+    can_have_files: can_hold_attachments,
+    with_the_files: "that holds the files",
+    with_files: "that holds files",
+};
+
+impl RecordKinds {
+    /// The table the step's Record Type names: one of these kinds that a workflow reads at all.
+    fn table_of(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<&'static PgTableDescriptor, WorkflowError> {
+        let named = args.get("recordType").and_then(Value::as_str);
+        let named = js_trim(named.unwrap_or_default());
+        if named.is_empty() {
+            return Err(WorkflowError::BadData(format!(
+                "Record Type is empty. Pick the kind of record {}.",
+                self.with_the_files
+            )));
+        }
+        find_table(named)
+            .filter(|table| table.workflow_read && (self.can_have_files)(table))
+            .ok_or_else(|| {
+                WorkflowError::BadData(format!(
+                    "Record Type \"{named}\" is not a kind of record {}. Pick one from the list.",
+                    self.with_files
+                ))
+            })
+    }
 }
 
-/// Runs `get-files-from-markdown`.
+/// What a record of `table` is called.
+fn name_of(table: &PgTableDescriptor) -> &'static str {
+    match table.singular_name {
+        "" => "record",
+        name => name,
+    }
+}
+
+/// The record the step's Record ID names, or why the value this run brought names none. An empty
+/// one is an error of the step's set-up.
+fn record_id_of(
+    args: &Map<String, Value>,
+    table: &PgTableDescriptor,
+) -> Result<Result<Uuid, String>, WorkflowError> {
+    let name = name_of(table);
+    let value = args.get("recordId").unwrap_or(&Value::Null);
+    // A whole record, or an ID as another step hands it on, names a record as well.
+    let id = value.get("_id").or_else(|| value.get("value"));
+    let text = js_trim(id.unwrap_or(value).as_str().unwrap_or_default());
+    if value.is_null() || (value.is_string() && text.is_empty()) {
+        return Err(WorkflowError::BadData(format!(
+            "Record ID is empty. Pick the ID of the {name} with {{ }}, or paste one."
+        )));
+    }
+    if let Ok(id) = Uuid::parse_str(text) {
+        return Ok(Ok(id));
+    }
+    if !find_template_placeholders(text).is_empty() {
+        return Ok(Err(format!(
+            "Record ID is still {text}: nothing filled it in when this step ran. Check that the step it names ran before this one, and gives back an ID of the {name}."
+        )));
+    }
+    let shown = match utf16_len(text) {
+        1..=QUOTED_ID_MAX_LENGTH => format!(" \"{text}\""),
+        _ => String::new(),
+    };
+    Ok(Err(format!(
+        "Record ID{shown} is not an ID. Pick the ID of the {name} with {{ }}, or paste one."
+    )))
+}
+
+/// The step's Error output, for `reason`.
+fn not_read(reason: String) -> ComponentRunOutcome {
+    ComponentRunOutcome {
+        execute_port_reason: Some(reason.clone()),
+        ..ComponentRunOutcome::ok("error", json!({ "error": reason }))
+    }
+}
+
+/// The Error output for a read that failed, which the log tells as it does a failed record step.
+fn read_failed(error: &WorkflowError, logs: &mut StepLog) -> ComponentRunOutcome {
+    let reason = error.to_string();
+    logs.extend([ERROR_RUNNING_COMPONENT.to_string(), reason.clone()]);
+    not_read(reason)
+}
+
+/// The step's Success output: `count` files, and those left out, each with what it says of itself
+/// in the order the guide lists it.
+fn handed_out(
+    files: &impl Serialize,
+    count: usize,
+    left_out: &impl Serialize,
+) -> Result<ComponentRunOutcome, WorkflowError> {
+    fn in_order(files: &impl Serialize) -> Result<JsValue, WorkflowError> {
+        serde_json::to_string(files)
+            .and_then(|text| serde_json::from_str(&text))
+            .map_err(|error| WorkflowError::Internal(error.to_string()))
+    }
+    let values = JsObject::from([
+        ("files", in_order(files)?),
+        ("count", JsValue::from(json!(count))),
+        ("leftOut", in_order(left_out)?),
+    ]);
+    Ok(ComponentRunOutcome::ok("success", JsValue::Object(values)))
+}
+
+/// A file's name in quotes, when it is known and is one.
+fn quoted(name: Option<&String>) -> Option<String> {
+    let name = name.filter(|name| !name.is_empty());
+    name.map(|name| format!("\"{name}\""))
+}
+
+/// Runs Get Files From Markdown.
 pub(crate) async fn run_get_files_from_markdown(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let record_type = validate_record_type(args, false)?;
-    let record_id = match parse_record_id_arg(args, &record_type)? {
+    let table = SHOWING_IMAGES.table_of(args)?;
+    let record_id = match record_id_of(args, table)? {
         Ok(id) => id,
         Err(reason) => {
             ctx.logs.push(reason.clone());
-            return Ok(error_outcome(reason));
+            return Ok(not_read(reason));
         }
     };
-
-    let record = match load_record_as_caller(&record_type, &record_id, ctx).await {
-        Ok(Some(rec)) => rec,
-        Ok(None) => {
-            let reason = format!(
-                "{record_type} record {record_id} was not found or cannot be read by this workflow."
-            );
-            ctx.logs.push(reason.clone());
-            return Ok(error_outcome(reason));
-        }
-        Err(err) => {
-            let reason = err.to_string();
-            ctx.logs.push(reason.clone());
-            return Ok(error_outcome(reason));
-        }
+    let store = &ctx.model_store;
+    let read = store.markdown_files(table, ctx.principal, record_id).await;
+    let found = match read {
+        Ok(found) => found,
+        Err(error) => return Ok(read_failed(&error, ctx.logs)),
     };
-
-    let refs = collect_markdown_file_references(&record);
-    let (files, left_out) = hand_out_files(refs, false, ctx).await?;
-
-    let count = files.len();
-    ctx.logs.push(if count == 1 {
-        format!("Found 1 image in {record_type} Markdown.")
-    } else {
-        format!("Found {count} images in {record_type} Markdown.")
+    let name = name_of(table);
+    ctx.logs.push(match found.files.len() {
+        1 => format!("Found 1 image in the {name}'s Markdown."),
+        count => format!("Found {count} images in the {name}'s Markdown."),
     });
-
-    Ok(ComponentRunOutcome::ok(
-        "success",
-        json!({
-            "files": files,
-            "count": count,
-            "leftOut": left_out,
-        }),
-    ))
+    for file in &found.left_out {
+        let shown = quoted(file.name.as_ref())
+            .or_else(|| file.urls.first().cloned())
+            .unwrap_or_else(|| "a file".to_string());
+        ctx.logs.push(format!("Left out {shown}: {}", file.message));
+    }
+    handed_out(&found.files, found.files.len(), &found.left_out)
 }
 
-/// Runs `get-attachments-from-record`.
+/// Runs Get Attachments From Record.
 pub(crate) async fn run_get_attachments_from_record(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let record_type = validate_record_type(args, true)?;
-    let record_id = match parse_record_id_arg(args, &record_type)? {
+    let table = HOLDING_FILES.table_of(args)?;
+    let record_id = match record_id_of(args, table)? {
         Ok(id) => id,
         Err(reason) => {
             ctx.logs.push(reason.clone());
-            return Ok(error_outcome(reason));
+            return Ok(not_read(reason));
         }
     };
-
-    let record = match load_record_as_caller(&record_type, &record_id, ctx).await {
-        Ok(Some(rec)) => rec,
-        Ok(None) => {
-            let reason = format!(
-                "{record_type} record {record_id} was not found or cannot be read by this workflow."
-            );
-            ctx.logs.push(reason.clone());
-            return Ok(error_outcome(reason));
-        }
-        Err(err) => {
-            let reason = err.to_string();
-            ctx.logs.push(reason.clone());
-            return Ok(error_outcome(reason));
-        }
+    let store = &ctx.model_store;
+    let read = store.attachments(table, ctx.principal, record_id).await;
+    let found = match read {
+        Ok(found) => found,
+        Err(error) => return Ok(read_failed(&error, ctx.logs)),
     };
-
-    let refs = collect_attachment_references(&record_type, &record);
-    let (files, left_out) = hand_out_files(refs, true, ctx).await?;
-
-    let count = files.len();
-    ctx.logs.push(if count == 1 {
-        format!("Found 1 file the {record_type} holds.")
-    } else {
-        format!("Found {count} files the {record_type} holds.")
+    let name = name_of(table);
+    ctx.logs.push(match found.files.len() {
+        1 => format!("Found 1 file the {name} holds."),
+        count => format!("Found {count} files the {name} holds."),
     });
-
-    Ok(ComponentRunOutcome::ok(
-        "success",
-        json!({
-            "files": files,
-            "count": count,
-            "leftOut": left_out,
-        }),
-    ))
-}
-
-fn error_outcome(reason: String) -> ComponentRunOutcome {
-    ComponentRunOutcome {
-        return_values: json!({ "error": reason }).into(),
-        execute_port: "error".to_string(),
-        execute_port_reason: Some(reason),
-        suspend_for_ms: None,
-        reenter_current_component_on_resume: false,
+    for file in &found.left_out {
+        let field = file.fields.first().map_or("the record", String::as_str);
+        let shown = quoted(file.name.as_ref()).unwrap_or_else(|| format!("a file of {field}"));
+        ctx.logs.push(format!("Left out {shown}: {}", file.message));
     }
-}
-
-fn validate_record_type(
-    args: &Map<String, Value>,
-    for_attachments: bool,
-) -> Result<String, WorkflowError> {
-    let raw = args
-        .get("recordType")
-        .or_else(|| args.get("record-type"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if raw.is_empty() {
-        return Err(WorkflowError::BadData(if for_attachments {
-            "Record Type is empty. Pick the kind of record that holds the files.".to_string()
-        } else {
-            "Record Type is empty. Pick the kind of record whose Markdown shows the images."
-                .to_string()
-        }));
-    }
-
-    let known_in_schema = ou_db_pg::find_table(raw).is_some();
-    let known_static = KNOWN_MARKDOWN_TABLES.contains(&raw);
-    if !known_in_schema && !known_static {
-        return Err(WorkflowError::BadData(if for_attachments {
-            format!(
-                "Record Type \"{raw}\" is not a kind of record that holds files. Pick one from the list."
-            )
-        } else {
-            format!(
-                "Record Type \"{raw}\" is not a kind of record whose Markdown shows images. Pick one from the list."
-            )
-        }));
-    }
-
-    Ok(raw.to_string())
-}
-
-fn parse_record_id_arg(
-    args: &Map<String, Value>,
-    record_type: &str,
-) -> Result<Result<String, String>, WorkflowError> {
-    let val = args.get("recordId").or_else(|| args.get("record-id"));
-    let Some(val) = val else {
-        return Err(WorkflowError::BadData(format!(
-            "Record ID is empty. Pick the ID of the {record_type} with {{ }}, or paste one."
-        )));
-    };
-    if val.is_null() {
-        return Err(WorkflowError::BadData(format!(
-            "Record ID is empty. Pick the ID of the {record_type} with {{ }}, or paste one."
-        )));
-    }
-    let text = match val {
-        Value::String(s) => s.trim().to_string(),
-        Value::Object(obj) => obj
-            .get("_id")
-            .or_else(|| obj.get("value"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string(),
-        _ => String::new(),
-    };
-    if text.is_empty() {
-        return Err(WorkflowError::BadData(format!(
-            "Record ID is empty. Pick the ID of the {record_type} with {{ }}, or paste one."
-        )));
-    }
-    if text.contains("{{") && text.contains("}}") {
-        return Ok(Err(format!(
-            "Record ID is still {text}: nothing filled it in when this step ran. Check that the step it names ran before this one, and gives back an ID of the {record_type}."
-        )));
-    }
-    match Uuid::parse_str(&text) {
-        Ok(uuid) => Ok(Ok(uuid.to_string())),
-        Err(_) => {
-            let shown = if text.len() <= 80 {
-                format!(" \"{text}\"")
-            } else {
-                String::new()
-            };
-            Ok(Err(format!(
-                "Record ID{shown} is not an ID. Pick the ID of the {record_type} with {{ }}, or paste one."
-            )))
-        }
-    }
-}
-
-async fn load_record_as_caller(
-    record_type: &str,
-    record_id: &str,
-    ctx: &ComponentRunContext<'_>,
-) -> Result<Option<Map<String, Value>>, WorkflowError> {
-    if ctx
-        .model_store
-        .is_private_record(record_type, record_id)
-        .await
-    {
-        return Ok(None);
-    }
-    let mut query = Map::new();
-    query.insert("_id".to_string(), Value::String(record_id.to_string()));
-    let rows = ctx
-        .model_store
-        .find_many(record_type, ctx.principal, &query, None, 1)
-        .await?;
-    Ok(rows.into_iter().next().and_then(|v| v.as_object().cloned()))
-}
-
-fn collect_markdown_file_references(record: &Map<String, Value>) -> Vec<FileReference> {
-    let mut ordered_keys: Vec<FileReferenceKey> = Vec::new();
-    let mut fields_by_key: BTreeMap<FileReferenceKey, Vec<String>> = BTreeMap::new();
-
-    let mut add_ref = |key: FileReferenceKey, field: &str| {
-        let entry = fields_by_key.entry(key.clone()).or_insert_with(|| {
-            ordered_keys.push(key);
-            Vec::new()
-        });
-        if !entry.iter().any(|existing| existing == field) {
-            entry.push(field.to_string());
-        }
-    };
-
-    for (col, val) in record {
-        if col == "customFields" {
-            if let Some(cf) = val.as_object() {
-                for (cf_name, cf_val) in cf {
-                    if let Some(text) = cf_val.as_str() {
-                        let label = format!("customFields.{cf_name}");
-                        for key in extract_markdown_file_refs(text) {
-                            add_ref(key, &label);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if let Some(text) = val.as_str() {
-            let is_candidate =
-                MARKDOWN_COLUMN_CANDIDATES.contains(&col.as_str()) || text.contains("/file/");
-            if is_candidate {
-                for key in extract_markdown_file_refs(text) {
-                    add_ref(key, col);
-                }
-            }
-        }
-    }
-
-    ordered_keys
-        .into_iter()
-        .map(|key| {
-            let fields = fields_by_key.remove(&key).unwrap_or_default();
-            FileReference { key, fields }
-        })
-        .collect()
-}
-
-/// Extracts `/file/image/access-token/<token>`, `/file/image/<uuid>`, and `/file/<uuid>`
-/// references from Markdown text in order of appearance.
-fn extract_markdown_file_refs(markdown: &str) -> Vec<FileReferenceKey> {
-    let mut out = Vec::new();
-    let bytes = markdown.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let rest = &markdown[i..];
-        if let Some(after) = rest.strip_prefix("/file/image/access-token/") {
-            let token = take_url_segment(after);
-            if is_valid_token(token) {
-                out.push(FileReferenceKey::AccessToken(token.to_string()));
-                i += "/file/image/access-token/".len() + token.len();
-                continue;
-            }
-        }
-        if let Some(after) = rest.strip_prefix("/file/image/") {
-            let seg = take_url_segment(after);
-            if let Ok(uuid) = Uuid::parse_str(seg) {
-                out.push(FileReferenceKey::FileId(uuid.to_string()));
-                i += "/file/image/".len() + seg.len();
-                continue;
-            }
-        }
-        if let Some(after) = rest.strip_prefix("/file/") {
-            let seg = take_url_segment(after);
-            if let Ok(uuid) = Uuid::parse_str(seg) {
-                out.push(FileReferenceKey::FileId(uuid.to_string()));
-                i += "/file/".len() + seg.len();
-                continue;
-            }
-        }
-        let step = markdown[i..]
-            .chars()
-            .next()
-            .map(char::len_utf8)
-            .unwrap_or(1);
-        i += step;
-    }
-
-    out
-}
-
-fn take_url_segment(input: &str) -> &str {
-    let end = input
-        .find(|c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    ')' | ']' | '"' | '\'' | '<' | '>' | '?' | '#' | '/' | ','
-                )
-        })
-        .unwrap_or(input.len());
-    &input[..end]
-}
-
-fn is_valid_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 256
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-fn collect_attachment_references(
-    record_type: &str,
-    record: &Map<String, Value>,
-) -> Vec<FileReference> {
-    let mut ordered_keys: Vec<FileReferenceKey> = Vec::new();
-    let mut fields_by_key: BTreeMap<FileReferenceKey, Vec<String>> = BTreeMap::new();
-
-    let mut add_id = |uuid: Uuid, field: &str| {
-        let key = FileReferenceKey::FileId(uuid.to_string());
-        let entry = fields_by_key.entry(key.clone()).or_insert_with(|| {
-            ordered_keys.push(key);
-            Vec::new()
-        });
-        if !entry.iter().any(|existing| existing == field) {
-            entry.push(field.to_string());
-        }
-    };
-
-    let mut attachment_columns: BTreeSet<String> = ATTACHMENT_COLUMN_CANDIDATES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    if let Some(table) = ou_db_pg::find_table(record_type) {
-        for rel in table.relations() {
-            if rel.relation_type == "many-to-many" && rel.target_table == "File" {
-                attachment_columns.insert(rel.property_name.to_string());
-            }
-        }
-    }
-
-    for col in &attachment_columns {
-        if let Some(val) = record.get(col) {
-            for uuid in extract_uuids_from_value(val) {
-                add_id(uuid, col);
-            }
-        }
-    }
-
-    if let Some(cf) = record.get("customFields").and_then(Value::as_object) {
-        for (cf_name, cf_val) in cf {
-            let label = format!("customFields.{cf_name}");
-            for uuid in extract_uuids_from_value(cf_val) {
-                add_id(uuid, &label);
-            }
-        }
-    }
-
-    ordered_keys
-        .into_iter()
-        .map(|key| {
-            let fields = fields_by_key.remove(&key).unwrap_or_default();
-            FileReference { key, fields }
-        })
-        .collect()
-}
-
-fn extract_uuids_from_value(value: &Value) -> Vec<Uuid> {
-    let mut out = Vec::new();
-    match value {
-        Value::String(s) => {
-            if let Ok(uuid) = Uuid::parse_str(s.trim()) {
-                out.push(uuid);
-            }
-        }
-        Value::Object(obj) => {
-            if let Some(id_str) = obj
-                .get("_id")
-                .or_else(|| obj.get("id"))
-                .or_else(|| obj.get("value"))
-                .and_then(Value::as_str)
-            {
-                if let Ok(uuid) = Uuid::parse_str(id_str.trim()) {
-                    out.push(uuid);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                out.extend(extract_uuids_from_value(item));
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-async fn hand_out_files(
-    references: Vec<FileReference>,
-    allow_documents: bool,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<(Vec<Value>, Vec<Value>), WorkflowError> {
-    let mut files = Vec::new();
-    let mut left_out = Vec::new();
-    let mut total_bytes: usize = 0;
-
-    let push_left_out = |left_out: &mut Vec<Value>,
-                         fields: &[String],
-                         name: Option<&str>,
-                         reason: &str,
-                         message: &str| {
-        left_out.push(json!({
-            "name": name,
-            "fields": fields,
-            "reason": reason,
-            "message": message,
-        }));
-    };
-
-    for (idx, reference) in references.into_iter().enumerate() {
-        if idx >= WORKFLOW_FILES_MAX_REFERENCES {
-            push_left_out(
-                &mut left_out,
-                &reference.fields,
-                None,
-                "TooMany",
-                "Too many files on this record; remaining files were left out.",
-            );
-            continue;
-        }
-
-        let loaded = match &reference.key {
-            FileReferenceKey::AccessToken(token) => {
-                ctx.model_store
-                    .load_file_by_access_token(ctx.project_id, token)
-                    .await?
-            }
-            FileReferenceKey::FileId(id) => {
-                ctx.model_store.load_file_by_id(ctx.project_id, id).await?
-            }
-        };
-
-        let Some(file) = loaded else {
-            push_left_out(
-                &mut left_out,
-                &reference.fields,
-                None,
-                "NotFound",
-                "File was not found in this project.",
-            );
-            continue;
-        };
-
-        let Some(normalized_mime) = normalize_and_check_file(&file, allow_documents) else {
-            let (reason, msg) = if allow_documents {
-                (
-                    "NotAllowed",
-                    "This file type is not allowed to be handed out by a workflow.",
-                )
-            } else {
-                (
-                    "NotAPicture",
-                    "This file is not a supported raster image or does not match its file type.",
-                )
-            };
-            push_left_out(
-                &mut left_out,
-                &reference.fields,
-                Some(&file.name),
-                reason,
-                msg,
-            );
-            continue;
-        };
-
-        let size = file.bytes.len();
-        if size > WORKFLOW_FILE_MAX_SIZE_BYTES {
-            push_left_out(
-                &mut left_out,
-                &reference.fields,
-                Some(&file.name),
-                "TooLarge",
-                "File exceeds the 10 MB single-file limit.",
-            );
-            continue;
-        }
-        if files.len() >= WORKFLOW_FILES_MAX_COUNT {
-            push_left_out(
-                &mut left_out,
-                &reference.fields,
-                Some(&file.name),
-                "TooMany",
-                "Reached the maximum of 20 files per step.",
-            );
-            continue;
-        }
-        if total_bytes.saturating_add(size) > WORKFLOW_FILES_MAX_TOTAL_BYTES {
-            push_left_out(
-                &mut left_out,
-                &reference.fields,
-                Some(&file.name),
-                "OverTotalSize",
-                "Including this file would exceed the 10 MB total limit.",
-            );
-            continue;
-        }
-
-        total_bytes = total_bytes.saturating_add(size);
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&file.bytes);
-        let cid = compute_content_id(&file.id);
-
-        files.push(json!({
-            "name": file.name,
-            "mimeType": normalized_mime,
-            "sizeInBytes": size,
-            "base64": b64,
-            "contentId": cid,
-            "fields": reference.fields,
-        }));
-    }
-
-    Ok((files, left_out))
-}
-
-fn normalize_and_check_file(
-    file: &StoredWorkflowFile,
-    allow_documents: bool,
-) -> Option<&'static str> {
-    let lower = file.mime_type.trim().to_ascii_lowercase();
-    let canonical = match lower.as_str() {
-        "image/jpg" | "image/pjpeg" => "image/jpeg",
-        "image/vnd.microsoft.icon" | "image/ico" => "image/x-icon",
-        "image/x-ms-bmp" => "image/bmp",
-        other => other,
-    };
-
-    if let Some(&allowed_img) = SAFE_IMAGE_MIME_TYPES.iter().find(|&&m| m == canonical) {
-        if !matches_image_magic(allowed_img, &file.bytes) {
-            return None;
-        }
-        return Some(allowed_img);
-    }
-
-    if allow_documents {
-        if let Some(&allowed_doc) = SAFE_ATTACHMENT_DOCUMENT_MIME_TYPES
-            .iter()
-            .find(|&&m| m == canonical)
-        {
-            if allowed_doc == "application/pdf" && !file.bytes.starts_with(b"%PDF-") {
-                return None;
-            }
-            return Some(allowed_doc);
-        }
-    }
-
-    None
-}
-
-fn matches_image_magic(mime: &str, bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
-        return false;
-    }
-    match mime {
-        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
-        "image/jpeg" => {
-            bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
-        }
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP",
-        "image/bmp" => bytes.starts_with(b"BM"),
-        "image/tiff" => bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*"),
-        "image/x-icon" => bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]),
-        "image/avif" | "image/heic" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
-        _ => false,
-    }
-}
-
-fn compute_content_id(file_id: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(file_id.as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    format!("{}@oneuptime", &digest[..16])
+    handed_out(&found.files, found.files.len(), &found.left_out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record_attachments::{RecordAttachment, RecordAttachments};
     use crate::test_step_context::StepHarness;
+    use ou_base_api::{
+        MarkdownFile, MarkdownFileLeftOutReason, MarkdownFileReference, MarkdownFiles,
+    };
+    use ou_config::js_json;
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Runs Get Files From Markdown, then Get Attachments From Record, with these settings.
+    async fn run_both(
+        harness: &mut StepHarness,
+        record_type: Value,
+        record_id: Value,
+    ) -> [Result<ComponentRunOutcome, String>; 2] {
+        let args = Map::from_iter([
+            ("recordType".to_string(), record_type),
+            ("recordId".to_string(), record_id),
+        ]);
+        let shown = run_get_files_from_markdown(&args, &mut harness.context()).await;
+        let held = run_get_attachments_from_record(&args, &mut harness.context()).await;
+        [shown, held].map(|outcome| outcome.map_err(|error| error.to_string()))
+    }
+
+    /// The kinds of record Node's steps take, among them kinds with custom fields alone.
     #[test]
-    fn extracts_markdown_access_token_and_uuid_refs_in_order() {
-        let uid = Uuid::new_v4();
-        let md = format!(
-            "![a](https://app.example/file/image/access-token/tok_123-abc) and ![b](/file/image/{uid}) and [c](/file/{uid})"
-        );
-        let refs = extract_markdown_file_refs(&md);
+    fn a_step_reads_the_kinds_of_record_that_can_have_its_files() {
+        const SHOWN: &str = "Alert AlertEpisode AlertEpisodeFeed AlertEpisodeInternalNote AlertEpisodeStateTimeline AlertFeed AlertInternalNote AlertNoteTemplate AlertStateTimeline DataAsset DataPipeline Form Incident IncidentEpisode IncidentEpisodeFeed IncidentEpisodeInternalNote IncidentEpisodePublicNote IncidentEpisodeStateTimeline IncidentFeed IncidentInternalNote IncidentNoteTemplate IncidentPostmortemActionItem IncidentPostmortemTemplate IncidentPublicNote IncidentSlaRule IncidentStateTimeline IncidentTemplate Monitor MonitorFeed MonitorStatusTimeline MonitorTemplate OnCallDutyPolicy OnCallDutyPolicyFeed ScheduledMaintenance ScheduledMaintenanceFeed ScheduledMaintenanceInternalNote ScheduledMaintenanceNoteTemplate ScheduledMaintenancePublicNote ScheduledMaintenanceTemplate SecurityCase SecurityCaseNote Service ServiceLevelObjectiveBurnRateRule ServiceLevelObjectiveErrorBudgetPolicyTier StatusPage StatusPageAnnouncement StatusPageAnnouncementTemplate StatusPageGroup StatusPageResource StatusPageSubscriber Team";
+        const HELD: &str = "Alert AlertEpisodeInternalNote AlertInternalNote Incident IncidentEpisodeInternalNote IncidentEpisodePublicNote IncidentInternalNote IncidentPublicNote IncidentTemplate Monitor MonitorTemplate OnCallDutyPolicy ScheduledMaintenance ScheduledMaintenanceInternalNote ScheduledMaintenancePublicNote ScheduledMaintenanceTemplate SecurityCase Service StatusPage StatusPageAnnouncement Team";
+        for (kinds, tables) in [(&SHOWING_IMAGES, SHOWN), (&HOLDING_FILES, HELD)] {
+            let table_of = |name: &str| {
+                let args = Map::from_iter([("recordType".to_string(), json!(name))]);
+                kinds.table_of(&args).map(|table| table.table_name)
+            };
+            for name in tables.split(' ') {
+                assert_eq!(table_of(name).ok(), Some(name), "{}", kinds.with_files);
+            }
+            // Kinds without such files, one no workflow reads, and none at all.
+            for name in ["Label", "File", "WorkflowLog", "Incidents"] {
+                assert!(table_of(name).is_err(), "{name} {}", kinds.with_files);
+            }
+        }
+    }
+
+    /// Settings with which the step cannot work stop the run, in the step's own words.
+    #[tokio::test]
+    async fn settings_that_name_no_record_stop_the_run() {
+        let mut harness = StepHarness::new();
+        let id = json!(Uuid::new_v4());
+        let no_id = "Record ID is empty. Pick the ID of the Incident with { }, or paste one.";
+        for (record_type, record_id, shown, held) in [
+            (
+                json!(" "),
+                id.clone(),
+                "Record Type is empty. Pick the kind of record whose Markdown shows the images.",
+                "Record Type is empty. Pick the kind of record that holds the files.",
+            ),
+            (
+                json!("Label"),
+                id,
+                "Record Type \"Label\" is not a kind of record whose Markdown can show images. Pick one from the list.",
+                "Record Type \"Label\" is not a kind of record that holds files. Pick one from the list.",
+            ),
+            (json!("Incident"), json!(" "), no_id, no_id),
+            (json!("Incident"), Value::Null, no_id, no_id),
+        ] {
+            let said = run_both(&mut harness, record_type, record_id).await;
+            let said = said.map(|outcome| outcome.err().unwrap_or_default());
+            assert_eq!(said, [shown, held]);
+        }
+    }
+
+    /// A value from another step that is no ID takes Error, and the log says why.
+    #[tokio::test]
+    async fn a_value_that_is_no_id_takes_error_with_the_reason() -> TestResult {
+        let unfilled = "{{local.components.find-1.returnValues.model._id}}";
+        let still = format!("Record ID is still {unfilled}: nothing filled it in when this step ran. Check that the step it names ran before this one, and gives back an ID of the Alert.");
+        let not_an_id = |shown: &str| {
+            format!(
+                "Record ID{shown} is not an ID. Pick the ID of the Alert with {{ }}, or paste one."
+            )
+        };
+        for (value, reason) in [
+            (json!(unfilled), still),
+            (json!(" OPS-7 "), not_an_id(" \"OPS-7\"")),
+            (
+                json!("x".repeat(80)),
+                not_an_id(&format!(" \"{}\"", "x".repeat(80))),
+            ),
+            (json!("x".repeat(81)), not_an_id("")),
+            (json!(7), not_an_id("")),
+            (json!({ "title": "Down" }), not_an_id("")),
+        ] {
+            let mut harness = StepHarness::new();
+            for outcome in run_both(&mut harness, json!("Alert"), value).await {
+                let outcome = outcome?;
+                assert_eq!(outcome.execute_port, "error");
+                assert_eq!(outcome.execute_port_reason.as_ref(), Some(&reason));
+                assert_eq!(outcome.return_values, json!({ "error": reason }));
+            }
+            assert_eq!(harness.logs.to_vec(), [reason.clone(), reason]);
+        }
+        Ok(())
+    }
+
+    /// A record that cannot be read takes Error too, in the log's words for a step that failed.
+    #[tokio::test]
+    async fn a_record_that_is_not_there_takes_error() -> TestResult {
+        let mut harness = StepHarness::new();
+        for outcome in run_both(&mut harness, json!("Alert"), json!(Uuid::new_v4())).await {
+            let outcome = outcome?;
+            assert_eq!(outcome.execute_port, "error");
+            assert_eq!(
+                outcome.return_values,
+                json!({ "error": "Alert not found." })
+            );
+        }
+        let said = [ERROR_RUNNING_COMPONENT, "Alert not found."];
+        assert_eq!(harness.logs.to_vec(), [said, said].concat());
+        Ok(())
+    }
+
+    /// Each file with what the guide lists of it, in its order, and one line in the log for each
+    /// that is left out, by whatever is known of it.
+    #[tokio::test]
+    async fn the_files_are_handed_on_and_those_left_out_are_told() -> TestResult {
+        let mut harness = StepHarness::new();
+        let id = Uuid::new_v4();
+        let left_out = |name: Option<&str>, urls: &[&str]| {
+            let shown = MarkdownFileReference {
+                token: String::new(),
+                urls: urls.iter().map(ToString::to_string).collect(),
+                fields: vec!["description".to_string()],
+            };
+            shown.left_out(MarkdownFileLeftOutReason::TooMany, name)
+        };
+        let shown = MarkdownFiles {
+            files: vec![MarkdownFile {
+                name: "errors.png".to_string(),
+                mime_type: "image/png".to_string(),
+                size_in_bytes: 3,
+                base64: "AAAA".to_string(),
+                content_id: "image-1".to_string(),
+                urls: vec!["/file/1".to_string()],
+                fields: vec!["description".to_string()],
+            }],
+            left_out: vec![
+                left_out(Some("plan.png"), &["/file/2"]),
+                left_out(None, &["/file/3", "/file/4"]),
+                left_out(None, &[]),
+            ],
+        };
+        harness.models.seed_markdown_files(id, shown);
+        let file = |name: &str| RecordAttachment {
+            name: name.to_string(),
+            mime_type: "text/plain".to_string(),
+            size_in_bytes: 3,
+            base64: "AAAA".to_string(),
+            content_id: "attachment-1".to_string(),
+            fields: vec!["Evidence".to_string()],
+        };
+        let held = RecordAttachments {
+            files: vec![file("a.txt"), file("b.txt")],
+            left_out: Vec::new(),
+        };
+        harness.models.seed_attachments(id, held);
+
+        // A whole record names itself, as an ID of its own kind does.
+        let [shown, _] = run_both(&mut harness, json!("Alert"), json!({ "_id": id })).await;
+        let many =
+            "The record shows more than 20 files. Only the first 20 pictures are handed out.";
+        let entry = |name: &str, urls: &str| {
+            format!(
+                r#"{{"name":{name},"urls":[{urls}],"fields":["description"],"reason":"TooMany","message":"{many}"}}"#
+            )
+        };
         assert_eq!(
-            refs,
-            vec![
-                FileReferenceKey::AccessToken("tok_123-abc".to_string()),
-                FileReferenceKey::FileId(uid.to_string()),
-                FileReferenceKey::FileId(uid.to_string()),
+            js_json::stringify(&shown?.return_values),
+            format!(
+                r#"{{"files":[{{"name":"errors.png","mimeType":"image/png","sizeInBytes":3,"base64":"AAAA","contentId":"image-1","urls":["/file/1"],"fields":["description"]}}],"count":1,"leftOut":[{},{},{}]}}"#,
+                entry(r#""plan.png""#, r#""/file/2""#),
+                entry("null", r#""/file/3","/file/4""#),
+                entry("null", ""),
+            )
+        );
+        assert_eq!(
+            harness.logs.to_vec(),
+            [
+                "Found 1 image in the Alert's Markdown.",
+                &format!("Left out \"plan.png\": {many}"),
+                &format!("Left out /file/3: {many}"),
+                &format!("Left out a file: {many}"),
+                "Found 2 files the Alert holds.",
             ]
         );
-    }
 
-    #[tokio::test]
-    async fn get_files_from_markdown_hands_out_valid_png_and_leaves_out_svg() {
-        let mut harness = StepHarness::new();
-        let incident_id = Uuid::new_v4().to_string();
-        let png_id = Uuid::new_v4().to_string();
-        let svg_id = Uuid::new_v4().to_string();
-
-        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
-        let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
-        let svg_b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg></svg>");
-
-        harness.models.seed_record(
-            "File",
-            "proj-1",
-            &png_id,
-            json!({
-                "_id": png_id,
-                "projectId": "proj-1",
-                "name": "shot.png",
-                "fileType": "image/png",
-                "accessToken": "tok-png-1",
-                "file": png_b64,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-            false,
-        );
-        harness.models.seed_record(
-            "File",
-            "proj-1",
-            &svg_id,
-            json!({
-                "_id": svg_id,
-                "projectId": "proj-1",
-                "name": "bad.svg",
-                "fileType": "image/svg+xml",
-                "accessToken": "tok-svg-1",
-                "file": svg_b64,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-            false,
-        );
-        harness.models.seed_record(
-            "Incident",
-            "proj-1",
-            &incident_id,
-            json!({
-                "_id": incident_id,
-                "projectId": "proj-1",
-                "description": "![ok](/file/image/access-token/tok-png-1) ![bad](/file/image/access-token/tok-svg-1)",
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-            false,
-        );
-
-        let args = json!({
-            "recordType": "Incident",
-            "recordId": incident_id,
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-
-        let outcome = run_get_files_from_markdown(&args, &mut harness.context())
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-
-        assert_eq!(outcome.execute_port, "success");
-        assert_eq!(outcome.return_values["count"], json!(1));
-        assert_eq!(outcome.return_values["files"][0]["name"], json!("shot.png"));
+        let id = json!({ "_type": "ObjectID", "value": id });
+        let [_, held] = run_both(&mut harness, json!("Alert"), id).await;
+        let held = held?;
+        assert_eq!(held.execute_port, "success");
+        let told = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","mimeType":"text/plain","sizeInBytes":3,"base64":"AAAA","contentId":"attachment-1","fields":["Evidence"]}}"#
+            )
+        };
         assert_eq!(
-            outcome.return_values["leftOut"][0]["reason"],
-            json!("NotAPicture")
+            js_json::stringify(&held.return_values),
+            format!(
+                r#"{{"files":[{},{}],"count":2,"leftOut":[]}}"#,
+                told("a.txt"),
+                told("b.txt")
+            )
         );
-    }
-
-    #[tokio::test]
-    async fn get_attachments_from_record_reads_attachments_and_custom_fields() {
-        let mut harness = StepHarness::new();
-        let note_id = Uuid::new_v4().to_string();
-        let pdf_id = Uuid::new_v4().to_string();
-        let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7 test");
-
-        harness.models.seed_record(
-            "File",
-            "proj-1",
-            &pdf_id,
-            json!({
-                "_id": pdf_id,
-                "projectId": "proj-1",
-                "name": "report.pdf",
-                "fileType": "application/pdf",
-                "file": pdf_b64,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-            false,
-        );
-        harness.models.seed_record(
-            "IncidentInternalNote",
-            "proj-1",
-            &note_id,
-            json!({
-                "_id": note_id,
-                "projectId": "proj-1",
-                "attachments": [{ "_id": pdf_id }],
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-            false,
-        );
-
-        let args = json!({
-            "recordType": "IncidentInternalNote",
-            "recordId": note_id,
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-
-        let outcome = run_get_attachments_from_record(&args, &mut harness.context())
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-
-        assert_eq!(outcome.execute_port, "success");
-        assert_eq!(outcome.return_values["count"], json!(1));
-        assert_eq!(
-            outcome.return_values["files"][0]["mimeType"],
-            json!("application/pdf")
-        );
+        Ok(())
     }
 }
