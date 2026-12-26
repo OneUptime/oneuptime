@@ -1384,12 +1384,12 @@ async fn a_plan_with_a_resource_command_that_only_reads_is_not_taken() -> TestRe
         };
 
         let told = proposing
-            .propose_commands(&plan_of(&[&change, &read]))
+            .propose_commands(&plan_of(&[&read, &change]))
             .await;
         assert!(!told.success, "{told:?}");
         assert_eq!(
             told.text,
-            format!("Command #2 rejected: \"{read}\" is read-only — it is not a fix. Run it with run_infrastructure_command and propose only the change.")
+            format!("Command #1 rejected: \"{read}\" is read-only — it is not a fix. Run it with run_infrastructure_command and propose only the change.")
         );
         assert_eq!(proposing.proposed_commands().await, Vec::new());
 

@@ -5,7 +5,7 @@
 //! - `list_command_targets`: lists eligible Runners, Kubernetes clusters, and infrastructure
 //!   resources (with live write scopes, modes, and allowlists);
 //! - `propose_remediation_commands` (Suggest mode): validates and records a plan of up to 5
-//!   commands for human approval;
+//!   commands for human approval ([`reads`] says what becomes of one that only reads);
 //! - `execute_remediation_command` (FullAuto mode): validates, checks live target readiness,
 //!   GitOps ownership, Cloud IaC tags, OpenStack reach, two-approvals policy, per-cluster /
 //!   per-resource hourly breakers and holds, persists before enqueue, runs via the target agent,
@@ -19,6 +19,7 @@ mod declared_resources;
 mod held_changes;
 mod openstack_reach;
 mod outcome;
+mod reads;
 mod rollback_rules;
 mod validation_and_exec;
 
@@ -50,8 +51,8 @@ use crate::toolbox::ClickHouseQueryClient;
 
 use super::agent_job::{self, AgentJob};
 use super::command_plan::{
-    CommandPlan, CommandStepType, CommandTier, PlanCommand, PlanExecutionStatus,
-    MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
+    CommandPlan, CommandStepType, PlanCommand, PlanExecutionStatus, MAX_COMMAND_TIMEOUT_MS,
+    MAX_KUBECTL_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
 };
 use super::command_policy::is_riskier_change_now;
 use super::git_ops_inspector;
@@ -62,6 +63,7 @@ use super::suggestion::Suggestion;
 use super::target_access::{KubernetesAgentPosture, ResourceAiAgentPosture, TargetRemediationMode};
 use held_changes::NeedsAPerson;
 use openstack_reach::READ_THE_REACH_YOURSELF;
+use reads::{refuse_read, take_checks_off};
 use rollback_rules::{
     has_riskier_rollback, RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE, ROLLBACK_ON_A_RESOURCE,
     ROLLBACK_ON_RUNNERS_AND_CLUSTERS,
@@ -346,7 +348,7 @@ impl RemediationCommandToolkit {
         obj: &Map<String, Value>,
     ) -> Result<CommandPlan, String> {
         let mut cmd = self.parse_and_validate_command(obj, 1, false, None).await?;
-        if let Some(refusal) = refuse_read(&cmd) {
+        if let Some((refusal, _)) = refuse_read(&cmd) {
             return Err(refusal);
         }
         // Whoever reads why it is refused is a person: nobody is there to read it another way.
@@ -546,21 +548,21 @@ impl RemediationCommandToolkit {
                 return tool_error(format!("commands[{idx}] must be an object."));
             };
             let seq = i64::try_from(idx + 1).unwrap_or(1);
-            let mut cmd = match self.parse_and_validate_command(obj, seq, false, None).await {
-                Ok(cmd) => cmd,
+            match self.parse_and_validate_command(obj, seq, false, None).await {
+                Ok(cmd) => validated.push(cmd),
                 Err(reason) => {
                     return tool_error(format!("Command #{seq} rejected: {reason}"));
                 }
-            };
-            if let Some(refusal) = refuse_read(&cmd) {
-                return tool_error(format!(
-                    "Command #{seq} rejected: {refusal} Run it with run_infrastructure_command and propose only the change."
-                ));
             }
-            if let Err(reason) = self.enrich_proposed_command(&mut cmd).await {
-                return tool_error(format!("Command #{seq} rejected: {reason}"));
+        }
+        let checks = match take_checks_off(&mut validated, rollbacks > 0) {
+            Ok(checks) => checks,
+            Err(refusal) => return tool_error(refusal),
+        };
+        for cmd in &mut validated {
+            if let Err(reason) = self.enrich_proposed_command(cmd).await {
+                return tool_error(format!("Command #{} rejected: {reason}", cmd.sequence));
             }
-            validated.push(cmd);
         }
 
         let plan = {
@@ -592,6 +594,10 @@ impl RemediationCommandToolkit {
             summary_lines.push("\nWhat the cloud's AI agent read these commands touch, which the person approving them is shown:".to_string());
             summary_lines.extend(touched);
             summary_lines.push("Use these numbers in your analysis, and no others.".to_string());
+        }
+        if !checks.is_empty() {
+            summary_lines.push("\nLeft out of the plan, because these only read and nobody has to approve them. Say in the **Verification** section of your final answer what each should show once the plan has run:".to_string());
+            summary_lines.extend(checks.iter().map(|check| format!("- `{}`", check.command)));
         }
 
         RunToolOutcome {
@@ -651,18 +657,9 @@ impl RemediationCommandToolkit {
             Err(reason) => return tool_error(reason),
         };
 
-        // Never execute read-only commands through execute_remediation_command.
-        if cmd.kubectl_tier == Some(CommandTier::Read)
-            || cmd.resource_command_tier == Some(CommandTier::Read)
-        {
-            let read_tool = if cmd.step_type == CommandStepType::Kubectl {
-                "run_kubectl"
-            } else {
-                "run_infrastructure_command"
-            };
+        if let Some((refusal, read_tool)) = refuse_read(&cmd) {
             return tool_error(format!(
-                "\"{}\" is a read-only command. Use {read_tool} to inspect state; reserve execute_remediation_command for changes.",
-                cmd.command
+                "{refusal} Run it with {read_tool} and execute only the change."
             ));
         }
 
@@ -870,12 +867,6 @@ async fn keep_run_alive(pool: &PgPool, run_id: Uuid, touch_every: Duration) -> I
         .execute(pool)
         .await;
     }
-}
-
-/// Why a command is no part of a fix that a person is asked to approve: it only reads.
-fn refuse_read(cmd: &PlanCommand) -> Option<String> {
-    (cmd.resource_command_tier == Some(CommandTier::Read))
-        .then(|| format!("\"{}\" is read-only — it is not a fix.", cmd.command))
 }
 
 /// Derives the exact deterministic Cloud undo command from a completed cloud change's output.
