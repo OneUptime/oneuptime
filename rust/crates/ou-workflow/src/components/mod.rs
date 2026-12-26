@@ -24,7 +24,9 @@ use std::fmt::{self, Debug};
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub use crate::approval::{ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore};
+pub use crate::approval::{
+    ApprovalDecision, ApprovalMessage, ApprovalRecord, ApprovalStatus, ApprovalStore,
+};
 pub use crate::base_model::base_model_descriptors_for_table;
 
 mod descriptors;

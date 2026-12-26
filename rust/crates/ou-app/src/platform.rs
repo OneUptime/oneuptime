@@ -35,6 +35,7 @@ use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::public_note_approval::PublicNoteApprovalPresses;
+use ou_notifications::workflow_approval::WorkflowApprovalPresses;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_with;
@@ -70,12 +71,14 @@ pub(crate) fn workspace_user_groups(parts: WiringParts<'_>) -> WorkspaceUserGrou
 /// kept in the app's cache (Valkey in HA mode, [`ou_cache::LocalCacheBackend`] in single-node
 /// mode), an imported dashboard's queries converted - and what a person asks OneUptime AI to
 /// write, written - through `project_llm`, its code changes asked for through `code_tasks`, and
-/// a public note approved or rejected in Mattermost decided by `public_note_approvals`.
+/// what is approved or rejected in Mattermost decided by `public_note_approvals` and
+/// `workflow_approvals`.
 pub(crate) fn build_state(
     parts: WiringParts<'_>,
     project_llm: Arc<dyn ProjectLlm>,
     code_tasks: Arc<CodeTaskApiState>,
     public_note_approvals: Arc<dyn PublicNoteApprovalPresses>,
+    workflow_approvals: Arc<dyn WorkflowApprovalPresses>,
 ) -> (Arc<PlatformDomainState>, WiredParts) {
     let WiringParts {
         config: app_config,
@@ -208,7 +211,8 @@ pub(crate) fn build_state(
     .with_project_llm(Arc::clone(&project_llm))
     .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(project_llm)))
     .with_code_tasks(code_tasks)
-    .with_public_note_approvals(public_note_approvals);
+    .with_public_note_approvals(public_note_approvals)
+    .with_workflow_approvals(workflow_approvals);
     let wiring = state.wiring();
     (Arc::new(state), wiring)
 }

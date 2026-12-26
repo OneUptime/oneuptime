@@ -72,24 +72,17 @@ pub use api::{
     WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES, PUBLIC_WEBHOOK_MAX_BODY_BYTES,
     SIGNED_WEBHOOK_TRIGGER_IDS,
 };
-pub use approval_cards::{
-    build_mattermost_approval_card, build_slack_approval_card, build_teams_approval_card,
-    sign_unified_approval_action_payload, verify_unified_approval_action_payload,
-    MattermostApprovalCard, SlackApprovalCard, VerifiedApprovalActionPayload,
-    WorkflowApprovalCardInput, UNIFIED_APPROVAL_APPROVE_ACTION_ID,
-    UNIFIED_APPROVAL_DISMISS_ACTION_ID,
-};
 #[cfg(any(test, feature = "testkit"))]
 pub use approval_storage::InMemoryApprovalStorage;
 pub use approval_storage::{ApprovalStorage, PgApprovalStorage, ValkeyApprovalStorage};
 pub use components::{
     base_model_descriptors_for_table, default_dns_lookup, pascal_case_to_dashes,
-    static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,
-    ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory,
-    ComponentDescriptor, ComponentRegistry, ComponentRunContext, ComponentRunOutcome,
-    CustomFieldMergeUpdate, IntegrationBackend, API_COMPONENT_MAX_RESPONSE_BYTES,
-    FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, PRIVATE_RECORD_TABLES,
-    WORKFLOW_PRIVATE_RECORDS_SENTENCE,
+    static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalMessage,
+    ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker,
+    ComponentCategory, ComponentDescriptor, ComponentRegistry, ComponentRunContext,
+    ComponentRunOutcome, CustomFieldMergeUpdate, IntegrationBackend,
+    API_COMPONENT_MAX_RESPONSE_BYTES, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS,
+    PRIVATE_RECORD_TABLES, WORKFLOW_PRIVATE_RECORDS_SENTENCE,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use components::{InMemoryBaseModelStore, RecordingIntegrationBackend};
@@ -118,6 +111,11 @@ pub use live_integration::{
 pub use model_store::PgBaseModelStore;
 pub use openstack_fix::{
     OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer,
+};
+pub use ou_notifications::workflow_approval::{
+    sign_unified_approval_action_payload, verify_unified_approval_action_payload,
+    VerifiedApprovalActionPayload, UNIFIED_APPROVAL_APPROVE_ACTION_ID,
+    UNIFIED_APPROVAL_DISMISS_ACTION_ID,
 };
 pub use principal::RunPrincipal;
 pub use production_verify::{

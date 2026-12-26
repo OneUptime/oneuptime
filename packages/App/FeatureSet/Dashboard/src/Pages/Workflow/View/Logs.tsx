@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import WorkflowPendingApprovals from "../../../Components/Workflow/WorkflowPendingApprovals";
 import {
   getWorkflowRunListCopy,
   WorkflowRunListCopy,
@@ -40,14 +41,23 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   // The run open in the modal: what it shows, and what Download saves.
   const [openRun, setOpenRun] = useState<OpenWorkflowRun | null>(null);
-  // Changed when a new run starts from the open run, so the list shows it.
+  // Changed when a run starts or goes on from this page, so the list shows it.
   const [refreshToggle, setRefreshToggle] = useState<string>("");
   // The last 30 days on OneUptime Cloud; as long as this server keeps run logs elsewhere.
   const listCopy: WorkflowRunListCopy = getWorkflowRunListCopy(BILLING_ENABLED);
 
+  const readRunsAgain: VoidFunction = (): void => {
+    setRefreshToggle(OneUptimeDate.getCurrentDate().toString());
+  };
+
   return (
     <Fragment>
       <>
+        <WorkflowPendingApprovals
+          workflowId={modelId}
+          onDecided={readRunsAgain}
+        />
+
         <ModelTable<WorkflowLogs>
           modelType={WorkflowLogs}
           id="workflow-logs-table"
@@ -236,9 +246,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         {openRun && (
           <WorkflowRunWindow
             openRun={openRun}
-            onRunStarted={() => {
-              setRefreshToggle(OneUptimeDate.getCurrentDate().toString());
-            }}
+            onRunStarted={readRunsAgain}
             onClose={() => {
               setOpenRun(null);
             }}

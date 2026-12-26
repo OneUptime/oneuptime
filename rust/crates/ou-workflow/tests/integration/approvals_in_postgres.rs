@@ -54,6 +54,7 @@ fn request(node: &str) -> ApprovalRecord {
         decided_by_user_id: None,
         decision_reason: None,
         notified_channels: None,
+        messages: Vec::new(),
         revision: 1,
         other_fields: Map::new(),
     }
