@@ -34,6 +34,7 @@ ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
