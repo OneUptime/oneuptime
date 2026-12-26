@@ -256,8 +256,8 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<AiActivityLogEntry>, DomainError>;
     /// Appends an AI activity log entry.
     async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError>;
-    /// Supplementary AI insights/outcomes rows (not-started reasons, held pages, PR fixes,
-    /// preventive insights) for a project (#14083).
+    /// Supplementary AI insights/outcomes rows (not-started reasons, PR fixes) for a project
+    /// (#14083). Which held pages and open findings there are is asked as the reader instead.
     async fn list_ai_activity_extras(
         &self,
         _project_id: &str,
