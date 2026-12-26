@@ -1,6 +1,7 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import {
+  DAILY_BUDGETS_COUNT_WHAT_IS_STORED,
   getDailyBudgetDetailFields,
   getDailyBudgetFormFields,
   getRateLimitDetailFields,
@@ -85,6 +86,7 @@ const Settings: FunctionComponent = (): ReactElement => {
         isEditable={true}
         editButtonText={t("pages.settings.ingestionBudgets.totalEditButton")}
         editModalTitle={t("pages.settings.ingestionBudgets.totalEditButton")}
+        editModalDescription={DAILY_BUDGETS_COUNT_WHAT_IS_STORED}
         formFields={getTotalBudgetFormFields<GlobalConfig>(
           IngestionBudgetLevel.Instance,
         )}
@@ -110,6 +112,7 @@ const Settings: FunctionComponent = (): ReactElement => {
         isEditable={true}
         editButtonText={t("pages.settings.ingestionBudgets.dailyEditButton")}
         editModalTitle={t("pages.settings.ingestionBudgets.dailyEditButton")}
+        editModalDescription={DAILY_BUDGETS_COUNT_WHAT_IS_STORED}
         formFields={getDailyBudgetFormFields<GlobalConfig>(
           IngestionBudgetLevel.Instance,
         )}

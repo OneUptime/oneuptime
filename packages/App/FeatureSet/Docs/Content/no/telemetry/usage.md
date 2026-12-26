@@ -30,7 +30,7 @@ flowchart TB
 - **OneUptimes egen telemetri telles ikke.** Målinger fra monitorer, varsler, hendelser og SLO-er, målinger fra Dataobserverbarhet og budsjettmålingene for øktavspillinger skrives av OneUptime selv.
 - **På OneUptime Cloud er det disse radene telemetri faktureres etter.** På en installasjon uten fakturering telles forbruk uten kostnad, og det belastes ingenting for det, heller ikke om fakturering slås på senere.
 - **Unntak faktureres med det de ble funnet i.** På OneUptime Cloud faktureres et unntak som er funnet i et span, med **Spor**, og et som er funnet i en loggpost, med **Logger**. Logger og spor koster det samme per GB, så hvert unntak faktureres én gang, til samme pris, og et prosjekt som bare sender logger, faktureres aldri for spor. En dag som ble telt før unntak funnet i logger flyttet til **Logger**, har dem fortsatt i **Spor**.
-- **Et budsjett telles atskilt fra forbruket.** Et [inntaksbudsjett](/docs/telemetry/ingestion-budgets) teller telemetri etter hvert som den kommer inn, dekomprimert, slik at det kan stoppe en dags telemetri samme dag. Mens et er angitt, åpnes denne siden med dagens budsjetter. Unntak har ikke sitt eget budsjett: de telles med i budsjettet til sporene eller loggene de kommer inn i.
+- **Et budsjett teller de samme bytene, samme dag.** Et [inntaksbudsjett](/docs/telemetry/ingestion-budgets) teller telemetri med størrelsen den lagres i, så snart den er lagret, slik at det kan stoppe en dags telemetri samme dag. Mens et er angitt, åpnes denne siden med dagens budsjetter. Unntak har ikke sitt eget budsjett: de telles med i budsjettet til sporene eller loggene de kommer inn i.
 
 ## Før du begynner
 
@@ -96,7 +96,7 @@ Hvert punkt har disse attributtene:
 | `resourceId` | ID-en til tjenesten eller ressursen. |
 | `resourceName` | Navnet da punktet ble skrevet. |
 
-- **Telt etter hvert som det kommer.** Hvert punkt er ressursens andel av det som kom inn, dekomprimert, slik inntaksbudsjetter teller det, så det kan vise mer enn forbruksradene, som teller det som ble lagret.
+- **Telt slik det lagres.** Hvert punkt er størrelsen på radene som ressursens telemetri ble lagret i, slik inntaksbudsjetter og forbruksradene teller den.
 - **Hva som telles.** Loggene, sporene, målingene og profilene som sendes over OTLP, telles, og det gjør også loggene fra Fluent Bit, Fluentd eller syslog, inkludert syslog som nettverksenheter sender til en sonde. Sikkerhetshendelser og øktavspillinger gjør det ikke.
 - **Hvert punkt tilhører ressursen sin.** Den som kan lese telemetrien til en tjeneste eller en ressurs, leser punktene dens: en rolle som er begrenset til noen etiketter, ser bare deres.
 - **De koster ingenting.** Disse punktene telles ikke mot noe budsjett eller som forbruk, og de oppbevares like lenge som monitormålinger: 30 dager, med mindre instansadministratoren endrer det. Målingsnavn som starter med `oneuptime.telemetry.usage.`, er reservert for dem: målinger applikasjonene dine sender under et slikt navn, forkastes.

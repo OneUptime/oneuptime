@@ -48782,7 +48782,7 @@
   "Telemetry added": "بيانات القياس عن بُعد التي أُضيفت",
   "Telemetry and Schedule": "بيانات القياس عن بُعد والجدول الزمني",
   "Telemetry arrives in this project, but no monitor alerts on it.": "تصل بيانات القياس عن بُعد إلى هذا المشروع، لكن لا توجد مراقبة تنبّه عليها.",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "القياس عن بُعد المحتسب من ميزانيات اليوم عند وصوله، بعد فك الضغط. عند استنفاد ميزانية يومية، تُرفض تلك الإشارة حتى تُعاد تعيين الميزانية في {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "القياس عن بُعد المحتسب من ميزانيات اليوم بالحجم الذي يُخزَّن به، مثل الاستخدام. عند استنفاد ميزانية يومية، تُرفض تلك الإشارة حتى تُعاد تعيين الميزانية في {{resetsAt}}.",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "يُحتفظ ببيانات القياس عن بُعد من هنا وفق مدة الاحتفاظ الخاصة بها، لا مدة المشروع. لا تتضمن خطتك تجاوزات مدة الاحتفاظ: يمكنك إزالة هذا التجاوز، لكن تعيين تجاوز مرة أخرى يتطلب خطة {{planName}}.",
   "Telemetry ingest": "استيعاب بيانات القياس عن بُعد",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "تم إيقاف استيعاب بيانات القياس عن بُعد على هذا الخادم (DISABLE_TELEMETRY_INGESTION)، لذا لا يصل إليه شيء جديد.",

@@ -48782,7 +48782,7 @@
   "Telemetry added": "تله‌متری افزوده‌شده",
   "Telemetry and Schedule": "تله‌متری و زمان‌بندی",
   "Telemetry arrives in this project, but no monitor alerts on it.": "تله‌متری به این پروژه می‌رسد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "تله‌متری به‌محض رسیدن، با اندازهٔ پس از بازگشایی فشرده‌سازی، از بودجه‌های امروز کم می‌شود. وقتی بودجه روزانه تمام شود، آن سیگنال تا بازنشانی بودجه در {{resetsAt}} رد می‌شود.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "تله‌متری با اندازه‌ای که ذخیره می‌شود از بودجه‌های امروز کم می‌شود، مانند مصرف. وقتی بودجه روزانه تمام شود، آن سیگنال تا بازنشانی بودجه در {{resetsAt}} رد می‌شود.",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "تله‌متری از اینجا با مدت نگهداری خودش نگهداری می‌شود، نه با مدت نگهداری پروژه. طرح شما بازنویسی‌های نگهداری را ندارد: می‌توانید این یکی را حذف کنید، اما برای تعیین دوباره‌ی آن به طرح {{planName}} نیاز دارید.",
   "Telemetry ingest": "دریافت تله‌متری",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "دریافت تله‌متری در این سرور متوقف شده است (DISABLE_TELEMETRY_INGESTION)، پس چیز تازه‌ای به آن نمی‌رسد.",

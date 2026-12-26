@@ -30,8 +30,10 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   Give the API keys, Terraform configurations and workflows that write
   runbooks, code repositories, Runners or the project's secrets the
   permissions these take now. From 18.8.0, change the command with which
-  your backup jobs and Velero's hook report to OneUptime. See the notes
-  after 18.7.0 below.
+  your backup jobs and Velero's hook report to OneUptime. Compare daily
+  ingestion budgets with **Telemetry Usage** in the Admin Dashboard: they
+  count what is stored now, no longer what arrives. See the notes after
+  18.7.0 below.
 - **[16 → 17](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-16-17)** —
   Nothing in your values. API scripts move a row with its move request
   instead of writing its `order`, and add one in the middle of a list by

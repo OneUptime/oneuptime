@@ -108,7 +108,7 @@ pub fn metric_description(name: &str) -> String {
     let every_interval = format!("Written every {INTERVAL_MINUTES} minutes while a budget or rate limit is set and the figure is above zero");
     let per_scope = "one series per signal and scope (the project, an ingestion key, a team or a label): filter on the signal and scope attributes";
     match name {
-        metric::USED_BYTES => format!("Telemetry bytes counted against the daily ingestion budget since the budget day started, decompressed, as they arrived. {every_interval}, {per_scope}."),
+        metric::USED_BYTES => format!("Telemetry bytes counted against the daily ingestion budget since the budget day started, at the size they are stored in. {every_interval}, {per_scope}."),
         metric::USED_PERCENT => format!("The bytes counted today as a percent of the daily ingestion budget, rounded down to 0.01. At 100 or more, the signal is refused until the budget resets. {every_interval}, {per_scope}."),
         metric::DROPPED_BYTES => format!("Telemetry bytes refused or dropped since the budget day started because the daily ingestion budget was used up. {every_interval}, {per_scope}."),
         _ => format!("Requests refused since the budget day started because they came faster than the per-second ingestion rate limit allows. Their senders retry them. {every_interval}, {per_scope}."),
@@ -1582,7 +1582,7 @@ mod tests {
     async fn telemetry_budget_metrics_coverage_push_notices_and_live_sweep(
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Pure helpers: metric_description/unit across suffixes, notice variants (Team Warning/Exhausted, Total Warning, Project Warning/Exhausted, Key Warning)
-        assert!(!metric_description(metric::USED_BYTES).is_empty());
+        assert!(metric_description(metric::USED_BYTES).contains("at the size they are stored in"));
         assert!(!metric_description(metric::USED_PERCENT).is_empty());
         assert!(!metric_description(metric::DROPPED_BYTES).is_empty());
         assert!(!metric_description(metric::THROTTLED_REQUESTS).is_empty());

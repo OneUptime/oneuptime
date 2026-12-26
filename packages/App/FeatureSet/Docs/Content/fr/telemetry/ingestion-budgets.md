@@ -27,8 +27,8 @@ flowchart TB
 - **Cinq signaux.** Les journaux, les traces, les métriques, les profils et les événements de sécurité ont chacun leur propre budget. Les relectures de session ont leurs propres limites : voir [Relecture de session](/docs/telemetry/session-replay).
 - **Budget total combiné facultatif.** Un administrateur d'instance peut définir un budget quotidien et une limite de débit pour tous les signaux ensemble dans **Budget total par défaut** ou **Budget total pour ce projet** (affiché sur la ligne **Tous les signaux** et publié sous `signal` `total`).
 - **Répartition par signal par les administrateurs de projet.** Les Propriétaires du projet et les Administrateurs du projet peuvent plafonner des signaux individuels dans le budget quotidien du projet sous **Budgets par signal** sur la page d'utilisation, afin qu'un signal bruyant n'épuise pas tout le budget.
-- **Les octets sont comptés décompressés.** Une requête compte la taille de son corps une fois décompressé, donc la compresser ne change pas ce qu'elle compte. Un GB vaut 1024³ octets, et un MB 1024² octets.
-- **Ce qui arrive est compté, pas ce qui est stocké.** La télémétrie qu'un [filtre de suppression](/docs/telemetry/drop-filters-and-scrub-rules) retire ensuite compte quand même, donc un budget peut indiquer plus que la page [Utilisation de la télémétrie](/docs/telemetry/usage), qui compte ce qui a été stocké.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **La dernière requête est stockée en entier.** Une requête qui arrive alors qu'un budget a encore de la place est stockée en totalité, donc un budget épuisé peut indiquer un peu plus de 100 %.
 - **Rien n'est limité tant qu'aucun budget n'est défini.** Chaque installation démarre sans budget, et un projet qui n'en a pas n'est pas compté du tout.
 - **Les changements atteignent chaque serveur en une minute.**
@@ -51,6 +51,8 @@ Dans l'Admin Dashboard, allez dans **Paramètres → Serveur → Budgets d'inges
 ### Définir les budgets quotidiens
 
 Sur la carte **Budgets quotidiens par défaut**, cliquez sur **Modifier les budgets quotidiens par défaut**, saisissez un nombre de GB pour chaque signal à limiter, par exemple **Journaux (GB par jour)**, et cliquez sur **Enregistrer les modifications**. Laissez un signal vide pour n'avoir aucune limite.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Définir les limites de débit, si vous en avez besoin
 
@@ -201,7 +203,7 @@ Pour être prévenu à 90 % du budget de journaux du projet, créez un moniteur 
 ## Dépannage
 
 :::details Un collector journalise des 403 pour ses exports
-Le budget quotidien du projet ou de la clé pour ce signal est épuisé, et le collector abandonne ce qu'il ne peut pas envoyer jusqu'à la réinitialisation du budget. Consultez **Utilisé aujourd'hui** sur la page Utilisation. Demandez à l'administrateur de l'instance d'augmenter le budget du projet, ou envoyez moins : un filtre de suppression n'aide pas ici, car il retire la télémétrie après qu'elle a été comptée.
+Le budget quotidien du projet ou de la clé pour ce signal est épuisé, et le collector abandonne ce qu'il ne peut pas envoyer jusqu'à la réinitialisation du budget. Consultez **Utilisé aujourd'hui** sur la page Utilisation. Demandez à l'administrateur de l'instance d'augmenter le budget du projet, envoyez moins, ou ajoutez un filtre de suppression pour que les enregistrements superflus ne soient pas stockés.
 :::
 
 :::details La télémétrie d'une équipe n'arrive plus, et aucun émetteur ne journalise d'erreur
@@ -213,7 +215,7 @@ Il envoie plus vite qu'une limite de débit ne le permet. Il réessaie après le
 :::
 
 :::details « Utilisé aujourd'hui » dépasse ce que montre la page Utilisation de la télémétrie
-Un budget compte la télémétrie à son arrivée, décompressée, y compris ce que les filtres de suppression retirent ensuite. La page Utilisation compte ce qui a été stocké, le lendemain.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details Les budgets indiquent que les décomptes du jour n'ont pas pu être lus

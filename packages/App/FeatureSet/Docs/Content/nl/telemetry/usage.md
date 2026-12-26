@@ -30,7 +30,7 @@ flowchart TB
 - **De eigen telemetrie van OneUptime wordt niet geteld.** Metingen van monitoren, waarschuwingen, incidenten en SLO's, metingen van Data-observability en de budgetmetrieken van sessieherhalingen worden door OneUptime zelf geschreven.
 - **Op OneUptime Cloud wordt telemetrie gefactureerd op basis van deze rijen.** Op een installatie zonder facturering wordt gebruik kosteloos geteld, en er wordt niets voor in rekening gebracht, ook niet als facturering later wordt ingeschakeld.
 - **Uitzonderingen worden gefactureerd met waarin ze zijn gevonden.** Op OneUptime Cloud wordt een uitzondering die in een span is gevonden gefactureerd met **Traces**, en een die in een logrecord is gevonden met **Logboeken**. Logboeken en traces kosten hetzelfde per GB, dus elke uitzondering wordt één keer gefactureerd, tegen dezelfde prijs, en een project dat alleen logboeken stuurt, krijgt nooit traces gefactureerd. Bij een dag die is geteld voordat uitzonderingen uit logboeken naar **Logboeken** verhuisden, staan ze nog onder **Traces**.
-- **Een budget wordt los van het gebruik geteld.** Een [ingestiebudget](/docs/telemetry/ingestion-budgets) telt telemetrie bij binnenkomst, gedecomprimeerd, zodat het de telemetrie van een dag nog dezelfde dag kan stoppen. Zolang er een is ingesteld, opent deze pagina met de budgetten van vandaag. Uitzonderingen hebben geen eigen budget: ze tellen mee in het budget van de traces of logboeken waarin ze binnenkomen.
+- **Een budget telt dezelfde bytes, nog dezelfde dag.** Een [ingestiebudget](/docs/telemetry/ingestion-budgets) telt telemetrie met de grootte waarin die wordt opgeslagen, zodra die is opgeslagen, zodat het de telemetrie van een dag nog dezelfde dag kan stoppen. Zolang er een is ingesteld, opent deze pagina met de budgetten van vandaag. Uitzonderingen hebben geen eigen budget: ze tellen mee in het budget van de traces of logboeken waarin ze binnenkomen.
 
 ## Voordat u begint
 
@@ -96,7 +96,7 @@ Elk punt heeft deze attributen:
 | `resourceId` | De ID van de service of resource. |
 | `resourceName` | De naam toen het punt werd geschreven. |
 
-- **Geteld bij binnenkomst.** Elk punt is het deel van de resource in wat er binnenkwam, gedecomprimeerd, zoals ingestiebudgetten het tellen, dus het kan meer aangeven dan de gebruiksrijen, die tellen wat is opgeslagen.
+- **Geteld zoals het wordt opgeslagen.** Elk punt is de grootte van de rijen waarin de telemetrie van de resource is opgeslagen, zoals ingestiebudgetten en de gebruiksrijen die tellen.
 - **Wat wordt geteld.** De logboeken, traces, metrieken en profielen die via OTLP worden verstuurd, worden geteld, en ook de logboeken van Fluent Bit, Fluentd of syslog, inclusief de syslog die netwerkapparaten naar een sonde sturen. Beveiligingsgebeurtenissen en sessieherhalingen niet.
 - **Elk punt hoort bij zijn resource.** Wie de telemetrie van een service of resource mag lezen, leest de punten ervan: een rol die tot enkele labels is beperkt, ziet alleen die van hen.
 - **Ze kosten niets.** Deze punten tellen niet mee voor een budget of als gebruik, en worden net zo lang bewaard als monitormetrieken: 30 dagen, tenzij de instantiebeheerder dat wijzigt. Metrieknamen die beginnen met `oneuptime.telemetry.usage.` zijn voor hen gereserveerd: metrieken die uw applicaties onder zo'n naam versturen, worden verworpen.

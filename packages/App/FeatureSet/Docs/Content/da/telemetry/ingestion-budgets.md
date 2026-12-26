@@ -27,8 +27,8 @@ flowchart TB
 - **Fem signaler.** Protokoller, spor, metrikker, profiler og sikkerhedshændelser har hver deres eget budget. Sessionsafspilninger har deres egne grænser: se [Sessionsafspilning](/docs/telemetry/session-replay).
 - **Valgfrit samlet budget.** En instansadministrator kan angive ét dagligt budget og én hastighedsgrænse på tværs af alle signaler på **Standard samlet budget** eller **Samlet budget for dette projekt** (vises som rækken **Alle signaler** og udgives under `signal` `total`).
 - **Signalopdeling for projektadministratorer.** Projektejere og Projektadministratorer kan begrænse enkelte signaler inden for projektets daglige budget under **Signalbudgetter** på siden Forbrug, så ét støjende signal ikke bruger hele projektets budget.
-- **Bytes tælles dekomprimeret.** En anmodning tæller størrelsen af sin body, når den er dekomprimeret, så komprimering ændrer ikke, hvad den tæller. En GB er 1024³ bytes, og en MB 1024² bytes.
-- **Det, der ankommer, tælles, ikke det, der gemmes.** Telemetri, som et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) fjerner senere, tæller stadig, så et budget kan vise mere end siden [Telemetriforbrug](/docs/telemetry/usage), som tæller det, der blev gemt.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **Den sidste anmodning gemmes hel.** En anmodning, der ankommer, mens et budget stadig har plads, gemmes fuldt ud, så et opbrugt budget kan vise lidt over 100 %.
 - **Intet begrænses, før et budget er angivet.** Alle installationer starter uden budgetter, og et projekt uden et budget tælles slet ikke.
 - **Ændringer når ud til alle servere inden for et minut.**
@@ -51,6 +51,8 @@ Gå til **Indstillinger → Server → Indtagelsesbudgetter** i Admin Dashboard.
 ### Angiv de daglige budgetter
 
 Klik på **Rediger daglige standardbudgetter** på kortet **Daglige standardbudgetter**, indtast et antal GB for hvert signal, der skal begrænses, for eksempel **Protokoller (GB pr. dag)**, og klik på **Gem ændringer**. Lad et signal stå tomt for ingen grænse.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Angiv hastighedsgrænserne, hvis du har brug for dem
 
@@ -201,7 +203,7 @@ For at få besked ved 90 % af projektets protokolbudget skal du oprette en metri
 ## Fejlfinding
 
 :::details En collector logger 403 for sine eksporter
-Projektets eller nøglens daglige budget for det signal er brugt op, og collectoren kasserer det, den ikke kan sende, indtil budgettet nulstilles. Se **Brugt i dag** på siden Forbrug. Bed instansadministratoren om at hæve projektets budget, eller send mindre: et drop-filter hjælper ikke her, da det fjerner telemetri, efter at den er talt.
+Projektets eller nøglens daglige budget for det signal er brugt op, og collectoren kasserer det, den ikke kan sende, indtil budgettet nulstilles. Se **Brugt i dag** på siden Forbrug. Bed instansadministratoren om at hæve projektets budget, send mindre, eller tilføj et drop-filter, så støjende poster ikke gemmes.
 :::
 
 :::details Et teams telemetri holdt op med at ankomme, og ingen afsender logger en fejl
@@ -213,7 +215,7 @@ Den sender hurtigere, end en hastighedsgrænse tillader. Den prøver igen efter 
 :::
 
 :::details Brugt i dag er mere, end siden Telemetriforbrug viser
-Et budget tæller telemetri, efterhånden som den ankommer, dekomprimeret, inklusive det, drop-filtre fjerner senere. Siden Forbrug tæller det, der blev gemt, dagen efter.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details Budgetterne siger, at dagens optællinger ikke kunne læses

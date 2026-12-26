@@ -30,7 +30,7 @@ flowchart TB
 - **La telemetría propia de OneUptime no se cuenta.** Las lecturas de monitores, alertas, incidentes y SLO, las lecturas de Observabilidad de datos y las métricas de presupuesto de las reproducciones de sesiones las escribe el propio OneUptime.
 - **En OneUptime Cloud, la telemetría se factura a partir de estas filas.** En una instalación sin facturación, el uso se cuenta sin costo, y no se cobra nada por él, aunque la facturación se active más adelante.
 - **Las excepciones se facturan con aquello en lo que se encontraron.** En OneUptime Cloud, una excepción encontrada en un span se factura con **Trazas**, y una encontrada en una entrada de registro, con **Registros**. Los registros y las trazas cuestan lo mismo por GB, así que cada excepción se factura una sola vez, al mismo precio, y a un proyecto que solo envía registros nunca se le facturan trazas. Un día contado antes de que las excepciones encontradas en registros pasaran a **Registros** las mantiene en **Trazas**.
-- **Un presupuesto se cuenta aparte del uso.** Un [presupuesto de ingesta](/docs/telemetry/ingestion-budgets) cuenta la telemetría a medida que llega, descomprimida, así que puede detener la telemetría de un día el mismo día. Mientras haya uno fijado, esta página se abre con los presupuestos de hoy. Las excepciones no tienen presupuesto propio: cuentan en el presupuesto de las trazas o los registros en los que llegan.
+- **Un presupuesto cuenta los mismos bytes, el mismo día.** Un [presupuesto de ingesta](/docs/telemetry/ingestion-budgets) cuenta la telemetría por el tamaño con el que se almacena, en cuanto se almacena, así que puede detener la telemetría de un día el mismo día. Mientras haya uno fijado, esta página se abre con los presupuestos de hoy. Las excepciones no tienen presupuesto propio: cuentan en el presupuesto de las trazas o los registros en los que llegan.
 
 ## Antes de empezar
 
@@ -96,7 +96,7 @@ Cada punto lleva estos atributos:
 | `resourceId` | El ID del servicio o recurso. |
 | `resourceName` | Su nombre cuando se escribió el punto. |
 
-- **Contado a medida que llega.** Cada punto es la parte del recurso en lo que llegó, descomprimido, como lo cuentan los presupuestos de ingesta, así que puede marcar más que las filas de uso, que cuentan lo que se almacenó.
+- **Contado tal como se almacena.** Cada punto es el tamaño de las filas en las que se almacenó la telemetría del recurso, como lo cuentan los presupuestos de ingesta y las filas de uso.
 - **Qué se cuenta.** Se cuentan los registros, trazas, métricas y perfiles enviados por OTLP, y también los registros de Fluent Bit, Fluentd o syslog, incluido el syslog que los dispositivos de red envían a una sonda. Los eventos de seguridad y las reproducciones de sesiones no.
 - **Cada punto es de su recurso.** Quien puede leer la telemetría de un servicio o de un recurso lee sus puntos: un rol limitado a algunas etiquetas solo ve los suyos.
 - **No cuestan nada.** Estos puntos no se descuentan de ningún presupuesto ni cuentan como uso, y se conservan tanto como las métricas de monitores: 30 días, salvo que el administrador de la instancia lo cambie. Los nombres de métrica que empiezan por `oneuptime.telemetry.usage.` están reservados para ellos: las métricas que sus aplicaciones envían con un nombre así se descartan.

@@ -126,7 +126,7 @@ Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Healt
 
 | Upgrade | What you must do |
 | --- | --- |
-| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. From 18.8.0, start a browser runner beside a probe of your own that checks synthetic monitors, check that a connection pooler of yours keeps prepared statements, change the command your Kubernetes backups report with, and let your probes in by their new name. |
+| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. From 18.8.0, start a browser runner beside a probe of your own that checks synthetic monitors, check that a connection pooler of yours keeps prepared statements, change the command your Kubernetes backups report with, and let your probes in by their new name. Make the files you give a probe readable by its user. Compare daily ingestion budgets with Telemetry Usage. |
 | [16 → 17](#upgrading-from-oneuptime-16-17) | In API scripts, move a row with its move request instead of writing its `order`, and add one in the middle of a list by creating it, then moving it. Terraform and OpenTofu need no change. |
 | [15 → 16](#upgrading-from-oneuptime-15-16) | Upgrade the Terraform provider with the server, and take the SCIM bearer tokens, webhook addresses and SNMP credentials 16 no longer gives out of API reads. Update your Runners. Replace every server of 15 soon, and roll back only within a day. |
 | [14 → 15](#upgrading-from-oneuptime-14-15) | Copy the master API key first if you read it from the Admin Dashboard. Upgrade the Terraform provider with the server, and take the credentials 15 no longer gives out of API reads. Behind a proxy, let it reach your identity provider, calendars, MCP servers and backup storage. Check Incoming Request monitors that receive plain text. Replace every server of 14 soon. |
@@ -584,6 +584,20 @@ you are still on 16, do 16 → 17 first.
     do not answer, and discovery scans find nothing.
     [Custom Probes](/docs/probe/custom-probe) says under **What a probe
     needs to ping** what else gives a probe that right.
+11. **If you set daily ingestion budgets, compare them with Telemetry Usage
+    before you upgrade.** From 18.8.0, a budget counts the rows that
+    telemetry is stored in, as **Telemetry Usage** and billing do. Up to
+    18.7 it counted what arrived. In a request, the attributes of a service
+    or a host stand once for all its records; once stored, every row repeats
+    them. So the same telemetry can count many times what it did, and a
+    budget that was enough for a day can be used up by noon. That signal is
+    then refused until the budget resets, and what is refused is lost.
+    [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard has
+    counted what is stored all along: take each signal's heaviest day from
+    it, and raise a budget that is smaller, under **Settings → Server →
+    Ingestion Budgets** or on the project's own **Ingestion Budgets** page.
+    The budgets of ingestion keys, teams and labels count the same way. Rate
+    limits go on counting what arrives.
 
 ### Other changes in 18
 

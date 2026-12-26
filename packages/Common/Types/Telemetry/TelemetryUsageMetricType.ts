@@ -25,8 +25,8 @@
 enum TelemetryUsageMetricType {
   /*
    * The bytes the resource sent of the signal in the five minutes the point
-   * starts at, decompressed, counted as they arrived: its share of each
-   * batch's bytes, as ingestion budgets count them. Unit "By".
+   * starts at, at the size its rows are stored in, as ingestion budgets
+   * count them. Unit "By".
    */
   UsageBytes = "oneuptime.telemetry.usage.bytes",
 }

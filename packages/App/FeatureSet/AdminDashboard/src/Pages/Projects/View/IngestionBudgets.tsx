@@ -2,6 +2,7 @@ import AdminModelAPI from "../../../Utils/ModelAPI";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import {
+  DAILY_BUDGETS_COUNT_WHAT_IS_STORED,
   getDailyBudgetDetailFields,
   getDailyBudgetFormFields,
   getRateLimitDetailFields,
@@ -112,6 +113,7 @@ const ProjectIngestionBudgets: FunctionComponent = (): ReactElement => {
           editModalTitle={t(
             "pages.projectView.ingestionBudgets.totalEditButton",
           )}
+          editModalDescription={DAILY_BUDGETS_COUNT_WHAT_IS_STORED}
           onSaveSuccess={() => {
             setRefreshToken(refreshToken + 1);
           }}
@@ -146,6 +148,7 @@ const ProjectIngestionBudgets: FunctionComponent = (): ReactElement => {
           editModalTitle={t(
             "pages.projectView.ingestionBudgets.dailyEditButton",
           )}
+          editModalDescription={DAILY_BUDGETS_COUNT_WHAT_IS_STORED}
           onSaveSuccess={() => {
             setRefreshToken(refreshToken + 1);
           }}
