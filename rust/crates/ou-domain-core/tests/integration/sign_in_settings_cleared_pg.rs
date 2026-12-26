@@ -31,15 +31,23 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_testkit::or_skip;
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
+    NoopBootMigrationHooks,
+};
 use ou_workers::executors::sign_in_settings_cleared::{
-    send_sign_in_settings_cleared_email, SignInSettingsClearedEmail, EMAIL_JOB_ATTEMPTS,
-    EMAIL_JOB_PRIORITY, SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
+    send_sign_in_settings_cleared_email, SignInSettingsClearedEmail,
+    SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
 };
 use ou_workers::node_dates::date_in_timezone;
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
-use ou_workers::ExecutorDeps;
+use ou_workers::{
+    register_executors, ExecutorDeps, JobProcessOutcome, PgQueueBackend, WorkerConfig,
+    WorkerRuntime,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -56,6 +64,9 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const JWT_SECRET: &str = "sign-in-settings-cleared-pg-jwt-secret";
 const ENCRYPTION_SECRET: &str = "sign-in-settings-cleared-pg-enc-secret";
 const PASSWORD: &str = "the owner's and the master admin's own passphrase";
+
+/// How many times the queue tries an email.
+const TRIES: i32 = 5;
 
 const PROJECT_A: &str = "a1000000-0000-4000-8000-000000000001";
 const PROJECT_B: &str = "b1000000-0000-4000-8000-000000000001";
@@ -461,8 +472,35 @@ async fn run(worker: &ExecutorDeps, payload: &Value, attempt: i32) -> Res<u64> {
         payload.clone(),
         JobDeadline::with_timeout(Duration::from_secs(60)),
     )
-    .with_attempt(attempt, EMAIL_JOB_ATTEMPTS);
+    .with_attempt(attempt, TRIES);
     Ok(send_sign_in_settings_cleared_email(worker, &ctx).await?)
+}
+
+/// A server's worker, which takes the jobs off the queue in `pool`.
+async fn queue_worker(pool: &PgPool, deps: &ExecutorDeps) -> Res<WorkerRuntime> {
+    let mut executors = DomainExecutorRegistry::ported_only();
+    register_executors(&mut executors, deps);
+    let settings = EnvSource::from_pairs([("APP_VERSION", "18.8.0"), ("WORKER_QUEUES", "all")]);
+    let dispatcher =
+        OwnerNotificationDispatcher::with_default_jobs(Arc::new(InMemoryOwnerProbeRunner::new()));
+    let runtime = WorkerRuntime::new(
+        WorkerConfig::from_env(&settings),
+        Arc::new(PgQueueBackend::new(pool.clone())),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(dispatcher),
+    );
+    runtime.init_catalog(executors).await?;
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    // The jobs a server runs as it starts are not the test's.
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(pool)
+        .await?;
+    Ok(runtime)
 }
 
 fn sent_to(mailbox: &Mailbox, address: &str) -> Vec<EmailMessage> {
@@ -617,8 +655,8 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
     .await?;
     assert_eq!((two_factor, apps, keys, codes), (false, 0, 0, 0));
 
-    // One job for each person cleared, as Node queued it: after the queue's own jobs, six
-    // tries, its id the person's and what the email says.
+    // One job for each person cleared, behind the queue's other jobs, its id the person's and
+    // what the email says.
     let jobs = queued_emails(&pool).await?;
     assert_eq!(jobs.len(), 2, "{jobs:?}");
     for ((payload, priority, attempts, job_id), person) in jobs.iter().zip([MEMBER, SHARED]) {
@@ -627,10 +665,7 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
         assert_eq!(data["clearedBy"], "ProjectOwner");
         assert_eq!(data["projectId"], PROJECT_A);
         let email = SignInSettingsClearedEmail::read_job_data(data).ok_or("no job data")?;
-        assert_eq!(
-            (*priority, *attempts),
-            (EMAIL_JOB_PRIORITY, EMAIL_JOB_ATTEMPTS)
-        );
+        assert_eq!((*priority, *attempts), (-10, TRIES));
         assert_eq!(job_id.as_deref(), Some(email.job_id().as_str()));
     }
     assert_eq!(
@@ -799,7 +834,8 @@ async fn a_master_admin_s_clears_email_the_people_cleared_and_retry_a_refused_se
     // The same email queued while its job still waits is that job, never a second one.
     let again = jobs.len();
     let email = SignInSettingsClearedEmail::read_job_data(&jobs[1].0["data"]).ok_or("no data")?;
-    ou_workers::executors::sign_in_settings_cleared::notify(&pool, &[email]).await;
+    let mut conn = pool.acquire().await?;
+    email.job().ok_or("no job")?.queue_on(&mut conn).await?;
     assert_eq!(queued_emails(&pool).await?.len(), again);
 
     // A job that names nobody is dropped, and sends nothing.
@@ -861,5 +897,81 @@ async fn clears_of_one_person_at_once_record_and_email_the_removal_once() -> Tes
     assert_eq!(h.audit.cleared.lock().len(), 1);
     assert_eq!(queued_emails(&pool).await?.len(), 1);
     assert_eq!(password_of(&pool, MEMBER).await?, None);
+    Ok(())
+}
+
+/// The email is a job of the queue from the moment that the settings are gone. So a mail server
+/// that is away for a quarter of an hour keeps nobody from hearing of it, and nobody's settings
+/// are cleared when the queue does not take the email.
+#[tokio::test]
+async fn whoever_is_cleared_while_the_mail_server_is_away_is_emailed_later() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = harness(&pool).await?;
+    let worker = queue_worker(&pool, &h.worker).await?;
+    confirm(&h.app, &h.master).await?;
+    let path = format!("/api/user/{MEMBER}/clear-local-sign-in");
+    let clear = || {
+        send(
+            &h.app,
+            Method::POST,
+            &path,
+            &h.master,
+            None,
+            Some(json!({})),
+        )
+    };
+
+    sqlx::query(
+        r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_no_email"
+           CHECK ("payload" ->> 'jobName' <> 'SignInSettingsCleared:SendEmail') NOT VALID"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, body) = clear().await?;
+    assert!(status.is_server_error(), "{status} {body}");
+    assert!(password_of(&pool, MEMBER).await?.is_some());
+    assert!(h.audit.cleared.lock().is_empty());
+    sqlx::query(r#"ALTER TABLE "ou_jobs" DROP CONSTRAINT "takes_no_email""#)
+        .execute(&pool)
+        .await?;
+
+    h.mailbox.is_refusing.store(true, Ordering::SeqCst);
+    let (status, body) = clear().await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(password_of(&pool, MEMBER).await?, None);
+    assert_eq!(h.audit.cleared.lock().len(), 1);
+    let mut seconds = 0.0;
+    while seconds < 15.0 * 60.0 {
+        let tried = worker.process_next_job(QueueName::Worker).await?;
+        let has_failed = matches!(
+            tried,
+            Some(JobProcessOutcome::OneOff {
+                succeeded: false,
+                ..
+            })
+        );
+        assert!(has_failed, "{tried:?}");
+        let waits: f64 = sqlx::query_scalar(
+            r#"SELECT EXTRACT(EPOCH FROM "available_at" - now())::float8 FROM "ou_jobs"
+               WHERE "status" = 'queued'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        seconds += waits;
+        sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = now()"#)
+            .execute(&pool)
+            .await?;
+    }
+    h.mailbox.is_refusing.store(false, Ordering::SeqCst);
+    let tried = worker.process_next_job(QueueName::Worker).await?;
+    let is_sent = matches!(
+        tried,
+        Some(JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        })
+    );
+    assert!(is_sent, "{tried:?}");
+    assert_eq!(sent_to(&h.mailbox, "member@acme.test").len(), 1);
     Ok(())
 }
