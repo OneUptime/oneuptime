@@ -1288,7 +1288,8 @@ pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
         ClickHouseInserts::new(context.datastores.clickhouse.clone())
             .with_realtime(context.database.realtime_model_emitter()),
     );
-    let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
+    let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections)
+        .with_cache(context.datastores.server_cache());
     // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
     // the OTLP service's switch, or the setting's.
     let broker = match context.otlp {
