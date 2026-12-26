@@ -891,7 +891,7 @@ Criteria check each poll result and trap, and open incidents or alerts.
 | SNMP Trap Received (Trap OID) | Met when a trap with the given OID arrives from the device. | Trap-driven |
 | SNMP Trap Varbind Value | The values a trap carries, or one varbind of it. | Trap-driven |
 
-On a poll where no walk ran, the criteria marked "Not evaluated" return no verdict rather than a failing one. A criteria that opens an incident when the SNMP response time is too high cannot fire on a device that is only pinged, so a ping-only device watched by walk-based criteria never raises a false alarm.
+On a poll where no walk ran, the criteria marked "Not evaluated" return no verdict rather than a failing one. A criteria that opens an incident when the SNMP response time is too high cannot fire on a device that is only pinged, so a ping-only device watched by walk-based criteria never raises a false alarm. A poll that could not read the device's interfaces or a table, or got no answer over SNMP, gives no verdict on them either: an incident that is open for one of them stays open until a poll reads it again.
 
 The ICMP checks read the ping every poll already sends from the device's probe, beside its SNMP walk, so they need no Ping monitor and no probe update. They can be judged over a stretch of time, like the response time checks. A poll from a probe too old to ping has no verdict on them.
 

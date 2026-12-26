@@ -465,7 +465,10 @@ impl CriteriaOverSeries<'_> {
 
 /// Whether meeting the criteria changes the status to another than the monitor's default one
 /// (`GroupedMonitorRecovery.getRole`: a problem).
-fn sets_a_problem_status(criteria: &Map<String, Value>, default_status: Option<&str>) -> bool {
+pub(crate) fn sets_a_problem_status(
+    criteria: &Map<String, Value>,
+    default_status: Option<&str>,
+) -> bool {
     changes_monitor_status(criteria)
         && default_status.is_some_and(|default| {
             stored_id(criteria.get("monitorStatusId")).is_some_and(|status| status != default)
@@ -595,7 +598,8 @@ pub(super) async fn judge_step_per_series(
 }
 
 /// Judges each criteria on every part it names with "*", and on the monitor as a whole when it
-/// names none.
+/// names none or the check found none: of a device that is offline no port is listed, and "a port
+/// is down, or the device is offline" is met all the same.
 async fn judge_step_part_by_part(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
@@ -614,6 +618,8 @@ async fn judge_step_part_by_part(
         if !judged.is_active {
             continue;
         }
+        let has_no_part = parts.as_ref().is_some_and(Vec::is_empty);
+        let parts = parts.filter(|parts| !parts.is_empty());
         for part in parts.unwrap_or_else(|| vec![CheckedPart::whole_monitor(judged.criteria)]) {
             let series = JudgedSeries {
                 response: input.response,
@@ -638,6 +644,10 @@ async fn judge_step_part_by_part(
             });
             judged.add(on_series, hit);
         }
+        // Met by something else that it asks for, it says nothing of the parts whose records are
+        // open.
+        judged.is_undecided |=
+            has_no_part && !judged.hits.is_empty() && could_not_read_parts(input, judged.criteria);
     }
     let judged_on = |criteria: &Map<String, Value>| {
         let parts = parts_of(criteria)?.into_iter();
@@ -650,6 +660,14 @@ async fn judge_step_part_by_part(
     };
     write_down_series(input, out, criteria, rows, &judged_on, LeftOut::default());
     Ok(())
+}
+
+/// Whether a poll of a network device could not read something that the criteria asks for.
+fn could_not_read_parts(input: &PerSeriesStepInput<'_>, criteria: &Map<String, Value>) -> bool {
+    let filters = criteria.get("filters").and_then(Value::as_array);
+    let mut filters = filters.into_iter().flatten().filter_map(Value::as_object);
+    input.ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE
+        && filters.any(|filter| why_not_read(input.response, filter).is_some())
 }
 
 /// The parts' rows of the Series card, each part once: a port and the optic in it are one series.

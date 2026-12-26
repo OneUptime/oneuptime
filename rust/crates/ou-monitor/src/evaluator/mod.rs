@@ -16,8 +16,8 @@ use crate::check_secret_values::{hide_in_check, secret_values_to_hide};
 use crate::criteria::recovery::{may_wait_for_series, SeriesOfCheck};
 use crate::criteria::{
     changes_monitor_status, check_on, filter_type, judge_step_async, judge_step_async_read_only,
-    stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged, PerSeriesMatch,
-    StepVerdict,
+    sets_a_problem_status, stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged,
+    PerSeriesMatch, StepVerdict,
 };
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
