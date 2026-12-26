@@ -231,10 +231,7 @@ describe("a value a tag allows", () => {
     expect(
       parseCloudTagAllowedValues("payments, search,\nplatform-*\n\n, Payments"),
     ).toEqual(["payments", "search", "platform-*"]);
-    expect(parseCloudTagAllowedValues(["a", " b ", "A"])).toEqual([
-      "a",
-      "b",
-    ]);
+    expect(parseCloudTagAllowedValues(["a", " b ", "A"])).toEqual(["a", "b"]);
     expect(parseCloudTagAllowedValues(undefined)).toEqual([]);
     expect(parseCloudTagAllowedValues(null)).toEqual([]);
 
