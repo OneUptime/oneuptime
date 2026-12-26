@@ -13,6 +13,7 @@ use crate::ai_rules::{
     ai_context_rules, code_repository_allowance, mcp_server_allowance, InvestigationAllowance,
     RuleEntity,
 };
+use crate::analysis_metrics::incident_analysed;
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
 use crate::ask_ai::tools::all_tools;
@@ -1176,6 +1177,9 @@ async fn finalize_and_post_investigation_report(
         .await;
         if let InvestigationSubject::Incident(incident_id) = subject {
             post_internal_note(pool, project_id, incident_id, &posted).await;
+            if again.is_none() {
+                incident_analysed(project_id, incident_id);
+            }
         }
     }
     if let Some(covered) = covered {

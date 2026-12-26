@@ -36,6 +36,7 @@ mod healthcheck;
 mod hooks_and_backends;
 mod http;
 mod identity;
+mod incident_analysis;
 mod incoming_emails;
 mod iot_devices;
 mod keys;

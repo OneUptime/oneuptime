@@ -57,6 +57,7 @@ pub mod agentic;
 pub mod ai_context;
 pub mod ai_memory;
 pub mod ai_rules;
+pub mod analysis_metrics;
 pub mod api;
 pub mod ask_ai;
 pub mod ask_ai_ratings;
