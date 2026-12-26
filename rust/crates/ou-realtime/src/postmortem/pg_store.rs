@@ -136,6 +136,17 @@ pub(super) const INSERT_POSTMORTEM_VERSION: &str = r#"INSERT INTO "IncidentPostm
 /// Records one `PostmortemNote` feed entry in `IncidentFeed` when an editing session closes.
 pub(super) const INSERT_INCIDENT_FEED: &str = r#"INSERT INTO "IncidentFeed" ("projectId", "incidentId", "feedInfoInMarkdown", "incidentFeedEventType", "displayColor", "userId", "createdByUserId", "postedAt", "version") VALUES ($1, $2, $3, $4, $5, $6, $6, now(), 1) RETURNING "_id""#;
 
+/// What is kept of an editing session that changed the postmortem, written as it is closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostmortemSessionRecords {
+    /// Created `IncidentPostmortemVersion._id`.
+    pub version_id: Uuid,
+    /// Created `IncidentFeed._id`.
+    pub feed_id: Uuid,
+    /// What the feed's notifier is told of it.
+    pub feed: PostmortemFeedCreated,
+}
+
 /// Postmortem documents kept in Node's tables, `IncidentPostmortemDocument` and
 /// `IncidentPostmortemDocumentEdit`, by Node's statements.
 #[derive(Debug, Clone)]
@@ -475,12 +486,21 @@ impl PgPostmortemDocumentStore {
         Ok(folded)
     }
 
-    /// Closes an idle, written-back editing session (`closeEditingSession`).
+    /// Closes an idle, written-back editing session (`closeEditingSession`), together with what
+    /// is written of it: its version and its line in the incident's feed, when it changed the
+    /// postmortem, and whom it mentioned first, until they are told. When any of it cannot be
+    /// written, the session stays open, and the next run closes it with all of it (#17819).
     pub async fn close_editing_session(
         &self,
         incident_id: Uuid,
         idle_before: DateTime<Utc>,
-    ) -> Result<Option<ClosedPostmortemEditingSession>, PostmortemDocumentRefusal> {
+    ) -> Result<
+        Option<(
+            ClosedPostmortemEditingSession,
+            Option<PostmortemSessionRecords>,
+        )>,
+        PostmortemDocumentRefusal,
+    > {
         let mut tx = self.pool.begin().await.map_err(failed)?;
         let document = match Self::lock_document(&mut tx, incident_id).await {
             Ok(doc) => doc,
@@ -517,9 +537,7 @@ impl PgPostmortemDocumentStore {
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-
-        Ok(Some(ClosedPostmortemEditingSession {
+        let session = ClosedPostmortemEditingSession {
             project_id: document.project_id.to_string().to_ascii_lowercase(),
             incident_id: document.incident_id.to_string().to_ascii_lowercase(),
             markdown: document.written_markdown.unwrap_or_default(),
@@ -534,7 +552,90 @@ impl PgPostmortemDocumentStore {
             mentioned_user_ids_before: mentioned_before,
             mentioned_user_ids: mentioned_now,
             mentioned_by_user_ids: document.mentioned_by_user_ids,
-        }))
+        };
+        mentions_to_tell::keep(&mut tx, &build_mention_dispatches(&session)).await?;
+        let records = if session.markdown == session.markdown_before {
+            None
+        } else {
+            Some(self.write_session_records(&mut tx, &session).await?)
+        };
+        tx.commit().await.map_err(failed)?;
+        Ok(Some((session, records)))
+    }
+
+    /// Writes the version of `session`, and its line in the incident's feed.
+    async fn write_session_records(
+        &self,
+        connection: &mut PgConnection,
+        session: &ClosedPostmortemEditingSession,
+    ) -> Result<PostmortemSessionRecords, PostmortemDocumentRefusal> {
+        let project_id = Uuid::try_parse(&session.project_id).map_err(failed)?;
+        let incident_id = Uuid::try_parse(&session.incident_id).map_err(failed)?;
+        let last_editor = session
+            .last_edited_by_user_id
+            .as_deref()
+            .and_then(|id| Uuid::try_parse(id).ok());
+        let incident_label = Self::read_incident_label(&mut *connection, incident_id).await?;
+        let feed_markdown = postmortem_feed_markdown(
+            self.dashboard_url.as_deref(),
+            &session.project_id,
+            &session.incident_id,
+            &incident_label,
+            &session.markdown,
+        );
+        let version_id: Uuid = sqlx::query_scalar(INSERT_POSTMORTEM_VERSION)
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(&session.markdown)
+            .bind(POSTMORTEM_VERSION_KIND_EDITING_SESSION)
+            .bind(serde_json::to_string(&session.editor_user_ids).map_err(failed)?)
+            .bind(last_editor)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(failed)?;
+        let feed_id: Uuid = sqlx::query_scalar(INSERT_INCIDENT_FEED)
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(&feed_markdown)
+            .bind(POSTMORTEM_FEED_EVENT_TYPE)
+            .bind(POSTMORTEM_FEED_COLOR)
+            .bind(last_editor)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(failed)?;
+        Ok(PostmortemSessionRecords {
+            version_id,
+            feed_id,
+            feed: PostmortemFeedCreated {
+                feed_id: feed_id.to_string(),
+                project_id: session.project_id.clone(),
+                incident_id: session.incident_id.clone(),
+                feed_markdown,
+                user_id: session.last_edited_by_user_id.clone(),
+            },
+        })
+    }
+
+    /// Tells the people nobody told yet that a closed session mentioned them, in the postmortem
+    /// of `incident` or else in every one: the groups that were told. What cannot be read now
+    /// waits for the next run.
+    async fn tell_mentions(&self, incident: Option<Uuid>) -> Vec<PostmortemMentionDispatch> {
+        let mut told = Vec::new();
+        let Some(notifier) = &self.mention_notifier else {
+            return told;
+        };
+        let waiting = mentions_to_tell::read(&self.pool, incident).await;
+        for (line, dispatch) in waiting.unwrap_or_default() {
+            let Ok(telling) = notifier.prepare(&dispatch).await else {
+                continue;
+            };
+            // Another server that took the line first tells them.
+            if mentions_to_tell::take(&self.pool, line).await == Ok(true) {
+                telling.await;
+                told.push(dispatch);
+            }
+        }
+        told
     }
 
     /// Finds incidents whose documents need write-back or session closing (`findDocumentsToSettle`).
@@ -554,18 +655,20 @@ impl PgPostmortemDocumentStore {
     }
 
     /// Reads an incident's formatted display label (`Incident #N` or `Incident PREFIX-N`).
-    pub(super) async fn read_incident_label(&self, incident_id: Uuid) -> String {
+    async fn read_incident_label(
+        connection: &mut PgConnection,
+        incident_id: Uuid,
+    ) -> Result<String, PostmortemDocumentRefusal> {
         let row: Option<(Option<i32>, Option<String>)> = sqlx::query_as(READ_INCIDENT_NUMBER)
             .bind(incident_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(connection)
             .await
-            .ok()
-            .flatten();
-        match row {
+            .map_err(failed)?;
+        Ok(match row {
             Some((_, Some(prefix))) if !prefix.trim().is_empty() => format!("Incident {prefix}"),
             Some((Some(num), _)) => format!("Incident #{num}"),
             _ => "Incident".to_string(),
-        }
+        })
     }
 }
 
@@ -862,90 +965,33 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         idle_before: DateTime<Utc>,
     ) -> Result<PostmortemSettleResult, PostmortemDocumentRefusal> {
         let write_back = self.write_back(incident_id).await?;
-        let incident_uuid = Uuid::try_parse(incident_id).map_err(failed)?;
-        let closed = self
-            .close_editing_session(incident_uuid, idle_before)
-            .await?;
-
-        let mut version_id = None;
-        let mut feed_id = None;
-        let mut mention_groups = Vec::new();
-
-        if let Some(ref session) = closed {
-            mention_groups = build_mention_dispatches(session);
-            if let Some(ref notifier) = self.mention_notifier {
-                for dispatch in &mention_groups {
-                    // One mention group failure never stops other notifications or version/feed writes.
-                    let _ = notifier.notify(dispatch).await;
-                }
+        let incident_id = Uuid::try_parse(incident_id).map_err(failed)?;
+        let Some((session, records)) = self.close_editing_session(incident_id, idle_before).await?
+        else {
+            return Ok(PostmortemSettleResult {
+                write_back,
+                ..PostmortemSettleResult::default()
+            });
+        };
+        if let Some(records) = &records {
+            if let Some(service) = &self.pg_service {
+                service
+                    .announce_insert("IncidentFeed", &[records.feed_id])
+                    .await;
             }
-
-            if session.markdown != session.markdown_before {
-                let project_uuid = Uuid::try_parse(&session.project_id).map_err(failed)?;
-                let last_editor = session
-                    .last_edited_by_user_id
-                    .as_deref()
-                    .and_then(|id| Uuid::try_parse(id).ok());
-                let editors_json =
-                    serde_json::to_string(&session.editor_user_ids).map_err(failed)?;
-                let incident_label = self.read_incident_label(incident_uuid).await;
-                let feed_md = postmortem_feed_markdown(
-                    self.dashboard_url.as_deref(),
-                    &session.project_id,
-                    &session.incident_id,
-                    &incident_label,
-                    &session.markdown,
-                );
-
-                // Commit the EditingSession version and its IncidentFeed entry atomically.
-                let mut tx = self.pool.begin().await.map_err(failed)?;
-                let vid: Uuid = sqlx::query_scalar(INSERT_POSTMORTEM_VERSION)
-                    .bind(project_uuid)
-                    .bind(incident_uuid)
-                    .bind(&session.markdown)
-                    .bind(POSTMORTEM_VERSION_KIND_EDITING_SESSION)
-                    .bind(editors_json)
-                    .bind(last_editor)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(failed)?;
-                let fid: Uuid = sqlx::query_scalar(INSERT_INCIDENT_FEED)
-                    .bind(project_uuid)
-                    .bind(incident_uuid)
-                    .bind(&feed_md)
-                    .bind(POSTMORTEM_FEED_EVENT_TYPE)
-                    .bind(POSTMORTEM_FEED_COLOR)
-                    .bind(last_editor)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(failed)?;
-                tx.commit().await.map_err(failed)?;
-                if let Some(service) = &self.pg_service {
-                    service.announce_insert("IncidentFeed", &[fid]).await;
-                }
-                version_id = Some(vid.to_string());
-                let feed_id_str = fid.to_string();
-                feed_id = Some(feed_id_str.clone());
-                if let Some(ref notifier) = self.feed_notifier {
-                    let event = PostmortemFeedCreated {
-                        feed_id: feed_id_str,
-                        project_id: session.project_id.clone(),
-                        incident_id: session.incident_id.clone(),
-                        feed_markdown: feed_md,
-                        user_id: session.last_edited_by_user_id.clone(),
-                    };
-                    // Feed notification failures never roll back the committed version/feed rows.
-                    let _ = notifier.on_feed_created(&event).await;
-                }
+            if let Some(notifier) = &self.feed_notifier {
+                // One that fails takes nothing back of what is written.
+                let _ = notifier.on_feed_created(&records.feed).await;
             }
         }
-
         Ok(PostmortemSettleResult {
             write_back,
-            closed_session: closed,
-            version_id,
-            feed_id,
-            mention_groups,
+            closed_session: Some(session),
+            version_id: records
+                .as_ref()
+                .map(|records| records.version_id.to_string()),
+            feed_id: records.map(|records| records.feed.feed_id),
+            mention_groups: self.tell_mentions(Some(incident_id)).await,
         })
     }
 
@@ -955,6 +1001,8 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         idle_before: DateTime<Utc>,
         limit: i64,
     ) -> Result<Vec<(String, PostmortemSettleResult)>, PostmortemDocumentRefusal> {
+        // Those a server left untold that stopped after it closed their session.
+        self.tell_mentions(None).await;
         let due_ids = self
             .find_documents_to_settle(write_back_before, idle_before, limit)
             .await?;
