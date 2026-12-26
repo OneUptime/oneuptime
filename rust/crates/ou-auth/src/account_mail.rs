@@ -29,8 +29,6 @@ pub enum AccountMailError {
 /// Which of Node's emails this is (`EmailTemplateType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountMailKind {
-    /// `ConfirmProjectSsoSignIn`: a link to let a project's SSO sign an account in.
-    ConfirmProjectSsoSignIn,
     /// `ForgotPassword`: a link to choose a new password, for a day.
     ForgotPassword,
     /// `SetPassword`: a link for an account with no password yet to set its
@@ -119,6 +117,11 @@ pub enum ExtendedAccountMailKind {
     /// `PrivateUserInvitation`: the invitation a private user the team adds to a dashboard or a
     /// form is emailed, with the link that sets their first password.
     PrivateUserInvitation,
+    /// `ConfirmProjectSsoSignIn`: a link to let the single sign-on of a project, which
+    /// `resource_name` names, sign the account at the address in.
+    ConfirmProjectSsoSignIn,
+    /// The same to an address with no account: confirming sets one up.
+    ConfirmProjectSsoNewAccount,
 }
 
 /// Status-page email branding and custom SMTP routing metadata (`#13939`).
@@ -237,6 +240,15 @@ impl EmailAddressChanger {
     }
 }
 
+/// What a backup code was spent for (`BackupCodeUse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupCodeUse {
+    /// To sign in: its second step.
+    SignIn,
+    /// To confirm it was them, before a change to how they sign in.
+    ConfirmItsYou,
+}
+
 /// What was just done with an account that its owner is told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountSecurityEvent {
@@ -249,10 +261,12 @@ pub enum AccountSecurityEvent {
         /// password: its owner then has their mailbox to secure first.
         is_link_sign_in: bool,
     },
-    /// `TwoFactorBackupCodeUsed`: a backup code signed somebody in.
+    /// `TwoFactorBackupCodeUsed`: a backup code was spent.
     BackupCodeUsed {
         /// How many unused ones are left.
         remaining: usize,
+        /// What for.
+        used_for: BackupCodeUse,
     },
     /// `TwoFactorBackupCodesCreated`: backup codes were made with a first
     /// second step.
@@ -275,6 +289,17 @@ pub enum AccountSecurityEvent {
         /// the log, may be somebody else.
         masked_address: String,
     },
+}
+
+impl AccountSecurityEvent {
+    /// Whether the email that tells of it is written in the language its reader chose. The others
+    /// are written in English, as Node wrote them.
+    pub const fn is_in_readers_language(&self) -> bool {
+        matches!(
+            self,
+            Self::BackupCodeUsed { .. } | Self::EmailAddressChanged { .. }
+        )
+    }
 }
 
 /// An email that tells an account's owner what was done with their account,

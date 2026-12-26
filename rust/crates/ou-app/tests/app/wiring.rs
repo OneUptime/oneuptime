@@ -71,6 +71,7 @@ async fn seed(pool: &sqlx::PgPool, env: &ou_config::EnvSource) -> TestResult<See
             name: "Owner".into(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,

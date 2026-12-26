@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::http::{header, HeaderMap, StatusCode};
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
-use ou_auth::account_mail::AccountSecurityEvent;
+use ou_auth::account_mail::{AccountSecurityEvent, BackupCodeUse};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, generate_totp_code, generate_totp_secret, totp_code_step, totp_otp_url,
 };
@@ -84,7 +84,8 @@ async fn told(app: &App) -> Result<Vec<AccountSecurityEvent>, Box<dyn std::error
 
 async fn wrong_codes_slow_the_account_down_and_its_owner_is_told() -> TestResult {
     let app = App::new()?;
-    let (ada, secret) = ada_with_an_app(&app, |_| ()).await?;
+    let german = |ada: &mut UserRecord| ada.language = Some("de".to_string());
+    let (ada, secret) = ada_with_an_app(&app, german).await?;
     let codes = generate_backup_codes(&ada.id, SECRET);
     let hashes: Vec<String> = codes.iter().map(|(_, hash)| hash.clone()).collect();
     app.store.add_backup_codes(&ada.id, &hashes).await?;
@@ -127,8 +128,15 @@ async fn wrong_codes_slow_the_account_down_and_its_owner_is_told() -> TestResult
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(is_signed_in(&headers, &answer), "{answer}");
     let remaining = codes.len() - 1;
-    let used = AccountSecurityEvent::BackupCodeUsed { remaining };
+    let used = AccountSecurityEvent::BackupCodeUsed {
+        remaining,
+        used_for: BackupCodeUse::SignIn,
+    };
     assert_eq!(told(&app).await?.last(), Some(&used));
+    // That email is in the language she chose; the one of the wrong codes is in English.
+    let mails = app.mailer.sent_security();
+    let languages: Vec<Option<&str>> = mails.iter().map(|m| m.language.as_deref()).collect();
+    assert_eq!(languages, [None, Some("de")]);
 
     // A second step that passed forgets the wrong codes of both kinds.
     let (status, headers, answer) = app.post(APP_CODE, right).await?;
