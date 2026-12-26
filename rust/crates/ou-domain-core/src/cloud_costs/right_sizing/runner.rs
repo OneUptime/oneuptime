@@ -111,6 +111,8 @@ pub struct RightSizingWriteResult {
     pub kept: usize,
     /// Stale or orphaned right-sizing rows deleted.
     pub removed: usize,
+    /// Resources that something could not be read for: their rows stay as they were.
+    pub unread: usize,
     /// The last resource sized by a run that stopped before the end: the next one goes on
     /// behind it.
     pub stopped_after: Option<Uuid>,
@@ -495,14 +497,23 @@ pub fn to_observations(
     observations
 }
 
+/// The CPU and memory readings of a page of resources.
+#[derive(Debug, Default)]
+pub(super) struct PageReadings {
+    /// What was read, by resource. A resource without readings is not in it.
+    pub(super) observations: HashMap<Uuid, UsageObservation>,
+    /// The resources whose readings could not be read, which says nothing about them.
+    pub(super) unread: HashSet<Uuid>,
+}
+
 pub(super) async fn read_observations(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     candidates: &[Candidate],
     now: DateTime<Utc>,
-) -> HashMap<Uuid, UsageObservation> {
+) -> PageReadings {
     let start = now - ChronoDuration::days(CLOUD_RIGHT_SIZING_WINDOW_DAYS);
-    let mut observations = HashMap::new();
+    let mut readings = PageReadings::default();
     for group in group_for_reads(candidates.to_vec()) {
         if group.keys.len() > CLOUD_RIGHT_SIZING_MAX_GROUP_KEYS {
             continue;
@@ -541,6 +552,9 @@ pub(super) async fn read_observations(
                     "Cloud right-sizing: the readings of {} could not be read: {error}",
                     group.profile.resource_type
                 );
+                readings
+                    .unread
+                    .extend(group.candidates.iter().map(|c| c.id));
                 continue;
             }
         };
@@ -580,6 +594,9 @@ pub(super) async fn read_observations(
                         "Cloud right-sizing: the readings of {} could not be read: {error}",
                         group.profile.resource_type
                     );
+                    readings
+                        .unread
+                        .extend(group.candidates.iter().map(|c| c.id));
                     continue;
                 }
             }
@@ -587,9 +604,11 @@ pub(super) async fn read_observations(
             Vec::new()
         };
 
-        observations.extend(to_observations(&group, &cpu_rows, &memory_rows, now));
+        readings
+            .observations
+            .extend(to_observations(&group, &cpu_rows, &memory_rows, now));
     }
-    observations
+    readings
 }
 
 /// Converts grouped host-memory ClickHouse rows into per-host [`MemoryReading`]s.
@@ -649,20 +668,22 @@ pub fn to_host_memory_readings(
     readings
 }
 
+/// The memory of the hosts that the virtual machines among `candidates` are, by machine. `None`
+/// when it could not be read: a machine is not sized as if it had no host then.
 pub(super) async fn read_host_memory(
     pool: &PgPool,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     candidates: &[&Candidate],
     now: DateTime<Utc>,
-) -> HashMap<Uuid, MemoryReading> {
+) -> Option<HashMap<Uuid, MemoryReading>> {
     let vms: Vec<VmFacts> = candidates
         .iter()
         .filter(|c| is_host_vm_profile(&c.profile))
         .map(|c| c.vm.clone())
         .collect();
     if vms.is_empty() {
-        return HashMap::new();
+        return Some(HashMap::new());
     }
     let hosts_by_vm = match linked_hosts_of_vms(pool, project_id, &vms).await {
         Ok(map) => map,
@@ -670,11 +691,11 @@ pub(super) async fn read_host_memory(
             tracing::error!(
                 "Cloud right-sizing: the memory of the hosts the VMs are could not be read: {error}"
             );
-            return HashMap::new();
+            return None;
         }
     };
     if hosts_by_vm.is_empty() {
-        return HashMap::new();
+        return Some(HashMap::new());
     }
 
     let start = now - ChronoDuration::days(CLOUD_RIGHT_SIZING_WINDOW_DAYS);
@@ -710,7 +731,7 @@ pub(super) async fn read_host_memory(
                 tracing::error!(
                     "Cloud right-sizing: the memory of the hosts the VMs are could not be read: {error}"
                 );
-                return HashMap::new();
+                return None;
             }
         }
     }
@@ -724,7 +745,7 @@ pub(super) async fn read_host_memory(
             result.insert(vm_id, reading.clone());
         }
     }
-    result
+    Some(result)
 }
 
 /// `CloudRightSizingWriter.buildDailyCostsStatement`: parameterized ClickHouse query for each
@@ -796,12 +817,14 @@ pub fn read_daily_cost_rows(rows: &[Value]) -> HashMap<String, ResourceDailyCost
     costs.into_iter().map(|(k, (_, v))| (k, v)).collect()
 }
 
+/// What the resources of `candidates` cost a day, by their key in the bill. `None` when it could
+/// not be read, which is not the same as a resource without a cost of its own.
 pub(super) async fn read_daily_costs(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     candidates: &[&Candidate],
     now: DateTime<Utc>,
-) -> HashMap<String, ResourceDailyCost> {
+) -> Option<HashMap<String, ResourceDailyCost>> {
     let mut keys: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for candidate in candidates {
@@ -811,16 +834,12 @@ pub(super) async fn read_daily_costs(
         }
     }
     if keys.is_empty() {
-        return HashMap::new();
+        return Some(HashMap::new());
     }
     let end_day = add_days(now.date_naive(), 1);
     let start_day = add_days(end_day, -CLOUD_RIGHT_SIZING_COST_DAYS);
-    let Some(start) = start_day.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc()) else {
-        return HashMap::new();
-    };
-    let Some(end) = end_day.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc()) else {
-        return HashMap::new();
-    };
+    let start = start_day.and_hms_opt(0, 0, 0)?.and_utc();
+    let end = end_day.and_hms_opt(0, 0, 0)?.and_utc();
     let stmt = build_daily_costs_statement(project_id, &keys, start, end);
     let settings = QuerySettings {
         max_execution_time_secs: Some(60),
@@ -831,12 +850,12 @@ pub(super) async fn read_daily_costs(
         .query_statement_json_values(&stmt, &settings)
         .await
     {
-        Ok(rows) => read_daily_cost_rows(&rows),
+        Ok(rows) => Some(read_daily_cost_rows(&rows)),
         Err(error) => {
             tracing::error!(
                 "Cloud right-sizing: what the resources cost could not be read: {error}"
             );
-            HashMap::new()
+            None
         }
     }
 }
@@ -868,6 +887,14 @@ pub fn to_record(candidate: &Candidate, sizing: &RightSizing) -> Option<RightSiz
     })
 }
 
+/// A right-sizing row that is kept already.
+#[derive(Debug, Clone)]
+pub(super) struct KeptRow {
+    pub(super) id: Uuid,
+    /// The size its resource had when it was written.
+    pub(super) size: String,
+}
+
 /// The resources of the connection `$2` that have a type of `$3`, behind the one `$4`.
 const SIZED_RESOURCES: &str = r#""projectId" = $1 AND "cloudConnectionId" = $2
                  AND "cloudResourceKind" = 'resource' AND "cloudResourceType" = ANY($3)
@@ -879,7 +906,7 @@ pub(super) async fn keep_records(
     provider: &str,
     account_rows: &HashMap<String, Uuid>,
     records: &[RightSizingRecord],
-    existing: &HashMap<String, Uuid>,
+    existing: &HashMap<String, KeptRow>,
     now: DateTime<Utc>,
 ) -> usize {
     let mut kept = 0;
@@ -898,7 +925,7 @@ pub(super) async fn keep_records(
         let currency = js::slice(&record.currency, COLUMN_SHORT_TEXT);
         let rec_id = js::slice(&record.recommendation_id, COLUMN_LONG_TEXT);
 
-        let written = match existing.get(&record.recommendation_id).copied() {
+        let written = match existing.get(&record.recommendation_id).map(|row| row.id) {
             Some(existing_id) => sqlx::query(
                 r#"UPDATE "CloudCostRecommendation"
                    SET "cloudAccountId" = $2, "cloudResourceId" = $3, "region" = $4,
@@ -1129,10 +1156,11 @@ impl RightSizingRun<'_> {
         let resource_ids: Vec<Uuid> = resources.iter().map(|r| r.id).collect();
 
         let mut covered: HashSet<Uuid> = HashSet::new();
-        let mut kept_rows: HashMap<String, Uuid> = HashMap::new();
+        let mut kept_rows: HashMap<String, KeptRow> = HashMap::new();
         if !resource_ids.is_empty() {
             let existing = sqlx::query(
-                r#"SELECT "_id", "recommendationId", "cloudResourceId", "kind"
+                r#"SELECT "_id", "recommendationId", "cloudResourceId", "kind",
+                          COALESCE("currentConfiguration", '') AS "currentConfiguration"
                    FROM "CloudCostRecommendation"
                    WHERE "projectId" = $1
                      AND "cloudResourceId" = ANY($2)
@@ -1150,7 +1178,8 @@ impl RightSizingRun<'_> {
                 };
                 let kind: String = row.try_get("kind")?;
                 if is_right_sizing_recommendation_id(&rec_id) {
-                    kept_rows.insert(rec_id, id);
+                    let size = row.try_get("currentConfiguration")?;
+                    kept_rows.insert(rec_id, KeptRow { id, size });
                 } else if is_recommender_size_recommendation(&kind, &rec_id) {
                     covered.insert(resource_id);
                 }
@@ -1159,24 +1188,31 @@ impl RightSizingRun<'_> {
 
         let candidates = select_candidates(resources, &covered);
         let mut records: Vec<RightSizingRecord> = Vec::new();
+        let mut unread: HashSet<Uuid> = HashSet::new();
         if !candidates.is_empty() {
-            let observations = read_observations(ch, project_id, &candidates, now).await;
+            let readings = read_observations(ch, project_id, &candidates, now).await;
+            let observations = readings.observations;
+            unread = readings.unread;
             let read_candidates: Vec<&Candidate> = candidates
                 .iter()
                 .filter(|c| observations.contains_key(&c.id))
                 .collect();
-            let costs = if read_candidates.is_empty() {
-                HashMap::new()
-            } else {
-                read_daily_costs(ch, project_id, &read_candidates, now).await
-            };
-            let host_memory = if read_candidates.is_empty() {
-                HashMap::new()
-            } else {
-                read_host_memory(pool, ch, project_id, &read_candidates, now).await
-            };
+            // Without what they cost, resources would be said to save nothing, and without the
+            // memory of its host a machine would be sized by its CPU alone.
+            let costs = read_daily_costs(ch, project_id, &read_candidates, now).await;
+            if costs.is_none() {
+                unread.extend(read_candidates.iter().map(|c| c.id));
+            }
+            let host_memory = read_host_memory(pool, ch, project_id, &read_candidates, now).await;
+            if host_memory.is_none() {
+                let machines = read_candidates
+                    .iter()
+                    .filter(|c| is_host_vm_profile(&c.profile));
+                unread.extend(machines.map(|c| c.id));
+            }
+            let (costs, host_memory) = (costs.unwrap_or_default(), host_memory.unwrap_or_default());
 
-            for candidate in &candidates {
+            for candidate in candidates.iter().filter(|c| !unread.contains(&c.id)) {
                 let Some(cloud_obs) = observations.get(&candidate.id) else {
                     continue;
                 };
@@ -1216,15 +1252,27 @@ impl RightSizingRun<'_> {
         .await;
 
         // Remove stale OneUptime right-sizing rows: no longer over-provisioned, covered by a cloud
-        // recommender, archived, or too few readings.
+        // recommender, archived, or too few readings. What could not be read says nothing: the row
+        // stays until its resource can be judged again, or no longer has the size the row is about.
         let written: HashSet<&str> = records
             .iter()
             .map(|r| r.recommendation_id.as_str())
             .collect();
+        let sizes_unread: HashMap<String, &str> = candidates
+            .iter()
+            .filter(|c| unread.contains(&c.id))
+            .map(|c| (right_sizing_recommendation_id(c.id), c.size.as_str()))
+            .collect();
+        result.unread += sizes_unread.len();
         let stale: Vec<Uuid> = kept_rows
             .iter()
-            .filter(|(rec_id, _)| !written.contains(rec_id.as_str()))
-            .map(|(_, id)| *id)
+            .filter(|(rec_id, row)| {
+                !written.contains(rec_id.as_str())
+                    && sizes_unread
+                        .get(rec_id.as_str())
+                        .is_none_or(|size| js::slice(size, COLUMN_LONG_TEXT) != row.size)
+            })
+            .map(|(_, row)| row.id)
             .collect();
         if !stale.is_empty() {
             let deleted = sqlx::query(
@@ -1672,21 +1720,22 @@ mod coverage_push_tests {
             .await?;
         let cands = select_candidates(&res_list, &HashSet::new());
         let cand_refs: Vec<&Candidate> = cands.iter().collect();
-        assert!(read_observations(&bad_ch, project_id, &cands, now)
-            .await
-            .is_empty());
+        let unread = read_observations(&bad_ch, project_id, &cands, now).await;
+        assert!(unread.observations.is_empty());
+        let asked: HashSet<Uuid> = cands.iter().map(|c| c.id).collect();
+        assert_eq!(unread.unread, asked);
         assert!(
             read_host_memory(&pool, &bad_ch, project_id, &cand_refs, now)
                 .await
-                .is_empty()
+                .is_none()
         );
         assert!(read_daily_costs(&bad_ch, project_id, &cand_refs, now)
             .await
-            .is_empty());
-        assert!(read_daily_costs(&ch, project_id, &[], now).await.is_empty());
-        assert!(read_host_memory(&pool, &ch, project_id, &[], now)
-            .await
-            .is_empty());
+            .is_none());
+        let no_costs = read_daily_costs(&ch, project_id, &[], now).await;
+        assert!(no_costs.is_some_and(|costs| costs.is_empty()));
+        let no_hosts = read_host_memory(&pool, &ch, project_id, &[], now).await;
+        assert!(no_hosts.is_some_and(|memory| memory.is_empty()));
         Ok(())
     }
 }
