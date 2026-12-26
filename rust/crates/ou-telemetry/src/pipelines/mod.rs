@@ -21,7 +21,7 @@ pub use llm_prices::*;
 pub use log_trace_pipelines::*;
 pub use metric_llm::*;
 pub(crate) use room_for_rules::{bytes_of_attributes, bytes_of_log, bytes_of_span};
-use room_for_rules::{bytes_of_span_alone, RoomForRules};
+use room_for_rules::{bytes_of_span_alone, RoomForRules, TimeToRead};
 pub use scrub_rules::*;
 pub use scrub_services::*;
 

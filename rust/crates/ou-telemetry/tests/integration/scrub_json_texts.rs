@@ -10,7 +10,7 @@ use chrono::Utc;
 use ou_telemetry::otlp_codec::SentAs;
 use ou_telemetry::pipelines::{
     compile_scrub_rules, does_scrub_rule_find, scrub_replay_text, LogScrubRuleService,
-    ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
+    ReplayReader, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
     TraceScrubRuleService,
 };
 use serde::Deserialize;
@@ -79,7 +79,8 @@ fn a_rule_leaves_of_a_json_text_what_node_left_of_it() -> TestResult {
         compare("a span's attribute", &json!(span.attributes["note"]), &left);
         compare("an event", &span.events[0]["attributes"]["note"], &left);
         compare("a link", &span.links[0]["attributes"]["note"], &left);
-        let replayed = scrub_replay_text(sent, None, &[], &rules, "proj-1", "sec");
+        let mut reader = ReplayReader::new(&rules, "proj-1", "sec");
+        let replayed = scrub_replay_text(sent, None, &[], &mut reader);
         let replayed = replayed.scrubbed.unwrap_or_else(|| sent.to_string());
         compare("a replay's text", &json!(replayed), &left);
         // And the rule's form says so before the rule is saved.

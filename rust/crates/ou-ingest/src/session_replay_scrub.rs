@@ -15,8 +15,8 @@
 //! geometry, `data:` URIs - is never read, so no rule corrupts the layout on playback.
 
 use ou_telemetry::pipelines::{
-    scrub_replay_number, scrub_replay_tags as scrub_tags_as_log_attributes, scrub_replay_text,
-    scrub_replay_value_for_key, CompiledScrubRule,
+    scrub_replay_number, scrub_replay_text, scrub_replay_value_for_key, CompiledScrubRule,
+    ReplayReader,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -325,19 +325,33 @@ struct WalkContext {
 }
 
 struct Walk<'r, 'f> {
-    rules: ReplayScrubRules<'r>,
+    reader: ReplayReader<'r>,
     form_fields: &'f ReplayFormFields,
     result: ReplayScrubResult,
 }
 
 /// Scrubs an rrweb event array in place with the project's rules (`scrubEvents`): every text a
-/// person may have written read by every rule, a value under a key that looks secret hidden by
-/// the Sensitive Attribute Keys rules, and the recording's own copy of the session's tags as the
-/// session's are (#11458). With no rule there is nothing to do: masking at capture is the
-/// primary control, and most projects add no scrub rule. `form_fields`: those of the page, this
-/// chunk's own among them, which the walk reads input events under.
+/// person may have written read by every rule, and a value under a key that looks secret hidden by
+/// the Sensitive Attribute Keys rules. The session's `tags` and the recording's own copy of them are
+/// left as the rules leave a log record's attributes (`scrubTags`, #11458): read by the log engine,
+/// under the recording's application, the keys as the page wrote them. With no rule there is
+/// nothing to do: masking at capture is the primary control, and most projects add no scrub rule.
+/// `form_fields`: those of the page, this chunk's own among them, which the walk reads input events
+/// under.
 pub fn scrub_replay_events(
     events: &mut [Value],
+    tags: &mut BTreeMap<String, String>,
+    rules: ReplayScrubRules<'_>,
+    form_fields: &ReplayFormFields,
+) -> ReplayScrubResult {
+    let reader = ReplayReader::new(rules.rules, rules.project_id, rules.secret);
+    scrub_with(reader, events, tags, rules, form_fields)
+}
+
+fn scrub_with(
+    reader: ReplayReader<'_>,
+    events: &mut [Value],
+    tags: &mut BTreeMap<String, String>,
     rules: ReplayScrubRules<'_>,
     form_fields: &ReplayFormFields,
 ) -> ReplayScrubResult {
@@ -345,38 +359,33 @@ pub fn scrub_replay_events(
         return ReplayScrubResult::default();
     }
     let mut walk = Walk {
-        rules,
+        reader,
         form_fields,
         result: ReplayScrubResult::default(),
     };
     walk.walk_array(events, 0);
-    let mut result = walk.result;
+    let Walk {
+        mut reader,
+        mut result,
+        ..
+    } = walk;
     if result.is_complete {
-        result.strings_scrubbed += scrub_tag_markers(events, rules);
+        let application = rules.rum_application_id;
+        result.strings_scrubbed += scrub_tag_markers(events, &mut reader, application);
+        *tags = reader.tags(tags, application);
+        result.is_complete = reader.had_time();
     }
     result
 }
 
-/// A session's tags as the project's rules leave them (`scrubTags`, #11458): read as a log
-/// record's attributes are, by the log engine, under the recording's application. The keys stay
-/// as the page wrote them.
-pub fn scrub_replay_tags(
-    tags: &BTreeMap<String, String>,
-    rules: ReplayScrubRules<'_>,
-) -> BTreeMap<String, String> {
-    scrub_tags_as_log_attributes(
-        tags,
-        rules.rules,
-        rules.project_id,
-        rules.rum_application_id,
-        rules.secret,
-    )
-}
-
 /// The recording's own copy of the session's tags (`scrubTagMarkers`, #11458): each
 /// `oneuptime.tags` marker - the browser's `{ tags: {...} }`, React Native's the map itself -
-/// given what [`scrub_replay_tags`] leaves of it, in place. Returns how many tags it changed.
-fn scrub_tag_markers(events: &mut [Value], rules: ReplayScrubRules<'_>) -> u64 {
+/// given what the rules leave of it, in place. Returns how many tags they changed.
+fn scrub_tag_markers(
+    events: &mut [Value],
+    reader: &mut ReplayReader<'_>,
+    rum_application_id: &str,
+) -> u64 {
     let mut changed = 0u64;
     for event in events.iter_mut() {
         let Some(data) = tag_marker_data(event) else {
@@ -401,7 +410,7 @@ fn scrub_tag_markers(events: &mut [Value], rules: ReplayScrubRules<'_>) -> u64 {
             .iter()
             .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_string())))
             .collect();
-        let scrubbed = scrub_replay_tags(&tags, rules);
+        let scrubbed = reader.tags(&tags, rum_application_id);
         for (key, value) in map.iter_mut() {
             if let Some(left) = scrubbed.get(key) {
                 if value.as_str() != Some(left.as_str()) {
@@ -558,9 +567,7 @@ impl Walk<'_, '_> {
                         key,
                         text,
                         also.unwrap_or(&[]),
-                        self.rules.rules,
-                        self.rules.project_id,
-                        self.rules.secret,
+                        &mut self.reader,
                     );
                     self.take(scrubbed.changes, scrubbed.is_oversized);
                     if let Some(scrubbed) = scrubbed.scrubbed {
@@ -570,14 +577,8 @@ impl Walk<'_, '_> {
                 // A number under a key that names what it is: a custom event's
                 // `{phone: 2012345678}` (#11500).
                 Value::Number(number) => {
-                    let (scrubbed, changes) = scrub_replay_number(
-                        key,
-                        number,
-                        self.rules.rules,
-                        self.rules.project_id,
-                        self.rules.secret,
-                    );
-                    self.result.strings_scrubbed += changes;
+                    let (scrubbed, changes) = scrub_replay_number(key, number, &mut self.reader);
+                    self.take(changes, false);
                     if let Some(scrubbed) = scrubbed {
                         *value = Value::String(scrubbed);
                     }
@@ -606,19 +607,14 @@ impl Walk<'_, '_> {
 
     /// The value rules over one text with no key of its own; `None` when it stays as it is.
     fn scrub_text(&mut self, text: &str, key: Option<&str>, also: &[String]) -> Option<String> {
-        let scrubbed = scrub_replay_text(
-            text,
-            key,
-            also,
-            self.rules.rules,
-            self.rules.project_id,
-            self.rules.secret,
-        );
+        let scrubbed = scrub_replay_text(text, key, also, &mut self.reader);
         self.take(scrubbed.changes, scrubbed.is_oversized);
         scrubbed.scrubbed
     }
 
+    /// Counts what the rules did with a value, and says to stop once they have no time any more.
     fn take(&mut self, changes: u64, is_oversized: bool) {
+        self.result.is_complete &= self.reader.had_time();
         self.result.strings_scrubbed += changes;
         if is_oversized {
             self.result.skipped_oversized_strings += 1;
@@ -696,6 +692,7 @@ mod tests {
         compile_scrub_rules, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
     };
     use serde_json::json;
+    use std::time::Duration;
 
     fn rule(id: &str, pattern_type: ScrubPatternType) -> ScrubRule {
         ScrubRule {
@@ -718,6 +715,7 @@ mod tests {
     ) -> ReplayScrubResult {
         scrub_replay_events(
             events,
+            &mut BTreeMap::new(),
             ReplayScrubRules {
                 rules: compiled,
                 project_id: "proj-1",
@@ -726,6 +724,33 @@ mod tests {
             },
             fields,
         )
+    }
+
+    /// What the rules had no time for is not kept, the session's tags like the page.
+    #[test]
+    fn a_chunk_is_read_whole_only_where_the_rules_have_time_for_it() {
+        let compiled = compile_scrub_rules(vec![rule("email", ScrubPatternType::Email)]);
+        let rules = ReplayScrubRules {
+            rules: &compiled,
+            project_id: "proj-1",
+            rum_application_id: "app-1",
+            secret: "secret",
+        };
+        let sent = "ana@example.com".to_string();
+        let read = |longest: Duration, events: &mut [Value]| {
+            let reader = ReplayReader::for_up_to(longest, &compiled, "proj-1", "secret");
+            let mut tags = BTreeMap::from([("contact".to_string(), sent.clone())]);
+            let fields = ReplayFormFields::default();
+            let result = scrub_with(reader, events, &mut tags, rules, &fields);
+            (result.is_complete, tags["contact"] == "[REDACTED]")
+        };
+        let text = |text: &str| json!({ "type": 3, "data": { "source": 5, "text": text } });
+        let mut events = [text(&sent)];
+        assert_eq!(read(Duration::from_secs(600), &mut events), (true, true));
+        assert_eq!(events, [text("[REDACTED]")]);
+        for mut events in [vec![], vec![text(&sent)]] {
+            assert_eq!(read(Duration::ZERO, &mut events), (false, false));
+        }
     }
 
     /// The masking mode that hides the least.
