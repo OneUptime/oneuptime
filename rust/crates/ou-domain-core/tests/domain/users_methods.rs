@@ -352,35 +352,166 @@ async fn an_administrator_resends_a_code_and_deletes_a_method() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn an_update_without_an_address_changes_nothing() -> TestResult {
-    let fx = Fixture::new()?;
-    let kind = VerificationChannelKind::WhatsApp;
-    let mut verified = channel(kind, ROW, MEMBER);
-    verified.is_verified = true;
-    fx.store.insert_notification_channel(verified);
+/// Each kind an administrator may write down, with a value that is no address of it, and why.
+const NO_ADDRESSES: [(VerificationChannelKind, &str, &str, &str); 4] = [
+    (
+        VerificationChannelKind::Email,
+        "Email",
+        "nonsense",
+        "Email nonsense is not in valid format.",
+    ),
+    (
+        VerificationChannelKind::Sms,
+        "SMS",
+        "abc",
+        "Phone is not in valid format: abc",
+    ),
+    (
+        VerificationChannelKind::Call,
+        "Call",
+        "12 34",
+        "Phone is not in valid format: 12 34",
+    ),
+    (
+        VerificationChannelKind::WhatsApp,
+        "WhatsApp",
+        "name@example.com",
+        "Phone is not in valid format: name@example.com",
+    ),
+];
 
+/// A value that is no address of its kind is refused with Node's words, whether it is a new
+/// method's or takes the place of another, and changes nothing (#17113).
+#[tokio::test]
+async fn a_value_that_is_no_address_is_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    for (kind, label, value, refused) in NO_ADDRESSES {
+        let mut standing = channel(kind, ROW, MEMBER);
+        if kind == VerificationChannelKind::Email {
+            standing.address = "pager@example.com".to_string();
+        }
+        standing.is_verified = true;
+        fx.store.insert_notification_channel(standing.clone());
+        for (value, refused) in [(value, refused), ("  ", "value is required.")] {
+            fx.post(&admin_methods(MEMBER))
+                .by_owner()
+                .json(json!({ "methodType": label, "value": value }))
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, refused);
+            fx.put(&admin_method(MEMBER, label, ROW))
+                .by_owner()
+                .json(json!({ "value": value }))
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, refused);
+        }
+        assert_eq!(methods_of_member(&fx, kind).await?, json!([standing]));
+    }
+    Ok(())
+}
+
+/// An address the person already has is refused, whether it is a new method's or takes the place
+/// of another: the two could not be told apart in the list, which shows them masked (#17113). A
+/// method may be given its own address again.
+#[tokio::test]
+async fn an_address_the_person_already_has_is_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    let (one_number, other_number) = ("+14155550100", "+14155550123");
+    for (kind, label, one, other, typed, seen) in [
+        (
+            VerificationChannelKind::Email,
+            "Email",
+            "pager@example.com",
+            "night@example.com",
+            " Pager@Example.com",
+            "p\u{2022}\u{2022}\u{2022}@example.com",
+        ),
+        (
+            VerificationChannelKind::Sms,
+            "SMS",
+            one_number,
+            other_number,
+            "+1 (415) 555-0100",
+            "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100",
+        ),
+        (
+            VerificationChannelKind::Call,
+            "Call",
+            one_number,
+            other_number,
+            one_number,
+            "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100",
+        ),
+        (
+            VerificationChannelKind::WhatsApp,
+            "WhatsApp",
+            one_number,
+            other_number,
+            one_number,
+            "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100",
+        ),
+    ] {
+        for (id, address) in [(ROW, one), (OTHER_ROW, other)] {
+            let mut standing = channel(kind, id, MEMBER);
+            standing.address = address.to_string();
+            fx.store.insert_notification_channel(standing);
+        }
+        let standing = methods_of_member(&fx, kind).await?;
+        assert_eq!(standing.as_array().map(Vec::len), Some(2), "{label}");
+
+        fx.post(&admin_methods(MEMBER))
+            .by_owner()
+            .json(json!({ "methodType": label, "value": typed }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "This user already has a {label} notification method that looks like {seen}."
+                ),
+            );
+        fx.put(&admin_method(MEMBER, label, OTHER_ROW))
+            .by_owner()
+            .json(json!({ "value": typed }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "This user already has another {label} notification method that looks like {seen}."
+                ),
+            );
+        assert_eq!(methods_of_member(&fx, kind).await?, standing, "{label}");
+
+        fx.put(&admin_method(MEMBER, label, ROW))
+            .by_owner()
+            .json(json!({ "value": one }))
+            .send()
+            .await?
+            .assert_ok();
+    }
+
+    // The same address of somebody else is another method.
     let reply = fx
-        .put(&admin_method(MEMBER, "whatsapp", ROW))
+        .post(&admin_methods(OWNER))
         .by_owner()
-        .json(json!({ "value": "  " }))
+        .json(json!({ "methodType": "SMS", "value": one_number }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "methodId": ROW,
-            "methodType": "WhatsApp",
-            "maskedIdentifier": "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100",
-            "isVerified": true,
-            "isAddedByAdmin": false,
-            "isUsableUnverified": false,
-            "isAdminAddable": true,
-        })
-    );
-    assert!(row(&fx, kind, ROW).await?.is_verified);
     Ok(())
+}
+
+/// The member's methods of `kind`, by id.
+async fn methods_of_member(fx: &Fixture, kind: VerificationChannelKind) -> Res<Value> {
+    let mut methods = fx
+        .store
+        .list_notification_channels_for_user(PROJECT, MEMBER)
+        .await?;
+    methods.retain(|method| method.kind == kind);
+    methods.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(serde_json::to_value(methods)?)
 }
 
 /// A server whose license covers custom channels.
@@ -1361,11 +1492,11 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
     fx.store
         .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, MEMBER, CODE));
 
-    for id in [ROW, OTHER_ROW] {
+    for (id, end) in [(ROW, "0000"), (OTHER_ROW, "0001")] {
         let reply = fx
             .put(&admin_method(MEMBER, "sms", id))
             .by_owner()
-            .json(json!({ "value": " +15559990000 " }))
+            .json(json!({ "value": format!(" +1555999{end} ") }))
             .send()
             .await?;
         reply.assert_ok();
@@ -1374,14 +1505,14 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
             json!({
                 "methodId": id,
                 "methodType": "SMS",
-                "maskedIdentifier": "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0000",
+                "maskedIdentifier": format!("+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} {end}"),
                 "isVerified": false,
                 "isAddedByAdmin": true,
                 "isUsableUnverified": false,
                 "isAdminAddable": true,
             })
         );
-        assert!(!reply.json.to_string().contains("+15559990000"));
+        assert!(!reply.json.to_string().contains(&format!("+1555999{end}")));
         let changed = row(&fx, kind, id).await?;
         assert!(!changed.is_verified);
         assert_eq!(changed.verification_code_sent_at_ms, Some(fx.now_ms()));
