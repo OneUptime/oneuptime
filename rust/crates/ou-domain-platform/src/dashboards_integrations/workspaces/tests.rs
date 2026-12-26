@@ -1422,23 +1422,39 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             }],
         },
     )?;
-    let (st, _, j) = call_route(
-        &app,
-        Method::POST,
-        "/api/mattermost/interactive",
-        &[],
-        Some(json!({
-            "team_id": "mmteam00000000000000000001",
-            "user_id": "abcdefghijklmnopqrstuvwxyz",
-            "context": signed_ack_ctx
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(
-        j["ephemeral_text"],
-        json!("Incident marked as Acknowledged.")
-    );
+    let press = json!({
+        "team_id": "mmteam00000000000000000001",
+        "user_id": "abcdefghijklmnopqrstuvwxyz",
+        "context": signed_ack_ctx
+    });
+    // Pressed again, it says who was first and when.
+    for (state, starts, ends) in [
+        (inc_state_created, "✅ You acknowledged **[Incident", ")**."),
+        (inc_state_ack, "✅ **[Incident", " UTC."),
+    ] {
+        // What the server's hooks do with a record that moved on.
+        sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
+            .bind(state)
+            .bind(incident_id)
+            .execute(&pool)
+            .await?;
+        let (st, _, j) = call_route(
+            &app,
+            Method::POST,
+            "/api/mattermost/interactive",
+            &[],
+            Some(press.clone()),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{j}");
+        let told = j["ephemeral_text"].as_str().unwrap_or_default();
+        assert!(told.starts_with(starts) && told.ends_with(ends), "{told}");
+        assert_eq!(
+            told.contains(" was already acknowledged by **"),
+            ends == " UTC.",
+            "{told}"
+        );
+    }
     // Signed AddIncidentNote press -> opens Mattermost dialog, then submitting dialog saves real note!
     let signed_note_ctx = sign_mattermost_action_context(
         &pg_state.config.token_signing_key,
@@ -2043,9 +2059,11 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "mm maint: {j}");
-    assert_eq!(
-        j["ephemeral_text"],
-        json!("Scheduled maintenance marked as Ongoing.")
+    let answered = j["ephemeral_text"].as_str().unwrap_or_default();
+    assert!(
+        answered.starts_with("✅ You marked **[Scheduled Maintenance")
+            && answered.ends_with(" as ongoing."),
+        "{answered}"
     );
     let sm_tl_state: Uuid = sqlx::query_scalar(
         r#"SELECT "scheduledMaintenanceStateId"

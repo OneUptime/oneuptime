@@ -431,6 +431,20 @@ pub enum ChatRecordKind {
 }
 
 impl ChatRecordKind {
+    /// The kind whose records `table` keeps.
+    pub fn of_table(table: &str) -> Option<Self> {
+        [
+            Self::Incident,
+            Self::Alert,
+            Self::IncidentEpisode,
+            Self::AlertEpisode,
+            Self::ScheduledMaintenance,
+            Self::SecurityCase,
+        ]
+        .into_iter()
+        .find(|kind| kind.table() == table)
+    }
+
     /// Its table.
     pub const fn table(self) -> &'static str {
         match self {
@@ -528,6 +542,18 @@ pub fn not_found_refusal(kind: ChatRecordKind, action: &str) -> ChatRefusal {
     ))
 }
 
+/// The project of a record that is not deleted, read as OneUptime.
+pub(crate) async fn project_of_record(
+    pool: &PgPool,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(kind.project_sql())
+        .bind(record_id)
+        .fetch_optional(pool)
+        .await
+}
+
 /// The member `chat_user_id` acts as on the record `record_id` of `kind`: in the record's own
 /// project, which must be connected to `workspace` - a button acts in the project of the record
 /// it is about. A record that is gone, or of a project this workspace is not connected to, is
@@ -541,12 +567,8 @@ pub async fn member_for_record(
     record_id: Uuid,
     action: &str,
 ) -> Result<ChatMember, ChatRefusal> {
-    let project_id: Option<Uuid> = sqlx::query_scalar(kind.project_sql())
-        .bind(record_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| unreadable(&e))?;
-    let Some(project_id) = project_id else {
+    let project_id = project_of_record(pool, kind, record_id).await;
+    let Some(project_id) = project_id.map_err(|e| unreadable(&e))? else {
         return Err(not_found_refusal(kind, action));
     };
     if !connected_projects(pool, workspace)

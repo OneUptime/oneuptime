@@ -1668,13 +1668,14 @@ async fn slack_connect_request_completes_pending_acknowledge_and_enforces_single
     );
     assert_eq!(ephemerals[0]["channel"], "C12345");
     assert_eq!(ephemerals[0]["user"], "UMEMBER");
+    assert_eq!(
+        ephemerals[0]["text"],
+        "Your Slack account is connected to OneUptime. You acknowledged Incident"
+    );
+    let blocks = ephemerals[0]["blocks"].to_string();
     assert!(
-        ephemerals[0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Acknowledged"),
-        "unexpected ephemeral text: {:?}",
-        ephemerals[0]
+        blocks.contains(&incident_id.to_string()),
+        "the answer links to the incident: {blocks}"
     );
 
     // 5. Replaying the already-spent connect token fails with 400 CONNECT_REQUEST_GONE_MESSAGE.

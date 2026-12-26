@@ -1,12 +1,21 @@
 //! Where somebody who presses or writes in Slack is answered: where they did it, and only them
 //! (Node's `SlackActionAnswer`).
 
-use std::collections::HashMap;
-
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::chat_answers::ChatAnswer;
-use crate::slack::{build_slack_blocks, escape_slack_text, SlackBlockInput, SlackClient};
+use crate::slack::{escape_slack_text, SlackClient};
+
+/// An answer as a request's own address takes it: for whoever sent the request, beside the message
+/// they pressed in.
+pub(super) fn to_the_presser(answer: &ChatAnswer) -> Value {
+    json!({
+        "response_type": "ephemeral",
+        "replace_original": false,
+        "text": escape_slack_text(&answer.text),
+        "blocks": answer.slack_blocks().blocks,
+    })
+}
 
 /// Where somebody pressed or wrote, and how Slack lets OneUptime answer there.
 #[derive(Debug, Clone)]
@@ -26,21 +35,15 @@ impl SlackPlace {
     /// Answers in the first way Slack takes: at the request's own address, in the channel and
     /// thread, by direct message. What was done stands, answered or not.
     pub(super) async fn answer(&self, answer: &ChatAnswer) {
-        let markdown = [SlackBlockInput::Markdown(answer.markdown.clone())];
-        let built = build_slack_blocks(&markdown, &HashMap::new(), false);
         let token = self.bot_token.as_str();
         if let Some(url) = &self.response_url {
-            let payload = json!({
-                "response_type": "ephemeral",
-                "replace_original": false,
-                "text": escape_slack_text(&answer.text),
-                "blocks": built.blocks,
-            });
+            let payload = to_the_presser(answer);
             match self.slack.post_response_url(url, &payload).await {
                 Ok(()) => return,
                 Err(error) => tracing::debug!(%error, "Slack took no answer at its own address."),
             }
         }
+        let built = answer.slack_blocks();
         if let Some(channel) = &self.channel_id {
             let sent = self
                 .slack

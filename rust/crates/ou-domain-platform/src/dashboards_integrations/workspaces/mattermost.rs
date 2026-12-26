@@ -22,17 +22,16 @@ use ou_crypto::encrypt as encrypt_secret;
 use ou_notifications::chat_members::{
     member_for_record, member_in_project, ChatRecordKind, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
+use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::mattermost_text::message_text;
 use ou_notifications::public_note_approval::{
     is_public_note_approval_action, press_in_chat, read_public_note_approval_value,
     validate_reject_reason, PublicNotePress, PublicNotePressed, APPROVE_PUBLIC_NOTE,
     PUBLIC_NOTE_REJECT_REASON_FIELD, PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
     SUBMIT_REJECT_PUBLIC_NOTE, UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
 };
-use ou_notifications::router::{
-    add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
-    is_chat_record_move_action,
-};
+use ou_notifications::router::{add_chat_record_note, assert_may_add_chat_record_note};
 use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
 use ou_notifications::workspace_bot_posts::{
     encode_mattermost_dialog_state, verify_mattermost_action_press, verify_mattermost_dialog_state,
@@ -1100,33 +1099,12 @@ pub(in super::super) async fn mattermost_account_suggestion(
     Json(json!({ "username": username })).into_response()
 }
 
-fn mattermost_action_record_kind(action_id: &str) -> Option<(ChatRecordKind, &'static str)> {
-    Some(match action_id {
-        "AcknowledgeIncident" => (ChatRecordKind::Incident, "acknowledge this incident"),
-        "ResolveIncident" => (ChatRecordKind::Incident, "resolve this incident"),
-        "AcknowledgeAlert" => (ChatRecordKind::Alert, "acknowledge this alert"),
-        "ResolveAlert" => (ChatRecordKind::Alert, "resolve this alert"),
-        "AcknowledgeIncidentEpisode" => (
-            ChatRecordKind::IncidentEpisode,
-            "acknowledge this incident episode",
-        ),
-        "ResolveIncidentEpisode" => (
-            ChatRecordKind::IncidentEpisode,
-            "resolve this incident episode",
-        ),
-        "AcknowledgeAlertEpisode" => (
-            ChatRecordKind::AlertEpisode,
-            "acknowledge this alert episode",
-        ),
-        "ResolveAlertEpisode" => (ChatRecordKind::AlertEpisode, "resolve this alert episode"),
-        "MarkAsOngoing" | "MarkScheduledMaintenanceAsOngoing" => (
-            ChatRecordKind::ScheduledMaintenance,
-            "mark this scheduled maintenance event as ongoing",
-        ),
-        "MarkAsComplete" | "MarkScheduledMaintenanceAsComplete" => (
-            ChatRecordKind::ScheduledMaintenance,
-            "mark this scheduled maintenance event as complete",
-        ),
+/// The record a button is for, and what it does there.
+fn mattermost_action_record_kind(action_id: &str) -> Option<(ChatRecordKind, String)> {
+    if let Some(mv) = RecordMove::of_action(action_id) {
+        return Some((mv.kind(), mv.action()));
+    }
+    let (kind, action) = match action_id {
         "AddIncidentNote" | "ViewAddIncidentNote" | "SubmitIncidentNote" => {
             (ChatRecordKind::Incident, "add a note to this incident")
         }
@@ -1134,7 +1112,8 @@ fn mattermost_action_record_kind(action_id: &str) -> Option<(ChatRecordKind, &'s
             (ChatRecordKind::Alert, "add a private note to this alert")
         }
         _ => return None,
-    })
+    };
+    Some((kind, action.to_owned()))
 }
 
 fn mattermost_note_open_submit_action(action_id: &str) -> Option<(ChatRecordKind, &'static str)> {
@@ -1421,7 +1400,7 @@ pub(in super::super) async fn mattermost_interactive(
         mm_user_id,
         kind,
         record_id,
-        action_label,
+        &action_label,
     )
     .await
     {
@@ -1435,18 +1414,19 @@ pub(in super::super) async fn mattermost_interactive(
         .clone()
         .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
 
-    if is_chat_record_move_action(&press.action_id) {
-        let moved = execute_chat_record_move(
+    if let Some(mv) = RecordMove::of_action(&press.action_id) {
+        let base_url = platform_origin(&state);
+        let moves = RecordMoves {
             pool,
-            service.as_ref(),
-            &state.on_call_answers,
-            &member,
-            &press.action_id,
-            record_id,
-            Some(pressed_at),
-        )
-        .await;
-        let answer = moved.unwrap_or_else(|refusal| refusal.text(workspace));
+            service: service.as_ref(),
+            answers: &state.on_call_answers,
+            base_url: Some(&base_url),
+        };
+        let moved = moves.run(&member, &mv, record_id, Some(pressed_at)).await;
+        let answer = match moved {
+            Ok(moved) => message_text(&moved.answer.markdown, &[]),
+            Err(refusal) => refusal.text(workspace),
+        };
         return Json(json!({ "ephemeral_text": answer })).into_response();
     }
 

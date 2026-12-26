@@ -8,6 +8,7 @@ use crate::common::{self, send_json, user_headers, TestResult};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode, Uri};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::testing::ensure_project;
 use parking_lot::Mutex;
@@ -230,15 +231,64 @@ async fn the_answers_in_a_room_are_formatted_and_say_why_in_short() -> TestResul
             "@*eve*:matrix.example.com is not linked to a OneUptime member in this project. Link your Matrix user ID in OneUptime under User Settings &gt; Workspace &gt; Matrix to act from Matrix.",
         ),
         ("Created", ADA, "!ack", "Acknowledged this incident on behalf of @ada_l:matrix.example.com."),
-        ("Acknowledged", ADA, "!ack", "Could not update this incident: Incident is already acknowledged."),
         ("Acknowledged", ADA, "!resolve", "Resolved this incident on behalf of @ada_l:matrix.example.com."),
-        ("Resolved", ADA, "!ack", "Could not update this incident: Incident is already resolved."),
-        ("Resolved", ADA, "!resolve", "Could not update this incident: Incident is already resolved."),
         ("Created", ADA, "!note", "Usage: <code>!note &lt;text&gt;</code> — please include the note text."),
         ("Created", ADA, "!note *Disk* full", "Added internal note to this incident on behalf of @ada_l:matrix.example.com."),
     ] {
         let answer = project.answer_to(state, sender, text).await?;
         assert_eq!(answer["formatted_body"], format!("<p>{said}</p>"), "{text} in {state}");
+    }
+    Ok(())
+}
+
+/// A command that comes too late is answered with who was first and when, and changes nothing.
+#[tokio::test]
+async fn a_late_command_says_who_was_first_and_when() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::start(&pool).await?;
+    for (before, state, first, late, already) in [
+        (
+            "Created",
+            "Acknowledged",
+            "!ack",
+            &["!ack"][..],
+            "acknowledged",
+        ),
+        (
+            "Acknowledged",
+            "Resolved",
+            "!resolve",
+            &["!ack", "!resolve"][..],
+            "resolved",
+        ),
+    ] {
+        project.answer_to(before, ADA, first).await?;
+        let moves = r#"SELECT COUNT(*), MAX(COALESCE("startsAt", "createdAt"))
+                       FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#;
+        let done: (i64, DateTime<Utc>) = sqlx::query_as(moves)
+            .bind(project.incident)
+            .fetch_one(&pool)
+            .await?;
+        for command in late {
+            let answer = project.answer_to(state, ADA, command).await?;
+            let link = format!(
+                "https://oneuptime.com/dashboard/{}/incidents/{}",
+                project.id, project.incident
+            );
+            let at = done.1.format("%H:%M UTC");
+            assert_eq!(
+                answer["formatted_body"],
+                format!(
+                    "<p>✅ <strong><a href=\"{link}\">Incident</a></strong> was already {already} by <strong>Ada Lovelace</strong> at {at}.</p>"
+                ),
+                "{command} in {state}"
+            );
+        }
+        let still: (i64, DateTime<Utc>) = sqlx::query_as(moves)
+            .bind(project.incident)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(still, done, "{state}");
     }
     Ok(())
 }
