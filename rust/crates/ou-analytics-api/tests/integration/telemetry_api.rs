@@ -3844,7 +3844,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/rum/session-replay/for-exception",
-            json!({ "fingerprint": "fp-1", "primaryEntityType": "Service" }),
+            json!({ "fingerprint": "fp-1", "primaryEntityType": "OpenTelemetry" }),
             StatusCode::BAD_REQUEST,
         ),
         (
