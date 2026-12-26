@@ -27,6 +27,7 @@ use ou_db_pg::page_addresses::CustomDomain;
 use ou_db_pg::typed_values::stored_url;
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
+use ou_wire::hold_bytes;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -551,16 +552,7 @@ pub(super) fn build_master_page_payload(
                 file_obj.insert("name".to_string(), Value::String(img.name.clone()));
                 file_obj.insert("fileType".to_string(), Value::String(img.file_type.clone()));
                 if let Some(bytes) = &img.bytes {
-                    file_obj.insert(
-                        "file".to_string(),
-                        json!({
-                            "_type": "Buffer",
-                            "value": {
-                                "type": "Buffer",
-                                "data": bytes,
-                            }
-                        }),
-                    );
+                    file_obj.insert("file".to_string(), hold_bytes(bytes));
                 }
                 sp.insert(rel_key.to_string(), Value::Object(file_obj));
             } else {

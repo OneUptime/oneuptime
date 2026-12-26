@@ -6,8 +6,8 @@ use crate::props::DbError;
 use crate::stored_boolean::{not_a_boolean, to_stored_boolean};
 use chrono::{DateTime, Utc};
 use ou_schema_ir::PgColumnDescriptor;
-use ou_wire::{whole_number, ObjectType};
-use serde_json::{json, Value};
+use ou_wire::{bytes_of_buffer, whole_number, ObjectType};
+use serde_json::Value;
 
 /// Unwraps typed scalar OneUptime wire envelopes (`ObjectID`, `Name`, `Email`, `DateTime`, `Port`, etc.).
 pub fn unwrap_typed_wire_scalar(val: &Value) -> Result<Value, DbError> {
@@ -61,26 +61,6 @@ pub(super) fn value_to_plain_string(val: &Value) -> Result<String, DbError> {
             "Expected a scalar text, number, or boolean value.".to_string(),
         )),
     }
-}
-
-/// Decodes Node's `JSONFunctions` `Buffer` envelope:
-/// `{"_type": "Buffer", "value": {"type": "Buffer", "data": [<0..=255>, ...]}}`.
-/// Matches `ou_domain_core::file_uploads` (`buffer_bytes`) so what is scanned is what is stored.
-pub fn decode_buffer_object(val: &Value) -> Option<Vec<u8>> {
-    let map = val.as_object()?;
-    if map.get("_type")?.as_str()? != "Buffer" {
-        return None;
-    }
-    let inner = map.get("value")?.as_object()?;
-    if inner.get("type")?.as_str()? != "Buffer" {
-        return None;
-    }
-    inner
-        .get("data")?
-        .as_array()?
-        .iter()
-        .map(|item| u8::try_from(item.as_u64()?).ok())
-        .collect()
 }
 
 /// Decodes a standard or URL-safe RFC 4648 base64 string (ignoring ASCII whitespace, supporting
@@ -141,11 +121,11 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Decodes a `bytea` column value from either Node's `JSONFunctions` `Buffer` wire envelope or a
-/// base64 string (matching `JSONFunctions.deserializeValue` and
+/// Decodes a `bytea` column value from either a `Buffer` ([`bytes_of_buffer`], which the malware
+/// scan reads too: what is scanned is what is stored) or a base64 string (matching `JSONFunctions.deserializeValue` and
 /// `DatabaseService.sanitizeCreateOrUpdate`, #14303).
 pub fn decode_bytea_value(col_name: &str, val: &Value) -> Result<Vec<u8>, DbError> {
-    if let Some(bytes) = decode_buffer_object(val) {
+    if let Some(bytes) = bytes_of_buffer(val) {
         return Ok(bytes);
     }
     if let Some(encoded) = val.as_str() {
@@ -158,19 +138,6 @@ pub fn decode_bytea_value(col_name: &str, val: &Value) -> Result<Vec<u8>, DbErro
     Err(DbError::BadData(format!(
         "Invalid binary value for column '{col_name}'. Expected a Buffer object or base64 string."
     )))
-}
-
-/// Encodes raw `bytea` bytes as Node's `JSONFunctions` `Buffer` wire object:
-/// `{"_type": "Buffer", "value": {"type": "Buffer", "data": [<byte>, ...]}}`.
-pub fn encode_bytea_wire(bytes: &[u8]) -> Value {
-    let data: Vec<Value> = bytes.iter().map(|&b| Value::from(b)).collect();
-    json!({
-        "_type": "Buffer",
-        "value": {
-            "type": "Buffer",
-            "data": data,
-        }
-    })
 }
 
 /// Decodes PostgreSQL `row_to_json` hex-encoded `bytea` output (`"\\x..."`) into raw bytes.
