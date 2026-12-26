@@ -208,6 +208,57 @@ async fn answer_with_the_rest_unsent(
     Ok(Some((status, body)))
 }
 
+/// What a body takes once it is read is known while it still is as it was sent, so that a request
+/// can wait for that much memory.
+#[tokio::test]
+async fn what_a_body_takes_is_known_before_it_is_unpacked() -> TestResult {
+    let guard = GzipRequestBody::new(RequestBodyLimit {
+        bytes: 1024,
+        values: 10,
+        objects_arrays_and_strings: 10,
+    });
+    let request = |packing: &'static str, body: &[u8]| {
+        Request::post("/")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_ENCODING, packing)
+            .body(Body::from(body.to_vec()))
+    };
+    // Four objects, lists and texts, and a number.
+    let json = br#"["a",{"b":1}]"#;
+    let takes = 4 * 256 + 64 + 2 * json.len();
+    let the_most = 10 * 256 + 2 * 1024;
+    for (packing, sent, expected) in [
+        ("", json.to_vec(), takes),
+        ("identity", json.to_vec(), takes),
+        ("gzip", gzip(json)?, takes),
+        // Its route may unpack it.
+        ("br", b"packed".to_vec(), the_most),
+        ("deflate", b"packed".to_vec(), the_most),
+        ("br", Vec::new(), 0),
+        ("gzip", Vec::new(), 0),
+        // It says that it is JSON: each word counts as a value.
+        ("", b"a text".to_vec(), 2 * 64 + 2 * 6),
+    ] {
+        let received = guard.receive(request(packing, &sent)?).await;
+        let (received, memory) = received.map_err(|refused| refused.status().to_string())?;
+        assert_eq!(memory, expected, "{packing}");
+        assert_eq!(received.headers()[header::CONTENT_ENCODING], packing);
+        assert_eq!(to_bytes(received.into_body(), 1024).await?, sent);
+    }
+    for (packing, sent, expected) in [
+        ("", arrays(10).into_bytes(), 413),
+        ("gzip", gzip(arrays(10).as_bytes())?, 413),
+        ("gzip", gzip(&[b' '; 1025])?, 413),
+        ("", vec![b' '; 1025], 413),
+        ("gzip", json.to_vec(), 400),
+    ] {
+        let refused = guard.receive(request(packing, &sent)?).await;
+        let status = refused.err().map(|refused| refused.status().as_u16());
+        assert_eq!(status, Some(expected), "{packing}");
+    }
+    Ok(())
+}
+
 /// How long an answer is - its head and the body its Content-Length gives - once its head is in.
 fn complete_answer_length(answer: &[u8]) -> Option<usize> {
     let head_end = answer.windows(4).position(|four| four == b"\r\n\r\n")? + 4;

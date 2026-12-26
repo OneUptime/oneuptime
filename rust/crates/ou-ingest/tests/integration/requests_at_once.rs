@@ -4,12 +4,15 @@
 
 use crate::shared_texts::{answer, sent, Sent, TestResult, JSON, PROTOBUF};
 use crate::small_records::{requests, Records};
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
+use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
 use ou_telemetry::decode_budget::{self, TelemetryDecodeByteBudget};
 use serde_json::json;
 use std::time::Duration;
+use tower::ServiceExt as _;
 
 /// Two routes whose requests are too small to come to much.
 fn small_requests() -> [Sent; 2] {
@@ -90,5 +93,38 @@ async fn a_request_that_takes_more_than_is_left_is_to_come_again() -> TestResult
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(budget.in_flight_bytes(), 1);
+    Ok(())
+}
+
+/// What a probe collected from a vCenter, a host or a storage array is telemetry too.
+#[tokio::test]
+async fn what_a_probe_collected_waits_until_others_leave_room_for_it() -> TestResult {
+    let (state, jobs, _buffer) = ProbeIngestState::in_memory();
+    state.register_probe(ProbeRecord {
+        id: "p-1".to_string(),
+        key: "probe-key-1".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "Probe".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let probes = probe_ingest::router(state);
+    let budget = decode_budget::global();
+    let others = budget.acquire(budget.max_bytes(), None).await?;
+    let collection = Request::post("/probe/host/collection")
+        .header("x-oneuptime-probe-id", "p-1")
+        .header("x-oneuptime-probe-key", "probe-key-1")
+        .body(Body::from(r#"{"hosts":[{"name":"db-1"}]}"#))?;
+    let answering = probes.oneshot(collection);
+    tokio::pin!(answering);
+    tokio::select! {
+        answer = &mut answering => return Err(format!("it does not wait: {:?}", answer?).into()),
+        () = until_one_waits(&budget) => {}
+    }
+    assert!(jobs.snapshot().is_empty());
+    drop(others);
+    assert_eq!(answering.await?.status(), StatusCode::OK);
+    assert_eq!((jobs.snapshot().len(), budget.in_flight_bytes()), (1, 0));
     Ok(())
 }

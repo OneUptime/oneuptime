@@ -974,6 +974,7 @@ pub(super) async fn openstack_work(
         .into_response())
 }
 
+/// What a probe collected, which has its share of the memory for telemetry until it is queued.
 pub(super) async fn collection_ingest_for(
     state: ProbeIngestState,
     kind: &str,
@@ -981,15 +982,18 @@ pub(super) async fn collection_ingest_for(
     peer: Option<IpAddr>,
     body: Body,
 ) -> Result<Response, Response> {
-    let (probe, data) = state
-        .authorize_collection_request(&headers, peer, body)
-        .await?;
-    Ok(enqueue_or_503(
-        &state,
-        &format!("probe-{kind}-collection"),
-        json!({ "probeId": probe.id, "kind": kind, "collection": data }),
-    )
-    .await)
+    let queued = async {
+        let (probe, data) = state
+            .authorize_collection_request(&headers, peer, body)
+            .await?;
+        Ok(enqueue_or_503(
+            &state,
+            &format!("probe-{kind}-collection"),
+            json!({ "probeId": probe.id, "kind": kind, "collection": data }),
+        )
+        .await)
+    };
+    in_its_share(&decode_budget::global(), queued).await.0
 }
 
 pub(super) async fn collection_test_for(
