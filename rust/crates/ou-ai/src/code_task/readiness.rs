@@ -35,6 +35,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::access::{connection_summaries, Access, ConnectionState};
+use super::file_owners::{owners_of_files, FileOwners, OwnersAsk, EXPLANATION_WAITS};
 use super::gate::{CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_DETAIL};
 use super::host::{RepositoryReaders, Tree};
 use super::runners::{Decision, KeptOffReason, RepositoryRunnerFacts, RunnerChoice, RunnerStatus};
@@ -817,6 +818,31 @@ impl CodeFixReadiness {
         .await
     }
 
+    /// Who owns the files an exception's stack trace names (`resolveForException`), as the
+    /// repositories that `props` may read say: none when nobody can be named in the time a
+    /// person waits. A minified trace's files are those its release's source maps name.
+    pub async fn owners_of_trace(
+        &self,
+        project_id: Uuid,
+        trace: ExceptionTrace<'_>,
+        service_name: Option<&str>,
+        props: &InteractionProps,
+    ) -> Option<FileOwners> {
+        let readers = self.readers.as_ref()?;
+        let paths = match self.resolved_frames(project_id, &trace).await {
+            Some(frames) => candidate_paths_of_frames(&frames),
+            None => candidate_paths(trace.stack_trace.unwrap_or_default()),
+        };
+        let ask = OwnersAsk {
+            project_id,
+            paths: &paths,
+            service_name,
+            props,
+            within: EXPLANATION_WAITS,
+        };
+        owners_of_files(readers, ask).await
+    }
+
     /// `trace`'s frames resolved through the source maps uploaded for its release: none when it
     /// names no service or release, or when none of its frames resolves.
     async fn resolved_frames(
@@ -1184,6 +1210,26 @@ async fn repository_of_candidates(
         })
     });
     Ok((found, read.trees.len() < read.asked))
+}
+
+/// The one of `repositories` that the files `paths` are of (`resolveRepositoryForExceptionFix`),
+/// looked for in their main branches with `readers`: the one that has them, else the one named
+/// like the service. Never one merely because no other may be read.
+pub(super) async fn repository_of_files(
+    db: &PgService,
+    readers: &RepositoryReaders,
+    project_id: Uuid,
+    paths: &[String],
+    service_name: Option<&str>,
+    repositories: &[ResolvableRepository],
+) -> Result<Option<Uuid>, DbError> {
+    let (found, _) =
+        repository_of_candidates(db, Some(readers), project_id, paths, repositories).await?;
+    Ok(found.map(|found| found.id).or_else(|| {
+        resolve_by_name_with_evidence(service_name, repositories)
+            .filter(|named| named.method == "name-match")
+            .map(|named| named.id)
+    }))
 }
 
 /// `CodeRepositoryService.resolveRepositoryForException` as `find_code_for_exception` asks it

@@ -52,6 +52,8 @@ http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 # What is read from the server's cache is tested with a Valkey and without one.
 ou-cache = { workspace = true, features = ["testing"] }
+# The code host whose files' owners an explanation names.
+ou-code-host.workspace = true
 # The live tests run the API against a ClickHouse database of their own.
 ou-db-ch = { workspace = true, features = ["testing"] }
 # Read scopes are looked up in a Postgres database of the tests' own.

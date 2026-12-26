@@ -18,6 +18,7 @@ use super::text::{
     bounded_similar_text, extract_json_object, sanitize_exception_message, sanitize_stack_trace,
     utf16_prefix,
 };
+use crate::code_task::FileOwners;
 
 /// The AI Log's label of an explanation (`EXCEPTION_EXPLANATION_FEATURE`).
 pub const EXCEPTION_EXPLANATION_FEATURE: &str = "ExceptionExplanation";
@@ -160,6 +161,8 @@ pub struct ExceptionExplanationEvidence {
     pub spans: Vec<ExplanationSpan>,
     pub logs: Vec<ExplanationLog>,
     pub changes: Vec<ExplanationChange>,
+    /// Who owns the files its stack trace names.
+    pub code_owners: Option<FileOwners>,
 }
 
 /// `value` cut to `max`, then scrubbed and trimmed (`scrubbedText`).
@@ -346,6 +349,11 @@ pub fn build_exception_explanation_prompt(evidence: &ExceptionExplanationEvidenc
         }
     }
 
+    if let Some(owners) = &evidence.code_owners {
+        lines.push(String::new());
+        lines.extend(owners.section(|text| scrubbed_text(text, MAX_PROMPT_TITLE_LENGTH)));
+    }
+
     if let Some(occurrence) = &evidence.latest_occurrence {
         lines.push(String::new());
         lines.push("## Latest occurrence".to_string());
@@ -475,9 +483,7 @@ pub struct ExplanationFrame {
     pub function: Option<String>,
 }
 
-/// What OneUptime AI says about the exception (`ExceptionAIExplanation`). The code owners
-/// Node adds from a connected repository's CODEOWNERS are not read by this server, so an
-/// explanation it writes holds none.
+/// What OneUptime AI says about the exception (`ExceptionAIExplanation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExceptionExplanation {
     pub summary: String,
@@ -487,6 +493,8 @@ pub struct ExceptionExplanation {
     pub category: &'static str,
     pub suspect_frames: Vec<ExplanationFrame>,
     pub next_steps: Vec<String>,
+    /// Who owns the files it comes from, as their repository says: never the model's words.
+    pub code_owners: Option<FileOwners>,
 }
 
 impl ExceptionExplanation {
@@ -507,7 +515,7 @@ impl ExceptionExplanation {
                 Value::Object(entry)
             })
             .collect();
-        json!({
+        let mut kept = json!({
             "version": EXCEPTION_AI_EXPLANATION_VERSION,
             "summary": self.summary,
             "rootCause": self.root_cause,
@@ -516,7 +524,11 @@ impl ExceptionExplanation {
             "category": self.category,
             "suspectFrames": frames,
             "nextSteps": self.next_steps,
-        })
+        });
+        if let (Some(kept), Some(owners)) = (kept.as_object_mut(), &self.code_owners) {
+            kept.insert("codeOwners".to_string(), owners.to_json());
+        }
+        kept
     }
 }
 
@@ -577,6 +589,7 @@ pub fn read_exception_ai_explanation(value: Option<&Value>) -> Option<ExceptionE
         category: read_category(record.get("category")),
         suspect_frames,
         next_steps,
+        code_owners: None,
     })
 }
 
