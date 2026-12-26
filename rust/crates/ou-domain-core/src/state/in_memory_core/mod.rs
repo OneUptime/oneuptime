@@ -266,6 +266,11 @@ impl InMemoryCoreStore {
             .insert(domain.id.to_ascii_lowercase(), domain);
     }
 
+    /// Deletes an apex domain synchronously.
+    pub fn remove_domain(&self, id: &str) {
+        self.inner.write().domains.remove(&id.to_ascii_lowercase());
+    }
+
     /// Seeds an ACME challenge synchronously.
     pub fn insert_acme_challenge(&self, challenge: AcmeChallengeRecord) {
         self.inner

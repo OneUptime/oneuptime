@@ -258,6 +258,9 @@ pub(super) async fn notification_auto_recharge_state(
 // DomainAPI + ACME
 // ============================================================================
 
+/// Why Verify leaves a domain that was renamed while its TXT record was looked up.
+const DOMAIN_RENAMED_WHILE_LOOKED_UP_MESSAGE: &str = "This domain was renamed while its TXT record was looked up, so it is not verified. Add the TXT record under its new name, then verify it again.";
+
 pub(super) async fn domain_check_txt(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
@@ -274,7 +277,7 @@ pub(super) async fn domain_check_txt(
         &["ProjectOwner", "ProjectAdmin", "EditProjectDomain"],
         "You do not have permission to verify this domain.",
     )?;
-    let mut domain = state
+    let domain = state
         .store
         .get_domain(&domain_id)
         .await?
@@ -320,9 +323,15 @@ pub(super) async fn domain_check_txt(
         .domain_verifier
         .check_txt(&domain.domain, &expected_token, state.now_ms())
         .await?;
-    if check.is_found() {
-        domain.is_verified = true;
-        state.store.upsert_domain(domain).await?;
+    if check.is_found() && !state.store.mark_domain_verified(&domain, &props).await? {
+        // It is not the domain whose record was found any more.
+        let is_there = state.store.get_domain(&domain_id).await?.is_some();
+        let message = if is_there {
+            DOMAIN_RENAMED_WHILE_LOOKED_UP_MESSAGE
+        } else {
+            DOMAIN_NOT_CHANGEABLE_MESSAGE
+        };
+        return Err(DomainError::BadData(message.to_string()));
     }
     let body = serde_json::to_value(CustomDomainDnsCheckResult {
         is_verified: check.is_found(),
