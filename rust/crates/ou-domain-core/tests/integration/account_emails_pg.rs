@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::Router;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret};
+use ou_auth::crypto_tokens::{generate_backup_codes, generate_totp_code, generate_totp_secret};
 use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
@@ -20,6 +20,7 @@ use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -293,6 +294,34 @@ impl World {
             )
             .await?;
         Ok(person)
+    }
+
+    /// Turns two-factor authentication on for `whose` account, whose password is `NEW_PASSWORD`
+    /// now, and hands back two backup codes it has, as they were shown.
+    async fn two_factor_with_backup_codes(&self, whose: &Person) -> TestResult<Vec<String>> {
+        let salt = generate_password_salt();
+        sqlx::query(
+            r#"UPDATE "User" SET "enableTwoFactorAuth" = true, "password" = $2, "passwordSalt" = $3
+               WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&whose.id)
+        .bind(hash_password(NEW_PASSWORD, &salt, SECRET)?)
+        .bind(&salt)
+        .execute(&self.pool)
+        .await?;
+        let mut shown = Vec::new();
+        for (code, hash) in generate_backup_codes(&whose.id, SECRET).into_iter().take(2) {
+            sqlx::query(
+                r#"INSERT INTO "UserTwoFactorBackupCode" ("userId", "codeHash", "version")
+                   VALUES ($1::uuid, $2, 1)"#,
+            )
+            .bind(&whose.id)
+            .bind(hash)
+            .execute(&self.pool)
+            .await?;
+            shown.push(code);
+        }
+        Ok(shown)
     }
 
     /// `by` saves `data` on `whose` account, and the `emails` it sends are handed back.
@@ -818,6 +847,20 @@ async fn an_email_that_warns_an_owner_says_when_and_from_where() -> TestResult {
     let created = email_of(asking, &core, validated, code).await?;
     let again = (Method::POST, "/api/user-two-factor-backup-code/generate");
     let replaced = email_of(asking, &core, again, json!({})).await?;
+    let codes = world.two_factor_with_backup_codes(&zoe).await?;
+    let confirms = |code: &str| {
+        let itsyou = (Method::POST, "/api/user/reauthentication");
+        let proof = json!({ "password": NEW_PASSWORD, "backupCode": code });
+        email_of(asking, &core, itsyou, proof)
+    };
+    let spent = confirms(&codes[0]).await?;
+    // The one of these that is written in its reader's language.
+    let german = r#"UPDATE "User" SET "language" = 'de' WHERE "_id" = $1::uuid"#;
+    sqlx::query(german)
+        .bind(&zoe.id)
+        .execute(&world.pool)
+        .await?;
+    let spent_in_german = confirms(&codes[1]).await?;
     // The last one: a new password signs its person out everywhere.
     let password = json!({ "data": { "password": NEW_PASSWORD } });
     let password = email_of(asking, &world.app, profile, password).await?;
@@ -869,6 +912,12 @@ async fn an_email_that_warns_an_owner_says_when_and_from_where() -> TestResult {
             &[two_factor_page, "Manage two factor authentication"],
         ),
         (
+            &spent,
+            "zoe@new.example.org",
+            "A backup code was used to confirm it's you in your OneUptime account",
+            &[two_factor_page],
+        ),
+        (
             &password,
             "zoe@new.example.org",
             "Password Changed.",
@@ -885,6 +934,10 @@ async fn an_email_that_warns_an_owner_says_when_and_from_where() -> TestResult {
             assert!(html.contains(said), "{subject}: {said}? {html}");
         }
     }
+    assert_eq!(
+        spent_in_german.subject,
+        "Mit einem Backup-Code Ihres OneUptime-Kontos wurde bestätigt, dass Sie es sind"
+    );
     // Whoever reads the mailbox an account left may be somebody else by now.
     assert!(!moved.html.contains("zoe@new.example.org"));
     Ok(())

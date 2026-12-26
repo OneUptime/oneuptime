@@ -46,8 +46,9 @@ use crate::account_links::{
 };
 use crate::account_mail::{
     mask_email_address, AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent,
-    AccountSecurityMail, EmailAddressChanger, ExtendedAccountMail, ExtendedAccountMailKind,
-    SsoSignInProjectLink, StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
+    AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
+    ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
+    UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -1031,6 +1032,7 @@ mod tests {
             name: "Ada".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,

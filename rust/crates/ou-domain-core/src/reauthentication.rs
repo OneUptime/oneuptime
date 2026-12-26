@@ -21,9 +21,10 @@
 //! Where this differs from Node: the server keeps no sign-in record per
 //! session here (Node's `UserSession.additionalInfo`), so an account that
 //! confirms by signing in again (no password, no passkey) is confirmed by no
-//! sign-in, and its prompt offers the sign-in page; and the emails Node sends
-//! when a session is signed out or a backup code is spent are not sent.
+//! sign-in, and its prompt offers the sign-in page; and the email Node sends
+//! when a session is signed out is not sent.
 
+use crate::account_emails::tell_owner_of_backup_code_used;
 use crate::state::{CoreDomainState, PasswordRehash, UserRecord};
 use crate::users::{iso_millis, require_user};
 use crate::{DomainError, REFUSAL_CODE_FIELD};
@@ -41,7 +42,7 @@ use ou_auth::reauthentication::{
     KIND_REQUIRED_MESSAGE, NO_PASSKEY_MESSAGE,
 };
 use ou_auth::request_origin::{
-    read_session_sign_in, SessionSignIn, SessionSignInAgain, SignInMethod,
+    read_session_sign_in, RequestOrigin, SessionSignIn, SessionSignInAgain, SignInMethod,
 };
 use ou_auth::AuthError;
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
@@ -805,12 +806,14 @@ enum ProofKind<'a> {
 /// session past its allowance ends); the proof. Right: the session is
 /// confirmed for the window and its attempts are forgotten. Wrong: what was
 /// wrong is said, and the attempt that reaches the allowance ends the
-/// session. Returns until when it is confirmed (epoch ms).
+/// session. Returns until when it is confirmed (epoch ms). `origin` is where
+/// the request came from, for the email about a backup code it spends.
 pub(crate) async fn confirm(
-    state: &CoreDomainState,
+    state: &Arc<CoreDomainState>,
     session: &Session,
     proof: &Proof,
     client_ip: &str,
+    origin: &RequestOrigin,
 ) -> Result<i64, DomainError> {
     assert_within_rate_limit(state, session, client_ip).await?;
     let user = require_user(state, &session.user_id).await?;
@@ -825,7 +828,8 @@ pub(crate) async fn confirm(
     if attempt > REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT {
         return Err(end_session(state, session).await?);
     }
-    if let Some(wrong) = check_proof(state, session, &user, &methods, kind, proof).await? {
+    let checked = check_proof(state, session, &user, &methods, kind, proof, origin);
+    if let Some(wrong) = checked.await? {
         if attempt >= REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT {
             return Err(end_session(state, session).await?);
         }
@@ -955,12 +959,13 @@ fn proof_kind<'a>(methods: &Methods, proof: &'a Proof) -> Result<ProofKind<'a>, 
 /// password is right, so no backup code is spent on a wrong one - the second
 /// step.
 async fn check_proof(
-    state: &CoreDomainState,
+    state: &Arc<CoreDomainState>,
     session: &Session,
     user: &UserRecord,
     methods: &Methods,
     kind: ProofKind<'_>,
     proof: &Proof,
+    origin: &RequestOrigin,
 ) -> Result<Option<String>, DomainError> {
     if let ProofKind::Passkey(answer) = kind {
         let passkey = ReauthenticationWebAuthnKind::Passkey;
@@ -978,8 +983,12 @@ async fn check_proof(
         return check_key(state, session, user, security_key, answer).await;
     }
     if let Some(code) = proof.backup_code.as_deref().filter(|code| !code.is_empty()) {
-        let spent = spend_backup_code(state, user, code).await?;
-        return Ok((!spent).then(|| WRONG_BACKUP_CODE_MESSAGE.to_string()));
+        if !spend_backup_code(state, user, code).await? {
+            return Ok(Some(WRONG_BACKUP_CODE_MESSAGE.to_string()));
+        }
+        // The code is gone for good, as a sign-in's is, and its owner hears of it.
+        tell_owner_of_backup_code_used(state, user, origin);
+        return Ok(None);
     }
     let code = proof.code.as_deref().unwrap_or_default();
     Ok(match use_code_of_any_app(state, user, code).await? {

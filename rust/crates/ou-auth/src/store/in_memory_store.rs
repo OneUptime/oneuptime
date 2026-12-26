@@ -133,6 +133,7 @@ impl IdentityStore for InMemoryIdentityStore {
                 name,
                 timezone,
                 clock_format,
+                language,
                 profile_pic_id,
                 password_hash,
                 password_salt,
@@ -278,7 +279,6 @@ impl IdentityStore for InMemoryIdentityStore {
         inner.pending_email_changes.remove(user_id);
         Ok(Some(ConfirmedEmailChange {
             previous_email,
-            language: None,
             user,
         }))
     }

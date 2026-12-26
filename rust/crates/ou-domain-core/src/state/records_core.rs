@@ -584,6 +584,8 @@ pub struct UserRecord {
     /// The 12- or 24-hour clock they chose (`clockFormat`): read for the emails they get, and
     /// never written with the record.
     pub clock_format: Option<String>,
+    /// The language they read (`language`), if they chose one: read and not written, as the clock.
+    pub language: Option<String>,
     /// Optional company name.
     pub company_name: Option<String>,
     /// Whether user is a master administrator.
@@ -648,6 +650,7 @@ impl std::fmt::Debug for UserRecord {
             .field("name", &self.name)
             .field("timezone", &self.timezone)
             .field("clock_format", &self.clock_format)
+            .field("language", &self.language)
             .field("company_name", &self.company_name)
             .field("is_master_admin", &self.is_master_admin)
             .field(
@@ -713,6 +716,7 @@ impl UserRecord {
             name: name.into(),
             timezone: Some("UTC".to_string()),
             clock_format: None,
+            language: None,
             company_name: None,
             is_master_admin: false,
             password_hash: None,

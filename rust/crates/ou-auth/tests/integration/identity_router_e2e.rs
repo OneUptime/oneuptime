@@ -1677,7 +1677,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
     tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
     let link = hosted
         .mailer
-        .sent()
+        .sent_extended()
         .into_iter()
         .find(|mail| mail.to == "hostednew@example.com")
         .and_then(|mail| mail.link)
@@ -2406,6 +2406,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             name: "Legacy".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: legacy_hash,
             password_salt: Some(legacy_salt),
@@ -2912,6 +2913,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             name: "Unv".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -2934,6 +2936,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             name: "NoPass".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,
@@ -2956,6 +2959,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             name: "MagicLink".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -2978,6 +2982,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             name: "Blocked".to_string(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -3849,6 +3854,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             name: "UnvSso".into(),
             timezone: None,
             clock_format: None,
+            language: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,
