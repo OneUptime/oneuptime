@@ -719,30 +719,17 @@ pub enum NextInRotation {
 #[derive(Debug, Clone, Copy)]
 pub struct ScheduleResolution;
 
-impl ScheduleResolution {
-    /// Resolves the single user currently on call in `layers` at `now` (honoring `overrides`).
-    pub fn resolve_current_user(
-        layers: &[LayerInput],
-        overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
-        now: DateTime<Utc>,
-        caps: SimulationCaps,
-    ) -> Option<String> {
-        let resolved = Self::resolve(
-            layers,
-            overrides,
-            policy_id,
-            now,
-            now + Duration::minutes(1),
-            caps,
-        );
-        resolved
-            .events
-            .into_iter()
-            .find(|ev| ev.starts_at <= now && now < ev.ends_at)
-            .map(|ev| ev.user_id)
-    }
+/// Of the turns in the second from `at` on, the one a page at `at` goes to: the one `at` falls
+/// in, else the first to begin, as Node takes it (`getCurrentOnCallInSchedule`). The merge ends a
+/// turn a second before a higher layer takes over, and somebody is on call in that second too.
+fn turn_at(turns: Vec<ScheduleEvent>, at: DateTime<Utc>) -> Option<ScheduleEvent> {
+    turns
+        .into_iter()
+        .filter(|turn| turn.ends_at > at)
+        .min_by_key(|turn| turn.starts_at.max(at))
+}
 
+impl ScheduleResolution {
     /// Computes the full roster snapshot (current user, next user, start/handoff timestamps,
     /// turn key, and off-hours resume time) over a lookahead window from `now` (`#14417`).
     pub fn roster_snapshot(
@@ -867,9 +854,7 @@ impl ScheduleResolution {
             at + Duration::seconds(1),
             SimulationCaps::default(),
         );
-        res.events
-            .into_iter()
-            .find(|ev| ev.starts_at <= at && at < ev.ends_at)
+        turn_at(res.events, at)
     }
 
     /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule
@@ -899,19 +884,12 @@ impl ScheduleResolution {
         policy_id: Option<&str>,
         at: DateTime<Utc>,
     ) -> NextInRotation {
-        let moment = (at, at + Duration::seconds(1));
-        let res = Self::resolve(
-            layers,
-            overrides,
-            policy_id,
-            moment.0,
-            moment.1,
-            SimulationCaps::default(),
-        );
-        let covers_at = |ev: &ScheduleEvent| ev.starts_at <= at && at < ev.ends_at;
-        let Some(on_call) = res.events.into_iter().find(covers_at) else {
+        let Some(on_call) = Self::current_on_call(layers, overrides, policy_id, at) else {
             return NextInRotation::NobodyOnCall;
         };
+        // Of a turn that begins in a moment, whoever comes next as it begins.
+        let at = on_call.starts_at.max(at);
+        let moment = (at, at + Duration::seconds(1));
         layers
             .iter()
             .find(|layer| layer.layer_id == on_call.layer_id)
@@ -923,7 +901,7 @@ impl ScheduleResolution {
                     moment.1,
                     SimulationCaps::default(),
                 );
-                let turn = turns.into_iter().find(covers_at)?;
+                let turn = turn_at(turns, at)?;
                 let applicable = UserOverrideUtil::applicable_overrides(overrides, policy_id);
                 UserOverrideUtil::next_available(
                     &layer.users,
@@ -1099,24 +1077,31 @@ pub(super) fn timeline_shift_group_key(event: &ScheduleEvent) -> String {
 }
 
 /// Normalizes 1-second engine seams on a list of [`TimelineShift`]s (`ShiftSeamUtil.normalizeSeams`):
-/// 1. Starts on second `:01` snap down to `:00`; ends on second `:59` snap up to the next minute.
-/// 2. Shifts are sorted by `(start, end)`.
+/// 1. Shifts are sorted by `(start, end)`.
+/// 2. Starts on second `:01` snap down to `:00`; ends on second `:59` snap up to the next minute.
+///    Neither goes past the shift next to it: somebody may hand off on any second, and the roster
+///    changes hands when the pages do.
 /// 3. Adjacent shifts within `0..=1000ms` are made to touch (`shift.end = next.start`).
 pub fn normalize_shift_seams(shifts: Vec<TimelineShift>) -> Vec<TimelineShift> {
-    let mut normalized: Vec<TimelineShift> = shifts
-        .into_iter()
-        .map(|mut shift| {
-            let snapped_start = snap_shift_start(shift.start);
-            let snapped_end = snap_shift_end(shift.end);
-            if shift.end > shift.start && snapped_end > snapped_start {
-                shift.start = snapped_start;
-                shift.end = snapped_end;
-            }
-            shift
-        })
-        .collect();
-
+    let mut normalized = shifts;
     normalized.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+
+    let mut ended_before: Option<DateTime<Utc>> = None;
+    for idx in 0..normalized.len() {
+        let starts_after = normalized.get(idx + 1).map(|next| next.start);
+        let shift = &mut normalized[idx];
+        let ended = ended_before.filter(|ended| *ended <= shift.start);
+        let starts = starts_after.filter(|starts| *starts >= shift.end);
+        ended_before = Some(shift.end);
+        let snapped_start = snap_shift_start(shift.start);
+        let snapped_start = ended.map_or(snapped_start, |ended| snapped_start.max(ended));
+        let snapped_end = snap_shift_end(shift.end);
+        let snapped_end = starts.map_or(snapped_end, |starts| snapped_end.min(starts));
+        if shift.end > shift.start && snapped_end > snapped_start {
+            shift.start = snapped_start;
+            shift.end = snapped_end;
+        }
+    }
 
     for idx in 0..normalized.len().saturating_sub(1) {
         let next_start = normalized[idx + 1].start;
