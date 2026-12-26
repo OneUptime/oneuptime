@@ -1019,15 +1019,10 @@ pub async fn apply_renames(
 /// theirs in the audit log, and reaches what they may not change themselves.
 pub fn on_behalf_of(props: &InteractionProps, project_id: Uuid) -> InteractionProps {
     InteractionProps {
-        user_id: props.user_id.clone(),
         session_id: props.session_id.clone(),
-        api_key_id: props.api_key_id.clone(),
-        api_key_name: props.api_key_name.clone(),
-        mcp_oauth_grant_id: props.mcp_oauth_grant_id.clone(),
-        mcp_client_name: props.mcp_client_name.clone(),
         request_id: props.request_id.clone(),
         tenant_id: Some(project_id.to_string()),
-        ..InteractionProps::root()
+        ..props.on_behalf_of()
     }
 }
 
@@ -1262,6 +1257,26 @@ mod tests {
         assert_eq!(proxied.user_id.as_deref(), Some("u-1"));
         assert_eq!(proxied.tenant_id.as_deref(), Some(pid.to_string().as_str()));
         assert_eq!(proxied.request_id.as_deref(), Some("r-1"));
+    }
+
+    #[test]
+    fn what_is_made_for_somebody_is_theirs_in_the_audit_log() {
+        let project = Uuid::new_v4();
+        let person = InteractionProps::for_user("ana", Some(project.to_string()));
+        let key = InteractionProps {
+            user_type: ou_db_pg::UserType::Api,
+            api_key_id: Some("deploys".into()),
+            ..InteractionProps::default()
+        };
+        for (caller, kind, id) in [(person, "User", "ana"), (key, "ApiKey", "deploys")] {
+            let written = on_behalf_of(&caller, project);
+            assert!(written.is_root, "{kind}");
+            assert_eq!(
+                written.actor_attribution(),
+                (kind, Some(id.to_string())),
+                "{kind}"
+            );
+        }
     }
 }
 
