@@ -1,9 +1,9 @@
 //! The master admin's email routes, where and as Node's `BroadcastEmail.ts` serves
 //! them: behind `MasterAdminAuthorization`, a broadcast tried on one address, and the
-//! broadcast to every user, which goes on in the background.
-use crate::logs_support;
+//! broadcast to every user, which is written down and sent by a job.
 use crate::router_support::{
-    assert_unexplained, post_json, router, send, RecordingMailTransport, TestResult,
+    assert_unexplained, get_with_headers, post_json, router, send, RecordingMailTransport,
+    TestResult,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -17,16 +17,16 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::emails_to_all_users::EmailsToAllUsers;
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::router::admin_email::{
-    send_to_every_user, BroadcastCounts, RequestSession, RequestSessions, UserEmails,
-    ACCESS_TOKEN_REQUIRED_MESSAGE, BROADCAST_STARTED_MESSAGE, INVALID_ACCESS_TOKEN_MESSAGE,
-    MASTER_ADMIN_ONLY_MESSAGE, USER_BLOCKED_MESSAGE,
+    RequestSession, RequestSessions, ACCESS_TOKEN_REQUIRED_MESSAGE, BROADCAST_STARTED_MESSAGE,
+    INVALID_ACCESS_TOKEN_MESSAGE, MASTER_ADMIN_ONLY_MESSAGE, NO_EMAIL_TO_ALL_USERS_MESSAGE,
+    USER_BLOCKED_MESSAGE,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_wire::ExceptionCode;
-use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,14 +36,19 @@ const PATHS: [&str; 3] = [
     "/api/admin/email",
 ];
 
-/// The server's settings send with SendGrid; nothing else is kept.
+/// Where the page reads how far the broadcasts to every user have come.
+const SENT_TO_ALL_USERS: &str = "/api/admin/email/sent-to-all-users";
+
+/// The server's settings send with SendGrid, unless none are saved; nothing else is kept.
 #[derive(Debug)]
-struct SendGridSaved;
+struct Settings {
+    are_saved: bool,
+}
 
 #[async_trait]
-impl EmailStore for SendGridSaved {
+impl EmailStore for Settings {
     async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
-        Ok(Some(ServerEmailSettings {
+        Ok(self.are_saved.then(|| ServerEmailSettings {
             email_server_type: Some("Sendgrid".to_string()),
             sendgrid_api_key: Some(format!("sendgrid-{}", "made-up-for-a-test")),
             sendgrid_from_email: Some("noreply@oneuptime.test".to_string()),
@@ -62,7 +67,7 @@ impl EmailStore for SendGridSaved {
 }
 
 #[async_trait]
-impl NotificationRecords for SendGridSaved {
+impl NotificationRecords for Settings {
     async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
         Ok(false)
     }
@@ -113,37 +118,13 @@ impl RequestSessions for Sessions {
     }
 }
 
-/// Users whose addresses are read a page at a time; a page past `fail_from` fails.
-#[derive(Debug, Default)]
-struct Users {
-    addresses: Vec<Option<String>>,
-    fail_from: Option<u64>,
-    pages: Mutex<Vec<(u64, u32)>>,
-}
-
-#[async_trait]
-impl UserEmails for Users {
-    async fn page(&self, skip: u64, limit: u32) -> Result<Vec<Option<String>>, DbError> {
-        self.pages.lock().push((skip, limit));
-        if self.fail_from.is_some_and(|from| skip >= from) {
-            return Err(DbError::Database(
-                "The users could not be read.".to_string(),
-            ));
-        }
-        let start = usize::try_from(skip).unwrap_or(usize::MAX);
-        Ok(self
-            .addresses
-            .iter()
-            .skip(start)
-            .take(limit as usize)
-            .cloned()
-            .collect())
-    }
-}
-
 fn mail(transport: &Arc<RecordingMailTransport>) -> Arc<MailService> {
+    mail_with(Settings { are_saved: true }, transport)
+}
+
+fn mail_with(settings: Settings, transport: &Arc<RecordingMailTransport>) -> Arc<MailService> {
     Arc::new(MailService::new(
-        Arc::new(SendGridSaved),
+        Arc::new(settings),
         Arc::new(Recording(Arc::clone(transport))),
         ServerEmailEnvironmentReading::default(),
         EmailRenderSettings::default(),
@@ -151,29 +132,14 @@ fn mail(transport: &Arc<RecordingMailTransport>) -> Arc<MailService> {
     ))
 }
 
-fn master_admin(
-    transport: &Arc<RecordingMailTransport>,
-    users: Option<Arc<Users>>,
-) -> NotificationRouterState {
+fn master_admin(transport: &Arc<RecordingMailTransport>) -> NotificationRouterState {
     NotificationRouterState {
         mail_service: Some(mail(transport)),
         request_sessions: Some(Arc::new(Sessions(Ok(RequestSession::User {
             is_master_admin: true,
         })))),
-        user_emails: users.map(|users| users as Arc<dyn UserEmails>),
         ..NotificationRouterState::default()
     }
-}
-
-fn users(count: usize) -> Arc<Users> {
-    let mut addresses: Vec<Option<String>> = (0..count)
-        .map(|n| Some(format!("user{n}@acme.test")))
-        .collect();
-    addresses.insert(3, None);
-    Arc::new(Users {
-        addresses,
-        ..Users::default()
-    })
 }
 
 #[tokio::test]
@@ -238,6 +204,9 @@ async fn only_a_master_admin_is_let_through_as_node_lets_one() -> TestResult {
                 assert_eq!(reply.json()?["message"], message, "{prefix}/{route}");
             }
         }
+        let reply = get_with_headers(&app, SENT_TO_ALL_USERS, &[]).await?;
+        assert_eq!(reply.status.as_u16() / 100, status.as_u16() / 100);
+        assert_eq!(reply.json()?["message"], message);
     }
     assert!(transport.sent().is_empty());
     Ok(())
@@ -246,7 +215,7 @@ async fn only_a_master_admin_is_let_through_as_node_lets_one() -> TestResult {
 #[tokio::test]
 async fn a_broadcast_is_tried_on_one_address_as_nodes_is() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::default());
-    let app = router(master_admin(&transport, None));
+    let app = router(master_admin(&transport));
     let reply = post_json(
         &app,
         "/api/admin/email/send-test",
@@ -304,7 +273,7 @@ async fn a_broadcast_is_tried_on_one_address_as_nodes_is() -> TestResult {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 
     // Without a mail service, nothing is sent.
-    let mut unset = master_admin(&transport, None);
+    let mut unset = master_admin(&transport);
     unset.mail_service = None;
     let reply = post_json(
         &router(unset),
@@ -316,47 +285,38 @@ async fn a_broadcast_is_tried_on_one_address_as_nodes_is() -> TestResult {
     Ok(())
 }
 
+/// The answer comes once the broadcast is written down with everybody it goes to, and the page
+/// reads how far it has come. Nothing is written down when it could not be sent.
 #[tokio::test]
-async fn a_broadcast_to_every_user_starts_and_goes_on_in_the_background() -> TestResult {
+async fn a_broadcast_to_every_user_is_written_down_before_the_answer() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+           SELECT gen_random_uuid(), 1, 'user' || n || '@example.com', 'user' || n
+           FROM generate_series(1, 3) n"#,
+    )
+    .execute(&pool)
+    .await?;
     let transport = Arc::new(RecordingMailTransport::default());
-    let everyone = users(150);
-    let app = router(master_admin(&transport, Some(Arc::clone(&everyone))));
-    let reply = post_json(
-        &app,
-        "/api/notification/broadcast-email/send-to-all-users",
-        &json!({ "subject": "News", "message": "Hello **all**" }),
-    )
-    .await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!({ "message": BROADCAST_STARTED_MESSAGE })
-    );
-    // Every user with an address gets it, in a bounded wait.
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while transport.sent().len() < 150 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
-    assert_eq!(everyone.pages.lock().clone(), vec![(0, 100), (100, 100)]);
-
-    // A body Node refuses, or no way to read the users, starts nothing.
-    let reply = post_json(
-        &app,
-        "/api/admin/email/send-to-all-users",
-        &json!({ "subject": "s" }),
-    )
-    .await?;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.json()?["error"], "Message is required");
-    let reply = post_json(
-        &router(master_admin(&transport, None)),
-        "/api/admin/email/send-to-all-users",
-        &json!({ "subject": "s", "message": "m" }),
-    )
-    .await?;
-    assert_unexplained(&reply)?;
+    let state = || NotificationRouterState {
+        emails_to_all_users: Some(EmailsToAllUsers::new(pool.clone())),
+        ..master_admin(&transport)
+    };
+    let app = router(state());
+    let not_set_up = router(NotificationRouterState {
+        mail_service: Some(mail_with(Settings { are_saved: false }, &transport)),
+        ..state()
+    });
+    let news = json!({ "subject": "News", "message": "Hello **all**" });
+    for (app, body, refusal) in [
+        (&app, json!({ "message": "m" }), "Subject is required"),
+        (&app, json!({ "subject": "s" }), "Message is required"),
+        (&not_set_up, news.clone(), NO_EMAIL_TO_ALL_USERS_MESSAGE),
+    ] {
+        let reply = post_json(app, "/api/admin/email/send-to-all-users", &body).await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert_eq!(reply.json()?["error"], refusal);
+    }
     let reply = send(
         &app,
         Request::builder()
@@ -367,37 +327,32 @@ async fn a_broadcast_to_every_user_starts_and_goes_on_in_the_background() -> Tes
     )
     .await?;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    Ok(())
-}
+    let reply = get_with_headers(&app, SENT_TO_ALL_USERS, &[]).await?;
+    assert_eq!(reply.json()?, json!({ "emails": [] }));
 
-#[tokio::test]
-async fn a_broadcast_counts_what_went_and_stops_where_the_users_cannot_be_read() -> TestResult {
-    let logs = logs_support::Logs::capture();
-    let transport = Arc::new(RecordingMailTransport::failing_for(&["user1@acme.test"]));
-    let service = mail(&transport);
-    let counts = send_to_every_user(&service, users(5).as_ref(), "News", "<p>Hi</p>").await;
+    let path = "/api/notification/broadcast-email/send-to-all-users";
+    let reply = post_json(&app, path, &news).await?;
+    assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
-        counts,
-        BroadcastCounts {
-            total_users: 6,
-            sent: 4,
-            errors: 1,
-        }
+        reply.json()?,
+        json!({ "message": BROADCAST_STARTED_MESSAGE })
     );
-    // Said as Node's broadcast says it once it is done.
-    assert!(logs.lines().contains(
-        &"INFO Broadcast email completed. Total users: 6, Sent: 4, Errors: 1".to_string()
-    ));
-    let failing = Users {
-        addresses: (0..120).map(|n| Some(format!("u{n}@acme.test"))).collect(),
-        fail_from: Some(100),
-        ..Users::default()
-    };
-    let counts = send_to_every_user(&service, &failing, "News", "<p>Hi</p>").await;
-    assert_eq!(counts.total_users, 100);
-    let value: Value = json!(format!("{counts:?}"));
-    assert!(value
-        .as_str()
-        .is_some_and(|text| text.contains("BroadcastCounts")));
+    assert!(transport.sent().is_empty(), "a job sends it");
+    let reply = get_with_headers(&app, SENT_TO_ALL_USERS, &[]).await?;
+    let mut read = reply.json()?;
+    let email = read["emails"][0].as_object_mut().ok_or("no email")?;
+    assert!(email.remove("id").is_some_and(|id| id.is_string()));
+    assert!(email.remove("askedAt").is_some_and(|at| at.is_string()));
+    assert_eq!(
+        read,
+        json!({ "emails": [{
+            "subject": "News", "askedBy": null, "sent": 0, "waiting": 3, "failed": 0,
+            "waitsBecause": null, "waitsUntil": null, "leftOut": [],
+        }] })
+    );
+
+    // Without a place to write it down, nobody is told that it is on its way.
+    let nowhere = router(master_admin(&transport));
+    assert_unexplained(&post_json(&nowhere, path, &news).await?)?;
     Ok(())
 }
