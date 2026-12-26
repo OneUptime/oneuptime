@@ -6,7 +6,8 @@
 //! without which it could do nothing. This server goes on without it, and
 //! Kubernetes sends no request to a pod that is not ready: every pod would
 //! have been left out at once. What it goes on without, Valkey or ClickHouse,
-//! the answer names ([`Health::goes_on_without`]). `/status/database`, `/status/global-cache`
+//! the answer names ([`Health::goes_on_without`]). While the start applies migrations or waits for
+//! them, it names those ([`not_ready_answer`]). `/status/database`, `/status/global-cache`
 //! and `/status/analytics-database` (and their `/api/` twins) ask the
 //! datastore itself, as Node's do.
 
@@ -31,6 +32,10 @@ use tokio::sync::watch;
 
 use crate::boot::Boot;
 use crate::datastores::{describe_postgres_tls_error_with_info, Datastores, PostgresTlsInfo};
+
+mod starting;
+
+pub use starting::not_ready_answer;
 
 /// How long one datastore check may take.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);

@@ -650,7 +650,7 @@ fn place_at(text: &str) -> &str {
 }
 
 /// `MIGRATION_LINE` found in `line`: `/\b(Applying|Still applying|Applied)
-/// (schema|data|startup) migration ([A-Za-z0-9_$-]+)( \(\d+(?: of
+/// (schema|data|startup) migration ([A-Za-z0-9_$:-]+)( \(\d+(?: of
 /// \d+)?\))?/`, anywhere in it - whether it is done, its kind, name and place.
 fn migration_line_in(line: &str) -> Option<(bool, &str, &str, &str)> {
     let bytes = line.as_bytes();
@@ -671,7 +671,7 @@ fn migration_line_in(line: &str) -> Option<(bool, &str, &str, &str)> {
         let name_length = rest.len()
             - rest
                 .trim_start_matches(|c: char| {
-                    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-')
+                    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-' | ':')
                 })
                 .len();
         if name_length == 0 {
@@ -1372,6 +1372,18 @@ mod tests {
         assert_eq!(
             migration_in_progress_of(&lines(&["Applying schema migration Foo (3)."])),
             Some(in_progress("schema", "Foo", " (3)", false))
+        );
+        // The names of repairs have a colon.
+        assert_eq!(
+            migration_in_progress_of(&lines(&[
+                "Applying data migration Repair:KubernetesCostsCountedOnce (2 of 5)."
+            ])),
+            Some(in_progress(
+                "data",
+                "Repair:KubernetesCostsCountedOnce",
+                " (2 of 5)",
+                false
+            ))
         );
         // A word's end before the verb is needed, as JavaScript's \b needs it.
         assert_eq!(

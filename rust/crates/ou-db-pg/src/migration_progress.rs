@@ -1,9 +1,9 @@
-//! What a schema migration is doing, said for the operator
+//! What a migration is doing, said for the operator
 //! (`MigrationProgressLog`, `Server/Utils/Database/MigrationProgressLog.ts`):
 //!
 //! ```text
 //! Applying schema migration AddFooIndex1809230000000 (3 of 12).
-//! Still applying schema migration AddFooIndex1809230000000 (3 of 12), 4m30s so far.
+//! Still applying schema migration AddFooIndex1809230000000 (3 of 12), 4m30s so far: waiting for a lock held by pid 4321 ("psql", idle in transaction, in a transaction open 12m00s).
 //! Applied schema migration AddFooIndex1809230000000 (3 of 12) in 4m42s.
 //! ```
 //!
@@ -15,14 +15,18 @@
 //! words are kept in step with it. Nothing more is said while none is
 //! pending, and one that fails says nothing more here: its runner says why.
 //!
-//! The Node release also said, in the heartbeat, whether the migration waited
-//! for a lock, when its runner could tell; this release cannot tell, and
-//! leaves that clause out, as Node did when it could not.
+//! The line every 30 seconds says whether the migration waits for a lock, and
+//! for whose (`migration_lock_wait`); it leaves that out when it cannot be
+//! told. `/status/ready` names the migration too (`migration_status`).
 
 use std::time::Duration;
 
+use chrono::Utc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+use crate::migration_lock_wait::LockWaits;
+use crate::migration_status::{applies, Noted, RunningMigration};
 
 /// How often a migration that runs long says it still runs
 /// (`MIGRATION_HEARTBEAT_INTERVAL_MS`).
@@ -30,6 +34,12 @@ pub const MIGRATION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What a schema migration is called in its lines (`MigrationKind.Schema`).
 pub const SCHEMA_MIGRATION: &str = "schema migration";
+
+/// What a data migration is called in its lines (`MigrationKind.Data`).
+pub const DATA_MIGRATION: &str = "data migration";
+
+/// What a startup migration is called in its lines (`MigrationKind.Startup`).
+pub const STARTUP_MIGRATION: &str = "startup migration";
 
 /// How long a migration took, as the Node release's progress lines say it
 /// (`formatMigrationDuration`): `47ms`, `21s`, `3m05s`, `1h02m`.
@@ -66,12 +76,20 @@ pub fn applying_line(kind: &str, name: &str, place: &str) -> String {
 }
 
 /// The line a migration that runs long says every
-/// [`MIGRATION_HEARTBEAT_INTERVAL`].
-pub fn still_applying_line(kind: &str, name: &str, place: &str, so_far: Duration) -> String {
-    format!(
-        "Still applying {kind} {name}{place}, {} so far.",
-        format_migration_duration(so_far)
-    )
+/// [`MIGRATION_HEARTBEAT_INTERVAL`], with whether it waits for a lock
+/// (`waits`) where that can be told.
+pub fn still_applying_line(
+    kind: &str,
+    name: &str,
+    place: &str,
+    so_far: Duration,
+    waits: Option<&str>,
+) -> String {
+    let so_far = format_migration_duration(so_far);
+    match waits {
+        Some(waits) => format!("Still applying {kind} {name}{place}, {so_far} so far: {waits}."),
+        None => format!("Still applying {kind} {name}{place}, {so_far} so far."),
+    }
 }
 
 /// The line a migration ends with.
@@ -87,50 +105,74 @@ fn say(line: &str) {
 }
 
 /// One migration, from its first line to its last (`track`): its heartbeat
-/// stops when it is done, and when it is dropped unfinished.
+/// stops when it is done, and when it is dropped unfinished. Until then it is
+/// the one this process applies ([`crate::migration_status`]).
 #[derive(Debug)]
 pub struct MigrationProgress {
     kind: &'static str,
     name: String,
     place: String,
     started: Instant,
-    heartbeat: Option<JoinHandle<()>>,
+    tasks: [JoinHandle<()>; 2],
+    _applies: Noted<RunningMigration>,
 }
 
 impl MigrationProgress {
     /// Says that the `index`-th of `total` migrations of a run, `name`,
-    /// starts, and that it still runs every `interval` until it is done.
+    /// starts, and that it still runs every `interval` until it is done, with
+    /// how it `waits` for locks.
     pub fn start(
         kind: &'static str,
         name: &str,
         index: usize,
         total: usize,
+        waits: &LockWaits,
         interval: Duration,
     ) -> Self {
         let place = place_of(index, total);
         say(&applying_line(kind, name, &place));
         let started = Instant::now();
+        let applies = applies(RunningMigration {
+            kind,
+            name: name.to_string(),
+            place: place.clone(),
+            since: Utc::now(),
+        });
         let heartbeat = {
             let name = name.to_string();
             let place = place.clone();
+            let waits = waits.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(interval).await;
-                    say(&still_applying_line(kind, &name, &place, started.elapsed()));
+                    let so_far = started.elapsed();
+                    let waits = waits.clause();
+                    say(&still_applying_line(
+                        kind,
+                        &name,
+                        &place,
+                        so_far,
+                        waits.as_deref(),
+                    ));
                 }
             })
+        };
+        let watch = {
+            let waits = waits.clone();
+            tokio::spawn(async move { waits.watch().await })
         };
         Self {
             kind,
             name: name.to_string(),
             place,
             started,
-            heartbeat: Some(heartbeat),
+            tasks: [heartbeat, watch],
+            _applies: applies,
         }
     }
 
     /// Says that it is done, and how long it took.
-    pub fn finished(mut self) {
+    pub fn finished(self) {
         self.stop();
         say(&applied_line(
             self.kind,
@@ -140,9 +182,9 @@ impl MigrationProgress {
         ));
     }
 
-    fn stop(&mut self) {
-        if let Some(heartbeat) = self.heartbeat.take() {
-            heartbeat.abort();
+    fn stop(&self) {
+        for task in &self.tasks {
+            task.abort();
         }
     }
 }
@@ -156,6 +198,7 @@ impl Drop for MigrationProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migration_status::running_migration;
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -210,9 +253,20 @@ mod tests {
                 SCHEMA_MIGRATION,
                 "AddFooIndex1809230000000",
                 " (3 of 12)",
-                Duration::from_secs(270)
+                Duration::from_secs(270),
+                None
             ),
             "Still applying schema migration AddFooIndex1809230000000 (3 of 12), 4m30s so far."
+        );
+        assert_eq!(
+            still_applying_line(
+                DATA_MIGRATION,
+                "AddDefaultThings",
+                "",
+                Duration::from_secs(60),
+                Some("running, not waiting for a lock")
+            ),
+            "Still applying data migration AddDefaultThings, 1m00s so far: running, not waiting for a lock."
         );
         assert_eq!(
             applied_line(
@@ -261,18 +315,30 @@ mod tests {
             "AddFooIndex1809230000000",
             3,
             12,
+            &LockWaits::unknown(),
             MIGRATION_HEARTBEAT_INTERVAL,
         );
         tokio::time::sleep(Duration::from_secs(65)).await;
+        assert_eq!(
+            running_migration().map(|running| (running.kind, running.name, running.place)),
+            Some((
+                SCHEMA_MIGRATION,
+                "AddFooIndex1809230000000".to_string(),
+                " (3 of 12)".to_string()
+            ))
+        );
         progress.finished();
+        assert_eq!(running_migration(), None);
         let failing = MigrationProgress::start(
             SCHEMA_MIGRATION,
             "Fails1",
             4,
             12,
+            &LockWaits::unknown(),
             MIGRATION_HEARTBEAT_INTERVAL,
         );
         drop(failing);
+        assert_eq!(running_migration(), None);
         tokio::time::sleep(Duration::from_secs(95)).await;
 
         let said: Vec<String> = lines

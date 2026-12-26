@@ -4,8 +4,12 @@ use std::time::Duration;
 
 use ou_app::boot::{start, BootPolicy, BootStep};
 use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
-use ou_app::health::{within, Health};
+use ou_app::health::{not_ready_answer, within, Health};
 use ou_config::ClickHouseSettings;
+use ou_db_pg::migration_lock_wait::LockWaits;
+use ou_db_pg::migration_progress::{
+    MigrationProgress, DATA_MIGRATION, MIGRATION_HEARTBEAT_INTERVAL,
+};
 use ou_runtime::app_metrics::health::DEPENDENCY_CHECK_COUNT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
@@ -41,6 +45,38 @@ async fn a_check_that_does_not_answer_in_time_fails() {
     })
     .await;
     assert_eq!(slow, Err("it did not answer in time".to_string()));
+}
+
+/// Whoever waits for an upgrade reads which migration it is at, and since when (#18170).
+#[tokio::test]
+async fn a_server_that_starts_names_the_migration_it_applies() -> TestResult {
+    let held = BootStep::new(
+        "the migrations",
+        std::future::pending::<Result<String, String>>,
+    );
+    let starting = start(vec![held], BootPolicy::default(), "OneUptime".into());
+    let open = start(Vec::new(), BootPolicy::default(), "OneUptime".into());
+    let (starting, open) = (not_ready_answer(&starting), not_ready_answer(&open));
+    assert_eq!(starting(), None);
+    let progress = MigrationProgress::start(
+        DATA_MIGRATION,
+        "Repair:KubernetesCostsCountedOnce",
+        2,
+        5,
+        &LockWaits::unknown(),
+        MIGRATION_HEARTBEAT_INTERVAL,
+    );
+    let said = starting().ok_or("the running migration is not told")?;
+    assert_eq!(said["phase"], "migrating");
+    assert_eq!(said["migration"], "Repair:KubernetesCostsCountedOnce");
+    let sentence = said["error"].as_str().unwrap_or_default();
+    let begins = "Applying data migration Repair:KubernetesCostsCountedOnce (2 of 5), ";
+    assert!(sentence.starts_with(begins), "{sentence}");
+    // A server that has started is not held up by what it does beside its work.
+    assert_eq!(open(), None);
+    progress.finished();
+    assert_eq!(starting(), None);
+    Ok(())
 }
 
 #[tokio::test]
