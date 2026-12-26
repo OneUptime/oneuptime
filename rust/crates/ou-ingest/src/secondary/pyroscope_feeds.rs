@@ -20,6 +20,8 @@ pub(super) struct PyroscopeQuery {
     pub(super) name: Option<String>,
     pub(super) format: Option<String>,
     pub(super) spy_name: Option<String>,
+    pub(super) from: Option<String>,
+    pub(super) until: Option<String>,
 }
 
 /// The key of a Pyroscope push: one of OneUptime's own headers, else the
@@ -147,19 +149,19 @@ pub(super) async fn pyroscope_ingest(
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
-    let app_name = query
-        .name
-        .as_deref()
-        .unwrap_or("unknown-service")
-        .split('{')
-        .next()
-        .unwrap_or("unknown-service")
-        .trim()
-        .to_string();
+    let app_name = service_of_profile(query.name.as_deref().unwrap_or(""));
     let format = query.format.as_deref().unwrap_or("").to_string();
+    if format.trim().eq_ignore_ascii_case("jfr") {
+        return Err(json_refusal(
+            StatusCode::BAD_REQUEST,
+            JFR_UNSUPPORTED_MESSAGE,
+        ));
+    }
     let spy = query.spy_name.as_deref().unwrap_or("pyroscope").to_string();
     let headers_for_decode = headers.clone();
     let now = Utc::now();
+    let from_unix_nano = requested_unix_nano(query.from.as_deref(), now);
+    let until_unix_nano = requested_unix_nano(query.until.as_deref(), now);
 
     let unpack = move || {
         let (decoded, http_spent) = decode_pyroscope_http_body(
@@ -207,6 +209,8 @@ pub(super) async fn pyroscope_ingest(
             format_hint: &format,
             extra_labels: &[],
             profile: &profile,
+            from_unix_nano,
+            until_unix_nano,
             now,
         };
         let (otlp_profiles, sample_count) =
@@ -329,6 +333,9 @@ pub(super) async fn pyroscope_push_ingest(
                 format_hint: "",
                 extra_labels: &extra_labels,
                 profile: &profile,
+                from_unix_nano: None,
+                // A profile that does not say how long it took ran until it was pushed.
+                until_unix_nano: Some(datetime_to_unix_nano(now)),
                 now,
             };
             match decode_pyroscope_profile(&input, &mut unpacked) {
@@ -393,29 +400,25 @@ pub(super) fn parse_pyroscope_push_json(
     let mut unpacked = Unpacked::default();
     if let Some(series) = val.get("series").and_then(Value::as_array) {
         for s in series {
-            let mut svc = "unknown-service".to_string();
-            let mut extra = Vec::new();
-            if let Some(labels) = s.get("labels").and_then(Value::as_array) {
-                for l in labels {
+            let mut labels = Vec::new();
+            if let Some(sent) = s.get("labels").and_then(Value::as_array) {
+                for l in sent {
                     let Some(k) = l.get("name").and_then(Value::as_str) else {
                         continue;
                     };
                     let Some(v) = l.get("value").and_then(Value::as_str) else {
                         continue;
                     };
-                    if k == "service_name" || k == "app_name" {
-                        svc = v.to_string();
-                    } else {
-                        extra.push((k.to_string(), v.to_string()));
-                    }
+                    labels.push((k.to_string(), v.to_string()));
                 }
             }
+            let (svc, labels) = service_of_series(labels);
             if let Some(samples) = s.get("samples").and_then(Value::as_array) {
-                count_series_labels(&svc, &extra, samples.len(), &mut unpacked)?;
+                count_series_labels(&svc, &labels, samples.len(), &mut unpacked)?;
                 for samp in samples {
                     if let Some(b64) = samp.get("rawProfile").and_then(Value::as_str) {
                         if let Ok(raw) = BASE64_STD.decode(b64) {
-                            out.push((svc.clone(), extra.clone(), raw));
+                            out.push((svc.clone(), labels.clone(), raw));
                         }
                     }
                 }
@@ -444,8 +447,7 @@ pub(super) fn parse_pyroscope_push_proto_wire(
         let (field, wt) = reader.read_tag()?;
         if field == 1 && wt == 2 {
             let mut series = reader.read_submessage()?;
-            let mut svc = "unknown-service".to_string();
-            let mut extra = Vec::new();
+            let mut labels = Vec::new();
             let mut raws = Vec::new();
             while series.has_remaining() {
                 let (sf, swt) = series.read_tag()?;
@@ -462,10 +464,8 @@ pub(super) fn parse_pyroscope_push_proto_wire(
                                 _ => lbl.skip_field(lwt)?,
                             }
                         }
-                        if k == "service_name" || k == "app_name" {
-                            svc = v;
-                        } else if !k.is_empty() {
-                            extra.push((k, v));
+                        if !k.is_empty() {
+                            labels.push((k, v));
                         }
                     }
                     (2, 2) => {
@@ -483,9 +483,10 @@ pub(super) fn parse_pyroscope_push_proto_wire(
                     _ => series.skip_field(swt)?,
                 }
             }
-            count_series_labels(&svc, &extra, raws.len(), &mut unpacked)?;
+            let (svc, labels) = service_of_series(labels);
+            count_series_labels(&svc, &labels, raws.len(), &mut unpacked)?;
             for raw in raws {
-                out.push((svc.clone(), extra.clone(), raw));
+                out.push((svc.clone(), labels.clone(), raw));
             }
         } else {
             reader.skip_field(wt)?;

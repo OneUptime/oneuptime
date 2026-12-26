@@ -48,7 +48,8 @@ pub(super) use crate::otlp_bridge::{
 };
 pub(super) use crate::secondary_decoders::{
     cloudwatch_log_event_to_otlp, decode_pyroscope_profile, decompress_pyroscope_if_needed,
-    unpack_pyroscope_upload, wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput,
+    requested_unix_nano, service_of_profile, service_of_series, unpack_pyroscope_upload,
+    wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput, JFR_UNSUPPORTED_MESSAGE,
     MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
     PYROSCOPE_TOO_LARGE_MESSAGE,
 };
