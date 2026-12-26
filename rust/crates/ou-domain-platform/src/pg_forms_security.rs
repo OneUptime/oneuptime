@@ -111,6 +111,16 @@ fn not_follow_up_ids() -> crate::PlatformError {
     ))
 }
 
+const USER_ACTOR: &str = "User";
+
+fn follow_up_actor_type(raw_staff_id: Option<Uuid>) -> &'static str {
+    if raw_staff_id.is_some() {
+        USER_ACTOR
+    } else {
+        SYSTEM_ACTOR
+    }
+}
+
 /// Adds one message to the conversation of `ids`' submission.
 async fn add_follow_up_message(
     connection: &mut PgConnection,
@@ -184,7 +194,7 @@ async fn add_follow_up_message(
     .bind(author_email)
     .bind(message)
     .bind(files)
-    .bind(SYSTEM_ACTOR)
+    .bind(follow_up_actor_type(raw_staff_id))
     .bind(created_at)
     .execute(connection)
     .await
@@ -1103,5 +1113,11 @@ mod tests {
             .await?
             .is_none());
         Ok(())
+    }
+
+    #[test]
+    fn follow_up_actor_type_distinguishes_staff_and_requester() {
+        assert_eq!(follow_up_actor_type(Some(Uuid::new_v4())), "User");
+        assert_eq!(follow_up_actor_type(None), "System");
     }
 }
