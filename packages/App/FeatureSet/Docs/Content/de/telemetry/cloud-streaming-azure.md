@@ -28,7 +28,7 @@ flowchart TB
 ## Bevor Sie beginnen
 
 - **Ein verbundenes Azure-Abonnement.** Verbinden Sie es zuerst unter **Cloud → Verbinden**: siehe [Ein Cloud-Konto verbinden](/docs/telemetry/cloud-accounts).
-- **Ein Projektinhaber oder Projektadministrator.** Nur sie können das Lesen einschalten und das Streaming beenden.
+- **Ein Projektinhaber, Projektadministrator oder Cloud-Administrator.** Nur sie können das Lesen einschalten und das Streaming beenden.
 - **Azure Cloud Shell**, angemeldet als **Owner** der Abonnements oder als **Contributor**, der auch **User Access Administrator** ist: Der Befehl legt eine Ressourcengruppe und eine Rollenzuweisung an und ändert Diagnoseeinstellungen.
 - **Für die Protokolle von Microsoft Entra ID ein Security Administrator** des Mandanten, der auch **Owner** oder **Contributor** der Ressourcengruppe ist, die der Befehl anlegt: Nur sie dürfen die Protokolle des Mandanten an einen Event Hub senden.
 - **Ein Weg nach Azure, bei einem selbst gehosteten OneUptime.** OneUptime liest jeden Namespace unter `<namespace>.servicebus.windows.net` auf Port 9093, und die Namespaces nehmen Verbindungen aus dem Internet an.

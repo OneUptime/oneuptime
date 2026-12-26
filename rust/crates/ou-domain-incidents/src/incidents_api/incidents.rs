@@ -86,16 +86,12 @@ pub(super) async fn generate_incident_postmortem_from_ai(
     let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
     let project_id = assert_tenant_scoped(&props)?;
 
-    if !holds_any_permission(
+    assert_may_draft(
+        &INCIDENT_UPDATE,
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin", "EditProjectIncident"],
-    ) {
-        return Err(DomainError::BadData(
-            "You do not have permission to generate postmortem for this incident. You need to have one of these permissions: Project Owner, Project Admin, Edit Project Incident."
-                .to_string(),
-        ));
-    }
+        "a postmortem for this incident",
+    )?;
 
     // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
@@ -158,23 +154,18 @@ pub(super) async fn generate_incident_note_from_ai(
     let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
     let project_id = assert_tenant_scoped(&props)?;
 
-    if !holds_any_permission(
-        &props,
-        &project_id,
-        &[
-            "ProjectOwner",
-            "ProjectAdmin",
-            "EditProjectIncident",
-            "CreateIncidentInternalNote",
-            "CreateIncidentPublicNote",
-        ],
-    ) {
-        return Err(DomainError::BadData(
-            "You do not have permission to generate notes for this incident.".to_string(),
-        ));
-    }
-
     let audience = note_audience_in(&body_map)?;
+    let (adding, note) = match audience {
+        NoteAudience::Public => (
+            &INCIDENT_PUBLIC_NOTE_CREATE,
+            "a public note for this incident",
+        ),
+        NoteAudience::Internal => (
+            &INCIDENT_INTERNAL_NOTE_CREATE,
+            "an internal note for this incident",
+        ),
+    };
+    assert_may_draft(adding, &props, &project_id, note)?;
 
     // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
@@ -214,6 +205,26 @@ pub(super) async fn generate_incident_note_from_ai(
         .await?;
 
     Ok(json_no_cache(&json!({ "note": note })))
+}
+
+/// Refuses whoever may not save what OneUptime AI is asked to draft: a draft of a postmortem
+/// asks what saving the postmortem asks, a draft of a note what adding that kind of note asks.
+/// `draft` names it in the refusal.
+pub(super) fn assert_may_draft(
+    saving: &TableAccess,
+    props: &InteractionProps,
+    project_id: &str,
+    draft: &str,
+) -> Result<(), DomainError> {
+    if saving.is_held(props, project_id) {
+        return Ok(());
+    }
+    Err(DomainError::BadData(missing_permission_refusal(
+        "generate",
+        draft,
+        saving.permissions(),
+        None,
+    )))
 }
 
 /// The template the Dashboard sent (`template`), as text.

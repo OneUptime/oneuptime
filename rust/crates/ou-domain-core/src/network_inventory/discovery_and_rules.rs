@@ -547,8 +547,10 @@ pub(super) async fn controller_connection_test(
 }
 
 pub(super) const OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE: &str =
-    "Project Owners and Project Admins can connect, test and read device management connections.";
+    "Project Owners, Project Admins and Inventory Admins can connect, test and read device management connections.";
 
+/// Whoever may change a project's device management connections connects, tests and reads
+/// them.
 pub(super) fn assert_can_operate_device_management(
     props: &InteractionProps,
     project_id: &str,
@@ -556,7 +558,7 @@ pub(super) fn assert_can_operate_device_management(
     assert_permitted_in_project(
         props,
         project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        &DEVICE_MANAGEMENT_CONNECTION.names(DatabaseRequestType::Update),
         OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
     )
 }
@@ -666,9 +668,8 @@ pub(super) async fn controller_connection_read_now(
     Ok(Json(res))
 }
 
-/// Only who may change a project's controller connections - its owners and
-/// admins - connects, tests and reads them (Node's
-/// `NetworkControllerConnectionAPI.assertCanOperate`).
+/// Whoever may change a project's controller connections connects, tests and
+/// reads them (Node's `NetworkControllerConnectionAPI.assertCanOperate`).
 pub(super) fn assert_can_operate_controllers(
     props: &InteractionProps,
     project_id: &str,
@@ -676,7 +677,7 @@ pub(super) fn assert_can_operate_controllers(
     assert_permitted_in_project(
         props,
         project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        &NETWORK_CONTROLLER_CONNECTION.names(DatabaseRequestType::Update),
         OPERATE_CONTROLLERS_REFUSED_MESSAGE,
     )
 }

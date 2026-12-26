@@ -107,7 +107,7 @@ Haga clic en **Generar con IA**. El diálogo **Generar post mortem con IA** ofre
 
 Haga clic en **Generar con IA** al final del diálogo. OneUptime AI lee el incidente (su descripción, su causa raíz y su remediación, su cronología de estados, sus notas públicas y privadas, los mensajes de su canal de Slack o de Microsoft Teams, y lo que se dijo en [sus llamadas](/docs/workspace-connections/video-calls#transcripciones-de-llamadas)) y escribe el post mortem con su esquema. Entra en el post mortem igual que una plantilla.
 
-Generarlo requiere que la IA esté activada para el proyecto, en **Ajustes del proyecto → IA → Funciones de IA**, y un proveedor de LLM: consulte [Proveedores de LLM](/docs/ai/llm-provider). También requiere el rol Propietario del proyecto o Administrador del proyecto, o un rol personalizado con el permiso Edit Incident: otros roles pueden escribir el post mortem, pero no generarlo.
+Generarlo requiere que la IA esté activada para el proyecto, en **Ajustes del proyecto → IA → Funciones de IA**, y un proveedor de LLM: consulte [Proveedores de LLM](/docs/ai/llm-provider). También requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident: quien puede escribir el post mortem también puede generarlo.
 
 ### Dejar que OneUptime AI lo redacte cuando se resuelve un incidente
 
@@ -252,7 +252,7 @@ Leer las acciones de seguimiento requiere lo mismo que leer el incidente. Añadi
 
 Un episodio de incidentes también tiene una página **Post mortem**, en **Investigación**: un solo informe para todos los incidentes del episodio. Haga clic en **Editar análisis post mortem** para escribirlo, y en **Guardar cambios** para guardarlo: el post mortem de un episodio se escribe en un diálogo, no en conjunto, y no tiene comentarios ni historial de versiones. **Aplicar plantilla** y **Generar con IA**, en su tarjeta, abren ese diálogo con el post mortem rellenado, para leerlo y cambiarlo antes de guardarlo, y la IA lee el episodio y sus incidentes miembros.
 
-El post mortem de un episodio es solo la nota: no tiene adjuntos, y ninguna página de estado lo muestra. OneUptime AI no redacta uno por sí mismo cuando se resuelve un episodio. Generarlo requiere el rol Propietario del proyecto o Administrador del proyecto, o un rol personalizado con el permiso Edit Incident Episode. Tampoco tiene estado, y la lista de post mortem no lo incluye.
+El post mortem de un episodio es solo la nota: no tiene adjuntos, y ninguna página de estado lo muestra. OneUptime AI no redacta uno por sí mismo cuando se resuelve un episodio. Generarlo requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident Episode. Tampoco tiene estado, y la lista de post mortem no lo incluye.
 
 Las alertas y los eventos de mantenimiento no tienen post mortem.
 
@@ -287,7 +287,7 @@ El proyecto aún no tiene una plantilla de post mortem, o su rol no puede leerla
 :::
 
 :::details Generar con IA indica que la IA está desactivada, o que le falta el permiso
-Active la IA en **Ajustes del proyecto → IA → Funciones de IA**. Generarlo requiere el rol Propietario del proyecto o Administrador del proyecto, o un rol personalizado con el permiso Edit Incident, incluso para quien puede editar el post mortem.
+Active la IA en **Ajustes del proyecto → IA → Funciones de IA**. Generarlo requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident.
 :::
 
 :::details El post mortem no aparece en la página de estado

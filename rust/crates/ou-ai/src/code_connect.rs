@@ -32,9 +32,10 @@ use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, R
 use ou_code_host::connector::CodeRepositoryConnector;
 use ou_code_host::hosts::http::{CodeHostTransport, GuardedTransport};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::table_permission::CODE_REPOSITORY;
 use ou_db_pg::{
-    plan_required_message, DbError, InteractionProps, PgService, PlanType, UserType,
-    PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
+    plan_required_message, DatabaseRequestType, DbError, InteractionProps, PgService, PlanType,
+    UserType, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{json, Map, Value};
@@ -53,16 +54,6 @@ const AUTHENTICATION_REQUIRED_MESSAGE: &str =
 
 /// A request for a project's records without a project (`CommonAPI`).
 const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
-
-/// Who may add a code repository (CodeRepository's `@TableAccessControl` create).
-const CODE_REPOSITORY_CREATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "SettingsAdmin",
-    "SettingsMember",
-    "CreateCodeRepository",
-];
 
 /// What the connection routes use.
 #[derive(Clone)]
@@ -357,7 +348,11 @@ fn assert_may_start(
     assert_on_plan(props, billing_enabled, PlanType::Growth)?;
     let may_create = props.is_root
         || props.is_master_admin
-        || holds_any_of(props, &project, CODE_REPOSITORY_CREATE_PERMISSIONS);
+        || holds_any_of(
+            props,
+            &project,
+            &CODE_REPOSITORY.names(DatabaseRequestType::Create),
+        );
     if !may_create {
         return Err(refused());
     }

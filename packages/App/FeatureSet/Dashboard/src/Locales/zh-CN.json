@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "互联网上的任何人都无法读取它",
   "Nobody on the internet can write to it": "互联网上的任何人都无法写入它",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "这些策略的第一级目前没有人能收到此故障演练，因此它不会发送任何内容。后续级别可以。",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "此资源没有所有者，因此由项目所有者或项目管理员批准。",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "此资源没有所有者，因此由项目所有者、项目管理员或云管理员批准。",
   "Nobody owns this sensitive store": "此敏感数据存储无人负责",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "此数据存储尚无所有者。所有者会收到其问题；所有者规则可以为所有同类数据存储指定所有者。",
   "Nobody owns this store.": "此数据存储没有所有者。",

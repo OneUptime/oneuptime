@@ -29,7 +29,7 @@ The chats arrive the way your apps' AI calls do, so scrub rules, drop filters, r
 
 ## Before you begin
 
-- The Project Owner or Project Admin role. Only they can connect, change or remove a tool.
+- The Project Owner, Project Admin or LLM Observability Admin role. Only they can connect, change or remove a tool.
 - An administrator of the tool, to make the credential: each tool's section below says which one.
 - Your people told, and your legal or HR team's answer.
 
@@ -139,7 +139,7 @@ For Copilot, grant admin consent for the app's Graph permissions, and `GroupMemb
 :::
 
 :::details Someone cannot see the conversations
-**Who can read conversations** is **Project Owners and Project Admins**. A Project Owner or Project Admin can change it with **Edit** in the connection's row.
+**Who can read conversations** is **Project Owners and Project Admins**. A Project Owner, Project Admin or LLM Observability Admin can change it with **Edit** in the connection's row.
 :::
 
 :::details The conversations show who asked, but no words

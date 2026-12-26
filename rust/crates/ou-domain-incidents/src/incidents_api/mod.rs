@@ -771,6 +771,36 @@ pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess::from_ir(
     DatabaseRequestType::Read,
 );
 
+/// `IncidentInternalNote` create permissions.
+const INCIDENT_INTERNAL_NOTE_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_INTERNAL_NOTE,
+    DatabaseRequestType::Create,
+);
+
+/// `IncidentPublicNote` create permissions.
+const INCIDENT_PUBLIC_NOTE_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_PUBLIC_NOTE,
+    DatabaseRequestType::Create,
+);
+
+/// `AlertInternalNote` create permissions.
+const ALERT_INTERNAL_NOTE_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ALERT_INTERNAL_NOTE,
+    DatabaseRequestType::Create,
+);
+
+/// `ScheduledMaintenanceInternalNote` create permissions.
+const SCHEDULED_MAINTENANCE_INTERNAL_NOTE_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::SCHEDULED_MAINTENANCE_INTERNAL_NOTE,
+    DatabaseRequestType::Create,
+);
+
+/// `ScheduledMaintenancePublicNote` create permissions.
+const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
+    DatabaseRequestType::Create,
+);
+
 pub(super) fn file_response(file: crate::state::FileRecord) -> Response {
     let mut resp = (StatusCode::OK, file.bytes).into_response();
     if let Ok(ct) = HeaderValue::from_str(&file.file_type) {
@@ -830,6 +860,12 @@ pub(super) async fn require_credentials_while_on(
 pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::INCIDENT_EPISODE,
     DatabaseRequestType::Read,
+);
+
+/// `IncidentEpisode` update permissions.
+const INCIDENT_EPISODE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE,
+    DatabaseRequestType::Update,
 );
 
 /// `CodeRepository` read permissions.
