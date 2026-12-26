@@ -403,6 +403,7 @@ pub async fn scan_store(
         project_id,
         data_store_id,
         started_at: Utc::now(),
+        probe_id: None,
     };
     let is_scannable = || is_scannable_by_workers(ctx.pool, project_id, data_store_id);
     if !is_scannable().await.map_err(failed)? {

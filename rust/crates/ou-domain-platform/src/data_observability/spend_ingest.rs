@@ -10,6 +10,7 @@
 //! last day is its jobs' spend, a job's shared evenly among the tables it writes.
 
 use crate::data_observability::asset_facts::{data_table_key, UNUSED_AFTER_DAYS};
+use crate::data_observability::database_agents::read_number;
 use crate::data_observability::js::{clamp_utf16, decimal_column_text, js_trim};
 use crate::data_observability::read_scope::iso;
 use chrono::{DateTime, Duration, Utc};
@@ -27,6 +28,8 @@ pub const MAX_WRITTEN_TABLES_PER_JOB: usize = 20;
 pub const SPEND_WINDOW_IN_HOURS: i64 = 24;
 /// Longest job/team/warehouse name kept.
 const MAX_NAME_LENGTH: usize = 240;
+/// The longest key of a job kept.
+const MAX_JOB_KEY_LENGTH: usize = 200;
 
 /// A table a warehouse job wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,55 @@ pub struct CollectedJobSpend {
     /// The tables of the store it writes.
     pub written_tables: Vec<WrittenTableRef>,
     pub seconds_since_last_run: Option<u64>,
+}
+
+/// A name of a job a probe sent: trimmed, and held to `max` (`readText`).
+fn read_text(value: Option<&Value>, max: usize) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| clamp_utf16(js_trim(text), max).into_owned())
+        .unwrap_or_default()
+}
+
+/// `readCollectedJobSpend`: a job a probe sent, its names held to their lengths and its numbers
+/// whole; none when it names no job.
+pub fn read_collected_job_spend(value: &Value) -> Option<CollectedJobSpend> {
+    let item = value.as_object()?;
+    let name = |key: &str| read_text(item.get(key), MAX_NAME_LENGTH);
+    let named = |key: &str| Some(name(key)).filter(|text| !text.is_empty());
+    let amount = |key: &str| read_number(item.get(key)).filter(|number| *number >= 0.0);
+    let whole = |key: &str| amount(key).map(|number| number.floor() as u64);
+    let job_key = read_text(item.get("jobKey"), MAX_JOB_KEY_LENGTH);
+    if job_key.is_empty() {
+        return None;
+    }
+    Some(CollectedJobSpend {
+        job_key,
+        name: named("name")?,
+        user: named("user"),
+        warehouse: named("warehouse"),
+        team: named("team"),
+        runs: whole("runs").unwrap_or(0),
+        failed_runs: whole("failedRuns").unwrap_or(0),
+        credits: amount("credits"),
+        bytes_billed: whole("bytesBilled"),
+        written_tables: item
+            .get("writtenTables")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|written| {
+                let table = read_text(written.get("table"), MAX_NAME_LENGTH);
+                (!table.is_empty()).then(|| WrittenTableRef {
+                    schema: read_text(written.get("schema"), MAX_NAME_LENGTH),
+                    table,
+                })
+            })
+            .take(MAX_WRITTEN_TABLES_PER_JOB)
+            .collect(),
+        seconds_since_last_run: whole("secondsSinceLastRun"),
+    })
 }
 
 /// The team a query tag names (`readTeamOfTag`): JSON `{ "team": "..." }` or `team:finance` /

@@ -10,7 +10,7 @@
 use crate::data_observability::personal_data_columns::data_type_of_column_name;
 use ou_data_classifier::masking::mask_value;
 use ou_database_agent::check_types::MAX_FAILING_ROWS;
-use ou_database_agent::js::utf16_prefix;
+use ou_database_agent::js::{utf16_len, utf16_prefix};
 use ou_database_agent::rows::Row;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -20,6 +20,9 @@ pub const MAX_FAILING_ROW_VALUE_LENGTH: usize = 200;
 
 /// The most columns kept of a failing row (`MAX_FAILING_ROW_COLUMNS`).
 pub const MAX_FAILING_ROW_COLUMNS: usize = 30;
+
+/// The longest name of a column a report's failing row keeps.
+const MAX_FAILING_ROW_COLUMN_LENGTH: usize = 240;
 
 /// The columns known to hold sensitive data, lower-cased, and the type each one's values are
 /// masked as (`MaskedColumns`).
@@ -89,6 +92,25 @@ pub fn mask_failing_rows(
                 }),
                 masked,
             )
+        })
+        .collect()
+}
+
+/// `readFailingRows`: what a report says of a check's failing rows, read strictly - bounded text
+/// and nothing else.
+pub fn read_failing_rows(rows: &[Value]) -> Vec<Map<String, Value>> {
+    rows.iter()
+        .take(MAX_FAILING_ROWS)
+        .filter_map(Value::as_object)
+        .map(|row| {
+            row.iter()
+                .take(MAX_FAILING_ROW_COLUMNS)
+                .filter(|(column, _)| utf16_len(column) <= MAX_FAILING_ROW_COLUMN_LENGTH)
+                .filter_map(|(column, cell)| {
+                    let cell = utf16_prefix(cell.as_str()?, MAX_FAILING_ROW_VALUE_LENGTH);
+                    Some((column.clone(), Value::from(cell)))
+                })
+                .collect()
         })
         .collect()
 }

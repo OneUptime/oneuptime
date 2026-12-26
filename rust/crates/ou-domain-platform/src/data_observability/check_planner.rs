@@ -389,7 +389,7 @@ async fn share_of_this_collection(
     (read, left)
 }
 
-/// For what a Database Agent reports of a database with more freshness columns than one
+/// For what a Database Agent or a probe reports of a database with more freshness columns than one
 /// collection reads: the change times of the tables it was not asked about are not known this
 /// time, so the last ones stand.
 pub async fn keep_change_times_not_read(

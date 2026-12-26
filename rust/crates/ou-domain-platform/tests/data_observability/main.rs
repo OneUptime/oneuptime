@@ -10,6 +10,7 @@ mod freshness_columns;
 mod js;
 mod metric_rows;
 mod pipeline;
+mod probe_stores;
 mod product;
 mod reconciliation;
 mod staging_agents_and_jobs;

@@ -1,6 +1,9 @@
 //! Raw-queue consumers for probe diagnostics, packet captures,
-//! agentless collections/connection tests, OpenStack checks, data security scans,
-//! and data observability table-health collections (`#14020`).
+//! agentless collections/connection tests, and OpenStack checks (`#14020`).
+//!
+//! What probes report of the databases they read ([`PROBE_DATA_SECURITY_QUEUE`],
+//! [`PROBE_DATA_OBSERVABILITY_QUEUE`]) is recorded by `ou-domain-platform`, which registers
+//! those two queues.
 //!
 //! Each queue matches the exact queue name enqueued by `ou-ingest`'s
 //! `INGEST_JOB_QUEUES` and persists results directly into PostgreSQL scoped to the
@@ -46,7 +49,7 @@ pub const PROBE_OPENSTACK_CHECKS_QUEUE: &str = "probe-openstack-checks";
 pub const PROBE_DATA_SECURITY_QUEUE: &str = "probe-data-security";
 pub const PROBE_DATA_OBSERVABILITY_QUEUE: &str = "probe-data-observability";
 
-/// All 16 non-monitor-evaluator raw probe ingest queues driven by `ou-workers`.
+/// All 16 non-monitor-evaluator raw probe ingest queues.
 pub const PROBE_INGEST_RAW_QUEUES: [&str; 16] = [
     PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE,
     PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE,
@@ -85,8 +88,6 @@ pub enum ProbeIngestQueueKind {
     StorageArrayTest,
     OpenStackTest,
     OpenStackChecks,
-    DataSecurity,
-    DataObservability,
 }
 
 impl ProbeIngestQueueKind {
@@ -106,13 +107,11 @@ impl ProbeIngestQueueKind {
             Self::StorageArrayTest => PROBE_STORAGE_ARRAY_TEST_QUEUE,
             Self::OpenStackTest => PROBE_OPENSTACK_TEST_QUEUE,
             Self::OpenStackChecks => PROBE_OPENSTACK_CHECKS_QUEUE,
-            Self::DataSecurity => PROBE_DATA_SECURITY_QUEUE,
-            Self::DataObservability => PROBE_DATA_OBSERVABILITY_QUEUE,
         }
     }
 }
 
-pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 16] = [
+pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 14] = [
     ProbeIngestQueueKind::NetworkDeviceDiagnostic,
     ProbeIngestQueueKind::PacketCaptureCapability,
     ProbeIngestQueueKind::PacketCapture,
@@ -127,12 +126,10 @@ pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 16] = [
     ProbeIngestQueueKind::StorageArrayTest,
     ProbeIngestQueueKind::OpenStackTest,
     ProbeIngestQueueKind::OpenStackChecks,
-    ProbeIngestQueueKind::DataSecurity,
-    ProbeIngestQueueKind::DataObservability,
 ];
 
-/// Registers all 16 non-monitor-evaluator probe ingest raw queue consumers on `runtime`
-/// under parent queue [`QueueName::MonitorIngest`].
+/// Registers the 14 non-monitor-evaluator probe ingest raw queue consumers of this crate on
+/// `runtime` under parent queue [`QueueName::MonitorIngest`].
 pub fn register_probe_ingest_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     let dict = runtime.dictionary();
     let timeout_ms =
@@ -309,10 +306,6 @@ impl ProbeIngestQueueConsumer {
             }
             ProbeIngestQueueKind::OpenStackChecks => {
                 self.handle_openstack_checks(probe_id, body).await
-            }
-            ProbeIngestQueueKind::DataSecurity => self.handle_data_security(probe_id, body).await,
-            ProbeIngestQueueKind::DataObservability => {
-                self.handle_data_observability(probe_id, body).await
             }
         }
     }
