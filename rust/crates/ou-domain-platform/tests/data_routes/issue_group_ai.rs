@@ -10,6 +10,8 @@
 //! Runs against live PostgreSQL, live ClickHouse, mock `ProjectLlm`, local mock GitLab code-host
 //! HTTP server, and local mock AWS S3 HTTP server.
 
+mod playbook_step;
+
 use crate::common::TestResult;
 use crate::support::Platform;
 use async_trait::async_trait;

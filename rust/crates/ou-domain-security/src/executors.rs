@@ -6,10 +6,11 @@
 
 use crate::automatic_response::run_decision;
 use crate::playbook::engine::{
-    execute_run_with_policy, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB,
+    execute_run_with_code_tasks, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB,
 };
 use async_trait::async_trait;
 use ou_domain_platform::security_automatic_response::decide::DECIDE_JOB;
+use ou_domain_platform::security_playbook_ai_fix::CodeTaskApiState;
 use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -22,10 +23,27 @@ use uuid::Uuid;
 /// What a run's job is refused with when it names no run (`runSecurityPlaybook`).
 pub const NO_RUN_MESSAGE: &str = "A valid security playbook run ID is required.";
 
-/// Registers the jobs, over those of the same name registered before.
+/// Registers the jobs, over those of the same name registered before. A step that asks OneUptime
+/// AI to fix a Data Security case's code has nothing to ask with: see
+/// [`register_executors_with_code_tasks`].
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    let executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(SecurityResponseExecutor::new(deps.clone()));
+    register(registry, SecurityResponseExecutor::new(deps.clone()));
+}
+
+/// Registers the jobs as the server runs them: the steps that ask OneUptime AI to fix code start
+/// their tasks through `code_tasks`.
+pub fn register_executors_with_code_tasks(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    code_tasks: Arc<CodeTaskApiState>,
+) {
+    let mut executor = SecurityResponseExecutor::new(deps.clone());
+    executor.code_tasks = Some(code_tasks);
+    register(registry, executor);
+}
+
+fn register(registry: &mut DomainExecutorRegistry, executor: SecurityResponseExecutor) {
+    let executor: Arc<dyn DomainJobExecutor> = Arc::new(executor);
     for job in [RUN_PLAYBOOK_JOB, RECOVER_RUNS_JOB, DECIDE_JOB] {
         registry.register_job(job, Arc::clone(&executor));
     }
@@ -47,6 +65,7 @@ pub struct SecurityResponseExecutor {
     containment_transport: Option<Arc<dyn ConnectorTransport>>,
     clouds: Option<Arc<Clouds>>,
     ssrf_policy: Option<SsrfPolicy>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 }
 
 impl SecurityResponseExecutor {
@@ -57,6 +76,7 @@ impl SecurityResponseExecutor {
             containment_transport: None,
             clouds: None,
             ssrf_policy: None,
+            code_tasks: None,
         }
     }
 
@@ -92,12 +112,13 @@ impl DomainJobExecutor for SecurityResponseExecutor {
         match spec.name {
             RUN_PLAYBOOK_JOB => {
                 let run_id = run_of(ctx)?;
-                execute_run_with_policy(
+                execute_run_with_code_tasks(
                     &self.deps,
                     run_id,
                     self.containment_transport.clone(),
                     self.clouds.clone(),
                     self.ssrf_policy.clone(),
+                    self.code_tasks.clone(),
                 )
                 .await
                 .map_err(HandlerError::Failed)?;

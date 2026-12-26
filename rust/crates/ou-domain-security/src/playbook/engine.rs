@@ -33,6 +33,7 @@ use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
+use ou_domain_platform::security_playbook_ai_fix::CodeTaskApiState;
 use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_domain_platform::security_playbook_decision::nudge_ai_look_now;
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
@@ -194,6 +195,7 @@ struct Progress<'a> {
     containment_transport: Option<Arc<dyn ConnectorTransport>>,
     clouds: Option<Arc<Clouds>>,
     ssrf_policy: Option<SsrfPolicy>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 }
 
 impl Progress<'_> {
@@ -290,10 +292,44 @@ pub async fn execute_run_with_policy(
     clouds: Option<Arc<Clouds>>,
     ssrf_policy: Option<SsrfPolicy>,
 ) -> Result<(), String> {
+    execute_run_with_code_tasks(
+        deps,
+        run_id,
+        containment_transport,
+        clouds,
+        ssrf_policy,
+        None,
+    )
+    .await
+}
+
+/// Runs the queued run `run_id` as [`execute_run_with_policy`] does; its steps that ask OneUptime
+/// AI to fix code start their tasks through `code_tasks`.
+///
+/// # Errors
+///
+/// When its status cannot be read or written.
+pub async fn execute_run_with_code_tasks(
+    deps: &ExecutorDeps,
+    run_id: Uuid,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
+    ssrf_policy: Option<SsrfPolicy>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
+) -> Result<(), String> {
     if !move_run(&deps.pool, run_id, RunStatus::Queued, RunStatus::Running).await? {
         return Ok(());
     }
-    if let Err(error) = run_steps(deps, run_id, containment_transport, clouds, ssrf_policy).await {
+    if let Err(error) = run_steps(
+        deps,
+        run_id,
+        containment_transport,
+        clouds,
+        ssrf_policy,
+        code_tasks,
+    )
+    .await
+    {
         tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
         let error = if error.is_empty() {
             "The run stopped on an unexpected error.".to_string()
@@ -377,6 +413,7 @@ async fn run_steps(
     containment_transport: Option<Arc<dyn ConnectorTransport>>,
     clouds: Option<Arc<Clouds>>,
     ssrf_policy: Option<SsrfPolicy>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 ) -> Result<(), String> {
     let row = sqlx::query(
         r#"UPDATE "SecurityPlaybookRun" SET "startedAt" = COALESCE("startedAt", NOW())
@@ -422,6 +459,7 @@ async fn run_steps(
         containment_transport,
         clouds,
         ssrf_policy,
+        code_tasks,
     };
     for index in usize::try_from(next.unwrap_or(0).max(0)).unwrap_or(0)..steps.len() {
         // A person's Cancel takes effect between steps.
@@ -748,6 +786,7 @@ async fn run_step(
         containment_transport: progress.containment_transport.clone(),
         clouds: progress.clouds.clone(),
         ssrf_policy: progress.ssrf_policy.as_ref(),
+        code_tasks: progress.code_tasks.as_deref(),
     };
     let outcome = actions::execute(&context).await;
     progress.threat_intel_matched |= outcome.threat_intel_matched;

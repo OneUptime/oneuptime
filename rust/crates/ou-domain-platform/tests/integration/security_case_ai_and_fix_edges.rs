@@ -8,9 +8,8 @@
 //! - `security_case_ai_response.rs` (all 14 `ResponseNotStartedCode` messages, live PG
 //!   `get_not_started_reason`, `get_case_not_started_reason`, `start_for_person`, `start_look`,
 //!   `stop_every_case`, `start_due_looks`, `hand_to_people`, `approve_action`/`decline_action`)
-//! - `security_playbook_ai_fix.rs` (non-DataSecurity skip, closed issues skip, grouped/standalone/
-//!   telemetry-leak Data Security cases with console-made & declared-as-code stores, and
-//!   `fix_telemetry_exceptions` AI-disabled / missing-readiness / queued / already-on-its-way)
+//! - `security_playbook_ai_fix.rs` (exceptions: a declined one, one asked for, one already on its
+//!   way, AI turned off)
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
@@ -40,7 +39,7 @@ use ou_domain_platform::security_case_ai_response::{
     StartLookRequest,
 };
 use ou_domain_platform::security_playbook_ai_fix::{
-    fix_data_security_case, fix_telemetry_exceptions, PlaybookExceptionToFix,
+    fix_telemetry_exceptions, PlaybookExceptionToFix,
 };
 use ou_domain_platform::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
 use ou_domain_platform::security_signals::entities::SecurityEntity;
@@ -1124,48 +1123,9 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         .await
         .is_err());
 
-    // 5. security_playbook_ai_fix: non-DataSecurity -> None; DataSecurity with closed / console-made / telemetry-leak issues;
-    //    and fix_telemetry_exceptions (AI disabled + missing readiness)
-    assert!(
-        fix_data_security_case(&pool, &service, &env, project, c2, "DetectionRule")
-            .await?
-            .is_none()
-    );
-    let ds_empty = fix_data_security_case(&pool, &service, &env, project, c2, "Data Security")
-        .await?
-        .ok_or("expected outcome")?;
-    assert!(!ds_empty.is_succeeded);
-
-    let store_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Console Bucket', 's3://console-b', 'AWS S3 Bucket', 'AWS', NOW(), NOW())"#,
-    )
-    .bind(store_id)
-    .bind(project)
-    .execute(&pool)
-    .await?;
-    let ds_issue = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "securityCaseId", "checkId", "issueKey", "title", "severity", "status", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, 'public-access-not-blocked', 'key-1', 'Public bucket', 'High', 'Open', NOW(), NOW())"#,
-    )
-    .bind(ds_issue)
-    .bind(project)
-    .bind(store_id)
-    .bind(c2)
-    .execute(&pool)
-    .await?;
-    let ds_console = fix_data_security_case(&pool, &service, &env, project, c2, "Data Security")
-        .await?
-        .ok_or("expected console outcome")?;
-    assert!(!ds_console.is_succeeded);
-    assert!(ds_console
-        .details
-        .as_ref()
-        .is_some_and(|d| d.as_str().contains("Console Bucket")));
-
-    // Telemetry leak standalone issue + Issue Group + Standalone IaC store + ready CodeRepository & Runner
+    // 5. security_playbook_ai_fix: the exceptions of a case's requests, with a repository OneUptime
+    //    AI works in and a Runner; then with AI turned off. (A Data Security case's pull requests:
+    //    `data_routes::issue_group_ai::playbook_step`.)
     let svc_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "repositoryUrl", "createdAt", "updatedAt")
@@ -1210,75 +1170,6 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
     .bind(runner_id)
     .execute(&pool)
     .await?;
-
-    let iac_store = Uuid::new_v4();
-    let leak_store = Uuid::new_v4();
-    let standalone_iac_store = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider", "cloudTags", "serviceId", "createdAt", "updatedAt")
-           VALUES
-             ($1, 1, $4, 'Terraform Bucket', 's3://tf-bucket', 'AWS S3 Bucket', 'AWS', '{"terraform":"true","module":"static-site"}'::jsonb, NULL, NOW(), NOW()),
-             ($2, 1, $4, 'Checkout Telemetry', 'otel:checkout-api', 'Telemetry', 'OneUptime', '{}'::jsonb, $5, NOW(), NOW()),
-             ($3, 1, $4, 'Standalone IaC Bucket', 's3://standalone-tf', 'AWS S3 Bucket', 'AWS', '{"terraform":"true"}'::jsonb, NULL, NOW(), NOW())"#,
-    )
-    .bind(iac_store)
-    .bind(leak_store)
-    .bind(standalone_iac_store)
-    .bind(project)
-    .bind(svc_id)
-    .execute(&pool)
-    .await?;
-
-    let grp_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataSecurityIssueGroup"
-           ("_id", "version", "projectId", "groupKey", "checkId", "cause", "name", "facts", "issueCount", "openIssueCount", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'grp-sec09-tf', 'public-access-not-blocked', 'Tags', 'Static site buckets', $3, 2, 2, NOW(), NOW())"#,
-    )
-    .bind(grp_id)
-    .bind(project)
-    .bind(json!({
-        "checkId": "public-access-not-blocked",
-        "cause": "Tags",
-        "tagKey": "module",
-        "tagValue": "static-site",
-        "declaredCode": { "repositoryId": repo_id.to_string(), "filePath": "terraform/s3.tf" }
-    }))
-    .execute(&pool)
-    .await?;
-
-    let grp_issue = Uuid::new_v4();
-    let leak_issue = Uuid::new_v4();
-    let standalone_iac_issue = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "securityCaseId", "dataSecurityIssueGroupId", "checkId", "issueKey", "title", "severity", "status", "createdAt", "updatedAt")
-           VALUES
-             ($1, 1, $4, $5, $8, $9, 'public-access-not-blocked', 'key-grp-tf', 'TF bucket public', 'High', 'Open', NOW(), NOW()),
-             ($2, 1, $4, $6, $8, NULL, 'sensitive-data-in-telemetry', 'key-2', 'PII in logs', 'High', 'Open', NOW(), NOW()),
-             ($3, 1, $4, $7, $8, NULL, 'public-access-not-blocked', 'key-3', 'Standalone TF public', 'High', 'Open', NOW(), NOW())"#,
-    )
-    .bind(grp_issue)
-    .bind(leak_issue)
-    .bind(standalone_iac_issue)
-    .bind(project)
-    .bind(iac_store)
-    .bind(leak_store)
-    .bind(standalone_iac_store)
-    .bind(c2)
-    .bind(grp_id)
-    .execute(&pool)
-    .await?;
-
-    // First call queues real AIRuns for group + telemetry leak + standalone IaC store!
-    let ds_queued = fix_data_security_case(&pool, &service, &env, project, c2, "Data Security")
-        .await?
-        .ok_or("expected queued outcome")?;
-    assert!(ds_queued.is_succeeded);
-    // Second call hits "already on its way" across group + telemetry leak + standalone store!
-    let ds_again = fix_data_security_case(&pool, &service, &env, project, c2, "Data Security")
-        .await?
-        .ok_or("expected already-on-its-way outcome")?;
-    assert!(ds_again.is_succeeded);
 
     // fix_telemetry_exceptions: declined + ready exception -> queues AIRun, then already on its way, then AI disabled
     let exc_declined_id = Uuid::new_v4();
@@ -1349,9 +1240,5 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
     let ex_ai_off = fix_telemetry_exceptions(&pool, &service, &env, project, c2, &[exc]).await?;
     assert!(!ex_ai_off.is_succeeded);
     assert!(ex_ai_off.summary.as_str().contains("turned off"));
-    let ds_ai_off = fix_data_security_case(&pool, &service, &env, project, c2, "Data Security")
-        .await?
-        .ok_or("expected ds ai off")?;
-    assert!(!ds_ai_off.summary.as_str().is_empty());
     Ok(())
 }
