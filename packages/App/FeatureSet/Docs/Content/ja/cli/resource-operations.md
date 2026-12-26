@@ -114,7 +114,7 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 
 表には、レコードのフィールドごとに 1 行が表示され、各値は 60 文字で切り詰められます。`-o json` では値が切り詰められずに表示されます。キーが読み取れるレコードを指さない ID には `Not found` が返り、コマンドは終了コード `3` で終了します。
 
-Secret fields are left out, as in a list. To read one, name it: `oneuptime llm-provider get <id> --fields name,apiKey`.
+一覧と同じく、シークレットのフィールドは省かれます。読むには、その名前を指定します: `oneuptime llm-provider get <id> --fields name,apiKey`。
 
 ## レコードを作成する
 
