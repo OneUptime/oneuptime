@@ -203,17 +203,19 @@ pub const PAGING_LEVEL_MESSAGE_START: &str = "Paging level ";
 
 /// A run's status message while it waits out a level none of whose pages was delivered, no
 /// level after it having anybody to page.
-const NOBODY_LATER_PAGED_MESSAGE: &str =
+pub(crate) const NOBODY_LATER_PAGED_MESSAGE: &str =
     "Nobody at a later level could be paged. Waiting before it goes on.";
 
-/// A level none of whose pages was delivered, as its run moves on from it at once
+/// A level that has nobody left whom a page of it can reach, as its run moves on from it at once
 /// (`OnCallNotDeliveredLevel`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotDeliveredLevel {
-    /// The level.
-    pub rule_id: String,
-    /// When its own wait would have run out.
-    pub wait_ends_at: DateTime<Utc>,
+    /// Where the run stood when the level's pages were read. A run that is somewhere else by now
+    /// was moved on by somebody else.
+    pub place: RunPlace,
+    /// Whether somebody there escalated their page. The level does not say then that none of its
+    /// pages was delivered.
+    pub is_escalated: bool,
 }
 
 /// How a run that reached nobody at all ends (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`,

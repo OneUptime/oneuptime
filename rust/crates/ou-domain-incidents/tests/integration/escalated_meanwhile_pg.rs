@@ -10,19 +10,19 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 /// A run gets a line.
-const NEW_LINE: &str = r#"INSERT ON "OnCallDutyPolicyExecutionLogTimeline""#;
+pub(crate) const NEW_LINE: &str = r#"INSERT ON "OnCallDutyPolicyExecutionLogTimeline""#;
 /// A run moves on.
 const MOVE: &str = r#"UPDATE OF "lastEscalationRuleExecutedAt" ON "OnCallDutyPolicyExecutionLog""#;
 
 /// It waits until nobody holds it up ([`hold_up`]).
-const WAITS: &str = "PERFORM pg_advisory_xact_lock_shared(17871);";
+pub(crate) const WAITS: &str = "PERFORM pg_advisory_xact_lock_shared(17871);";
 /// It fails once after [`fail_next`].
 const FAILS_ONCE: &str = "IF nextval('away.times') = 1 THEN
                               RAISE EXCEPTION 'the connection was lost';
                           END IF;";
 
 /// Has PostgreSQL do `first` before a `change` whose row is `such`.
-async fn before(w: &OnCallWorld, change: &str, such: &str, first: &str) -> TestResult {
+pub(crate) async fn before(w: &OnCallWorld, change: &str, such: &str, first: &str) -> TestResult {
     run_sql(
         w,
         &format!(
@@ -37,12 +37,12 @@ async fn before(w: &OnCallWorld, change: &str, such: &str, first: &str) -> TestR
     .await
 }
 
-fn about(person: Uuid) -> String {
+pub(crate) fn about(person: Uuid) -> String {
     format!(r#"NEW."alertSentToUserId" = '{person}'"#)
 }
 
 /// Holds up whatever [`WAITS`], until the answer is committed.
-async fn hold_up(w: &OnCallWorld) -> TestResult<Transaction<'static, Postgres>> {
+pub(crate) async fn hold_up(w: &OnCallWorld) -> TestResult<Transaction<'static, Postgres>> {
     let mut held_up = w.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(17871)")
         .execute(&mut *held_up)

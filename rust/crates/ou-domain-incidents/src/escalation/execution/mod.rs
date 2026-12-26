@@ -24,7 +24,7 @@ struct AdvanceOptions<'a> {
     immediate: bool,
     /// The place it moves on from. One that has moved on or ended meanwhile is left as it is.
     only_from: Option<&'a RunPlace>,
-    /// The level it is on, none of whose pages was delivered.
+    /// The level it is on, when nobody is left there whom a page of it can reach.
     not_delivered: Option<&'a NotDeliveredLevel>,
     /// The level it is on paged nobody.
     from_empty_level: bool,
@@ -783,11 +783,13 @@ impl EscalationEngine {
     /// the run is on - never a test page's - and only when a later level is left in this pass,
     /// so the policy never starts again, or ends, sooner than it would have. The level says so
     /// in its line. Past later levels that page nobody, the run waits until the level's own
-    /// wait would have run out.
+    /// wait would have run out. `cache` keeps the markers of what it is doing; none, and the
+    /// engine's own does.
     pub async fn advance_from_undelivered(
         &self,
         execution_log_id: &str,
         level: &NotDeliveredLevel,
+        cache: Option<&dyn CacheBackend>,
     ) -> Result<AdvanceOutcome, DomainError> {
         timing::run_as_scheduled_send(
             ScheduledSendMoment {
@@ -798,7 +800,9 @@ impl EscalationEngine {
                 execution_log_id,
                 AdvanceOptions {
                     immediate: true,
+                    only_from: Some(&level.place),
                     not_delivered: Some(level),
+                    cache,
                     ..AdvanceOptions::default()
                 },
             ),

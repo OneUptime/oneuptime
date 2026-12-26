@@ -1267,16 +1267,17 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let ignored = w
         .state
         .escalation_engine
-        .advance_from_undelivered(&run.id, &undelivered(RULE_1))
+        .advance_from_undelivered(&run.id, &undelivered(&run), None)
         .await?;
     assert!(!ignored.claimed);
     assert_eq!(ignored.executed_rule_id.as_deref(), Some(RULE_2));
     assert_eq!(w.dispatcher.sent().len(), 2);
     // The level it is on: the next level is paged at once.
+    let on_level_2 = w.run(&run.id).await?;
     let moved = w
         .state
         .escalation_engine
-        .advance_from_undelivered(&run.id, &undelivered(RULE_2))
+        .advance_from_undelivered(&run.id, &undelivered(&on_level_2), None)
         .await?;
     assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_3));
 
@@ -1289,13 +1290,11 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{sent}");
+    let test_page = w.run(sent["executionLogId"].as_str().ok_or("run")?).await?;
     let test = w
         .state
         .escalation_engine
-        .advance_from_undelivered(
-            sent["executionLogId"].as_str().ok_or("run")?,
-            &undelivered(RULE_1),
-        )
+        .advance_from_undelivered(&test_page.id, &undelivered(&test_page), None)
         .await?;
     assert!(!test.claimed);
     assert_eq!(test.executed_rule_id.as_deref(), Some(RULE_1));

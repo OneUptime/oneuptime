@@ -2,17 +2,18 @@
 //! `Utils/OnCall/OnCallUndeliveredLevel.ts` and `Types/OnCallDutyPolicy/
 //! OnCallUndeliveredLevel.ts`, #12945).
 //!
-//! A level waits its "Escalate after" for the people it paged to acknowledge. When a text is
-//! reported undelivered, a call failed or an email bounced, and no page of the level can reach
-//! anybody any more, there is nobody to wait for: the run moves on to its next level, and the
-//! level says so in its line.
+//! A level waits its "Escalate after" for the people it paged to acknowledge. When none of its
+//! pages can reach anybody any more - each message was refused as it was sent, waits for its next
+//! try, or was reported undelivered - there is nobody to wait for: the run moves on to its next
+//! level, and the level says so in its line.
 //!
 //! Only on what is certain, since paging is what wakes somebody up:
 //!
 //! - every person's page at the level is done (Completed, or ended in Error) and was not
 //!   answered; every notification of those pages ended undelivered, at least one of them, or
 //!   did not go out yet and waits for its next try - never the stuck check's verdict, which a
-//!   send that finishes late writes over;
+//!   send that finishes late writes over. Whoever escalated their page has left the level to the
+//!   others, and counts neither way;
 //! - the level reached somebody as it paged: one that did not moved on at once already;
 //! - the run is still on that level, in the same pass, has finished paging it, and its wait
 //!   has not run out;
@@ -20,11 +21,14 @@
 //!   starts again, or ends, sooner;
 //! - nobody has the record: it is neither acknowledged, nor resolved, nor gone.
 //!
-//! Anything that cannot be read leaves the run to wait out its level. Looking again is safe to
-//! repeat: the move is claimed, so it is made once.
+//! Whoever writes that a message did not go out looks at its level right after
+//! ([`UndeliveredLevels`]). The job that moves runs on looks every minute at what they missed
+//! ([`undelivered_level_of`]). Looking again is safe to repeat: the move is claimed, so it is made
+//! once.
 
 use crate::escalation::{
-    EscalationEngine, LevelWait, NotDeliveredLevel, PAGING_LEVEL_MESSAGE_START,
+    EscalationEngine, LevelWait, NotDeliveredLevel, RunPlace, NOBODY_LATER_PAGED_MESSAGE,
+    PAGING_LEVEL_MESSAGE_START,
 };
 use crate::live_notifications::waits_for_its_next_try;
 use crate::policy_runs::execute_pending::{
@@ -35,14 +39,24 @@ use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::state::{DomainError, NotificationDispatcher, OnCallStore, SystemClock};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_runtime::job_places::WaitsOutside;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 /// How long before a level's start, by the run's clock, one of its pages may have been written
 /// by the database's (`ON_CALL_LEVEL_START_SLACK_MS`).
 const LEVEL_START_SLACK: Duration = Duration::seconds(30);
+
+/// The waits between looks at a level that is still being paged: a message can be refused before
+/// its level has paged everybody, and only then is it known whether anybody is left to reach.
+const WAITS_WHILE_PAGED: [StdDuration; 3] = [
+    StdDuration::from_secs(1),
+    StdDuration::from_secs(3),
+    StdDuration::from_secs(6),
+];
 
 /// The most rows one read takes; more cannot say that nothing arrived.
 const READ_LIMIT: i64 = 10_000;
@@ -91,6 +105,17 @@ struct LevelPage {
 }
 
 impl LevelPage {
+    /// Whether whoever pages the person is at it: what it sent is not all it sends.
+    fn is_starting(&self) -> bool {
+        matches!(self.status.as_str(), "Scheduled" | "Started")
+    }
+
+    /// Whether its person escalated it: they do not wait for it any more, and nobody waits for
+    /// them.
+    fn is_escalated(&self) -> bool {
+        self.status == "Passed On"
+    }
+
     /// Whether the page has sent all it is going to, and nobody answered it.
     fn is_done(&self) -> bool {
         !self.is_acknowledged && matches!(self.status.as_str(), "Completed" | "Error")
@@ -108,25 +133,29 @@ impl LevelPage {
 }
 
 /// Whether no page of a level can reach anybody any more, one was reported undelivered, and the
-/// level reached somebody as it paged (`isOnCallLevelNotDelivered`).
+/// level reached somebody as it paged (`isOnCallLevelNotDelivered`). Whoever escalated is not
+/// waited for.
 fn is_level_not_delivered(pages: &[LevelPage]) -> bool {
-    let any_reported = pages
-        .iter()
+    let waited_for = || pages.iter().filter(|page| !page.is_escalated());
+    let any_reported = waited_for()
         .flat_map(|page| &page.notifications)
         .any(Notification::is_not_delivered);
     let reached_somebody = pages
         .iter()
         .filter_map(|page| page.line_status.as_deref())
         .any(|line| !line.is_empty() && line != "Skipped" && line != "Error");
-    pages.iter().all(LevelPage::is_not_delivered) && any_reported && reached_somebody
+    waited_for().all(LevelPage::is_not_delivered) && any_reported && reached_somebody
 }
 
-/// A level one of whose pages changed: its run, and when the newest page read of it was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PagedLevel {
-    run_id: Uuid,
-    rule_id: Uuid,
-    paged_at: DateTime<Utc>,
+/// What a look at the level a run is on found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Look {
+    /// The run waits: a page of the level may still reach somebody, or the run is not to move on.
+    Waits,
+    /// Somebody is paging the level, or moves the run on: it is to be looked at again.
+    IsPaged,
+    /// Nobody is left there whom a page can reach.
+    NotDelivered(NotDeliveredLevel),
 }
 
 /// What looks at an on-call run's level again when one of its pages may have stopped being able
@@ -163,236 +192,211 @@ impl UndeliveredLevels {
         }
     }
 
-    /// Looks again at the levels of these people's pages (`UserOnCallLog`) and moves on each
-    /// run none of whose level's pages was delivered (`OnCallUndeliveredLevel.check`). Returns
-    /// how many it moved. Never fails: what cannot be read leaves its run as it is.
-    pub async fn check(&self, page_ids: &[Uuid], now: DateTime<Utc>) -> u64 {
-        let levels = match self.levels_of(page_ids).await {
-            Ok(levels) => levels,
+    /// Looks again at the levels of these people's pages (`UserOnCallLog`), of those that have
+    /// sent all they are going to and were not answered, and moves on each run none of whose
+    /// level's pages was delivered (`OnCallUndeliveredLevel.check`). Never fails: what cannot be
+    /// read leaves its run to the job that moves runs on.
+    pub async fn check(&self, page_ids: &[Uuid]) {
+        let runs: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "onCallDutyPolicyExecutionLogId" FROM "UserOnCallLog"
+               WHERE "_id" = ANY($1) AND "status" IN ('Completed', 'Error')
+                 AND "acknowledgedAt" IS NULL AND "deletedAt" IS NULL
+                 AND "onCallDutyPolicyExecutionLogId" IS NOT NULL
+                 AND "onCallDutyPolicyEscalationRuleId" IS NOT NULL"#,
+        )
+        .bind(page_ids)
+        .fetch_all(&self.pool)
+        .await;
+        match runs {
+            Ok(runs) => self.check_runs(runs).await,
             Err(err) => {
-                tracing::error!(error = %err, "Could not read the on-call pages whose levels were to be looked at again; their runs wait out their levels");
-                return 0;
+                tracing::error!(error = %err, "Could not read the runs of on-call pages that were not delivered; the job that moves runs on looks at them");
             }
-        };
-        let mut moved = 0;
-        for level in levels {
-            match self.check_level(level, now).await {
-                Ok(true) => moved += 1,
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::error!(run_id = %level.run_id, rule_id = %level.rule_id, error = %err, "Could not look at whether the pages of an on-call level were delivered; its run waits out the level");
+        }
+    }
+
+    /// Looks at the level each of these runs is on, and moves on those with nobody left there
+    /// whom a page can reach. Again a little later while the level is still being paged.
+    pub(crate) async fn check_runs(&self, mut runs: Vec<Uuid>) {
+        let mut waits = WAITS_WHILE_PAGED.into_iter();
+        loop {
+            let mut still_paged = Vec::new();
+            for run_id in runs {
+                match self.check_run(run_id).await {
+                    Ok(is_paged) => still_paged.extend(is_paged.then_some(run_id)),
+                    Err(err) => {
+                        tracing::error!(%run_id, error = %err, "Could not look at whether the pages of an on-call level were delivered; the job that moves runs on looks again");
+                    }
                 }
             }
-        }
-        moved
-    }
-
-    /// The levels of those of `page_ids` that can reach their person no more, once each, with
-    /// the newest of the pages read on it (`readPagesNotDelivered`).
-    async fn levels_of(&self, page_ids: &[Uuid]) -> Result<Vec<PagedLevel>, sqlx::Error> {
-        type PageRow = (Uuid, Uuid, Uuid, DateTime<Utc>, String, bool);
-        let mut pages: Vec<PageRow> = sqlx::query_as(
-            r#"SELECT "_id", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyEscalationRuleId",
-                      "createdAt", COALESCE("status", ''), "acknowledgedAt" IS NOT NULL
-               FROM "UserOnCallLog"
-               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
-                 AND "onCallDutyPolicyExecutionLogId" IS NOT NULL
-                 AND "onCallDutyPolicyEscalationRuleId" IS NOT NULL
-               ORDER BY "createdAt" DESC"#,
-        )
-        .bind(page_ids)
-        .fetch_all(&self.pool)
-        .await?;
-        let as_page = |(_, _, _, _, status, is_acknowledged): &PageRow| LevelPage {
-            status: status.clone(),
-            is_acknowledged: *is_acknowledged,
-            ..LevelPage::default()
-        };
-        // Done and not answered, before its notifications are read.
-        pages.retain(|page| as_page(page).is_done());
-        let ids: Vec<Uuid> = pages.iter().map(|page| page.0).collect();
-        let Some(mut notifications) = self.notifications_of(&ids).await? else {
-            return Ok(Vec::new());
-        };
-        let mut levels: Vec<PagedLevel> = Vec::new();
-        for page in &pages {
-            let (id, run_id, rule_id, paged_at, ..) = *page;
-            let level_page = LevelPage {
-                notifications: notifications.remove(&id).unwrap_or_default(),
-                ..as_page(page)
-            };
-            let is_known = levels
-                .iter()
-                .any(|level| level.run_id == run_id && level.rule_id == rule_id);
-            if level_page.is_not_delivered() && !is_known {
-                levels.push(PagedLevel {
-                    run_id,
-                    rule_id,
-                    paged_at,
-                });
+            match waits.next().filter(|_| !still_paged.is_empty()) {
+                Some(wait) => tokio::time::sleep(wait).outside().await,
+                None => return,
             }
+            runs = still_paged;
         }
-        Ok(levels)
     }
 
-    /// The notifications of these pages, by page; `None` when not all of them could be read: one
-    /// not read may be one that arrived (`readNotificationsOf`).
-    async fn notifications_of(
-        &self,
-        page_ids: &[Uuid],
-    ) -> Result<Option<HashMap<Uuid, Vec<Notification>>>, sqlx::Error> {
-        if page_ids.is_empty() {
-            return Ok(Some(HashMap::new()));
-        }
-        let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "userNotificationLogId", COALESCE("status", ''), "statusMessage"
-               FROM "UserOnCallLogTimeline"
-               WHERE "userNotificationLogId" = ANY($1) AND "deletedAt" IS NULL
-               LIMIT $2"#,
-        )
-        .bind(page_ids)
-        .bind(READ_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-        if is_past_limit(rows.len()) {
-            return Ok(None);
-        }
-        let mut by_page: HashMap<Uuid, Vec<Notification>> = HashMap::new();
-        for (page, status, status_message) in rows {
-            by_page.entry(page).or_default().push(Notification {
-                status,
-                status_message,
-            });
-        }
-        Ok(Some(by_page))
-    }
-
-    /// The pages of the level the run is on, in this pass: every person's written since it
-    /// started (`readLevelPages`). Empty when there are none, or not all could be read.
-    async fn pages_since(
-        &self,
-        level: PagedLevel,
-        since: DateTime<Utc>,
-    ) -> Result<Vec<LevelPage>, sqlx::Error> {
-        let rows: Vec<(Uuid, String, bool, Option<String>)> = sqlx::query_as(
-            r#"SELECT p."_id", COALESCE(p."status", ''), p."acknowledgedAt" IS NOT NULL, l."status"
-               FROM "UserOnCallLog" p
-               LEFT JOIN "OnCallDutyPolicyExecutionLogTimeline" l
-                 ON l."_id" = p."onCallDutyPolicyExecutionLogTimelineId" AND l."deletedAt" IS NULL
-               WHERE p."onCallDutyPolicyExecutionLogId" = $1
-                 AND p."onCallDutyPolicyEscalationRuleId" = $2
-                 AND p."createdAt" >= $3 AND p."deletedAt" IS NULL
-               LIMIT $4"#,
-        )
-        .bind(level.run_id)
-        .bind(level.rule_id)
-        .bind(since)
-        .bind(READ_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-        if is_past_limit(rows.len()) {
-            return Ok(Vec::new());
-        }
-        let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
-        let Some(mut notifications) = self.notifications_of(&ids).await? else {
-            return Ok(Vec::new());
-        };
-        Ok(rows
-            .into_iter()
-            .map(|(id, status, is_acknowledged, line_status)| LevelPage {
-                status,
-                is_acknowledged,
-                line_status,
-                notifications: notifications.remove(&id).unwrap_or_default(),
-            })
-            .collect())
-    }
-
-    /// One run, at the level of one of its pages: moved on at once when every page of that level
-    /// was reported undelivered and all else holds (`checkLevel`). Whether it was.
-    async fn check_level(
-        &self,
-        level: PagedLevel,
-        now: DateTime<Utc>,
-    ) -> Result<bool, DomainError> {
-        let Some(run) = read_run(&self.pool, level.run_id).await? else {
+    /// Whether the level the run is on is still being paged. Moves the run on when nobody is
+    /// left there whom a page can reach.
+    async fn check_run(&self, run_id: Uuid) -> Result<bool, DomainError> {
+        let Some(run) = read_run(&self.pool, run_id).await? else {
             return Ok(false);
         };
-        let Some((since, wait_ends_at)) = level_wait(&run, level, now) else {
-            return Ok(false);
+        let level = match look_at_level(&self.pool, self.cache.as_ref(), &run, Utc::now()).await? {
+            Look::Waits => return Ok(false),
+            Look::IsPaged => return Ok(true),
+            Look::NotDelivered(level) => level,
         };
-        let pages = self
-            .pages_since(level, since)
-            .await
-            .map_err(|err| DomainError::ServiceUnavailable(err.to_string()))?;
-        if !is_level_not_delivered(&pages) {
-            return Ok(false);
-        }
-        let run_id = level.run_id.to_string();
-        if level_in_flight(self.cache.as_ref(), &run_id)
-            .await
-            .is_some()
-            || move_on_in_flight(self.cache.as_ref(), &run_id)
-                .await
-                .is_some()
-        {
-            return Ok(false);
-        }
-        // Somebody has the record, or it is gone: the run stops at its next tick. Read last.
-        let Some((kind, record_id)) = run.record else {
-            return Ok(false);
-        };
-        let record =
-            read_record_lifecycle_state(&self.pool, run.project_id, kind, record_id).await?;
-        if record != RecordLifecycleState::Open {
-            return Ok(false);
-        }
-        let outcome = self
+        let moved = self
             .engine
-            .advance_from_undelivered(
-                &run_id,
-                &NotDeliveredLevel {
-                    rule_id: level.rule_id.to_string(),
-                    wait_ends_at,
-                },
-            )
+            .advance_from_undelivered(&run_id.to_string(), &level, None)
             .await?;
-        if !outcome.claimed {
-            return Ok(false);
+        if moved.claimed {
+            tracing::info!(%run_id, "No page of an on-call level was delivered; its run moved on at once");
+            refresh_in_background(&self.pool, &self.run_messages, run_id);
         }
-        tracing::info!(%run_id, rule_id = %level.rule_id, "No page of an on-call level was delivered; its run moved on at once");
-        refresh_in_background(&self.pool, &self.run_messages, level.run_id);
-        Ok(true)
+        Ok(false)
     }
 }
 
-fn is_past_limit(read: usize) -> bool {
-    i64::try_from(read).unwrap_or(i64::MAX) >= READ_LIMIT
+/// The level `run` is on, when nobody is left there whom a page can reach: for the job that moves
+/// runs on, which asks about each run that waits. None also when that cannot be read.
+pub(crate) async fn undelivered_level_of(
+    pool: &PgPool,
+    cache: &dyn CacheBackend,
+    run: &PendingRunRow,
+    now: DateTime<Utc>,
+) -> Option<NotDeliveredLevel> {
+    match look_at_level(pool, cache, run, now).await {
+        Ok(Look::NotDelivered(level)) => Some(level),
+        Ok(Look::Waits | Look::IsPaged) => None,
+        Err(err) => {
+            tracing::error!(run_id = %run.id, error = %err, "Could not look at whether the pages of an on-call level were delivered; its run goes on waiting");
+            None
+        }
+    }
 }
 
-/// When the pages of the level the run is on were written from - its start, less the clocks'
-/// slack - and when its wait runs out; `None` for a run that does not move on when its level's
-/// pages are not delivered (`movesOnWhenNotDelivered`), for a page of another level or an
-/// earlier pass, and once the wait ran out (`getLevelPagesSince`).
-fn level_wait(
+/// Looks at the level `run` is on (`checkLevel`).
+async fn look_at_level(
+    pool: &PgPool,
+    cache: &dyn CacheBackend,
     run: &PendingRunRow,
-    level: PagedLevel,
     now: DateTime<Utc>,
-) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+) -> Result<Look, DomainError> {
+    let Some((rule_id, started_at)) = level_waited_for(run, now) else {
+        return Ok(Look::Waits);
+    };
+    if run.status_message.starts_with(PAGING_LEVEL_MESSAGE_START) {
+        return Ok(Look::IsPaged);
+    }
+    let pages = pages_since(pool, run.id, rule_id, started_at - LEVEL_START_SLACK)
+        .await
+        .map_err(|err| DomainError::ServiceUnavailable(err.to_string()))?;
+    if pages.iter().any(LevelPage::is_starting) {
+        return Ok(Look::IsPaged);
+    }
+    if !is_level_not_delivered(&pages) {
+        return Ok(Look::Waits);
+    }
+    let run_id = run.id.to_string();
+    if level_in_flight(cache, &run_id).await.is_some()
+        || move_on_in_flight(cache, &run_id).await.is_some()
+    {
+        return Ok(Look::IsPaged);
+    }
+    // Somebody has the record, or it is gone: the run stops at its next tick. Read last.
+    let Some((kind, record_id)) = run.record else {
+        return Ok(Look::Waits);
+    };
+    let record = read_record_lifecycle_state(pool, run.project_id, kind, record_id).await?;
+    if record != RecordLifecycleState::Open {
+        return Ok(Look::Waits);
+    }
+    Ok(Look::NotDelivered(NotDeliveredLevel {
+        place: RunPlace::taken((run.last_executed_rule_id, run.last_rule_executed_at)),
+        is_escalated: pages.iter().any(LevelPage::is_escalated),
+    }))
+}
+
+/// The level that `run` waits on, and since when: none for a run that does not move on when its
+/// level's pages are not delivered (`movesOnWhenNotDelivered`), for one that has moved on from
+/// there already and found nobody at a later level, and once the wait ran out.
+fn level_waited_for(run: &PendingRunRow, now: DateTime<Utc>) -> Option<(Uuid, DateTime<Utc>)> {
     let pages_a_policy = run.on_call_duty_policy_id.is_some()
         && !run.is_test_page
         && !run.is_observer_page
         && run.page_again_number == 0;
     let is_paging = run.status == "Executing"
         && !run.is_acknowledged
-        && !run.status_message.starts_with(PAGING_LEVEL_MESSAGE_START);
-    if !pages_a_policy || !is_paging || run.last_executed_rule_id != Some(level.rule_id) {
-        return None;
+        && run.status_message != NOBODY_LATER_PAGED_MESSAGE;
+    let level = run.last_executed_rule_id.zip(run.last_rule_executed_at);
+    level.filter(|(_, started_at)| {
+        let wait = LevelWait::new(*started_at, run.execute_next_in_minutes);
+        pages_a_policy && is_paging && !wait.is_over_at(now)
+    })
+}
+
+/// The pages of the level `rule_id` of a run that were written `since`, in this pass: every
+/// person's (`readLevelPages`). Empty when there are none, or not all could be read: one not read
+/// may be one that arrived.
+async fn pages_since(
+    pool: &PgPool,
+    run_id: Uuid,
+    rule_id: Uuid,
+    since: DateTime<Utc>,
+) -> Result<Vec<LevelPage>, sqlx::Error> {
+    let rows: Vec<(Uuid, String, bool, Option<String>)> = sqlx::query_as(
+        r#"SELECT p."_id", COALESCE(p."status", ''), p."acknowledgedAt" IS NOT NULL, l."status"
+           FROM "UserOnCallLog" p
+           LEFT JOIN "OnCallDutyPolicyExecutionLogTimeline" l
+             ON l."_id" = p."onCallDutyPolicyExecutionLogTimelineId" AND l."deletedAt" IS NULL
+           WHERE p."onCallDutyPolicyExecutionLogId" = $1
+             AND p."onCallDutyPolicyEscalationRuleId" = $2
+             AND p."createdAt" >= $3 AND p."deletedAt" IS NULL
+           LIMIT $4"#,
+    )
+    .bind(run_id)
+    .bind(rule_id)
+    .bind(since)
+    .bind(READ_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+    let sent: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "userNotificationLogId", COALESCE("status", ''), "statusMessage"
+           FROM "UserOnCallLogTimeline"
+           WHERE "userNotificationLogId" = ANY($1) AND "deletedAt" IS NULL
+           LIMIT $2"#,
+    )
+    .bind(&ids)
+    .bind(READ_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    if is_past_limit(rows.len()) || is_past_limit(sent.len()) {
+        return Ok(Vec::new());
     }
-    let started_at = run.last_rule_executed_at?;
-    let since = started_at - LEVEL_START_SLACK;
-    let wait = LevelWait::new(started_at, run.execute_next_in_minutes);
-    (level.paged_at >= since && !wait.is_over_at(now)).then_some((since, wait.ends_at()))
+    let mut notifications: HashMap<Uuid, Vec<Notification>> = HashMap::new();
+    for (page, status, status_message) in sent {
+        notifications.entry(page).or_default().push(Notification {
+            status,
+            status_message,
+        });
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(id, status, is_acknowledged, line_status)| LevelPage {
+            status,
+            is_acknowledged,
+            line_status,
+            notifications: notifications.remove(&id).unwrap_or_default(),
+        })
+        .collect())
+}
+
+fn is_past_limit(read: usize) -> bool {
+    i64::try_from(read).unwrap_or(i64::MAX) >= READ_LIMIT
 }
 
 /// Where the app puts its [`UndeliveredLevels`] once it is built: the hooks that ask it are
@@ -415,7 +419,7 @@ impl UndeliveredLevelsRelay {
         };
         let levels = Arc::clone(levels);
         ou_runtime::requests::spawn(async move {
-            levels.check(&page_ids, Utc::now()).await;
+            levels.check(&page_ids).await;
         });
     }
 }
@@ -449,6 +453,15 @@ mod tests {
             text_and_call(),
             page("Error", "Error", vec![sent("Skipped", None)]),
         ]));
+        // Whoever escalated has left the level to the others.
+        let escalated = || {
+            page(
+                "Passed On",
+                "Passed On",
+                vec![sent("Sent", None), refused()],
+            )
+        };
+        assert!(is_level_not_delivered(&[text_and_call(), escalated()]));
         for may_reach in [
             page("Executing", "Notification Sent", vec![refused()]),
             page("Already Paged", "Already Paged", Vec::new()),
@@ -467,6 +480,8 @@ mod tests {
         ] {
             assert!(!is_level_not_delivered(&[text_and_call(), may_reach.clone()]), "{may_reach:?}");
         }
+        // Once everybody has escalated, the run moves on for that.
+        assert!(!is_level_not_delivered(&[escalated()]));
         // Nothing was reported, or nobody was reached as the level paged: it moved on already.
         assert!(!is_level_not_delivered(&[page(
             "Completed",

@@ -95,7 +95,7 @@ Et niveau, hvor ingen af tilkaldene blev leveret, springes også straks over. N�
 - et opkald, der ringede, men ikke blev besvaret: det nåede telefonen;
 - en person, hvis regler stadig har noget at sende, f.eks. et opkald efter 5 minutter eller en notifikation, der gentages, indtil den bliver bekræftet.
 
-Et tilkald, der sendes igen efter en fejl, er ikke fejlet, før dets sidste forsøg fejler. Politikkens sidste niveau venter altid sin ventetid ud, før politikken starter forfra eller stopper, så en telefon, der er slukket, ikke tilkaldes igen inden for et minut. Tilkaldene stopper som sædvanlig, så snart hændelsen eller advarslen er bekræftet eller løst.
+En besked, der ikke kan sendes, fordi udbyderen ikke svarer, tæller også som fejlet: politikken går videre, og OneUptime bliver ved med at forsøge at sende den, indtil tilkaldet er besvaret, dog højst i et døgn. Politikkens sidste niveau venter altid sin ventetid ud, før politikken starter forfra eller stopper, så en telefon, der er slukket, ikke tilkaldes igen inden for et minut. Tilkaldene stopper som sædvanlig, så snart hændelsen eller advarslen er bekræftet eller løst.
 
 For at gentage en politik skal du klikke på **Rediger** på kortet **Gentagelsespolitik**, vælge **Start forfra fra Level 1** og angive **Hvor mange gange mere?**.
 
