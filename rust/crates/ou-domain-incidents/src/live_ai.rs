@@ -6,6 +6,7 @@
 //! `ProjectLlm::execute_with_logging`, and queues
 //! `CodeFix` `"AIRun"` rows linked to `"IncidentPostmortemActionItem"` rows in PostgreSQL.
 
+use crate::call_transcripts::text::{utf16_len, MAX_TRANSCRIPT_LINES};
 use crate::draft_context::DraftContextReader;
 use crate::draft_prompts::{
     alert_note_messages, episode_postmortem_messages, incident_note_messages,
@@ -24,8 +25,8 @@ use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiLogStore, LlmProviderStore, ProjectAiStore};
 use ou_ai::usage::{project_daily_limit_message, AiUsage, AlreadyRead};
 use ou_ai::{
-    AiLogRequest, AiService, LLMMessage, ProjectLlm, AI_INCIDENT_CALL_SUMMARY_FEATURE,
-    INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    AiLogRequest, AiService, LLMMessage, ProjectLlm, RedactionOptions, ToolResultSerializer,
+    AI_INCIDENT_CALL_SUMMARY_FEATURE, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -55,8 +56,6 @@ pub const MAX_CALL_SUMMARY_CITATION_LENGTH: usize = 2_000;
 pub const MAX_CALL_SUMMARY_OWNER_LENGTH: usize = 120;
 /// Maximum characters per transcript part sent to the LLM (`CALL_SUMMARY_PART_CHARACTERS`).
 pub const CALL_SUMMARY_PART_CHARACTERS: usize = 80_000;
-/// Maximum transcript lines parsed (`MAX_VIDEO_CALL_TRANSCRIPT_LINES`).
-const MAX_TRANSCRIPT_LINES: usize = 10_000;
 
 /// System prompt for summarizing a call transcript part (`CallSummaryPrompt.CALL_SUMMARY_SYSTEM_PROMPT`).
 pub const CALL_SUMMARY_SYSTEM_PROMPT: &str = r#"You are OneUptime AI. You read the transcript of a call that responders held about an incident, and report what the call says about the incident.
@@ -180,6 +179,22 @@ pub struct CallSummaryRootCause {
     pub citations: Vec<CallSummaryCitation>,
 }
 
+impl CallSummaryRootCause {
+    /// No cause: the call does not name one.
+    fn not_enough_discussion() -> Self {
+        Self {
+            outcome: "NotEnoughDiscussion".to_string(),
+            summary: None,
+            basis: None,
+            citations: Vec::new(),
+        }
+    }
+
+    fn is_suggested(&self) -> bool {
+        self.outcome == "Suggested"
+    }
+}
+
 /// Version-1 structured call summary stored on `IncidentVideoCall.callSummary`
 /// (`packages/Common/Types/VideoCall/CallSummary.ts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,8 +250,8 @@ pub struct TranscriptPart<'a> {
     pub count: usize,
     /// 1-based line number of `lines[0]` in the full transcript.
     pub first_line_number: usize,
-    /// Lines belonging to this part.
-    pub lines: &'a [TranscriptLine],
+    /// Lines belonging to this part, as [`format_transcript_line`] writes them.
+    pub lines: &'a [String],
 }
 
 fn decode_caption_entities(text: &str) -> String {
@@ -495,29 +510,28 @@ pub fn parse_transcript_lines(raw: &str) -> Vec<TranscriptLine> {
     out
 }
 
-/// Formats one numbered transcript line for the prompt (`L12 [00:12:03] Priya Shah: words`).
+/// One numbered transcript line as a model is given it (`L12 [00:12:03] Priya Shah: words`),
+/// without the secrets and personal data in it. They are looked for in the whole line: the name
+/// before the colon may be what a value is called.
 pub fn format_transcript_line(line_number: usize, line: &TranscriptLine) -> String {
-    let mut out = format!("L{line_number}");
-    if let Some(ref time) = line.time {
-        out.push_str(" [");
-        out.push_str(time);
-        out.push(']');
+    let mut said = String::new();
+    if let Some(time) = &line.time {
+        said.push_str(&format!("[{time}] "));
     }
-    if let Some(ref speaker) = line.speaker {
-        out.push(' ');
-        out.push_str(speaker);
-        out.push(':');
+    if let Some(speaker) = &line.speaker {
+        said.push_str(&format!("{speaker}: "));
     }
-    out.push(' ');
-    out.push_str(&line.text);
-    out
+    said.push_str(&line.text);
+    let shown =
+        ToolResultSerializer::redact_and_omit_embedded_data(&said, RedactionOptions::default());
+    format!("L{line_number} {}", shown.text)
 }
 
-/// Splits transcript lines into bounded prompt parts without breaking inside a line.
-pub fn split_transcript_into_parts<'a>(
-    lines: &'a [TranscriptLine],
+/// Splits a transcript's formatted lines into bounded prompt parts without breaking inside a line.
+pub fn split_transcript_into_parts(
+    lines: &[String],
     max_part_chars: usize,
-) -> Vec<TranscriptPart<'a>> {
+) -> Vec<TranscriptPart<'_>> {
     if lines.is_empty() {
         return Vec::new();
     }
@@ -526,7 +540,7 @@ pub fn split_transcript_into_parts<'a>(
     let mut start_idx = 0usize;
     let mut cur_len = 0usize;
     for (idx, line) in lines.iter().enumerate() {
-        let len = format_transcript_line(idx + 1, line).len() + 1;
+        let len = utf16_len(line) + 1;
         if idx > start_idx && cur_len + len > limit {
             ranges.push((start_idx, idx));
             start_idx = idx;
@@ -570,7 +584,7 @@ fn parse_line_id(val: &Value) -> Option<usize> {
 fn read_citations_from_ids(
     raw_ids: Option<&Value>,
     all_lines: &[TranscriptLine],
-    allowed: &RangeInclusive<usize>,
+    allowed: &HashSet<usize>,
 ) -> Vec<CallSummaryCitation> {
     let Some(arr) = raw_ids.and_then(Value::as_array) else {
         return Vec::new();
@@ -637,15 +651,10 @@ fn parse_json_object_from_llm(
 fn read_root_cause_answer(
     val: Option<&Value>,
     all_lines: &[TranscriptLine],
-    allowed: &RangeInclusive<usize>,
+    allowed: &HashSet<usize>,
 ) -> CallSummaryRootCause {
     let Some(obj) = val.and_then(Value::as_object) else {
-        return CallSummaryRootCause {
-            outcome: "NotEnoughDiscussion".to_string(),
-            summary: None,
-            basis: None,
-            citations: Vec::new(),
-        };
+        return CallSummaryRootCause::not_enough_discussion();
     };
     let outcome_raw = obj
         .get("outcome")
@@ -656,12 +665,7 @@ fn read_root_cause_answer(
     let summary = clean_summary_text(obj.get("summary"), MAX_CALL_SUMMARY_ROOT_CAUSE_LENGTH);
     let citations = read_citations_from_ids(obj.get("lines"), all_lines, allowed);
     if outcome_raw != "suggested" || summary.is_empty() || citations.is_empty() {
-        return CallSummaryRootCause {
-            outcome: "NotEnoughDiscussion".to_string(),
-            summary: None,
-            basis: None,
-            citations: Vec::new(),
-        };
+        return CallSummaryRootCause::not_enough_discussion();
     }
     let basis_raw = obj
         .get("basis")
@@ -685,7 +689,7 @@ fn read_root_cause_answer(
 fn read_points_answer(
     val: Option<&Value>,
     all_lines: &[TranscriptLine],
-    allowed: &RangeInclusive<usize>,
+    allowed: &HashSet<usize>,
 ) -> Vec<(
     String,
     Vec<CallSummaryCitation>,
@@ -720,6 +724,7 @@ pub fn parse_call_summary_part_answer(
     allowed: RangeInclusive<usize>,
 ) -> Result<CallSummaryPartAnswer, DomainError> {
     let obj = parse_json_object_from_llm(content)?;
+    let allowed: HashSet<usize> = allowed.collect();
     let root_cause = read_root_cause_answer(obj.get("rootCause"), all_lines, &allowed);
     let findings = read_points_answer(obj.get("findings"), all_lines, &allowed)
         .into_iter()
@@ -775,6 +780,17 @@ pub fn parse_call_summary_part_answer(
     })
 }
 
+/// `points`, which are in the call's order, each text once whatever its case, and at most
+/// [`MAX_CALL_SUMMARY_POINTS`] of them (`joinPoints`).
+fn each_once<T>(points: Vec<T>, text: impl Fn(&T) -> &str) -> Vec<T> {
+    let mut seen = HashSet::new();
+    points
+        .into_iter()
+        .filter(|point| seen.insert(text(point).to_lowercase()))
+        .take(MAX_CALL_SUMMARY_POINTS)
+        .collect()
+}
+
 /// Converts a validated [`CallSummaryV1`] into the [`CallSummaryOutput`] persisted by the API.
 pub fn call_summary_v1_to_output(
     summary: &CallSummaryV1,
@@ -813,12 +829,7 @@ pub fn reference_call_summary(
             version: CALL_SUMMARY_VERSION,
             run_id,
             generated_at,
-            root_cause: CallSummaryRootCause {
-                outcome: "NotEnoughDiscussion".to_string(),
-                summary: None,
-                basis: None,
-                citations: Vec::new(),
-            },
+            root_cause: CallSummaryRootCause::not_enough_discussion(),
             findings: Vec::new(),
             steps_tried: Vec::new(),
             decisions: Vec::new(),
@@ -854,12 +865,7 @@ pub fn reference_call_summary(
             citations: vec![first_citation.clone()],
         }
     } else {
-        CallSummaryRootCause {
-            outcome: "NotEnoughDiscussion".to_string(),
-            summary: None,
-            basis: None,
-            citations: Vec::new(),
-        }
+        CallSummaryRootCause::not_enough_discussion()
     };
     let findings = vec![CallSummaryFinding {
         text: fit_chars(
@@ -1128,6 +1134,114 @@ impl LiveAiDraftProvider {
     }
 }
 
+/// A call whose transcript is read: what each request to the model about it is made of.
+struct CallReading<'a> {
+    llm: &'a dyn ProjectLlm,
+    project_id: Uuid,
+    incident_id: Option<Uuid>,
+    user_id: Option<Uuid>,
+    /// The incident and the call, as every request names them first.
+    about: String,
+    /// What was said, to quote from.
+    lines: &'a [TranscriptLine],
+    /// The same lines, as [`format_transcript_line`] writes them for the model.
+    written: &'a [String],
+}
+
+impl CallReading<'_> {
+    /// Asks the model with the time and the tries of its provider, as all work does that nobody
+    /// waits for.
+    async fn ask(&self, system: &str, question: &str) -> Result<String, DomainError> {
+        let messages = vec![
+            LLMMessage::system(system),
+            LLMMessage::user(format!("{}{question}", self.about)),
+        ];
+        let mut request =
+            AiLogRequest::new(self.project_id, AI_INCIDENT_CALL_SUMMARY_FEATURE, messages);
+        request.incident_id = self.incident_id;
+        request.user_id = self.user_id;
+        request.max_tokens = Some(CALL_SUMMARY_MAX_TOKENS);
+        request.temperature = Some(CALL_SUMMARY_TEMPERATURE);
+        request.store_content_previews = false;
+        let response = self
+            .llm
+            .execute_with_logging(request)
+            .await
+            .map_err(DomainError::from)?;
+        Ok(response.content)
+    }
+
+    async fn read_part(
+        &self,
+        part: &TranscriptPart<'_>,
+    ) -> Result<CallSummaryPartAnswer, DomainError> {
+        let (first, total) = (part.first_line_number, self.lines.len());
+        let last = first + part.lines.len() - 1;
+        let which = if part.count > 1 {
+            format!(
+                "Transcript lines L{first} to L{last} of {total} (part {} of {}).",
+                part.index + 1,
+                part.count
+            )
+        } else {
+            format!("Transcript, {total} lines.")
+        };
+        let question = format!(" {which}\n\n{}", part.lines.join("\n"));
+        let answer = self.ask(CALL_SUMMARY_SYSTEM_PROMPT, &question).await?;
+        parse_call_summary_part_answer(&answer, self.lines, first..=last)
+    }
+
+    /// The call's cause, of those that its parts named, each with the part's index
+    /// (`weighCauses`): the only one, or the one the model names when it compares several. Where
+    /// it names none, or its answer cannot be read, the last part's: later in a call is where
+    /// responders settle what they guessed before.
+    async fn weigh_causes(
+        &self,
+        causes: Vec<(usize, CallSummaryRootCause)>,
+    ) -> Result<CallSummaryRootCause, DomainError> {
+        let Some((_, latest)) = causes.last() else {
+            return Ok(CallSummaryRootCause::not_enough_discussion());
+        };
+        if causes.len() == 1 {
+            return Ok(latest.clone());
+        }
+        let mut question = String::new();
+        let mut cited = HashSet::new();
+        for (part, cause) in &causes {
+            let basis = if cause.basis.as_deref() == Some("StatedOnCall") {
+                "stated on the call"
+            } else {
+                "inferred"
+            };
+            let summary = cause.summary.as_deref().unwrap_or_default();
+            question.push_str(&format!(
+                "\n\nPart {} pointed at ({basis}): {summary}",
+                part + 1
+            ));
+            for citation in &cause.citations {
+                cited.insert(citation.line);
+                if let Some(line) = self.written.get(citation.line - 1) {
+                    question.push_str(&format!("\n{line}"));
+                }
+            }
+        }
+        let answer = self
+            .ask(CALL_SUMMARY_COMBINE_SYSTEM_PROMPT, &question)
+            .await?;
+        let weighed = parse_json_object_from_llm(&answer).map(|answer| {
+            let cause = answer
+                .get("rootCause")
+                .cloned()
+                .unwrap_or(Value::Object(answer));
+            read_root_cause_answer(Some(&cause), self.lines, &cited)
+        });
+        Ok(weighed
+            .ok()
+            .filter(CallSummaryRootCause::is_suggested)
+            .unwrap_or_else(|| latest.clone()))
+    }
+}
+
 fn parse_uuid_arg(raw: &str, label: &str) -> Result<Uuid, DomainError> {
     Uuid::parse_str(raw.trim()).map_err(|_| DomainError::BadData(format!("Invalid {label}.")))
 }
@@ -1205,12 +1319,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
                 version: CALL_SUMMARY_VERSION,
                 run_id,
                 generated_at,
-                root_cause: CallSummaryRootCause {
-                    outcome: "NotEnoughDiscussion".to_string(),
-                    summary: None,
-                    basis: None,
-                    citations: Vec::new(),
-                },
+                root_cause: CallSummaryRootCause::not_enough_discussion(),
                 findings: Vec::new(),
                 steps_tried: Vec::new(),
                 decisions: Vec::new(),
@@ -1224,185 +1333,56 @@ impl AiDraftProvider for LiveAiDraftProvider {
 
         let (incident_id, call_label, incident_desc) =
             self.lookup_call_context(project_uuid, call_id).await;
-        let parts = split_transcript_into_parts(&lines, CALL_SUMMARY_PART_CHARACTERS);
+        let written: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| format_transcript_line(index + 1, line))
+            .collect();
+        let call = CallReading {
+            llm: self.llm.as_ref(),
+            project_id: project_uuid,
+            incident_id,
+            user_id: user_id.and_then(|id| Uuid::parse_str(id).ok()),
+            about: if incident_desc.is_empty() {
+                format!("Call: {call_label}.")
+            } else {
+                format!("{incident_desc}\n\nCall: {call_label}.")
+            },
+            lines: &lines,
+            written: &written,
+        };
+        let parts = split_transcript_into_parts(&written, CALL_SUMMARY_PART_CHARACTERS);
         let parts_read = parts.len();
-        let total_lines = lines.len();
 
+        let mut causes: Vec<(usize, CallSummaryRootCause)> = Vec::new();
         let mut findings = Vec::new();
         let mut steps_tried = Vec::new();
         let mut decisions = Vec::new();
         let mut actions = Vec::new();
         let mut open_questions = Vec::new();
-        let mut cause_candidates: Vec<(usize, CallSummaryRootCause)> = Vec::new();
-
         for part in &parts {
-            let last_line_num = part.first_line_number + part.lines.len() - 1;
-            let where_text = if part.count > 1 {
-                format!(
-                    "Transcript lines L{} to L{} of {} (part {} of {}).",
-                    part.first_line_number,
-                    last_line_num,
-                    total_lines,
-                    part.index + 1,
-                    part.count
-                )
-            } else {
-                format!("Transcript, {total_lines} lines.")
-            };
-            let formatted_transcript: String = part
-                .lines
-                .iter()
-                .enumerate()
-                .map(|(i, line)| format_transcript_line(part.first_line_number + i, line))
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            let user_prompt = if incident_desc.is_empty() {
-                format!("Call: {call_label}. {where_text}\n\n{formatted_transcript}")
-            } else {
-                format!(
-                    "{incident_desc}\n\nCall: {call_label}. {where_text}\n\n{formatted_transcript}"
-                )
-            };
-            let messages = vec![
-                LLMMessage::system(CALL_SUMMARY_SYSTEM_PROMPT),
-                LLMMessage::user(user_prompt),
-            ];
-            let mut request =
-                AiLogRequest::new(project_uuid, AI_INCIDENT_CALL_SUMMARY_FEATURE, messages);
-            request.incident_id = incident_id;
-            request.user_id = user_id.and_then(|id| Uuid::parse_str(id).ok());
-            request.max_tokens = Some(CALL_SUMMARY_MAX_TOKENS);
-            request.temperature = Some(CALL_SUMMARY_TEMPERATURE);
-            request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
-            request.request_retries = Some(0);
-            request.store_content_previews = false;
-
-            let response = self
-                .llm
-                .execute_with_logging(request)
-                .await
-                .map_err(DomainError::from)?;
-            let parsed = parse_call_summary_part_answer(
-                &response.content,
-                &lines,
-                part.first_line_number..=last_line_num,
-            )?;
-            if parsed.root_cause.outcome == "Suggested" {
-                cause_candidates.push((part.index, parsed.root_cause));
+            let read = call.read_part(part).await?;
+            if read.root_cause.is_suggested() {
+                causes.push((part.index, read.root_cause));
             }
-            for item in parsed.findings {
-                if findings.len() < MAX_CALL_SUMMARY_POINTS {
-                    findings.push(item);
-                }
-            }
-            for item in parsed.steps_tried {
-                if steps_tried.len() < MAX_CALL_SUMMARY_POINTS {
-                    steps_tried.push(item);
-                }
-            }
-            for item in parsed.decisions {
-                if decisions.len() < MAX_CALL_SUMMARY_POINTS {
-                    decisions.push(item);
-                }
-            }
-            for item in parsed.actions {
-                if actions.len() < MAX_CALL_SUMMARY_POINTS {
-                    actions.push(item);
-                }
-            }
-            for item in parsed.open_questions {
-                if open_questions.len() < MAX_CALL_SUMMARY_POINTS {
-                    open_questions.push(item);
-                }
-            }
+            findings.extend(read.findings);
+            steps_tried.extend(read.steps_tried);
+            decisions.extend(read.decisions);
+            actions.extend(read.actions);
+            open_questions.extend(read.open_questions);
         }
-
-        let root_cause = match cause_candidates.len() {
-            0 => CallSummaryRootCause {
-                outcome: "NotEnoughDiscussion".to_string(),
-                summary: None,
-                basis: None,
-                citations: Vec::new(),
-            },
-            1 => cause_candidates
-                .into_iter()
-                .next()
-                .map(|(_, rc)| rc)
-                .unwrap_or(CallSummaryRootCause {
-                    outcome: "NotEnoughDiscussion".to_string(),
-                    summary: None,
-                    basis: None,
-                    citations: Vec::new(),
-                }),
-            _ => {
-                let mut described = Vec::with_capacity(cause_candidates.len());
-                for (part_idx, candidate) in &cause_candidates {
-                    let cited: String = candidate
-                        .citations
-                        .iter()
-                        .filter_map(|c| {
-                            lines
-                                .get(c.line.saturating_sub(1))
-                                .map(|l| format_transcript_line(c.line, l))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    described.push(format!(
-                        "Part {} pointed at ({}): {}\n{}",
-                        part_idx + 1,
-                        candidate.basis.as_deref().unwrap_or("Inferred"),
-                        candidate.summary.as_deref().unwrap_or_default(),
-                        cited
-                    ));
-                }
-                let combine_user = if incident_desc.is_empty() {
-                    format!("Call: {call_label}.\n\n{}", described.join("\n\n"))
-                } else {
-                    format!(
-                        "{incident_desc}\n\nCall: {call_label}.\n\n{}",
-                        described.join("\n\n")
-                    )
-                };
-                let combine_messages = vec![
-                    LLMMessage::system(CALL_SUMMARY_COMBINE_SYSTEM_PROMPT),
-                    LLMMessage::user(combine_user),
-                ];
-                let mut request = AiLogRequest::new(
-                    project_uuid,
-                    AI_INCIDENT_CALL_SUMMARY_FEATURE,
-                    combine_messages,
-                );
-                request.incident_id = incident_id;
-                request.user_id = user_id.and_then(|id| Uuid::parse_str(id).ok());
-                request.max_tokens = Some(CALL_SUMMARY_MAX_TOKENS);
-                request.temperature = Some(CALL_SUMMARY_TEMPERATURE);
-                request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
-                request.request_retries = Some(0);
-                request.store_content_previews = false;
-
-                let response = self
-                    .llm
-                    .execute_with_logging(request)
-                    .await
-                    .map_err(DomainError::from)?;
-                let obj = parse_json_object_from_llm(&response.content)?;
-                let root_val = obj.get("rootCause").cloned().unwrap_or(Value::Object(obj));
-                read_root_cause_answer(Some(&root_val), &lines, &(1..=total_lines))
-            }
-        };
 
         let v1 = CallSummaryV1 {
             version: CALL_SUMMARY_VERSION,
             run_id,
             generated_at,
-            root_cause,
-            findings,
-            steps_tried,
-            decisions,
-            actions,
-            open_questions,
-            lines_read: total_lines,
+            root_cause: call.weigh_causes(causes).await?,
+            findings: each_once(findings, |point| &point.text),
+            steps_tried: each_once(steps_tried, |point| &point.text),
+            decisions: each_once(decisions, |point| &point.text),
+            actions: each_once(actions, |point| &point.text),
+            open_questions: each_once(open_questions, |point| &point.text),
+            lines_read: lines.len(),
             parts_read,
         };
         call_summary_v1_to_output(&v1)
