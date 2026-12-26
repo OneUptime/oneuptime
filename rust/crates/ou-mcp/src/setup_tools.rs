@@ -509,12 +509,9 @@ pub fn setup_tool_descriptors() -> Vec<McpToolDescriptor> {
             name: tool.name.to_owned(),
             description: tool.description,
             input_schema: tool.input_schema,
-            annotations: ToolAnnotations {
-                title: tool.title.to_owned(),
-                read_only_hint: tool.read_only,
-                destructive_hint: !tool.read_only,
-                idempotent_hint: tool.read_only,
-                open_world_hint: tool.open_world,
+            annotations: match tool.read_only {
+                true => ToolAnnotations::reads(tool.title.to_owned()),
+                false => ToolAnnotations::writes(tool.title.to_owned(), false, tool.open_world),
             },
             access: if tool.read_only {
                 McpToolAccess::Read
@@ -671,7 +668,7 @@ mod tests {
                 assert!(!tool.is_mutating());
                 assert!(tool.annotations.read_only_hint);
                 assert!(!tool.annotations.destructive_hint);
-                assert!(tool.annotations.idempotent_hint);
+                assert!(!tool.annotations.idempotent_hint);
             } else {
                 assert_eq!(tool.access, McpToolAccess::Write, "{}", tool.name);
                 assert!(tool.is_mutating(), "{}", tool.name);
