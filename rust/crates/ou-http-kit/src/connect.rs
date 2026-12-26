@@ -34,12 +34,18 @@ const HTTP_CONNECT_TIME: Duration = Duration::from_secs(30);
 pub(crate) const HTTP_ADDRESS_TIME: Duration = Duration::from_secs(2);
 
 /// Connects to the first of a server's `addresses`, all with one port, that answers. When none
-/// does, the error is the one that says the most. The caller bounds the whole.
+/// does, the error is the one that says the most. The caller bounds the whole. What is written to
+/// the connection is sent at once: a small message does not wait until the server has confirmed
+/// the one before it, which can take 40 ms.
 pub async fn connect_to_one_of(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
-    connect_in_turn(addresses, None).await.map_err(|unreached| {
+    let connected = connect_in_turn(addresses, None).await;
+    let stream = connected.map_err(|unreached| {
         let no_address = || io::Error::new(io::ErrorKind::NotFound, "the name has no address");
         most_telling(unreached).map_or_else(no_address, |one| one.error)
-    })
+    })?;
+    // A connection that does not take the setting works without it.
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 /// The same, telling why of each address in the order they were tried, which is Node's. A caller
@@ -121,6 +127,8 @@ mod tests {
         let stream = connect_to_one_of(&[silent.address(), alive]).await?;
         assert_eq!(stream.peer_addr()?, alive);
         assert!(started.elapsed() >= HEAD_START, "{:?}", started.elapsed());
+        // What is written to it is sent at once.
+        assert!(stream.nodelay()?);
 
         // A single one is waited for as long as the caller does.
         let waited =

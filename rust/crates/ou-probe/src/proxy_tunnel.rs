@@ -320,12 +320,20 @@ impl Drop for PinnedTunnel {
 async fn serve(mut listener: TcpListener, gate: Arc<Gate>, closed: CancellationToken) {
     let mut relays = JoinSet::new();
     loop {
-        let (stream, _) = tokio::select! {
+        let stream = tokio::select! {
             () = closed.cancelled() => break,
-            accepted = Listener::accept(&mut listener) => accepted,
+            accepted = next_connection(&mut listener) => accepted,
         };
         relays.spawn(relay(stream, Arc::clone(&gate)));
     }
+}
+
+/// The next connection to `listener`. What is written to it is sent at once: the time of a check
+/// is measured through it.
+async fn next_connection(listener: &mut TcpListener) -> TcpStream {
+    let (stream, _) = Listener::accept(listener).await;
+    let _ = stream.set_nodelay(true);
+    stream
 }
 
 impl Gate {
@@ -751,6 +759,19 @@ pub(crate) mod tests {
         assert_eq!(read_head(&mut check).await?, NOT_ITS_KEY);
         closed.cancel();
         serving.await?;
+        Ok(())
+    }
+
+    /// A check's time is measured through the connection: a small message on it does not wait
+    /// until the one before it is confirmed.
+    #[tokio::test]
+    async fn what_passes_through_the_probe_s_own_proxy_is_sent_at_once() -> TestResult {
+        let mut listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let accepting = next_connection(&mut listener);
+        let (check, accepted) = tokio::join!(TcpStream::connect(address), accepting);
+        assert!(accepted.nodelay()?);
+        drop(check?);
         Ok(())
     }
 
