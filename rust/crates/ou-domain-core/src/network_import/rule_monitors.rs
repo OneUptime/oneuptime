@@ -115,7 +115,7 @@ async fn devices_it_reaches(
             let address = host_address(&host).to_string();
             let facts = DiscoveredHostFacts::of(&Value::Object(host));
             if let AutoImportHostEvaluation::Imported(_) =
-                evaluate_auto_import_host(&candidates, &facts)
+                evaluate_auto_import_host(project_id, &candidates, &facts)
             {
                 addresses.push(address);
             }

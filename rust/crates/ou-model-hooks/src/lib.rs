@@ -100,6 +100,7 @@ pub mod resource_feeds;
 pub mod resource_rules;
 pub mod rule_criteria;
 mod rule_criteria_hooks;
+pub mod rule_evaluation;
 pub mod rule_matching;
 pub mod rule_patterns;
 pub mod rum_application;

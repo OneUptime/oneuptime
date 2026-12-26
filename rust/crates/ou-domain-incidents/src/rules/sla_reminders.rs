@@ -93,6 +93,7 @@ async fn find_matching_sla_rule(
     )
     .await?;
 
+    let evaluation = RuleEvaluation::of("IncidentSlaRule", Some(subject.project_id));
     for row in rows {
         let id: Uuid = row
             .try_get("_id")
@@ -115,7 +116,7 @@ async fn find_matching_sla_rule(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(&filter, &subject) {
+        if evaluation.matches(|| matches_rule(&filter, &subject)) {
             return Ok(Some(LoadedSlaRule {
                 id,
                 name: row.try_get("name").unwrap_or_default(),
@@ -807,6 +808,7 @@ pub async fn find_matching_reminder_rule(
     };
     let labels = load_rule_join_sets(pool, label_join, rule_fk, "labelId", &rule_ids).await?;
 
+    let evaluation = RuleEvaluation::of(rule_table, Some(project_id));
     for row in rows {
         let id: Uuid = row
             .try_get("_id")
@@ -821,7 +823,7 @@ pub async fn find_matching_reminder_rule(
             label_ids: labels.get(&id).cloned().unwrap_or_default(),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(&filter, &subject) {
+        if evaluation.matches(|| matches_rule(&filter, &subject)) {
             return Ok(Some(MatchedReminderRule {
                 id,
                 interval_minutes: i64::from(interval),

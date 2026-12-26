@@ -29,7 +29,7 @@ pub use alert_incident::*;
 pub(crate) use conditions::{conditions_hold, AskedRecord, OWNERS_FIELD};
 pub use label_privacy::*;
 pub use owner_runbook::*;
-pub(crate) use patterns::{columns_match, texts_meet};
+pub(crate) use patterns::{all, any, columns_match, texts_meet};
 pub use sla_reminders::*;
 
 use crate::grouping::EpisodeGroupingKey;
@@ -49,6 +49,7 @@ use crate::state::{
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, RecordChange};
 use ou_model_hooks::resource_rules::{OwnerNotAdded, OwnersAdded};
+use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -246,13 +247,13 @@ impl RuleLocks {
 // ============================================================================
 
 /// Whether a rule matches the record: by its conditions when it has any, else by its columns. One
-/// that may match, as one of its patterns was stopped, does not ([`ask_rule`]).
+/// that may match, as one of its patterns gave no answer, does not ([`ask_rule`]).
 pub fn matches_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> bool {
     ask_rule(filter, subject) == Some(true)
 }
 
-/// [`matches_rule`], `None` for a rule that may match: one of its patterns was stopped before it
-/// gave an answer ([`patterns`]).
+/// [`matches_rule`], `None` for a rule that may match: one of its patterns gave no answer
+/// ([`patterns`]).
 fn ask_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Option<bool> {
     if let Some(criteria) = filter.criteria.as_ref().filter(|v| !v.is_null()) {
         return conditions_hold(criteria, &AskedRecord::from(subject));
@@ -339,7 +340,7 @@ fn matches_legacy_filter(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Op
         ])
     };
     let a_monitor_meets = if has_monitor_criteria {
-        patterns::any(subject.monitors.iter().map(monitor_meets))
+        any(subject.monitors.iter().map(monitor_meets))
     } else {
         Some(true)
     };
@@ -347,7 +348,7 @@ fn matches_legacy_filter(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Op
         (&subject.title, filter.title_pattern.as_deref()),
         (&subject.description, filter.description_pattern.as_deref()),
     ]);
-    patterns::all([a_monitor_meets, its_texts_match])
+    all([a_monitor_meets, its_texts_match])
 }
 
 /// The monitor type an alert grouping rule's `monitorType` column names, trimmed: `None` when it

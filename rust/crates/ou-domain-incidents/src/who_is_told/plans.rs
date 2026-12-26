@@ -3,7 +3,7 @@
 //! label engines), on the record a criteria would open, held in memory.
 
 use super::model::Rule;
-use super::record_rules::{matching_rules, DraftRecord, InheritSource, RecordRule};
+use super::record_rules::{ask_rule, previewed, DraftRecord, InheritSource, RecordRule};
 use crate::state::DomainError;
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 /// The privacy rules that make the record private, in the order they were read
 /// (`getPrivacyRulesThatApply(planRules(...))`): none when it is private already - its create
-/// asks no rule then - or none matches. A rule with a pattern that was stopped is not among them:
-/// the create counts it as matching, to be safe (`rules::label_privacy`).
+/// asks no rule then - or none matches. When none does, a rule whose pattern gave no answer counts
+/// as matching, as in the create (`rules::label_privacy`).
 pub fn privacy_rules_that_apply<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
@@ -21,7 +21,12 @@ pub fn privacy_rules_that_apply<'a>(
     if is_private {
         return Vec::new();
     }
-    matching_rules(rules, record)
+    let (matching, unchecked) = previewed(record.kind).part(rules, |rule| ask_rule(rule, record));
+    if matching.is_empty() {
+        unchecked
+    } else {
+        matching
+    }
 }
 
 /// One matched label rule, with the labels it brings (`LabelRulePlanEntry`).
@@ -218,5 +223,43 @@ mod tests {
         let applying = privacy_rules_that_apply(&every, &record, false);
         assert_eq!(applying.len(), 1);
         assert!(privacy_rules_that_apply(&every, &record, true).is_empty());
+    }
+
+    /// As in the create: nobody is told that a record is open which its author may have hidden.
+    #[test]
+    fn a_privacy_rule_without_an_answer_applies_when_none_matches() {
+        let monitor = RuleMonitor::default();
+        let long = format!("b{}", "a".repeat(6_000));
+        let record = DraftRecord {
+            kind: RecordKind::Incident,
+            title: "Down",
+            description: &long,
+            severity_id: "s",
+            label_ids: &[],
+            monitor: &monitor,
+            owner_ids: None,
+        };
+        let rule = |title: Option<&str>, description: Option<&str>| RecordRule {
+            id: title.unwrap_or("any title").to_string(),
+            columns: RuleColumns {
+                title_pattern: title.map(str::to_string),
+                description_pattern: description.map(str::to_string),
+                ..RuleColumns::default()
+            },
+            ..RecordRule::default()
+        };
+        // A pattern that takes longer on this text than a pattern may.
+        let slow = Some("b(?=a)(?:a?){900}");
+        let rules = [
+            rule(None, slow),
+            rule(Some("^up"), slow),
+            rule(Some("^down"), None),
+        ];
+        let applying = |rules: &[RecordRule]| -> Vec<String> {
+            let applying = privacy_rules_that_apply(rules, &record, false);
+            applying.into_iter().map(|rule| rule.id.clone()).collect()
+        };
+        assert_eq!(applying(&rules[..2]), ["any title"]);
+        assert_eq!(applying(&rules), ["^down"]);
     }
 }

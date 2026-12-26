@@ -9,7 +9,7 @@ workspace = true
 
 [features]
 # What the tests of other crates seed and read to see that a resource took its rules
-# (`resource_rules::testing`).
+# (`resource_rules::testing`), and rules whose time is over (`RuleEvaluation::without_time`).
 testing = []
 
 [dependencies]

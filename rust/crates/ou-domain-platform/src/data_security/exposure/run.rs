@@ -31,7 +31,7 @@ use crate::data_security::ai::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
 };
 use crate::data_security::ai::input::effective_sensitivity_of;
-use crate::data_security::ai::plan::{decide_work, Autonomy, RulesRead, Work};
+use crate::data_security::ai::plan::{decide_work, Autonomy, Skip, Work};
 use ou_ai::ProjectLlm;
 use ou_db_pg::DbError;
 use serde_json::Value;
@@ -308,13 +308,10 @@ pub async fn decide_ai(
     let plan = decide_work(
         true,
         true,
-        rules.as_ref().map(|rules| RulesRead {
-            rules_set_up: !rules.is_empty(),
-            matching: match_rules(rules, &facts),
-        }),
+        rules.and_then(|rules| match_rules(project_id, &rules, &facts)),
         Some(issue.severity),
     );
-    if rules.is_none() {
+    if plan.skip == Some(Skip::RulesUnreadable) {
         return Ok(Err(RunAiSkip::RulesUnreadable));
     }
     if plan.skip.is_some() {

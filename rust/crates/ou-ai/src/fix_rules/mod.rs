@@ -37,6 +37,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{off_reason_in, ProductKey};
 use ou_db_pg::server_service;
+use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -732,11 +733,14 @@ impl Subject<'_> {
 
         let rules = self.rules().await?;
         let checked = rules.len();
-        let mut matching = Vec::new();
+        let (mut matching, mut left_out) = (Vec::new(), Vec::new());
         if !rules.is_empty() {
+            let evaluation = RuleEvaluation::of("AutoRemediationRule", Some(self.project_id));
             for rule in rules {
-                if rule.matches(self.pool, self.entity, matched_on).await {
-                    matching.push(rule);
+                match rule.matches(&evaluation, self.pool, matched_on).await {
+                    Some(true) => matching.push(rule),
+                    Some(false) => {}
+                    None => left_out.push(rule),
                 }
             }
             if matching.is_empty() {
@@ -763,8 +767,11 @@ impl Subject<'_> {
             self.decided(entry(Reason::NoAiFixRuleMatched));
         }
         // Of several matching OneUptime AI rules, one that asks before fixing makes the others'
-        // fixes ask too (including cluster and resource rounds).
-        let asking_rule = ai_fix_rules.iter().find(|rule| !rule.is_unattended);
+        // fixes ask too (including cluster and resource rounds), and so does one that may match.
+        let asking_rule = matching
+            .iter()
+            .chain(&left_out)
+            .find(|rule| rule.fixes && rule.kind == FixKind::OneUptimeAi && !rule.is_unattended);
         lanes.another_rule_asks_first = asking_rule.is_some();
         let asking_rule = asking_rule.map(|rule| rule.name.as_str());
         let rounds_llm_provider_id = ai_fix_rules.iter().find_map(|rule| rule.llm_provider_id);
@@ -1342,19 +1349,21 @@ impl Rule {
         Ok((is_on && rule.fixes).then_some(rule))
     }
 
-    /// Whether the rule matches the record. A fix changes things, so conditions that cannot be
-    /// read match nothing.
-    pub(super) async fn matches(
+    /// Whether the rule matches the record; `None` when it may, as its patterns gave no answer. A
+    /// fix changes things, so conditions that cannot be read match nothing.
+    async fn matches(
         &self,
+        evaluation: &RuleEvaluation<'_>,
         pool: &PgPool,
-        entity: RuleEntity,
         subject: &RuleSubject,
-    ) -> bool {
-        match RuleConditions::load(pool, entity, self.id).await {
-            Ok(conditions) => conditions.is_some_and(|conditions| conditions.matches(subject)),
+    ) -> Option<bool> {
+        match RuleConditions::load(pool, subject.entity, self.id).await {
+            Ok(conditions) => evaluation.ask(|| {
+                answered(|| conditions.is_some_and(|conditions| conditions.matches(subject)))
+            }),
             Err(error) => {
                 tracing::error!(rule_id = %self.id, "AI: could not read what an AI rule matches on; it fixes nothing this time: {error}");
-                false
+                Some(false)
             }
         }
     }

@@ -17,8 +17,8 @@ use super::owners::actions::{ChangeMade, Maker};
 use super::owners::reader::{read_owner_store, OwnerStore};
 use super::owners::writes::holds_any_of;
 use super::plan::{
-    decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind,
-    RulesRead, Work, WorkDecision,
+    decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, Work,
+    WorkDecision,
 };
 use super::prompt::analysis_language_name;
 use super::proposals::{count_changes_without_asking_this_hour, propose, PlannedChange, Proposal};
@@ -1109,15 +1109,7 @@ async fn decide_judge(
         service_id: store.service_id,
     };
     let facts = read_rule_subject(pool, project_id, subject, category_of).await?;
-    let plan = decide_work(
-        true,
-        true,
-        Some(RulesRead {
-            rules_set_up: !rules.is_empty(),
-            matching: match_rules(rules, &facts),
-        }),
-        None,
-    );
+    let plan = decide_work(true, true, match_rules(project_id, rules, &facts), None);
     if plan.skip.is_some() {
         return Ok(None);
     }

@@ -29,8 +29,8 @@ use crate::data_security::ai::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
 };
 use crate::data_security::ai::plan::{
-    decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind,
-    RulesRead, Work, WorkDecision,
+    decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, Work,
+    WorkDecision,
 };
 use crate::data_security::ai::proposals::{propose, PlanOutcome, Proposal};
 use crate::data_security::checks::NO_OWNER;
@@ -260,15 +260,7 @@ pub async fn decide_for_store(
         category_of,
     )
     .await?;
-    let plan = decide_work(
-        true,
-        true,
-        Some(RulesRead {
-            rules_set_up: !rules.is_empty(),
-            matching: match_rules(rules, &facts),
-        }),
-        None,
-    );
+    let plan = decide_work(true, true, match_rules(project_id, rules, &facts), None);
     if plan.skip.is_some() {
         return Ok(None);
     }
