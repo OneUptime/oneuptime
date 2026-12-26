@@ -1237,7 +1237,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         is_global_probe: false,
         new_status: "disconnected",
     };
-    notify_probe_owners_on_status_change(&deps, &no_proj, now).await?;
+    notify_probe_owners_on_status_change(&deps, &no_proj, None, now).await?;
 
     let mut deps_billing = deps.clone();
     deps_billing.billing_enabled = true;
@@ -1251,9 +1251,9 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         is_global_probe: true,
         new_status: "disconnected",
     };
-    notify_probe_owners_on_status_change(&deps_billing, &global_probe, now).await?;
+    notify_probe_owners_on_status_change(&deps_billing, &global_probe, None, now).await?;
     // Non-billing with empty owners returns cleanly
-    notify_probe_owners_on_status_change(&deps, &global_probe, now).await?;
+    notify_probe_owners_on_status_change(&deps, &global_probe, None, now).await?;
 
     // Seed InstanceReceivingPeriod + InstanceIngestLossPeriod and verify read_probe_stale_cutoff reads both tables!
     crate::test_helpers::seed_row(

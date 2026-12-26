@@ -1199,20 +1199,28 @@ pub(crate) async fn find_steps_of_device(
             .bind(&monitor_ids)
             .fetch_all(pool)
             .await?;
-    let device_id = device_id.to_string();
     let mut found = Vec::new();
     for (monitor_id, steps) in monitors {
         let steps = steps.unwrap_or_default();
-        let steps = steps
-            .pointer("/value/monitorStepsInstanceArray")
-            .and_then(Value::as_array);
-        let of_device = steps.into_iter().flatten().filter(|step| {
-            let named = step.pointer("/value/networkDeviceMonitor/networkDeviceId");
-            stored_id(named).is_some_and(|named| named.eq_ignore_ascii_case(&device_id))
-        });
-        found.extend(of_device.map(|step| (monitor_id, stored_id(step.pointer("/value/id")))));
+        let of_device = steps_naming(&steps, device_id).into_iter();
+        found.extend(of_device.map(|step| (monitor_id, stored_id(step.get("id")))));
     }
     Ok(found)
+}
+
+/// Those of a monitor's `steps` that watch the device `device_id`.
+pub(crate) fn steps_naming(steps: &Value, device_id: Uuid) -> Vec<&Value> {
+    let device_id = device_id.to_string();
+    let steps = steps
+        .pointer("/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array);
+    let steps = steps.into_iter().flatten();
+    let steps = steps.filter_map(|step| step.get("value"));
+    let of_device = steps.filter(|step| {
+        let named = step.pointer("/networkDeviceMonitor/networkDeviceId");
+        stored_id(named).is_some_and(|named| named.eq_ignore_ascii_case(&device_id))
+    });
+    of_device.collect()
 }
 
 /// Finds active `Network Device` monitors watching `device_id` via `"MonitorNetworkDevice"`

@@ -120,7 +120,7 @@ pub trait DevicePollCapacitySource: Send + Sync {
 
 /// A count a fix says roughly: whole under a hundred, else to its two first
 /// digits (`ProbeDevicePollCapacityUtil.roughly`).
-fn roughly(value: f64) -> u64 {
+pub fn roughly(value: f64) -> u64 {
     if !value.is_finite() || value <= 0.0 {
         return 0;
     }
