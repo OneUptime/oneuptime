@@ -223,7 +223,7 @@ probes:
 
 有一個例外。使用 `REGISTER_PROBE_KEY` 自行註冊、且自身環境中有 `BILLING_ENABLED=true` 的探測器（也就是開放註冊的託管產品中的全域探測器，任何人都能註冊，所有專案共用全域探測器）即使開啟了開關也只存取公開網路，並會在啟動時記錄一則警告，說明它忽略了該開關。Docker Compose 和 Helm chart 隨附的探測器會自動取得執行個體的 `BILLING_ENABLED`；請也把它提供給你為這類執行個體執行的其他任何 `REGISTER_PROBE_KEY` 探測器。探測器沒有其他方法得知自己是全域探測器，因此在管理員儀表板中建立、並以 `PROBE_ID` 和 `PROBE_KEY` 執行的全域探測器，會像私有探測器一樣遵循開關：如果專案之間不應共用該探測器的網路，就不要在那裡開啟它。私有探測器在任何執行個體上都遵循開關。
 
-每個探測器在啟動時都會記錄其生效的私有網路政策：私有網路監測是開啟還是關閉，以及原因。被忽略的值，以及開關向所有專案開放的全域探測器，會在任何 `LOG_LEVEL` 下以警告形式記錄。例行的開啟或關閉日誌行，以及在 `privateNetworkMonitors` 下記錄同一決定的 "Probe environment" JSON，會在 `LOG_LEVEL=INFO`（Docker Compose 和 Helm chart 的預設值）下記錄。在這個預設值之前安裝的 Docker Compose 可能仍以 `LOG_LEVEL=ERROR` 執行，不會輸出它們：請設定 `LOG_LEVEL=INFO` 才能在那裡看到它們。如果你剛修改過的探測器上的監測器仍被拒絕，請先查看這份日誌。
+每個探測器在啟動時都會記錄其生效的私有網路政策：私有網路監測是開啟還是關閉，以及原因。被忽略的值，以及開關向所有專案開放的全域探測器，會在任何 `LOG_LEVEL` 下以警告形式記錄。例行的開啟或關閉日誌行，以及在 `allowPrivateNetworkMonitors` 下記錄同一決定的 `Settings of this probe` JSON，會在 `LOG_LEVEL=INFO`（Docker Compose 和 Helm chart 的預設值）下記錄。在這個預設值之前安裝的 Docker Compose 可能仍以 `LOG_LEVEL=ERROR` 執行，不會輸出它們：請設定 `LOG_LEVEL=INFO` 才能在那裡看到它們。如果你剛修改過的探測器上的監測器仍被拒絕，請先查看這份日誌。
 
 開啟開關**不會**開放回送、連結本機或雲端中繼資料端點。它們在每個探測器上都維持拒絕，這對執行於不屬於監測器作者之網路中的探測器最為重要。
 
