@@ -270,7 +270,7 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
     }
 
     /// Full plan change or subscription reactivation preserving paid seats, trial dates,
-    /// and replacing finished/canceled flat-fee or metered subscriptions (Node's
+    /// and replacing a flat-fee or metered subscription that is not charged any more (Node's
     /// `StripeBillingProvider.changePlan`).
     async fn change_plan_full(
         &self,

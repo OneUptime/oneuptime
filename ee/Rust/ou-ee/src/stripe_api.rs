@@ -97,6 +97,11 @@ impl StripeFailure {
                 || self.raw_type.as_deref() == Some("invalid_request_error"))
     }
 
+    /// Whether a subscription was not cancelled because it is gone already.
+    pub(crate) fn is_subscription_gone(&self) -> bool {
+        self.is_resource_missing() || says_subscription_is_gone(&self.message)
+    }
+
     /// Whether a page's `starting_after` is gone (Node's `isMissingListCursor`).
     pub(crate) fn is_missing_list_cursor(&self) -> bool {
         self.is_resource_missing() && matches!(self.param.as_deref(), None | Some("starting_after"))
@@ -488,6 +493,11 @@ pub(crate) fn id_of(value: &Value) -> Option<&str> {
         .as_str()
         .or_else(|| value["id"].as_str())
         .filter(|id| !id.is_empty())
+}
+
+/// Whether Stripe's words for a cancel it refused say that the subscription is gone already.
+pub(crate) fn says_subscription_is_gone(message: &str) -> bool {
+    message.contains("No such subscription") || message.contains("already been canceled")
 }
 
 /// A list answer's `data`.

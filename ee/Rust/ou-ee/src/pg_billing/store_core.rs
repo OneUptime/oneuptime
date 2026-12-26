@@ -937,7 +937,12 @@ impl PgBillingStore {
             None => None,
         };
         let metered_status = match metered_sub_id.as_deref().filter(|s| !s.is_empty()) {
-            Some(sub_id) => Some(provider.get_subscription_status(sub_id).await?),
+            Some(sub_id) => match provider.get_subscription_status(sub_id).await {
+                // Stripe does not have it any more, which says nothing of the project: when the
+                // plan's has ended, the renewal makes another in place of both.
+                Err(BillingError::StripeApi { status: 404, .. }) => None,
+                read => Some(read?),
+            },
             None => None,
         };
 

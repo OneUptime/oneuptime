@@ -1,7 +1,7 @@
 //! Stripe billing provider, raw-body constant-time HMAC-SHA256 webhook verification,
 //! metered usage reporting, retry ladders, billing HTTP routes, and worker job catalog (`#13753`).
 
-use crate::stripe_api::StripeApi;
+use crate::stripe_api::{says_subscription_is_gone, StripeApi};
 use async_trait::async_trait;
 use aws_lc_rs::hmac;
 use axum::http::StatusCode;
@@ -895,9 +895,7 @@ fn is_subscription_already_gone(status: u16, body_text: &str) -> bool {
     };
     let code = body["error"]["code"].as_str().unwrap_or_default();
     let msg = body["error"]["message"].as_str().unwrap_or_default();
-    (status == 404 && code == "resource_missing")
-        || msg.contains("No such subscription")
-        || msg.contains("already been canceled")
+    (status == 404 && code == "resource_missing") || says_subscription_is_gone(msg)
 }
 
 fn parse_subscription_json(val: serde_json::Value) -> BillingSubscription {
