@@ -15,11 +15,11 @@ use crate::scim::{
     read_scim_access_token, requested_user_active, revoke_previous_secret_response,
     rotate_secret_response, rotated_secret_columns, scim_error_response, scim_json_response,
     scim_resource_types_json, scim_schemas_json, scim_service_provider_config_json,
-    scim_unauthorized, sign_scim_access_token, token_client_credentials, token_response,
-    ScimBearerVerifyOutcome, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
-    ScimUserRecord, ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT,
-    NO_CONNECTION_TAKES_THEM, SCIM_MAX_BODY_BYTES, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA,
-    SERVER_ERROR,
+    scim_unauthorized, sign_scim_access_token, status_page_reader_address,
+    token_client_credentials, token_response, ScimBearerVerifyOutcome, ScimConnectionConfig,
+    ScimConnectionType, ScimFailure, ScimFilterTerm, ScimUserRecord, ACCESS_TOKEN_SECRET_ENDED,
+    BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM, SCIM_MAX_BODY_BYTES,
+    SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR,
 };
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
@@ -811,7 +811,7 @@ impl PgScimStore {
         );
         obj.insert(
             "emails".into(),
-            serde_json::json!([{ "value": view.email, "primary": true }]),
+            serde_json::json!([{ "value": view.email, "type": "work", "primary": true }]),
         );
         obj.insert("active".into(), Value::Bool(view.record.active));
         obj.insert(
@@ -922,25 +922,13 @@ impl PgScimStore {
             ));
         }
         let status_page_id = conn.status_page_id.unwrap_or_default();
-        let raw_email = body
-            .get("userName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                body.get("emails")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|e| e.get("value"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
+        let described = Value::Object(merge_scim_user_attributes(&Map::new(), body, true));
+        let address = status_page_reader_address(&described)
             .ok_or_else(|| ScimFailure::bad_request("Email is required for user creation"))?;
-        if !is_valid_email(raw_email) {
+        if !is_valid_email(address) {
             return Err(ScimFailure::bad_request("Email is not in valid format"));
         }
-        let email = raw_email.to_ascii_lowercase();
+        let email = address.to_ascii_lowercase();
         let reader: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT _id FROM "StatusPagePrivateUser"
                WHERE "projectId" = $1 AND "statusPageId" = $2 AND lower(email) = $3 AND "deletedAt" IS NULL
@@ -987,39 +975,30 @@ impl PgScimStore {
             user.record.active = false;
             return Ok(Self::render_user_view(base_url, &user));
         }
-        let merged = merge_scim_user_attributes(&Map::new(), body, is_put);
-        let raw_next_email = merged
-            .get("userName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                merged
-                    .get("emails")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|e| e.get("value"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-        if let Some(candidate) = raw_next_email {
-            if !is_valid_email(candidate) {
+        // Of a reader, only the address they sign in with is kept. A change of another one, such as
+        // the one at home, leaves it as it is.
+        let kept = Map::from_iter([(
+            "emails".to_string(),
+            json!([{ "value": user.email, "type": "work", "primary": true }]),
+        )]);
+        let described = Value::Object(merge_scim_user_attributes(&kept, body, is_put));
+        let address = status_page_reader_address(&described)
+            .filter(|address| !address.eq_ignore_ascii_case(&user.email));
+        if let Some(address) = address {
+            if !is_valid_email(address) {
                 return Err(ScimFailure::bad_request("Email is not in valid format"));
             }
-            let lowered = candidate.to_ascii_lowercase();
-            if lowered != user.email {
-                // With the hooks of every write of it: a link already mailed to the old address
-                // works no more, and the old address is told (`StatusPagePrivateUserService`).
-                let update = scim_email_update_by(user_id, &lowered);
-                self.service
-                    .update_by(table("StatusPagePrivateUser")?, update)
-                    .await
-                    .map_err(write_fail)?;
-            }
-            user.record.user_name = lowered.clone();
-            user.record.display_name = lowered.clone();
-            user.email = lowered;
+            let address = address.to_ascii_lowercase();
+            // With the hooks of every write of it: a link already mailed to the old address works
+            // no more, and the old address is told (`StatusPagePrivateUserService`).
+            let update = scim_email_update_by(user_id, &address);
+            self.service
+                .update_by(table("StatusPagePrivateUser")?, update)
+                .await
+                .map_err(write_fail)?;
+            user.record.user_name = address.clone();
+            user.record.display_name = address.clone();
+            user.email = address;
         }
         Ok(Self::render_user_view(base_url, &user))
     }
