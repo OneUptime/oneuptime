@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use axum::Router;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::{json, Value};
 
 use crate::common::{
-    inlined_statement, most_rows_read, ndjson, owner_headers, send_json, HeaderCallers,
-    MockClickHouse, TEST_SERVICE_ID, TEST_TENANT_ID, TIMED_OUT,
+    inlined_statement, most_rows_read, ndjson, owner_headers, send_json, telemetry_row,
+    HeaderCallers, MockClickHouse, TEST_SERVICE_ID, TEST_TENANT_ID, TIMED_OUT,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -189,6 +190,67 @@ async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
     assert_eq!(series["data"].as_array().map(Vec::len), Some(1_000));
     let warning = series["warnings"][0].as_str().unwrap_or_default();
     assert!(warning.contains("may not be complete"), "{series}");
+    Ok(())
+}
+
+/// What is measured of an incident is written again while it changes, so a list of it is made of
+/// all of it: the limits an operator set for reads do not hold for it (#19958).
+#[tokio::test]
+async fn the_lists_of_measurements_load_under_an_operators_limits() -> TestResult {
+    let tables = ["MetricItemV3", "MutableMetricItem"];
+    let (db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let metric = "oneuptime.incident.time-to-resolve";
+    let measured = Utc::now() - Duration::minutes(10);
+    let rows: Vec<Value> = ["high", "low", "medium"]
+        .map(|severity| {
+            let row = json!({
+                "name": metric, "metricPointType": "Gauge", "metricPointId": severity,
+                "primaryEntityId": TEST_TENANT_ID, "primaryEntityType": "Incident",
+                "value": 60, "version": 1, "isDeleted": false,
+                "attributes": { "incidentSeverity": severity },
+            });
+            telemetry_row(measured, row)
+        })
+        .into();
+    clickhouse
+        .insert_json_each_row_bytes("MutableMetricItem", ndjson(&rows).as_bytes())
+        .await?;
+
+    let mut config = ClickHouseConfig::new(db.server().base_url.clone());
+    config.database = db.database().to_string();
+    config.username = db.server().username.clone();
+    config.password = db.server().password.clone();
+    config.read_ceilings = vec![("max_rows_to_read", 1), ("max_bytes_to_read", 1)];
+    let limited = AnalyticsApiState::new(ClickHouseClient::new(config)?, Arc::new(HeaderCallers));
+    let router = analytics_router(Arc::new(limited));
+
+    let of_metric = json!({ "metricName": metric, "attributeKey": "incidentSeverity" });
+    for (list_of, key, expected) in [
+        ("attributes", "attributes", json!(["incidentSeverity"])),
+        (
+            "attribute-values",
+            "values",
+            json!(["high", "low", "medium"]),
+        ),
+    ] {
+        let path = format!("/telemetry/metrics/get-{list_of}");
+        let mut answer = list(&router, &path, Some(of_metric.clone())).await?;
+        if let Some(found) = answer[key].as_array_mut() {
+            found.sort_by_key(ToString::to_string);
+        }
+        assert_eq!(answer[key], expected, "{path}");
+    }
+    let now = Utc::now().timestamp();
+    for (label, values) in [("incidentSeverity", 3), ("__name__", 1)] {
+        let path = format!(
+            "/prometheus/api/v1/label/{label}/values?start={}&end={now}",
+            now - 3_600
+        );
+        let answer = list(&router, &path, None).await?;
+        let found = answer["data"].as_array().map(Vec::len);
+        assert_eq!(found, Some(values), "{path}: {answer}");
+        assert_eq!(answer["warnings"], Value::Null, "{path}");
+    }
     Ok(())
 }
 
