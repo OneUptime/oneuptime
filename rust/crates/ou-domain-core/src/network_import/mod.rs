@@ -7,8 +7,9 @@
 //! - [`hosts`], [`names`], [`details`] and [`vendor`] say what a host is and what device is
 //!   made of it, [`name_upgrades`] gives a device the better name a later scan finds;
 //! - `routes` answers the Dashboard's requests about all of them;
-//! - [`devices`] tells which device an address is, [`make`] makes what is missing, under the
-//!   locks of [`lock`].
+//! - [`devices`] tells which device an address is to a probe, as sites number their networks
+//!   alike, and `other_networks` takes off a device what the scans of others left on it;
+//!   [`make`] makes what is missing, under the locks of [`lock`].
 
 pub mod auto_import;
 pub mod details;
@@ -19,6 +20,7 @@ pub mod make;
 pub mod model;
 pub mod name_upgrades;
 pub mod names;
+mod other_networks;
 pub(crate) mod routes;
 pub mod runner;
 pub mod start;

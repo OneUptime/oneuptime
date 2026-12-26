@@ -10,11 +10,12 @@
 //! and [`MAX_MONITORS_PER_RUN`] monitors: a scan it did not finish is left for the next. When
 //! ten monitors in a row are refused alike and none was made, the rest are not tried.
 //!
-//! What a finished scan read about the devices at its addresses is recorded whether or not any
-//! rule imports: better names ([`super::name_upgrades`]) and discovered details.
+//! What a finished scan read about the devices its probe knows at its addresses is recorded
+//! whether or not any rule imports: better names ([`super::name_upgrades`]) and discovered
+//! details.
 
-use super::details::{address_findings, plan_details, DeviceAtAddress};
-use super::devices::{devices_at, ListedDevice, SeenDevice};
+use super::details::{address_findings, plan_details, AddressFindings, DeviceAtAddress};
+use super::devices::{devices_at, known_devices, ListedDevice, SeenDevice};
 use super::hosts::{
     device_of_scan_host, fallback_device_name, has_usable_address, host_address, DiscoveredHost,
     ImportScan, ScanDeviceOptions, SCAN_COLUMNS,
@@ -23,6 +24,7 @@ use super::make::{Actor, MadeMonitor, Maker};
 use super::model::read_polling_interval;
 use super::name_upgrades::improve_names;
 use super::names::cut;
+use super::other_networks;
 use crate::device_monitors::{
     find_duplicate, load_device_templates, monitors_of_device, DeviceMonitor, DeviceTemplate,
     NETWORK_DEVICE_MONITOR_TYPE,
@@ -322,28 +324,7 @@ impl AutoImporter<'_> {
         let is_too_old = scan
             .completed_at
             .is_some_and(|at| at < now - Duration::hours(MAX_RESULT_AGE_IN_HOURS));
-        if !is_too_old {
-            match improve_names(self.service, self.pool, &scan).await {
-                Ok(0) => {}
-                Ok(renamed) => tracing::info!(
-                    project_id = %scan.project_id,
-                    "Auto-import: scan {} named {renamed} device(s) by a better name than the one discovery had given them.",
-                    scan.id
-                ),
-                Err(err) => tracing::error!(
-                    project_id = %scan.project_id,
-                    "Auto-import: could not give the devices scan {} named better names; continuing with the import: {err}",
-                    scan.id
-                ),
-            }
-        }
-        if let Err(err) = self.record_details(&scan).await {
-            tracing::error!(
-                project_id = %scan.project_id,
-                "Discovery: could not record what scan {} read about the devices at its addresses; continuing with the import: {err}",
-                scan.id
-            );
-        }
+        self.tell_known_devices(&scan, is_too_old).await;
         let rules = enabled_rules(self.pool, scan.project_id)
             .await
             .map_err(db)?;
@@ -425,24 +406,85 @@ impl AutoImporter<'_> {
         Ok(stamped.rows_affected() > 0)
     }
 
-    /// Writes what a finished scan read about the devices at its addresses onto them
-    /// (`recordDiscoveredDetails`). Returns how many it says something new of.
-    pub async fn record_details(&self, scan: &ImportScan) -> Result<u64, sqlx::Error> {
+    /// Names the devices the project has by the better names a finished scan found, unless its
+    /// results are old, and records what it read of them. Only those the scan's probe knows at
+    /// the addresses, and only where it can tell which one it found: sites number their networks
+    /// alike, and another site's device at an address is another machine.
+    async fn tell_known_devices(&self, scan: &ImportScan, is_too_old: bool) {
         if scan.status.as_deref() != Some("Completed") {
-            return Ok(0);
+            return;
         }
         let findings = address_findings(&scan.hosts);
-        let addresses: Vec<&str> = findings
+        let addresses: Vec<String> = findings
             .iter()
-            .map(|(address, _)| address.as_str())
+            .map(|(address, _)| address.clone())
             .collect();
+        let known = known_devices(self.pool, scan.project_id, &addresses, scan.probe_id).await;
+        let known = match known {
+            Ok(known) => known,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %scan.project_id,
+                    "Discovery: could not tell which devices scan {} found at its addresses, so it names none and records nothing of them; continuing with the import: {err}",
+                    scan.id
+                );
+                return;
+            }
+        };
+        match other_networks::forget(self.pool, scan, &known, &findings).await {
+            Ok(0) => {}
+            Ok(devices) => tracing::info!(
+                project_id = %scan.project_id,
+                "Discovery: scan {} knows {devices} device(s) that scans of another network had left something on; that is taken off them.",
+                scan.id
+            ),
+            Err(err) => tracing::error!(
+                project_id = %scan.project_id,
+                "Discovery: could not take what scans of another network left off the devices scan {} knows; continuing: {err}",
+                scan.id
+            ),
+        }
+        if !is_too_old {
+            match improve_names(self.service, self.pool, scan, &known).await {
+                Ok(0) => {}
+                Ok(renamed) => tracing::info!(
+                    project_id = %scan.project_id,
+                    "Auto-import: scan {} named {renamed} device(s) by a better name than the one discovery had given them.",
+                    scan.id
+                ),
+                Err(err) => tracing::error!(
+                    project_id = %scan.project_id,
+                    "Auto-import: could not give the devices scan {} named better names; continuing with the import: {err}",
+                    scan.id
+                ),
+            }
+        }
+        if let Err(err) = self.record_details(scan, &known, &findings).await {
+            tracing::error!(
+                project_id = %scan.project_id,
+                "Discovery: could not record what scan {} read about the devices at its addresses; continuing with the import: {err}",
+                scan.id
+            );
+        }
+    }
+
+    /// Writes what a finished scan read about `known`, the devices its probe knows at its
+    /// addresses, onto them (`recordDiscoveredDetails`). Returns how many it says something new
+    /// of.
+    async fn record_details(
+        &self,
+        scan: &ImportScan,
+        known: &[ListedDevice],
+        findings: &[(String, AddressFindings)],
+    ) -> Result<u64, sqlx::Error> {
+        let known: Vec<Uuid> = known.iter().map(|device| device.id).collect();
         let mut devices: Vec<DeviceAtAddress> = Vec::new();
-        for chunk in addresses.chunks(500) {
+        for chunk in known.chunks(500) {
             let rows = sqlx::query(
                 r#"SELECT "_id", "hostname", "sysName", "sysObjectId", "dnsName",
                           "discoveredName", "discoveredNameSource", "discoveredDetails"
                    FROM "NetworkDevice"
-                   WHERE "projectId" = $1 AND "hostname" = ANY($2) AND "deletedAt" IS NULL
+                   WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
                      AND COALESCE("isArchived", false) = false"#,
             )
             .bind(scan.project_id)
@@ -462,7 +504,7 @@ impl AutoImporter<'_> {
                 });
             }
         }
-        let patches = plan_details(&scan.details(scan.completed_at), &findings, &devices);
+        let patches = plan_details(&scan.details(scan.completed_at), findings, &devices);
         merge_discovered_details(self.pool, scan.project_id, &patches, WhenHeld::Leave).await
     }
 
