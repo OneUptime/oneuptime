@@ -17,8 +17,8 @@ use ou_domain_platform::data_observability::collection::{
     EgressDatabaseHostGuard, COLLECT_STORE_JOB, NO_CONNECTION_STRING,
 };
 use ou_domain_platform::data_observability::table_health_ingest::NoWatchedTableLimit;
-use ou_testkit::TestPgDatabase;
-use serde_json::Value;
+use ou_testkit::{or_skip, Deliveries, TestPgDatabase};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -798,5 +798,119 @@ async fn a_check_keeps_a_masked_sample_of_its_failing_rows_where_the_project_kee
         .await?
         .ok_or("the store was not collected a third time")?;
     assert_eq!(kept(open).await?, (Some("2".to_string()), None));
+    Ok(())
+}
+
+/// A check keeps what PostgreSQL writes of each value it found, whatever its type, and its run is
+/// recorded. One that is split by an id names its segments after the ids.
+#[tokio::test]
+async fn a_check_shows_values_of_any_type_as_postgresql_writes_them() -> TestResult {
+    let (_db, pool) = or_skip!(database().await?);
+    let customer = or_skip!(TestPgDatabase::create_empty().await?);
+    Deliveries::create_in(&customer).await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    sqlx::query(
+        r#"INSERT INTO "DataObservabilitySetting" (version, "projectId", "keepFailingRows")
+           VALUES (1, $1, true)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let store_id = store(&pool, project_id, "PostgreSQL", Some(customer.url())).await?;
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        cache: &LocalCacheBackend::new(16),
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &ThisMachine,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+        transport: None,
+        env: None,
+    };
+    collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected")?;
+    let deliveries: Uuid = asset(&pool, store_id, "public.deliveries")
+        .await?
+        .try_get("_id")?;
+    for (check_type, column, accepted, segment, sql) in [
+        (
+            "Failing Rows",
+            None,
+            None,
+            None,
+            Some("SELECT * FROM deliveries"),
+        ),
+        (
+            "Custom SQL",
+            None,
+            None,
+            Some("id"),
+            Some("SELECT id, COUNT(*) FROM deliveries GROUP BY id"),
+        ),
+        (
+            "Invalid Percent",
+            Some("id"),
+            Some(json!(["none"])),
+            None,
+            None,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataCheck" (version, "projectId", "dataStoreId", "dataAssetId", name, "checkType",
+                                        "columnName", "acceptedValues", "segmentColumn", "customSql")
+               VALUES (1, $1, $2, $3, $4, $4, $5, $6, $7, $8)"#,
+        )
+        .bind(project_id)
+        .bind(store_id)
+        .bind(deliveries)
+        .bind(check_type)
+        .bind(column)
+        .bind(accepted)
+        .bind(segment)
+        .bind(sql)
+        .execute(&pool)
+        .await?;
+    }
+    collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected again")?;
+
+    let runs: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_object_agg(name, jsonb_build_array("lastRunStatus", "lastRunMessage",
+                                                           "lastValue"::text, "failingRowsSample"))
+           FROM "DataCheck" WHERE "dataStoreId" = $1"#,
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await?;
+    let written: Map<String, Value> = Deliveries::WRITTEN
+        .iter()
+        .map(|(column, text)| ((*column).to_string(), json!(text)))
+        .collect();
+    let id = written["id"].clone();
+    assert_eq!(
+        runs,
+        json!({
+            "Failing Rows": ["Ran", null, "1", [written]],
+            "Custom SQL": ["Ran", null, "1", null],
+            "Invalid Percent": ["Ran", null, "100", [{ "id": id }]],
+        })
+    );
+    let segments: Vec<Value> = writer
+        .rows()
+        .iter()
+        .map(|row| row["attributes"]["oneuptime.data.check.segment"].clone())
+        .filter(|segment| !segment.is_null())
+        .collect();
+    assert_eq!(segments, [id]);
     Ok(())
 }

@@ -385,7 +385,10 @@ pub fn read_mongo_cell(value: &Bson) -> Cell {
         }
         Bson::ObjectId(oid) => Cell::Text(oid.to_hex()),
         Bson::Decimal128(d) => Cell::Decimal(d.to_string()),
-        Bson::Binary(bin) => Cell::Bytes(bin.bytes.clone()),
+        Bson::Binary(binary) => binary.to_uuid().map_or_else(
+            |_| Cell::Bytes(binary.bytes.clone()),
+            |id| Cell::Text(id.to_string()),
+        ),
         other => {
             let json = serde_json::to_string(other).unwrap_or_else(|_| other.to_string());
             Cell::Text(clamp_utf16(&json, MAX_IDENTIFIER_LENGTH).into_owned())
@@ -1397,6 +1400,8 @@ mod tests {
             })),
             Cell::Bytes(vec![1, 2])
         );
+        let id = mongodb::bson::Uuid::new();
+        assert_eq!(read_mongo_cell(&Bson::from(id)), Cell::Text(id.to_string()));
         assert!(matches!(
             read_mongo_cell(&Bson::Document(doc! { "k": 1 })),
             Cell::Text(_)

@@ -12,6 +12,7 @@ use crate::work::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 
 /// The longest column name kept.
 pub const MAX_COLUMN_NAME_LENGTH: usize = 256;
@@ -44,12 +45,37 @@ pub enum Cell {
     Text(String),
     /// A date and time, in UTC.
     Time(DateTime<Utc>),
-    /// Bytes no text reads.
+    /// Bytes, of a type that holds no text.
     Bytes(Vec<u8>),
 }
 
+/// `text` as OneUptime can keep it. PostgreSQL stores no zero character, in a text or in JSON, and
+/// refuses the whole row that would hold one.
+pub fn storable_text(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
+}
+
+/// `bytes` as the text they are, where a person can read it as one.
+pub(crate) fn readable_text(bytes: &[u8]) -> Option<&str> {
+    let is_readable = |c: char| !c.is_control() || matches!(c, '\t' | '\n' | '\r');
+    let text = std::str::from_utf8(bytes).ok()?;
+    text.chars().all(is_readable).then_some(text)
+}
+
+/// Bytes as the clients of the databases write them: `0x0A1F`.
+fn hexadecimal(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(2 + 2 * bytes.len());
+    text.push_str("0x");
+    for byte in bytes {
+        // A String takes all that is written to it.
+        let _ = write!(text, "{byte:02X}");
+    }
+    text
+}
+
 impl Cell {
-    /// The cell as text, as `String(value)` writes it; none for NULL.
+    /// The cell as text, as `String(value)` writes it, for a person to read and OneUptime to
+    /// keep; none for NULL.
     pub fn as_text(&self) -> Option<String> {
         match self {
             Cell::Null => None,
@@ -57,9 +83,11 @@ impl Cell {
             Cell::Int(value) => Some(value.to_string()),
             Cell::UInt(value) => Some(value.to_string()),
             Cell::Float(value) => Some(crate::statements::js_number_text(*value)),
-            Cell::Decimal(text) | Cell::Text(text) => Some(text.clone()),
+            Cell::Decimal(text) | Cell::Text(text) => Some(storable_text(text)),
             Cell::Time(at) => Some(at.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            Cell::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            Cell::Bytes(bytes) => {
+                Some(readable_text(bytes).map_or_else(|| hexadecimal(bytes), str::to_string))
+            }
         }
     }
 }
@@ -722,6 +750,19 @@ mod tests {
             Cell::Bytes(vec![b'o', b'k']).as_text().as_deref(),
             Some("ok")
         );
+        // Bytes that are no text are shown as the databases' clients show them, and no text has a
+        // zero character: PostgreSQL would refuse the row that keeps it.
+        for (bytes, shown) in [
+            (vec![0x0b, 0x6b, 0x00, 0x00], "0x0B6B0000"),
+            (vec![1], "0x01"),
+            (vec![0xff, 0xfe], "0xFFFE"),
+            ("a\nb\u{e9}".as_bytes().to_vec(), "a\nb\u{e9}"),
+        ] {
+            assert_eq!(Cell::Bytes(bytes).as_text().as_deref(), Some(shown));
+        }
+        let broken_off = Cell::Text("north\0".to_string());
+        assert_eq!(broken_off.as_text().as_deref(), Some("north\u{FFFD}"));
+        assert_eq!(read_segment(&broken_off), "north\u{FFFD}");
         assert_eq!(read_number(&Cell::UInt(42)), Some(42.0));
         assert_eq!(read_count(&Cell::Int(-1)), None);
         assert_eq!(read_count(&Cell::Float(1e30)), Some(u64::MAX));

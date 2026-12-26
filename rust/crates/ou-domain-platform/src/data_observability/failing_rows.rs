@@ -11,7 +11,7 @@ use crate::data_observability::personal_data_columns::data_type_of_column_name;
 use ou_data_classifier::masking::mask_value;
 use ou_database_agent::check_types::MAX_FAILING_ROWS;
 use ou_database_agent::js::{utf16_len, utf16_prefix};
-use ou_database_agent::rows::Row;
+use ou_database_agent::rows::{storable_text, Row};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -46,12 +46,12 @@ fn masked_row<'a>(
     cells
         .take(MAX_FAILING_ROW_COLUMNS)
         .map(|(column, text)| {
-            let cell = utf16_prefix(&text, MAX_FAILING_ROW_VALUE_LENGTH).to_string();
+            let cell = storable_text(utf16_prefix(&text, MAX_FAILING_ROW_VALUE_LENGTH));
             let value = match mask_type(column, masked) {
                 Some(data_type) if !cell.is_empty() => mask_value(&data_type, &cell),
                 _ => cell,
             };
-            (column.to_string(), Value::String(value))
+            (storable_text(column), Value::String(value))
         })
         .collect()
 }
@@ -191,5 +191,18 @@ mod tests {
         );
         assert_eq!(kept[0]["count"], "3");
         assert_eq!(kept[0]["note"], "");
+    }
+
+    #[test]
+    fn a_kept_row_has_no_zero_character() {
+        let kept = mask_read_rows(
+            &[row(&[
+                ("note", Cell::Text("cut\0off".to_string())),
+                ("size\0", Cell::Bytes(vec![0, 7])),
+            ])],
+            &MaskedColumns::new(),
+        );
+        let expected = serde_json::json!([{ "note": "cut\u{FFFD}off", "size\u{FFFD}": "0x0007" }]);
+        assert_eq!(serde_json::json!(kept), expected);
     }
 }

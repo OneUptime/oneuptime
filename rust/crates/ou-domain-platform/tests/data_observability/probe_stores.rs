@@ -688,3 +688,53 @@ async fn a_probe_reports_only_of_its_own_databases_and_says_why_one_was_not_read
     assert_eq!(known["page"][1], "The login \"reader\" was refused.");
     Ok(())
 }
+
+/// Some databases have texts with a zero character, which PostgreSQL has in none. The run of a
+/// check that found such a text is recorded, with the rest of it.
+#[tokio::test]
+async fn a_run_is_recorded_whatever_the_values_it_found_hold() -> TestResult {
+    let Some(shop) = Shop::open().await? else {
+        return Ok(());
+    };
+    shop.run(&format!(
+        r#"INSERT INTO "DataObservabilitySetting" (version, "projectId", "keepFailingRows")
+           VALUES (1, '{}', true)"#,
+        shop.project
+    ))
+    .await?;
+    let store = shop.store("PostgreSQL").await?;
+    let orders = shop.table(store, "orders").await?;
+    let found = shop.check(store, orders, "Found").await?;
+    let failed = shop.check(store, orders, "Failed").await?;
+    let checks = json!([
+        {
+            "checkId": found.to_string(),
+            "values": [{ "segment": "north\u{0}", "value": 2 }],
+            "error": null,
+            "failingRows": [{ "id": "7", "no\u{0}te": "cut\u{0}off" }],
+        },
+        { "checkId": failed.to_string(), "values": [], "error": "No column 'a\u{0}b'." },
+    ]);
+    let report = report(store, 3, &["id"], &[], checks);
+    let answer = accept_probe_result(&shop.context(), shop.probe, &report).await?;
+    assert!(answer.is_ok(), "{answer:?}");
+
+    let runs: Value = shop
+        .read(&format!(
+            r#"SELECT jsonb_object_agg(name, jsonb_build_array("lastRunStatus", "lastRunMessage",
+                                                               "lastValue", "failingRowsSample"))
+               FROM "DataCheck" WHERE "dataStoreId" = '{store}'"#
+        ))
+        .await?;
+    assert_eq!(
+        runs,
+        json!({
+            "Found": ["Ran", null, 2, [{ "id": "7", "no\u{FFFD}te": "cut\u{FFFD}off" }]],
+            "Failed": ["Failed", "No column 'a\u{FFFD}b'.", null, null],
+        })
+    );
+    let is_named =
+        |row: &Value| row["attributes"]["oneuptime.data.check.segment"] == "north\u{FFFD}";
+    assert!(shop.writer.rows().iter().any(is_named));
+    Ok(())
+}
