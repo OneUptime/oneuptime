@@ -6,6 +6,7 @@ use super::*;
 use crate::telemetry_field_readers::log_query_attributes;
 use crate::PlatformError;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_model_hooks::dashboard_widget_sorts::sort_spec;
 use ou_security::log_parsers::js::js_date_parse;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -64,7 +65,7 @@ impl ResourceListPolicy {
     /// `query` (the policy's, with the route's additions) narrowed to its rank.
     pub fn read_steps(&self, query: &Map<String, Value>) -> Vec<ReadStep> {
         match (&self.sort_choice, sort_spec(&self.component_type)) {
-            (Some(choice), Some(spec)) => list_read_steps(&spec, choice, query),
+            (Some(choice), Some(spec)) => list_read_steps(spec, choice, query),
             _ => vec![ReadStep {
                 query: query.clone(),
                 sort: self.sort.clone(),
@@ -1447,15 +1448,12 @@ pub fn build_policy(
         }
     }
     let spec = sort_spec(&component_type);
-    let sort_choice = spec.as_ref().map(|spec| {
-        let requested = read_sort_choice(requested_sort, spec);
-        effective_sort(
-            spec,
-            requested.or_else(|| read_sort_choice(args.get("sort"), spec)),
-        )
+    let sort_choice = spec.map(|spec| {
+        let requested = spec.choice(requested_sort);
+        effective_sort(spec, requested.or_else(|| spec.choice(args.get("sort"))))
     });
     let select = select_for_component(&component_type)?;
-    let (select, sort) = match (&spec, &sort_choice) {
+    let (select, sort) = match (spec, &sort_choice) {
         (Some(spec), Some(choice)) => (with_sort_select(spec, select), list_sort(spec, choice)),
         _ => (select, draft.sort.unwrap_or_default()),
     };
