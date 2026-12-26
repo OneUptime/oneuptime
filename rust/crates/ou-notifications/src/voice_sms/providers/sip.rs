@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::asker::{credential, Answer, Asker, Purpose, Question};
 use super::{filled, missing, not_sent, object, refused, taken, Message};
-use crate::voice_sms::alternative_providers::{failed_sip_call, provider_message_id};
+use crate::voice_sms::alternative_providers::{failed_sip_call, provider_message_id, sip_call_end};
 use crate::voice_sms::provider_words::provider_name;
 use crate::voice_sms::{
     sign_sip_voice_gateway_payload, AlternativeProviderConfig, ProviderDispatchResult,
@@ -51,7 +51,10 @@ pub(super) async fn call(
         Some(sentence) => Err(not_sent(config, answer.status, sentence)),
         None => {
             let id = provider_message_id(&answered).unwrap_or(id);
-            Ok(taken(config, answer.status, Some(id)))
+            Ok(ProviderDispatchResult {
+                call_end: sip_call_end(&answered),
+                ..taken(config, answer.status, Some(id))
+            })
         }
     }
 }

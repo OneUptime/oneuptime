@@ -314,9 +314,9 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   workspaceMessageSent: translationKey("Message sent on {{name}}."),
   sentWithMessageId: translationKey("Sent with message ID {{id}}."),
   callPlaced: translationKey("Call placed with call ID {{id}}."),
-  // A call still ringing (#11525): Twilio will tell how it ended.
+  // A call still ringing (#11525): its provider will tell how it ended.
   callAwaitingOutcome: translationKey(
-    "Call placed with call ID {{id}}. Twilio will say how it ended.",
+    "Call placed with call ID {{id}}. The provider will say how it ended.",
   ),
   lastTryFailedWith: translationKey("The last try failed with: {{error}}"),
 };
@@ -597,6 +597,9 @@ export const LOG_CALL_OUTCOME_SENTENCES: Readonly<
   ),
   [CallOutcomeLine.VoicemailNoMessage]: translationKey(
     "The call was not answered: it went to voicemail, and no message was left.",
+  ),
+  [CallOutcomeLine.Voicemail]: translationKey(
+    "The call was not answered: it went to voicemail.",
   ),
   [CallOutcomeLine.Fax]: translationKey(
     "The call was not answered: a fax machine picked up.",

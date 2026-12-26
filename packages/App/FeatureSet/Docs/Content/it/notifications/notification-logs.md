@@ -83,8 +83,8 @@ Un codice che non è di Twilio, come lo stato HTTP con cui ha risposto il tuo ga
 
 | Stato | Cosa significa |
 | --- | --- |
-| **In chiamata** | Twilio ha effettuato la chiamata. Cambia non appena Twilio comunica come è terminata la chiamata. |
-| **Successo** | La chiamata ha ricevuto risposta, e **Visualizza messaggio di stato** indica quanto è durata. Una chiamata che il gateway per SMS e chiamate del server ha preso è **Successo** non appena il gateway la accetta. |
+| **In chiamata** | Il provider ha effettuato la chiamata. Cambia non appena il provider comunica come è terminata la chiamata. |
+| **Successo** | La chiamata ha ricevuto risposta, e **Visualizza messaggio di stato** indica quanto è durata. Una chiamata che il gateway per SMS e chiamate del server ha preso è **Successo** non appena il gateway la accetta, a meno che il gateway non comunichi come terminano le chiamate. |
 | **Chiamata persa** | La chiamata ha squillato a vuoto: nessuno ha risposto. |
 | **Occupato** | La linea era occupata, oppure la chiamata è stata rifiutata. |
 | **Segreteria telefonica** | La segreteria telefonica ha risposto a una chiamata di reperibilità. **Visualizza messaggio di stato** indica se è stato lasciato un messaggio. |

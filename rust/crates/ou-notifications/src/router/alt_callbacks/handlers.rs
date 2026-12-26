@@ -319,14 +319,6 @@ pub async fn apply_smpp_delivery_receipt(
         ..ProviderReport::new(receipt.status, DeliveryProvider::Smpp, config)
     };
     take_sms_report(store, &log, &report).await?;
-    // Delivered: the page's notification says the SMSC delivered it (`recordProviderReport`).
-    if receipt.status == "Delivered" {
-        if let Some(timeline_id) = log.user_on_call_log_timeline_id.as_deref() {
-            store
-                .record_on_call_timeline_provider_report(timeline_id, "Sent", &status_message)
-                .await?;
-        }
-    }
     Ok(true)
 }
 

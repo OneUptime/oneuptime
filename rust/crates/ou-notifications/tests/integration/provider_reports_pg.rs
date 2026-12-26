@@ -661,19 +661,20 @@ async fn how_a_message_ended_outlasts_a_report_of_the_same_moment() -> TestResul
         return Ok(());
     };
     for (is_call, ends_first) in [(false, false), (false, true), (true, false), (true, true)] {
-        let message = installation.paged_through("Twilio", is_call).await?;
+        // Of a call that rings, Twilio's report writes nothing.
+        let (provider, under_way) = if is_call {
+            ("Gateway", ("status", "ringing"))
+        } else {
+            ("Twilio", ("MessageStatus", "sent"))
+        };
+        let message = installation.paged_through(provider, is_call).await?;
         let reported = Reported {
             id: message.id,
             token: TOKEN,
             secret: SECRET,
         };
-        let (ended, status) = not_reached("Twilio", is_call, reported)?;
-        let under_way = [if is_call {
-            ("CallStatus", "ringing")
-        } else {
-            ("MessageStatus", "sent")
-        }];
-        let under_way = Webhook::by("Twilio", SECRET, &ended.path, &under_way)?;
+        let (ended, status) = not_reached(provider, is_call, reported)?;
+        let under_way = Webhook::by(provider, SECRET, &ended.path, &[under_way])?;
         let mut reports = [under_way, ended];
         if ends_first {
             reports.reverse();

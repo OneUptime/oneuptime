@@ -111,8 +111,9 @@ async fn sms_log(pool: &PgPool, project_id: Uuid) -> TestResult<Vec<SmsLogRow>> 
     Ok(log)
 }
 
-/// Waits for the text to `to` that is not `Sending` any more: the texts are not waited for
-/// by the routes that send them, as Node's were not.
+/// Waits for the text to `to` that Twilio took - it has an ID then, and is `Sending` until Twilio
+/// reports on it - or that did not go out: the texts are not waited for by the routes that send
+/// them, as Node's were not.
 async fn settled_text_to(
     pool: &PgPool,
     project_id: Uuid,
@@ -123,7 +124,8 @@ async fn settled_text_to(
         let settled: Vec<SmsLogRow> = sms_log(pool, project_id)
             .await?
             .into_iter()
-            .filter(|row| row.to_number == to && row.status != "Sending")
+            .filter(|row| row.to_number == to)
+            .filter(|row| row.status != "Sending" || row.provider_message_id.is_some())
             .collect();
         if let Some(row) = settled.get(nth) {
             return Ok(row.clone());
@@ -509,10 +511,13 @@ async fn a_phone_subscriber_is_texted_through_its_page_s_sms_config_or_the_serve
 
     // The SMS log: each text for its page, on whose account it went, what it cost.
     assert_eq!(log.len(), 6, "{log:?}");
-    let (sent, not_sent): (Vec<&SmsLogRow>, Vec<&SmsLogRow>) =
-        log.iter().partition(|row| row.status == "Sent");
+    let (sent, not_sent): (Vec<&SmsLogRow>, Vec<&SmsLogRow>) = log
+        .iter()
+        .partition(|row| row.provider_message_id.is_some());
     assert_eq!(sent.len(), 5, "{log:?}");
     for row in &sent {
+        // On its way until Twilio reports on it.
+        assert_eq!(row.status, "Sending", "{row:?}");
         let (page, from) = if row.to_number == first {
             (seeded.owned_page_id, "+15550001001")
         } else {
@@ -521,7 +526,6 @@ async fn a_phone_subscriber_is_texted_through_its_page_s_sms_config_or_the_serve
         assert_eq!(row.status_page_id, Some(page), "{row:?}");
         assert_eq!(row.from_number.as_deref(), Some(from), "{row:?}");
         assert_eq!(row.provider_type.as_deref(), Some("Twilio"), "{row:?}");
-        assert!(row.provider_message_id.is_some(), "{row:?}");
         // Through the page's own account a text is free; through the server's, it is charged
         // 10 cents a part, from the project's balance.
         if row.to_number == first {

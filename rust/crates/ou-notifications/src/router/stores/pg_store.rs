@@ -1292,13 +1292,14 @@ impl NotificationDataStore for PgNotificationDataStore {
         record_send_result_via_service(&self.service, uuid, is_sent, status_message).await
     }
 
-    async fn is_on_call_timeline_acknowledged(&self, timeline_id: &str) -> Result<bool, DbError> {
+    async fn is_on_call_timeline_answered(&self, timeline_id: &str) -> Result<bool, DbError> {
         let Ok(uuid) = parse_uuid(timeline_id) else {
             return Ok(false);
         };
-        let acked: Option<bool> = sqlx::query_scalar(
+        let answered: Option<bool> = sqlx::query_scalar(
             r#"
-            SELECT (COALESCE("isAcknowledged", FALSE) OR "status" = 'Acknowledged')
+            SELECT (COALESCE("isAcknowledged", FALSE)
+                    OR "status" IN ('Acknowledged', 'Passed On'))
             FROM "UserOnCallLogTimeline"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -1307,7 +1308,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(acked.unwrap_or(false))
+        Ok(answered.unwrap_or(false))
     }
 
     async fn apply_on_call_keypad_digit(

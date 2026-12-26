@@ -187,9 +187,14 @@ pub async fn read_callback_kinds(
     Ok(kinds)
 }
 
+/// Picks the SMS and calls that asked Twilio for a status callback: another
+/// provider's logs have a token too, and name their provider. One that names
+/// none is from before there were others.
+const ASKED_TWILIO: &str =
+    r#""statusCallbackToken" IS NOT NULL AND COALESCE("providerType", 'Twilio') = 'Twilio'"#;
+
 /// The SMS and calls of the last day still waiting for their status, and
 /// whether on-call calls go out through Twilio (`readTwilioCallbackLogs`).
-/// Only a log with a status callback token asked for one.
 pub async fn read_callback_logs(
     pool: &PgPool,
     now: DateTime<Utc>,
@@ -199,7 +204,7 @@ pub async fn read_callback_logs(
     let waiting = |table: &str, status: &str| {
         format!(
             r#"SELECT COUNT(*), MAX("createdAt") FROM "{table}"
-               WHERE "status" = '{status}' AND "statusCallbackToken" IS NOT NULL
+               WHERE "status" = '{status}' AND {ASKED_TWILIO}
                  AND "createdAt" BETWEEN $1 AND $2 AND "deletedAt" IS NULL"#
         )
     };
@@ -220,7 +225,7 @@ pub async fn read_callback_logs(
     let answered = |table: &str| {
         format!(
             r#"SELECT MAX("createdAt") FROM "{table}"
-               WHERE "status" = ANY($3) AND "statusCallbackToken" IS NOT NULL
+               WHERE "status" = ANY($3) AND {ASKED_TWILIO}
                  AND "createdAt" BETWEEN $1 AND $2 AND "deletedAt" IS NULL"#
         )
     };
@@ -241,11 +246,11 @@ pub async fn read_callback_logs(
             .await
             .map_err(|err| err.to_string())?;
     // An on-call call placed through Twilio in the last day.
-    let is_on_call_calls_in_use: bool = sqlx::query_scalar(
+    let is_on_call_calls_in_use: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT EXISTS (SELECT 1 FROM "CallLog"
-             WHERE "userOnCallLogTimelineId" IS NOT NULL AND "statusCallbackToken" IS NOT NULL
-               AND "createdAt" BETWEEN $1 AND $2 AND "deletedAt" IS NULL)"#,
-    )
+             WHERE "userOnCallLogTimelineId" IS NOT NULL AND {ASKED_TWILIO}
+               AND "createdAt" BETWEEN $1 AND $2 AND "deletedAt" IS NULL)"#
+    )))
     .bind(day_ago)
     .bind(now)
     .fetch_one(pool)
