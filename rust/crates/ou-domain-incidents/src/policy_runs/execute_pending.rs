@@ -24,7 +24,7 @@ use crate::escalation::direct_page::{
 };
 use crate::escalation::{
     EscalationEngine, LevelWait, OnCallDutyPolicyStatus, RunPlace, PAGING_LEVEL_MESSAGE_START,
-    RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+    RUN_WENT_THROUGH_EVERY_RULE_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
 };
 use crate::paging_feed::run_text::{
     run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
@@ -42,7 +42,7 @@ use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::state::{DomainClock, DomainError, NotificationDispatcher, OnCallStore, RunningClock};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use ou_cache::CacheBackend;
 use ou_db_pg::announce_update;
@@ -61,9 +61,6 @@ pub const EXECUTE_PENDING_EXECUTIONS: &str =
 
 /// Page size for keyset pagination across `OnCallDutyPolicyExecutionLog` (`POLICY_RUN_PAGE_SIZE`).
 const PAGE_SIZE: usize = 100;
-
-/// Unanswered test pages (policy or direct-person) end cleanly after 15 minutes (`#14414` F4i).
-const TEST_PAGE_TIMEOUT_MINUTES: i64 = 15;
 
 /// Max transient step retries before ending a run in `Error` (`#14414` Finding 2).
 const MAX_RUN_STEP_TRIES: u32 = 10;
@@ -1180,8 +1177,11 @@ pub(crate) async fn process_pending_run(
     }
 
     // 2b. Unanswered test pages (both policy and direct-person test pages where
-    //     `onCallDutyPolicyId IS NULL`) end cleanly after 15 minutes (`#14414` Finding 4i).
-    if run.is_test_page && (now - run.created_at) >= Duration::minutes(TEST_PAGE_TIMEOUT_MINUTES) {
+    //     `onCallDutyPolicyId IS NULL`) end cleanly after 15 minutes (`#14414` Finding 4i),
+    //     before the wait of their level is looked at: a test of the first level alone waits
+    //     there as long.
+    let answer_time = LevelWait::new(run.created_at, TEST_PAGE_ANSWER_MINUTES);
+    if run.is_test_page && answer_time.is_over_at(now) {
         let msg = "Test ended: nobody acknowledged it within 15 minutes.";
         if finish_handled_run(deps, run, msg, AiHoldOutcomeUpdate::Keep, summary).await {
             return;

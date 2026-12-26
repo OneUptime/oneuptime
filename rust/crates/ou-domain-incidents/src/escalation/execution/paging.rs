@@ -69,13 +69,12 @@ impl LevelsAhead {
                 .first()
                 .is_some_and(|first| log.last_executed_escalation_rule_order > first.order),
         };
-        // A test page that does not walk the policy (#13876) pages its first level that reaches
-        // somebody, and ends once that one's wait is over.
-        let levels = if log.is_test_page && !log.walks_escalation && on_rule_id.is_some() {
-            Vec::new()
-        } else {
-            next_rules_after(rules, log.last_executed_escalation_rule_order, on_rule_id)
-        };
+        let last_order = log.last_executed_escalation_rule_order;
+        let mut levels = next_rules_after(rules, last_order, on_rule_id);
+        if log.tests_first_level_only() {
+            let is_on_no_level_yet = on_rule_id.is_none() && last_order == 0;
+            levels.truncate(usize::from(is_on_no_level_yet));
+        }
         Self {
             levels,
             pass_reached: on_rule_id.is_some()
@@ -497,8 +496,8 @@ impl EscalationEngine {
                 }
 
                 // An answer, or a move to another level, that came while it paged stands.
-                cur_log.status_message = page_again_message
-                    .unwrap_or_else(|| format!("Executed level '{}'.", rule.name));
+                cur_log.status_message =
+                    page_again_message.unwrap_or_else(|| level_paged_message(&cur_log, &rule));
                 let status = if self
                     .oncall_store
                     .write_run_progress(&cur_log, &place)
@@ -1161,9 +1160,10 @@ impl EscalationEngine {
             .await
     }
 
-    /// How a run that went through every level ends (`OnCallEscalationAdvance.endAfterEveryRule`):
-    /// as one that reached nobody when no line of it reached anybody, else completed - in a
-    /// test's words for a test page, and saying so when everybody it reached passed it on.
+    /// How a run that went through every level it had to page ends
+    /// (`OnCallEscalationAdvance.endAfterEveryRule`): as one that reached nobody when no line of
+    /// it reached anybody, else completed - in a test's words for a test page, and saying so
+    /// when everybody it reached passed it on.
     pub(in crate::escalation) async fn ending_of(
         &self,
         log: &ExecutionLogRecord,
@@ -1183,9 +1183,15 @@ impl EscalationEngine {
             })
             .collect();
         if reached.is_empty() {
+            let was_on_level = log.last_executed_escalation_rule_id.is_some();
+            let message = if log.tests_first_level_only() && was_on_level {
+                TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE
+            } else {
+                RUN_NOBODY_NOTIFIED_MESSAGE
+            };
             return Ok((
                 OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified,
-                RUN_NOBODY_NOTIFIED_MESSAGE,
+                message,
             ));
         }
         let passed_on: HashSet<&str> = reached
@@ -1198,7 +1204,7 @@ impl EscalationEngine {
             .all(|(user, _)| passed_on.contains(user.as_str()))
         {
             "Execution completed: everybody it paged escalated it."
-        } else if log.is_test_page {
+        } else if log.is_test_page && log.walks_escalation {
             "Test ended: it went through every escalation level and nobody acknowledged it."
         } else {
             RUN_WENT_THROUGH_EVERY_RULE_MESSAGE
@@ -1207,13 +1213,25 @@ impl EscalationEngine {
     }
 }
 
+/// What a run says once `rule`, its level, was paged.
+pub(super) fn level_paged_message(log: &ExecutionLogRecord, rule: &EscalationRuleRecord) -> String {
+    if log.tests_first_level_only() {
+        TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE.to_string()
+    } else {
+        format!("Executed level '{}'.", rule.name)
+    }
+}
+
 /// How long a run waits on a level for an answer before it moves on. A test page never waits
-/// longer than two minutes (`TEST_PAGE_MAX_ESCALATE_AFTER_MINUTES`, #14414 F4i).
+/// longer than two minutes (`TEST_PAGE_MAX_ESCALATE_AFTER_MINUTES`, #14414 F4i) - but a test of
+/// the first level alone, which has no level to move on to, waits as long as a test does.
 pub(in crate::escalation) fn level_wait(
     log: &ExecutionLogRecord,
     rule: &EscalationRuleRecord,
 ) -> i64 {
-    if log.is_test_page {
+    if log.tests_first_level_only() {
+        TEST_PAGE_ANSWER_MINUTES
+    } else if log.is_test_page {
         rule.escalate_after_in_minutes.min(2)
     } else {
         rule.escalate_after_in_minutes
