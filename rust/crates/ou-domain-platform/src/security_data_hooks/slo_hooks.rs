@@ -34,6 +34,9 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// The column of the metric that a Metric SLO counts.
+const METRIC: &str = "metricQueryConfig";
+
 /// Whether a write sets the Boolean `column` to `value`: as JSON's, or as the text a form or a
 /// raw API call may send for one (Node turned every Boolean column of a write into the boolean
 /// the database stores before any hook ran).
@@ -246,23 +249,60 @@ async fn schedule_slo_immediate_evaluation(pool: &PgPool, slo_id: Uuid) {
     .await;
 }
 
-fn validate_slo_extra_fields(data: &PgRow) -> Result<(), DbError> {
-    if let Some(tz) = text_of(data, "timezone").filter(|s| !s.trim().is_empty()) {
-        calendar_month_window(Some(tz), Utc::now()).map_err(|e| DbError::BadData(e.to_string()))?;
-    }
-    let is_metric = text_of(data, "sliType") == Some("Metric");
-    if let Some(cfg_val) = data.get("metricQueryConfig").filter(|v| !v.is_null()) {
-        let cfg: SloMetricQueryConfig = serde_json::from_value(cfg_val.clone()).map_err(|_| {
-            DbError::BadData(
-                "Invalid metricQueryConfig: provide metricName and kind (Counter or Histogram)."
-                    .to_string(),
-            )
-        })?;
-        validate_metric_query_config(&cfg).map_err(|e| DbError::BadData(e.to_string()))?;
-    } else if is_metric && data.get("metricQueryConfig").is_none_or(Value::is_null) {
+/// Whether the SLO that `row` is, or that a write makes of it, counts a metric.
+fn is_metric_slo(row: &PgRow) -> bool {
+    text_of(row, "sliType") == Some("Metric")
+}
+
+/// Checks that the metric of an SLO can be counted; one that is missing cannot.
+fn check_metric(metric: Option<&Value>) -> Result<(), DbError> {
+    let Some(metric) = metric.filter(|metric| !metric.is_null()) else {
         return Err(DbError::BadData(
             "A Metric SLO requires metricQueryConfig specifying the metric name and good-event rule.".to_string(),
         ));
+    };
+    let metric: SloMetricQueryConfig = serde_json::from_value(metric.clone()).map_err(|_| {
+        DbError::BadData(
+            "Invalid metricQueryConfig: provide metricName and kind (Counter or Histogram)."
+                .to_string(),
+        )
+    })?;
+    validate_metric_query_config(&metric).map_err(|e| DbError::BadData(e.to_string()))
+}
+
+/// Checks the time zone and the metric that a write names, and with `needs_metric` that it names
+/// one.
+fn validate_slo_extra_fields(data: &PgRow, needs_metric: bool) -> Result<(), DbError> {
+    if let Some(tz) = text_of(data, "timezone").filter(|s| !s.trim().is_empty()) {
+        calendar_month_window(Some(tz), Utc::now()).map_err(|e| DbError::BadData(e.to_string()))?;
+    }
+    let metric = data.get(METRIC).filter(|metric| !metric.is_null());
+    if metric.is_some() || needs_metric {
+        check_metric(metric)?;
+    }
+    Ok(())
+}
+
+/// Refuses an update that would leave a Metric SLO without a metric that can be counted: one that
+/// makes an SLO a Metric SLO and names no metric, or that clears it (`assertMetricSloKeepsMetric`).
+/// Only such an update reads the SLOs.
+async fn keep_metric(ctx: HookContext<'_>, update_by: &mut UpdateBy) -> Result<(), DbError> {
+    let named = update_by.data.get(METRIC);
+    let is_cleared = named.is_some_and(Value::is_null);
+    if !is_cleared && (named.is_some() || !is_metric_slo(&update_by.data)) {
+        return Ok(());
+    }
+    let columns = select(&["_id", "sliType", METRIC]);
+    let slos = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &columns)
+        .await?;
+    let names_type = update_by.data.contains_key("sliType");
+    for slo in &slos {
+        let typed = if names_type { &update_by.data } else { slo };
+        if is_metric_slo(typed) {
+            check_metric(slo.get(METRIC).filter(|_| !is_cleared))?;
+        }
     }
     Ok(())
 }
@@ -312,7 +352,7 @@ impl ModelHooks for SloValidationAndCleanupHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        validate_slo_extra_fields(&create_by.data)?;
+        validate_slo_extra_fields(&create_by.data, is_metric_slo(&create_by.data))?;
         normalize_request_filter(&mut create_by.data)?;
         Ok(OnCreate::new(create_by))
     }
@@ -322,8 +362,9 @@ impl ModelHooks for SloValidationAndCleanupHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        validate_slo_extra_fields(&update_by.data)?;
+        validate_slo_extra_fields(&update_by.data, false)?;
         normalize_request_filter(&mut update_by.data)?;
+        keep_metric(ctx, &mut update_by).await?;
         let disabling = writes_boolean(&update_by.data, "isEnabled", false);
         let archiving = writes_boolean(&update_by.data, "isArchived", true);
         if disabling || archiving {

@@ -1,12 +1,12 @@
 //! What the feed of an SLO says people did to it (#17150), over a PostgreSQL database and with the
 //! hooks the server writes SLOs with: a line for each change, by the person who made it, and by
-//! nobody for an API key.
+//! nobody for an API key. And what no update takes from an SLO (#19596).
 
 use crate::common::TestResult;
 use ou_db_pg::{
-    InteractionProps, ListChange, ListChanges, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    DbError, InteractionProps, ListChange, ListChanges, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::security_data_hooks::{
     register_model_hooks as register_platform_hooks, SecurityDataHookDeps,
@@ -463,5 +463,113 @@ async fn only_what_a_write_changed_is_told() -> TestResult {
         .execute(&team.pool)
         .await?;
     team.nothing_new(shop, of_shop).await?;
+    Ok(())
+}
+
+/// An update holds only what changes. One that would leave an SLO without the threshold or the
+/// metric that its type needs is refused, as a create without it is, and one that names the type
+/// again is saved.
+#[tokio::test]
+async fn an_update_leaves_an_slo_what_its_type_needs() -> TestResult {
+    const NO_THRESHOLD: &str = "A Request Latency SLO needs a latency threshold: the milliseconds within which a request counts as good. Set latencyThresholdInMilliseconds, such as 300.";
+    const NO_METRIC: &str =
+        "A Metric SLO requires metricQueryConfig specifying the metric name and good-event rule.";
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let team = Team::over(pool).await?;
+    let terraform = team.api_key();
+    let mut made = Vec::new();
+    for (name, measures) in [
+        ("Answers", json!({ "sliType": "Request Success" })),
+        (
+            "Fast answers",
+            json!({ "sliType": "Request Latency", "latencyThresholdInMilliseconds": 300 }),
+        ),
+        (
+            "Orders",
+            json!({ "sliType": "Metric", "metricQueryConfig": {
+                "metricName": "shop.orders", "kind": "Counter", "goodFilter": "@outcome:paid",
+            } }),
+        ),
+    ] {
+        let mut slo = row(json!({ "name": name, "targetPercentage": 99 }));
+        slo.extend(row(measures));
+        made.push(team.add(SLO, Value::Object(slo), &terraform).await?);
+    }
+    let [answers, fast, orders] = made[..] else {
+        return Err("not three SLOs".into());
+    };
+    let table = ou_db_pg::find_table(SLO).ok_or("no such table")?;
+    let change = |slo: Uuid, data: Value| {
+        (team.service).update_one_by_id(table, slo, row(data), None, &terraform)
+    };
+
+    for (slo, data, why) in [
+        (
+            fast,
+            json!({ "latencyThresholdInMilliseconds": null }),
+            NO_THRESHOLD,
+        ),
+        (
+            fast,
+            json!({ "sliType": "Request Latency", "latencyThresholdInMilliseconds": null }),
+            NO_THRESHOLD,
+        ),
+        (
+            answers,
+            json!({ "sliType": "Request Latency" }),
+            NO_THRESHOLD,
+        ),
+        (orders, json!({ "metricQueryConfig": null }), NO_METRIC),
+        (answers, json!({ "sliType": "Metric" }), NO_METRIC),
+    ] {
+        let refused = change(slo, data.clone()).await;
+        assert!(
+            matches!(&refused, Err(DbError::BadData(words)) if words == why),
+            "{data}: {refused:?}"
+        );
+    }
+
+    for (slo, data) in [
+        (
+            fast,
+            json!({ "name": "Quick answers", "sliType": "Request Latency" }),
+        ),
+        (
+            orders,
+            json!({ "name": "Paid orders", "sliType": "Metric" }),
+        ),
+        (
+            answers,
+            json!({ "latencyThresholdInMilliseconds": null, "metricQueryConfig": null }),
+        ),
+        (
+            fast,
+            json!({ "sliType": "Request Success", "latencyThresholdInMilliseconds": null }),
+        ),
+    ] {
+        assert_eq!(change(slo, data.clone()).await?, 1, "{data}");
+    }
+    let kept: Vec<(String, String, Option<i32>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "name", "sliType", "latencyThresholdInMilliseconds",
+                  "metricQueryConfig"->>'metricName'
+           FROM "ServiceLevelObjective" WHERE "_id" = ANY($1) ORDER BY "name""#,
+    )
+    .bind(&made)
+    .fetch_all(&team.pool)
+    .await?;
+    let requests = "Request Success".to_string();
+    assert_eq!(
+        kept,
+        [
+            ("Answers".to_string(), requests.clone(), None, None),
+            (
+                "Paid orders".to_string(),
+                "Metric".to_string(),
+                None,
+                Some("shop.orders".to_string())
+            ),
+            ("Quick answers".to_string(), requests, None, None),
+        ]
+    );
     Ok(())
 }
