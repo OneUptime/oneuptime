@@ -8,6 +8,7 @@
 //! their keys are masked before a run is given the email (`MonitorPayloadRedaction.ts`).
 
 use chrono::{DateTime, Utc};
+use ou_sandbox::js::date;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -15,7 +16,6 @@ use uuid::Uuid;
 
 use crate::js;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
-use crate::transform::{iso_string, parse_date_text};
 
 /// The longest text or HTML body a run is handed, in UTF-16 units: a run keeps what it started
 /// with in its log.
@@ -56,8 +56,8 @@ fn normalized_values(
     let received_at = source
         .get(received_at)
         .and_then(Value::as_str)
-        .and_then(parse_date_text)
-        .unwrap_or_else(|| now.timestamp_millis());
+        .and_then(|text| date::iso_string(date::parse(text)))
+        .or_else(|| date::iso_string(now.timestamp_millis() as f64));
     json!({
         "from": address_line(source.get("from")),
         "to": address_line(source.get("to")),
@@ -67,7 +67,7 @@ fn normalized_values(
         "html-body": body(source.get(html_body)),
         "headers": headers(source.get("headers")),
         "attachments": attachments(source.get("attachments")),
-        "received-at": iso_string(received_at),
+        "received-at": received_at,
     })
 }
 

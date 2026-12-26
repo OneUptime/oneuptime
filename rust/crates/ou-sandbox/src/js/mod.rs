@@ -5,6 +5,7 @@ pub mod axios;
 pub mod builtins;
 mod clock;
 pub mod date;
+mod date_text;
 pub mod eval;
 pub mod heap;
 pub mod json;

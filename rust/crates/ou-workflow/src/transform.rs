@@ -3,13 +3,8 @@
 //! replacement, a split or join, a change of case, a trim).
 //!
 //! A regular expression is JavaScript's, as everywhere people write one
-//! (`ou_model_hooks::linear_pattern`). Two things differ from Node:
-//!
-//! - An empty match never splits a character, where Node's engine moves on
-//!   one UTF-16 unit.
-//! - Dates are read in JavaScript's date time string format and as RFC 2822
-//!   (see [`parse_date_text`]); V8 also reads looser forms such as
-//!   `Dec 25, 2025` and `2025/12/25`, which are not read here.
+//! (`ou_model_hooks::linear_pattern`), but an empty match never splits a
+//! character, where Node's engine moves on one UTF-16 unit.
 
 use ou_config::js_json::{JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
@@ -17,6 +12,7 @@ use ou_model_hooks::linear_pattern::{
     describe_pattern_problem_reason, linear_regexp, linear_regexp_with_groups, LinearRefusal,
     DEFAULT_MAX_STEPS,
 };
+use ou_sandbox::js::date;
 
 use crate::components::{
     ComponentRunOutcome, TRANSFORM_MAX_REGEX_INPUT_LEN, TRANSFORM_MAX_REGEX_PATTERN_LEN,
@@ -25,19 +21,8 @@ use crate::js;
 use crate::json_tolerant::parse_tolerant;
 use crate::step_log::StepLog;
 
-const MS_PER_DAY: i64 = 86_400_000;
-
 /// What a part of a split text counts for beside its text.
 const PART: usize = 96;
-
-/// The furthest a JavaScript date reaches either side of 1970.
-const MAX_TIME_MS: f64 = 8.64e15;
-
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 fn success(result: impl Into<JsValue>, matched: bool) -> ComponentRunOutcome {
     let values = [
@@ -67,176 +52,6 @@ fn is_empty_value(value: Option<&JsValue>) -> bool {
     }
 }
 
-/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The date `days` after 1970-01-01: year, month and day.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-/// JavaScript's TimeClip: whole milliseconds, within the reach of a date.
-fn time_clip(ms: f64) -> Option<i64> {
-    (ms.is_finite() && ms.abs() <= MAX_TIME_MS).then(|| ms.trunc() as i64)
-}
-
-/// A number as a date: seconds when under 1e11, else milliseconds.
-fn date_from_number(value: f64) -> Option<i64> {
-    let ms = if value.abs() < 1e11 {
-        value * 1000.0
-    } else {
-        value
-    };
-    time_clip(ms)
-}
-
-/// Reads text one byte at a time.
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl Cursor<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
-    }
-
-    /// Takes the next byte if it is one of `options`.
-    fn eat(&mut self, options: &[u8]) -> Option<u8> {
-        let next = self.peek().filter(|byte| options.contains(byte))?;
-        self.at += 1;
-        Some(next)
-    }
-
-    /// Exactly `count` digits.
-    fn digits(&mut self, count: usize) -> Option<i64> {
-        let mut value = 0;
-        for _ in 0..count {
-            let digit = self.eat(b"0123456789")?;
-            value = value * 10 + i64::from(digit - b'0');
-        }
-        Some(value)
-    }
-
-    /// One or more digits after a point, as milliseconds: the first three
-    /// count, the rest are dropped.
-    fn milliseconds(&mut self) -> Option<i64> {
-        let start = self.at;
-        while self.eat(b"0123456789").is_some() {}
-        let digits = &self.bytes[start..self.at];
-        if digits.is_empty() {
-            return None;
-        }
-        Some(
-            (0..3)
-                .map(|place| digits.get(place).map_or(0, |digit| i64::from(digit - b'0')))
-                .fold(0, |ms, digit| ms * 10 + digit),
-        )
-    }
-}
-
-/// JavaScript's date time string format: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`
-/// (or a signed six-digit year), then optionally `THH:mm`, `:ss` and
-/// `.sss`, and an offset (`Z` or `+HH:mm`). As V8 reads it, a space or `t`
-/// may stand for the `T`, `z` for `Z`, the offset may leave out its colon,
-/// the seconds may have any number of digits after the point, a date-only
-/// value may end in `Z`, and a day past the end of its month (up to 31)
-/// counts on into the next month. A time without an offset is read as UTC:
-/// Node reads it in the server's time zone, and its servers run in UTC.
-fn parse_iso_date(text: &str) -> Option<i64> {
-    let mut cursor = Cursor {
-        bytes: text.as_bytes(),
-        at: 0,
-    };
-    let year = match cursor.eat(b"+-") {
-        Some(sign) => {
-            let year = cursor.digits(6)?;
-            match sign {
-                b'-' if year == 0 => return None,
-                b'-' => -year,
-                _ => year,
-            }
-        }
-        None => cursor.digits(4)?,
-    };
-    let (mut month, mut day) = (1, 1);
-    if cursor.eat(b"-").is_some() {
-        month = cursor.digits(2)?;
-        if cursor.eat(b"-").is_some() {
-            day = cursor.digits(2)?;
-        }
-    }
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-
-    let mut time_ms = 0;
-    let mut offset_minutes = 0;
-    if cursor.eat(b"Tt ").is_some() {
-        let hour = cursor.digits(2)?;
-        cursor.eat(b":")?;
-        let minute = cursor.digits(2)?;
-        let (mut second, mut ms) = (0, 0);
-        if cursor.eat(b":").is_some() {
-            second = cursor.digits(2)?;
-            if cursor.eat(b".").is_some() {
-                ms = cursor.milliseconds()?;
-            }
-        }
-        let past_midnight = hour == 24 && (minute, second, ms) != (0, 0, 0);
-        if hour > 24 || minute > 59 || second > 59 || past_midnight {
-            return None;
-        }
-        time_ms = ((hour * 60 + minute) * 60 + second) * 1000 + ms;
-        if let Some(sign) = cursor.eat(b"+-") {
-            let hours = cursor.digits(2)?;
-            cursor.eat(b":");
-            let minutes = cursor.digits(2)?;
-            if hours > 23 || minutes > 59 {
-                return None;
-            }
-            offset_minutes = (hours * 60 + minutes) * if sign == b'-' { -1 } else { 1 };
-        }
-    }
-    cursor.eat(b"Zz");
-    if cursor.peek().is_some() {
-        return None;
-    }
-    let days = days_from_civil(year, month, 1) + day - 1;
-    time_clip((days * MS_PER_DAY + time_ms - offset_minutes * 60_000) as f64)
-}
-
-/// Text as a date: JavaScript's date time string format
-/// ([`parse_iso_date`]), or an RFC 2822 date such as
-/// `Thu, 01 Jan 1970 00:00:00 GMT`.
-pub(crate) fn parse_date_text(text: &str) -> Option<i64> {
-    parse_iso_date(text).or_else(|| {
-        let date = chrono::DateTime::parse_from_rfc2822(text).ok()?;
-        time_clip(date.timestamp_millis() as f64)
-    })
-}
-
 /// `NUMERIC_STRING_PATTERN`: `^-?\d+(\.\d+)?$`.
 fn is_numeric_text(text: &str) -> bool {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
@@ -248,9 +63,15 @@ fn is_numeric_text(text: &str) -> bool {
     digits(whole) && fraction.is_none_or(digits)
 }
 
-/// `parseDateInput`: milliseconds since 1970 for a number (seconds when
-/// under 1e11), numeric text, or date text.
-fn parse_date_input(value: &JsValue) -> Option<i64> {
+/// A number as a date: seconds when under 1e11, else milliseconds.
+fn date_from_number(value: f64) -> f64 {
+    let is_seconds = value.abs() < 1e11;
+    date::time_clip(if is_seconds { value * 1000.0 } else { value })
+}
+
+/// `parseDateInput`: milliseconds since 1970 for a number, numeric text or
+/// the text of a date; NaN for anything else.
+fn parse_date_input(value: &JsValue) -> f64 {
     match value {
         JsValue::Number(number) => date_from_number(*number),
         JsValue::String(text) => {
@@ -258,62 +79,24 @@ fn parse_date_input(value: &JsValue) -> Option<i64> {
             if is_numeric_text(text) {
                 date_from_number(js::string_to_number(text))
             } else {
-                parse_date_text(text)
+                date::parse(text)
             }
         }
-        _ => None,
+        _ => f64::NAN,
     }
 }
 
-/// `Date.prototype.toISOString`.
-pub(crate) fn iso_string(ms: i64) -> String {
-    let (year, month, day) = civil_from_days(ms.div_euclid(MS_PER_DAY));
-    let in_day = ms.rem_euclid(MS_PER_DAY);
-    let year = match year {
-        0..=9999 => format!("{year:04}"),
-        _ if year < 0 => format!("-{:06}", -year),
-        _ => format!("+{year:06}"),
-    };
-    format!(
-        "{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        in_day / 3_600_000,
-        in_day / 60_000 % 60,
-        in_day / 1000 % 60,
-        in_day % 1000
-    )
-}
-
-/// `Date.prototype.toUTCString`.
-fn utc_string(ms: i64) -> String {
-    let days = ms.div_euclid(MS_PER_DAY);
-    let (year, month, day) = civil_from_days(days);
-    let in_day = ms.rem_euclid(MS_PER_DAY);
-    let year = if year < 0 {
-        format!("-{:04}", -year)
-    } else {
-        format!("{year:04}")
-    };
-    format!(
-        "{}, {day:02} {} {year} {:02}:{:02}:{:02} GMT",
-        WEEKDAYS[(days + 4).rem_euclid(7) as usize],
-        MONTHS[(month - 1) as usize],
-        in_day / 3_600_000,
-        in_day / 60_000 % 60,
-        in_day / 1000 % 60
-    )
-}
-
-/// `formatDateValue`.
-fn format_date_value(ms: i64, format: &str) -> JsValue {
-    let iso = iso_string(ms);
-    match format {
+/// `formatDateValue`; `None` for NaN.
+fn format_date_value(ms: f64, format: &str) -> Option<JsValue> {
+    let iso = date::iso_string(ms)?;
+    Some(match format {
         "date-only" => iso[..10].into(),
         "time-only" => iso[11..19].into(),
-        "utc" => utc_string(ms).into(),
-        "unix-seconds" => JsValue::Number(ms.div_euclid(1000) as f64),
-        "unix-ms" => JsValue::Number(ms as f64),
+        "utc" => date::utc_string(ms).into(),
+        "unix-seconds" => JsValue::Number((ms / 1000.0).floor()),
+        "unix-ms" => JsValue::Number(ms),
         _ => iso.into(),
-    }
+    })
 }
 
 /// What a step says whose pattern was built to take longer than a text's length allows.
@@ -510,14 +293,16 @@ fn transform_data(
             success(result, has_value)
         }
         "format-date" => {
-            let Some(ms) = input.and_then(parse_date_input) else {
-                let no_date = "Input Value could not be parsed as a valid date.";
-                return Ok(failure("", no_date.to_string()));
-            };
             let format = js::to_string_unless_null(args.get("date-format"))
                 .map(|text| js::js_trim(&text).to_lowercase())
                 .unwrap_or_default();
-            success(format_date_value(ms, &format), true)
+            match format_date_value(input.map_or(f64::NAN, parse_date_input), &format) {
+                Some(written) => success(written, true),
+                None => {
+                    let no_date = "Input Value could not be parsed as a valid date.";
+                    failure("", no_date.to_string())
+                }
+            }
         }
         "regex-extract" => regex_extract(args, input, logs),
         "replace" => replace(args, input, logs, room)?,
@@ -883,29 +668,33 @@ mod tests {
         )]);
     }
 
+    // As a person, a script or another tool writes a date: what Node made of each.
     #[test]
-    fn looser_date_forms_v8_also_reads_are_not_dates_here() {
-        // Node reads these with V8's legacy parser: as 2001-01-01, the year
-        // 20250, 2025-01-01, 2025-01-02 and 2025-12-25.
-        let looser = [
-            "-000000-01-01",
-            "+20250",
-            "2025-1",
-            "2025-01-2",
-            "Dec 25, 2025",
-        ];
-        let failures: Vec<_> = looser
-            .into_iter()
-            .map(|input| {
-                let args = json!({ "operation": "format-date", "input": input });
-                (
-                    args,
-                    json!(""),
-                    "Input Value could not be parsed as a valid date.",
-                )
-            })
-            .collect();
-        check_failures(&failures);
+    fn dates_in_other_forms_are_read_as_node_reads_them() {
+        let read: Vec<_> = [
+            ("Dec 25, 2025", "2025-12-25T00:00:00.000Z"),
+            ("December 25, 2025 10:00 PM", "2025-12-25T22:00:00.000Z"),
+            ("25 Dec 2025 10:00", "2025-12-25T10:00:00.000Z"),
+            ("8-Oct-94", "1994-10-08T00:00:00.000Z"),
+            ("2025/12/25 10:00", "2025-12-25T10:00:00.000Z"),
+            ("12/25/2025, 10:00:00 AM", "2025-12-25T10:00:00.000Z"),
+            (
+                "Thu Dec 25 2025 10:00:00 GMT+0000 (Coordinated Universal Time)",
+                "2025-12-25T10:00:00.000Z",
+            ),
+            ("Thu Dec 25 10:00:00 UTC 2025", "2025-12-25T10:00:00.000Z"),
+            ("2025-1", "2025-01-01T00:00:00.000Z"),
+            ("2025-01-2", "2025-01-02T00:00:00.000Z"),
+            ("+20250", "+020250-01-01T00:00:00.000Z"),
+            ("-000000-01-01", "2001-01-01T00:00:00.000Z"),
+        ]
+        .into_iter()
+        .map(|(input, date)| {
+            let args = json!({ "operation": "format-date", "input": input });
+            (args, json!(date), true)
+        })
+        .collect();
+        check_results(&read);
     }
 
     #[test]
