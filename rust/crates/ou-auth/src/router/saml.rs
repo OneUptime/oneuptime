@@ -1409,9 +1409,8 @@ pub(super) fn assert_saml_issuer(
 }
 
 pub(super) fn decode_saml_response_b64(b64: &str) -> Result<String, AuthError> {
-    let raw = STANDARD
-        .decode(b64.trim())
-        .map_err(|_| AuthError::BadData("Invalid base64 SAMLResponse.".to_string()))?;
+    let raw = decode_message_base64(b64)
+        .ok_or_else(|| AuthError::BadData("Invalid base64 SAMLResponse.".to_string()))?;
     String::from_utf8(raw)
         .map_err(|_| AuthError::BadData("SAMLResponse is not valid UTF-8.".to_string()))
 }
