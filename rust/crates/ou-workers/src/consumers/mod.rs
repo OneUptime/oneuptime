@@ -43,10 +43,6 @@ pub const CONSUMER_QUEUES: [QueueName; 5] = [
     QueueName::Telemetry,
 ];
 
-fn lock_timeout_ms(queue: QueueName) -> Option<u64> {
-    u64::try_from(queue.policy().lock_duration.as_millis()).ok()
-}
-
 // How long a job of each queue may take. The queue's lock says nothing of that, as a worker renews
 // it for as long as it works. A job ends by itself, since what it asks of a database or of another
 // server has a time limit of its own: these only end one that never would. None is shorter than the
@@ -56,6 +52,9 @@ fn lock_timeout_ms(queue: QueueName) -> Option<u64> {
 const MARKETING_EVENT_TIMEOUT_MS: u64 = 60_000;
 /// Looking which entries are stored, and storing the others: ClickHouse has 58 seconds for each.
 const AUDIT_LOG_WRITE_TIMEOUT_MS: u64 = 3 * 60_000;
+/// The pages, the channels and the messages of one record. A chat app has 30 seconds for each of
+/// its answers, and a record can have many channels.
+const RECORD_FOLLOW_UP_TIMEOUT_MS: u64 = 30 * 60_000;
 /// The rows of one batch of telemetry that a Node.js server left, in a few inserts.
 const TELEMETRY_TIMEOUT_MS: u64 = DEFAULT_JOB_TIMEOUT_MS;
 /// One report of a probe, in a few statements.
@@ -86,7 +85,7 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     runtime.also_work(QueueName::AuditLogWrite);
 
     // 3. RecordCreatedFollowUp (4 job types on one queue)
-    let follow_up_timeout = lock_timeout_ms(QueueName::RecordCreatedFollowUp);
+    let follow_up_timeout = Some(RECORD_FOLLOW_UP_TIMEOUT_MS);
     dict.register_handler(
         RECORD_CREATED_FOLLOW_UP_JOB,
         follow_up_timeout,
