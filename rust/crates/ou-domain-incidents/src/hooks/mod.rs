@@ -33,6 +33,7 @@ mod state_on_update;
 pub(crate) mod user_overrides;
 mod video_calls;
 
+pub use crate::episode_causes::STATE_CHANGED_BY_EPISODE;
 pub use analytics::{
     FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay, IncidentAnalyticsMilestone,
     MeasuredRecordKind, MeasurementAndAnalyticsSink, NoopMeasurementAndAnalyticsSink,
@@ -58,7 +59,6 @@ pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 #[cfg(test)]
 pub(crate) use lifecycle::TimelineStateLock;
-pub use lifecycle::STATE_CHANGED_BY_EPISODE;
 pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
 pub(crate) use oncall::open_policy_time_log_if_needed;
 pub use oncall::{

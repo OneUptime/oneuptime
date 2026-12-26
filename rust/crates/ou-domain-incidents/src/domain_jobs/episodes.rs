@@ -2,6 +2,11 @@
 //! resolved when none joined them for long enough.
 
 use super::*;
+use crate::episode_causes::{
+    EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED, EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
+    EPISODE_RESOLVED_ALL_ALERTS_RESOLVED, EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
+    EPISODE_RESOLVED_NO_NEW_ALERT, EPISODE_RESOLVED_NO_NEW_INCIDENT,
+};
 use crate::escalation::TriggeredRecordKind;
 use crate::record_on_call::RecordStateChange;
 use ou_db_pg::PgService;
@@ -57,8 +62,8 @@ impl EpisodeTables {
                 all_resolved_col: "allIncidentsResolvedAt",
                 tl_table: "IncidentEpisodeStateTimeline",
                 tl_state_col: "incidentStateId",
-                all_acknowledged: "Acknowledged because every incident in it is acknowledged.",
-                all_resolved: "Resolved because every incident in it is resolved.",
+                all_acknowledged: EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
+                all_resolved: EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
             }
         } else {
             Self {
@@ -76,8 +81,8 @@ impl EpisodeTables {
                 all_resolved_col: "allAlertsResolvedAt",
                 tl_table: "AlertEpisodeStateTimeline",
                 tl_state_col: "alertStateId",
-                all_acknowledged: "Acknowledged because every alert in it is acknowledged.",
-                all_resolved: "Resolved because every alert in it is resolved.",
+                all_acknowledged: EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
+                all_resolved: EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
             }
         }
     }
@@ -622,7 +627,7 @@ pub async fn resolve_inactive_episodes(
             "lastIncidentAddedAt",
             "IncidentEpisodeStateTimeline",
             "incidentStateId",
-            "Resolved because no new incident joined it within its inactivity timeout.",
+            EPISODE_RESOLVED_NO_NEW_INCIDENT,
         )
     } else {
         (
@@ -635,7 +640,7 @@ pub async fn resolve_inactive_episodes(
             "lastAlertAddedAt",
             "AlertEpisodeStateTimeline",
             "alertStateId",
-            "Resolved because no new alert joined it within its inactivity timeout.",
+            EPISODE_RESOLVED_NO_NEW_ALERT,
         )
     };
 

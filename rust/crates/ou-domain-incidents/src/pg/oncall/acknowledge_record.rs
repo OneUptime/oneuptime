@@ -2,6 +2,7 @@
 //! acknowledged for whoever answered.
 
 use super::*;
+use crate::episode_causes::EPISODE_ACKNOWLEDGED_BY_USER;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -93,7 +94,7 @@ impl PgOnCallStore {
         row.insert(timeline.state.to_string(), json!(acknowledged.id));
         row.insert("createdByUserId".to_string(), json!(user_id));
         if record_kind == TriggeredRecordKind::IncidentEpisode {
-            row.insert("rootCause".to_string(), json!("Acknowledged by user."));
+            row.insert("rootCause".to_string(), json!(EPISODE_ACKNOWLEDGED_BY_USER));
         }
         let written = feed
             .deps()
