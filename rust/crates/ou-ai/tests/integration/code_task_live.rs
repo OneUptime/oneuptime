@@ -580,6 +580,57 @@ async fn a_task_is_read_by_those_who_may_read_the_exception_or_the_insight_it_is
     Ok(())
 }
 
+/// A task whose reply was given an exception, and one whose reply was given the profile of the
+/// service with a label: all its turns are read by those who may read that (#18916).
+#[tokio::test]
+async fn a_task_is_read_by_those_who_may_read_what_a_reply_was_given() -> TestResult {
+    const SERVICE: &str = "c0de0000-0000-4000-8000-0000000000f2";
+    const EXCEPTION: &str = "c0de0000-0000-4000-8000-0000000000f3";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let run = async |sql: String| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&h.pool)
+            .await
+    };
+    run(format!(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+           VALUES ('{LABEL}', '{PROJ}', 'Payments', 'payments-code', '#000000', 1);
+           INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version")
+           VALUES ('{SERVICE}', '{PROJ}', 'checkout', 'checkout-code', 1);
+           INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ('{SERVICE}', '{LABEL}');
+           INSERT INTO "TelemetryException" ("_id", "projectId", "primaryEntityId", "fingerprint", "version")
+           VALUES ('{EXCEPTION}', '{PROJ}', '{SERVICE}', 'checkout', 1);"#
+    ))
+    .await?;
+    let (theirs, not_theirs) = ([true; 6], [false; 6]);
+    for given in [
+        json!([{ "type": "Exception", "label": "TypeError", "recordId": EXCEPTION }]),
+        json!([{ "type": "Profile", "label": "Profile: parse", "serviceId": SERVICE }]),
+        json!([{ "type": "Note", "label": "Try again", "text": "Try again" }]),
+    ] {
+        let is_of_the_service = given[0]["type"] != json!("Note");
+        run(format!(
+            r#"UPDATE "AIRun" SET "taskContext" = jsonb_build_object('request',
+                      jsonb_build_object('message', 'And this?', 'context', '{given}'::jsonb))
+                WHERE "_id" = '{REPLY_LOGIN}'"#
+        ))
+        .await?;
+        for token in [&h.owner, &h.member, &h.viewer] {
+            assert_eq!(found(&h, token, TASK_LOGIN).await?, theirs, "{given}");
+        }
+        let expected = match is_of_the_service {
+            true => not_theirs,
+            false => theirs,
+        };
+        let token = &h.kept_from_the_label;
+        assert_eq!(found(&h, token, TASK_LOGIN).await?, expected, "{given}");
+        let reply = format!("/code-fix-run/get/{REPLY_LOGIN}");
+        let (status, _) = h.post(&reply, token, json!({})).await?;
+        assert_eq!(status == StatusCode::OK, !is_of_the_service, "{given}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_conversation_reads_its_turns_steps_and_progress() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
