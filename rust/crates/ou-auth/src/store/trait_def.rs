@@ -1,6 +1,8 @@
 //! `IdentityStore` persistence trait and `SessionRenewal`.
 
 use super::*;
+use crate::account_mail::{JobOf, SpentBackupCode};
+use ou_db_pg::job_with_record::JobWithRecord;
 
 /// Pluggable persistence backend for all OneUptime Identity HTTP routers.
 #[async_trait]
@@ -68,6 +70,18 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         changed: &UserRecord,
         spends: Option<&str>,
     ) -> Result<bool, AuthError>;
+    /// [`IdentityStore::set_password_and_end_sessions`] of a password no registration token is
+    /// spent for, with `told` queued in the same write: the email that tells the account's owner.
+    async fn set_password_and_tell(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        _told: Option<&JobWithRecord>,
+    ) -> Result<(), AuthError> {
+        self.set_password_and_end_sessions(read, changed, None)
+            .await
+            .map(|_| ())
+    }
     /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
     /// since included.
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError>;
@@ -138,6 +152,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         _new_email: &str,
     ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         Ok(None)
+    }
+    /// [`IdentityStore::confirm_user_email_change`], with the job that `told` gives of the change
+    /// queued in the same write: the email that tells the address the account left.
+    async fn confirm_user_email_change_and_tell(
+        &self,
+        user_id: &str,
+        new_email: &str,
+        _told: &JobOf<'_, ConfirmedEmailChange>,
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
+        self.confirm_user_email_change(user_id, new_email).await
     }
     /// Soft-deletes / consumes a used `EmailVerificationToken` row by token string.
     /// Returns `true` when `user_id` has at least one pending (unaccepted) team invitation.
@@ -283,6 +307,24 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Spends the unspent code whose digest is `code_hash`, once: `true` when
     /// this call spent it (`UserTwoFactorBackupCodeService.consumeCode`).
     async fn consume_backup_code(&self, user_id: &str, code_hash: &str) -> Result<bool, AuthError>;
+    /// [`IdentityStore::consume_backup_code`], with the job that `told` gives of how many are left
+    /// queued in the same write: the email that tells the account's owner. `None` when no code
+    /// was spent.
+    async fn spend_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        _told: &JobOf<'_, usize>,
+    ) -> Result<Option<SpentBackupCode>, AuthError> {
+        if !self.consume_backup_code(user_id, code_hash).await? {
+            return Ok(None);
+        }
+        let left = self.count_unused_backup_codes(user_id).await;
+        if let Err(error) = &left {
+            tracing::error!(%error, "Backup codes could not be counted, so their owner was not told that one was used.");
+        }
+        Ok(Some(SpentBackupCode { left: left.ok() }))
+    }
     /// Keeps a key that was just registered.
     async fn save_webauthn_credential(
         &self,

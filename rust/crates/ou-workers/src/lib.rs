@@ -82,6 +82,7 @@ pub mod executors {
     pub mod monitors;
     pub(crate) mod new_resource_rules;
     pub mod on_call;
+    pub(crate) mod owed_emails;
     pub mod owner_added;
     pub mod owner_event_words;
     pub mod owner_events;
@@ -149,6 +150,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     executors::domain_sweeps::register(registry, deps);
     executors::scheduled_maintenance::register(registry, deps);
     executors::user_on_call_log::register(registry, deps);
+    executors::owed_emails::register(registry, deps);
 }
 
 use crate::catalog::DomainExecutorRegistry;

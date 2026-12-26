@@ -483,7 +483,7 @@ pub fn mail_service_through(
 #[derive(Debug, Clone, Default)]
 pub struct PostOffice {
     posted: Arc<Mutex<Vec<Posted>>>,
-    refusal: Arc<Mutex<Option<&'static str>>>,
+    refusal: Arc<Mutex<Option<(u16, &'static str)>>>,
 }
 
 impl PostOffice {
@@ -503,7 +503,13 @@ impl PostOffice {
 
     /// Refuses every email with these words from now on, or takes them again.
     pub fn refuse(&self, with: Option<&'static str>) {
-        *self.refusal.lock() = with;
+        *self.refusal.lock() = with.map(|words| (535, words));
+    }
+
+    /// Takes no email for now, with these words, until it takes them again.
+    #[allow(dead_code)]
+    pub fn is_busy(&self, with: Option<&'static str>) {
+        *self.refusal.lock() = with.map(|words| (451, words));
     }
 
     fn counter(&self, through: Option<String>) -> Box<dyn MailTransport> {
@@ -543,9 +549,9 @@ impl MailTransport for Counter {
     }
 
     async fn send_mail(&self, email: &EmailMessage) -> Result<Option<String>, EmailError> {
-        if let Some(refusal) = *self.of.refusal.lock() {
+        if let Some((code, refusal)) = *self.of.refusal.lock() {
             return Err(EmailError::Smtp {
-                response_code: Some(535),
+                response_code: Some(code),
                 response: refusal.to_owned(),
                 message: refusal.to_owned(),
                 refused_inline_images: false,

@@ -1027,26 +1027,24 @@ pub(super) async fn handle_reset_password(
     user.magic_link_token = None;
     user.magic_link_expires_at = None;
     user.is_email_verified = true;
+    let told = had_password.then(|| AccountSecurityMail {
+        to: user.email.clone(),
+        event: AccountSecurityEvent::PasswordChanged,
+        origin: written_for(&user, &meta.origin),
+        language: None,
+    });
+    let job = told.as_ref().and_then(|mail| state.mailer.job_of(mail));
     state
         .store
-        .set_password_and_end_sessions(&read, &user, None)
+        .set_password_and_tell(&read, &user, job.as_ref())
         .await?;
     // Whoever held the old password entered the wrong codes after it.
     state.wrong_codes.forget(&user.id).await;
     let _ = state.store.on_email_verified(&user.id).await;
     // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing
     // password was changed, never when an account without one sets its first password.
-    if had_password {
-        let origin = written_for(&user, &meta.origin);
-        state
-            .mailer
-            .send_security(AccountSecurityMail {
-                to: user.email,
-                event: AccountSecurityEvent::PasswordChanged,
-                origin,
-                language: None,
-            })
-            .await;
+    if let Some(mail) = told.filter(|_| job.is_none()) {
+        state.mailer.send_security(mail).await;
     }
     Ok(empty_success())
 }
@@ -1168,9 +1166,13 @@ pub(super) async fn handle_verify_email(
                     ));
                 }
             }
+            let told = |change: &ConfirmedEmailChange| {
+                let mail = mail_to_address_left(change, &meta.origin)?;
+                state.mailer.job_of(&mail)
+            };
             let Some(changed) = state
                 .store
-                .confirm_user_email_change(&link.user_id, &link.email)
+                .confirm_user_email_change_and_tell(&link.user_id, &link.email, &told)
                 .await?
             else {
                 return Err(invalid());
@@ -1185,7 +1187,9 @@ pub(super) async fn handle_verify_email(
                     "email": changed.user.email,
                 }
             });
-            tell_address_left(&state, changed, &meta.origin);
+            if let Some(mail) = mail_to_address_left(&changed, &meta.origin) {
+                send_unless_queued(&state, mail);
+            }
             return Ok((StatusCode::OK, Json(answer)).into_response());
         }
     }
@@ -1216,27 +1220,26 @@ pub(super) async fn handle_verify_email(
     Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
-/// Tells the address an account left that it did
-/// (`EmailAddressChangedNotice`), once the request is answered: where to,
-/// masked, when and from where, and whom to ask when it was not them. It is
-/// the one place an owner whose session somebody else holds learns of it.
-fn tell_address_left(
-    state: &IdentityAppState,
-    change: ConfirmedEmailChange,
+/// What tells the address an account left that it did
+/// (`EmailAddressChangedNotice`): where to, masked, when and from where, and
+/// whom to ask when it was not them. It is the one place an owner whose
+/// session somebody else holds learns of it.
+fn mail_to_address_left(
+    change: &ConfirmedEmailChange,
     origin: &RequestOrigin,
-) {
+) -> Option<AccountSecurityMail> {
     let ConfirmedEmailChange {
         previous_email,
         user,
     } = change;
     if previous_email.is_empty() || previous_email.eq_ignore_ascii_case(&user.email) {
-        return;
+        return None;
     }
     let event = AccountSecurityEvent::EmailAddressChanged {
         changed_by: EmailAddressChanger::AccountOwner,
         masked_address: mask_email_address(&user.email),
     };
-    tell_address(state, &previous_email, &user, event, origin);
+    Some(security_mail(previous_email, user, event, origin))
 }
 
 /// Node's `/resend-verification-email`: another verification email for the

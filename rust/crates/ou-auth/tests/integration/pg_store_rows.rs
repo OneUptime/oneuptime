@@ -19,11 +19,12 @@ use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::joined_and_left::MEMBER_JOINED_JOB;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{
-    EmailVerificationTokenRecord, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserLink, PrivateUserRecord,
-    SamlProviderConfig, SessionRenewal, UserRecord,
+    ConfirmedEmailChange, EmailVerificationTokenRecord, IdentityStore, OidcProviderConfig,
+    PrivateResourceConfig, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod,
+    PrivateUserLink, PrivateUserRecord, SamlProviderConfig, SessionRenewal, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -647,6 +648,88 @@ async fn the_sessions_a_write_ends_are_announced_as_node_announces_them() -> Tes
         .end_session(&nobody, "Refresh token expired", None)
         .await?;
     assert_eq!(announced.take(), Vec::<AccessChange>::new());
+    Ok(())
+}
+
+/// The job that sends the email `name`.
+fn told(name: String) -> JobWithRecord {
+    JobWithRecord {
+        queue: "Told",
+        payload: json!({ "jobName": name }),
+        idempotency_key: name,
+        held_for: std::time::Duration::ZERO,
+    }
+}
+
+/// Whoever is told of a change to an account is told of every one, whatever happens to the server
+/// next: the job that sends the email is written with the change, or neither is.
+#[tokio::test]
+async fn the_email_that_tells_of_a_change_is_queued_with_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    let bob = r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version")
+                 VALUES (gen_random_uuid(), 'Bob', 'bob@example.com', 'bob', 1)"#;
+    sqlx::query(bob).execute(&pool).await?;
+    let store = store(&pool);
+    let ada = store.find_user_by_id(ADA).await?.ok_or("no account")?;
+
+    let password = told("password".to_string());
+    store
+        .set_password_and_tell(&ada, &ada, Some(&password))
+        .await?;
+
+    let left_for = |address: &ConfirmedEmailChange| {
+        let (left, now) = (&address.previous_email, &address.user.email);
+        Some(told(format!("{left} moved to {now}")))
+    };
+    let wait_for = |address: &'static str| {
+        sqlx::query(
+            r#"UPDATE "User" SET "newUnverifiedTemporaryEmail" = $1 WHERE "_id" = $2::uuid"#,
+        )
+        .bind(address)
+        .bind(ADA)
+        .execute(&pool)
+    };
+    // Bob has that address, so nothing changes and nobody is told.
+    wait_for("bob@example.com").await?;
+    let taken = store.confirm_user_email_change_and_tell(ADA, "bob@example.com", &left_for);
+    assert!(taken.await.is_err());
+    wait_for("ada@new.example.com").await?;
+    let moved = store
+        .confirm_user_email_change_and_tell(ADA, "ada@new.example.com", &left_for)
+        .await?
+        .ok_or("the address was not confirmed")?;
+    let kept = store.find_user_by_id(ADA).await?.ok_or("no account")?;
+    let (moved, kept) = (
+        serde_json::to_value(&moved.user)?,
+        serde_json::to_value(&kept)?,
+    );
+    assert_eq!(moved, kept);
+
+    let codes = ["one", "two", "three"].map(str::to_string);
+    store.add_backup_codes(ADA, &codes).await?;
+    let used = |left: &usize| Some(told(format!("{left} codes left")));
+    for (code, left) in [("one", Some(2)), ("one", None), ("two", Some(1))] {
+        let spent = store.spend_backup_code(ADA, code, &used).await?;
+        assert_eq!(spent.map(|spent| spent.left), left.map(Some), "{code}");
+    }
+
+    let queued: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "idempotency_key" FROM "ou_jobs" WHERE "queue" = 'Told' ORDER BY 1"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        queued,
+        [
+            "1 codes left",
+            "2 codes left",
+            "ada@example.com moved to ada@new.example.com",
+            "password",
+        ]
+    );
     Ok(())
 }
 

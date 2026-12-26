@@ -8,6 +8,7 @@
 
 use crate::request_origin::RequestOriginEmailVars;
 use async_trait::async_trait;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use parking_lot::Mutex;
 
@@ -252,6 +253,17 @@ pub enum BackupCodeUse {
     ConfirmItsYou,
 }
 
+/// A backup code that was just spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpentBackupCode {
+    /// How many are left; `None` when they could not be counted.
+    pub left: Option<usize>,
+}
+
+/// What gives the job that tells somebody of a change ([`AccountMailer::job_of`]), once it is
+/// known what the change came to.
+pub type JobOf<'a, T> = dyn Fn(&T) -> Option<JobWithRecord> + Send + Sync + 'a;
+
 /// What was just done with an account that its owner is told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountSecurityEvent {
@@ -397,6 +409,13 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
 
     /// Tells an account's owner what was done with their account.
     async fn send_security(&self, mail: AccountSecurityMail);
+
+    /// The job that sends `mail`, to be queued in the transaction that writes what it tells of.
+    /// `None` where there is no queue: [`AccountMailer::send_security`] sends it then, once that
+    /// is written.
+    fn job_of(&self, _mail: &AccountSecurityMail) -> Option<JobWithRecord> {
+        None
+    }
 
     /// Tells a status page's private user, at the address they had, that it was changed. A mailer
     /// that cannot says so in the log.

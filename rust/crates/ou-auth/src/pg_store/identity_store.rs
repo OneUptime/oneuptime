@@ -2,8 +2,14 @@
 
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
+use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::joined_and_left::tell_who_joined_with;
 use ou_db_pg::announce_update;
+use ou_db_pg::job_with_record::JobWithRecord;
+
+/// How many backup codes the account `$1` has left.
+const COUNT_UNUSED_BACKUP_CODES: &str = r#"SELECT count(*) FROM "UserTwoFactorBackupCode"
+   WHERE "userId" = $1 AND "usedAt" IS NULL AND "deletedAt" IS NULL"#;
 
 /// What accepting an invitation changes in the membership.
 pub(super) const ACCEPTED_INVITATION_COLUMNS: [&str; 2] =
@@ -12,6 +18,35 @@ pub(super) const ACCEPTED_INVITATION_COLUMNS: [&str; 2] =
 // ============================================================================
 // The store
 // ============================================================================
+
+impl PgIdentityStore {
+    /// Writes a new password, ends the sessions of the old one and queues `told`: all of it, or
+    /// nothing. `false` when the registration token `spends` was spent before.
+    async fn write_password(
+        &self,
+        (read, changed): (&UserRecord, &UserRecord),
+        spends: Option<&str>,
+        told: Option<&JobWithRecord>,
+    ) -> Result<bool, AuthError> {
+        let Some(user) = id_of(&read.id) else {
+            return Ok(false);
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if let Some(token) = spends {
+            if !delete_email_token(&mut *write, token).await? {
+                return Ok(false);
+            }
+        }
+        write_account(&mut *write, read, changed).await?;
+        let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
+        if let Some(job) = told {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        self.end_sessions_everywhere(ended).await;
+        Ok(true)
+    }
+}
 
 #[async_trait]
 impl IdentityStore for PgIdentityStore {
@@ -235,20 +270,18 @@ impl IdentityStore for PgIdentityStore {
         changed: &UserRecord,
         spends: Option<&str>,
     ) -> Result<bool, AuthError> {
-        let Some(user) = id_of(&read.id) else {
-            return Ok(false);
-        };
-        let mut write = self.pool.begin().await.map_err(failed)?;
-        if let Some(token) = spends {
-            if !delete_email_token(&mut *write, token).await? {
-                return Ok(false);
-            }
-        }
-        write_account(&mut *write, read, changed).await?;
-        let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
-        write.commit().await.map_err(failed)?;
-        self.end_sessions_everywhere(ended).await;
-        Ok(true)
+        self.write_password((read, changed), spends, None).await
+    }
+
+    async fn set_password_and_tell(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        told: Option<&JobWithRecord>,
+    ) -> Result<(), AuthError> {
+        self.write_password((read, changed), None, told)
+            .await
+            .map(|_| ())
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -468,6 +501,16 @@ impl IdentityStore for PgIdentityStore {
         user_id: &str,
         new_email: &str,
     ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
+        self.confirm_user_email_change_and_tell(user_id, new_email, &|_| None)
+            .await
+    }
+
+    async fn confirm_user_email_change_and_tell(
+        &self,
+        user_id: &str,
+        new_email: &str,
+        told: &JobOf<'_, ConfirmedEmailChange>,
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         let Some(id) = id_of(user_id) else {
             return Ok(None);
         };
@@ -486,6 +529,10 @@ impl IdentityStore for PgIdentityStore {
         if !pending.trim().eq_ignore_ascii_case(&normalized) {
             return Ok(None);
         }
+        let Some(mut user) = self.find_user_by_id(user_id).await? else {
+            return Ok(None);
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
         // A reset or sign-in link ends with the address it was sent to, in the same statement:
         // whoever reads the old mailbox could otherwise take the account after it has moved. And
         // the account moves only while it still waits for this address: a new password ends that.
@@ -507,7 +554,7 @@ impl IdentityStore for PgIdentityStore {
         )
         .bind(id)
         .bind(&normalized)
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await;
         match written {
             Ok(done) if done.rows_affected() == 0 => return Ok(None),
@@ -522,11 +569,23 @@ impl IdentityStore for PgIdentityStore {
                 });
             }
         }
-        let user = self.find_user_by_id(user_id).await?;
-        Ok(user.map(|user| ConfirmedEmailChange {
+        if !previous_email.eq_ignore_ascii_case(&normalized) {
+            user.reset_password_token = None;
+            user.reset_password_expires_at = None;
+            user.magic_link_token = None;
+            user.magic_link_expires_at = None;
+        }
+        user.email = normalized;
+        user.is_email_verified = true;
+        let change = ConfirmedEmailChange {
             previous_email,
             user,
-        }))
+        };
+        if let Some(job) = told(&change) {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        Ok(Some(change))
     }
 
     async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -1090,14 +1149,11 @@ impl IdentityStore for PgIdentityStore {
         let Some(user) = id_of(user_id) else {
             return Ok(0);
         };
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT count(*) FROM "UserTwoFactorBackupCode" WHERE "userId" = $1
-               AND "usedAt" IS NULL AND "deletedAt" IS NULL"#,
-        )
-        .bind(user)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)?;
+        let count: i64 = sqlx::query_scalar(COUNT_UNUSED_BACKUP_CODES)
+            .bind(user)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)?;
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
@@ -1126,9 +1182,22 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn consume_backup_code(&self, user_id: &str, code_hash: &str) -> Result<bool, AuthError> {
+        let spent = self
+            .spend_backup_code(user_id, code_hash, &|_| None)
+            .await?;
+        Ok(spent.is_some())
+    }
+
+    async fn spend_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        told: &JobOf<'_, usize>,
+    ) -> Result<Option<SpentBackupCode>, AuthError> {
         let Some(user) = id_of(user_id) else {
-            return Ok(false);
+            return Ok(None);
         };
+        let mut write = self.pool.begin().await.map_err(failed)?;
         // `UserTwoFactorBackupCodeService.consumeCode`'s statement.
         let done = sqlx::query(
             r#"UPDATE "UserTwoFactorBackupCode" SET "usedAt" = $1,
@@ -1138,10 +1207,23 @@ impl IdentityStore for PgIdentityStore {
         .bind(Utc::now())
         .bind(user)
         .bind(code_hash)
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        let left: i64 = sqlx::query_scalar(COUNT_UNUSED_BACKUP_CODES)
+            .bind(user)
+            .fetch_one(&mut *write)
+            .await
+            .map_err(failed)?;
+        let left = usize::try_from(left).unwrap_or(0);
+        if let Some(job) = told(&left) {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        Ok(Some(SpentBackupCode { left: Some(left) }))
     }
 
     async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError> {

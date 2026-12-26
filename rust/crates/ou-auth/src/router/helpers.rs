@@ -710,29 +710,40 @@ pub(super) fn tell_owner(
     event: AccountSecurityEvent,
     origin: &RequestOrigin,
 ) {
-    tell_address(state, &user.email, user, event, origin);
+    let mail = security_mail(&user.email, user, event, origin);
+    send_after_answer(state, mail);
 }
 
-/// The same at `address`, which may be one the account has just left.
-pub(super) fn tell_address(
-    state: &IdentityAppState,
+/// What tells `address` that `event` was done with `user`'s account, in the way they read a time.
+pub(super) fn security_mail(
     address: &str,
     user: &UserRecord,
     event: AccountSecurityEvent,
     origin: &RequestOrigin,
-) {
+) -> AccountSecurityMail {
     let language = user.language.clone();
     let language = language.filter(|_| event.is_in_readers_language());
     let reader = EmailReader {
         language: language.as_deref(),
         ..user.email_reader()
     };
-    let mail = AccountSecurityMail {
+    AccountSecurityMail {
         to: address.to_string(),
         event,
         origin: RequestOriginEmailVars::written_for(reader, Some(origin), Utc::now()),
         language,
-    };
+    }
+}
+
+/// Sends `mail` once the request is answered, unless the job that sends it was queued with the
+/// change it tells of ([`AccountMailer::job_of`]).
+pub(super) fn send_unless_queued(state: &IdentityAppState, mail: AccountSecurityMail) {
+    if state.mailer.job_of(&mail).is_none() {
+        send_after_answer(state, mail);
+    }
+}
+
+fn send_after_answer(state: &IdentityAppState, mail: AccountSecurityMail) {
     let mailer = Arc::clone(&state.mailer);
     state
         .after_answer

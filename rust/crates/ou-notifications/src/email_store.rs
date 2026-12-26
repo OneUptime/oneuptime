@@ -29,6 +29,7 @@ use crate::email_settings::ServerEmailSettings;
 use crate::email_templates::EmailBranding;
 use crate::handlebars::is_js_space;
 use crate::notification_records::NotificationRecords;
+use crate::owed_emails::OwedEmailsQueue;
 use crate::project_sending::{record_project_sending_outcome, ProjectSendingOutcome};
 use crate::sending_health::{record_server_sending_outcome, ServerSendingOutcome};
 use crate::white_label_gate::is_white_label_allowed;
@@ -64,6 +65,11 @@ pub trait EmailStore: NotificationRecords {
     /// when not found or when the store does not hold project SMTP configs.
     async fn project_smtp_config(&self, _id: &str) -> Result<Option<PgRow>, DbError> {
         Ok(None)
+    }
+
+    /// Where an email waits that is still owed; `None` for a store without a queue.
+    fn owed_emails_queue(&self) -> Option<OwedEmailsQueue<'_>> {
+        None
     }
 
     /// Records a real server-level email send outcome in `GlobalConfig.serverSendingHealth`
@@ -346,6 +352,15 @@ fn may_move_on(status: &str, status_message: Option<&str>, has_version: bool) ->
 
 #[async_trait]
 impl EmailStore for PgEmailStore {
+    fn owed_emails_queue(&self) -> Option<OwedEmailsQueue<'_>> {
+        let (secret, previous_secret) = self.service.encryption_secrets();
+        Some(OwedEmailsQueue {
+            pool: self.service.primary_pool()?,
+            secret,
+            previous_secret,
+        })
+    }
+
     async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
         let mut query = Map::new();
         query.insert(
