@@ -198,6 +198,17 @@ async fn pg_record_tools_work_as_their_caller_in_its_own_project() -> TestResult
     let second = second["structuredContent"]["data"]["_id"].clone();
     assert_eq!(labels().fetch_all(&pool).await?, ["Checkout", "Payments"]);
 
+    // An agent is answered nothing of what it made that nobody may read.
+    let reports = json!({
+        "name": "Reports",
+        "tool": "Metabase",
+        "credentials": "{\"apiKey\":\"not-read-again\"}",
+    });
+    let made = call_tool(&app, &alpha, "create_bi_tool", reports).await?;
+    let made = &made["structuredContent"]["data"];
+    assert_eq!(made["name"], "Reports", "{made}");
+    assert_eq!(made.get("credentials"), None);
+
     // Read by the key and by the client alike.
     for read in [
         call_tool(&app, &alpha, "get_label", json!({ "id": id })).await?,
