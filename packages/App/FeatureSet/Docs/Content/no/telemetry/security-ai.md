@@ -94,6 +94,8 @@ Hendelser, varsler og verdier for entiteter kommer utenfra prosjektet, og en ang
 
 Nye prosjekter starter med den slått på; et prosjekt som ble opprettet før, har den slått av til noen slår den på. En sak som er åpnet for hånd, og saken fra testangrepet i **Send et testangrep**, blir vurdert når noen klikker på **Vurder med KI**.
 
+En vurdering som ikke kan starte når saken åpnes, fordi databasen ikke svarer eller serveren starter på nytt, starter innen omtrent 40 minutter. Går det fortsatt ikke, står det på **Tidslinje** for saken, og **Vurder med KI** starter den.
+
 ## Arbeid med en sak fra start til slutt
 
 Slå på **Arbeid med saker fra start til slutt** på samme side: da overtar OneUptime AI hver sak som vurderingen leser som Sannsynligvis ondsinnet, og arbeider med den innenfor det du tillater under **Hva OneUptime AI får gjøre på en sak**. Nye prosjekter starter med den slått på; et prosjekt som ble opprettet før, har den slått av til noen slår den på. Prosjekteier og Prosjektadministrator kan endre den.
@@ -183,6 +185,8 @@ OneUptime AI trekker seg aldri stille tilbake. Den overleverer saken til persone
 - den ikke kan avgjøre hva den skal gjøre videre, eller alt som gjenstår på saken, må gjøres av en person.
 
 Personene på saken får vite det med en gang, eller, når ingen er på saken, personene som varsles om saker med den prioriteten: **OneUptime AI overleverte en sikkerhetssak til personer**, under **Brukerinnstillinger → Varslingsinnstillinger**. En varslingsregel for arbeidsområdet for sikkerhetssaker legger det ut i sin Slack- eller Microsoft Teams-kanal under **Overlevert til personer av OneUptime AI**. **Overta** overleverer saken uten å varsle noen, siden personen som trykket på den, har saken.
+
+Hvis OneUptime AI ikke kan ta tak i en sak etter vurderingen, fordi databasen ikke svarer på lenge, står også det på **Tidslinje** for saken: se på saken selv, eller start den med **Reager med KI**.
 
 **Reager med KI** ber OneUptime AI om å arbeide med saken igjen, fra der saken står.
 

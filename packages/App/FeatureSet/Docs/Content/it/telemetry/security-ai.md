@@ -94,6 +94,8 @@ Apri **Prodotti → Eventi di sicurezza → IA → Impostazioni** e attiva **Cla
 
 I nuovi progetti partono con l'opzione attiva; un progetto creato prima la tiene spenta finché qualcuno non la attiva. Un caso aperto a mano, e il caso dell'attacco di prova di **Invia un attacco di prova**, vengono classificati quando qualcuno fa clic su **Classifica con l'IA**.
 
+Una classificazione che non può partire all'apertura del caso, perché il database non risponde o il server si riavvia, parte entro circa 40 minuti. Se ancora non può, la **Cronologia** del caso lo dice, e **Classifica con l'IA** la avvia.
+
 ## Gestire un caso dall'inizio alla fine
 
 Nella stessa pagina, attiva **Gestisci i casi dall'inizio alla fine**: da quel momento OneUptime AI prende in carico ogni caso che la sua classificazione legge come Probabilmente dannoso e lo gestisce, entro quanto consenti in **Cosa può fare OneUptime AI su un caso**. I nuovi progetti partono con l'opzione attiva; un progetto creato prima la tiene spenta finché qualcuno non la attiva. Proprietario del progetto e Amministratore del progetto possono cambiarla.
@@ -183,6 +185,8 @@ OneUptime AI non si ritira mai in silenzio. Affida il caso alle persone, dicendo
 - non riesce a capire cosa fare dopo, o tutto ciò che resta da fare sul caso spetta a una persona.
 
 Le persone che seguono il caso lo sanno subito o, quando nessuno lo segue, le persone avvisate dei casi con la sua priorità: **OneUptime AI ha affidato un caso di sicurezza alle persone**, in **Impostazioni utente → Impostazioni notifiche**. Una regola di notifica del workspace per i casi di sicurezza lo pubblica nel suo canale Slack o Microsoft Teams in **Casi affidati alle persone da OneUptime AI**. **Prendi il controllo** passa il caso senza avvisare nessuno, perché la persona che l'ha premuto lo ha già.
+
+Se OneUptime AI non riesce a prendere in carico un caso dopo la classificazione, perché il database non risponde a lungo, la **Cronologia** del caso dice anche questo: guarda tu il caso, oppure avvialo con **Rispondi con l'IA**.
 
 **Rispondi con l'IA** chiede a OneUptime AI di gestire di nuovo il caso, dal punto in cui si trova.
 

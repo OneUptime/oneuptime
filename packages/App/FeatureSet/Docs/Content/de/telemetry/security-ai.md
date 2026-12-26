@@ -94,6 +94,8 @@ Ereignisse, Warnungen und Werte von Entitäten kommen von außerhalb des Projekt
 
 Neue Projekte starten mit ihm eingeschaltet; ein vorher angelegtes Projekt behält ihn aus, bis jemand ihn einschaltet. Ein von Hand eröffneter Fall und der Fall des Testangriffs aus **Testangriff senden** werden triagiert, wenn jemand auf **Mit KI triagieren** klickt.
 
+Eine Triage, die beim Eröffnen des Falls nicht starten kann, weil die Datenbank nicht antwortet oder der Server neu startet, startet innerhalb von etwa 40 Minuten. Gelingt es auch dann nicht, sagt es die **Zeitachse** des Falls, und **Mit KI triagieren** startet sie.
+
 ## Einen Fall von Anfang bis Ende bearbeiten
 
 Schalten Sie auf derselben Seite **Fälle von Anfang bis Ende bearbeiten** ein: Dann übernimmt OneUptime AI jeden Fall, den seine Triage als Wahrscheinlich bösartig einschätzt, und bearbeitet ihn im Rahmen dessen, was Sie unter **Was OneUptime AI in einem Fall tun darf** erlauben. Neue Projekte starten mit diesem Schalter eingeschaltet; ein vorher angelegtes Projekt behält ihn aus, bis jemand ihn einschaltet. Projektinhaber und Projektadministrator können ihn ändern.
@@ -183,6 +185,8 @@ OneUptime AI zieht sich nie stillschweigend zurück. Es übergibt den Fall an Me
 - es nicht erkennen kann, was als Nächstes zu tun ist, oder alles, was im Fall noch offen ist, eine Person erledigen muss.
 
 Die Zuständigen des Falls erfahren es sofort, oder, wenn niemand zuständig ist, die Personen, die über Fälle seiner Priorität informiert werden: **OneUptime AI hat einen Sicherheitsfall an Menschen übergeben**, unter **Benutzereinstellungen → Benachrichtigungseinstellungen**. Eine Workspace-Benachrichtigungsregel für Sicherheitsfälle postet es in ihrem Kanal in Slack oder Microsoft Teams unter **Von OneUptime AI an Menschen übergebene Fälle**. **Übernehmen** übergibt den Fall, ohne jemanden zu benachrichtigen, denn die Person, die es gedrückt hat, hat ihn.
+
+Kann OneUptime AI einen Fall nach seiner Triage nicht übernehmen, weil die Datenbank lange nicht antwortet, sagt die **Zeitachse** des Falls auch das: Sehen Sie sich den Fall selbst an oder starten Sie es mit **Mit KI reagieren**.
 
 **Mit KI reagieren** bittet OneUptime AI, den Fall erneut zu bearbeiten, ab dem Stand, an dem der Fall gerade ist.
 

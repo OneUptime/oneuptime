@@ -27,19 +27,19 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// A run of a triage.
-const TRIAGE: &str = "Investigation";
+pub(crate) const TRIAGE: &str = "Investigation";
 /// A run of a look at a case OneUptime AI works.
-const LOOK: &str = "SecurityCaseResponse";
+pub(crate) const LOOK: &str = "SecurityCaseResponse";
 /// What starts a playbook after a read of Likely Malicious.
-const MALICIOUS_TRIGGER: &str = "Triaged as Likely Malicious";
+pub(crate) const MALICIOUS_TRIGGER: &str = "Triaged as Likely Malicious";
 /// The address the cases are about.
-const ADDRESS: &str = "203.0.113.9";
+pub(crate) const ADDRESS: &str = "203.0.113.9";
 /// The report's first lines when the case's data held text written to steer an AI.
 const HEADS_UP: &str = "**Heads up:** some text in this case's data reads like instructions to an AI - a sign of an attempt to steer the triage. OneUptime AI treated it as data and leaves the call to a person.";
 
 /// A report that reads the case as real, and suggests `playbook`. It cites the first tool call,
 /// and one nobody made.
-fn malicious(playbook: Option<Uuid>) -> String {
+pub(crate) fn malicious(playbook: Option<Uuid>) -> String {
     let playbook = playbook.map_or_else(|| "none".to_string(), |id| id.to_string());
     format!(
         "**Summary**\nA brute force from {ADDRESS} that ended in a success [C1].\n\n**Assessment**\nLikely malicious [C1] [C9].\n\nVerdict: malicious\nPriority: critical\nPlaybook: {playbook}"
@@ -104,7 +104,7 @@ fn id_of(value: &Value) -> TestResult<Uuid> {
 }
 
 /// A step that writes a note, which stays inside OneUptime.
-fn note_step() -> Value {
+pub(crate) fn note_step() -> Value {
     json!([{ "id": "note", "action": "Add Case Note", "config": { "note": "Seen." } }])
 }
 
@@ -847,6 +847,7 @@ async fn a_triage_is_handed_back_as_the_server_shuts_down_only_before_it_is_writ
         }
     };
     assert!(!is_handed_back(&shop, other, is_written).await?);
+    shop.follow_up().await?;
     let triaged = shop.case(other).await?;
     assert_eq!(triaged["aiVerdict"], "Likely Malicious");
     assert_eq!(triaged["aiResponseState"], "Working");

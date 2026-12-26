@@ -867,7 +867,6 @@ impl ThreatIntelMatches {
             }
             let ingested = record_detections_of_run(
                 &self.deps,
-                None,
                 feed.project_id,
                 &signals,
                 LONGEST_WAIT_FOR_CASES,

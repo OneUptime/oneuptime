@@ -6,6 +6,7 @@
 //! A test seeds its records through [`TwinStore`]: in memory as records, on
 //! PostgreSQL as the rows Node's services write for them.
 
+pub mod follow_ups;
 mod platform_store;
 pub mod refused_writes;
 pub mod security_case_ai_project;

@@ -358,6 +358,8 @@ Qualquer playbook habilitado também pode ser executado manualmente, com **Execu
 
 Um playbook desabilitado não roda nem sozinho nem manualmente.
 
+O OneUptime guarda junto com o caso o que ele tem para iniciar. Se o banco de dados não responder ou o servidor reiniciar justo nesse momento, ele tenta de novo por cerca de 40 minutos, e cada playbook ainda assim começa uma só vez. Um playbook que não pôde ser iniciado aparece na **Linha do tempo** do caso: inicie-o com **Executar playbook**.
+
 ### Etapas
 
 | Categoria | Etapa | O que faz |
@@ -578,7 +580,7 @@ A etapa diz por quê, ao lado dela. Na maioria das vezes, o seu app não envia a
 :::
 
 :::details Um playbook não rodou
-Confira se ele está habilitado, se a configuração **Gatilho** dele é a certa (Case Opened roda uma vez, quando um caso abre) e se o caso atende às configurações **Para casos de pelo menos**, **Somente para detecções de** e **Somente para estas regras de detecção** dele. Um caso aberto manualmente não tem detecção, então um playbook limitado a uma origem ou a regras não roda nele.
+Veja primeiro a **Linha do tempo** do caso: um playbook que o OneUptime não conseguiu iniciar aparece ali, e você o inicia com **Executar playbook**. Confira se ele está habilitado, se a configuração **Gatilho** dele é a certa (Case Opened roda uma vez, quando um caso abre) e se o caso atende às configurações **Para casos de pelo menos**, **Somente para detecções de** e **Somente para estas regras de detecção** dele. Um caso aberto manualmente não tem detecção, então um playbook limitado a uma origem ou a regras não roda nele.
 :::
 
 :::details Uma etapa de contenção falhou

@@ -358,6 +358,8 @@ Elk ingeschakeld playbook kan ook met de hand worden uitgevoerd, met **Playbook 
 
 Een uitgeschakeld playbook draait niet vanzelf en ook niet met de hand.
 
+OneUptime bewaart bij de zaak wat die moet starten. Als de database net dan niet antwoordt of de server opnieuw start, probeert OneUptime het ongeveer 40 minuten lang opnieuw, en elk playbook start nog steeds maar één keer. Een playbook dat niet kon worden gestart, staat op de **Tijdlijn** van de zaak: start het met **Playbook uitvoeren**.
+
 ### Stappen
 
 | Categorie | Stap | Wat hij doet |
@@ -578,7 +580,7 @@ De stap zegt ernaast waarom. Meestal stuurt je app OneUptime geen traces of logb
 :::
 
 :::details Een playbook draaide niet
-Controleer of het is ingeschakeld, of de **Trigger** klopt (Case Opened draait één keer, wanneer een zaak wordt geopend), en of de zaak voldoet aan de instellingen **Voor zaken van minstens**, **Alleen voor detecties uit** en **Alleen voor deze detectieregels**. Een met de hand geopende zaak heeft geen detectie, dus een playbook dat tot een bron of tot regels is beperkt, draait er niet op.
+Kijk eerst op de **Tijdlijn** van de zaak: een playbook dat OneUptime niet kon starten, staat daar, en je start het met **Playbook uitvoeren**. Controleer of het is ingeschakeld, of de **Trigger** klopt (Case Opened draait één keer, wanneer een zaak wordt geopend), en of de zaak voldoet aan de instellingen **Voor zaken van minstens**, **Alleen voor detecties uit** en **Alleen voor deze detectieregels**. Een met de hand geopende zaak heeft geen detectie, dus een playbook dat tot een bron of tot regels is beperkt, draait er niet op.
 :::
 
 :::details Een inperkingsstap is mislukt
