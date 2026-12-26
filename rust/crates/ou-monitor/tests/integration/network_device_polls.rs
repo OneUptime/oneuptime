@@ -11,6 +11,8 @@ use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
+use ou_domain_core::network_import::details::iso;
+use ou_domain_core::network_naming::plan_existing;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::PgMonitorEvaluator;
@@ -30,6 +32,9 @@ type TestResult = Result<(), TestError>;
 /// `polls`: what the probe of release 18.8.0 reports in each case, and `monitor`: the criteria
 /// the dashboard gives a new Network Device monitor.
 const NODE_PROBE: &str = include_str!("../fixtures/node_probe_device_polls.json");
+
+/// Devices, with what the probe of release 18.8.0 reports of each and reads of it in a scan.
+const NODE_DEVICES: &str = include_str!("../fixtures/node_device_identity.json");
 
 /// A project with a probe that polls its network devices.
 struct Network {
@@ -586,5 +591,85 @@ async fn the_metrics_of_a_poll_are_in_the_projects_list() -> TestResult {
         "ms".to_string(),
     );
     assert!(list.contains(&round_trip), "{list:?}");
+    Ok(())
+}
+
+/// Issue #17423: what a device says of its hardware is in its record, and so are the address its
+/// name leads to and the MAC address of its first port, with who read them and when.
+#[tokio::test]
+async fn a_poll_records_the_hardware_and_the_addresses_of_its_device() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let recorded: serde_json::Map<String, Value> = serde_json::from_str(NODE_DEVICES)?;
+    let first = Utc::now() - ChronoDuration::hours(3);
+    let mut stack = None;
+    for (name, recorded) in recorded.iter().filter(|(_, it)| it.is_object()) {
+        let device = network.device().await?;
+        stack = stack.or((name == "a stack of two switches").then_some(device));
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "hostname" = 'localhost' WHERE "_id" = $1"#)
+            .bind(device)
+            .execute(&network.pool)
+            .await?;
+        // Each poll of an hour finds the same address, and only the last dates it again.
+        for (minute, dated) in [(0, 0), (30, 0), (59, 0), (61, 61)] {
+            let at = |minute| iso(first + ChronoDuration::minutes(minute));
+            let received = first + ChronoDuration::minutes(minute);
+            network
+                .reported(device, recorded["report"].clone(), received)
+                .await?;
+            let kept: Value = sqlx::query_scalar(
+                r#"SELECT to_jsonb(d) FROM (
+                     SELECT "vendor" AS "manufacturer", "deviceModel" AS "model", "serialNumber",
+                            "firmwareVersion", "softwareVersion", "discoveredDetails"
+                     FROM "NetworkDevice" WHERE "_id" = $1) d"#,
+            )
+            .bind(device)
+            .fetch_one(&network.pool)
+            .await?;
+            let said = &recorded["report"]["snmpResponse"]["entityInfo"];
+            for field in [
+                "manufacturer",
+                "model",
+                "serialNumber",
+                "firmwareVersion",
+                "softwareVersion",
+            ] {
+                // A maker that the device does not name is known by its system object ID.
+                if field != "manufacturer" || !said[field].is_null() {
+                    assert_eq!(kept[field], said[field], "{name}: {field}");
+                }
+            }
+            assert_eq!(
+                kept["discoveredDetails"],
+                json!({
+                    "ownMacAddress": {
+                        "value": recorded["scan"]["scannedMacAddress"], "method": "snmp",
+                        "readBy": { "type": "probe", "id": network.probe }, "readAt": at(0),
+                    },
+                    "ipAddress": {
+                        "value": "127.0.0.1", "method": "dns",
+                        "readBy": { "type": "probe", "id": network.probe, "name": "Office" },
+                        "readAt": at(dated),
+                    },
+                }),
+                "{name} after {minute} minutes"
+            );
+        }
+    }
+
+    // A rule that names devices by their MAC address has a name for it now.
+    let project = network.seeded.project_id;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceNamingRule"
+             ("_id", "version", "projectId", "name", "namePattern", "isEnabled")
+           VALUES (gen_random_uuid(), 1, $1, 'By MAC address', 'sw-{mac}', TRUE)"#,
+    )
+    .bind(project)
+    .execute(&network.pool)
+    .await?;
+    let stack = stack.ok_or("the stack")?;
+    let plan = plan_existing(&network.pool, project, Some(&[stack])).await?;
+    assert_eq!(plan["items"][0]["name"], "sw-001B54C27A01", "{plan}");
     Ok(())
 }

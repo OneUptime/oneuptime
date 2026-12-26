@@ -41,6 +41,21 @@ pub(crate) async fn spawn_mock_snmp_walk_agent(
     ),
     std::io::Error,
 > {
+    spawn_mock_snmp_agent_silent_about(tree, None).await
+}
+
+/// The same agent, which does not answer at all when it is asked for something under `silent`.
+pub(crate) async fn spawn_mock_snmp_agent_silent_about(
+    tree: Vec<SnmpVarbind>,
+    silent: Option<&'static str>,
+) -> Result<
+    (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    std::io::Error,
+> {
     let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
     let addr = sock.local_addr()?;
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -52,6 +67,12 @@ pub(crate) async fn spawn_mock_snmp_walk_agent(
                 recv = sock.recv_from(&mut buf) => {
                     let Ok((len, peer)) = recv else { break };
                     let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
+                    let is_silent = |asked: &SnmpVarbind| {
+                        silent.is_some_and(|root| oid_is_under(&asked.oid, root))
+                    };
+                    if req.varbinds.iter().any(is_silent) {
+                        continue;
+                    }
                     if let Some(reply) = snmp_answer(&tree, &req) {
                         let _ = sock.send_to(&reply, peer).await;
                     }
