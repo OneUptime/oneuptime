@@ -69,6 +69,7 @@ fn monday() -> Value {
 
 fn owned_by(ids: &[String]) -> Value {
     json!({
+        "schemaVersion": 1,
         "filterCondition": "All",
         "filters": [{"field": "alertOwners", "operator": "HasAnyOf", "value": ids}],
     })

@@ -295,17 +295,26 @@ pub(super) fn twilio_update_error(stored: &PgRow, written: &PgRow) -> Option<Str
     if !changes {
         return None;
     }
-    let as_written = |column: &str| written.get(column).or_else(|| stored.get(column));
-    let use_ = twilio_use_of(as_written("twilioUsedFor").unwrap_or(&Value::Null));
+    let mut as_written = stored.clone();
+    as_written.extend(written.clone());
+    twilio_missing_number_error(&as_written)
+}
+
+/// The number an account needs for what it is used for and does not have
+/// (`TwilioConfigWrite.getMissingNumberError`).
+pub(super) fn twilio_missing_number_error(config: &PgRow) -> Option<String> {
+    let use_ = twilio_use_of(config.get("twilioUsedFor").unwrap_or(&Value::Null));
     if use_ == "SMS only" {
-        let has_sms = as_written("twilioSmsPhoneNumbers")
+        let has_sms = config
+            .get("twilioSmsPhoneNumbers")
             .and_then(Value::as_str)
             .is_some_and(|text| !sms_number_entries(text).is_empty());
         return (!has_sms).then(|| {
             "A Twilio config used for SMS only needs at least one number in Twilio SMS Phone Numbers: every SMS goes out from one of them.".to_string()
         });
     }
-    let has_primary = as_written("twilioPrimaryPhoneNumber")
+    let has_primary = config
+        .get("twilioPrimaryPhoneNumber")
         .is_some_and(|number| !js::trim(&js_text_of(number)).is_empty());
     let use_words = if use_ == "Calls only" {
         "calls only"
@@ -388,36 +397,39 @@ pub(super) fn provider_type_error(
     ))
 }
 
+/// The voice: one from the list, around which spaces are let go, or none for the account's
+/// default voice (`getCallVoiceError`, `toStoredCallVoice`).
+pub(super) fn settle_call_voice(data: &mut PgRow) -> Result<(), DbError> {
+    let Some(raw) = data.get("twilioCallVoice") else {
+        return Ok(());
+    };
+    let named = raw.as_str().map(js::trim);
+    if named.is_some_and(|name| !name.is_empty() && !CALL_VOICE_VALUES.contains(&name))
+        || !(raw.is_null() || raw.is_string())
+    {
+        return Err(DbError::BadData(format!(
+            "The call voice \"{}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
+            js::slice(&js::to_string(raw), 100),
+            CALL_VOICE_VALUES.join(", ")
+        )));
+    }
+    let stored = named.filter(|name| !name.is_empty()).map(str::to_string);
+    data.insert(
+        "twilioCallVoice".to_string(),
+        stored.map_or(Value::Null, Value::String),
+    );
+    Ok(())
+}
+
 pub(super) fn validate_twilio_and_provider_settings(
     data: &mut PgRow,
     is_billing_enabled: bool,
 ) -> Result<(), DbError> {
     validate_twilio_sms_numbers(data)?;
-
-    // What the account is used for: one of the uses, as written (`getUseError`).
     if let Some(error) = data.get("twilioUsedFor").and_then(used_for_error) {
         return Err(DbError::BadData(error));
     }
-
-    // The voice: one from the list, around which spaces are let go, or none for the account's
-    // default voice (`getCallVoiceError`, `toStoredCallVoice`).
-    if let Some(raw) = data.get("twilioCallVoice").cloned() {
-        let named = raw.as_str().map(js::trim);
-        if named.is_some_and(|name| !name.is_empty() && !CALL_VOICE_VALUES.contains(&name))
-            || !(raw.is_null() || raw.is_string())
-        {
-            return Err(DbError::BadData(format!(
-                "The call voice \"{}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
-                js::slice(&js::to_string(&raw), 100),
-                CALL_VOICE_VALUES.join(", ")
-            )));
-        }
-        let stored = named.filter(|name| !name.is_empty()).map(str::to_string);
-        data.insert(
-            "twilioCallVoice".to_string(),
-            stored.map_or(Value::Null, Value::String),
-        );
-    }
+    settle_call_voice(data)?;
 
     if is_billing_enabled && data.get("letProjectsChooseCallVoice") == Some(&Value::Bool(true)) {
         return Err(DbError::BadData(
@@ -593,11 +605,10 @@ fn known_time_zone(name: &str) -> Option<&'static str> {
         .find(|zone| zone.eq_ignore_ascii_case(name))
 }
 
-/// The server's telemetry ingestion budgets (`applyTelemetryIngestionBudgetRules`): each total and
-/// each signal's budget and rate limit refused in Node's words when it is no limit OneUptime can
-/// hold, and stored as a number; then the warning threshold, the reset time and its zone
-/// (`applyInstanceSettingRules`).
-pub(super) fn validate_global_telemetry_budgets(data: &mut PgRow) -> Result<(), DbError> {
+/// The telemetry ingestion budgets of the server or of an ingestion key
+/// (`applyBudgetColumnRules`): each total and each signal's budget and rate limit refused in
+/// Node's words when it is no limit OneUptime can hold, and stored as a number.
+pub(crate) fn settle_ingestion_budgets(data: &mut PgRow) -> Result<(), DbError> {
     let mut columns = vec![
         (
             "totalDailyIngestionBudgetInGB",
@@ -633,7 +644,13 @@ pub(super) fn validate_global_telemetry_budgets(data: &mut PgRow) -> Result<(), 
         }
         data.insert(column.to_string(), stored_budget_value(&value));
     }
+    Ok(())
+}
 
+/// The server's telemetry ingestion budgets (`applyTelemetryIngestionBudgetRules`): the limits,
+/// then the warning threshold, the reset time and its zone (`applyInstanceSettingRules`).
+pub(super) fn validate_global_telemetry_budgets(data: &mut PgRow) -> Result<(), DbError> {
+    settle_ingestion_budgets(data)?;
     let is_empty = |value: &Value| value.is_null() || value.as_str() == Some("");
     if let Some(value) = data.get("telemetryIngestionBudgetWarningPercent").cloned() {
         let percent = match &value {

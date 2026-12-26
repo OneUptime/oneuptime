@@ -387,6 +387,7 @@ pub fn register_model_hooks_with_deps(
         Arc::new(MonitorStatusTimelineHooks),
     )?;
     registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
+    registry.register_additional("UserPush", Arc::new(crate::users::PushDeviceHooks))?;
     registry.register_additional(
         "User",
         Arc::new(AccountEmailHooks::default().with_operator_slack(operator_slack)),

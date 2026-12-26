@@ -16,6 +16,7 @@ mod two_factor_notifications;
 
 use api_keys::*;
 pub(crate) use profile_admin::*;
+pub(crate) use push_devices::PushDeviceHooks;
 use push_devices::*;
 pub(crate) use sign_in_management::*;
 use telegram_linking::*;
