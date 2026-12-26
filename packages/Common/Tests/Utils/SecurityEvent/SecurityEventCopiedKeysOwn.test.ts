@@ -517,6 +517,16 @@ describe("the security events search, its chips and hunts", () => {
           search.includes("*") ? CONTAINS : TYPED,
         );
       }
+
+      const both: SecurityEventSearchFilters = parseSecurityEventSearch(
+        `@${name}:*x* ${name}:*y*`,
+      );
+
+      expect(Object.getPrototypeOf(both.attributes)).toBe(Object.prototype);
+      expect(readOwnValue(both.attributes, name)).toEqual([
+        CONTAINS,
+        parseSecurityEventSearch("team:*y*").attributes["team"],
+      ]);
     },
   );
 

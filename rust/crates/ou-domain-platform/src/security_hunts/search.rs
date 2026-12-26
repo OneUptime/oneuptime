@@ -130,7 +130,7 @@ fn search_field_keys() -> Vec<&'static str> {
 
 /// The search, read (`SecurityEventSearchFilters`): its words, and each field and attribute
 /// with its compiled predicate, in the order a JavaScript object keeps them - each key where it
-/// was first written, with the value written last.
+/// was first written, a field with the value written last and an attribute with every condition.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SecurityEventSearchFilters {
     /// The words that were part of no filter, joined: a substring of `message`.
@@ -146,6 +146,47 @@ fn set_entry(entries: &mut Vec<(String, Value)>, key: &str, value: Value) {
     match entries.iter_mut().find(|(k, _)| k == key) {
         Some(entry) => entry.1 = value,
         None => entries.push((key.to_string(), value)),
+    }
+}
+
+/// A condition typed on a source attribute, beside those typed on it before
+/// (`addAttributeCondition`): an event has to meet them all, so `@dst.port:>=1024
+/// @dst.port:<=2048` is a range. A condition typed twice is one. Of two that name the value
+/// itself the later one is meant, as for a column: no event meets both, so a saved hunt would
+/// find nothing from then on.
+fn add_condition(entries: &mut Vec<(String, Value)>, key: &str, condition: Value) {
+    let Some((_, held)) = entries.iter_mut().find(|(k, _)| k == key) else {
+        entries.push((key.to_string(), condition));
+        return;
+    };
+    let mut all = match held.take() {
+        Value::Array(conditions) => conditions,
+        only => vec![only],
+    };
+    if names_the_value(&condition) {
+        all.retain(|other| !names_the_value(other));
+    }
+    if !all.contains(&condition) {
+        all.push(condition);
+    }
+    *held = match <[Value; 1]>::try_from(all) {
+        Ok([only]) => only,
+        Err(all) => all.into_iter().map(as_operator).collect(),
+    };
+}
+
+/// Whether a condition names the value itself, of which an event has one.
+fn names_the_value(condition: &Value) -> bool {
+    let type_name = condition.get("_type").and_then(Value::as_str);
+    condition.is_string() || matches!(type_name, Some("EqualTo" | "Includes"))
+}
+
+/// A condition as a list of conditions holds it: the read takes a list as "all of these" when
+/// each entry is an operator, so a plain text goes in as an `EqualTo`.
+fn as_operator(condition: Value) -> Value {
+    match condition {
+        Value::String(text) => json!({ "_type": "EqualTo", "value": text }),
+        operator => operator,
     }
 }
 
@@ -210,8 +251,10 @@ fn compile_field_value(column: &str, token: &SearchToken) -> Value {
     compiled
 }
 
-/// A search read into the predicates it stands for (`parseSecurityEventSearch`). Later tokens
-/// on the same key win; a field that is no column of this table is a source attribute.
+/// A search read into the predicates it stands for (`parseSecurityEventSearch`). A column holds
+/// one predicate, so later tokens on the same field win; an attribute holds every condition
+/// typed on it that an event can meet together. A field that is no column of this table is a
+/// source attribute.
 pub fn parse_security_event_search(raw: &str) -> SecurityEventSearchFilters {
     let keys = search_field_keys();
     let mut filters = SecurityEventSearchFilters::default();
@@ -230,7 +273,7 @@ pub fn parse_security_event_search(raw: &str) -> SecurityEventSearchFilters {
                 }
                 let value = compile_watchlist_value(&token)
                     .unwrap_or_else(|| predicate_to_wire_value(&token.predicate));
-                set_entry(&mut filters.attributes, &token.key, value);
+                add_condition(&mut filters.attributes, &token.key, value);
             }
             SearchTokenType::Field => match column_of_field(&token.key) {
                 Some(column) => {
@@ -240,7 +283,7 @@ pub fn parse_security_event_search(raw: &str) -> SecurityEventSearchFilters {
                 None => {
                     let value = compile_watchlist_value(&token)
                         .unwrap_or_else(|| predicate_to_wire_value(&token.predicate));
-                    set_entry(&mut filters.attributes, &token.key, value);
+                    add_condition(&mut filters.attributes, &token.key, value);
                 }
             },
         }
@@ -465,7 +508,12 @@ pub fn get_watchlist_names(search: Option<&str>) -> Vec<String> {
             .filter(|(column, _)| !(has_words && column == "message"))
             .map(|(_, value)| value),
     );
-    values.extend(filters.attributes.iter().map(|(_, value)| value));
+    for (_, value) in &filters.attributes {
+        match value {
+            Value::Array(conditions) => values.extend(conditions),
+            only => values.push(only),
+        }
+    }
     let mut names: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for value in values {
@@ -616,6 +664,56 @@ mod tests {
         assert_eq!(
             parsed("at 12:30 https://example.com").free_text.as_deref(),
             Some("at 12:30 https://example.com")
+        );
+    }
+
+    #[test]
+    fn every_filter_typed_on_one_attribute_applies() {
+        let attributes = |search: &str| -> Value {
+            Value::Object(parsed(search).attributes.into_iter().collect())
+        };
+        // The later one took the earlier one's place, so a range was its last half.
+        assert_eq!(
+            attributes("@dst.port:>=1024 @dst.port:<=2048 team:a @team:*z"),
+            json!({
+                "dst.port": [
+                    { "_type": "GreaterThanOrEqual", "value": 1024 },
+                    { "_type": "LessThanOrEqual", "value": 2048 },
+                ],
+                "team": [
+                    { "_type": "EqualTo", "value": "a" },
+                    { "_type": "Wildcard", "value": ["*z"] },
+                ],
+            })
+        );
+        // Typed twice, a filter is one filter.
+        assert_eq!(attributes("@team:a team:a"), json!({ "team": "a" }));
+        assert_eq!(
+            attributes("@team:a* @team:*z @team:a*"),
+            json!({
+                "team": [
+                    { "_type": "Wildcard", "value": ["a*"] },
+                    { "_type": "Wildcard", "value": ["*z"] },
+                ],
+            })
+        );
+        // No event has two values: a saved hunt would find nothing from then on.
+        assert_eq!(attributes("@team:a @team:b"), json!({ "team": "b" }));
+        assert_eq!(
+            attributes("@dst.port:22 @dst.port:>=20 @dst.port:(80 OR 443)"),
+            json!({
+                "dst.port": [
+                    { "_type": "GreaterThanOrEqual", "value": 20 },
+                    { "_type": "Includes", "value": ["80", "443"] },
+                ],
+            })
+        );
+        // Each list that one of them names is a list the hunt reads.
+        assert_eq!(
+            get_watchlist_names(Some(
+                "-@src.ip:%admin_addresses% @src.ip:10.* -@src.ip:%scanners% @src.zone:%dmz%"
+            )),
+            vec!["admin_addresses", "scanners", "dmz"]
         );
     }
 
