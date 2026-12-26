@@ -2,6 +2,7 @@
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
 mod global_probe_follow_up;
+mod global_probes;
 mod groups_probes_captures;
 mod monitors_templates;
 mod service_and_k8s_queries;
@@ -13,6 +14,7 @@ pub(crate) use global_probe_follow_up::{
     seen_from_probes, tie_after_address_change, tie_new_monitor, MonitorBeforeWrite,
     SeenFromProbes, AUTOMATIC_TIE,
 };
+use global_probes::list_global_probes;
 pub use groups_probes_captures::*;
 use monitors_templates::*;
 use service_and_k8s_queries::{

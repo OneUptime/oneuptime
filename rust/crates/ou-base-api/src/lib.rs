@@ -46,7 +46,8 @@ pub use pg_auth::{
     PERMISSION_MARK_KEYS_START,
 };
 pub use router::{
-    model_named_with_capitals, render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState,
-    BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary, WriteWarnings, Written,
+    model_named_with_capitals, page_asked, render_rows_as_csv, BaseApiConfig, BaseApiRouter,
+    BaseApiState, BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary, WriteWarnings,
+    Written,
 };
 pub use with_text::WithText;
