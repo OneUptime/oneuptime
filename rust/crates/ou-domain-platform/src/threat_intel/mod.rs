@@ -5,7 +5,8 @@
 //!   stored;
 //! - [`taxii`]: a TAXII 2.1 collection's STIX objects, and [`stix_pattern`] the patterns read;
 //! - [`list_source`]: a list at an https address, read by [`indicator_list`];
-//! - [`indicator_range`]: an address range as one indicator;
+//! - [`indicator_range`]: an address range as one indicator, and [`range_lengths`] the lengths
+//!   of a feed's ranges, which an address is looked up by;
 //! - [`indicator_rows`]: the indicators as ClickHouse keeps them;
 //! - [`matcher`]: `ThreatIntel:MatchThreatIntelIndicators`, each enabled feed's indicators joined
 //!   against the events since its last check ([`indicator_matches`], [`range_sql`]).
@@ -23,6 +24,7 @@ pub mod indicator_types;
 pub mod list_source;
 pub mod matcher;
 pub mod poller;
+pub mod range_lengths;
 pub mod range_sql;
 pub mod stix_pattern;
 pub mod taxii;

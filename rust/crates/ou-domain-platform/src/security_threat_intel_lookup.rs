@@ -11,11 +11,15 @@
 //! is.
 
 use crate::security_data_hooks::network_address_block::{self, AddressFamily, NetworkAddressBlock};
+use crate::threat_intel::range_lengths::{self, RangePrefixLengths};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use uuid::Uuid;
 
 /// An IPv4 address or range indicator (`ThreatIntelIndicatorType.Ipv4Address`).
 pub const IPV4_INDICATOR_TYPE: &str = "ipv4-addr";
@@ -25,8 +29,6 @@ pub const IPV6_INDICATOR_TYPE: &str = "ipv6-addr";
 pub const IPV4_RANGE_MIN_PREFIX_LENGTH: u32 = 8;
 /// The widest IPv6 range a feed's indicator may name (`THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH`).
 pub const IPV6_RANGE_MIN_PREFIX_LENGTH: u32 = 16;
-/// The candidate ranges one lookup asks for (`RANGE_CANDIDATES_PER_LOOKUP`).
-pub const RANGE_CANDIDATES_PER_LOOKUP: usize = 1000;
 /// The most one lookup's values may take, written as the list they travel in
 /// (`LOOKUP_VALUES_MAX_BYTES`).
 pub const LOOKUP_VALUES_MAX_BYTES: usize = 64 * 1024;
@@ -34,8 +36,6 @@ pub const LOOKUP_VALUES_MAX_BYTES: usize = 64 * 1024;
 const EMPTY_LOOKUP_BYTES: usize = 2;
 /// How long a lookup may run (`getQuerySettings({ maxExecutionTimeInSeconds: 30 })`).
 const LOOKUP_SECONDS: u32 = 30;
-/// The most range lengths read of a project's feeds.
-const RANGE_LENGTHS_LIMIT: u32 = 300;
 
 /// An active indicator a value looked up matched (`ActiveIndicator`).
 #[derive(Debug, Clone, PartialEq)]
@@ -83,25 +83,38 @@ impl ActiveIndicator {
     }
 }
 
+/// What `pairs` say of each key: a step for each pair, however many keys there are.
+fn by_key<K: Eq + Hash, V>(pairs: impl IntoIterator<Item = (K, V)>) -> HashMap<K, Vec<V>> {
+    let mut said: HashMap<K, Vec<V>> = HashMap::new();
+    for (key, value) in pairs {
+        said.entry(key).or_default().push(value);
+    }
+    said
+}
+
 /// One indicator for each value looked up, in the order the values were first answered for: of
 /// those that answer for it, the most confident, and of two as confident the narrower
 /// (`getBestIndicatorByMatchedValue`).
 pub fn best_indicator_by_matched_value(indicators: &[ActiveIndicator]) -> Vec<ActiveIndicator> {
-    let mut best: Vec<ActiveIndicator> = Vec::new();
-    for indicator in indicators {
-        match best
-            .iter_mut()
-            .find(|known| known.matched_value() == indicator.matched_value())
-        {
-            Some(known) => {
-                if indicator.is_better_than(known) {
-                    *known = indicator.clone();
+    let mut answers = by_key(
+        indicators
+            .iter()
+            .map(|indicator| (indicator.matched_value(), indicator)),
+    );
+    indicators
+        .iter()
+        .filter_map(|indicator| answers.remove(indicator.matched_value()))
+        .filter_map(|answers| {
+            answers.into_iter().reduce(|best, answer| {
+                if answer.is_better_than(best) {
+                    answer
+                } else {
+                    best
                 }
-            }
-            None => best.push(indicator.clone()),
-        }
-    }
-    best
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// The range an indicator of an address type names, when it names one wide enough to be kept
@@ -129,44 +142,6 @@ const fn min_prefix_length(family: AddressFamily) -> u32 {
     match family {
         AddressFamily::V4 => IPV4_RANGE_MIN_PREFIX_LENGTH,
         AddressFamily::V6 => IPV6_RANGE_MIN_PREFIX_LENGTH,
-    }
-}
-
-/// Each family's range lengths, the ones a project's ranges have, the longest first
-/// (`IndicatorRangePrefixLengths`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RangePrefixLengths {
-    /// IPv4's.
-    pub v4: Vec<u32>,
-    /// IPv6's.
-    pub v6: Vec<u32>,
-}
-
-impl RangePrefixLengths {
-    /// Whether there is any (`hasIndicatorRangePrefixLengths`).
-    pub fn is_empty(&self) -> bool {
-        self.v4.is_empty() && self.v6.is_empty()
-    }
-
-    /// The texts of the ranges of these lengths that hold `address`, each as a range is kept
-    /// (`getIndicatorRangeCandidates`): only lengths a feed's range may have.
-    pub fn candidates(&self, address: &str) -> Vec<String> {
-        let v4: Vec<u32> = self
-            .v4
-            .iter()
-            .copied()
-            .filter(|length| (IPV4_RANGE_MIN_PREFIX_LENGTH..32).contains(length))
-            .collect();
-        let v6: Vec<u32> = self
-            .v6
-            .iter()
-            .copied()
-            .filter(|length| (IPV6_RANGE_MIN_PREFIX_LENGTH..128).contains(length))
-            .collect();
-        network_address_block::subnets_holding(address, &v4, &v6)
-            .into_iter()
-            .map(|block| block.text)
-            .collect()
     }
 }
 
@@ -219,16 +194,18 @@ fn number_of(row: &Value, key: &str) -> f64 {
     }
 }
 
-/// The active indicators of `project_id` whose own values are among `values`, which are written
-/// as indicators are kept (trimmed, in lower case): one row for each feed and value
-/// (`findActiveByOwnValues`).
+/// The active indicators of `project_id`, or of its feed `feed_id` alone, whose own values are
+/// among `values`, which are written as indicators are kept (trimmed, in lower case): one row for
+/// each feed and value (`findActiveByOwnValues`). Values in their order are looked up each in a
+/// stretch of the table of its own.
 ///
 /// # Errors
 ///
 /// When ClickHouse cannot be read.
-async fn active_by_own_values(
+pub(crate) async fn active_by_own_values(
     ch: &ClickHouseClient,
     project_id: &str,
+    feed_id: Option<Uuid>,
     values: &[String],
     now: DateTime<Utc>,
 ) -> Result<Vec<ActiveIndicator>, String> {
@@ -256,6 +233,10 @@ async fn active_by_own_values(
         statement.push_identifier(ch.database());
         statement.push_sql(".ThreatIntelIndicatorItemV1 WHERE projectId = ");
         statement.push_param(ChParamType::String, project_id);
+        if let Some(feed_id) = feed_id {
+            statement.push_sql(" AND feedId = ");
+            statement.push_param(ChParamType::String, feed_id.to_string());
+        }
         // The values are what a case names - addresses, emails, domains, hashes - which no
         // record ClickHouse keeps may hold (#11623): kept out of the plan.
         statement.push_sql(" AND indicatorValue IN ");
@@ -285,66 +266,16 @@ async fn active_by_own_values(
     Ok(found)
 }
 
-/// The lengths of the ranges the project's feeds hold, by family, the longest first, as kept in
-/// any of their rows, active or not (`findRangePrefixLengths`).
-///
-/// # Errors
-///
-/// When ClickHouse cannot be read.
-pub async fn range_prefix_lengths(
-    ch: &ClickHouseClient,
-    project_id: &str,
-) -> Result<RangePrefixLengths, String> {
-    let mut statement = Statement::from_sql(
-        "SELECT DISTINCT indicatorType AS rangeType, \
-         toUInt8OrZero(splitByChar('/', indicatorValue)[2]) AS rangeLength FROM ",
-    );
-    statement.push_identifier(ch.database());
-    statement.push_sql(".ThreatIntelIndicatorItemV1 WHERE projectId = ");
-    statement.push_param(ChParamType::String, project_id);
-    statement.push_sql(" AND indicatorType IN ");
-    statement.push_text_in_list(
-        &[
-            IPV4_INDICATOR_TYPE.to_string(),
-            IPV6_INDICATOR_TYPE.to_string(),
-        ],
-        false,
-    );
-    statement.push_sql(&format!(
-        " AND position(indicatorValue, '/') > 0 LIMIT {RANGE_LENGTHS_LIMIT}"
-    ));
-    let rows = ch
-        .query_statement_json_values(&statement, &lookup_settings())
-        .await
-        .map_err(|error| format!("Threat intel could not be read: {error}"))?;
-    let mut lengths = RangePrefixLengths::default();
-    for row in &rows {
-        let family = match row.get("rangeType").and_then(Value::as_str) {
-            Some(IPV4_INDICATOR_TYPE) => AddressFamily::V4,
-            Some(IPV6_INDICATOR_TYPE) => AddressFamily::V6,
-            _ => continue,
-        };
-        let length = number_of(row, "rangeLength");
-        if length.fract() != 0.0 || length < 0.0 {
-            continue;
-        }
-        let Ok(length) = u32::try_from(length as u64) else {
-            continue;
-        };
-        if length < min_prefix_length(family) || length >= family.bits() {
-            continue;
-        }
-        let known = match family {
-            AddressFamily::V4 => &mut lengths.v4,
-            AddressFamily::V6 => &mut lengths.v6,
-        };
-        if !known.contains(&length) {
-            known.push(length);
-        }
-    }
-    lengths.v4.sort_unstable_by(|a, b| b.cmp(a));
-    lengths.v6.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(lengths)
+/// The ranges of these lengths that hold each of `addresses`, by their text, and the addresses
+/// that each of them holds.
+fn addresses_by_range<'a>(
+    addresses: &[&'a str],
+    lengths: &RangePrefixLengths,
+) -> HashMap<String, Vec<&'a str>> {
+    by_key(addresses.iter().flat_map(|address| {
+        let ranges = lengths.candidates(address).into_iter();
+        ranges.map(move |range| (range, *address))
+    }))
 }
 
 /// Which of `values` are the project's active indicators right now, across all its feeds: one
@@ -364,52 +295,27 @@ pub async fn find_active_indicators_by_values(
     if values.is_empty() {
         return Ok(Vec::new());
     }
-    let mut found = active_by_own_values(ch, project_id, values, now).await?;
-    let addresses: Vec<&String> = values
+    let mut found = active_by_own_values(ch, project_id, None, values, now).await?;
+    let mut seen: HashSet<&str> = HashSet::new();
+    let addresses: Vec<&str> = values
         .iter()
+        .map(String::as_str)
         .filter(|value| network_address_block::read_address(value).is_some())
+        .filter(|address| seen.insert(*address))
         .collect();
     if addresses.is_empty() {
         return Ok(found);
     }
-    let lengths = range_prefix_lengths(ch, project_id).await?;
-    if lengths.is_empty() {
-        return Ok(found);
-    }
-    // The ranges each address is in, of the lengths the project's ranges have.
-    let mut addresses_by_range: Vec<(String, Vec<String>)> = Vec::new();
-    for address in addresses {
-        for range in lengths.candidates(address) {
-            match addresses_by_range
-                .iter_mut()
-                .find(|(known, _)| *known == range)
-            {
-                Some((_, held)) => {
-                    if !held.contains(address) {
-                        held.push(address.clone());
-                    }
-                }
-                None => addresses_by_range.push((range, vec![address.clone()])),
-            }
-        }
-    }
-    let ranges: Vec<String> = addresses_by_range
-        .iter()
-        .map(|(range, _)| range.clone())
-        .collect();
-    for chunk in ranges.chunks(RANGE_CANDIDATES_PER_LOOKUP) {
-        for indicator in active_by_own_values(ch, project_id, chunk, now).await? {
-            let held = addresses_by_range
-                .iter()
-                .find(|(range, _)| *range == indicator.indicator_value)
-                .map(|(_, held)| held.clone())
-                .unwrap_or_default();
-            for address in held {
-                found.push(ActiveIndicator {
-                    matched_value: Some(address),
-                    ..indicator.clone()
-                });
-            }
+    let lengths = range_lengths::installed().of(ch, project_id, None).await?;
+    let held = addresses_by_range(&addresses, &lengths);
+    let mut ranges: Vec<String> = held.keys().cloned().collect();
+    ranges.sort_unstable();
+    for indicator in active_by_own_values(ch, project_id, None, &ranges, now).await? {
+        for address in held.get(&indicator.indicator_value).into_iter().flatten() {
+            found.push(ActiveIndicator {
+                matched_value: Some((*address).to_string()),
+                ..indicator.clone()
+            });
         }
     }
     Ok(found)
@@ -418,6 +324,8 @@ pub async fn find_active_indicators_by_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::hash::Hasher;
 
     fn indicator(value: &str, matched: Option<&str>, confidence: f64) -> ActiveIndicator {
         ActiveIndicator {
@@ -462,19 +370,52 @@ mod tests {
         );
     }
 
+    std::thread_local! {
+        /// How often one [`Counted`] key was compared with another.
+        static COMPARED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A key that counts how often it is compared with another.
+    struct Counted(String);
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.set(COMPARED.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted {}
+
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
     #[test]
-    fn an_address_is_looked_up_in_the_ranges_of_the_lengths_the_feeds_have() {
+    fn thousands_of_addresses_are_put_to_their_ranges_a_step_for_each_range_of_each() {
         let lengths = RangePrefixLengths {
-            v4: vec![24, 16, 32, 4],
-            v6: vec![48],
+            v4: (8..32).rev().collect(),
+            v6: Vec::new(),
         };
-        assert_eq!(
-            lengths.candidates("198.51.100.77"),
-            ["198.51.100.0/24", "198.51.0.0/16"]
-        );
-        assert_eq!(lengths.candidates("2001:db8:1:2::9"), ["2001:db8:1::/48"]);
-        assert!(lengths.candidates("db-1.acme.example").is_empty());
-        assert!(RangePrefixLengths::default().is_empty());
+        let addresses: Vec<String> = (0..5_000_u32)
+            .map(|n| format!("198.18.{}.{}", n / 256, n % 256))
+            .collect();
+        let named: Vec<&str> = addresses.iter().map(String::as_str).collect();
+        let pairs = named.len() * lengths.v4.len();
+        let held = addresses_by_range(&named, &lengths);
+        assert_eq!(held.values().map(Vec::len).sum::<usize>(), pairs);
+        assert_eq!(held.get("198.18.0.0/15").map(Vec::len), Some(5_000));
+        assert_eq!(held.get("198.18.3.0/24").map(Vec::len), Some(256));
+
+        COMPARED.set(0);
+        let counted = named.iter().flat_map(|address| lengths.candidates(address));
+        let ranges = by_key(counted.map(|key| (Counted(key), ())));
+        assert_eq!(ranges.len(), held.len());
+        // A range is compared with the one it is found by, and seldom with another.
+        let compared = COMPARED.get();
+        assert!(compared < 2 * pairs, "{compared}");
     }
 
     #[test]

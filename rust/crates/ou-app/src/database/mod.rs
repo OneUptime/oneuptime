@@ -90,6 +90,7 @@ use ou_domain_platform::data_security::linked_fixes::{
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
 use ou_domain_platform::security_data_arrivals::SecurityDataArrivals;
 use ou_domain_platform::status_page_content::{self, StatusPageGenerations};
+use ou_domain_platform::threat_intel::range_lengths;
 use ou_frontend_host::uploaded_certificates::register_uploaded_certificate_hooks;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
@@ -1028,7 +1029,8 @@ fn announced_status_page_writes(
 
 /// Has the telemetry somebody sends read for the milestones of its projects, and all rows
 /// ClickHouse stores for this server for which projects the security pipelines have something to
-/// do. Returns what notes the latter; none without a Valkey.
+/// do; and has this server hear of the address ranges that any server stores for a threat intel
+/// feed. Returns what notes the projects; none without a Valkey.
 fn observe_stored_rows(
     datastores: &Datastores,
     milestones: &Arc<ProjectMilestones>,
@@ -1044,6 +1046,7 @@ fn observe_stored_rows(
             noted.note(table, rows);
         }));
     }
+    range_lengths::install(datastores.cache_backend(), datastores.pubsub_backend());
     arrivals
 }
 
