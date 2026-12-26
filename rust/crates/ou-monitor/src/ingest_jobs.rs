@@ -27,6 +27,8 @@ use uuid::Uuid;
 
 /// The names of the monitor reports' jobs (Node's `TelemetryType`s).
 pub mod jobs {
+    use ou_model_hooks::probe_status_monitors;
+
     /// A probe's check of a monitor (`{"probeId", "probeMonitorResponse"}`).
     pub const PROBE_INGEST: &str = "probe-ingest";
     /// A request for an Incoming Request monitor
@@ -36,8 +38,9 @@ pub mod jobs {
     /// (`IncomingRequestPendingJobData`, Node's `TelemetryType.IncomingRequestPending`).
     pub const INCOMING_REQUEST_PENDING: &str = "incoming-request-pending";
     /// A sweep-dispatched monitor evaluation job
-    /// (`MonitorSweepEvaluationJobData`, Node's `monitor-sweep-evaluation`).
-    pub const MONITOR_SWEEP_EVALUATION: &str = "monitor-sweep-evaluation";
+    /// (`MonitorSweepEvaluationJobData`, Node's `monitor-sweep-evaluation`). The hooks of monitors
+    /// queue it too, for a Probe Status monitor that was saved.
+    pub const MONITOR_SWEEP_EVALUATION: &str = probe_status_monitors::MONITOR_SWEEP_EVALUATION;
 }
 
 /// The queue monitor reports wait in (Node's `QueueName.MonitorIngest`).
