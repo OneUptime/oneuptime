@@ -272,7 +272,7 @@ O cartão de cada regra tem **Editar regra** e um menu **⋯** com as outras aç
 
 As regras de escalonamento são o recurso `/api/on-call-duty-policy-escalation-rule`; as pessoas, equipes e agendamentos que uma regra aciona são os recursos `/api/on-call-duty-policy-escalation-rule-user`, `-team` e `-schedule`.
 
-- Uma regra criada sem `name` recebe o nome do nível, como no painel: **Level 3** para uma regra que vira o terceiro nível da política. O recurso de regra de escalonamento do Terraform continua exigindo um nome.
+- Uma regra criada sem `name` recebe o nome do nível, como no painel: **Level 3** para uma regra que vira o terceiro nível da política.
 - `escalateAfterInMinutes` não tem padrão fora do painel. Uma regra criada sem ele não espera: o próximo nível é acionado assim que este é executado. Defina-o explicitamente — 30 é o que o painel sugere.
 - Uma regra criada com `onCallSchedules`, `teams` ou `users` (listas de IDs) nos `miscDataProps` recebe esses destinatários; é assim que o seletor **Notificar** do painel os envia. Uma regra criada sem eles não aciona ninguém até você adicionar destinatários pelos recursos acima.
 - Uma regra criada com `nextInRotationSchedules` (uma lista de IDs de agendamentos) nos `miscDataProps` aciona a próxima pessoa da rotação de cada um desses agendamentos. No recurso `-schedule`, uma linha com `pageNextInRotation` igual a `true` faz o mesmo; esse valor é definido quando a linha é criada.
