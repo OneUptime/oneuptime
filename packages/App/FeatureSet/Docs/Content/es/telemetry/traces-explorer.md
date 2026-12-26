@@ -97,7 +97,7 @@ Una traza grande carga 500 spans cada vez. Haga clic en el botón al final de la
 
 El gráfico de encima de la lista muestra el número de spans a lo largo del tiempo, dividido por estado. Elija otra medida en la cabecera del gráfico para mostrar en su lugar su tiempo de respuesta medio, mediano (P50) o P95.
 
-Para más, cambie la lista de **Spans** a **Analítica**. Elija una serie temporal, una lista de los primeros o una tabla; mida recuentos de solicitudes, recuentos de errores o tiempos de respuesta (media, P50, P90, P95, P99, mínimo o máximo); y agrupe por nombre de span, servicio, estado, tipo de span o cualquier atributo, y luego por un segundo campo. Una lista de los primeros o una tabla muestra de 5 a 100 grupos.
+Para más, cambie la lista de **Spans** a **Analítica**. Elija una serie temporal, una lista de los primeros o una tabla; mida recuentos de solicitudes, recuentos de errores o tiempos de respuesta (media, P50, P90, P95, P99, mínimo o máximo); y agrupe por nombre de span, servicio, estado, tipo de span o cualquier atributo. Una serie temporal o una tabla se puede agrupar además por un segundo campo. Una lista de los primeros o una tabla muestra de 5 a 100 grupos.
 
 ## Seguir, guardar y compartir
 

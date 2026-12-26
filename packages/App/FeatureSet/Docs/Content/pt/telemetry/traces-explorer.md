@@ -97,7 +97,7 @@ Um traço grande carrega 500 spans por vez. Clique no botão no fim do traço pa
 
 O gráfico acima da lista mostra o número de spans ao longo do tempo, dividido por status. Escolha outra medida no cabeçalho do gráfico para mostrar o tempo de resposta médio, mediano (P50) ou P95 deles.
 
-Para ir além, mude a lista de **Spans** para **Análises**. Escolha uma série temporal, uma lista dos principais ou uma tabela; meça contagens de requisições, contagens de erros ou tempos de resposta (média, P50, P90, P95, P99, mínimo ou máximo); e agrupe por nome de span, serviço, status, tipo de span ou qualquer atributo, e depois por um segundo campo. Uma lista dos principais ou uma tabela mostra de 5 a 100 grupos.
+Para ir além, mude a lista de **Spans** para **Análises**. Escolha uma série temporal, uma lista dos principais ou uma tabela; meça contagens de requisições, contagens de erros ou tempos de resposta (média, P50, P90, P95, P99, mínimo ou máximo); e agrupe por nome de span, serviço, status, tipo de span ou qualquer atributo. Uma série temporal ou uma tabela também pode ser agrupada por um segundo campo. Uma lista dos principais ou uma tabela mostra de 5 a 100 grupos.
 
 ## Acompanhar, salvar e compartilhar
 
