@@ -6,18 +6,21 @@
 //!
 //! Addresses outside the project and Slack or Microsoft Teams channels are
 //! set by a Cloud admin signed in to OneUptime, whom the report is read as
-//! for them: the hooks keep who that was.
+//! for them: the hooks keep who that was. Everyone who may change a report
+//! may change the rest of it, and take some of them away (#18752).
 
 use crate::js;
 use crate::report_schedule::{self, ScheduleColumns};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::{
-    CreateBy, DbError, HeldPermissions, HookContext, InteractionProps, ModelHooks, OnCreate,
-    OnUpdate, PgRow, UpdateBy,
+    find_table, CreateBy, DbError, HeldPermissions, HookContext, InteractionProps, ModelHooks,
+    OnCreate, OnUpdate, PgRow, PgService, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
-use serde_json::{Map, Value};
+use ou_wire::LIMIT_PER_PROJECT;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 
 /// Who may send a report outside the project
 /// (`CLOUD_COST_REPORT_OUTSIDE_PERMISSIONS`).
@@ -40,11 +43,16 @@ pub const CLOUD_COST_BASES: [&str; 3] = ["billed", "amortized", "net"];
 /// `getCloudCostReportIntervalProblem`'s refusal.
 pub const CLOUD_COST_REPORT_INTERVAL_PROBLEM: &str = "A cost report goes out every week or every month: send recurringInterval with an intervalType of Week or Month.";
 
+/// The lists of where a report goes outside the project.
 const OUTSIDE_COLUMNS: [&str; 3] = [
     "emailAddresses",
     "slackChannelNames",
     "microsoftTeamsChannelNames",
 ];
+/// The team its Microsoft Teams channels are in; empty for the connection's.
+const TEAMS_TEAM_COLUMN: &str = "microsoftTeamsTeamName";
+/// Who set them, kept by these hooks.
+const OUTSIDE_SETTER_COLUMN: &str = "outsideRecipientsSetByUserId";
 const SCOPE_ID_COLUMNS: [&str; 3] = ["cloudAccountId", "cloudCostViewId", "cloudCostGroupId"];
 
 /// The column that names what a report of `scope` is of.
@@ -177,7 +185,7 @@ pub fn read_channel_names(value: &Value, what: &str) -> Result<Vec<String>, DbEr
         .map(js::trim)
         .filter(|name| !name.is_empty())
     {
-        let key = name.strip_prefix('#').unwrap_or(name).to_lowercase();
+        let key = channel_key(name);
         if key.is_empty() || seen.contains(&key) {
             continue;
         }
@@ -190,6 +198,11 @@ pub fn read_channel_names(value: &Value, what: &str) -> Result<Vec<String>, DbEr
         )));
     }
     Ok(names)
+}
+
+/// What tells a channel apart from another: its name, whatever its case or its `#`.
+fn channel_key(name: &str) -> String {
+    name.strip_prefix('#').unwrap_or(name).to_lowercase()
 }
 
 fn strings(values: Vec<String>) -> Value {
@@ -329,46 +342,80 @@ pub fn normalize_period_and_basis(data: &mut Map<String, Value>) -> Result<(), D
     Ok(())
 }
 
+/// The columns that say where a report goes outside the project.
+fn outside_columns() -> impl Iterator<Item = &'static str> {
+    OUTSIDE_COLUMNS.into_iter().chain([TEAMS_TEAM_COLUMN])
+}
+
 fn touches_outside_recipients(data: &Map<String, Value>) -> bool {
-    OUTSIDE_COLUMNS
-        .iter()
-        .any(|column| data.contains_key(*column))
+    outside_columns().any(|column| data.contains_key(column))
 }
 
-fn names_outside_recipients(data: &Map<String, Value>) -> bool {
-    OUTSIDE_COLUMNS.iter().any(|column| {
-        data.get(*column)
-            .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
-    })
+/// Where `report` goes outside the project: each address, and each channel - one of Microsoft
+/// Teams with its team, as another team's is another channel.
+fn outside_recipients(report: &Map<String, Value>) -> BTreeSet<(&'static str, String)> {
+    let team = report
+        .get(TEAMS_TEAM_COLUMN)
+        .and_then(Value::as_str)
+        .map(js::trim)
+        .unwrap_or_default();
+    let mut recipients = BTreeSet::new();
+    for column in OUTSIDE_COLUMNS {
+        let names = report.get(column).and_then(Value::as_array);
+        for name in names.into_iter().flatten().filter_map(Value::as_str) {
+            let name = js::trim(name);
+            let recipient = match column {
+                "emailAddresses" => name.to_lowercase(),
+                "slackChannelNames" => channel_key(name),
+                _ => format!("{} in {team}", channel_key(name)),
+            };
+            recipients.insert((column, recipient));
+        }
+    }
+    recipients
 }
 
-/// `checkOutsideRecipients`: a write that names addresses or channels is a
-/// Cloud admin's, signed in, who is kept as the person the report is read
-/// as for them; one that takes them all away forgets who that was.
+/// `checkOutsideRecipients` of a new report: one that names addresses or
+/// channels is a Cloud admin's, signed in, who is kept as the person the
+/// report is read as for them.
 pub fn check_outside_recipients(
     write: &mut Map<String, Value>,
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<(), DbError> {
-    if let Some(value) = outside_recipients_setter(write, props, project_id)? {
-        write.insert("outsideRecipientsSetByUserId".to_string(), value);
+    if let Some(value) = outside_recipients_setter(write, None, props, project_id)? {
+        write.insert(OUTSIDE_SETTER_COLUMN.to_string(), value);
     }
     Ok(())
 }
 
+/// Whom `write` leaves as the person who set a report's addresses and
+/// channels, `None` when that stays as it is. What it adds to those of the
+/// report as `stored` takes a Cloud admin, signed in, who is that person from
+/// then on; sent as they were, as the Dashboard sends them with every change,
+/// or with some taken away, they stay whose they were. With none left they
+/// are nobody's.
 fn outside_recipients_setter(
     write: &Map<String, Value>,
+    stored: Option<&PgRow>,
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<Option<Value>, DbError> {
     if !touches_outside_recipients(write) {
         return Ok(None);
     }
-    if !names_outside_recipients(write) {
+    let mut report = stored.cloned().unwrap_or_default();
+    let before = outside_recipients(&report);
+    for column in outside_columns() {
+        if let Some(value) = write.get(column) {
+            report.insert(column.to_string(), value.clone());
+        }
+    }
+    let after = outside_recipients(&report);
+    if after.is_empty() {
         return Ok(Some(Value::Null));
     }
-    if props.is_root {
+    if props.is_root || after.is_subset(&before) {
         return Ok(None);
     }
     let Some(user_id) = props.user_id.clone() else {
@@ -382,6 +429,112 @@ fn outside_recipients_setter(
         ));
     }
     Ok(Some(Value::String(user_id)))
+}
+
+/// The Cloud admin who saves a report's addresses and channels again as they
+/// were, when nobody is known to have set them or the person who did may no
+/// longer send outside the project: the page asks for just that, as they get
+/// no report until then. `None` while that person may.
+async fn outside_recipients_saver(
+    service: &PgService,
+    stored: &PgRow,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<Option<Value>, DbError> {
+    let Some(user_id) = props.user_id.clone() else {
+        return Ok(None);
+    };
+    if props.is_root || !may_send_outside(props, project_id) {
+        return Ok(None);
+    }
+    if let Some(setter) = id_text(stored.get(OUTSIDE_SETTER_COLUMN)) {
+        if person_may_send_outside(service, project_id, &setter).await? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Value::String(user_id)))
+}
+
+/// [`may_send_outside`] of a person who is not the one asking, by what their
+/// teams in the project grant and block now.
+async fn person_may_send_outside(
+    service: &PgService,
+    project_id: &str,
+    user_id: &str,
+) -> Result<bool, DbError> {
+    let memberships = rows_of(
+        service,
+        "TeamMember",
+        json!({"projectId": project_id, "userId": user_id, "hasAcceptedInvitation": true}),
+        json!({"teamId": true}),
+    )
+    .await?;
+    let teams: Vec<String> = memberships
+        .iter()
+        .filter_map(|membership| id_text(membership.get("teamId")))
+        .collect();
+    if teams.is_empty() {
+        return Ok(false);
+    }
+    let rows = rows_of(
+        service,
+        "TeamPermission",
+        json!({
+            "projectId": project_id,
+            "teamId": {"_type": "Includes", "value": teams},
+            "permission": {"_type": "Includes", "value": CLOUD_COST_REPORT_OUTSIDE_PERMISSIONS},
+        }),
+        json!({"permission": true, "isBlockPermission": true, "labels": {"_id": true}}),
+    )
+    .await?;
+    let permissions = rows
+        .iter()
+        .filter_map(|row| {
+            let labels = row.get("labels").and_then(Value::as_array);
+            Some(UserPermission {
+                label_ids: labels
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|label| id_text(Some(label)))
+                    .collect(),
+                is_block_permission: row.get("isBlockPermission") == Some(&Value::Bool(true)),
+                ..UserPermission::allow(row.get("permission")?.as_str()?)
+            })
+        })
+        .collect();
+    let mut person = InteractionProps::for_user(user_id, Some(project_id));
+    person.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    Ok(may_send_outside(&person, project_id))
+}
+
+/// The rows of `table` that `query` names, read as OneUptime.
+async fn rows_of(
+    service: &PgService,
+    table: &str,
+    query: Value,
+    select: Value,
+) -> Result<Vec<PgRow>, DbError> {
+    let table = find_table(table)
+        .ok_or_else(|| DbError::Database(format!("No table is named {table}.")))?;
+    let found = service
+        .find_by(
+            table,
+            query.as_object().cloned().unwrap_or_default(),
+            select.as_object(),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(found.rows)
 }
 
 /// `getCloudCostReportIntervalProblem`: a report goes out weekly or monthly.
@@ -508,8 +661,10 @@ impl ModelHooks for CloudCostReportHooks {
             "nextSendAt",
             "isEnabled",
             "timezone",
+            OUTSIDE_SETTER_COLUMN,
         ]
         .into_iter()
+        .chain(outside_columns())
         .map(|column| (column.to_string(), Value::Bool(true)))
         .collect();
         let reports = ctx
@@ -525,11 +680,15 @@ impl ModelHooks for CloudCostReportHooks {
             normalize_scope(&mut update_by.data, Some(&stored))?;
         }
         if let Some(project_id) = project_id {
-            let props = update_by.props.clone();
-            if let Some(setter) = outside_recipients_setter(&update_by.data, &props, &project_id)? {
+            let (write, props) = (&update_by.data, &update_by.props);
+            let mut setter = outside_recipients_setter(write, Some(&stored), props, &project_id)?;
+            if setter.is_none() && touches_outside_recipients(write) {
+                setter = outside_recipients_saver(ctx.service, &stored, props, &project_id).await?;
+            }
+            if let Some(setter) = setter {
                 update_by
                     .server_set_columns
-                    .insert("outsideRecipientsSetByUserId".to_string(), setter);
+                    .insert(OUTSIDE_SETTER_COLUMN.to_string(), setter);
             }
         }
         if is_reschedule {
@@ -553,8 +712,6 @@ impl ModelHooks for CloudCostReportHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
-    use serde_json::json;
 
     fn row(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
@@ -718,6 +875,71 @@ mod tests {
             write.get("outsideRecipientsSetByUserId"),
             Some(&Value::Null)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_what_a_write_adds_takes_a_cloud_admin() -> Result<(), DbError> {
+        let stored = json!({
+            "emailAddresses": ["cfo@example.com", "books@example.com"],
+            "slackChannelNames": ["#costs"],
+            "microsoftTeamsChannelNames": ["Finance"],
+            "microsoftTeamsTeamName": "Engineering",
+        });
+        let setter_after = |write: &Value, props: &InteractionProps| {
+            outside_recipients_setter(
+                &row(write.clone()),
+                Some(&row(stored.clone())),
+                props,
+                PROJECT,
+            )
+        };
+        let editor = member(&[grant("EditCloudResource")]);
+        let admin = member(&[grant("CloudAdmin")]);
+        let mut key = admin.clone();
+        key.user_id = None;
+        // As they were, as the Dashboard sends them, and with some taken away.
+        for write in [
+            stored.clone(),
+            json!({"name": "Costs of the week"}),
+            json!({"emailAddresses": ["books@example.com", "CFO@example.com"],
+                "slackChannelNames": ["Costs"]}),
+            json!({"microsoftTeamsChannelNames": ["finance"],
+                "microsoftTeamsTeamName": " Engineering "}),
+            json!({"emailAddresses": []}),
+            json!({"emailAddresses": ["cfo@example.com"], "slackChannelNames": [],
+                "microsoftTeamsChannelNames": []}),
+        ] {
+            for person in [&editor, &admin, &key] {
+                assert_eq!(setter_after(&write, person)?, None, "{write}");
+            }
+        }
+        let none = json!({"emailAddresses": [], "slackChannelNames": [],
+            "microsoftTeamsChannelNames": []});
+        for person in [&editor, &admin, &key] {
+            assert_eq!(setter_after(&none, person)?, Some(Value::Null));
+        }
+        // One more, one in another's place, and the same channel in another team.
+        for write in [
+            json!({"emailAddresses": ["cfo@example.com", "press@example.com"]}),
+            json!({"emailAddresses": [], "slackChannelNames": ["#everyone"]}),
+            json!({"microsoftTeamsTeamName": "Everyone"}),
+            json!({"microsoftTeamsTeamName": null}),
+        ] {
+            let refused = |message: &str| Err(DbError::NotAuthorized(message.to_string()));
+            assert_eq!(
+                setter_after(&write, &editor),
+                refused(CLOUD_COST_REPORT_OUTSIDE_REFUSAL),
+                "{write}"
+            );
+            assert_eq!(
+                setter_after(&write, &key),
+                refused(CLOUD_COST_REPORT_OUTSIDE_API_KEY_REFUSAL),
+                "{write}"
+            );
+            let setter = json!("22222222-2222-4222-8222-222222222222");
+            assert_eq!(setter_after(&write, &admin)?, Some(setter), "{write}");
+        }
         Ok(())
     }
 
