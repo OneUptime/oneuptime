@@ -3,9 +3,12 @@
 //! when its check passes, and a person's verdicts are kept.
 
 use crate::support::{at, texts, Harness, TestResult};
+use chrono::Utc;
 use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::data_security::evaluator::{evaluate_project, EvaluationResult};
 use ou_domain_platform::data_security::jobs::queue_evaluation;
+use ou_domain_platform::security_entity_risk::recorder::{EntityRisk, RiskFinding};
+use ou_domain_platform::security_entity_risk::score::Observation;
 use ou_jobs::PgJobQueue;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -633,5 +636,43 @@ async fn a_held_notice_is_sent_about_the_issues_still_open() -> TestResult {
         format!("The owners' email of store {store} has nothing to send")
     );
     assert_eq!(h.mailbox.sent().len(), 1);
+    Ok(())
+}
+
+/// A store's name can be longer than what its risk is kept under.
+#[tokio::test]
+async fn what_security_operations_saw_on_a_store_counts_however_long_its_name_is() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    bucket(&h).await?;
+    let key = format!("cloud:aws:Invoices-{}", "x".repeat(300));
+    h.run(&[&format!(r#"UPDATE "DataStore" SET "storeKey" = '{key}'"#)])
+        .await?;
+    let detected = RiskFinding {
+        project_id: h.project,
+        entities: vec![("Data Store".to_string(), format!("data-store:{key}"))],
+        observation: Observation {
+            source_key: "rule:r1".to_string(),
+            source: "Detection Rule".to_string(),
+            source_name: "Bucket policy changed".to_string(),
+            severity: "High".to_string(),
+            points: 50,
+            seen_at: Utc::now(),
+            ..Observation::default()
+        },
+    };
+    let recorded = EntityRisk::new(h.deps.clone()).record(vec![detected]).await;
+    assert_eq!(recorded.entities_updated, 1);
+
+    h.evaluate(at("2026-12-17T08:00:00Z")).await?;
+    let scored = h
+        .read(
+            r#"SELECT DISTINCT "riskFactors" @> '[{"points": 5,
+                   "label": "Security Operations saw activity on it this week"}]' AS "seen"
+               FROM "DataSecurityIssue""#,
+        )
+        .await?;
+    assert_eq!(scored, [json!({ "seen": true })]);
     Ok(())
 }
