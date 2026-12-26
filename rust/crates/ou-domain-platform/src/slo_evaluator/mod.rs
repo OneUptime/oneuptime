@@ -42,8 +42,8 @@ pub(crate) use records_and_feed::*;
 use crate::security_arrivals::iso;
 use crate::slo::{
     calendar_month_window, compute_error_budget, compute_event_sli, compute_slo_policy_tier,
-    compute_slo_status, compute_time_sli, evaluate_deploy_gate, rolling_compliance_window,
-    settled_request_step_end, validate_metric_query_config, TimeSliInput,
+    compute_slo_status, compute_time_sli, evaluate_deploy_gate, metric_problem,
+    rolling_compliance_window, settled_request_step_end, TimeSliInput,
 };
 use crate::slo_feed::{
     is_unmeasured_status, js_round, post_slo_feed_item, slo_feed_chat_markdown, slo_markdown_link,
@@ -154,6 +154,7 @@ pub(super) fn slo_status_str(status: SloStatus) -> &'static str {
         SloStatus::Healthy => "Healthy",
         SloStatus::AtRisk => "At Risk",
         SloStatus::BudgetExhausted => "Budget Exhausted",
+        SloStatus::Waiting => "Waiting",
         SloStatus::Misconfigured => "Misconfigured",
         SloStatus::Paused => "Paused",
     }
@@ -541,15 +542,7 @@ async fn measure_event_sli(
         parse_slo_request_filter(slo.request_filter.as_deref())
     };
     let metric_error = if is_metric {
-        match metric_cfg.as_ref() {
-            None => Some(
-                "Choose the metric this SLO counts, such as http.server.request.duration."
-                    .to_string(),
-            ),
-            Some(cfg) => validate_metric_query_config(cfg)
-                .err()
-                .map(|e| e.to_string()),
-        }
+        metric_problem(metric_cfg.as_ref())
     } else {
         None
     };

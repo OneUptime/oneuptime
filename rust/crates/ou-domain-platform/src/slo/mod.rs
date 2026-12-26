@@ -4,12 +4,19 @@
 mod recommended_adds;
 mod recommended_policy;
 mod recommended_rules;
+mod release_check;
 mod report_reading;
 mod routes;
 mod setup;
 
+pub use release_check::{
+    decide_release_check, parse_release_check_options, ReleaseCheckDecision,
+    ReleaseCheckMeasurement, ReleaseCheckOptions, ReleaseCheckVerdict,
+    RELEASE_CHECK_MAX_VERSION_LENGTH,
+};
 pub(crate) use routes::measure_until_now;
 pub use routes::routes;
+pub(crate) use setup::SloSetup;
 
 use crate::slo_metric_counting::parse_slo_metric_search;
 use crate::state::{
@@ -24,7 +31,7 @@ use chrono::{
 };
 use ou_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 // ============================================================================
@@ -65,14 +72,6 @@ pub const SLO_LONG_TO_SHORT_RATIO: u32 = 12;
 pub const SLO_SLOW_LEAK_REFIRE_SUPPRESSION_MINUTES: u32 = 1440;
 /// Slow leak max long window (3 days = 4320 minutes).
 pub const SLO_SLOW_LEAK_MAX_LONG_WINDOW_MINUTES: u32 = 3 * 24 * 60;
-/// Default release check window (minutes).
-pub const RELEASE_CHECK_DEFAULT_WINDOW_MINUTES: u32 = 10;
-/// Minimum release check window (minutes).
-pub const RELEASE_CHECK_MIN_WINDOW_MINUTES: u32 = 1;
-/// Maximum release check window (minutes).
-pub const RELEASE_CHECK_MAX_WINDOW_MINUTES: u32 = 360;
-/// Maximum `serviceVersion` string length in release check.
-pub const RELEASE_CHECK_MAX_VERSION_LENGTH: usize = 200;
 
 // ============================================================================
 // Core Math Types
@@ -253,61 +252,13 @@ pub struct DeployGateState {
     pub deployments_frozen_at: Option<DateTime<Utc>>,
 }
 
-/// Release check verdict (`Pass`, `Fail`, `NotEnoughData`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReleaseCheckVerdict {
-    /// Window burned within `maxBurnRate` and deploy gate is open.
-    Pass,
-    /// Deploy gate is frozen or burn rate exceeded `maxBurnRate`.
-    Fail,
-    /// Fewer than `minimumRequestCount` events or zero measured monitor seconds.
-    NotEnoughData,
-}
-
-/// Parsed and validated release check options.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseCheckOptions {
-    /// Lookback window in minutes (`1..=360`, default `10`).
-    pub window_in_minutes: u32,
-    /// Maximum allowed burn rate (`> 0`, default `1.0`).
-    pub max_burn_rate: f64,
-    /// Minimum request/event count (`>= 0`, default `1`).
-    pub minimum_request_count: u64,
-    /// Optional `resource.service.version` filter for canary analysis.
-    pub service_version: Option<String>,
-    /// Whether to honor the SLO's error budget policy deploy gate (default `true`).
-    pub include_deployment_gate: bool,
-    /// When `true`, returns HTTP 412 if `!is_safe_to_continue` (default `false`).
-    pub fail_with_status_code: bool,
-}
-
-/// Measured release check metrics over the requested window.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseCheckMeasurement {
-    /// Computed unrounded burn rate.
-    pub burn_rate: f64,
-    /// Unrounded SLI percentage (`None` when nothing was measured).
-    pub sli_percentage: Option<f64>,
-    /// Good request/event count (event SLIs).
-    pub good_request_count: Option<u64>,
-    /// Total request/event count (event SLIs).
-    pub total_request_count: Option<u64>,
-    /// Measured seconds (Monitor Uptime SLIs).
-    pub measured_seconds: Option<f64>,
-}
-
-/// Evaluated release check decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseCheckDecision {
-    /// Verdict (`Pass`, `Fail`, `NotEnoughData`).
-    pub verdict: ReleaseCheckVerdict,
-    /// Boolean convenience for CI/Argo/Flagger gates.
-    pub is_safe_to_continue: bool,
-    /// Single-sentence explanation.
-    pub reason: String,
+/// The answer while ClickHouse, which keeps what an SLO counts, cannot be read.
+pub(crate) fn analytics_away() -> PlatformError {
+    PlatformError::ServiceUnavailable {
+        message: "OneUptime could not reach its analytics database. Please try again in a moment."
+            .to_string(),
+        retry_after_secs: None,
+    }
 }
 
 // ============================================================================
@@ -667,13 +618,25 @@ pub fn compute_event_sli(
     EventSliResult::of(good, total)
 }
 
+/// What a Metric SLO without a metric lacks.
+pub(crate) const NO_METRIC_CHOSEN: &str =
+    "Choose the metric this SLO counts, such as http.server.request.duration.";
+
+/// Why the events of an SLO's `metric` cannot be counted, if they cannot.
+pub(crate) fn metric_problem(metric: Option<&SloMetricQueryConfig>) -> Option<String> {
+    match metric {
+        Some(metric) => validate_metric_query_config(metric)
+            .err()
+            .map(|error| error.to_string()),
+        None => Some(NO_METRIC_CHOSEN.to_string()),
+    }
+}
+
 /// Validates a Metric SLO configuration (`SloMetricSli`), rejecting `oneuptime.*` metrics.
 pub fn validate_metric_query_config(cfg: &SloMetricQueryConfig) -> Result<(), PlatformError> {
     let name = cfg.metric_name.trim();
     if name.is_empty() {
-        return Err(PlatformError::BadData(
-            "Choose the metric this SLO counts, such as http.server.request.duration.".to_string(),
-        ));
+        return Err(PlatformError::BadData(NO_METRIC_CHOSEN.to_string()));
     }
     if name.len() > SLO_METRIC_NAME_MAX_LENGTH {
         return Err(PlatformError::BadData(format!(
@@ -1317,251 +1280,6 @@ pub fn recommended_policy_tier_to_json(tier: &RecommendedPolicyTier, id: Option<
         map.insert("id".to_string(), Value::String(id.to_string()));
     }
     obj
-}
-
-/// Parses and validates release check options merged from query parameters and optional JSON body.
-pub fn parse_release_check_options(
-    input: &Map<String, Value>,
-) -> Result<ReleaseCheckOptions, PlatformError> {
-    let window_in_minutes = match input.get("windowInMinutes") {
-        None | Some(Value::Null) => RELEASE_CHECK_DEFAULT_WINDOW_MINUTES,
-        Some(v) => {
-            let parsed = parse_whole_i64(v).ok_or_else(|| {
-                PlatformError::BadData(format!(
-                    "windowInMinutes must be a whole number of minutes from {RELEASE_CHECK_MIN_WINDOW_MINUTES} to {RELEASE_CHECK_MAX_WINDOW_MINUTES}."
-                ))
-            })?;
-            if !(i64::from(RELEASE_CHECK_MIN_WINDOW_MINUTES)
-                ..=i64::from(RELEASE_CHECK_MAX_WINDOW_MINUTES))
-                .contains(&parsed)
-            {
-                return Err(PlatformError::BadData(format!(
-                    "windowInMinutes must be a whole number of minutes from {RELEASE_CHECK_MIN_WINDOW_MINUTES} to {RELEASE_CHECK_MAX_WINDOW_MINUTES}."
-                )));
-            }
-            parsed as u32
-        }
-    };
-
-    let max_burn_rate = match input.get("maxBurnRate") {
-        None | Some(Value::Null) => 1.0,
-        Some(v) => {
-            let parsed = parse_f64(v).ok_or_else(|| {
-                PlatformError::BadData(
-                    "maxBurnRate must be a number greater than 0, such as 1 (the window met the SLO's target) or 2.".to_string(),
-                )
-            })?;
-            if !parsed.is_finite() || parsed <= 0.0 {
-                return Err(PlatformError::BadData(
-                    "maxBurnRate must be a number greater than 0, such as 1 (the window met the SLO's target) or 2.".to_string(),
-                ));
-            }
-            parsed
-        }
-    };
-
-    let minimum_request_count = match input.get("minimumRequestCount") {
-        None | Some(Value::Null) => 1,
-        Some(v) => {
-            let parsed = parse_whole_i64(v).ok_or_else(|| {
-                PlatformError::BadData(
-                    "minimumRequestCount must be a whole number of requests from 0 up.".to_string(),
-                )
-            })?;
-            if parsed < 0 {
-                return Err(PlatformError::BadData(
-                    "minimumRequestCount must be a whole number of requests from 0 up.".to_string(),
-                ));
-            }
-            parsed as u64
-        }
-    };
-
-    let service_version = match input.get("serviceVersion") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.len() > RELEASE_CHECK_MAX_VERSION_LENGTH {
-                return Err(PlatformError::BadData(format!(
-                    "serviceVersion must be the service.version of the release, at most {RELEASE_CHECK_MAX_VERSION_LENGTH} characters."
-                )));
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        Some(Value::Number(n)) => Some(n.to_string()),
-        Some(_) => {
-            return Err(PlatformError::BadData(format!(
-                "serviceVersion must be the service.version of the release, at most {RELEASE_CHECK_MAX_VERSION_LENGTH} characters."
-            )));
-        }
-    };
-
-    let include_deployment_gate = parse_bool_option(input.get("includeDeploymentGate"), true)?;
-    let fail_with_status_code = parse_bool_option(input.get("failWithStatusCode"), false)?;
-
-    Ok(ReleaseCheckOptions {
-        window_in_minutes,
-        max_burn_rate,
-        minimum_request_count,
-        service_version,
-        include_deployment_gate,
-        fail_with_status_code,
-    })
-}
-
-pub(super) fn parse_whole_i64(val: &Value) -> Option<i64> {
-    match val {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                trimmed.parse::<i64>().ok()
-            }
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn parse_f64(val: &Value) -> Option<f64> {
-    match val {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                trimmed.parse::<f64>().ok()
-            }
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn parse_bool_option(val: Option<&Value>, default: bool) -> Result<bool, PlatformError> {
-    match val {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(Value::String(s)) => match s.trim() {
-            "" => Ok(default),
-            "true" | "1" => Ok(true),
-            "false" | "0" => Ok(false),
-            _ => Err(PlatformError::BadData(
-                "includeDeploymentGate and failWithStatusCode must be true or false.".to_string(),
-            )),
-        },
-        Some(_) => Err(PlatformError::BadData(
-            "includeDeploymentGate and failWithStatusCode must be true or false.".to_string(),
-        )),
-    }
-}
-
-/// Evaluates the exact 4-step SLO release check decision:
-/// 1. Frozen deploy gate -> `Fail`
-/// 2. `total < minimumRequestCount` (event SLI) or `!measuredSeconds` (monitor SLI) -> `NotEnoughData`
-///    (with `minimumRequestCount == 0 && total == 0` -> `Pass`)
-/// 3. `burnRate > maxBurnRate` -> `Fail`
-/// 4. Else -> `Pass`.
-pub fn decide_release_check(
-    sli_type: SliType,
-    target_percentage: f64,
-    options: &ReleaseCheckOptions,
-    measurement: &ReleaseCheckMeasurement,
-    deployments_allowed: bool,
-    policy_tier_name: Option<&str>,
-) -> ReleaseCheckDecision {
-    let mins = options.window_in_minutes;
-    let window_label = format!("{mins} minute{}", if mins == 1 { "" } else { "s" });
-
-    // Step 1: frozen deploy gate
-    if options.include_deployment_gate && !deployments_allowed {
-        let reason = match policy_tier_name.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(tier) => format!(
-                "Deployments are frozen: this SLO is in the \"{tier}\" tier of its error budget policy, which freezes deployments."
-            ),
-            None => "Deployments are frozen by this SLO's error budget policy.".to_string(),
-        };
-        return ReleaseCheckDecision {
-            verdict: ReleaseCheckVerdict::Fail,
-            is_safe_to_continue: false,
-            reason,
-        };
-    }
-
-    // Step 2: sufficient data check
-    if sli_type.is_event_sli() {
-        let total = measurement.total_request_count.unwrap_or(0);
-        let noun = if sli_type == SliType::Metric {
-            "event"
-        } else {
-            "request"
-        };
-        let ver_suffix = options
-            .service_version
-            .as_deref()
-            .map(|v| format!(" of version {v}"))
-            .unwrap_or_default();
-
-        if total < options.minimum_request_count {
-            return ReleaseCheckDecision {
-                verdict: ReleaseCheckVerdict::NotEnoughData,
-                is_safe_to_continue: false,
-                reason: format!(
-                    "Only {total} {noun}{}{ver_suffix} in the last {window_label}, and this check needs at least {} {noun}{} to judge.",
-                    if total == 1 { "" } else { "s" },
-                    options.minimum_request_count,
-                    if options.minimum_request_count == 1 { "" } else { "s" }
-                ),
-            };
-        }
-        if total == 0 {
-            return ReleaseCheckDecision {
-                verdict: ReleaseCheckVerdict::Pass,
-                is_safe_to_continue: true,
-                reason: format!(
-                    "No {noun}s{ver_suffix} in the last {window_label}, so nothing burned the error budget."
-                ),
-            };
-        }
-    } else if measurement.measured_seconds.unwrap_or(0.0) <= 0.0 {
-        return ReleaseCheckDecision {
-            verdict: ReleaseCheckVerdict::NotEnoughData,
-            is_safe_to_continue: false,
-            reason: format!(
-                "This SLO's monitors recorded no status in the last {window_label}, so there is nothing to judge."
-            ),
-        };
-    }
-
-    // Step 3: burn rate comparison (unrounded float!)
-    let sli_suffix = match measurement.sli_percentage {
-        Some(pct) => format!(" (SLI {pct:.3}% against the {target_percentage:.3}% target)"),
-        None => String::new(),
-    };
-    if measurement.burn_rate > options.max_burn_rate {
-        return ReleaseCheckDecision {
-            verdict: ReleaseCheckVerdict::Fail,
-            is_safe_to_continue: false,
-            reason: format!(
-                "The last {window_label} burned the error budget at {:.2}x, faster than the {:.2}x this check allows{sli_suffix}.",
-                measurement.burn_rate, options.max_burn_rate
-            ),
-        };
-    }
-
-    // Step 4: pass
-    ReleaseCheckDecision {
-        verdict: ReleaseCheckVerdict::Pass,
-        is_safe_to_continue: true,
-        reason: format!(
-            "The last {window_label} burned the error budget at {:.2}x, within the {:.2}x this check allows{sli_suffix}.",
-            measurement.burn_rate, options.max_burn_rate
-        ),
-    }
 }
 
 #[cfg(test)]

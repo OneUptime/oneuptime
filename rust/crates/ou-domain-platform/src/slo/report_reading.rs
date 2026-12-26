@@ -3,7 +3,7 @@
 //! events of each month (`SloRequestCounting.readRangeSums`).
 
 use super::setup::{unmeasurable, SloSetup, Span, Unmeasurable};
-use super::{compute_event_sli, EventSliResult};
+use super::{analytics_away, compute_event_sli, EventSliResult};
 use crate::slo_metric_counting::SLO_METRIC_COUNT_TIME_LIMIT_SECONDS;
 use crate::state::SloRecord;
 use crate::PlatformError;
@@ -164,12 +164,4 @@ fn push_starts_in(stmt: &mut Statement, (from, to): Span) {
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(from));
     stmt.push_sql(" AND bucketStart < ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(to));
-}
-
-fn analytics_away() -> PlatformError {
-    PlatformError::ServiceUnavailable {
-        message: "OneUptime could not reach its analytics database. Please try again in a moment."
-            .to_string(),
-        retry_after_secs: None,
-    }
 }
