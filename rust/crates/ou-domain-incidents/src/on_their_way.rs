@@ -1,8 +1,9 @@
 //! What pages people behind whoever asked for it: a run that pages its first level, each
-//! notification that is sent, and the chat message that says how far a run is. Nobody waits for
-//! them, neither the request that opens an incident nor the job that runs every minute, so a
-//! provider that does not answer holds up nobody else's page. Node never waits for one either.
-//! The alerts linked to an incident follow it here too, once somebody moved it.
+//! notification that is sent, and what follows a page, such as the chat message that says how
+//! far its run is. Nobody waits for them, neither the request that opens an incident nor the job
+//! that runs every minute, so a provider that does not answer holds up nobody else's page. Node
+//! never waits for one either. The alerts linked to an incident follow it here too, once somebody
+//! moved it.
 //!
 //! A server that stops waits for them ([`finish`]). A notification it cannot wait for stays
 //! "Sending", and the job that runs every minute sends it again, here or on another server
@@ -26,7 +27,7 @@ const AT_THE_DATABASE: usize = 4;
 
 /// What the places at the database are for, the pages first.
 const PAGES: &str = "Pages";
-const RUN_MESSAGES: &str = "Run messages";
+const AFTER_PAGES: &str = "After pages";
 
 static ON_THEIR_WAY: LazyLock<OnTheirWay> =
     LazyLock::new(|| OnTheirWay::new(SENT_AT_ONCE, AT_THE_DATABASE));
@@ -36,9 +37,10 @@ pub(crate) fn start(work: impl Future<Output = ()> + Send + 'static) {
     ON_THEIR_WAY.start(work);
 }
 
-/// Draws a run's chat message again behind whoever moved the run on. The pages come first.
-pub(crate) fn draw(drawing: impl Future<Output = ()> + Send + 'static) {
-    ON_THEIR_WAY.draw(drawing);
+/// Does what follows a page behind whoever pages: draws its run's chat message again, tells its
+/// policy's owners. The pages come first.
+pub(crate) fn after_pages(work: impl Future<Output = ()> + Send + 'static) {
+    ON_THEIR_WAY.after_pages(work);
 }
 
 /// Sends a notification of `channel` behind whoever pages, once it is its turn.
@@ -95,10 +97,10 @@ impl OnTheirWay {
         });
     }
 
-    fn draw(&self, drawing: impl Future<Output = ()> + Send + 'static) {
+    fn after_pages(&self, work: impl Future<Output = ()> + Send + 'static) {
         let places = Arc::clone(&self.places);
         self.start(async move {
-            places.take(RUN_MESSAGES).await.hold_while(drawing).await;
+            places.take(AFTER_PAGES).await.hold_while(work).await;
         });
     }
 

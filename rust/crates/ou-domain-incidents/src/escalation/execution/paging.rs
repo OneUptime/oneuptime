@@ -1000,7 +1000,7 @@ impl EscalationEngine {
                 true
             }
             Ok(DispatchPageOutcome::StartsLater) => true,
-            Ok(DispatchPageOutcome::NotSent(_)) => false,
+            Ok(DispatchPageOutcome::NotSent) => false,
             Err(error) => {
                 tracing::error!(execution_log_id = %log.id, user_id = %uid, %error, "Could not start a person's page; it is started again");
                 true
