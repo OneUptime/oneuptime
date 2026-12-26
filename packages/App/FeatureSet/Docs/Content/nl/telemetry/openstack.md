@@ -1536,7 +1536,11 @@ Sla uw [OSProfiler](#verzoeken-traceren-door-het-controlevlak)-sleutel op de pag
 
 #### Uitzetten
 
-Zet de controle uit en er beginnen geen runs meer. Totdat niets met zijn naam meer over is, blijft de sonde de janitor alleen draaien, en daarom wordt de referentie zo lang bewaard. Dan vergeet OneUptime de referentie en de sleutel, en kunt u het project verwijderen. Het verwijderen van de cloud in OneUptime vergeet ze meteen en ruimt niets op, dus zet de controle eerst uit en wacht tot de pagina niet meer zegt dat hij opruimt. Als de referentie eerst weg is, vindt u wat er over is op naam:
+Zet de controle uit en er beginnen geen runs meer. Totdat niets met zijn naam meer over is, blijft de sonde de janitor alleen draaien, en daarom wordt de referentie zo lang bewaard. Dan vergeet OneUptime de referentie en de sleutel, en kunt u het project verwijderen.
+
+De API-controles blijven aan, met de referentie waarmee een sonde de cloud verzamelt. Een cloud die de agent verzamelt heeft er geen op een sonde, en controles die naar een eigen adres of via een eigen sonde gaan kunnen die niet gebruiken, dus die houden de referentie van de levenscyclus-controle, en de pagina zegt dat. Zodra de pagina niet meer zegt dat hij opruimt, kiest u **Bewerken** bij **API-controles** en voert u een andere referentie voor ze in. Verwijder het project pas daarna, anders opent **Token Issue Failing** voor elke regio.
+
+Het verwijderen van de cloud in OneUptime vergeet de referentie en de sleutel meteen en ruimt niets op, dus zet de controle eerst uit en wacht tot de pagina niet meer zegt dat hij opruimt. Als de referentie eerst weg is, vindt u wat er over is op naam:
 
 ```bash
 openstack server list --name '^oneuptime-check-'

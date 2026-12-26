@@ -1536,7 +1536,11 @@ Salve a sua chave do [OSProfiler](#rastreie-requisições-pelo-plano-de-controle
 
 #### Desativando
 
-Desative a verificação e nenhuma execução nova começa. Até não restar nada com o nome dela, a sonda continua executando apenas o janitor, e é por isso que a credencial é mantida por esse tempo. Depois o OneUptime esquece a credencial e a chave, e você pode excluir o projeto. Excluir a nuvem no OneUptime as esquece de imediato e não limpa nada, então desative a verificação primeiro e espere a página parar de dizer que está limpando. Se a credencial sumir antes, encontre o que sobrou pelo nome:
+Desative a verificação e nenhuma execução nova começa. Até não restar nada com o nome dela, a sonda continua executando apenas o janitor, e é por isso que a credencial é mantida por esse tempo. Depois o OneUptime esquece a credencial e a chave, e você pode excluir o projeto.
+
+As verificações de API continuam ativas, com a credencial com que uma sonda coleta a nuvem. Uma nuvem que o agente coleta não tem nenhuma em uma sonda, e verificações que vão a um endereço próprio ou passam por uma sonda própria não podem usá-la, então essas mantêm a credencial da verificação de ciclo de vida, e a página diz isso. Quando ela parar de dizer que está limpando, escolha **Editar** em **Verificações de API** e insira outra credencial para elas. Exclua o projeto depois disso, ou **Token Issue Failing** abre para cada região.
+
+Excluir a nuvem no OneUptime esquece a credencial e a chave de imediato e não limpa nada, então desative a verificação primeiro e espere a página parar de dizer que está limpando. Se a credencial sumir antes, encontre o que sobrou pelo nome:
 
 ```bash
 openstack server list --name '^oneuptime-check-'

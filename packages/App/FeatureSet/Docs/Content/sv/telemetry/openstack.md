@@ -1536,7 +1536,11 @@ Spara din [OSProfiler](#spåra-begäranden-genom-kontrollplanet)-nyckel på sida
 
 #### Att slå av den
 
-Slå av kontrollen och inga fler körningar startar. Tills inget uppkallat efter den finns kvar kör sonden städaren ensam, vilket är varför autentiseringsuppgiften behålls så länge. Sedan glömmer OneUptime autentiseringsuppgiften och nyckeln, och du kan ta bort projektet. Att ta bort molnet i OneUptime glömmer dem på en gång och städar inte upp något, så slå av kontrollen först och vänta tills sidan slutar säga att den städar upp. Om autentiseringsuppgiften är borta först, hitta det som finns kvar via namn:
+Slå av kontrollen och inga fler körningar startar. Tills inget uppkallat efter den finns kvar kör sonden städaren ensam, vilket är varför autentiseringsuppgiften behålls så länge. Sedan glömmer OneUptime autentiseringsuppgiften och nyckeln, och du kan ta bort projektet.
+
+API-kontrollerna förblir på, med autentiseringsuppgiften som en sond samlar in molnet med. Ett moln som agenten samlar in har ingen på en sond, och kontroller som går till en egen adress eller genom en egen sond kan inte använda den, så de behåller livscykelkontrollens autentiseringsuppgift, och sidan säger det. När den slutar säga att den städar upp väljer du **Redigera** på **API-kontroller** och anger en annan autentiseringsuppgift för dem. Ta bort projektet efter det, annars öppnas **Token Issue Failing** för varje region.
+
+Att ta bort molnet i OneUptime glömmer autentiseringsuppgiften och nyckeln på en gång och städar inte upp något, så slå av kontrollen först och vänta tills sidan slutar säga att den städar upp. Om autentiseringsuppgiften är borta först, hitta det som finns kvar via namn:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
