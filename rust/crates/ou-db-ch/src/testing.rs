@@ -10,6 +10,7 @@
 use crate::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
 use crate::{ClickHouseClient, ClickHouseConfig, ClickHouseError, LocalDiskWal, WalConfig};
 use ou_testkit::{TestClickHouseDatabase, TestkitError};
+use serde::Deserialize;
 use std::fs::File;
 
 /// The cluster every OneUptime ClickHouse runs (`Clickhouse/config.d/cluster.xml`).
@@ -108,6 +109,34 @@ pub async fn with_baseline(
         }
         None => Ok(None),
     }
+}
+
+/// A query ClickHouse ran, as its own log keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LoggedQuery {
+    /// Its text, with the values it was sent filled in.
+    pub query: String,
+    /// How many rows it read.
+    pub rows: u32,
+}
+
+/// Every query that was run on the database of `client`, as `system.query_log` keeps it.
+pub async fn logged_queries(client: &ClickHouseClient) -> Result<Vec<LoggedQuery>, TestingError> {
+    client.execute("SYSTEM FLUSH LOGS query_log").await?;
+    let database = client.database();
+    let log = client
+        .execute(&format!(
+            "SELECT query, toUInt32(read_rows) AS rows FROM system.query_log \
+             WHERE event_date >= yesterday() AND type != 'QueryStart' \
+             AND (current_database = '{database}' OR has(databases, '{database}')) \
+             FORMAT JSONEachRow"
+        ))
+        .await?;
+    let queries = log.lines().map(|line| {
+        serde_json::from_str(line)
+            .map_err(|error| ClickHouseError::Protocol(format!("query log: {error}")).into())
+    });
+    queries.collect()
 }
 
 #[cfg(test)]

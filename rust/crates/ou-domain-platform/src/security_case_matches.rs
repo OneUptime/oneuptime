@@ -413,11 +413,13 @@ pub(crate) fn try_build_rule_lookup(
     let cut_short = cut_short_detection_text_start(group_value);
     let interval = rule.evaluation_interval_in_minutes.max(1);
 
+    // The value is a user, a host or an address: no record ClickHouse keeps of the query may hold
+    // it.
     let append_starts_with = |cond: &mut Statement, expr: &Statement, prefix: &str| {
         cond.push_sql(" AND startsWith(");
         cond.append(expr);
         cond.push_sql(", ");
-        cond.push_text_param(prefix, ParamOptions::plain());
+        cond.push_text_param(prefix, ParamOptions::keep_out_of_plan());
         cond.push_sql(")");
     };
 
@@ -434,8 +436,8 @@ pub(crate) fn try_build_rule_lookup(
                 } else if !group_value.is_empty() {
                     cond.push_sql(" AND ");
                     cond.append(&field_expression(group_by));
-                    cond.push_sql(" = ");
-                    cond.push_text_param(group_value, ParamOptions::plain());
+                    cond.push_sql(" IN ");
+                    cond.push_hex_set_param(&[group_value.to_string()]);
                 }
             }
             let (start, end) = get_detection_match_window(
@@ -462,7 +464,10 @@ pub(crate) fn try_build_rule_lookup(
                     append_starts_with(&mut cond, &expr, prefix);
                 } else if !group_value.is_empty() {
                     cond.push_sql(" AND has(");
-                    cond.push_text_array_param(&[group_value.to_string()], ParamOptions::plain());
+                    cond.push_text_array_param(
+                        &[group_value.to_string()],
+                        ParamOptions::keep_out_of_plan(),
+                    );
                     cond.push_sql(", ");
                     cond.append(&expr);
                     cond.push_sql(")");
