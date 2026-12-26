@@ -1665,7 +1665,7 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     sqlx::query(
         r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
                "pullRequestId", "pullRequestNumber", "pullRequestState", "title")
-           VALUES ($1, 1, $2, $3, 1001, 1, 'Open', 'Existing fix')"#,
+           VALUES ($1, 1, $2, $3, 1001, 1, 'open', 'Existing fix')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
