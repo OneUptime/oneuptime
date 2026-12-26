@@ -15,6 +15,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::live_clients::{connection_read_job, CLOUD_CONNECTION_READ_QUEUE};
 use ou_domain_platform::data_observability::collection::{collect_store_job, DueStoreCollection};
+use ou_domain_platform::data_observability::owed_metrics::{OwedBy, OwedMetrics};
 use ou_domain_platform::data_observability::table_usage_jobs;
 use ou_domain_platform::data_security::{ai, jobs};
 use ou_domain_platform::register_executors;
@@ -257,6 +258,15 @@ impl Server {
         ] {
             queue.enqueue(&job).await?;
         }
+        let owed = OwedMetrics {
+            project_id: project,
+            owed_by: OwedBy::Check,
+            owed_since: now,
+            rows: Vec::new(),
+            check: None,
+        };
+        let mut connection = pool.acquire().await?;
+        owed.job().queue_on(&mut connection).await?;
 
         // An import that was called off before the worker came to it.
         let settings = RunSettings {
@@ -385,6 +395,7 @@ async fn a_job_asked_for_while_it_runs_runs_once_more_after_it() -> TestResult {
         [
             "CloudConnection:Read",
             "DataObservability:DiscoverTableUsage",
+            "DataObservability:WriteOwedMetrics",
             "DetectionRules:EvaluateRealTime",
             "SecurityCases:CloseSourceAlerts",
             "SecurityCases:SendNotification",

@@ -8,10 +8,15 @@
 //! decoding span attribute maps. Each job run emits a `START` event and, once quiet for three
 //! minutes, a `COMPLETE` or `FAIL` event (from `isRootSpan = 1 AND statusCode = 2`), along with
 //! the watched tables its database client spans read and wrote.
+//!
+//! A run ends once, and its metrics tell its alerts. They are noted with its end, as a job that
+//! writes them ([`owed_metrics`](super::owed_metrics)), and that job is taken back once ClickHouse
+//! has them.
 
 use super::database_agents::read_target;
 use super::js::opt_to_ms;
 use super::metric_rows::{write_metric_rows, MetricRowsWriter, METRIC_ROWS_PER_INSERT};
+use super::owed_metrics::{take_back, OwedBy, OwedMetrics};
 use super::pipeline_schedule::{
     data_pipeline_late_at, duration_ratio, expected_interval_in_seconds,
     is_circuit_breaker_stop_ended_by, typical_duration_in_seconds, RUNS_FOR_EXPECTED_INTERVAL,
@@ -31,7 +36,7 @@ use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{CreateBy, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -546,20 +551,11 @@ pub async fn ingest_trace_job_events(
     let retention_days = retention.retention_days(pool, Utc::now()).await;
     // In the order they happened: a START before its COMPLETE.
     events.sort_by_key(|event| event.event_time.timestamp_millis());
-    let mut metric_rows = Vec::new();
+    let mut ended = EndedRuns::default();
     let mut recorded = 0usize;
 
     for event in &events {
-        match record_event(
-            pool,
-            service,
-            project_id,
-            event,
-            &mut metric_rows,
-            retention_days,
-        )
-        .await
-        {
+        match record_event(pool, service, project_id, event, &mut ended, retention_days).await {
             Ok(()) => recorded += 1,
             Err(error) => {
                 tracing::error!(
@@ -569,17 +565,36 @@ pub async fn ingest_trace_job_events(
         }
     }
 
-    write_metric_rows(
+    let written = write_metric_rows(
         writer,
         project_id,
-        &metric_rows,
+        &ended.metric_rows,
         &DATA_PIPELINE_METRICS,
         METRIC_ROWS_PER_INSERT,
     )
-    .await
-    .map_err(|error| error.0)?;
+    .await;
+    match written {
+        Ok(()) => {
+            if let Err(error) = take_back(pool, &ended.jobs).await {
+                tracing::warn!(
+                    "Data Observability: the metrics of the ended runs of project {project_id} are written twice: {error}"
+                );
+            }
+        }
+        Err(error) => tracing::error!(
+            "Data Observability: the metrics of the ended runs of project {project_id} were not taken and are tried again: {error}"
+        ),
+    }
 
     Ok(recorded)
+}
+
+/// The runs that ended, and what their alerts are to hear of them.
+#[derive(Default)]
+struct EndedRuns {
+    metric_rows: Vec<Value>,
+    /// The jobs that write these rows, should this not.
+    jobs: Vec<String>,
 }
 
 async fn record_event(
@@ -587,20 +602,12 @@ async fn record_event(
     service: &PgService,
     project_id: Uuid,
     event: &TraceJobEvent,
-    metric_rows: &mut Vec<Value>,
+    ended: &mut EndedRuns,
     retention_days: i64,
 ) -> Result<(), String> {
     let pipeline = upsert_pipeline(pool, service, project_id, event).await?;
     if !event.run_id.is_empty() {
-        record_run(
-            pool,
-            project_id,
-            &pipeline,
-            event,
-            metric_rows,
-            retention_days,
-        )
-        .await?;
+        record_run(pool, project_id, &pipeline, event, ended, retention_days).await?;
     }
     let mut edges: Vec<(Option<Uuid>, Uuid)> = Vec::new();
     for &output in &event.output_data_asset_ids {
@@ -709,9 +716,10 @@ async fn record_run(
     project_id: Uuid,
     pipeline: &KeptPipeline,
     event: &TraceJobEvent,
-    metric_rows: &mut Vec<Value>,
+    ended: &mut EndedRuns,
     retention_days: i64,
 ) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let is_final = is_final_state(Some(event.event_type));
     let is_failed = is_failed_state(Some(event.event_type));
     let existing = sqlx::query(
@@ -722,7 +730,7 @@ async fn record_run(
     )
     .bind(pipeline.id)
     .bind(&event.run_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
 
@@ -827,7 +835,7 @@ async fn record_run(
         .bind(&error_message)
         .bind(&event.trace_id)
         .bind(&output_ids_json)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
     } else {
@@ -849,7 +857,7 @@ async fn record_run(
         .bind(&error_message)
         .bind(&event.trace_id)
         .bind(&output_ids_json)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
     }
@@ -864,13 +872,13 @@ async fn record_run(
     let expected_interval = if existing_id.is_some() {
         None
     } else {
-        learn_expected_interval(pool, pipeline.id)
+        learn_expected_interval(&mut tx, pipeline.id)
             .await
             .map_err(|error| error.to_string())?
     };
     // A completed run is a new duration to learn the typical one from.
     let typical_duration = if ends_now && event.event_type == "COMPLETE" {
-        learn_typical_duration(pool, pipeline.id)
+        learn_typical_duration(&mut tx, pipeline.id)
             .await
             .map_err(|error| error.to_string())?
     } else {
@@ -934,64 +942,84 @@ async fn record_run(
     .bind(record_failure)
     .bind(&error_message)
     .bind(ends_circuit_breaker_stop)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
 
     // The metrics are written once, as the run ends.
-    if ends_now {
-        let row_pipeline = DataPipelineRow {
-            id: pipeline.id,
+    let owed = ends_now.then(|| OwedMetrics {
+        project_id,
+        owed_by: OwedBy::PipelineRun,
+        owed_since: Utc::now(),
+        rows: ended_run_rows(
             project_id,
-            job_name: pipeline.job_name.clone(),
-            job_namespace: pipeline.job_namespace.clone(),
-            last_run_state: None,
-            last_run_started_at: None,
-            typical_run_duration_in_seconds: pipeline.typical_run_duration_in_seconds,
-            expected_run_interval_in_seconds: pipeline.expected_run_interval_in_seconds,
-            circuit_breaker_checked_at: None,
-            circuit_breaker_stopped_at: None,
-        };
-        metric_rows.push(pipeline_metric_row(
-            &row_pipeline,
-            &PipelineScheduleValue {
-                metric_name: RUN_FAILED_METRIC,
-                value: if is_failed { 1.0 } else { 0.0 },
-            },
-            event.event_time,
+            pipeline,
+            event,
+            duration_in_seconds,
             retention_days,
-        ));
-        if let Some(duration) = duration_in_seconds.filter(|_| event.event_type != "RESCHEDULED") {
-            metric_rows.push(pipeline_metric_row(
-                &row_pipeline,
-                &PipelineScheduleValue {
-                    metric_name: RUN_DURATION_METRIC,
-                    value: duration as f64,
-                },
-                event.event_time,
-                retention_days,
-            ));
-            // Against the typical run before this one: a slow run does not excuse itself.
-            if let Some(ratio) = duration_ratio(duration, pipeline.typical_run_duration_in_seconds)
-            {
-                metric_rows.push(pipeline_metric_row(
-                    &row_pipeline,
-                    &PipelineScheduleValue {
-                        metric_name: RUN_DURATION_RATIO_METRIC,
-                        value: ratio,
-                    },
-                    event.event_time,
-                    retention_days,
-                ));
-            }
-        }
+        ),
+        check: None,
+    });
+    let job = owed.as_ref().map(OwedMetrics::job);
+    if let Some(job) = &job {
+        job.queue_on(&mut tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    if let (Some(owed), Some(job)) = (owed, job) {
+        ended.metric_rows.extend(owed.rows);
+        ended.jobs.push(job.idempotency_key);
     }
 
     Ok(())
 }
 
+/// The metric rows of a run that ended: whether it failed, how long it took, and how that is
+/// against a typical run.
+fn ended_run_rows(
+    project_id: Uuid,
+    pipeline: &KeptPipeline,
+    event: &TraceJobEvent,
+    duration_in_seconds: Option<i64>,
+    retention_days: i64,
+) -> Vec<Value> {
+    let row_pipeline = DataPipelineRow {
+        id: pipeline.id,
+        project_id,
+        job_name: pipeline.job_name.clone(),
+        job_namespace: pipeline.job_namespace.clone(),
+        last_run_state: None,
+        last_run_started_at: None,
+        typical_run_duration_in_seconds: pipeline.typical_run_duration_in_seconds,
+        expected_run_interval_in_seconds: pipeline.expected_run_interval_in_seconds,
+        circuit_breaker_checked_at: None,
+        circuit_breaker_stopped_at: None,
+    };
+    let is_failed = is_failed_state(Some(event.event_type));
+    let mut values = vec![(RUN_FAILED_METRIC, if is_failed { 1.0 } else { 0.0 })];
+    if let Some(duration) = duration_in_seconds.filter(|_| event.event_type != "RESCHEDULED") {
+        values.push((RUN_DURATION_METRIC, duration as f64));
+        // Against the typical run before this one: a slow run does not excuse itself.
+        if let Some(ratio) = duration_ratio(duration, pipeline.typical_run_duration_in_seconds) {
+            values.push((RUN_DURATION_RATIO_METRIC, ratio));
+        }
+    }
+    values
+        .into_iter()
+        .map(|(metric_name, value)| {
+            pipeline_metric_row(
+                &row_pipeline,
+                &PipelineScheduleValue { metric_name, value },
+                event.event_time,
+                retention_days,
+            )
+        })
+        .collect()
+}
+
 async fn learn_expected_interval(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     data_pipeline_id: Uuid,
 ) -> Result<Option<i64>, sqlx::Error> {
     type StartRow = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
@@ -1002,7 +1030,7 @@ async fn learn_expected_interval(
     )
     .bind(data_pipeline_id)
     .bind(i64::try_from(RUNS_FOR_EXPECTED_INTERVAL).unwrap_or(50))
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let starts: Vec<DateTime<Utc>> = rows
         .into_iter()
@@ -1012,7 +1040,7 @@ async fn learn_expected_interval(
 }
 
 async fn learn_typical_duration(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     data_pipeline_id: Uuid,
 ) -> Result<Option<i64>, sqlx::Error> {
     let rows: Vec<Option<i32>> = sqlx::query_scalar(
@@ -1022,7 +1050,7 @@ async fn learn_typical_duration(
     )
     .bind(data_pipeline_id)
     .bind(i64::try_from(RUNS_FOR_TYPICAL_DURATION).unwrap_or(20))
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let durations: Vec<i64> = rows.into_iter().flatten().map(i64::from).collect();
     Ok(typical_duration_in_seconds(&durations))
