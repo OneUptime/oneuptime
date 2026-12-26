@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 /// The kinds of entries nothing writes: the Feed's table, the kind, and why.
 const WRITTEN_BY_NOTHING: &[(&str, &str, &str)] = &[
     ("AlertEpisodeFeed", "RootCause", TOLD_AS_AN_EDIT),
-    ("AlertFeed", "EpisodeNotOpened", GROUPING_IS_TRIED_AGAIN),
     ("AlertFeed", "OnCallNotification", TOLD_AS_THE_POLICY_S),
     ("AlertFeed", "RemediationNotes", TOLD_AS_AN_EDIT),
     (
@@ -31,7 +30,6 @@ const WRITTEN_BY_NOTHING: &[(&str, &str, &str)] = &[
     ),
     ("IncidentEpisodeFeed", "RemediationNotes", TOLD_AS_AN_EDIT),
     ("IncidentEpisodeFeed", "RootCause", TOLD_AS_AN_EDIT),
-    ("IncidentFeed", "EpisodeNotOpened", GROUPING_IS_TRIED_AGAIN),
     ("IncidentFeed", "OnCallNotification", TOLD_AS_THE_POLICY_S),
     ("IncidentFeed", "RemediationNotes", TOLD_AS_AN_EDIT),
     (
@@ -50,8 +48,6 @@ const WRITTEN_BY_NOTHING: &[(&str, &str, &str)] = &[
 
 const TOLD_AS_AN_EDIT: &str = "the entry of the edit says what it is now";
 const TOLD_AS_THE_POLICY_S: &str = "who an on-call policy pages is told as OnCallPolicy";
-const GROUPING_IS_TRIED_AGAIN: &str =
-    "a grouping that fails is tried again; the log alone tells of one given up";
 const HAS_NONE: &str = "a scheduled maintenance event has none";
 
 /// The files of `ou-model-hooks` that declare the kinds of four Feeds as constants
