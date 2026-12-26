@@ -1275,6 +1275,7 @@ mod optics;
 
 mod anomalies;
 mod infra_and_network;
+mod snmp_not_read;
 mod snmp_table_rows;
 mod snmp_value;
 mod telemetry;
@@ -1290,6 +1291,7 @@ pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
     to_agent_disk_path,
 };
+pub(crate) use snmp_not_read::why_not_read;
 use snmp_table_rows::judge_snmp_table_filter;
 pub(crate) use snmp_table_rows::walked_table;
 use telemetry::*;
