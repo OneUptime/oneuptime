@@ -153,7 +153,7 @@ En kontrol, der fejler, eller en forsinket tabel giver dens ejere besked, men de
 - En forsinket tabel stopper den også, så snart **Stop, når en tabel, den læser, er forsinket** er slået til på pipelinens side **Circuit breaker**. Det er slået fra for alle pipelines, da en forsinket tabel også bare kan betyde en stille dag.
 - En kontrol, der ikke kunne køre eller ikke har kørt endnu, og en tabel uden kontroller, stopper intet.
 
-Trinnet spørger med en projekt-API-nøgle, der må læse Dataobservabilitet, og navngiver pipelinen som `namespace/name`, kun med dens navn eller med dens ID. Circuit breakeren læser de tabeller, pipelinen læser, ud fra dens afstamning. En forespørgsel kan også navngive `tables`, eller kun dem, hver som `schema.table`, kun med dens navn eller med dens ID; et navn, der ikke matcher nogen tabel, kommer tilbage i `notFound` og tælles aldrig som en tabel, der bestod. Kun de tabeller, som API-nøglen må læse, bliver vurderet.
+Trinnet spørger med en projekt-API-nøgle, der må læse Dataobservabilitet, og navngiver pipelinen som `namespace/name`, kun med dens navn eller med dens ID. Circuit breakeren læser de tabeller, pipelinen læser, ud fra dens afstamning. En forespørgsel kan også navngive `tables`, eller kun dem, hver som `schema.table`, kun med dens navn eller med dens ID; et navn, der ikke matcher nogen tabel, kommer tilbage i `notFound` og tælles aldrig som en tabel, der bestod. En tabel, som pipelinen sidst læste mere end 30 dage før sin seneste kørsel, bliver ikke længere vurderet; navngiv den i `tables`, hvis pipelinen stadig læser den af og til. Kun de tabeller, som API-nøglen må læse, bliver vurderet.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \

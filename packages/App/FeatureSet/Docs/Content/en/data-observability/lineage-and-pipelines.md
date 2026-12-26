@@ -153,7 +153,7 @@ A failing check or a late table tells its owners, but the pipelines that read th
 - A late table stops it too once **Stop when a table it reads is late** is on, on the pipeline's **Circuit Breaker** page. It is off for every pipeline, since a late table may only mean a quiet day.
 - A check that could not run or has not run yet, and a table with no checks, stop nothing.
 
-The step asks with a project API key that may read Data Observability, and names the pipeline as `namespace/name`, by its name alone or by its ID. The circuit breaker reads the tables the pipeline reads from its lineage. A request can also name `tables`, or name only those, each as `schema.table`, by its name alone or by its ID; a name that matches no table comes back in `notFound`, and is never counted as a table that passed. Only the tables the API key may read are judged.
+The step asks with a project API key that may read Data Observability, and names the pipeline as `namespace/name`, by its name alone or by its ID. The circuit breaker reads the tables the pipeline reads from its lineage. A request can also name `tables`, or name only those, each as `schema.table`, by its name alone or by its ID; a name that matches no table comes back in `notFound`, and is never counted as a table that passed. A table the pipeline last read more than 30 days before its latest run is not judged any more; name it in `tables` if the pipeline still reads it now and then. Only the tables the API key may read are judged.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \

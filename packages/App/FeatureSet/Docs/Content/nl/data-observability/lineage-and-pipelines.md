@@ -153,7 +153,7 @@ Een mislukte controle of een te late tabel waarschuwt de eigenaren, maar de pipe
 - Een te late tabel stopt hem ook zodra **Stoppen wanneer een tabel die hij leest te laat is** aanstaat, op de pagina **Circuit breaker** van de pipeline. Het staat voor elke pipeline uit, want een te late tabel kan ook gewoon een rustige dag betekenen.
 - Een controle die niet kon draaien of nog niet heeft gedraaid, en een tabel zonder controles, stoppen niets.
 
-De stap vraagt met een project-API-sleutel die Data Observability mag lezen, en noemt de pipeline als `namespace/name`, met alleen zijn naam of met zijn ID. De circuit breaker leest de tabellen die de pipeline leest uit zijn herkomst. Een verzoek kan ook `tables` noemen, of alleen die, elk als `schema.table`, met alleen zijn naam of met zijn ID; een naam die bij geen tabel past, komt terug in `notFound` en telt nooit als een tabel die slaagde. Alleen de tabellen die de API-sleutel mag lezen, worden beoordeeld.
+De stap vraagt met een project-API-sleutel die Data Observability mag lezen, en noemt de pipeline als `namespace/name`, met alleen zijn naam of met zijn ID. De circuit breaker leest de tabellen die de pipeline leest uit zijn herkomst. Een verzoek kan ook `tables` noemen, of alleen die, elk als `schema.table`, met alleen zijn naam of met zijn ID; een naam die bij geen tabel past, komt terug in `notFound` en telt nooit als een tabel die slaagde. Een tabel die de pipeline voor het laatst meer dan 30 dagen vóór zijn laatste uitvoering las, wordt niet meer beoordeeld; noem ze in `tables` als de pipeline ze nog af en toe leest. Alleen de tabellen die de API-sleutel mag lezen, worden beoordeeld.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \

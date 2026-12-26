@@ -43,6 +43,10 @@ const MAX_REFERENCE_LENGTH: usize = 500;
 /// How many tables are read at once: as many as one grouped count tells apart. Page follows page
 /// until all are read, so this limits no answer.
 const PAGE: usize = COUNT_BY_GROUP_MAX_GROUPS;
+/// A pipeline stopped reading a table that it was last seen reading more than so many days before
+/// its own newest run: one that rests keeps what it read last. Which service uses a table is
+/// forgotten after as many.
+const STOPPED_READING_AFTER_DAYS: i32 = 30;
 /// The most pipelines of one name an answer tells apart.
 const MAX_BY_NAME: usize = 5;
 /// The most pipelines a name is looked for among.
@@ -565,20 +569,24 @@ impl CircuitBreaker<'_> {
         }
     }
 
-    /// Every table a pipeline reads, from its lineage: what it reads and does not write, so a
-    /// table it reads and writes is judged as its output, never as an input
-    /// (`readPipelineInputs`).
+    /// Every table a pipeline reads, from its lineage, but for those it stopped reading
+    /// ([`STOPPED_READING_AFTER_DAYS`]). A table that it reads and has ever written is its output,
+    /// never an input (`readPipelineInputs`): the run that puts it right is not to be stopped by it.
     async fn inputs_of(&self, pipeline_id: Uuid) -> Result<Vec<Uuid>, DbError> {
         sqlx::query_scalar(
             r#"SELECT "upstreamDataAssetId" FROM "DataAssetLineage"
                WHERE "projectId" = $1 AND "dataPipelineId" = $2 AND "deletedAt" IS NULL
                  AND "upstreamDataAssetId" IS NOT NULL
+                 AND "lastSeenAt" >= (
+                   SELECT max("lastSeenAt") - make_interval(days => $3) FROM "DataAssetLineage"
+                   WHERE "projectId" = $1 AND "dataPipelineId" = $2 AND "deletedAt" IS NULL)
                EXCEPT
                SELECT "downstreamDataAssetId" FROM "DataAssetLineage"
                WHERE "projectId" = $1 AND "dataPipelineId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(self.scope.project_id)
         .bind(pipeline_id)
+        .bind(STOPPED_READING_AFTER_DAYS)
         .fetch_all(self.pool)
         .await
         .map_err(db)

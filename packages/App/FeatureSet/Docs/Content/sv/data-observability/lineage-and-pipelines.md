@@ -153,7 +153,7 @@ En kontroll som misslyckas eller en sen tabell meddelar sina ägare, men pipelin
 - En sen tabell stoppar den också så snart **Stoppa när en tabell som den läser är sen** är påslagen på pipelinens sida **Kretsbrytare**. Den är avslagen för alla pipelines, eftersom en sen tabell också bara kan betyda en lugn dag.
 - En kontroll som inte kunde köras eller inte har körts ännu, och en tabell utan kontroller, stoppar ingenting.
 
-Steget frågar med en projekt-API-nyckel som får läsa Dataobserverbarhet, och namnger pipelinen som `namespace/name`, bara med namnet eller med dess ID. Kretsbrytaren läser tabellerna som pipelinen läser ur dess härkomst. En förfrågan kan också namnge `tables`, eller bara dem, var och en som `schema.table`, bara med namnet eller med dess ID; ett namn som inte matchar någon tabell kommer tillbaka i `notFound`, och räknas aldrig som en tabell som klarade sig. Bara de tabeller som API-nyckeln får läsa bedöms.
+Steget frågar med en projekt-API-nyckel som får läsa Dataobserverbarhet, och namnger pipelinen som `namespace/name`, bara med namnet eller med dess ID. Kretsbrytaren läser tabellerna som pipelinen läser ur dess härkomst. En förfrågan kan också namnge `tables`, eller bara dem, var och en som `schema.table`, bara med namnet eller med dess ID; ett namn som inte matchar någon tabell kommer tillbaka i `notFound`, och räknas aldrig som en tabell som klarade sig. En tabell som pipelinen senast läste mer än 30 dagar före sin senaste körning bedöms inte längre; namnge den i `tables` om pipelinen fortfarande läser den då och då. Bara de tabeller som API-nyckeln får läsa bedöms.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
