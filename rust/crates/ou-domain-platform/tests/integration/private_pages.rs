@@ -757,6 +757,70 @@ async fn a_form_that_shows_everybodys_requests_shows_the_newest() -> TestResult 
     Ok(())
 }
 
+/// #19512: a private page's reader is signed in for every form it shows, also for one that asks
+/// nobody to sign in: what their list shows opens, and they can stop following it.
+#[tokio::test]
+async fn a_pages_reader_opens_their_requests_on_a_form_that_asks_for_no_sign_in() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let visitor = SignedInVisitor::new(&pool).await?;
+    sqlx::query(r#"UPDATE "Form" SET "requireSignIn" = FALSE"#)
+        .execute(&pool)
+        .await?;
+    let request = visitor.follow_request("The lift is stuck", 2).await?;
+    let of_page = &visitor.lists[1];
+    let page = of_page.0.rsplit('/').next().ok_or("no page")?;
+    let uri = format!("{}/{}/follow-up", of_page.0, visitor.form);
+    let platform = &visitor.platform;
+    let ben = platform
+        .sign_in(
+            &PAGE_READERS,
+            &visitor.project,
+            page,
+            "ben@acme.test",
+            json!({}),
+        )
+        .await?;
+    let as_ann = [("cookie", of_page.1.as_str())];
+    let as_ben = [("cookie", ben.as_str())];
+    let by_id = json!({ "access": { "submissionId": request["submissionId"] } });
+
+    let opened = platform.post(&uri, &as_ann, &by_id).await?;
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.text()?);
+    let shown = opened.json()?;
+    assert_eq!(shown["title"], "The lift is stuck");
+    assert_eq!(shown["signedInAs"], SignedInVisitor::EMAIL);
+    assert_eq!(shown["you"]["email"], SignedInVisitor::EMAIL);
+    assert_eq!(shown["isFollowing"], json!(true));
+
+    // It is Ann's: another reader of the page finds nothing, until the form shows everybody's.
+    let refused = platform.post(&uri, &as_ben, &by_id).await?;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    sqlx::query(r#"UPDATE "Form" SET "allowSignedInVisitorsToSeeAllRequests" = TRUE"#)
+        .execute(&pool)
+        .await?;
+    let shared = platform.post(&uri, &as_ben, &by_id).await?;
+    assert_eq!(shared.status, StatusCode::OK, "{}", shared.text()?);
+    assert_eq!(shared.json()?["isFollowing"], json!(false));
+
+    // An id opens nothing for somebody who is not signed in, and a link is asked for itself.
+    let nobody = platform.post(&uri, &[], &by_id).await?;
+    assert_eq!(nobody.status, StatusCode::UNAUTHORIZED);
+    let wrong_link = json!({ "access": {
+        "submissionId": request["submissionId"],
+        "credential": format!("{}-{}", id(), "0".repeat(64)),
+    } });
+    let refused = platform.post(&uri, &as_ann, &wrong_link).await?;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+
+    let stopped = platform
+        .post(&format!("{uri}/stop"), &as_ann, &by_id)
+        .await?;
+    assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.text()?);
+    let listed = visitor.listed(of_page).await?;
+    assert_eq!(listed[0]["isFollowing"], json!(false));
+    Ok(())
+}
+
 #[tokio::test]
 async fn requests_to_a_pages_form_are_counted_under_the_form() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
