@@ -452,15 +452,12 @@ describe("the Insights pages adopt and re-publish the scope", () => {
     },
   );
 
-  test.each([
-    ["Traces", "Components/Traces/TracesDashboard.tsx"],
-    ["Metrics", "Components/Metrics/MetricsDashboard.tsx"],
-  ])(
+  test.each(INSIGHTS_PAGES)(
     "%s carries the Viewer's search text rather than dropping it",
     (_signal: string, relative: string) => {
       /*
-       * `search` is a real predicate — both explorers compile it into their
-       * query through their own grammar — so dropping it widened the slice
+       * `search` is a real predicate — each explorer compiles it into its
+       * query through its own grammar — so dropping it widened the slice
        * on the way here and destroyed the user's input on the way back.
        */
       const source: string = readSquashed(relative);
