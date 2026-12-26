@@ -11,7 +11,9 @@
 //!   refused); a Region the account has not opted in to is said; a type with nothing to list
 //!   in a Region is listed in full there;
 //! - a resource gone from a type listed in full in its Region is archived; one of a Region the
-//!   listing did not read is not.
+//!   listing did not read is not;
+//! - a connection that names no Regions goes on with one in which it holds resources, though
+//!   nothing in it reports a metric.
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -62,6 +64,8 @@ struct FakeAws {
     attributes_asked: Mutex<Vec<String>>,
     /// The instance is no longer listed.
     instance_gone: Mutex<bool>,
+    /// The instance runs, and CloudWatch has a metric of it.
+    instance_reports: Mutex<bool>,
 }
 
 /// The services the inventory asks for the types they list themselves, and the reads of what a
@@ -329,9 +333,24 @@ async fn handle(
             .push((service.clone(), region.clone(), action.clone()));
         return fake.service_answer(&service, &region, &action, &text);
     }
-    // CloudWatch has nothing: the resources are the inventory's.
+    // CloudWatch has nothing, but while the instance reports: the resources are the inventory's.
     if path.starts_with("/aws/monitoring/") {
-        return json_response(StatusCode::OK, json!({ "Metrics": [] }));
+        let its_cpu = path == format!("/aws/monitoring/{REGION}/")
+            && request["Namespace"] == "AWS/EC2"
+            && request["MetricName"] == "CPUUtilization";
+        let metrics = if its_cpu && *fake.instance_reports.lock() {
+            json!([{
+                "Namespace": "AWS/EC2",
+                "MetricName": "CPUUtilization",
+                "Dimensions": [{ "Name": "InstanceId", "Value": INSTANCE }],
+            }])
+        } else {
+            json!([])
+        };
+        return json_response(
+            StatusCode::OK,
+            json!({ "Metrics": metrics, "MetricDataResults": [] }),
+        );
     }
     if path.starts_with("/aws/tagging/") {
         return json_response(StatusCode::OK, json!({ "ResourceTagMappingList": [] }));
@@ -777,5 +796,51 @@ async fn a_resource_gone_from_a_type_listed_in_full_in_its_region_is_archived() 
     assert_eq!(pulled.summary["archivedResources"], 0, "{}", pulled.summary);
     let (.., archived) = w.kept(&instance_arn).await?;
     assert!(!archived);
+    Ok(())
+}
+
+/// Everything in a Region is stopped, and nothing in it reports a metric. The connection, which
+/// looks for its Regions itself, holds resources there: the Region is listed as before, and what
+/// starts again is found within the hour (#19358).
+#[tokio::test]
+async fn a_region_that_reports_no_metrics_any_more_is_still_in_use() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.read(now).await?;
+    sqlx::query(r#"UPDATE "CloudConnection" SET "config" = "config" - 'regions' WHERE "_id" = $1"#)
+        .bind(w.connection_id)
+        .execute(&w.pool)
+        .await?;
+    let was_listed = |region: &str| {
+        let mut listings = w.fake.listings.lock();
+        let was_listed = listings.iter().any(|(listed, _)| listed == region);
+        listings.clear();
+        was_listed
+    };
+
+    // Every Region is looked through, and none has a metric.
+    was_listed(REGION);
+    let pulled = w.read(now + Duration::minutes(31)).await?;
+    assert_eq!(pulled.last_error, None, "{}", pulled.summary);
+    assert_eq!(pulled.state["activePairs"], json!([]), "{}", pulled.state);
+    assert!(was_listed(REGION), "{}", pulled.state);
+    assert_eq!(pulled.summary["archivedResources"], 0, "{}", pulled.summary);
+
+    // The instance is deleted: the listing says so.
+    *w.fake.instance_gone.lock() = true;
+    let pulled = w.read(now + Duration::minutes(62)).await?;
+    assert_eq!(pulled.summary["archivedResources"], 1, "{}", pulled.summary);
+
+    // It is there again and runs: the hourly look through the Regions in use finds its metrics.
+    *w.fake.instance_gone.lock() = false;
+    *w.fake.instance_reports.lock() = true;
+    let pulled = w.read(now + Duration::minutes(120)).await?;
+    assert_eq!(
+        pulled.state["activePairs"],
+        json!([format!("{REGION}|AWS/EC2")]),
+        "{}",
+        pulled.state
+    );
     Ok(())
 }

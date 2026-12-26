@@ -71,6 +71,8 @@ pub struct HeldRow {
     pub cloud_account_id: String,
     /// Its type.
     pub cloud_resource_type: String,
+    /// Its Region.
+    pub cloud_region: String,
     /// Whether it is archived.
     pub is_archived: bool,
 }
@@ -140,6 +142,7 @@ pub async fn load_held(
             r#"SELECT "_id", COALESCE("resourceIdentifier", '') AS "resourceIdentifier",
                       COALESCE("cloudAccountId", '') AS "cloudAccountId",
                       COALESCE("cloudResourceType", '') AS "cloudResourceType",
+                      COALESCE("cloudRegion", '') AS "cloudRegion",
                       COALESCE("isArchived", FALSE) AS "isArchived"
                FROM "CloudResource"
                WHERE "projectId" = $1
@@ -167,6 +170,7 @@ pub async fn load_held(
                 resource_identifier: row.try_get("resourceIdentifier").map_err(failed)?,
                 cloud_account_id: row.try_get("cloudAccountId").map_err(failed)?,
                 cloud_resource_type: row.try_get("cloudResourceType").map_err(failed)?,
+                cloud_region: row.try_get("cloudRegion").map_err(failed)?,
                 is_archived: row.try_get("isArchived").map_err(failed)?,
             });
         }
@@ -1023,6 +1027,7 @@ mod tests {
                 id: row.id,
                 resource_identifier: row.resource_identifier,
                 cloud_resource_type: row.cloud_resource_type,
+                cloud_region: row.cloud_region,
                 cloud_account_id: row.cloud_account_id,
                 is_archived: row.is_archived,
             })

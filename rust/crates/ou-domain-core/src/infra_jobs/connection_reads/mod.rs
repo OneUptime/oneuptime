@@ -22,7 +22,8 @@ pub(super) use crate::cloud_parity::{
 };
 pub(super) use crate::cloud_reads::account_reads;
 pub(super) use crate::cloud_reads::aws_read::{
-    read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
+    held_regions, read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION,
+    CLOUD_READ_MAX_REQUESTS,
 };
 pub(super) use crate::cloud_reads::azure_read::{
     is_read_type, load_known, read_subscriptions, AzureReadAsk,

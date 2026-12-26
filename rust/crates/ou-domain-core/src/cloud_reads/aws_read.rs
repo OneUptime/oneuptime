@@ -9,7 +9,8 @@
 //!    read reads ([`aws_catalog`]) whether its first key metric (or one of its probe metrics)
 //!    reported in the last three hours - one ListMetrics page per Region and namespace. A
 //!    Region that answers as an unknown credential (not opted in) or cannot be reached is
-//!    skipped after one call.
+//!    skipped after one call. A Region is in use while something in it reports, and while the
+//!    connection still holds resources in it ([`held_regions`]).
 //! 2. For every Region and namespace in use: lists each key metric's series, finds the
 //!    resource each series is about (the ingest's own resolver, [`resolve_series`]), and keeps
 //!    per resource
@@ -48,11 +49,13 @@ use super::aws_catalog::{self, AwsKeyMetric, AwsNamespaceKeyMetrics};
 use super::aws_cloudwatch::{
     CloudWatch, Dimension, ListedMetric, MetricQuery, MetricResult, MAX_QUERIES_PER_CALL,
 };
+use super::aws_inventory::{active_regions, HELD_REGIONS};
 use super::payload::{
     build_metrics_payloads, connection_resource_attributes, count_points, kvlist_attribute,
     string_attribute, CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint,
     OtlpAttribute,
 };
+use super::resource_sync::HeldRow;
 use super::windows::{metric_window, metric_window_policy, AWS_METRIC_DELAY_MS};
 use crate::cloud_costs::aws::{
     array_of, is_organization, organization_accounts, organization_listing_due,
@@ -74,7 +77,7 @@ use ou_telemetry::cloud_health_catalog::is_reading_of_type;
 use ou_telemetry::cloud_stream_readings::streamed_reading_source;
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Cloud API calls one read makes at most (`CLOUD_READ_MAX_REQUESTS`).
 pub const CLOUD_READ_MAX_REQUESTS: u32 = 3000;
@@ -137,6 +140,8 @@ pub struct CloudReadResult {
 /// What a read of one AWS account is asked with.
 #[derive(Debug, Clone, Copy)]
 pub struct AwsReadAsk<'a> {
+    /// Where the connection holds resources, from [`held_regions`].
+    pub held_regions: &'a HeldRegions,
     /// The clouds' clients and endpoints.
     pub clouds: &'a Clouds,
     /// The connection's decrypted settings.
@@ -158,6 +163,23 @@ pub struct AwsReadAsk<'a> {
     /// Lowercase `"{account}|{region}"` sources whose `CloudStreamReadings` are fresh
     /// (`awsStreamedReadingSources`), when loaded for a streaming AWS connection.
     pub aws_streamed_reading_sources: Option<&'a HashSet<String>>,
+}
+
+/// The Regions of each account, by its id, in which its connection holds resources.
+pub type HeldRegions = HashMap<String, BTreeSet<String>>;
+
+/// The Regions the connection's live resources are in: those of AWS alone, whatever else a
+/// resource says.
+pub fn held_regions(linked: &[HeldRow]) -> HeldRegions {
+    let mut held = HeldRegions::new();
+    for row in linked {
+        let region = row.cloud_region.to_lowercase();
+        if aws_catalog::ALL_COMMERCIAL_REGIONS.contains(&region.as_str()) {
+            let regions = held.entry(row.cloud_account_id.clone()).or_default();
+            regions.insert(region);
+        }
+    }
+    held
 }
 
 /// One series a read reads: the listed series, its key metric, and its resource.
@@ -903,14 +925,6 @@ async fn sweep_aws_active_pairs(
     if !full_sweep_due && !inventory_due {
         return Ok(());
     }
-    let mut active_regions: Vec<String> = Vec::new();
-    for key in active_pairs.iter() {
-        if let Some((region, _)) = read_pair(key) {
-            if !active_regions.iter().any(|known| known == region) {
-                active_regions.push(region.to_string());
-            }
-        }
-    }
     let regions: Vec<String> = if !is_auto {
         configured
     } else if full_sweep_due {
@@ -919,7 +933,7 @@ async fn sweep_aws_active_pairs(
             .map(|region| (*region).to_string())
             .collect()
     } else {
-        active_regions
+        active_regions(state)
     };
     let swept = if regions.is_empty() {
         Ok(Swept::default())
@@ -1280,6 +1294,7 @@ async fn fetch_aws_resource_names(
 /// A refused credential or permission fails the read; anything else is a warning.
 pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
     let AwsReadAsk {
+        held_regions,
         clouds,
         settings,
         state,
@@ -1313,6 +1328,10 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
     }
     let account_id = accounts.first().cloned().unwrap_or_default();
     let mut active_pairs = state_strings(&state, "activePairs");
+    state.insert(
+        HELD_REGIONS.to_string(),
+        json!(held_regions.get(&account_id).cloned().unwrap_or_default()),
+    );
 
     // 1. Where resources are.
     sweep_aws_active_pairs(
@@ -1632,6 +1651,35 @@ mod tests {
             Duration::hours(1),
             now
         ));
+    }
+
+    /// What a resource says of its Region is not always one of AWS: nothing else is asked.
+    #[test]
+    fn a_connection_holds_resources_in_regions_of_aws_alone() {
+        let row = |account: &str, region: &str| HeldRow {
+            id: Uuid::new_v4(),
+            resource_identifier: format!("{account}/{region}"),
+            cloud_account_id: account.to_string(),
+            cloud_resource_type: "AWS::EC2::Instance".to_string(),
+            cloud_region: region.to_string(),
+            is_archived: false,
+        };
+        let held = held_regions(&[
+            row("111111111111", "eu-west-1"),
+            row("111111111111", "EU-West-1"),
+            row("111111111111", "ap-south-1"),
+            row("222222222222", "us-east-1"),
+            row("222222222222", ""),
+            row("222222222222", "global"),
+            row("333333333333", "eu-west-1.example.com"),
+        ]);
+        let of = |account: &str| -> Vec<&str> {
+            let regions = held.get(account).into_iter().flatten();
+            regions.map(String::as_str).collect()
+        };
+        assert_eq!(of("111111111111"), ["ap-south-1", "eu-west-1"]);
+        assert_eq!(of("222222222222"), ["us-east-1"]);
+        assert!(of("333333333333").is_empty());
     }
 
     #[test]
@@ -2106,6 +2154,7 @@ mod tests {
         // 1. Single-account read_aws with unreachable eu-west-1 warning, unit probe learning, and name_tags 403 warning
         let budget = ReadBudget::new(400, std::time::Duration::from_secs(10));
         let res = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
             clouds: &clouds,
             settings: &single_settings,
             state: &Map::new(),
@@ -2150,6 +2199,7 @@ mod tests {
         ]);
         let org_budget = ReadBudget::new(500, std::time::Duration::from_secs(10));
         let org_res = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
             clouds: &clouds,
             settings: &org_settings,
             state: &org_state,
@@ -2176,6 +2226,7 @@ mod tests {
             ("activePairs".into(), json!(["us-east-1|AWS/EC2"])),
         ]);
         let auto_res = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
             clouds: &clouds,
             settings: &auto_settings,
             state: &pre_state,
@@ -2193,6 +2244,7 @@ mod tests {
 
         let tight_budget = ReadBudget::new(1, std::time::Duration::from_secs(10));
         let tight_res = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
             clouds: &clouds,
             settings: &auto_settings,
             state: &pre_state,
@@ -2234,6 +2286,7 @@ mod tests {
             added_by_user_id: None,
         }];
         let fail_data_res = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
             clouds: &clouds,
             settings: &auto_settings,
             state: &pre_state,
