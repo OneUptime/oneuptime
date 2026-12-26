@@ -12,6 +12,7 @@
 //!   merged into the postmortem as people are editing it; what the editor writes back is not,
 //!   which only the write's props say.
 
+use crate::incidents_rules_maintenance_pg::work_out_next_reminders;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
@@ -41,6 +42,7 @@ use ou_model_hooks::{
 use ou_notifications::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -1027,13 +1029,15 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
 // ============================================================================
 
 /// #16825: the first reminder rule that matches a record decides its reminders, so another
-/// order works out the next reminder of the open ones again.
+/// order has the next reminder of the open ones worked out again, by a job (#19094).
 #[tokio::test]
 async fn moving_a_reminder_rule_moves_the_next_reminder_of_the_open_records_pg() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
     let service = build_service(&pool, None, None)?;
+    let cache = Arc::new(LocalCacheBackend::new(128));
+    let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache);
     let project_id = seed_project(&pool, "Reminder Move").await?;
     let user_id = seed_user(&pool, "rem@example.test", "Rem").await?;
     let props = owner_props(user_id, project_id);
@@ -1123,12 +1127,16 @@ async fn moving_a_reminder_rule_moves_the_next_reminder_of_the_open_records_pg()
             .await?;
             Ok::<_, sqlx::Error>((next - Utc::now()).num_minutes())
         };
+        assert_eq!(work_out_next_reminders(&deps).await?, 1, "{records}");
         let before = minutes_left().await?;
         assert!((110..=120).contains(&before), "{records}: {before} minutes");
 
         service
             .move_in_list(rules_table, rule_ids[1], rule_ids[0], &props)
             .await?;
+        let before = minutes_left().await?;
+        assert!((110..=120).contains(&before), "{records}: {before} minutes");
+        assert_eq!(work_out_next_reminders(&deps).await?, 1, "{records}");
         let after = minutes_left().await?;
         assert!((0..=10).contains(&after), "{records}: {after} minutes");
     }

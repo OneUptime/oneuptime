@@ -3,7 +3,7 @@
 
 use super::incidents_rules_maintenance_pg::{
     all_hooks, build_executor_deps, build_service, ensure_ou_jobs_table, id_of, obj,
-    run_domain_job, seed_project, table, SeededProject, TestResult,
+    run_domain_job, seed_project, table, work_out_next_reminders, SeededProject, TestResult,
 };
 use axum::body::Body;
 use axum::Router;
@@ -178,8 +178,11 @@ impl Pages {
             .await?)
     }
 
-    /// Whether the project's open record in `records` is waiting for a reminder.
+    /// Whether the project's open record in `records` is waiting for a reminder, once the worker
+    /// has run what the rules' changes left to it.
     async fn is_reminded_of(&self, records: &str) -> TestResult<bool> {
+        let deps = build_executor_deps(&self.pool, build_service(&self.pool)?);
+        work_out_next_reminders(&deps).await?;
         let sql = format!(
             r#"SELECT "nextReminderNotificationAt" IS NOT NULL FROM "{records}" WHERE "projectId" = $1"#
         );

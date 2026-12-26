@@ -16,17 +16,19 @@
 //!   `ScheduledMaintenanceOwner:SendUnresolvedReminderNotification`
 //!   ([`crate::owner_reminders`]).
 //!
-//! And runs three of its own: monitors that nothing pauses any more are checked again, and those of
+//! And runs four of its own: monitors that nothing pauses any more are checked again, and those of
 //! a maintenance event in progress are paused ([`give_back_monitors_nothing_pauses`],
 //! [`hold_monitors_of_events_in_progress`]), a record that is in another state than its timeline
-//! says is put right ([`put_states_right`]), and an incident's owners are told of an SLA deadline
-//! it missed ([`sla_breach_notice`]).
+//! says is put right ([`put_states_right`]), an incident's owners are told of an SLA deadline it
+//! missed ([`sla_breach_notice`]), and the next reminders of a project's open records are worked
+//! out again after a change of its reminder rules ([`crate::next_reminders`]).
 
 use crate::hooks::put_states_right;
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
 use crate::monitor_pause::{
     give_back_monitors_nothing_pauses, hold_monitors_of_events_in_progress,
 };
+use crate::next_reminders::{work_out_next_reminders, WORK_OUT_NEXT_REMINDERS_JOB};
 use crate::owner_reminders::send_unresolved_reminders;
 use crate::rules::{
     episode_grouping_lock, episode_membership_lock, evaluate_alert_incident_rules,
@@ -83,7 +85,7 @@ const GIVE_BACK_MONITORS_JOB: &str = "Monitor:GiveBackMonitorsNothingPauses";
 const PUT_STATES_RIGHT_JOB: &str = "Incident:KeepCurrentStateConsistent";
 
 /// The jobs of this crate that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
     JobSpec {
         name: GIVE_BACK_MONITORS_JOB,
         domain: JobDomain::Monitor,
@@ -113,6 +115,16 @@ static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
     JobSpec {
         name: TELL_OWNERS_OF_BREACH_JOB,
         domain: JobDomain::IncidentSla,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300_000,
+        allow_overlap: false,
+        is_enterprise: false,
+    },
+    // Of alerts and maintenance events, too.
+    JobSpec {
+        name: WORK_OUT_NEXT_REMINDERS_JOB,
+        domain: JobDomain::Incident,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
         timeout_ms: 300_000,
@@ -196,6 +208,7 @@ impl DomainJobExecutor for IncidentsDomainJobsExecutor {
             TELL_OWNERS_OF_BREACH_JOB => {
                 sla_breach_notice::tell_owners(&self.deps, &ctx.payload).await?
             }
+            WORK_OUT_NEXT_REMINDERS_JOB => work_out_next_reminders(&self.deps.pool, ctx).await?,
             other => {
                 return Err(HandlerError::Failed(format!(
                     "IncidentsDomainJobsExecutor received unexpected job {other}"

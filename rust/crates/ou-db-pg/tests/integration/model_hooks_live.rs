@@ -5,6 +5,7 @@
 use async_trait::async_trait;
 use ou_db_pg::reads_with_delete::ReadsWithDelete;
 use ou_db_pg::record_rows::RowWithRecord;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FailedStatement, FindBy, HookContext,
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
@@ -666,5 +667,99 @@ async fn a_delete_reads_other_rows_in_its_own_transaction() -> TestResult {
     let deleted = service.delete_by(table("Label")?, delete(&counted)).await?;
     assert_eq!(deleted, 1);
     assert_eq!(*counted.counts.lock(), [2, 1]);
+    Ok(())
+}
+
+/// What a move of a rule writes with it: the project is named after the rule and its places. The
+/// first rule stays where it is.
+#[derive(Debug)]
+struct MoveNamesProject;
+
+#[async_trait]
+impl WritesWithRecord for MoveNamesProject {
+    fn columns(&self) -> &'static [&'static str] {
+        &["name", "order"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let name = after.get("name").and_then(Value::as_str).unwrap_or("?");
+        let (from, to) = (json!(before.get("order")), json!(after.get("order")));
+        sqlx::query(r#"UPDATE "Project" SET name = $2 WHERE _id = $1::uuid"#)
+            .bind(PROJECT)
+            .bind(format!("{name} from {from} to {to}"))
+            .execute(connection)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        if from == json!(1) {
+            return Err(DbError::BadData("the first rule stays".to_string()));
+        }
+        Ok(())
+    }
+}
+
+struct RuleHooks;
+
+#[async_trait]
+impl ModelHooks for RuleHooks {
+    fn writes_with_move(&self) -> Vec<Arc<dyn WritesWithRecord>> {
+        vec![Arc::new(MoveNamesProject)]
+    }
+}
+
+/// It is told of the row moved, as it was and as it is, and nothing is moved without it.
+#[tokio::test]
+async fn what_goes_with_a_move_is_written_with_it_or_nothing_is() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let rules = table("IncidentReminderRule")?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("IncidentReminderRule", Arc::new(RuleHooks))?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config);
+    let mut ids = Vec::new();
+    for (order, name) in (1..).zip(["A", "B", "C"]) {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentReminderRule"
+                   (version, "projectId", name, "order", "reminderIntervalInMinutes")
+               VALUES (1, $1::uuid, $2, $3, 60) RETURNING _id"#,
+        )
+        .bind(PROJECT)
+        .bind(name)
+        .bind(order)
+        .fetch_one(&pool)
+        .await?;
+        ids.push(id);
+    }
+    let stands = async || -> Result<(Vec<String>, String), sqlx::Error> {
+        let rules = r#"SELECT name FROM "IncidentReminderRule" ORDER BY "order""#;
+        let project = r#"SELECT name FROM "Project""#;
+        Ok((
+            sqlx::query_scalar(rules).fetch_all(&pool).await?,
+            sqlx::query_scalar(project).fetch_one(&pool).await?,
+        ))
+    };
+
+    let root = InteractionProps::root();
+    service.move_in_list(rules, ids[2], ids[0], &root).await?;
+    let moved = (
+        ["C", "A", "B"].map(String::from).to_vec(),
+        "C from 3 to 1".to_string(),
+    );
+    assert_eq!(stands().await?, moved);
+
+    let refused = service.move_in_list(rules, ids[2], ids[1], &root).await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::BadData("the first rule stays".to_string()))
+    );
+    assert_eq!(stands().await?, moved);
     Ok(())
 }
