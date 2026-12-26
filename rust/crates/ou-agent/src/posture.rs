@@ -8,10 +8,10 @@
 //! its answer is reused for [`DEFAULT_PROBE_REFRESH`]: the agent looks once before it registers,
 //! then again every minute on a task of its own, so no heartbeat and no command waits for it.
 //!
-//! The Database, Cloud, XCP-ng, Proxmox, Ceph and Host executors look, and those of the container
-//! engines (Node's other executors' looks are not ported yet). An executor that has no look of
-//! its own ported reports none: its posture says what its configuration says, and OneUptime does
-//! not show it as unable to reach its resource.
+//! The Database, Cloud, XCP-ng, Proxmox, OpenStack, Ceph and Host executors look, and those of
+//! the container engines (Node's other executors' looks are not ported yet). An executor that has
+//! no look of its own ported reports none: its posture says what its configuration says, and
+//! OneUptime does not show it as unable to reach its resource.
 
 use crate::docker_ai::{is_container_engine, EngineLook};
 use crate::resource_ai::{
@@ -146,7 +146,7 @@ pub async fn probe_within(
 }
 
 /// Whether the executor of `resource_type` has a look ported: the Database, Cloud, XCP-ng,
-/// Proxmox, Ceph and Host executors, and those of the container engines.
+/// Proxmox, OpenStack, Ceph and Host executors, and those of the container engines.
 pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
     match resource_type {
         Some(
@@ -154,6 +154,7 @@ pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
             | AiResourceType::XcpNgPool
             | AiResourceType::ProxmoxCluster
             | AiResourceType::CephCluster
+            | AiResourceType::OpenStackCloud
             | AiResourceType::Host,
         ) => true,
         Some(resource_type) => {
@@ -176,6 +177,9 @@ pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Optio
         AiResourceType::Host => Some(crate::host_ai::probe_posture(config, env).await),
         AiResourceType::ProxmoxCluster => Some(crate::proxmox_ai::probe_posture(config, env).await),
         AiResourceType::CephCluster => Some(crate::ceph_ai::probe_posture(env).await),
+        AiResourceType::OpenStackCloud => {
+            Some(crate::openstack_ai::probe_posture(config, env).await)
+        }
         AiResourceType::DatabaseServer => {
             let probe = crate::database_ai::DatabaseExecutor::new()
                 .probe_posture(env)

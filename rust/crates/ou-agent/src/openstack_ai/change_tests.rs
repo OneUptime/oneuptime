@@ -10,6 +10,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use ou_resource_policy::openstack::{read_openstack_change_reach, OpenStackChangeReach};
 use parking_lot::Mutex;
+use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::*;
@@ -327,7 +328,12 @@ async fn an_evacuation_stops_where_the_credential_may_not_make_it() -> TestResul
     ] {
         let cloud = Cloud::start(Nova::Refuses(status, "no")).await?;
         let result = cloud.run(&evacuation(), "").await?;
-        assert_eq!(cloud.asked("one"), [FIRST, SECOND], "{status}");
+        // A 401 can be a token that has ended: one new login, one more try.
+        let asked: &[&str] = match status {
+            401 => &[FIRST, SECOND, SECOND],
+            _ => &[FIRST, SECOND],
+        };
+        assert_eq!(cloud.asked("one"), asked, "{status}");
         assert_eq!((result.success, result.exit_code), (false, 1));
         let error = result.error.clone().unwrap_or_default();
         assert!(error.contains(why), "{error}");

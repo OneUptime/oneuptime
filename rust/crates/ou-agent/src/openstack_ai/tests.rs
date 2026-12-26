@@ -9,6 +9,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use ou_resource_policy::openstack::read_openstack_change_reach;
 use parking_lot::Mutex;
+use serde_json::json;
 use std::sync::Arc;
 use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
@@ -573,7 +574,7 @@ async fn live_mock_openstack_read_mask_dry_run_and_enable_write() {
     let clouds_yaml = format!(
         "clouds:\n  devstack-admin:\n    auth:\n      auth_url: {base_url}/identity/v3\n      username: admin\n      password: read-password\n      project_name: admin\n"
     );
-    assert!(fs::write(clouds_file.path(), clouds_yaml).is_ok());
+    assert!(std::fs::write(clouds_file.path(), clouds_yaml).is_ok());
 
     let env = EnvSource::from_pairs(vec![
         (
