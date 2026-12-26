@@ -1068,6 +1068,18 @@ mod tests {
             let answer = FeedMarkdown::as_markdown("You **approved** it.");
             Ok(PublicNotePressed::Decided(answer))
         }
+
+        async fn is_approval_required(&self, _project_id: Uuid, _kind: PublicNoteKind) -> bool {
+            false
+        }
+
+        async fn waits_for(
+            &self,
+            _kind: PublicNoteKind,
+            _note_id: Uuid,
+        ) -> Option<ou_markdown::MarkdownText> {
+            None
+        }
     }
 
     #[test]

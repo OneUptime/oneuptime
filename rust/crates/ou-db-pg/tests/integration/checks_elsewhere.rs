@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Where the first step is asked outside the data layer, and what asks the second there.
-const ASK_ABOUT_THE_RECORD_TOO: [(&str, &str); 5] = [
+const ASK_ABOUT_THE_RECORD_TOO: [(&str, &str); 6] = [
     (
         "rust/crates/ou-analytics-api/src/telemetry_exception_api/merge_summary.rs",
         "find_one_updatable_by_id",
@@ -21,6 +21,10 @@ const ASK_ABOUT_THE_RECORD_TOO: [(&str, &str); 5] = [
     (
         "rust/crates/ou-domain-platform/src/status_page_test_report.rs",
         "find_rows_and_hold_update_to_them",
+    ),
+    (
+        "rust/crates/ou-notifications/src/chat_members.rs",
+        "find_one_updatable_by_id",
     ),
     (
         "rust/crates/ou-realtime/src/provider.rs",

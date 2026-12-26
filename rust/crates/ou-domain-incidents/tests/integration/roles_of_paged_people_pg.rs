@@ -11,7 +11,7 @@ use uuid::Uuid;
 type Holder = (String, String);
 
 /// A role of the project's incidents, which one person or several can hold.
-async fn role(
+pub(crate) async fn role(
     w: &OnCallWorld,
     name: &str,
     is_primary: bool,

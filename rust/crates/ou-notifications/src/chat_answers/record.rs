@@ -11,7 +11,7 @@ use ou_model_hooks::state_changes::{state_tables, RecordStates, StateMeaning};
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
-use super::{bold_link, ChatAnswer};
+use super::{bold_link, record_heading, ChatAnswer};
 use crate::chat_members::ChatRecordKind;
 use crate::connect_requests::WorkspacePendingActionKind;
 use crate::record_channels::record::{dashboard_link, RecordFacts};
@@ -100,10 +100,13 @@ pub(crate) struct PressedRecord {
     /// "incident".
     noun: &'static str,
     /// "Incident INC-2".
-    label: String,
+    pub(crate) label: String,
     /// The same in bold, with its link.
-    name: MarkdownText,
-    state_id: Option<String>,
+    pub(crate) name: MarkdownText,
+    /// What a form about it opens with.
+    pub(crate) heading: MarkdownText,
+    pub(crate) state_id: Option<String>,
+    pub(crate) is_private: bool,
 }
 
 impl PressedRecord {
@@ -124,9 +127,11 @@ impl PressedRecord {
         let link = base_url.map(|base_url| dashboard_link(base_url, &record));
         Ok(Some(Self {
             name: bold_link(&label, link.as_deref()),
+            heading: record_heading(&facts.number_text(), &facts.title, link.as_deref()),
             label,
             noun: kind.noun(),
             state_id: facts.state_id,
+            is_private: facts.is_private,
             record,
         }))
     }
@@ -154,6 +159,11 @@ impl PressedRecord {
         }
     }
 
+    /// The states a record of its kind can be in, in its project.
+    pub(crate) async fn states(&self, service: &PgService) -> Result<RecordStates, DbError> {
+        RecordStates::read(service, &self.record).await
+    }
+
     /// Whether the record is already where `button` would take it, or further along.
     pub(crate) async fn already(
         &self,
@@ -161,7 +171,7 @@ impl PressedRecord {
         service: &PgService,
         button: WorkspacePendingActionKind,
     ) -> Result<Option<Already>, DbError> {
-        let states = RecordStates::read(service, &self.record).await?;
+        let states = self.states(service).await?;
         let is_maintenance = self.is_maintenance();
         let standing_in =
             |state_id: &str| Standing::of(states.get(state_id).as_ref(), is_maintenance);
@@ -184,13 +194,48 @@ impl PressedRecord {
     ///
     /// > ✅ **Incident INC-2** was already acknowledged by **Simon Lee** at 6:07 PM.
     pub(crate) fn too_late(&self, already: &Already) -> ChatAnswer {
+        let (markdown, text) = self.stands_already(already);
+        let markdown = MarkdownArg::Markdown(&markdown);
+        ChatAnswer {
+            markdown: FeedMarkdown::template(&["✅ ", "."], &[markdown]).into_string(),
+            text,
+        }
+    }
+
+    /// What whoever asks for something about the record is told once it is resolved, and that
+    /// `nothing` came of it; none while it is open.
+    pub(crate) async fn resolved(
+        &self,
+        pool: &PgPool,
+        service: &PgService,
+        nothing: &str,
+    ) -> Result<Option<ChatAnswer>, DbError> {
+        let resolve = WorkspacePendingActionKind::Resolve;
+        let already = self.already(pool, service, resolve).await?;
+        Ok(already.map(|already| self.too_late_for(&already, nothing)))
+    }
+
+    /// > **Incident INC-2** was already resolved by **Simon Lee** at 6:07 PM, so nobody was paged.
+    fn too_late_for(&self, already: &Already, nothing: &str) -> ChatAnswer {
+        let (markdown, text) = self.stands_already(already);
+        let end = format!(", so {nothing}.");
+        let markdown = MarkdownArg::Markdown(&markdown);
+        ChatAnswer {
+            markdown: FeedMarkdown::template(&["", &end], &[markdown]).into_string(),
+            text: format!("{text}, so {nothing}"),
+        }
+    }
+
+    /// Where the record is already, since when and by whom, without its last dot; and the same in
+    /// short.
+    fn stands_already(&self, already: &Already) -> (MarkdownText, String) {
         let (name, label) = (MarkdownArg::Markdown(&self.name), &self.label);
         let stands = already.stands;
         let verb = stands.verb(self.is_maintenance());
-        let (markdown, text) = match &already.change {
+        match &already.change {
             Some((at, by)) if !by.is_empty() => (
                 FeedMarkdown::template(
-                    &["✅ ", " was already ", " by **", "** at ", "."],
+                    &["", " was already ", " by **", "** at ", ""],
                     &[
                         name,
                         MarkdownArg::Text(verb),
@@ -202,7 +247,7 @@ impl PressedRecord {
             ),
             Some((at, _)) => (
                 FeedMarkdown::template(
-                    &["✅ ", " was already ", " at ", "."],
+                    &["", " was already ", " at ", ""],
                     &[
                         name,
                         MarkdownArg::Text(verb),
@@ -218,13 +263,9 @@ impl PressedRecord {
                     _ => format!("is already {verb}"),
                 };
                 let markdown =
-                    FeedMarkdown::template(&["✅ ", " ", "."], &[name, MarkdownArg::Text(&is)]);
+                    FeedMarkdown::template(&["", " ", ""], &[name, MarkdownArg::Text(&is)]);
                 (markdown, format!("{label} {is}"))
             }
-        };
-        ChatAnswer {
-            markdown: markdown.into_string(),
-            text,
         }
     }
 
@@ -304,7 +345,9 @@ mod tests {
             noun: "incident",
             label: "Incident INC-2".to_owned(),
             name: bold_link("Incident INC-2", None),
+            heading: record_heading("INC-2", "Checkout is down", None),
             state_id: None,
+            is_private: false,
         }
     }
 
@@ -314,7 +357,9 @@ mod tests {
             noun: "scheduled maintenance event",
             label: label.to_owned(),
             name: bold_link(label, link),
+            heading: record_heading("#3", "Upgrade", link),
             state_id: None,
+            is_private: false,
         }
     }
 
@@ -381,6 +426,30 @@ mod tests {
             text(Standing::Over),
             "Scheduled Maintenance SM-3 is already completed"
         );
+    }
+
+    #[test]
+    fn whoever_asks_for_something_about_a_resolved_record_is_told_nothing_came_of_it() {
+        for (change, markdown, text) in [
+            (
+                Some((at(7), "Jane Doe".to_owned())),
+                "**Incident INC-2** was already resolved by **Jane Doe** at {{TIME(2025-12-24T10:07:00Z)}}, so nobody was paged.",
+                "Incident INC-2 was already resolved by Jane Doe, so nobody was paged",
+            ),
+            (
+                None,
+                "**Incident INC-2** is already resolved, so nobody was paged.",
+                "Incident INC-2 is already resolved, so nobody was paged",
+            ),
+        ] {
+            let resolved = Already {
+                stands: Standing::Over,
+                change,
+            };
+            let told = incident().too_late_for(&resolved, "nobody was paged");
+            assert_eq!(told.markdown, markdown);
+            assert_eq!(told.text, text);
+        }
     }
 
     #[test]

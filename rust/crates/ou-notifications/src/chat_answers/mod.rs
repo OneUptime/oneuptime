@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 
 pub use connect::connected;
-pub(crate) use connect::{connect_button, connect_prompt};
+pub(crate) use connect::{connect_button, connect_button_title, connect_prompt};
 pub(crate) use pressed_button::pressed_button;
 pub(crate) use record::{Already, PressedRecord};
 
@@ -78,6 +78,17 @@ impl ChatAnswer {
             markdown,
         }
     }
+}
+
+/// What a form about a record opens with: "🚨 **INC-18** Checkout is down", the number linked.
+pub(crate) fn record_heading(number: &str, title: &str, link: Option<&str>) -> MarkdownText {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = MarkdownArg::Text(&title);
+    if number.is_empty() {
+        return FeedMarkdown::template(&["🚨 ", ""], &[title]);
+    }
+    let number = bold_link(number, link);
+    FeedMarkdown::template(&["🚨 ", " ", ""], &[MarkdownArg::Markdown(&number), title]).trim()
 }
 
 /// "**[Incident INC-18](link)**", or "**Incident INC-18**" without a link.

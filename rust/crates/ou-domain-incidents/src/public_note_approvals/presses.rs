@@ -9,7 +9,7 @@
 
 use super::chat_copies::{on_record, News, ToldTo};
 use super::decisions::{only_its_id, Decided, DECIDED_MEANWHILE};
-use super::waiting::Note;
+use super::waiting::{is_approval_required, Note};
 use super::{table_of, AskError, NoteDecision, NoteState, PublicNoteAsks};
 use crate::state::DomainError;
 use async_trait::async_trait;
@@ -17,9 +17,10 @@ use chrono::Utc;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_members::{read_as_member, write_refusal, ChatMember, ChatRefusal};
 use ou_notifications::public_note_approval::{
-    PublicNoteApprovalPresses, PublicNoteApprovalValue, PublicNotePress, PublicNotePressed,
-    GONE_PUBLIC_NOTE_APPROVAL_MESSAGE,
+    PublicNoteApprovalPresses, PublicNoteApprovalValue, PublicNoteKind, PublicNotePress,
+    PublicNotePressed, GONE_PUBLIC_NOTE_APPROVAL_MESSAGE,
 };
+use uuid::Uuid;
 
 #[async_trait]
 impl PublicNoteApprovalPresses for PublicNoteAsks {
@@ -79,6 +80,31 @@ impl PublicNoteApprovalPresses for PublicNoteAsks {
             Err(DomainError::NotFound(_)) => Ok(gone()),
             Err(error) => Err(refusal(error, action)),
         }
+    }
+
+    async fn is_approval_required(&self, project_id: Uuid, kind: PublicNoteKind) -> bool {
+        is_approval_required(&self.0.service, kind, &project_id.to_string())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "Could not read whether public notes need approval");
+                false
+            })
+    }
+
+    async fn waits_for(&self, kind: PublicNoteKind, note_id: Uuid) -> Option<MarkdownText> {
+        let read = async {
+            let Some(note) = self.read_note(kind, note_id).await? else {
+                return Ok(None);
+            };
+            match &note.waiting {
+                Some(waiting) => self.waiting_for(note.project_id, waiting).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        read.await.unwrap_or_else(|error: AskError| {
+            tracing::error!(%error, %note_id, "Could not read whom a public note waits for");
+            None
+        })
     }
 }
 

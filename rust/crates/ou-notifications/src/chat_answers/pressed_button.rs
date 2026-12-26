@@ -3,6 +3,8 @@
 
 use uuid::Uuid;
 
+use crate::chat_pages::{SUBMIT_PAGE_ABOUT_INCIDENT, VIEW_PAGE_ABOUT_INCIDENT};
+use crate::chat_record_forms::FormPress;
 use crate::chat_record_moves::RecordMove;
 use crate::connect_requests::{
     ConnectPress, WorkspaceConnectRequestAgainKind, WorkspacePendingAction,
@@ -56,7 +58,15 @@ pub(crate) fn pressed_button(
             ..ConnectPress::to("approve this public note")
         };
     }
+    if let Some(press) = FormPress::of_action(action_id) {
+        let (kind, title) = press.button();
+        return ConnectPress::to(&press.action()).again(kind, title);
+    }
     let (purpose, button) = match action_id {
+        VIEW_PAGE_ABOUT_INCIDENT | SUBMIT_PAGE_ABOUT_INCIDENT => {
+            let press = ConnectPress::to("page someone about this incident");
+            return press.again(WorkspaceConnectRequestAgainKind::MenuItem, "Page Someone");
+        }
         VIEW_REJECT_PUBLIC_NOTE | SUBMIT_REJECT_PUBLIC_NOTE => {
             ("reject this public note", playbook::BUTTON_REJECT)
         }
@@ -69,12 +79,6 @@ pub(crate) fn pressed_button(
             ("approve this fix", BUTTON_REVIEW_AND_APPROVE)
         }
         DISMISS_REMEDIATION => ("dismiss this fix", BUTTON_DISMISS),
-        "AddIncidentNote" | "ViewAddIncidentNote" | "SubmitIncidentNote" => {
-            ("add a note to this incident", "Add Note")
-        }
-        "AddAlertNote" | "ViewAddAlertNote" | "SubmitAlertNote" => {
-            ("add a note to this alert", "Add Note")
-        }
         _ => return ConnectPress::to(&format!("use {product_name} from here")),
     };
     ConnectPress::to(purpose).again(WorkspaceConnectRequestAgainKind::Button, button)
@@ -167,6 +171,28 @@ mod tests {
         ] {
             let expected =
                 ConnectPress::to(purpose).again(WorkspaceConnectRequestAgainKind::Button, button);
+            assert_eq!(pressed(action_id, "x"), expected, "{action_id}");
+        }
+        // An entry of a card's menu is looked for there.
+        for (action_id, purpose, entry) in [
+            (
+                "ViewChangeIncidentSeverity",
+                "change the severity of this incident",
+                "Change Severity",
+            ),
+            (
+                "SubmitChangeScheduledMaintenanceState",
+                "change the state of this maintenance event",
+                "Change State",
+            ),
+            (
+                VIEW_PAGE_ABOUT_INCIDENT,
+                "page someone about this incident",
+                "Page Someone",
+            ),
+        ] {
+            let expected =
+                ConnectPress::to(purpose).again(WorkspaceConnectRequestAgainKind::MenuItem, entry);
             assert_eq!(pressed(action_id, "x"), expected, "{action_id}");
         }
         assert_eq!(
