@@ -58,6 +58,8 @@ export interface StatusPageFormsListResponse {
   requests: Array<StatusPageFormRequestSummary>;
   // True when at least one attached form shares all requests with signed-in visitors.
   includesSharedRequests?: boolean | undefined;
+  // True when a form has older requests, which the list leaves out.
+  hasOlderRequests?: boolean | undefined;
 }
 
 export type StatusPageFormRouteBuilder = (statusPageId: string) => string;

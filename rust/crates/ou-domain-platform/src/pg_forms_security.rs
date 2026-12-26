@@ -6,7 +6,7 @@ mod security;
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     ActiveFormPrivateUserSession, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord,
-    FormSecuritySettings, StoreResult, VisitorRequest,
+    FormSecuritySettings, StoreResult, VisitorRequest, VisitorRequests,
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::Slug;
@@ -752,35 +752,46 @@ impl PgPlatformStore {
         form_id: &str,
         email: &str,
         all: bool,
-    ) -> StoreResult<Vec<VisitorRequest>> {
+    ) -> StoreResult<VisitorRequests> {
         let Some(form) = id_of(form_id) else {
-            return Ok(Vec::new());
+            return Ok(VisitorRequests::default());
         };
         // As followers are stored.
         let email = email.trim().to_ascii_lowercase();
-        let listed: Vec<Uuid> = if all {
-            sqlx::query_scalar(
+        // One more than is shown tells that there are older ones.
+        let read = i64::from(VisitorRequest::LISTED) + 1;
+        let mut listed: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT request."_id"
+               FROM "FormSubmissionFollower" follower
+               JOIN "FormSubmission" request ON request."_id" = follower."formSubmissionId"
+               WHERE follower."formId" = $1 AND follower."email" = $3
+                 AND follower."deletedAt" IS NULL AND request."deletedAt" IS NULL
+               ORDER BY follower."createdAt" DESC, follower."_id" DESC
+               LIMIT $2"#,
+        )
+        .bind(form)
+        .bind(read)
+        .bind(&email)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        if all {
+            let mut newest: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "_id" FROM "FormSubmission"
                    WHERE "formId" = $1 AND "deletedAt" IS NULL
                    ORDER BY "createdAt" DESC, "_id" DESC
                    LIMIT $2"#,
             )
             .bind(form)
-            .bind(i64::from(VisitorRequest::LISTED))
-        } else {
-            sqlx::query_scalar(
-                r#"SELECT "formSubmissionId" FROM "FormSubmissionFollower"
-                   WHERE "formId" = $1 AND "email" = $3 AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" DESC, "_id" DESC
-                   LIMIT $2"#,
-            )
-            .bind(form)
-            .bind(i64::from(VisitorRequest::LISTED))
-            .bind(&email)
+            .bind(read)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+            newest.retain(|request| !listed.contains(request));
+            listed.append(&mut newest);
         }
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
+        let has_older = listed.len() > usize::from(VisitorRequest::LISTED);
+        listed.truncate(usize::from(VisitorRequest::LISTED));
         let rows = sqlx::query(
             r#"SELECT request."_id", request."title", request."answers", request."targetType",
                       request."incidentId", request."scheduledMaintenanceId", request."alertId",
@@ -805,7 +816,8 @@ impl PgPlatformStore {
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;
-        rows.iter()
+        let shown: StoreResult<Vec<VisitorRequest>> = rows
+            .iter()
             .map(|row| {
                 let (record_type, record_id) = created_record(row, "Incident")?;
                 let answers: Option<Value> = row.try_get("answers").map_err(failed)?;
@@ -820,7 +832,11 @@ impl PgPlatformStore {
                     is_following: row.try_get("isFollowing").map_err(failed)?,
                 })
             })
-            .collect()
+            .collect();
+        Ok(VisitorRequests {
+            shown: shown?,
+            has_older,
+        })
     }
 
     pub(crate) async fn pg_get_form_security_settings(

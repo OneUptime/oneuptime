@@ -1644,7 +1644,7 @@ mod tests {
             fid: &str,
             email: &str,
             all: bool,
-        ) -> StoreResult<Vec<VisitorRequest>> {
+        ) -> StoreResult<VisitorRequests> {
             self.inner.list_requests_of_visitor(fid, email, all).await
         }
         async fn get_form_security_settings(&self, fid: &str) -> StoreResult<FormSecuritySettings> {

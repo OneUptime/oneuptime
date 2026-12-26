@@ -22,7 +22,7 @@ use crate::state::{
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule, VisitorRequest,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule, VisitorRequests,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -1159,7 +1159,7 @@ impl PlatformStore for PgPlatformStore {
         form_id: &str,
         email: &str,
         all: bool,
-    ) -> StoreResult<Vec<VisitorRequest>> {
+    ) -> StoreResult<VisitorRequests> {
         self.pg_list_requests_of_visitor(form_id, email, all).await
     }
 

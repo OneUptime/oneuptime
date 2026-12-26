@@ -374,7 +374,8 @@
     "filterAll": "全部 ({{count}})",
     "filterOpen": "未關閉 ({{count}})",
     "filterClosed": "已關閉 ({{count}})",
-    "noMatchingRequests": "沒有符合此篩選條件的請求。"
+    "noMatchingRequests": "沒有符合此篩選條件的請求。",
+    "onlyNewest": "此處僅列出並計算最新的請求。較早的請求可透過其電子郵件中的連結開啟。"
   },
   "formFollowUpStates": {
     "identified": "已識別",

@@ -565,6 +565,41 @@ describe("My requests", () => {
     });
   });
 
+  test("says that older requests are left out, and only then", async () => {
+    for (const hasOlderRequests of [true, undefined]) {
+      server.on(HTTPMethod.GET, MINE_URL, [
+        {
+          status: 200,
+          data: {
+            formName: "Support",
+            signedInAs: "jane@example.com",
+            requests: [
+              {
+                submissionId: SUBMISSION_ID,
+                title: "Checkout fails",
+                submittedAt: "2026-11-20T10:00:00.000Z",
+              },
+            ],
+            hasOlderRequests: hasOlderRequests,
+          },
+        },
+      ]);
+
+      await renderView({ kind: "mine" }, true);
+      await screen.findByTestId(`form-my-request-${SUBMISSION_ID}`);
+
+      if (hasOlderRequests) {
+        expect(screen.getByTestId("form-my-requests-older")).toHaveTextContent(
+          "Only the newest requests are listed and counted here. An older one opens with the link in its emails.",
+        );
+      } else {
+        expect(screen.queryByTestId("form-my-requests-older")).toBeNull();
+      }
+
+      cleanup();
+    }
+  });
+
   test("says when there are none yet, and New request goes back to the form", async () => {
     server.on(HTTPMethod.GET, MINE_URL, [
       {

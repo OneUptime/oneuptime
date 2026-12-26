@@ -741,6 +741,23 @@ describe("readPublicFormMyRequests", () => {
     });
   });
 
+  test("tells of older requests only when the server says that there are some", () => {
+    for (const [said, read] of [
+      [true, true],
+      [false, undefined],
+      [undefined, undefined],
+      ["yes", undefined],
+    ]) {
+      const parsed: PublicFormMyRequests = readPublicFormMyRequests({
+        signedInAs: "bob@example.com",
+        requests: [],
+        hasOlderRequests: said,
+      });
+
+      expect(parsed.hasOlderRequests).toBe(read);
+    }
+  });
+
   test("preserves showsAllRequests and per-request isFollowing flags when provided", () => {
     const parsed: PublicFormMyRequests = readPublicFormMyRequests({
       formName: "Support",

@@ -27,7 +27,7 @@ Een record dat een inzending heeft gemaakt, toont een kaart **Opvolging**: het f
 ## Wie een aanvraag kan openen
 
 - **Bij een formulier dat iedereen kan openen**, wie de link van een persoon heeft. Behandel die als een wachtwoord.
-- **Bij een formulier dat bezoekers laat aanmelden**, alleen een aangemelde bezoeker van wie het adres de aanvraag volgt: een link alleen is niet genoeg. Die krijgt ook **Mijn aanvragen**, elke aanvraag van het formulier die hij volgt.
+- **Bij een formulier dat bezoekers laat aanmelden**, alleen een aangemelde bezoeker van wie het adres de aanvraag volgt: een link alleen is niet genoeg. Die krijgt ook **Mijn aanvragen**, elke aanvraag van het formulier die hij volgt. Zijn het er meer dan 100, dan toont de lijst de nieuwste en staat dat erbij.
 
 Een aanvraag valt onder de beveiliging van het formulier: het formulier moet inzendingen accepteren, onder een abonnement met formulieren vallen en worden geopend vanuit zijn IP-toelatingslijst. Zolang het project onder dat abonnement valt, krijgt niemand die volgt een e-mail als de status verandert.
 

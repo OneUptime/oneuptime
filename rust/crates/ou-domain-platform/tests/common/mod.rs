@@ -764,7 +764,7 @@ impl PlatformStore for ScriptedStore {
         form_id: &str,
         email: &str,
         all: bool,
-    ) -> StoreResult<Vec<ou_domain_platform::state::VisitorRequest>> {
+    ) -> StoreResult<ou_domain_platform::state::VisitorRequests> {
         self.gate("list_requests_of_visitor")?;
         self.inner
             .list_requests_of_visitor(form_id, email, all)
