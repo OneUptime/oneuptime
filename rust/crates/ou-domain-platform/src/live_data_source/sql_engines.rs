@@ -1,5 +1,6 @@
 //! Live SQL, ClickHouse, MongoDB, and Snowflake query runners on `LiveDataSourceExecutor`.
 
+use super::rows_read::RowsRead;
 use super::sql_safety_and_net::*;
 use super::*;
 use crate::state::{DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord};
@@ -14,6 +15,7 @@ use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
 use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tiberius::{
@@ -707,72 +709,46 @@ impl LiveDataSourceExecutor {
         };
 
         let mut conn = self.connect_postgres(source).await?;
+        // `SHOW` and `EXPLAIN` cannot be wrapped in `FROM (...)`: they run as they are on the
+        // read-only connection, and each column of a row is decoded into JSON.
         let can_wrap = matches!(head.as_str(), "SELECT" | "WITH");
-        let rows = if can_wrap {
-            let wrapped = format!(
+        let statement = if can_wrap {
+            Cow::Owned(format!(
                 "SELECT row_to_json(ou_q) AS row_json FROM ({sql_clean}) AS ou_q LIMIT {}",
                 max_rows + 1
-            );
-            let res = tokio::time::timeout(
-                self.query_timeout,
-                sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str()))
-                    .persistent(false)
-                    .fetch_all(&mut conn),
-            )
-            .await;
-            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
-
-            let pg_rows = match res {
-                Ok(Ok(rows)) => rows,
-                Ok(Err(err)) => {
-                    return Err(format!(
-                        "PostgreSQL query failed: {}",
-                        sanitize_sql_error(&err.to_string(), source)
-                    ))
-                }
-                Err(_) => return Err("PostgreSQL query timed out.".to_string()),
-            };
-
-            let mut out = Vec::with_capacity(pg_rows.len());
-            for row in pg_rows {
-                let json_row: Value = row.try_get("row_json").map_err(|err| {
-                    format!(
-                        "Failed to decode PostgreSQL row: {}",
-                        sanitize_sql_error(&err.to_string(), source)
-                    )
-                })?;
-                out.push(json_row);
-            }
-            out
+            ))
         } else {
-            // `SHOW` and `EXPLAIN` cannot be wrapped in `FROM (...)`; run them directly
-            // on the read-only connection and decode each `PgRow` column into JSON.
-            let res = tokio::time::timeout(
-                self.query_timeout,
-                sqlx::query(sqlx::AssertSqlSafe(sql_clean))
-                    .persistent(false)
-                    .fetch_all(&mut conn),
-            )
-            .await;
-            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
-
-            let pg_rows = match res {
-                Ok(Ok(rows)) => rows,
-                Ok(Err(err)) => {
-                    return Err(format!(
-                        "PostgreSQL query failed: {}",
-                        sanitize_sql_error(&err.to_string(), source)
-                    ))
-                }
-                Err(_) => return Err("PostgreSQL query timed out.".to_string()),
-            };
-
-            pg_rows
-                .into_iter()
-                .take(max_rows + 1)
-                .map(|row| pg_row_to_json(&row))
-                .collect()
+            Cow::Borrowed(sql_clean)
         };
+        let mut rows = RowsRead::up_to(max_rows + 1);
+        let read = async {
+            let query = sqlx::query(sqlx::AssertSqlSafe(&*statement)).persistent(false);
+            let mut stream = conn.fetch(query);
+            while let Some(row) = stream.try_next().await? {
+                let row: Value = if can_wrap {
+                    row.try_get("row_json")?
+                } else {
+                    pg_row_to_json(&row)
+                };
+                if !rows.keep(row) {
+                    break;
+                }
+            }
+            Ok::<_, sqlx::Error>(())
+        };
+        let res = tokio::time::timeout(self.query_timeout, read).await;
+        let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                return Err(format!(
+                    "PostgreSQL query failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                ))
+            }
+            Err(_) => return Err("PostgreSQL query timed out.".to_string()),
+        }
+        let rows = rows.into_rows()?;
 
         let shaped = if is_table {
             shape_json_rows_to_table(&rows, self.max_table_rows)
@@ -889,7 +865,7 @@ impl LiveDataSourceExecutor {
         let mut conn = self.connect_mysql(source).await?;
         let timeout_ms = self.query_timeout.as_millis();
 
-        let query_res: Result<(Vec<Value>, bool), String> = async {
+        let query_res: Result<(RowsRead, bool), String> = async {
             // Best-effort server-side timeout (unknown on MariaDB / older MySQL).
             let max_exec_sql = format!("SET SESSION MAX_EXECUTION_TIME = {timeout_ms}");
             let _ = tokio::time::timeout(
@@ -931,10 +907,9 @@ impl LiveDataSourceExecutor {
 
             let read_fut = async {
                 let mut stream = conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(final_sql)));
-                let mut rows = Vec::new();
+                let mut rows = RowsRead::up_to(fetch_limit);
                 while let Some(row) = stream.try_next().await? {
-                    rows.push(mysql_row_to_json(&row));
-                    if rows.len() >= fetch_limit {
+                    if !rows.keep(mysql_row_to_json(&row)) {
                         return Ok::<_, sqlx::Error>((rows, true));
                     }
                 }
@@ -963,6 +938,7 @@ impl LiveDataSourceExecutor {
         }
 
         let (rows, _) = query_res?;
+        let rows = rows.into_rows()?;
         let shaped = if is_table {
             shape_json_rows_to_table(&rows, self.max_table_rows)
         } else {
@@ -1099,7 +1075,15 @@ impl LiveDataSourceExecutor {
             })?;
 
             let rows = tokio::time::timeout(self.query_timeout, async {
-                client.simple_query(sql).await?.into_first_result().await
+                let mut stream = client.simple_query(sql).await?.into_row_stream();
+                let mut rows = RowsRead::up_to(row_fetch_limit);
+                while let Some(row) = stream.try_next().await? {
+                    // The rows of the first result. What comes after it is only read to its end.
+                    if row.result_index() == 0 && !rows.keep(mssql_row_to_json(&row)) {
+                        break;
+                    }
+                }
+                Ok::<_, tiberius::error::Error>(rows)
             })
             .await
             .map_err(|_| "Microsoft SQL Server query timed out.".to_string())?
@@ -1110,7 +1094,7 @@ impl LiveDataSourceExecutor {
                 )
             })?;
 
-            Ok(rows.iter().map(mssql_row_to_json).collect())
+            rows.into_rows()
         }
         .await;
 

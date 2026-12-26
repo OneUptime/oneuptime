@@ -11,10 +11,13 @@ pub(crate) mod postgres;
 pub(crate) mod query;
 pub(crate) mod validator;
 
+use crate::monitors::answers_memory;
 use crate::monitors::custom_code::js_number_to_string;
 use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
+use ou_config::{TextRoom, TextTooLong};
 use serde_json::{Map, Value};
+use std::mem;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -27,6 +30,8 @@ const MAX_STATEMENT_TIMEOUT_MS: f64 = 60_000.0;
 pub(crate) const DEFAULT_CONNECTION_TIMEOUT_MS: f64 = 10_000.0;
 /// The longest connection timeout a step may ask for (`MAX_SQL_CONNECTION_TIMEOUT_IN_MS`).
 const MAX_CONNECTION_TIMEOUT_MS: f64 = 30_000.0;
+/// What the rows that are kept of one answer may take in memory, in MB.
+const MAX_ROWS_MB: usize = 32;
 /// The port a step without one names (`fromJSON`'s `|| 5432`, whatever the engine).
 const DEFAULT_PORT: u16 = 5432;
 
@@ -346,6 +351,67 @@ impl JsRow {
     /// The row as a JSON object.
     pub(crate) fn into_map(self) -> Map<String, Value> {
         self.entries.into_iter().collect()
+    }
+
+    /// Takes the room that the row needs.
+    fn take(&self, room: &TextRoom) -> Result<(), TextTooLong> {
+        room.take(mem::size_of::<Self>())?;
+        for (name, value) in &self.entries {
+            room.take(mem::size_of::<String>() + name.len())?;
+            room.take_value(value)?;
+        }
+        Ok(())
+    }
+}
+
+/// The rows of a database's answer, as a monitor reads them.
+pub(crate) struct RowsRead {
+    rows: Vec<JsRow>,
+    /// Whether only the first is kept with its cells.
+    is_counted: bool,
+    room: TextRoom,
+}
+
+impl RowsRead {
+    /// Every row with its cells.
+    pub(crate) fn kept() -> Self {
+        Self {
+            rows: Vec::new(),
+            is_counted: false,
+            room: TextRoom::of_megabytes(MAX_ROWS_MB),
+        }
+    }
+
+    /// The first row with its cells, and the others without them: a SQL Query step reports the
+    /// first and how many there are.
+    pub(crate) fn counted() -> Self {
+        Self {
+            is_counted: true,
+            ..Self::kept()
+        }
+    }
+
+    /// Adds the row that `make` reads. Answers how many there are now.
+    pub(crate) fn push(&mut self, make: impl FnOnce() -> JsRow) -> Result<usize, DbError> {
+        let row = if self.is_counted && !self.rows.is_empty() {
+            JsRow::default()
+        } else {
+            make()
+        };
+        row.take(&self.room).map_err(|_| {
+            DbError::new(format!(
+                "The rows of the database's answer take more than {MAX_ROWS_MB} MB of memory. \
+                 Select fewer columns, or shorter values."
+            ))
+        })?;
+        answers_memory::hold(self.room.taken(), MAX_ROWS_MB * 1024 * 1024)
+            .map_err(|_| DbError::new("The probe had no memory left to read the answer."))?;
+        self.rows.push(row);
+        Ok(self.rows.len())
+    }
+
+    pub(crate) fn into_rows(self) -> Vec<JsRow> {
+        self.rows
     }
 }
 
@@ -680,6 +746,34 @@ pub(crate) fn js_number_value(number: f64) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_rows_of_an_answer_are_kept_up_to_a_size_or_counted() {
+        // 1 MB each.
+        let row = || {
+            let mut row = JsRow::default();
+            row.insert("note", Value::String("x".repeat(1024 * 1024)));
+            row
+        };
+        let mut all = RowsRead::kept();
+        for read in 1..MAX_ROWS_MB {
+            assert_eq!(all.push(row), Ok(read));
+        }
+        let refused = all.push(row).err().unwrap_or_default().message;
+        assert_eq!(
+            refused,
+            "The rows of the database's answer take more than 32 MB of memory. Select fewer \
+             columns, or shorter values."
+        );
+
+        let mut counted = RowsRead::counted();
+        for read in 1..=1_001 {
+            assert_eq!(counted.push(row), Ok(read));
+        }
+        let rows = counted.into_rows();
+        assert_eq!(rows.first(), Some(&row()));
+        assert!(rows.iter().skip(1).all(|row| *row == JsRow::default()));
+    }
 
     #[test]
     fn a_step_reads_as_the_ts_probe_reads_it() {
