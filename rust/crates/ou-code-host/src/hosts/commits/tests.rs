@@ -374,6 +374,51 @@ fn forgejos_commits_and_their_files_are_read_as_the_change_they_make_together() 
     );
 }
 
+#[test]
+fn a_file_that_was_removed_and_is_added_again_is_a_new_one() {
+    let combined = combine_commit_files(&[
+        forgejo_commit(
+            SHA_C,
+            "3",
+            json!([{ "filename": "a.ts", "status": "added" }]),
+        ),
+        forgejo_commit(
+            SHA_B,
+            "2",
+            json!([{ "filename": "a.ts", "status": "removed" }]),
+        ),
+        forgejo_commit(
+            SHA_A,
+            "1",
+            json!([
+                { "filename": "a.ts", "status": "added" },
+                { "filename": "b.ts", "status": "added" },
+            ]),
+        ),
+    ]);
+    let files: Vec<_> = combined
+        .iter()
+        .map(|file| (file.path.as_str(), file.status.as_str()))
+        .collect();
+    assert_eq!(files, [("b.ts", "added"), ("a.ts", "added")]);
+}
+
+#[test]
+fn the_files_of_large_commits_are_joined_in_a_time_in_line_with_their_number() {
+    const MANY: usize = 100_000;
+    let files = |status: &str| -> Value {
+        let file = |n| json!({ "filename": format!("src/{n:06}.ts"), "status": status });
+        (0..MANY).map(file).collect()
+    };
+    let combined = combine_commit_files(&[
+        forgejo_commit(SHA_B, "2", files("modified")),
+        forgejo_commit(SHA_A, "1", files("added")),
+    ]);
+    assert_eq!(combined.len(), MANY);
+    assert!(combined.iter().all(|file| file.status == "added"));
+    assert_eq!(combined[MANY - 1].path, "src/099999.ts");
+}
+
 #[tokio::test]
 async fn forgejo_compares_commits_or_reads_an_old_giteas_history_back_to_the_base() {
     let server = Scripted::new(&[

@@ -11,6 +11,7 @@
 //! commit, or an older one (a rollback), which the compare the other way tells apart.
 
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 
 use super::address::encode_path;
 use super::changed_files::read_gitlab_diff;
@@ -394,11 +395,24 @@ pub fn read_forgejo_commit(raw: &Value) -> Option<CodeHostCommitSummary> {
     })
 }
 
+/// What is left of a file's change `before` once its next one is `status`: nothing of a file that
+/// was added and is removed again.
+fn joined_status(before: &'static str, status: &'static str) -> Option<&'static str> {
+    match (before, status) {
+        ("added", "removed") => None,
+        // Renamed, then changed: still the rename it was.
+        ("added", _) | ("renamed", "modified") => Some(before),
+        (_, "added") => Some("modified"),
+        _ => Some(status),
+    }
+}
+
 /// The files of commits as Forgejo lists them (newest first, each with the files it changed),
 /// as the change they make together (`combineCommitFiles`): a file added and then changed was
 /// added, one added and then removed is left out, and one removed and added again was changed.
 pub fn combine_commit_files(entries: &[Value]) -> Vec<CodeHostCommitFile> {
-    let mut statuses: Vec<(String, &'static str)> = Vec::new();
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut statuses: Vec<(String, Option<&'static str>)> = Vec::new();
     for entry in entries.iter().rev() {
         let Some(files) = entry.get("files").and_then(Value::as_array) else {
             continue;
@@ -409,36 +423,27 @@ pub fn combine_commit_files(entries: &[Value]) -> Vec<CodeHostCommitFile> {
                 continue;
             }
             let status = read_forgejo_file_status(&read_string(file.get("status")));
-            match statuses.iter().position(|(known, _)| *known == path) {
-                None => statuses.push((path, status)),
-                Some(at) => match statuses.get(at).map_or("", |(_, before)| *before) {
-                    "added" => {
-                        if status == "removed" {
-                            statuses.remove(at);
-                        }
-                    }
-                    // Renamed, then changed: still the rename it was.
-                    "renamed" if status == "modified" => {}
-                    _ => {
-                        if let Some((_, before)) = statuses.get_mut(at) {
-                            *before = if status == "added" {
-                                "modified"
-                            } else {
-                                status
-                            };
-                        }
-                    }
-                },
+            match places.get(&path).and_then(|at| statuses.get_mut(*at)) {
+                Some((_, known @ Some(_))) => {
+                    *known = known.and_then(|before| joined_status(before, status));
+                }
+                // New, or gone with the commits before this one.
+                _ => {
+                    places.insert(path.clone(), statuses.len());
+                    statuses.push((path, Some(status)));
+                }
             }
         }
     }
     statuses
         .into_iter()
-        .map(|(path, status)| CodeHostCommitFile {
-            path,
-            status: status.to_string(),
-            additions: None,
-            deletions: None,
+        .filter_map(|(path, status)| {
+            Some(CodeHostCommitFile {
+                path,
+                status: status?.to_string(),
+                additions: None,
+                deletions: None,
+            })
         })
         .collect()
 }
