@@ -6529,6 +6529,25 @@ async fn a4_t4_09_profiles_monitor_preview_filters_single_counts_stacks_hydrates
         );
     }
 
+    // An attribute is held to every operator that the monitor's own check knows, and to each of
+    // several on it.
+    let is_not_prod = json!({ "_type": "NotEqual", "value": "prod" });
+    let begins_with_p = json!({ "_type": "StartsWith", "value": "P" });
+    for (filter, expected) in [
+        (json!("prod"), 2),
+        (is_not_prod.clone(), 1),
+        (begins_with_p.clone(), 2),
+        (json!([begins_with_p, is_not_prod]), 0),
+        (json!(["prod", "staging"]), 3),
+    ] {
+        let asked = json!({ "lastXSecondsOfProfiles": 600, "attributes": { "env": filter } });
+        let preview = "/telemetry/profiles/monitor-preview";
+        let (st, body) = send_json(&router, Method::POST, preview, &hdrs, Some(asked)).await?;
+        assert_eq!(st, StatusCode::OK, "{filter}: {body}");
+        let v: Value = serde_json::from_str(&body)?;
+        assert_eq!(v["profileCount"], json!(expected), "{filter}: {body}");
+    }
+
     // 2. Singular `profileType` substring ("ALLOC") overrides `profileTypes` and selects `alloc_objects`.
     let (st_alloc, body_alloc) = send_json(
         &router,
