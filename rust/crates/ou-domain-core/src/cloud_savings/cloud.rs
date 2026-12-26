@@ -10,6 +10,7 @@
 //! what is not already so: run again after a failure for now, it does no more than once.
 
 use crate::live_clients::decrypt_secrets_text;
+use ou_notifications::WhyNoAnswer;
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::time::Duration;
@@ -264,13 +265,17 @@ impl CloudError {
         }
     }
 
-    /// The cloud could not be reached.
+    /// The cloud could not be reached: at which host, and why. The rest of the address may hold a
+    /// secret, and is not said.
     pub fn unreachable(provider_title: &str, step: &str, error: &reqwest::Error) -> Self {
+        let place = error
+            .url()
+            .and_then(|url| url.host_str())
+            .map(|host| format!(" at {host}"))
+            .unwrap_or_default();
+        let why = WhyNoAnswer::of(error);
         Self {
-            message: format!(
-                "{provider_title} did not answer the {step}: {}",
-                without_url(error)
-            ),
+            message: format!("{provider_title} did not answer the {step}{place}: {why}"),
             kind: FailureKind::Unavailable,
             status: None,
             body: String::new(),
@@ -281,17 +286,6 @@ impl CloudError {
 impl fmt::Display for CloudError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
-    }
-}
-
-/// A `reqwest` error without the URL it names (a query string may hold a secret).
-fn without_url(error: &reqwest::Error) -> String {
-    if error.is_timeout() {
-        "the request timed out".to_string()
-    } else if error.is_connect() {
-        "the connection failed".to_string()
-    } else {
-        "the request failed".to_string()
     }
 }
 
@@ -952,6 +946,24 @@ mod tests {
             CloudError::from_status("srv", 503, String::new()).kind,
             FailureKind::Unavailable
         );
+    }
+
+    #[tokio::test]
+    async fn a_cloud_that_does_not_answer_is_named_with_its_host_and_the_reason(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Nobody listens there any more.
+        let left = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = format!("http://{}/?X-Amz-Signature=0a1b2c", left.local_addr()?);
+        drop(left);
+        let asked = http_client()?.get(address).send().await;
+        let error = asked.err().ok_or("somebody answered")?;
+        let failed = CloudError::unreachable("AWS", "sign-in check", &error);
+        assert_eq!(
+            failed.message,
+            "AWS did not answer the sign-in check at 127.0.0.1: the connection was refused"
+        );
+        assert_eq!(failed.kind, FailureKind::Unavailable);
+        Ok(())
     }
 
     #[test]

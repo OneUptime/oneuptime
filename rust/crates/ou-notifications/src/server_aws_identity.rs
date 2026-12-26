@@ -21,6 +21,7 @@ use crate::aws_credentials::{
 };
 use crate::email::sign_aws_sigv4;
 use crate::email_settings::is_aws_region;
+use crate::no_answer::WhyNoAnswer;
 
 /// How long AWS may take to say who the server is.
 pub const SERVER_AWS_IDENTITY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -231,16 +232,11 @@ impl ServerAwsIdentityCheck {
             .outside()
             .await
             .map_err(|error| {
-                let why = if error.is_timeout() {
-                    "the request timed out"
-                } else if error.is_connect() {
-                    "the connection failed"
-                } else {
-                    "the request failed"
-                };
+                let host = error.url().and_then(url::Url::host_str).unwrap_or("AWS");
+                let why = WhyNoAnswer::of(&error);
                 failure(
                     String::new(),
-                    format!("AWS sign-in check did not complete: {why}."),
+                    format!("AWS sign-in check did not complete: {host} did not answer: {why}."),
                 )
             })?;
         let status = response.status().as_u16();
