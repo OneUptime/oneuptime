@@ -12,6 +12,7 @@ use crate::outbound_proxy::{FirstHop, ProbeProxy};
 use crate::trusted_ca::TrustedCas;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ou_log_redaction::redact_log_string;
+use ou_runtime::hidden_values::without_values_kept_out;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -967,12 +968,13 @@ fn cut_text(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-/// `text` without the probe's own `secret`, and without credentials, as its log prints it.
+/// `text` without the values of the secrets the probe runs its checks with, without its own
+/// `secret`, and without credentials, as its log prints it.
 fn scrub_text(text: &str, secret: Option<&str>) -> String {
-    let text = match secret.filter(|s| !s.is_empty()) {
-        Some(sec) => text.replace(sec, "[REDACTED]"),
-        None => text.to_string(),
-    };
+    let mut text = without_values_kept_out(text).unwrap_or_else(|| text.to_string());
+    if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
+        text = text.replace(secret, "[REDACTED]");
+    }
     redact_log_string(&text)
 }
 
