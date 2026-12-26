@@ -270,9 +270,9 @@ pub(super) fn syslog_to_otlp_record(
     msg: &ParsedSyslogMessage,
     reading: &SyslogReading,
     service_header: Option<&str>,
-    now_ns: u64,
+    received_at: DateTime<Utc>,
 ) -> (String, String, OtlpLogRecord) {
-    let time_ns = msg.timestamp.map(datetime_to_unix_nano).unwrap_or(now_ns);
+    let log_time = resolve_posted_log_time(msg, received_at);
     let normalized = &reading.normalized;
     let severity = effective_syslog_severity(msg, normalized);
     let (sev_text, sev_num) = syslog_severity_to_otel(severity);
@@ -299,6 +299,9 @@ pub(super) fn syslog_to_otlp_record(
     }
     // Node's keys, with the severity the line's priority gives, as its `buildAttributes` did.
     attributes.extend(syslog_message_attributes(msg, msg.severity));
+    if let Some((key, device_time)) = log_time.device_time_attribute() {
+        attributes.insert(key, Value::String(device_time));
+    }
     if let Some(ref h) = msg.hostname {
         attributes.insert("host.name".to_string(), Value::String(h.clone()));
     }
@@ -328,8 +331,8 @@ pub(super) fn syslog_to_otlp_record(
         svc,
         host,
         OtlpLogRecord {
-            time_unix_nano: time_ns,
-            observed_time_unix_nano: now_ns,
+            time_unix_nano: datetime_to_unix_nano(log_time.time),
+            observed_time_unix_nano: datetime_to_unix_nano(received_at),
             severity_number: i32::from(sev_num),
             severity_text: sev_text.to_string(),
             body: Some(AnyValue::String(msg.message.clone())),
@@ -347,7 +350,7 @@ pub(super) fn syslog_to_otlp_record(
 /// via `ou_monitor::probe_flow_syslog::syslog_message_to_log_item_v3_row` (`#14428`).
 pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     let now = Utc::now();
-    let time = msg.timestamp.unwrap_or(now);
+    let log_time = resolve_posted_log_time(msg, now);
     let normalized = normalize_parsed_syslog(msg, None);
     let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
     let severity =
@@ -356,6 +359,9 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     // Node's keys, with the severity the log is stored with.
     let mut attrs = normalized.attributes.clone();
     attrs.extend(syslog_message_attributes(msg, Some(u16::from(severity))));
+    if let Some((key, device_time)) = log_time.device_time_attribute() {
+        attrs.insert(key, Value::String(device_time));
+    }
     if let Some(ref h) = msg.hostname {
         if !h.is_empty() {
             attrs.insert("host.name".to_string(), Value::String(h.clone()));
@@ -377,7 +383,7 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
         facility,
         severity,
         attrs,
-        time,
+        log_time.time,
         now,
         DEFAULT_SYSLOG_RETENTION_DAYS,
     );
@@ -511,7 +517,7 @@ pub(super) async fn syslog_http_ingest(
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let text = String::from_utf8_lossy(&decoded);
-    let now_ns = datetime_to_unix_nano(Utc::now());
+    let received_at = Utc::now();
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
     let messages = read_syslog_messages(&headers, &text)?;
 
@@ -521,7 +527,7 @@ pub(super) async fn syslog_http_ingest(
     for parsed in &messages {
         let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
         let (svc, host, rec) =
-            syslog_to_otlp_record(parsed, &reading, named_service.as_deref(), now_ns);
+            syslog_to_otlp_record(parsed, &reading, named_service.as_deref(), received_at);
         grouped.entry((svc, host)).or_default().push(rec);
     }
 

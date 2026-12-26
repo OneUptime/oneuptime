@@ -587,6 +587,13 @@ master admin turned off ClickHouse's disk notification.
   directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
   24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
   stored when the container stops.
+- **From 18.8.0, a syslog message whose time names no zone is stored at the
+  time it arrives, when the two are more than 5 minutes apart.** That is an
+  RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7
+  its time was read as UTC, and the log of a device set to its local time was
+  stored hours off. The device's time is kept in `syslog.deviceTime`. If a
+  relay of yours sends messages later than 5 minutes after they were written,
+  let it send RFC 5424, whose times name their zone and are kept.
 - **If you ran an `enterprise-test` image of December 2026 with an audit log
   export on, change the keys and tokens in your workflows.** From 14 December
   2026 on, that image wrote the steps of a workflow into the audit log as they
