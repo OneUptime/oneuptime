@@ -42,6 +42,7 @@ use ou_notifications::chat_members::{member_props, ChatRefusal};
 use ou_notifications::custom_channel::{
     send_custom_channel, CustomChannelConfig, CustomChannelFailure, MqttChannelConfig,
 };
+use ou_notifications::delivery_health::ServerDeliveryReport;
 use ou_notifications::delivery_reports::{
     count_email_event, count_whatsapp_report, ReportedMessage,
 };
@@ -875,6 +876,8 @@ impl NotificationDataStore for FaultyCallbackStore {
             status: Some("Sent".to_owned()),
             status_callback_token: Some("cb-tok-1".to_owned()),
             user_on_call_log_timeline_id: Some("tl-1".to_owned()),
+            from_number: Some("+14155550100".to_owned()),
+            to_number: Some("+14155550123".to_owned()),
             created_at: None,
         }))
     }
@@ -905,6 +908,8 @@ impl NotificationDataStore for FaultyCallbackStore {
             status: Some("Calling".to_owned()),
             status_callback_token: Some("cb-tok-1".to_owned()),
             user_on_call_log_timeline_id: Some("tl-1".to_owned()),
+            from_number: Some("+14155550100".to_owned()),
+            to_number: Some("+14155550123".to_owned()),
             created_at: None,
         }))
     }
@@ -955,6 +960,13 @@ impl NotificationDataStore for FaultyCallbackStore {
     async fn record_server_sending_health(&self, _: &ServerSendingOutcome) -> Result<(), DbError> {
         if self.fail_aux_writes {
             Err(DbError::Database("health err".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+    async fn record_server_delivery(&self, _: &ServerDeliveryReport) -> Result<(), DbError> {
+        if self.fail_aux_writes {
+            Err(DbError::Database("delivery err".to_owned()))
         } else {
             Ok(())
         }

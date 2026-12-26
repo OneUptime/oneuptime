@@ -601,8 +601,8 @@ impl LiveNotificationDispatcher {
                 about: &ctx.about,
             })
             .await;
-        let receipt =
-            PendingExpoPushReceipt::of(&dispatch, &expo_client, &target.destination, Utc::now());
+        let phone = (Some(device_type), target.destination.as_str());
+        let receipt = PendingExpoPushReceipt::of(&dispatch, &expo_client, phone, Utc::now());
         if let (Some(cache), Some(mut receipt)) = (&self.cache, receipt) {
             receipt.push_log_id = push_log_id;
             receipt.user_on_call_log_timeline_id = ctx.about.user_on_call_log_timeline_id;

@@ -126,6 +126,8 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP 語音閘道 | 不適用 | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Admin Dashboard 會讀取伺服器自身供應商的這些報告。當一小時內有五則傳送到三個以上號碼的簡訊，在供應商接受後仍未送達時，它會顯示簡訊失敗，直到從同一號碼傳送的簡訊送達為止。無法接通的電話也以同樣方式計算。對於 Twilio，錯誤代碼也會列入判斷：請參閱[分別測試傳送和回呼](/docs/self-hosted/twilio-integration#4-分別測試傳送和回呼)。
+
 ## 後續步驟
 
 :::cards
