@@ -1141,7 +1141,9 @@ per-service entry wins and no duplicate is emitted.
 
 Given Root (the chart's root context), they start from the volume, mount and
 NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
-#12974), which either list overrides by the same key.
+#12974), which either list overrides by the same key. Given TelemetryWal too
+(the service's key in the values), from those of its telemetry's write-ahead
+log as well (telemetryWal, templates/_telemetry-wal.tpl).
 */}}
 {{- define "oneuptime.mergeExtraEnv" -}}
 {{- $global := .Global | default list -}}
@@ -1151,6 +1153,7 @@ NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
 {{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "env" "Global" $global "Service" $service) | fromYamlArray -}}
+{{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "env" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1197,6 +1200,7 @@ left out so.
 {{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray -}}
+{{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1218,6 +1222,7 @@ left out so.
 {{- if .mountPath -}}{{- $_ := set $serviceKeys (toString .mountPath) true -}}{{- end -}}
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray -}}
+{{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .mountPath) (not (hasKey $serviceKeys (toString .mountPath))) -}}
 {{- $merged = append $merged . -}}

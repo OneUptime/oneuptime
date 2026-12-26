@@ -1863,6 +1863,63 @@ Also:
   before OneUptime 18.1.0, so a values file copied from it then may still hold
   it; OneUptime Health warns while it does.
 
+## Telemetry's write-ahead log
+
+Every pod that takes telemetry (`app`, `ingest`, `worker`, `criticalWorker` and
+`telemetryWriter`) writes it to a log on a disk before it answers, and deletes
+it there once ClickHouse has stored it. So it loses none while ClickHouse is
+away, and a pod that stops then hands what its log still holds to another.
+
+By default the log lies in the container, and so on the disk its node runs
+from. It is written all the time. On a small or slow disk that can hold up
+everything else on the node, the kubelet and other pods' probes among it.
+`telemetryWal` gives the log of each of these pods a volume instead:
+
+| `telemetryWal.volume` | Where the log lies | What to know |
+|---|---|---|
+| `""` | In the container, on its node's disk. | A container that restarts begins an empty log: what the last one had accepted and ClickHouse had not stored is gone. |
+| `disk` | On a volume on the node's disk (`emptyDir`), for as long as the pod lives. | A container that restarts goes on with its log. The node's disk is written as before. |
+| `memory` | On a volume in the node's memory (`emptyDir` with `medium: Memory`). | The log writes to no disk. What it holds counts towards the pod's memory limit, which has to be at least 1Gi above `telemetryWal.size`. |
+| `claim` | On a volume of `telemetryWal.storageClass` for each pod, made with the pod and deleted with it. | For a faster class than the nodes' own disks. A new pod waits for its volume. Needs Kubernetes 1.23 or later. |
+
+| Parameter | Description | Default |
+|---|---|---|
+| `telemetryWal.volume` | `""`, `disk`, `memory` or `claim`, as above. | `""` |
+| `telemetryWal.size` | The size of each pod's volume. The log takes up to four times the service's `telemetryFanInMaxPendingBytes`, 512 MiB by default, and 96 MiB beside it. The chart refuses a volume it does not fit in. | `1Gi` |
+| `telemetryWal.storageClass` | The StorageClass of a claim. Empty: `global.storageClass`, or the cluster's default. `-`: none. | `""` |
+
+For example, on a class with SSDs:
+
+```yaml
+telemetryWal:
+  volume: claim
+  size: 10Gi
+  storageClass: premium-rwo
+```
+
+- Many clouds allow a volume more writes a second the larger it is, so a claim
+  can need more than the log takes.
+- With `claim`, the pods get `fsGroup: 1000`, the group of OneUptime's image, so
+  that it can write to a new volume. An `fsGroup` in their
+  `podSecurityContext` takes its place, and with `platform.preset: openshift`
+  OpenShift gives the pod one.
+- With `disk` or `memory`, `kubectl drain` needs `--delete-emptydir-data` for a
+  node with such a pod, as it does for the ingress gateway's. With `disk`, the
+  cluster autoscaler keeps such a node unless it runs with
+  `--skip-nodes-with-local-storage=false`.
+- In a container whose file system is read-only
+  (`containerSecurityContext.readOnlyRootFilesystem: true`), set one of the
+  three. Without a volume the log is in memory, with room for 24 MiB.
+- For a volume of another kind, leave `telemetryWal.volume` empty, mount yours
+  with `extraVolumes` and `extraVolumeMounts`, and name its directory as
+  `TELEMETRY_WAL_DIR` in `extraEnv`: see
+  [Extra environment variables and volumes](#extra-environment-variables-and-volumes).
+
+Two pods of a service on one node write to its disk twice as much.
+`deployment.spreadReplicasAcrossNodes`, on by default, keeps them on different
+nodes where it can: see
+[Spreading replicas across nodes](#spreading-replicas-across-nodes).
+
 ## Session replay
 
 Session replay records what end users do on the pages and apps a project sets

@@ -179,6 +179,8 @@ The requests are what OneUptime's pods and the built-in databases request at the
 
 A profile sizes new volumes only. For an install that has its volumes, set the bigger size and run `helm upgrade`: the chart grows each volume in place, where its storage class allows.
 
+Every pod that takes telemetry also writes it to a log on its node's own disk until ClickHouse has stored it. Where the nodes have small or slow disks, give that log a volume: set the chart's `telemetryWal.volume` to `claim`, with a faster `telemetryWal.storageClass`, or to `memory`. The chart's [configuration page](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log) compares them.
+
 These tiers size the OneUptime backend. The agent you install on each monitored cluster is covered on the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) page, which also shows how to cut the volume of data it sends.
 
 ## High availability
