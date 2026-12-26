@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "이 시간은 일정의 시간대 기준입니다: {{timezone}}.",
   "This time is in your local timezone: {{timezone}}.": "이 시간은 내 현지 시간대 기준입니다: {{timezone}}.",
   "This time is in your {{timezone}} timezone.": "This time is in your {{timezone}} timezone.",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "이 시간 범위에는 한 번에 집계하기에 데이터가 너무 많습니다. 이 페이지는 {{time}} 이후에 전송된 것을 보여 줍니다.",
   "This tool is read with its API key, not from a file.": "이 도구는 파일이 아니라 API 키로 읽습니다.",
   "This tool looks like it may change things": "이 도구는 무언가를 변경할 수 있어 보입니다",
   "This trace": "This trace",

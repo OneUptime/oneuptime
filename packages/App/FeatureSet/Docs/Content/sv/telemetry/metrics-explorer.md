@@ -117,7 +117,7 @@ Dra över ett diagram för att zooma in på ett ögonblick, och dubbelklicka fö
 
 ## Insikter i mätvärden
 
-Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärden**, **Rapporterande tjänster** och genomsnittet per tjänst. Den delar in mätvärdena i kategorier och visar tjänsterna som rapporterar dem.
+Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärden**, **Rapporterande tjänster** och genomsnittet per tjänst. Den delar in mätvärdena i kategorier och visar tjänsterna som rapporterar dem. När ett tidsintervall innehåller för mycket för att räknas på en gång beskriver fliken den senaste delen och anger från när.
 
 ## Förbättra mätvärden och lägg till de som saknas med AI
 

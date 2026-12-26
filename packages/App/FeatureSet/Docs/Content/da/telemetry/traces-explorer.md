@@ -113,7 +113,7 @@ Fanen **Indsigter** opsummerer forespørgslerne i et tidsinterval:
 - en sundhedstabel over dine tjenester, sorteret efter fejlrate, så de tjenester, der kræver opmærksomhed, kommer først;
 - de seneste fejlede forespørgsler og de langsomste.
 
-Begræns den til bestemte tjenester med rullelisten ved siden af tidsvælgeren.
+Begræns den til bestemte tjenester med rullelisten ved siden af tidsvælgeren. Når et tidsinterval rummer for meget til at blive talt på én gang, beskriver fanen den nyeste del og angiver, hvornår den begynder.
 
 ## Find og ret langsomme og fejlende operationer med AI
 

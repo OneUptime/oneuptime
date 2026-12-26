@@ -113,7 +113,7 @@ La scheda **Analisi** riassume le richieste di un intervallo di tempo:
 - una tabella sullo stato dei vostri servizi, ordinata per tasso di errore, così i servizi che richiedono attenzione vengono per primi;
 - le richieste fallite più recenti, e le più lente.
 
-Limitatela ad alcuni servizi con il menu a discesa accanto al selettore del tempo.
+Limitatela ad alcuni servizi con il menu a discesa accanto al selettore del tempo. Quando un intervallo di tempo contiene troppi dati per contarli in una volta, la scheda ne descrive la parte più recente e indica da quando.
 
 ## Trovare e correggere le operazioni lente o che falliscono con l'IA
 

@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "Deze tijd is in de tijdzone van het schema: {{timezone}}.",
   "This time is in your local timezone: {{timezone}}.": "Deze tijd is in uw lokale tijdzone: {{timezone}}.",
   "This time is in your {{timezone}} timezone.": "This time is in your {{timezone}} timezone.",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "Dit tijdsbereik bevat te veel om in één keer te tellen. De pagina toont wat sinds {{time}} is verzonden.",
   "This tool is read with its API key, not from a file.": "Deze tool wordt uitgelezen met zijn API-sleutel, niet uit een bestand.",
   "This tool looks like it may change things": "Deze tool lijkt dingen te kunnen wijzigen",
   "This trace": "This trace",

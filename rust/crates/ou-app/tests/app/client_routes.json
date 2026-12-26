@@ -6345,6 +6345,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/telemetry/metrics/insights",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryInsightsApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/telemetry/profiles/diff-flamegraph",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Profiles/DiffFlamegraph.tsx"
@@ -6759,6 +6766,13 @@
       "path": "/api/telemetry/traces/histogram",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Traces/TracesViewer.tsx"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/telemetry/traces/insights",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryInsightsApi.ts"
       ]
     },
     {

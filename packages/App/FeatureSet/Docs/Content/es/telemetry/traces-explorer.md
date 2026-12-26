@@ -113,7 +113,7 @@ La pestaña **Análisis** resume las solicitudes de un intervalo de tiempo:
 - una tabla de salud de sus servicios, ordenada por tasa de errores, para que los servicios que necesitan atención aparezcan primero;
 - las solicitudes fallidas más recientes y las más lentas.
 
-Limítela a algunos servicios con la lista desplegable junto al selector de tiempo.
+Limítela a algunos servicios con la lista desplegable junto al selector de tiempo. Cuando un intervalo de tiempo contiene demasiados datos para contarlos de una vez, la pestaña describe su parte más reciente e indica desde cuándo.
 
 ## Encontrar y corregir operaciones lentas o que fallan con IA
 

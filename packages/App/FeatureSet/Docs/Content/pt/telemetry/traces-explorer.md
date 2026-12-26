@@ -113,7 +113,7 @@ A aba **Insights** resume as requisições de um intervalo de tempo:
 - uma tabela de saúde dos seus serviços, ordenada pela taxa de erros, para que os serviços que precisam de atenção venham primeiro;
 - as requisições com falha mais recentes, e as mais lentas.
 
-Limite-a a alguns serviços com a lista suspensa ao lado do seletor de tempo.
+Limite-a a alguns serviços com a lista suspensa ao lado do seletor de tempo. Quando um intervalo de tempo contém dados demais para contar de uma vez, a aba descreve a parte mais recente e indica desde quando.
 
 ## Encontrar e corrigir operações lentas ou com falha com IA
 

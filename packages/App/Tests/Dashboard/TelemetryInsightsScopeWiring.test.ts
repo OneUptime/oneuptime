@@ -436,7 +436,7 @@ describe("the Insights pages adopt and re-publish the scope", () => {
     "%s guards its async commits against a stale batch",
     (_signal: string, relative: string) => {
       /*
-       * Every one of these pages runs a capped fetch whose scope and window
+       * Every one of these pages runs a read whose scope and window
        * both commit immediately, with no apply step and no debounce, while
        * the loading state still renders both pickers. Two quick changes
        * therefore leave two fetches racing, and without a generation token
@@ -471,17 +471,21 @@ describe("the Insights pages adopt and re-publish the scope", () => {
     ["Traces", "Components/Traces/TracesDashboard.tsx"],
     ["Metrics", "Components/Metrics/MetricsDashboard.tsx"],
   ])(
-    "%s applies the service scope to the fetch, not after it",
-    (_signal: string, relative: string) => {
+    "%s has the server count the time range and the services it describes",
+    (signal: string, relative: string) => {
       /*
-       * Both pages aggregate a capped fetch client-side. Filtering after the
-       * fetch would leave every number describing whichever N rows came back
-       * rather than the services the user selected.
+       * Both pages used to count a capped list of the newest rows: every
+       * number described the last minute of a busy project's day (#20420).
+       * No list of rows is read here, and the scope goes with the question.
        */
       const source: string = readSquashed(relative);
 
       expect(source).toContain(
-        "...(selectedServiceIds.length > 0 ? { primaryEntityId: new Includes(selectedServiceIds) } : {}),",
+        `fetch${signal}Insights({ startTime: dateRange.startValue, endTime: dateRange.endValue, serviceIds: selectedServiceIds, })`,
+      );
+      expect(source).not.toContain("AnalyticsModelAPI");
+      expect(source).toContain(
+        "<DescribedPartHint describedSince={describedSince} />",
       );
     },
   );

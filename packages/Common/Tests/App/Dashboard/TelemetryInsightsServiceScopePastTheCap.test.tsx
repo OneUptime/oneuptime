@@ -25,17 +25,21 @@ import CappedListServer, {
   CappedListCall,
   namesSortingFirst,
 } from "./CappedListServer";
+import { metricsInsightsOf, tracesInsightsOf } from "./InsightsAnswers";
 import MetricsDashboard from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/MetricsDashboard";
 import TracesDashboard from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TracesDashboard";
 import Metric from "../../../Models/AnalyticsModels/Metric";
 import Span, { SpanStatus } from "../../../Models/AnalyticsModels/Span";
 import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import Service from "../../../Models/DatabaseModels/Service";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import URL from "../../../Types/API/URL";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import Search from "../../../Types/BaseDatabase/Search";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
-import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
+import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -74,9 +78,9 @@ const SERVICES_BEFORE_WB: number = LIMIT_PER_PROJECT + 50;
 const PROJECT_SERVICES: number = SERVICES_BEFORE_WB + 1 + 3;
 
 let server: CappedListServer;
-// What the analytics reads answer: the page's points or spans.
+// The page's telemetry, its points or its spans, and what the page asked of it.
 let analyticsRows: Array<Metric | Span> = [];
-let analyticsQueries: Array<Record<string, unknown>> = [];
+let insightsAsked: Array<JSONObject> = [];
 
 const metricPoint: (entityId: string, name: string) => Metric = (
   entityId: string,
@@ -114,7 +118,7 @@ const spansOf: (
 
 beforeEach(() => {
   server = new CappedListServer();
-  analyticsQueries = [];
+  insightsAsked = [];
   analyticsRows = [];
   TelemetryEntityNameResolver.clearCache();
 
@@ -145,25 +149,33 @@ beforeEach(() => {
    * test takes it away.
    */
   getJestSpyOn(PermissionGate, "canReadColumn").mockReturnValue(true);
-  getJestSpyOn(AnalyticsModelAPI, "getList").mockImplementation(
-    (async (options: { query: Record<string, unknown> }): Promise<unknown> => {
-      analyticsQueries.push(options.query);
+  getJestSpyOn(API, "post").mockImplementation((async (options: {
+    url: URL;
+    data: JSONObject;
+  }): Promise<HTTPResponse<JSONObject>> => {
+    insightsAsked.push(options.data);
 
-      const scope: unknown = options.query["primaryEntityId"];
-      const rows: Array<Metric | Span> =
-        scope instanceof Includes
-          ? analyticsRows.filter((row: Metric | Span): boolean => {
-              return scope.values
-                .map((value: unknown): string => {
-                  return String(value).toLowerCase();
-                })
-                .includes(String(row.primaryEntityId).toLowerCase());
-            })
-          : analyticsRows;
+    const scope: Array<string> = scopeIdsOf(options.data["serviceIds"]);
+    const rows: Array<Metric | Span> = analyticsRows.filter(
+      (row: Metric | Span): boolean => {
+        return (
+          scope.length === 0 ||
+          scope.includes(String(row.primaryEntityId).toLowerCase())
+        );
+      },
+    );
+    const isOfTraces: boolean = options.url
+      .toString()
+      .endsWith("/telemetry/traces/insights");
 
-      return { data: rows, count: rows.length, skip: 0, limit: 5000 };
-    }) as never,
-  );
+    return new HTTPResponse<JSONObject>(
+      200,
+      isOfTraces
+        ? tracesInsightsOf(rows as Array<Span>)
+        : metricsInsightsOf(rows as Array<Metric>),
+      {},
+    );
+  }) as never);
 
   window.history.replaceState({}, "", "/");
 });
@@ -265,14 +277,16 @@ function serviceReads(): Array<CappedListCall> {
   return server.callsFor(Service);
 }
 
-function lastScopeQuery(): unknown {
-  return analyticsQueries[analyticsQueries.length - 1]?.["primaryEntityId"];
+function lastScopeAsked(): unknown {
+  return insightsAsked[insightsAsked.length - 1]?.["serviceIds"];
 }
 
 function scopeIdsOf(value: unknown): Array<string> {
-  return value instanceof Includes
-    ? value.values.map((entry: unknown): string => {
-        return String(entry).toLowerCase();
+  const ids: unknown = value instanceof Includes ? value.values : value;
+
+  return Array.isArray(ids)
+    ? ids.map((id: unknown): string => {
+        return String(id).toLowerCase();
       })
     : [];
 }
@@ -352,7 +366,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     });
 
     await waitFor(() => {
-      expect(scopeIdsOf(lastScopeQuery())).toEqual([OTHER_LATE_ID]);
+      expect(scopeIdsOf(lastScopeAsked())).toEqual([OTHER_LATE_ID]);
     });
     expect(scopeChips()).toEqual(["WB kiosk web"]);
     await waitFor(() => {
@@ -380,9 +394,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     );
 
     expect(heldRead).toBeDefined();
-    expect(scopeIdsOf(analyticsQueries[0]?.["primaryEntityId"])).toEqual([
-      LATE_ID,
-    ]);
+    expect(scopeIdsOf(insightsAsked[0]?.["serviceIds"])).toEqual([LATE_ID]);
 
     await searchScope(page, "WB kiosk web");
 
@@ -395,7 +407,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     });
 
     await waitFor(() => {
-      expect(scopeIdsOf(lastScopeQuery())).toEqual([LATE_ID, OTHER_LATE_ID]);
+      expect(scopeIdsOf(lastScopeAsked())).toEqual([LATE_ID, OTHER_LATE_ID]);
     });
     expect(scopeChips()).toEqual(["WB kiosk api", "WB kiosk web"]);
     await waitFor(() => {
@@ -417,7 +429,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
 
     expect(chips[1]!).toHaveAttribute("data-not-found", "true");
     // As the scope was saved: the one gone is not dropped by itself.
-    expect(scopeIdsOf(lastScopeQuery())).toEqual([LATE_ID, DELETED_ID]);
+    expect(scopeIdsOf(lastScopeAsked())).toEqual([LATE_ID, DELETED_ID]);
     expect(urlScopeIds()).toEqual([LATE_ID, DELETED_ID]);
 
     await act(async () => {
@@ -427,7 +439,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     });
 
     await waitFor(() => {
-      expect(scopeIdsOf(lastScopeQuery())).toEqual([LATE_ID]);
+      expect(scopeIdsOf(lastScopeAsked())).toEqual([LATE_ID]);
     });
     await waitFor(() => {
       expect(urlScopeIds()).toEqual([LATE_ID]);
@@ -473,7 +485,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     await waitFor(() => {
       expect(scopeChips()).toEqual(["WB kiosk api", "WB kiosk legacy"]);
     });
-    expect(scopeIdsOf(lastScopeQuery())).toEqual([LATE_ID, ARCHIVED_ID]);
+    expect(scopeIdsOf(lastScopeAsked())).toEqual([LATE_ID, ARCHIVED_ID]);
     expect(serviceReads().length).toBeGreaterThan(0);
 
     for (const call of serviceReads()) {
@@ -488,7 +500,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     await waitFor(() => {
       expect(scopeChips()).toEqual(["checkout-web"]);
     });
-    expect(scopeIdsOf(lastScopeQuery())).toEqual([RUM_ID]);
+    expect(scopeIdsOf(lastScopeAsked())).toEqual([RUM_ID]);
   });
 
   test("Unknown Service is offered while the telemetry names it, and named when the scope holds it", async () => {
@@ -507,7 +519,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
     });
 
     await waitFor(() => {
-      expect(scopeIdsOf(lastScopeQuery())).toEqual([PROJECT_ID]);
+      expect(scopeIdsOf(lastScopeAsked())).toEqual([PROJECT_ID]);
     });
     expect(scopeChips()).toEqual(["Unknown Service"]);
 

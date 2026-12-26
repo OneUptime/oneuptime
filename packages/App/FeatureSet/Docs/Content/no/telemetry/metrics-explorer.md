@@ -117,7 +117,7 @@ Dra over et diagram for å zoome inn på et øyeblikk, og dobbeltklikk for å zo
 
 ## Innsikt i målinger
 
-Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **Rapporterende tjenester** og gjennomsnittet per tjeneste. Den deler målingene inn i kategorier og viser tjenestene som rapporterer dem.
+Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **Rapporterende tjenester** og gjennomsnittet per tjeneste. Den deler målingene inn i kategorier og viser tjenestene som rapporterer dem. Når et tidsintervall inneholder for mye til å telles på én gang, beskriver fanen den nyeste delen og oppgir når den begynner.
 
 ## Forbedre målinger og legg til de som mangler med KI
 

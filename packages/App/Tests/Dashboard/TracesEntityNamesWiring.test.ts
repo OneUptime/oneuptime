@@ -491,9 +491,9 @@ describe("Insights tab", () => {
     );
   });
 
-  test("the Insights span fetch still filters by the selected ids", () => {
+  test("the Insights read still filters by the selected ids", () => {
     expect(TRACES_DASHBOARD).toContain(
-      "{ primaryEntityId: new Includes(selectedServiceIds) }",
+      "await fetchTracesInsights({ startTime: dateRange.startValue, endTime: dateRange.endValue, serviceIds: selectedServiceIds, })",
     );
   });
 });

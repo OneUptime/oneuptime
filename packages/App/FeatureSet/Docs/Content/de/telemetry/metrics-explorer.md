@@ -117,7 +117,7 @@ Ziehen Sie über ein Diagramm, um in einen Moment hineinzuzoomen, und doppelklic
 
 ## Metrik-Einblicke
 
-Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, **Meldende Dienste** und den Durchschnitt pro Dienst. Er ordnet die Metriken Kategorien zu und listet die Dienste, die sie melden.
+Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, **Meldende Dienste** und den Durchschnitt pro Dienst. Er ordnet die Metriken Kategorien zu und listet die Dienste, die sie melden. Enthält ein Zeitraum zu viel, um auf einmal gezählt zu werden, beschreibt der Tab seinen neuesten Teil und gibt an, ab wann.
 
 ## Metriken mit KI verbessern und fehlende ergänzen
 
