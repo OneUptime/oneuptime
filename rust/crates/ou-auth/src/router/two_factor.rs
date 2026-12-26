@@ -616,6 +616,10 @@ pub(super) async fn handle_mobile_passkey_exchange(
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, ThrownRefusal> {
+    // The app sends no origin. A browser does, and has to be on OneUptime's own page.
+    if let Some(origin) = headers.get(http::header::ORIGIN) {
+        assert_passkey_origin(origin.to_str().ok(), &state.rp.origin)?;
+    }
     let req: MobilePasskeyExchangeRequest = serde_json::from_value(body.clone()).map_err(|_| {
         AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
     })?;
