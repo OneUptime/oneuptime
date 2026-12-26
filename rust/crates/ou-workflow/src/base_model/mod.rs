@@ -30,15 +30,13 @@
 //! Node's database reads the newest first. A log that names keys names them
 //! in `serde_json`'s order, sorted, not in the order they were written.
 //!
-//! Not ported: the words Node's steps put around what the database refuses
-//! (`LogComponentError.ts`: whose permission it was, the project's plan, a
-//! column that does not exist), said here in the store's own, and the line
-//! that tells how many rows of a state timeline a delete kept
-//! (`LogRowsKeptByDelete.ts`). Text that cannot be read as JSON fails with
-//! `serde_json`'s message.
+//! What the database refuses is told with what the step was held to: what the
+//! workflow runs as, or the project's plan ([`refusals`]). Text that cannot be
+//! read as JSON fails with `serde_json`'s message.
 
 mod affected_resources;
 mod records;
+mod refusals;
 #[cfg(test)]
 mod tests;
 
@@ -64,6 +62,8 @@ use crate::types::WorkflowError;
 
 pub(crate) use affected_resources::link_affected_resources_setting;
 use records::{create_many, create_one, delete, find, update};
+pub(crate) use refusals::why_it_failed;
+use refusals::{describe, tip, title_of};
 
 /// The most records a step reads or writes (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: f64 = 10_000.0;
@@ -95,11 +95,14 @@ enum StepError {
     /// Anything else thrown inside the step: it takes the Error output with
     /// the reason and no values.
     Failed(String),
+    /// The store refused what the step asked for, or failed: the same, with
+    /// what the step was held to.
+    Stored(WorkflowError),
 }
 
-/// A store's failure, as the step's reason.
+/// A store's failure, as the step's.
 fn store_failed(err: WorkflowError) -> StepError {
-    StepError::Failed(err.to_string())
+    StepError::Stored(err)
 }
 
 /// A database step.
@@ -740,6 +743,7 @@ fn by_id(id: Value) -> Map<String, Value> {
 
 async fn run_step(
     step: Step,
+    component_id: &str,
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
@@ -756,24 +760,31 @@ async fn run_step(
         Step::DeleteOne => delete(false, table, args, store, principal, logs).await,
         Step::DeleteMany => delete(true, table, args, store, principal, logs).await,
     };
-    match result {
-        Ok(values) => Ok(ComponentRunOutcome::ok("success", values)),
+    let said = match result {
+        Ok(values) => return Ok(ComponentRunOutcome::ok("success", values)),
         Err(StepError::Refused(message)) => {
             logs.extend([
                 message.clone(),
                 ERROR_RUNNING_COMPONENT.to_string(),
                 message.clone(),
             ]);
-            Err(WorkflowError::BadData(message))
+            return Err(WorkflowError::BadData(message));
         }
-        Err(StepError::Failed(message)) => {
-            logs.extend([ERROR_RUNNING_COMPONENT.to_string(), message.clone()]);
-            Ok(ComponentRunOutcome {
-                execute_port_reason: Some(message),
-                ..ComponentRunOutcome::ok("error", json!({}))
-            })
+        Err(StepError::Failed(message)) => vec![message],
+        Err(StepError::Stored(error)) => {
+            let title = title_of(component_id, table);
+            let mut said = vec![why_it_failed(&title, principal, &error)];
+            said.extend(tip(step, table, args, &error));
+            said
         }
-    }
+    };
+    let reason = said.join(" ");
+    logs.push(ERROR_RUNNING_COMPONENT);
+    logs.extend(said);
+    Ok(ComponentRunOutcome {
+        execute_port_reason: Some(reason),
+        ..ComponentRunOutcome::ok("error", json!({}))
+    })
 }
 
 /// Whether `id` is a UUID (`ObjectID.isValidUUID`).
@@ -863,6 +874,7 @@ fn normalize_select_booleans(select: Map<String, Value>) -> Map<String, Value> {
 /// store. A private record (or one that is part of one) stops the run.
 async fn run_trigger(
     create_or_update: bool,
+    component_id: &str,
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
@@ -917,7 +929,11 @@ async fn run_trigger(
             let select = normalize_keys(select, table);
             let found = store
                 .find_many(table.name(), principal, &by_id(json!(id)), Some(&select), 1)
-                .await?;
+                .await
+                .map_err(|error| {
+                    let title = title_of(component_id, table);
+                    describe(&title, principal, &error).map_or(error, WorkflowError::BadData)
+                })?;
             let Some(record) = found.into_iter().next() else {
                 let not_found = if PRIVATE_RECORD_TABLES.contains(&table.name()) {
                     workflow_private_record_refusal(table.singular_or("record"))
@@ -953,13 +969,13 @@ pub(crate) async fn run_base_model_component(
     let table = Table::find(table_name);
     match table.and_then(|table| Action::of(component_id, table).map(|action| (table, action))) {
         Some((table, Action::Step(step))) => {
-            run_step(step, table, args, store, principal, logs).await
+            run_step(step, component_id, table, args, store, principal, logs).await
         }
         Some((table, Action::Trigger)) => {
-            run_trigger(false, table, args, store, principal, logs).await
+            run_trigger(false, component_id, table, args, store, principal, logs).await
         }
         Some((table, Action::CreateOrUpdateTrigger)) => {
-            run_trigger(true, table, args, store, principal, logs).await
+            run_trigger(true, component_id, table, args, store, principal, logs).await
         }
         None => Err(WorkflowError::BadData(format!(
             "Unsupported BaseModel component action: {component_id}"
