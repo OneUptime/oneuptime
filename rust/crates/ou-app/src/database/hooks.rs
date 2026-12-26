@@ -10,6 +10,7 @@ use ou_domain_core::project_defaults::most_telemetry_days;
 use ou_telemetry::budget_ceiling::KeyBudgetHooks;
 use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
 use ou_telemetry::retention_limits::RetentionMaximum;
+use ou_telemetry::scrub_rules::{read_scrub_rule_keys, scrub_rule_key_texts};
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
@@ -419,17 +420,6 @@ pub(super) fn row_opt_i64(row: &PgRow, key: &str) -> Option<i64> {
     }
 }
 
-pub(super) fn extract_string_array(val: Option<&Value>) -> Vec<String> {
-    match val {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|v| v.as_str().map(ToString::to_string))
-            .collect(),
-        Some(Value::String(s)) => serde_json::from_str::<Vec<String>>(s).unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
 pub(super) fn merged_row(existing: &PgRow, patch: &PgRow) -> PgRow {
     let mut merged = existing.clone();
     for (k, v) in patch {
@@ -443,7 +433,7 @@ pub(super) fn validate_scrub_rule_row(row: &PgRow, is_trace: bool) -> Result<(),
     let custom_regex = row_opt_str(row, "customRegex");
     let fields_to_scrub = row_opt_str(row, "fieldsToScrub");
     let scrub_action = row_opt_str(row, "scrubAction");
-    let attribute_keys = extract_string_array(row.get("attributeKeys"));
+    let attribute_keys = scrub_rule_key_texts(row.get("attributeKeys"));
     let candidate = ScrubRuleValidationCandidate {
         pattern_type,
         custom_regex,
@@ -459,6 +449,15 @@ pub(super) fn validate_scrub_rule_row(row: &PgRow, is_trace: bool) -> Result<(),
     result.map_err(|err| DbError::BadData(err.to_string()))
 }
 
+/// The attributes a rule names are stored as a list, however they were sent: the Dashboard's form
+/// sends what was typed, a key on each line (`normalizeScrubRuleKeys`).
+fn keep_scrub_rule_keys_as_a_list(written: &mut PgRow) {
+    let written = written.get_mut("attributeKeys");
+    if let Some(keys) = written.filter(|keys| !keys.is_null()) {
+        *keys = Value::from(read_scrub_rule_keys(Some(&*keys)));
+    }
+}
+
 /// Save-time validation hook for `LogScrubRule` and `TraceScrubRule` (`#14435` / `#14439`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TelemetryScrubRuleValidationHooks {
@@ -470,10 +469,11 @@ impl ModelHooks for TelemetryScrubRuleValidationHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.ignore_hooks {
             validate_scrub_rule_row(&create_by.data, self.is_trace)?;
+            keep_scrub_rule_keys_as_a_list(&mut create_by.data);
         }
         Ok(OnCreate::new(create_by))
     }
@@ -510,6 +510,7 @@ impl ModelHooks for TelemetryScrubRuleValidationHooks {
                 let candidate = merged_row(row, &update_by.data);
                 validate_scrub_rule_row(&candidate, self.is_trace)?;
             }
+            keep_scrub_rule_keys_as_a_list(&mut update_by.data);
         }
         Ok(OnUpdate::new(update_by))
     }
