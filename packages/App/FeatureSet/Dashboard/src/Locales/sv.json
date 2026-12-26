@@ -70035,7 +70035,7 @@
   "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors.": "En episod per påverkad resurs, till exempel en nätverksenhet, värd, kluster eller tjänst, även från olika monitorer.",
   "Only Group Alerts Within Time Window": "Gruppera endast larm inom tidsfönstret",
   "Require Two-Factor Authentication for Master Admins": "Kräv tvåfaktorsautentisering för huvudadministratörer",
-  "Resolve Incident When All Linked Alerts Are Resolved": "Lös incident när alla kopplade larm har lösts",
+  "Resolve Incident When All Linked Alerts Are Resolved": "Lös incidenten när alla länkade larm har lösts",
   "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will also be resolved.": "Detta markerar incidenten som löst på incidentens tidslinje. 1 kopplat larm är fortfarande aktivt och kommer också att lösas.",
   "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will stay open.": "Detta markerar incidenten som löst på incidentens tidslinje. 1 kopplat larm är fortfarande aktivt och kommer att förbli öppet.",
   "This marks the incident as resolved on the incident timeline. {{count}} linked alerts are still active and will also be resolved.": "Detta markerar incidenten som löst på incidentens tidslinje. {{count}} kopplade larm är fortfarande aktiva och kommer också att lösas.",
