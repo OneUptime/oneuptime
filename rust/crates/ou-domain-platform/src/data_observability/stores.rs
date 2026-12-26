@@ -23,15 +23,14 @@ use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use uuid::Uuid;
 
-/// The most stores of each list read.
-const MAX_STORES: i64 = 500;
+/// The most stores of each list read. Its query picks the ones the list is of, so that no others
+/// count: few projects have a tenth of that.
+const MAX_STORES: i64 = 5_000;
 /// The most buckets one page of Storage Paths holds, and how many it holds when not asked.
 const MAX_BUCKETS: usize = 500;
-/// The most stores read for the suggestions.
-const MAX_STORES_READ: i64 = 1_000;
 /// The most databases suggested at once.
 const MAX_SUGGESTIONS: usize = 50;
 /// The most monitors read to count each store's.
@@ -73,12 +72,7 @@ impl Collector {
     }
 }
 
-/// Whether a store's kind is a bucket's (`isObjectStoreKind`).
-pub fn is_object_store_kind(kind: &str) -> bool {
-    OBJECT_STORE_KINDS.contains(&kind)
-}
-
-/// How a store is reached: what tells whether anything reads it.
+/// How a store is reached.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WayIn {
     /// Its kind.
@@ -89,17 +83,12 @@ pub struct WayIn {
     pub scan_probe_id: Option<Uuid>,
     /// The database server whose Database Agent reads it.
     pub database_server_id: Option<Uuid>,
-    /// The cloud connection that found it.
-    pub cloud_connection_id: Option<Uuid>,
-    /// Whether paths of it are watched.
-    pub has_watched_paths: bool,
 }
 
 impl WayIn {
     /// The columns [`Self::from_row`] reads, of the `DataStore` named `s`.
     const COLUMNS: &'static str = r#"s."kind", COALESCE(s."connectionString", '') <> '' AS "hasConnectionString",
-        s."scanProbeId", s."tableHealthDatabaseServerId", s."cloudConnectionId",
-        COALESCE(s."watchedPaths", '') <> '' AS "hasWatchedPaths""#;
+        s."scanProbeId", s."tableHealthDatabaseServerId""#;
 
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
@@ -109,22 +98,23 @@ impl WayIn {
             has_connection_string: row.try_get("hasConnectionString")?,
             scan_probe_id: row.try_get("scanProbeId")?,
             database_server_id: row.try_get("tableHealthDatabaseServerId")?,
-            cloud_connection_id: row.try_get("cloudConnectionId")?,
-            has_watched_paths: row.try_get("hasWatchedPaths")?,
         })
     }
 
-    /// Whether anything reads the store (`isStoreConnected`): with a connection string, through a
-    /// probe or a Database Agent, or through the cloud connection that found it - a BigQuery
-    /// dataset's tables, a bucket's watched paths.
-    pub fn is_connected(&self) -> bool {
-        self.has_connection_string
-            || self.scan_probe_id.is_some()
-            || self.database_server_id.is_some()
-            || (self.kind == BIGQUERY_DATASET_KIND && self.cloud_connection_id.is_some())
-            || (is_object_store_kind(&self.kind)
-                && self.cloud_connection_id.is_some()
-                && self.has_watched_paths)
+    /// Whether anything reads the `DataStore` named `s` (`isStoreConnected`): with a connection
+    /// string, through a probe or a Database Agent, or through the cloud connection that found it -
+    /// a BigQuery dataset's tables, a bucket's watched paths. A query asks it, so that the stores
+    /// it leaves out take no place in a list.
+    fn is_connected() -> String {
+        let buckets = OBJECT_STORE_KINDS
+            .map(|kind| format!("'{kind}'"))
+            .join(", ");
+        format!(
+            r#"(COALESCE(s."connectionString", '') <> '' OR s."scanProbeId" IS NOT NULL
+                OR s."tableHealthDatabaseServerId" IS NOT NULL
+                OR (s."cloudConnectionId" IS NOT NULL AND (s."kind" = '{BIGQUERY_DATASET_KIND}'
+                    OR (s."kind" IN ({buckets}) AND COALESCE(s."watchedPaths", '') <> ''))))"#
+        )
     }
 
     /// Who reads it.
@@ -148,11 +138,15 @@ struct PageStore {
     database_name: Option<String>,
 }
 
+/// The stores of these `kinds` that something reads, by name: those of the database server
+/// `of_server` alone, if one is given. A store nothing reads is one of the suggestions, not a
+/// database waiting for its first collection.
 async fn read_page_stores(
     pool: &PgPool,
     project_id: Uuid,
     kinds: &[&str],
     with_paths_only: bool,
+    of_server: Option<Uuid>,
 ) -> Result<Vec<PageStore>, sqlx::Error> {
     let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_string()).collect();
     // Composed only of this file's constants: no value is spliced in.
@@ -164,15 +158,18 @@ async fn read_page_stores(
            FROM "DataStore" s
            LEFT JOIN "Probe" p ON p."_id" = s."scanProbeId" AND p."deletedAt" IS NULL
            WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND s."isArchived" = false
-             AND s."kind" = ANY($2) AND s."tableHealthRemovedAt" IS NULL
+             AND s."kind" = ANY($2) AND s."tableHealthRemovedAt" IS NULL AND {}
              AND ($3 = false OR s."watchedPaths" IS NOT NULL)
+             AND ($4::uuid IS NULL OR s."databaseServerId" = $4)
            ORDER BY s."name" ASC, s."_id" ASC
-           LIMIT $4"#,
-        WayIn::COLUMNS
+           LIMIT $5"#,
+        WayIn::COLUMNS,
+        WayIn::is_connected()
     )))
     .bind(project_id)
     .bind(&kinds)
     .bind(with_paths_only)
+    .bind(of_server)
     .bind(MAX_STORES)
     .fetch_all(pool)
     .await?;
@@ -302,43 +299,19 @@ pub async fn store_summaries(
 ) -> Result<Vec<StoreSummary>, DbError> {
     let project_id = scope.project_id;
     let (databases, buckets) = tokio::try_join!(
-        read_page_stores(pool, project_id, &DATA_OBSERVABILITY_KINDS, false),
+        read_page_stores(
+            pool,
+            project_id,
+            &DATA_OBSERVABILITY_KINDS,
+            false,
+            of_server
+        ),
         // Buckets count once someone named paths of them, and a project can have thousands that
         // don't.
-        read_page_stores(pool, project_id, &OBJECT_STORE_KINDS, true),
+        read_page_stores(pool, project_id, &OBJECT_STORE_KINDS, true, of_server),
     )
     .map_err(db)?;
-    let linked: Option<HashSet<Uuid>> = match of_server {
-        Some(server) => Some(
-            sqlx::query_scalar::<_, Uuid>(
-                r#"SELECT "_id" FROM "DataStore"
-                   WHERE "projectId" = $1 AND "databaseServerId" = $2 AND "isArchived" = false
-                     AND "deletedAt" IS NULL
-                   LIMIT $3"#,
-            )
-            .bind(project_id)
-            .bind(server)
-            .bind(MAX_STORES)
-            .fetch_all(pool)
-            .await
-            .map_err(db)?
-            .into_iter()
-            .collect(),
-        ),
-        None => None,
-    };
-    // A store with no way in is watched by nobody: it is one of the suggestions, not a database
-    // waiting for its first collection.
-    let stores: Vec<PageStore> = databases
-        .into_iter()
-        .chain(buckets)
-        .filter(|store| store.way_in.is_connected())
-        .filter(|store| {
-            linked
-                .as_ref()
-                .is_none_or(|linked| linked.contains(&store.id))
-        })
-        .collect();
+    let stores: Vec<PageStore> = databases.into_iter().chain(buckets).collect();
     let ids: Vec<Uuid> = stores.iter().map(|store| store.id).collect();
     let servers: Vec<Uuid> = stores
         .iter()
@@ -531,23 +504,35 @@ const ORIGIN_OF_DISCOVERY: [(&str, &str); 4] = [
     ("Cloud read", "Cloud Account"),
 ];
 
+/// The kinds a cloud gives its databases, each with the engine it runs, or none where nobody has
+/// said which.
+const ENGINE_OF_CLOUD_KIND: [(&str, Option<&str>); 7] = [
+    ("AWS RDS Instance", None),
+    ("AWS Aurora Cluster", None),
+    ("Google Cloud SQL Instance", None),
+    ("AWS DocumentDB Cluster", Some("MongoDB")),
+    ("Azure SQL Database", Some("SQL Server")),
+    ("Azure PostgreSQL Server", Some("PostgreSQL")),
+    ("Azure MySQL Server", Some("MySQL")),
+];
+
+/// The kinds a database can be suggested of: those Data Observability reads, as they are or by
+/// their engine.
+fn suggested_kinds() -> impl Iterator<Item = &'static str> {
+    let of_clouds = ENGINE_OF_CLOUD_KIND.into_iter().map(|(kind, _)| kind);
+    DATA_OBSERVABILITY_KINDS.into_iter().chain(of_clouds)
+}
+
 /// The engine to preselect for a kind: none when Data Observability cannot read the kind at all,
 /// and `Some(None)` for one whose engine nobody has said (`getSuggestedEngine`).
 fn suggested_engine(kind: &str) -> Option<Option<&'static str>> {
-    if let Some(known) = DATA_OBSERVABILITY_KINDS
-        .iter()
-        .find(|known| **known == kind)
-    {
-        return Some(Some(known));
-    }
-    match kind {
-        "AWS RDS Instance" | "AWS Aurora Cluster" | "Google Cloud SQL Instance" => Some(None),
-        "AWS DocumentDB Cluster" => Some(Some("MongoDB")),
-        "Azure SQL Database" => Some(Some("SQL Server")),
-        "Azure PostgreSQL Server" => Some(Some("PostgreSQL")),
-        "Azure MySQL Server" => Some(Some("MySQL")),
-        _ => None,
-    }
+    let mut as_they_are = DATA_OBSERVABILITY_KINDS.into_iter();
+    let mut of_clouds = ENGINE_OF_CLOUD_KIND.into_iter();
+    let as_it_is = as_they_are.find(|known| *known == kind).map(Some);
+    as_it_is.or_else(|| {
+        let of_cloud = of_clouds.find(|(known, _)| *known == kind);
+        of_cloud.map(|(_, engine)| engine)
+    })
 }
 
 /// A connection string to start from. It holds nothing secret: its user and password are
@@ -617,7 +602,8 @@ pub async fn source_suggestions(
         .collect())
 }
 
-/// Each database to suggest, with its name.
+/// Each database to suggest, with its name. What a cloud has besides, such as thousands of buckets,
+/// takes no place of one.
 async fn read_suggestions(
     pool: &PgPool,
     project_id: Uuid,
@@ -626,10 +612,7 @@ async fn read_suggestions(
         .iter()
         .map(|(discovery, _)| (*discovery).to_string())
         .collect();
-    let kinds: Vec<String> = DATA_OBSERVABILITY_KINDS
-        .iter()
-        .map(|kind| (*kind).to_string())
-        .collect();
+    let kinds: Vec<String> = suggested_kinds().map(str::to_string).collect();
     let select = |condition: &str| {
         format!(
             r#"(SELECT s."_id", s."name", {}, s."storeKey", s."discoveredFrom", s."databaseServerId",
@@ -641,6 +624,7 @@ async fn read_suggestions(
                     AND d."deletedAt" IS NULL
                WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND s."isArchived" = false
                  AND {condition}
+               ORDER BY s."name" ASC, s."_id" ASC
                LIMIT $4)"#,
             WayIn::COLUMNS
         )
@@ -648,7 +632,11 @@ async fn read_suggestions(
     // Composed only of this file's constants: no value is spliced in.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{} UNION ALL {}",
-        select(r#"s."discoveredFrom" = ANY($2)"#),
+        select(&format!(
+            r#"s."discoveredFrom" = ANY($2) AND s."kind" = ANY($3)
+               AND (s."tableHealthRemovedAt" IS NOT NULL OR NOT {})"#,
+            WayIn::is_connected()
+        )),
         select(
             r#"s."kind" = ANY($3) AND s."tableHealthRemovedAt" IS NOT NULL
                AND (s."discoveredFrom" IS NULL OR NOT (s."discoveredFrom" = ANY($2)))"#
@@ -657,7 +645,7 @@ async fn read_suggestions(
     .bind(project_id)
     .bind(&discoveries)
     .bind(&kinds)
-    .bind(MAX_STORES_READ)
+    .bind(MAX_STORES)
     .fetch_all(pool)
     .await?;
     let mut suggestions: Vec<(Uuid, (String, Value))> = Vec::new();
@@ -667,9 +655,6 @@ async fn read_suggestions(
         let Some(engine) = suggested_engine(&way_in.kind) else {
             continue;
         };
-        if !is_removed && way_in.is_connected() {
-            continue;
-        }
         let text = |column: &str| row.try_get::<Option<String>, _>(column);
         let store: Uuid = row.try_get("_id")?;
         let id = store.to_string();
@@ -717,52 +702,6 @@ async fn read_suggestions(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_store_is_connected_once_something_reads_it() {
-        let id = Some(Uuid::nil());
-        let of = |kind: &str| WayIn {
-            kind: kind.to_string(),
-            ..WayIn::default()
-        };
-        assert!(!of("PostgreSQL").is_connected());
-        assert!(WayIn {
-            has_connection_string: true,
-            ..of("PostgreSQL")
-        }
-        .is_connected());
-        assert!(WayIn {
-            scan_probe_id: id,
-            ..of("PostgreSQL")
-        }
-        .is_connected());
-        assert!(WayIn {
-            database_server_id: id,
-            ..of("MySQL")
-        }
-        .is_connected());
-        // A cloud connection reads a BigQuery dataset, and the watched paths of a bucket.
-        assert!(!WayIn {
-            cloud_connection_id: id,
-            ..of("PostgreSQL")
-        }
-        .is_connected());
-        assert!(WayIn {
-            cloud_connection_id: id,
-            ..of("Google BigQuery Dataset")
-        }
-        .is_connected());
-        let bucket = WayIn {
-            cloud_connection_id: id,
-            ..of("AWS S3 Bucket")
-        };
-        assert!(!bucket.is_connected());
-        assert!(WayIn {
-            has_watched_paths: true,
-            ..bucket
-        }
-        .is_connected());
-    }
 
     #[test]
     fn a_connection_example_holds_placeholders_alone() {
