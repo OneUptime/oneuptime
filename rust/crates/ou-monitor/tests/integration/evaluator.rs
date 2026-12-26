@@ -158,6 +158,17 @@ fn domain_with(locks: Arc<dyn DistributedLock>) -> (Arc<InMemoryCoreStore>, Arc<
     (store, Arc::new(state))
 }
 
+/// A monitor of Node's without the criteria that brings it back: when no criteria is met it has
+/// its default status.
+fn without_recovery(mut row: Value) -> Result<Value, Box<dyn Error>> {
+    let criteria = row.pointer_mut(
+        "/monitorSteps/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray",
+    );
+    let criteria = criteria.and_then(Value::as_array_mut);
+    criteria.ok_or("the criteria")?.truncate(1);
+    Ok(row)
+}
+
 fn domain() -> (Arc<InMemoryCoreStore>, Arc<CoreDomainState>) {
     domain_with(Arc::new(LocalCacheBackend::new(100)))
 }
@@ -284,8 +295,8 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     assert_eq!(timeline.len(), 2);
     assert!(timeline[1].is_operational);
 
-    // Offline, then a check that meets no criteria: back to the default
-    // status, as its latest timeline row is another.
+    // Offline, then a check that meets no criteria: the monitor stays offline, as one of its
+    // criteria says when it is back.
     evaluator
         .evaluate_probe_response(
             &check(&row, monitor_id, probe, &offline["probeResponse"]),
@@ -294,6 +305,18 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
         .await?;
     let no_code = node_verdict("noCode", "Check if Website monitor is offline")?;
     let no_criteria = check(&row, monitor_id, probe, &no_code["probeResponse"]);
+    let evaluation = evaluator.evaluate_probe_response(&no_criteria, now).await?;
+    assert_eq!(evaluation.criteria_met_id, None);
+    assert_eq!(evaluation.status_changed_to, None);
+
+    // Without such a criteria it goes back to the default status, as its latest timeline row is
+    // another.
+    let row = without_recovery(row)?;
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .bind(&row["monitorSteps"])
+        .execute(&pool)
+        .await?;
     let evaluation = evaluator.evaluate_probe_response(&no_criteria, now).await?;
     assert_eq!(evaluation.criteria_met_id, None);
     assert_eq!(evaluation.status_changed_to.as_deref(), Some(ONLINE));
@@ -595,7 +618,7 @@ async fn a_status_the_lock_keeps_out_is_skipped_as_node_skips_it() -> TestResult
         return Ok(());
     };
     seed_project(&pool).await?;
-    let row = node_monitor("website-default")?;
+    let row = without_recovery(node_monitor("website-default")?)?;
     let monitor_id = seed_monitor(&pool, &row, "Website").await?;
     let probe = seed_probe(&pool, monitor_id, true).await?;
     let locks = Arc::new(Unreachable::default());
