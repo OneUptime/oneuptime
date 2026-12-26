@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` は `probe-1` の隣に `browser-runner` を起動します。一覧にない場合は実行してください。ログにポート 4100 が使用中と出ている場合は、`config.env` の `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` を空いているポートに設定してから `npm start` を実行します。自分で動かしているプローブや `probe-2` には、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。
+`npm start` は `probe-1` の隣に `browser-runner` を起動します。一覧にない場合は実行してください。ログにポート 4100 が使用中と出ている場合は、`config.env` の `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` を空いているポートに設定してから `npm start` を実行します。自分で動かしているプローブや `probe-2` には、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#合成モニターを実行する) を参照してください。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-チャートは各プローブの Pod で `browser-runner` を動かします。Pod にこのコンテナーがない場合、Helm の values で `probes.<name>.browserRunner.enabled` が `false` になっています。`true` に設定してから `helm upgrade` を実行します。自分で動かしているプローブには、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。
+チャートは各プローブの Pod で `browser-runner` を動かします。Pod にこのコンテナーがない場合、Helm の values で `probes.<name>.browserRunner.enabled` が `false` になっています。`true` に設定してから `helm upgrade` を実行します。自分で動かしているプローブには、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#合成モニターを実行する) を参照してください。
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

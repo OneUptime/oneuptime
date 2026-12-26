@@ -144,7 +144,7 @@ Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas
 :::
 
 :::details Aucune sonde ne peut vérifier ce moniteur
-Aucune de ses sondes ne peut envoyer de pings, et l'hôte ne répond pas non plus sur le port TCP `80` : rien ne dit donc s'il est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Aucune de ses sondes ne peut envoyer de pings, et l'hôte ne répond pas non plus sur le port TCP `80` : rien ne dit donc s'il est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer).
 :::
 
 :::details La vérification échoue avec « This probe could not resolve » pour l'hôte
@@ -154,7 +154,7 @@ Le serveur DNS de la sonde ne connaît pas le nom d'hôte. Vérifiez le nom, ou 
 :::details La perte de paquets et la gigue sont vides
 La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
 
-Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe#what-a-probe-needs-to-ping), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
+Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
 :::
 
 ## Étapes suivantes

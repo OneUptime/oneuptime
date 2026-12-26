@@ -145,7 +145,7 @@ O endereço, ou um firewall na frente dele, não responde às requisições de e
 :::
 
 :::details Nenhuma sonda pode verificar este monitor
-Nenhuma das sondas dele consegue enviar pings, e o endereço também não responde na porta TCP `80`, então nada diz se ele está no ar. O status do monitor continua sendo o último registrado, e após 15 minutos os proprietários são avisados. A página da sonda diz, em **Autoverificações**, por que ela não consegue enviar pings. Execute o monitor em uma sonda que consiga, ou devolva a esta os seus pings: veja [o que uma sonda precisa para enviar pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Nenhuma das sondas dele consegue enviar pings, e o endereço também não responde na porta TCP `80`, então nada diz se ele está no ar. O status do monitor continua sendo o último registrado, e após 15 minutos os proprietários são avisados. A página da sonda diz, em **Autoverificações**, por que ela não consegue enviar pings. Execute o monitor em uma sonda que consiga, ou devolva a esta os seus pings: veja [o que uma sonda precisa para enviar pings](/docs/probe/custom-probe#o-que-uma-sonda-precisa-para-fazer-ping).
 :::
 
 :::details Um endereço IPv6 sempre falha

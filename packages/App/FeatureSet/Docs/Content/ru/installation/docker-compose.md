@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | Принимает весь трафик на портах 80 и 443 и направляет его в приложение. Отдаёт HTTPS, когда OneUptime управляет сертификатом. |
 | `app` | `oneuptime/app` | Панель, API, страницы статуса, приём телеметрии и фоновые обработчики. |
 | `probe-1` | `oneuptime/probe` | Глобальный зонд, который выполняет проверки ваших мониторов. Использует сеть хоста. |
-| `browser-runner` | `oneuptime/browser-runner` | Браузеры, в которых `probe-1` выполняет синтетические мониторы: Chromium и Firefox. Доступ к нему есть только у `probe-1`. Зонду, который вы запускаете сами, нужен собственный: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | Браузеры, в которых `probe-1` выполняет синтетические мониторы: Chromium и Firefox. Доступ к нему есть только у `probe-1`. Зонду, который вы запускаете сами, нужен собственный: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов). |
 | `global-runner` | `oneuptime/runner` | Встроенный глобальный Runner, который выполняет шаги JavaScript runbook-ов и исправления кода от OneUptime AI для всех проектов. |
 | `postgres` | `postgres:17` | Конфигурация и состояние: мониторы, инциденты, пользователи. Хранится в томе `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Телеметрия: логи, метрики, трассировки и исключения. Хранится в томе `clickhouse`. |

@@ -173,7 +173,7 @@ La cadena de conexión indica si OneUptime usa TLS y qué comprueba. Siempre que
 | `sslmode=disable` | `ssl-mode=DISABLED` | Se conecta sin TLS. |
 | Ninguno de estos | Ninguno de estos | Usa TLS cuando la base de datos lo ofrece, con cualquier certificado, y si no se conecta sin TLS. |
 
-Un certificado es de confianza cuando lo firmó una autoridad de certificación pública. Para uno que firmó tu propia autoridad, conéctate a través de una sonda e indica el archivo que contiene el certificado de la autoridad con su ruta en la sonda: añade `sslrootcert=/path/to/ca.pem` a una cadena de PostgreSQL o Redshift, o `ssl-ca=/path/to/ca.pem` a una de MySQL. Si ejecutas OneUptime tú mismo, puedes en su lugar [confiar en tu propia autoridad de certificación](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) para todas las conexiones a la vez.
+Un certificado es de confianza cuando lo firmó una autoridad de certificación pública. Para uno que firmó tu propia autoridad, conéctate a través de una sonda e indica el archivo que contiene el certificado de la autoridad con su ruta en la sonda: añade `sslrootcert=/path/to/ca.pem` a una cadena de PostgreSQL o Redshift, o `ssl-ca=/path/to/ca.pem` a una de MySQL. Si ejecutas OneUptime tú mismo, puedes en su lugar [confiar en tu propia autoridad de certificación](/docs/self-hosted/private-network-access#confiar-en-tu-propia-autoridad-de-certificación) para todas las conexiones a la vez.
 
 ## Qué se lee y con qué frecuencia
 

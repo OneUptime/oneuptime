@@ -145,7 +145,7 @@ Het adres, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de so
 :::
 
 :::details Geen sonde kan deze monitor controleren
-Geen van de sondes kan pings versturen, en het adres antwoordt ook niet op TCP-poort `80`, dus niets zegt of het bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Geen van de sondes kan pings versturen, en het adres antwoordt ook niet op TCP-poort `80`, dus niets zegt of het bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#wat-een-sonde-nodig-heeft-om-te-pingen).
 :::
 
 :::details Een IPv6-adres mislukt altijd

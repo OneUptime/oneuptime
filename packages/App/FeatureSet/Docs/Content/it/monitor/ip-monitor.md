@@ -145,7 +145,7 @@ L'indirizzo, o un firewall davanti a esso, non risponde alle richieste di eco IC
 :::
 
 :::details Nessuna sonda può controllare questo monitor
-Nessuna delle sue sonde può inviare ping, e l'indirizzo non risponde nemmeno sulla porta TCP `80`, quindi nulla dice se è raggiungibile. Lo stato del monitor resta l'ultimo registrato, e dopo 15 minuti i suoi proprietari vengono avvisati. La pagina della sonda dice, sotto **Autocontrolli**, perché non può inviare ping. Eseguite il monitor su una sonda che può farlo, oppure ridate a questa i suoi ping: vedete [che cosa serve a una sonda per inviare ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Nessuna delle sue sonde può inviare ping, e l'indirizzo non risponde nemmeno sulla porta TCP `80`, quindi nulla dice se è raggiungibile. Lo stato del monitor resta l'ultimo registrato, e dopo 15 minuti i suoi proprietari vengono avvisati. La pagina della sonda dice, sotto **Autocontrolli**, perché non può inviare ping. Eseguite il monitor su una sonda che può farlo, oppure ridate a questa i suoi ping: vedete [che cosa serve a una sonda per inviare ping](/docs/probe/custom-probe#che-cosa-serve-a-una-sonda-per-il-ping).
 :::
 
 :::details Un indirizzo IPv6 fallisce sempre

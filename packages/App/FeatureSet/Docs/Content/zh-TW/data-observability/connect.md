@@ -173,7 +173,7 @@ Web API 每五分鐘提供每個資料表的定義、列數和最新的 `modifie
 | `sslmode=disable` | `ssl-mode=DISABLED` | 不使用 TLS 連線。 |
 | 以上都沒有 | 以上都沒有 | 資料庫提供 TLS 時使用 TLS，接受任何憑證；否則不使用 TLS 連線。 |
 
-由公開的憑證授權單位簽署的憑證是受信任的。如果憑證由你自己的授權單位簽署，請透過探測器連線，並以探測器上的路徑指明包含該授權單位憑證的檔案：在 PostgreSQL 或 Redshift 的字串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字串中加上 `ssl-ca=/path/to/ca.pem`。如果你自行執行 OneUptime，也可以改為一次為所有連線[信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority)。
+由公開的憑證授權單位簽署的憑證是受信任的。如果憑證由你自己的授權單位簽署，請透過探測器連線，並以探測器上的路徑指明包含該授權單位憑證的檔案：在 PostgreSQL 或 Redshift 的字串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字串中加上 `ssl-ca=/path/to/ca.pem`。如果你自行執行 OneUptime，也可以改為一次為所有連線[信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位)。
 
 ## 讀取的內容和頻率
 

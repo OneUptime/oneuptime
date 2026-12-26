@@ -375,7 +375,7 @@ Fällt eine Sonde eine Hauptversion oder mehr hinter OneUptime zurück, werden i
 
 Jede Anfrage der Sonde enthält ihre ID und ihren Schlüssel, die Version, die sie ausführt, und was sie kann, und einmal pro Minute meldet sie sich mit den Adressen, unter denen sie sich selbst kennt, und mit dem, was seit ihrer letzten Rückmeldung auf ihr schiefgelaufen ist. Sonst wird über Ihr Netzwerk nichts gesendet, außer den Ergebnissen ihrer Prüfungen und dem, was ihre Warnungen und Fehler sagen.
 
-Jede Anfrage nennt außerdem die Sonde und ihr Release im Header `User-Agent`, zum Beispiel `OneUptime-Probe/19.0.0`. Eine Firewall vor einem selbst gehosteten OneUptime kann Sonden an diesem Namen erkennen und durchlassen: siehe [Sonden, Agenten und die CLI durch eine Firewall lassen](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Jede Anfrage nennt außerdem die Sonde und ihr Release im Header `User-Agent`, zum Beispiel `OneUptime-Probe/19.0.0`. Eine Firewall vor einem selbst gehosteten OneUptime kann Sonden an diesem Namen erkennen und durchlassen: siehe [Sonden, Agenten und die CLI durch eine Firewall lassen](/docs/installation/docker-compose#sonden-agenten-und-die-cli-durch-eine-firewall-lassen).
 
 | Feld | Gesendet | Was OneUptime damit macht |
 | --- | --- | --- |

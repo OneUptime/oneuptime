@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 프로브가 보내는 모든 요청에는 ID와 키, 실행 중인 릴리스, 할 수 있는 작업이 담기며, 1분에 한 번 체크인할 때는 프로브가 아는 자신의 주소와 마지막 체크인 이후 프로브에서 잘못된 것을 보냅니다. 검사 결과와 경고 및 오류의 내용 말고는 네트워크에 대한 어떤 것도 보내지 않습니다.
 
-각 요청은 `User-Agent` 헤더에 `OneUptime-Probe/19.0.0`처럼 프로브와 그 릴리스도 밝힙니다. 셀프 호스팅 OneUptime 앞의 방화벽은 이 이름으로 프로브를 통과시킬 수 있습니다. [프로브, 에이전트, CLI를 방화벽에서 통과시키기](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall)를 참조하세요.
+각 요청은 `User-Agent` 헤더에 `OneUptime-Probe/19.0.0`처럼 프로브와 그 릴리스도 밝힙니다. 셀프 호스팅 OneUptime 앞의 방화벽은 이 이름으로 프로브를 통과시킬 수 있습니다. [프로브, 에이전트, CLI를 방화벽에서 통과시키기](/docs/installation/docker-compose#프로브-에이전트-cli를-방화벽에서-통과시키기)를 참조하세요.
 
 | 필드 | 전송 시점 | OneUptime이 하는 일 |
 | --- | --- | --- |

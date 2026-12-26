@@ -144,7 +144,7 @@ Se il risultato del controllo mostra **Controllato con**, la sonda non ha potuto
 :::
 
 :::details Nessuna sonda può controllare questo monitor
-Nessuna delle sue sonde può inviare ping, e l'host non risponde nemmeno sulla porta TCP `80`, quindi nulla dice se è raggiungibile. Lo stato del monitor resta l'ultimo registrato, e dopo 15 minuti i suoi proprietari vengono avvisati. La pagina della sonda dice, sotto **Autocontrolli**, perché non può inviare ping. Eseguite il monitor su una sonda che può farlo, oppure ridate a questa i suoi ping: vedete [che cosa serve a una sonda per inviare ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Nessuna delle sue sonde può inviare ping, e l'host non risponde nemmeno sulla porta TCP `80`, quindi nulla dice se è raggiungibile. Lo stato del monitor resta l'ultimo registrato, e dopo 15 minuti i suoi proprietari vengono avvisati. La pagina della sonda dice, sotto **Autocontrolli**, perché non può inviare ping. Eseguite il monitor su una sonda che può farlo, oppure ridate a questa i suoi ping: vedete [che cosa serve a una sonda per inviare ping](/docs/probe/custom-probe#che-cosa-serve-a-una-sonda-per-il-ping).
 :::
 
 :::details Il controllo fallisce con «This probe could not resolve» per l'host
@@ -154,7 +154,7 @@ Il server DNS della sonda non conosce il nome host. Controllate il nome, oppure 
 :::details Perdita di pacchetti e jitter sono vuoti
 La sonda che ha eseguito il controllo non può inviare ping, quindi ha controllato invece la porta TCP `80`, che non misura né l'una né l'altro. Eseguite il monitor su una sonda autorizzata a inviare ICMP.
 
-Il risultato del controllo lo indica in **Controllato con**, con il motivo della sonda. Per restituire i ping a una [sonda personalizzata](/docs/probe/custom-probe#what-a-probe-needs-to-ping), concedete al suo container `CAP_NET_RAW` o impostate `net.ipv4.ping_group_range`, poi riavviatela; dove la sua rete blocca l'ICMP, consentite l'ICMP in uscita da essa. La pagina della sonda mostra in **Autocontrolli** se può inviare ping. Una sonda globale è gestita da chi gestisce il vostro server OneUptime, non dal vostro progetto, quindi il suo risultato non indica alcun motivo: scegliete un'altra sonda in **Configurazione → Sonde e intervallo**, ad esempio una sonda personalizzata in grado di inviare ping.
+Il risultato del controllo lo indica in **Controllato con**, con il motivo della sonda. Per restituire i ping a una [sonda personalizzata](/docs/probe/custom-probe#che-cosa-serve-a-una-sonda-per-il-ping), concedete al suo container `CAP_NET_RAW` o impostate `net.ipv4.ping_group_range`, poi riavviatela; dove la sua rete blocca l'ICMP, consentite l'ICMP in uscita da essa. La pagina della sonda mostra in **Autocontrolli** se può inviare ping. Una sonda globale è gestita da chi gestisce il vostro server OneUptime, non dal vostro progetto, quindi il suo risultato non indica alcun motivo: scegliete un'altra sonda in **Configurazione → Sonde e intervallo**, ad esempio una sonda personalizzata in grado di inviare ping.
 :::
 
 ## Passaggi successivi

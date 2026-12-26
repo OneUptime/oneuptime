@@ -173,7 +173,7 @@ Die Verbindungszeichenfolge sagt, ob OneUptime TLS verwendet und was es dabei pr
 | `sslmode=disable` | `ssl-mode=DISABLED` | Verbindet ohne TLS. |
 | Keines davon | Keines davon | Verwendet TLS, wo die Datenbank es anbietet, mit jedem Zertifikat, und verbindet sonst ohne TLS. |
 
-Ein Zertifikat ist vertrauenswürdig, wenn eine öffentliche Zertifizierungsstelle es signiert hat. Für eines, das Ihre eigene Zertifizierungsstelle signiert hat, verbinden Sie über eine Sonde und nennen die Datei mit dem Zertifikat dieser Stelle mit ihrem Pfad auf der Sonde: Fügen Sie einer Zeichenfolge für PostgreSQL oder Redshift `sslrootcert=/path/to/ca.pem` hinzu, einer für MySQL `ssl-ca=/path/to/ca.pem`. Wenn Sie OneUptime selbst betreiben, können Sie stattdessen für alle Verbindungen auf einmal [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+Ein Zertifikat ist vertrauenswürdig, wenn eine öffentliche Zertifizierungsstelle es signiert hat. Für eines, das Ihre eigene Zertifizierungsstelle signiert hat, verbinden Sie über eine Sonde und nennen die Datei mit dem Zertifikat dieser Stelle mit ihrem Pfad auf der Sonde: Fügen Sie einer Zeichenfolge für PostgreSQL oder Redshift `sslrootcert=/path/to/ca.pem` hinzu, einer für MySQL `ssl-ca=/path/to/ca.pem`. Wenn Sie OneUptime selbst betreiben, können Sie stattdessen für alle Verbindungen auf einmal [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#ihrer-eigenen-zertifizierungsstelle-vertrauen).
 
 ## Was gelesen wird, und wie oft
 

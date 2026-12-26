@@ -173,7 +173,7 @@ De verbindingsreeks zegt of OneUptime TLS gebruikt, en wat het controleert. Over
 | `sslmode=disable` | `ssl-mode=DISABLED` | Maakt verbinding zonder TLS. |
 | Geen van deze | Geen van deze | Gebruikt TLS waar de database het aanbiedt, met elk certificaat, en maakt anders verbinding zonder TLS. |
 
-Een certificaat is vertrouwd wanneer een openbare certificeringsinstantie het heeft ondertekend. Voor een certificaat dat je eigen instantie heeft ondertekend, maak je verbinding via een sonde en noem je het bestand met het certificaat van die instantie, met het pad op de sonde: voeg `sslrootcert=/path/to/ca.pem` toe aan een PostgreSQL- of Redshift-reeks, of `ssl-ca=/path/to/ca.pem` aan een MySQL-reeks. Als je OneUptime zelf host, kun je in plaats daarvan voor elke verbinding tegelijk [je eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+Een certificaat is vertrouwd wanneer een openbare certificeringsinstantie het heeft ondertekend. Voor een certificaat dat je eigen instantie heeft ondertekend, maak je verbinding via een sonde en noem je het bestand met het certificaat van die instantie, met het pad op de sonde: voeg `sslrootcert=/path/to/ca.pem` toe aan een PostgreSQL- of Redshift-reeks, of `ssl-ca=/path/to/ca.pem` aan een MySQL-reeks. Als je OneUptime zelf host, kun je in plaats daarvan voor elke verbinding tegelijk [je eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen).
 
 ## Wat wordt gelezen, en hoe vaak
 

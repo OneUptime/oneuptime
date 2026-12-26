@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | ポート 80 と 443 ですべてのトラフィックを受け、アプリにルーティングします。OneUptime が証明書を管理する場合は HTTPS を提供します。 |
 | `app` | `oneuptime/app` | ダッシュボード、API、ステータスページ、テレメトリの取り込み、バックグラウンドワーカー。 |
 | `probe-1` | `oneuptime/probe` | モニターのチェックを実行するグローバルプローブ。ホストのネットワークを使います。 |
-| `browser-runner` | `oneuptime/browser-runner` | `probe-1` が合成モニターを実行するブラウザー（Chromium と Firefox）。`probe-1` 以外からは届きません。自分で動かすプローブには、専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。 |
+| `browser-runner` | `oneuptime/browser-runner` | `probe-1` が合成モニターを実行するブラウザー（Chromium と Firefox）。`probe-1` 以外からは届きません。自分で動かすプローブには、専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#合成モニターを実行する) を参照してください。 |
 | `global-runner` | `oneuptime/runner` | すべてのプロジェクトの Runbook の JavaScript のステップと OneUptime AI のコード修正を実行する、同梱のグローバル Runner。 |
 | `postgres` | `postgres:17` | 設定と状態: モニター、インシデント、ユーザー。`postgres` ボリュームに保存されます。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | テレメトリ: ログ、メトリクス、トレース、例外。`clickhouse` ボリュームに保存されます。 |

@@ -145,7 +145,7 @@ L'adresse, ou un pare-feu devant elle, ne répond pas aux requêtes d'écho ICMP
 :::
 
 :::details Aucune sonde ne peut vérifier ce moniteur
-Aucune de ses sondes ne peut envoyer de pings, et l'adresse ne répond pas non plus sur le port TCP `80` : rien ne dit donc si elle est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Aucune de ses sondes ne peut envoyer de pings, et l'adresse ne répond pas non plus sur le port TCP `80` : rien ne dit donc si elle est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer).
 :::
 
 :::details Une adresse IPv6 échoue toujours

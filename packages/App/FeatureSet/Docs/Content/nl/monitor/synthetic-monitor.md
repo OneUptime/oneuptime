@@ -289,7 +289,7 @@ De browsers draaien in een container naast de sonde, `browser-runner`. Heeft die
 
 De browsers zitten in het Docker-image `oneuptime/browser-runner`, dus een zelfgehoste sonde krijgt nieuwere browsers als u dat image bijwerkt.
 
-Docker Compose, de Helm-chart en het installatiescript van de sonde starten een `browser-runner` naast de sonde. Een sonde die u op een andere manier draait, heeft een eigen exemplaar nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#run-synthetic-monitors). Stel bij een sonde die u zelf draait de limieten hierboven in op beide containers.
+Docker Compose, de Helm-chart en het installatiescript van de sonde starten een `browser-runner` naast de sonde. Een sonde die u op een andere manier draait, heeft een eigen exemplaar nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren). Stel bij een sonde die u zelf draait de limieten hierboven in op beide containers.
 
 ## Probleemoplossing
 
@@ -306,7 +306,7 @@ Event-listeners kunnen de isolatiegrens niet passeren. Gebruik `page.waitForEven
 :::
 
 :::details Geen sonde kan deze monitor controleren
-Geen van de sondes heeft een `browser-runner` die antwoordt, dus de controles lopen niet. De pagina van de sonde zegt waarom, onder **Zelfcontroles**. Met Docker Compose start `npm start` die van `probe-1`. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#run-synthetic-monitors).
+Geen van de sondes heeft een `browser-runner` die antwoordt, dus de controles lopen niet. De pagina van de sonde zegt waarom, onder **Zelfcontroles**. Met Docker Compose start `npm start` die van `probe-1`. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
 :::
 
 ## Volgende stappen

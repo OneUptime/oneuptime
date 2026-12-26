@@ -375,7 +375,7 @@ Lorsqu'une sonde prend une version majeure de retard ou plus sur OneUptime, ses 
 
 Chaque requête que la sonde envoie porte son ID et sa clé, la version qu'elle exécute et ce qu'elle sait faire, et une fois par minute elle se signale avec les adresses sous lesquelles elle se connaît et ce qui s'est mal passé chez elle depuis son dernier signalement. Rien d'autre sur votre réseau n'est envoyé, au-delà des résultats de ses vérifications et de ce que disent ses avertissements et ses erreurs.
 
-Chaque requête nomme aussi la sonde et sa version dans l'en-tête `User-Agent`, par exemple `OneUptime-Probe/19.0.0`. Un pare-feu devant un OneUptime auto-hébergé peut laisser passer les sondes grâce à ce nom : voir [Laisser passer les sondes, les agents et la CLI à travers un pare-feu](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Chaque requête nomme aussi la sonde et sa version dans l'en-tête `User-Agent`, par exemple `OneUptime-Probe/19.0.0`. Un pare-feu devant un OneUptime auto-hébergé peut laisser passer les sondes grâce à ce nom : voir [Laisser passer les sondes, les agents et la CLI à travers un pare-feu](/docs/installation/docker-compose#laisser-passer-les-sondes-les-agents-et-la-cli-à-travers-un-pare-feu).
 
 | Champ | Envoyé | Ce qu'en fait OneUptime |
 | --- | --- | --- |

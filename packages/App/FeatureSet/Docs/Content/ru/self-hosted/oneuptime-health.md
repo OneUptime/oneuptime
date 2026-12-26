@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` запускает `browser-runner` рядом с `probe-1`: выполните его, если в списке его нет. Если журнал сообщает, что порт 4100 занят, задайте в `config.env` свободный порт в `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`, затем выполните `npm start`. Зонду, который вы запускаете сами, или `probe-2` нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#run-synthetic-monitors).
+`npm start` запускает `browser-runner` рядом с `probe-1`: выполните его, если в списке его нет. Если журнал сообщает, что порт 4100 занят, задайте в `config.env` свободный порт в `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`, затем выполните `npm start`. Зонду, который вы запускаете сами, или `probe-2` нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов).
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-Чарт запускает `browser-runner` в поде каждого зонда. Если в поде нет такого контейнера, значит, `probes.<name>.browserRunner.enabled` в ваших значениях Helm равно `false`: задайте `true`, затем выполните `helm upgrade`. Зонду, который вы запускаете сами, нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#run-synthetic-monitors).
+Чарт запускает `browser-runner` в поде каждого зонда. Если в поде нет такого контейнера, значит, `probes.<name>.browserRunner.enabled` в ваших значениях Helm равно `false`: задайте `true`, затем выполните `helm upgrade`. Зонду, который вы запускаете сами, нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов).
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

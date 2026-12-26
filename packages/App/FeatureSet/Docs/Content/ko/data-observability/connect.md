@@ -173,7 +173,7 @@ OneUptime이 TLS를 쓰는지, 무엇을 확인하는지는 연결 문자열이 
 | `sslmode=disable` | `ssl-mode=DISABLED` | TLS 없이 연결합니다. |
 | 위의 어느 것도 없음 | 위의 어느 것도 없음 | 데이터베이스가 TLS를 제공하면 어떤 인증서로든 TLS를 사용하고, 그렇지 않으면 TLS 없이 연결합니다. |
 
-공개 인증 기관이 서명한 인증서는 신뢰됩니다. 자체 기관이 서명한 인증서라면 프로브를 통해 연결하고, 그 기관의 인증서가 담긴 파일을 프로브에서의 경로로 지정하세요. PostgreSQL이나 Redshift 문자열에는 `sslrootcert=/path/to/ca.pem`을, MySQL 문자열에는 `ssl-ca=/path/to/ca.pem`을 추가합니다. OneUptime을 직접 운영한다면 대신 모든 연결에 대해 한 번에 [자체 인증 기관을 신뢰하게](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) 할 수 있습니다.
+공개 인증 기관이 서명한 인증서는 신뢰됩니다. 자체 기관이 서명한 인증서라면 프로브를 통해 연결하고, 그 기관의 인증서가 담긴 파일을 프로브에서의 경로로 지정하세요. PostgreSQL이나 Redshift 문자열에는 `sslrootcert=/path/to/ca.pem`을, MySQL 문자열에는 `ssl-ca=/path/to/ca.pem`을 추가합니다. OneUptime을 직접 운영한다면 대신 모든 연결에 대해 한 번에 [자체 인증 기관을 신뢰하게](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기) 할 수 있습니다.
 
 ## 읽는 항목과 주기
 

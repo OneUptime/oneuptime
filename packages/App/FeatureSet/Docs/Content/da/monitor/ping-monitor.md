@@ -144,7 +144,7 @@ Hvis tjekkets resultat viser **Tjekket med**, kunne sonden ikke sende ping og op
 :::
 
 :::details Ingen sonde kan tjekke denne monitor
-Ingen af dens sonder kan sende ping, og værten svarer heller ikke på TCP-port `80`, så intet siger, om den er oppe. Monitorens status forbliver den senest registrerede, og efter 15 minutter får dens ejere besked. Sondens side siger under **Selvtjek**, hvorfor den ikke kan sende ping. Kør monitoren på en sonde, der kan, eller giv denne dens ping tilbage: se [hvad en sonde skal bruge for at sende ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Ingen af dens sonder kan sende ping, og værten svarer heller ikke på TCP-port `80`, så intet siger, om den er oppe. Monitorens status forbliver den senest registrerede, og efter 15 minutter får dens ejere besked. Sondens side siger under **Selvtjek**, hvorfor den ikke kan sende ping. Kør monitoren på en sonde, der kan, eller giv denne dens ping tilbage: se [hvad en sonde skal bruge for at sende ping](/docs/probe/custom-probe#hvad-en-sonde-skal-bruge-for-at-pinge).
 :::
 
 :::details Tjekket fejler med "This probe could not resolve" for værten
@@ -154,7 +154,7 @@ Sondens DNS-server kender ikke værtsnavnet. Tjek navnet, eller angiv i stedet I
 :::details Pakketab og jitter er tomme
 Sonden, der kørte tjekket, kan ikke sende ping, så den tjekkede i stedet TCP-port `80`, som ikke måler nogen af dem. Kør monitoren på en sonde, der må sende ICMP.
 
-Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe#what-a-probe-needs-to-ping) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping. En global sonde køres af den, der driver din OneUptime-server, ikke af dit projekt, så dens resultat giver ingen begrundelse: vælg en anden sonde under **Konfiguration → Sonder og interval**, f.eks. en brugerdefineret sonde, der kan sende ping.
+Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe#hvad-en-sonde-skal-bruge-for-at-pinge) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping. En global sonde køres af den, der driver din OneUptime-server, ikke af dit projekt, så dens resultat giver ingen begrundelse: vælg en anden sonde under **Konfiguration → Sonder og interval**, f.eks. en brugerdefineret sonde, der kan sende ping.
 :::
 
 ## Næste skridt

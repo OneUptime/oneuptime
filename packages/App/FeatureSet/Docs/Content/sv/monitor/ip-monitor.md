@@ -145,7 +145,7 @@ Adressen, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden 
 :::
 
 :::details Ingen sond kan kontrollera den här monitorn
-Ingen av dess sonder kan skicka ping, och adressen svarar inte heller på TCP-port `80`, så ingenting säger om den är uppe. Monitorns status förblir den senast registrerade, och efter 15 minuter får ägarna besked. Sondens sida säger under **Självkontroller** varför den inte kan skicka ping. Kör monitorn på en sond som kan det, eller se till att den här sonden kan skicka ping igen: se [vad en sond behöver för att skicka ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Ingen av dess sonder kan skicka ping, och adressen svarar inte heller på TCP-port `80`, så ingenting säger om den är uppe. Monitorns status förblir den senast registrerade, och efter 15 minuter får ägarna besked. Sondens sida säger under **Självkontroller** varför den inte kan skicka ping. Kör monitorn på en sond som kan det, eller se till att den här sonden kan skicka ping igen: se [vad en sond behöver för att skicka ping](/docs/probe/custom-probe#vad-en-sond-behöver-för-att-pinga).
 :::
 
 :::details En IPv6-adress misslyckas alltid

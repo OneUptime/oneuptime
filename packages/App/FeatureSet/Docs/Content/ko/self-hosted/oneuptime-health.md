@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start`는 `probe-1` 옆에 `browser-runner`를 시작합니다. 목록에 없으면 실행하세요. 로그에 4100 포트가 사용 중이라고 나오면 `config.env`의 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`를 비어 있는 포트로 설정한 다음 `npm start`를 실행하세요. 직접 실행하는 프로브나 `probe-2`에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
+`npm start`는 `probe-1` 옆에 `browser-runner`를 시작합니다. 목록에 없으면 실행하세요. 로그에 4100 포트가 사용 중이라고 나오면 `config.env`의 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`를 비어 있는 포트로 설정한 다음 `npm start`를 실행하세요. 직접 실행하는 프로브나 `probe-2`에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#합성-모니터-실행)를 참고하세요.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-차트는 각 프로브의 파드에서 `browser-runner`를 실행합니다. 파드에 이 컨테이너가 없으면 Helm 값에서 `probes.<name>.browserRunner.enabled`가 `false`인 것입니다. `true`로 설정한 다음 `helm upgrade`를 실행하세요. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
+차트는 각 프로브의 파드에서 `browser-runner`를 실행합니다. 파드에 이 컨테이너가 없으면 Helm 값에서 `probes.<name>.browserRunner.enabled`가 `false`인 것입니다. `true`로 설정한 다음 `helm upgrade`를 실행하세요. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#합성-모니터-실행)를 참고하세요.
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

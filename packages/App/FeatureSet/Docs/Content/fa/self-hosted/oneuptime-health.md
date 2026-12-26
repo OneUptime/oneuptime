@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start`، `browser-runner` را کنار `probe-1` اجرا می‌کند: وقتی فهرست آن را ندارد، اجرایش کنید. وقتی لاگ آن می‌گوید پورت 4100 در حال استفاده است، `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` را در `config.env` روی یک پورت آزاد بگذارید، سپس `npm start` را اجرا کنید. پرابی که خودتان اجرا می‌کنید، یا `probe-2`، یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید.
+`npm start`، `browser-runner` را کنار `probe-1` اجرا می‌کند: وقتی فهرست آن را ندارد، اجرایش کنید. وقتی لاگ آن می‌گوید پورت 4100 در حال استفاده است، `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` را در `config.env` روی یک پورت آزاد بگذارید، سپس `npm start` را اجرا کنید. پرابی که خودتان اجرا می‌کنید، یا `probe-2`، یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-چارت، `browser-runner` را در پاد هر پراب اجرا می‌کند. وقتی پاد چنین کانتینری ندارد، `probes.<name>.browserRunner.enabled` در مقادیر Helm شما `false` است: آن را روی `true` بگذارید، سپس `helm upgrade` را اجرا کنید. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید.
+چارت، `browser-runner` را در پاد هر پراب اجرا می‌کند. وقتی پاد چنین کانتینری ندارد، `probes.<name>.browserRunner.enabled` در مقادیر Helm شما `false` است: آن را روی `true` بگذارید، سپس `helm upgrade` را اجرا کنید. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید.
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

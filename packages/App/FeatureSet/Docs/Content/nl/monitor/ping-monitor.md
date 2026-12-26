@@ -144,7 +144,7 @@ Toont het resultaat van de controle **Gecontroleerd met**, dan kon de sonde geen
 :::
 
 :::details Geen sonde kan deze monitor controleren
-Geen van de sondes kan pings versturen, en de host antwoordt ook niet op TCP-poort `80`, dus niets zegt of hij bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Geen van de sondes kan pings versturen, en de host antwoordt ook niet op TCP-poort `80`, dus niets zegt of hij bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#wat-een-sonde-nodig-heeft-om-te-pingen).
 :::
 
 :::details De controle mislukt met "This probe could not resolve" voor de host
@@ -154,7 +154,7 @@ De DNS-server van de sonde kent de hostnaam niet. Controleer de naam, of vul in 
 :::details Pakketverlies en jitter zijn leeg
 De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
 
-Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe#what-a-probe-needs-to-ping) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen. Een globale sonde wordt gedraaid door wie uw OneUptime-server beheert, niet door uw project, dus het resultaat geeft geen reden: kies een andere sonde onder **Configuratie → Sondes en interval**, zoals een aangepaste sonde die pings kan versturen.
+Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe#wat-een-sonde-nodig-heeft-om-te-pingen) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen. Een globale sonde wordt gedraaid door wie uw OneUptime-server beheert, niet door uw project, dus het resultaat geeft geen reden: kies een andere sonde onder **Configuratie → Sondes en interval**, zoals een aangepaste sonde die pings kan versturen.
 :::
 
 ## Volgende stappen

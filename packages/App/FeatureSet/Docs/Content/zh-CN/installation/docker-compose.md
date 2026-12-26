@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | 接收端口 80 和 443 上的所有流量，并路由到应用。当 OneUptime 管理证书时提供 HTTPS。 |
 | `app` | `oneuptime/app` | 仪表板、API、状态页面、遥测数据接收和后台任务进程。 |
 | `probe-1` | `oneuptime/probe` | 执行监视器检查的全局探测器。它使用主机网络。 |
-| `browser-runner` | `oneuptime/browser-runner` | `probe-1` 运行合成监视器所用的浏览器：Chromium 和 Firefox。只有 `probe-1` 能访问它。你自己运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#run-synthetic-monitors)。 |
+| `browser-runner` | `oneuptime/browser-runner` | `probe-1` 运行合成监视器所用的浏览器：Chromium 和 Firefox。只有 `probe-1` 能访问它。你自己运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。 |
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
 | `postgres` | `postgres:17` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |

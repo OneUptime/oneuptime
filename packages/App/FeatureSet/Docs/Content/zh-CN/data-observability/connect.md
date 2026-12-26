@@ -173,7 +173,7 @@ Web API 每五分钟提供每个表的定义、行数和最新的 `modifiedon`�
 | `sslmode=disable` | `ssl-mode=DISABLED` | 不使用 TLS 连接。 |
 | 以上都没有 | 以上都没有 | 数据库提供 TLS 时使用 TLS，接受任何证书；否则不使用 TLS 连接。 |
 
-由公共证书颁发机构签发的证书是受信任的。如果证书由你自己的颁发机构签发，请通过探测器连接，并用探测器上的路径指明包含该颁发机构证书的文件：在 PostgreSQL 或 Redshift 的字符串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字符串中加上 `ssl-ca=/path/to/ca.pem`。如果你自己运行 OneUptime，也可以改为一次性为所有连接[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority)。
+由公共证书颁发机构签发的证书是受信任的。如果证书由你自己的颁发机构签发，请通过探测器连接，并用探测器上的路径指明包含该颁发机构证书的文件：在 PostgreSQL 或 Redshift 的字符串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字符串中加上 `ssl-ca=/path/to/ca.pem`。如果你自己运行 OneUptime，也可以改为一次性为所有连接[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)。
 
 ## 读取的内容和频率
 
