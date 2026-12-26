@@ -57,9 +57,24 @@ fn is_safe_link(url: &str) -> bool {
         .any(|scheme| url.starts_with(scheme))
 }
 
+/// Where a link's label ends: at the first `]` that no backslash makes a character of it.
+fn end_of_label(text: &str) -> Option<usize> {
+    let mut from = 0;
+    loop {
+        let at = from + text[from..].find(']')?;
+        let backslashes = text[..at].bytes().rev().take_while(|c| *c == b'\\');
+        if backslashes.count() % 2 == 0 {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+}
+
 /// A link at the start of `text` - `[label](address)` - with what is left after it.
 fn leading_link(text: &str) -> Option<(&str, &str, &str)> {
-    let (label, after) = text.strip_prefix('[')?.split_once(']')?;
+    let text = text.strip_prefix('[')?;
+    let (label, after) = text.split_at(end_of_label(text)?);
+    let after = after.strip_prefix(']')?;
     let (address, rest) = after.strip_prefix('(')?.split_once(')')?;
     let address = address.trim();
     (!label.is_empty() && is_safe_link(address)).then_some((label, address, rest))
@@ -94,7 +109,13 @@ fn inline_html(line: &str) -> String {
             _ => None,
         };
         if let Some((tag, inside, after)) = tagged {
-            html.push_str(&format!("<{tag}>{}</{tag}>", safe_html_escape(inside)));
+            // Code is as it was written; a link in bold is a link.
+            let inside = if tag == "code" {
+                safe_html_escape(inside)
+            } else {
+                inline_html(inside)
+            };
+            html.push_str(&format!("<{tag}>{inside}</{tag}>"));
             rest = after;
             continue;
         }
@@ -102,7 +123,7 @@ fn inline_html(line: &str) -> String {
             html.push_str(&format!(
                 r#"<a href="{}">{}</a>"#,
                 safe_html_escape(address),
-                safe_html_escape(label)
+                inline_html(label)
             ));
             rest = after;
             continue;
@@ -192,7 +213,8 @@ fn plain_of(markdown: &str) -> String {
             }
         }
         if let Some((label, address, after)) = leading_link(rest) {
-            plain.push_str(label);
+            let label = plain_of(label);
+            plain.push_str(&label);
             if label != address {
                 plain.push_str(&format!(" ({address})"));
             }
@@ -400,6 +422,19 @@ mod tests {
         assert_eq!(
             content["m.mentions"],
             json!({ "user_ids": ["@ana:hs.test"] })
+        );
+    }
+
+    #[test]
+    fn a_link_in_bold_is_a_link_and_its_label_is_as_somebody_typed_it() {
+        let markdown = r"**[Incident INC\_4 \[eu\]](https://ou.test/i)** was *\[late\]*, `\*`";
+        assert_eq!(
+            inline_html(markdown),
+            r#"<strong><a href="https://ou.test/i">Incident INC_4 [eu]</a></strong> was <em>[late]</em>, <code>\*</code>"#
+        );
+        assert_eq!(
+            plain_of(markdown),
+            "**Incident INC_4 [eu] (https://ou.test/i)** was *[late]*, `*`"
         );
     }
 

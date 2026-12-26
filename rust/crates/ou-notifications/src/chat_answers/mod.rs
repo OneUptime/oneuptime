@@ -2,13 +2,23 @@
 //! `WorkspaceActionAnswers`).
 
 mod connect;
+mod pressed_button;
+mod record;
+
+use std::collections::HashMap;
 
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 
 pub(crate) use connect::connect_prompt;
 pub use connect::connected;
+pub(crate) use pressed_button::pressed_button;
+pub(crate) use record::{Already, PressedRecord};
 
+use crate::connect_requests::WorkspaceConnectRequestTeamsPlace;
 use crate::record_channels::notification_text::notification_text;
+use crate::slack::{build_slack_blocks, BuiltSlackBlocks, SlackBlockInput};
+use crate::teams::answer_card::{answer_card, CardMention};
+use crate::teams::{MicrosoftTeamsClient, TeamsError};
 use crate::workspace_bot_posts::PostBlock;
 
 /// An answer to one person.
@@ -28,8 +38,40 @@ impl ChatAnswer {
         }
     }
 
+    /// The blocks that say it in Slack.
+    pub fn slack_blocks(&self) -> BuiltSlackBlocks {
+        let markdown = [SlackBlockInput::Markdown(self.markdown.clone())];
+        build_slack_blocks(&markdown, &HashMap::new(), false)
+    }
+
+    /// Says it where somebody pressed a button in Microsoft Teams, to them.
+    pub async fn post_in_teams(
+        &self,
+        teams: &MicrosoftTeamsClient,
+        bot_token: &str,
+        place: &WorkspaceConnectRequestTeamsPlace,
+    ) -> Result<(), TeamsError> {
+        let service_url = teams.service_url_of(Some(&place.service_url))?;
+        let mention = CardMention::new(
+            place.user_teams_id.as_deref().unwrap_or_default(),
+            place.user_name.as_deref().unwrap_or_default(),
+        );
+        let card = answer_card(&self.markdown, mention.as_ref(), &[]);
+        let summary = Some(self.text.as_str());
+        teams
+            .send_card(
+                &service_url,
+                &place.conversation_id,
+                bot_token,
+                &card,
+                summary,
+            )
+            .await
+            .map(drop)
+    }
+
     /// An answer whose notification is its first paragraph.
-    pub(crate) fn of(markdown: MarkdownText) -> Self {
+    pub fn of(markdown: MarkdownText) -> Self {
         let markdown = markdown.into_string();
         Self {
             text: notification_text(&[PostBlock::Markdown(markdown.clone())]).unwrap_or_default(),

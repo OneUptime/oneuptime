@@ -96,6 +96,12 @@ fn kind_of(record: WorkspaceEventType) -> Option<Kind> {
     }
 }
 
+/// Where a kind of record keeps its states: their table, its state timeline, and there the columns
+/// of the record and of its state. None for a record without states.
+pub fn state_tables(record: WorkspaceEventType) -> Option<(&'static str, [&'static str; 3])> {
+    kind_of(record).map(|kind| (kind.table, kind.timeline))
+}
+
 /// What a state means for the records in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateMeaning {

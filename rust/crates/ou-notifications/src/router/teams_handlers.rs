@@ -10,14 +10,16 @@ use axum::Json;
 use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::PgService;
+use ou_markdown::FeedMarkdown;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::chat_ai::teams_answer_project_cache_key;
+use crate::chat_answers::{pressed_button, ChatAnswer};
 use crate::chat_members::{
-    assert_may_create, connected_projects, create_as_member, member_for_record, read_as_member,
-    ChatRecordKind, ChatRefusal, ChatWorkspace,
+    assert_may_create, connected_projects, create_as_member, member_for_record, project_of_record,
+    read_as_member, ChatRecordKind, ChatRefusal, ChatWorkspace,
 };
 use crate::operator_slack::{
     ai_answer_feedback_text, is_teams_ai_feedback, post_operator_slack, read_teams_ai_feedback,
@@ -33,7 +35,7 @@ use crate::public_note_approval::{
 use crate::remediation_approval::{build_remediation_approval_card, is_remediation_action};
 use crate::router::{answers, header_str, json_error, NotificationRouterState};
 use crate::teams::chats::{self, ChatPeople, ChatTopic, HeardChat};
-use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_bot_posts::app_api_url;
@@ -50,6 +52,7 @@ mod questions;
 mod search;
 
 use messages::{take_teams_message, TeamsMessage};
+use place::TeamsPlace;
 
 /// What a press of a Microsoft Teams card's button sent: its action, its value, and what the
 /// card's inputs held (Node's `extractActionFromValue`). An `invoke` carries it in
@@ -165,8 +168,6 @@ fn teams_note_card(kind: ChatRecordKind, record_id: Uuid) -> Value {
 /// who could save what they type; or the note saved on the record as the member who pressed
 /// Submit, and what came of it.
 struct TeamsNoteAction<'a> {
-    workspace: ChatWorkspace<'a>,
-    teams_user_id: &'a str,
     target: (TeamsNoteStep, ChatRecordKind, &'static str),
     action_val: &'a str,
     press: &'a Map<String, Value>,
@@ -176,11 +177,10 @@ async fn answer_teams_note(
     state: &NotificationRouterState,
     pool: &PgPool,
     service: &PgService,
+    message: &TeamsMessage,
     action: TeamsNoteAction<'_>,
 ) -> Result<Value, ChatRefusal> {
     let TeamsNoteAction {
-        workspace,
-        teams_user_id,
         target: (step, kind, note_table),
         action_val,
         press,
@@ -203,8 +203,8 @@ async fn answer_teams_note(
     let member = member_for_record(
         pool,
         state.auth_resolver.as_deref(),
-        workspace,
-        teams_user_id,
+        message.workspace(),
+        message.sender_id(),
         kind,
         record_id,
         &action,
@@ -221,14 +221,10 @@ async fn answer_teams_note(
         }
         TeamsNoteStep::Submit => {
             create_as_member(service, &member, note_table, data, Map::new(), &action).await?;
-            Ok(teams_text_card("✅ Note added successfully."))
+            let saved = FeedMarkdown::as_markdown("✅ Note added successfully.");
+            Ok(message.answer_card(&ChatAnswer::of(saved)))
         }
     }
-}
-
-/// A card that says `text`, as Teams shows an answer to a press.
-fn teams_text_card(text: &str) -> Value {
-    build_adaptive_card_v15("OneUptime", text, &[], 28_000, true)
 }
 
 /// Does what a press of a Microsoft Teams card's button asks, as the member who pressed it, and
@@ -245,7 +241,31 @@ async fn answer_teams_press(
         commands::answer(state, message, asked).await;
         return None;
     }
-    Some(card_of_press(state, pool, service, message, press).await)
+    let pressed = card_of_press(state, pool, service, message, press).await;
+    let NotConnected { project_id } = match pressed {
+        Ok(card) => return Some(card),
+        Err(not_connected) => not_connected,
+    };
+    let refusal = ChatRefusal::NotConnected;
+    if let Some(place) = TeamsPlace::of(state, message).await {
+        let key = state.token_signing_key.as_deref();
+        let product_name = product_name_of(state);
+        let pressed = pressed_button(action_id, value_of_press(press), key, product_name);
+        if place.refuse(&refusal, &pressed, project_id).await {
+            return None;
+        }
+    }
+    let why = refusal.text(message.workspace());
+    Some(message.answer_card(&ChatAnswer::plain(&why)))
+}
+
+/// What OneUptime wrote on the button that was pressed.
+fn value_of_press(press: &Map<String, Value>) -> &str {
+    press
+        .get("actionValue")
+        .or_else(|| press.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
 }
 
 /// The card a press on a record, on a playbook's step or on a fix is answered with.
@@ -255,20 +275,16 @@ async fn card_of_press(
     service: &PgService,
     message: &TeamsMessage,
     press: &Map<String, Value>,
-) -> Value {
+) -> Result<Value, NotConnected> {
     let (workspace, teams_user_id) = (message.workspace(), message.sender_id());
     let channel_id = Some(message.conversation_id());
     let action_id = teams_action_of(press).unwrap_or("");
-    let action_val = press
-        .get("actionValue")
-        .or_else(|| press.get("value"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let action_val = value_of_press(press);
     if is_public_note_approval_action(action_id) {
         let reason = press
             .get(PUBLIC_NOTE_REJECT_REASON_FIELD)
             .and_then(Value::as_str);
-        return match press_public_note_approval(
+        let pressed = press_public_note_approval(
             state,
             pool,
             PublicNoteApprovalPress {
@@ -280,13 +296,15 @@ async fn card_of_press(
                 reject_reason: reason,
             },
         )
-        .await
-        {
-            PublicNoteApprovalPressed::Answer(answer) => teams_text_card(&teams_answer(&answer)),
+        .await?;
+        return Ok(match pressed {
+            PublicNoteApprovalPressed::Answer(answer) => {
+                message.answer_card(&ChatAnswer::of(answer))
+            }
             PublicNoteApprovalPressed::OpenRejectForm { signed_value, .. } => {
                 build_teams_reject_public_note_card(&signed_value)
             }
-        };
+        });
     }
     if is_remediation_action(action_id) {
         let pressed = press_remediation_approval(
@@ -298,11 +316,13 @@ async fn card_of_press(
             action_id,
             action_val,
         )
-        .await;
-        return match pressed {
-            RemediationPressed::Answer { markdown, .. } => teams_text_card(&markdown),
+        .await?;
+        return Ok(match pressed {
+            RemediationPressed::Answer { markdown, .. } => {
+                message.answer_card(&ChatAnswer::of(FeedMarkdown::as_markdown(&markdown)))
+            }
             RemediationPressed::Dialog { dialog, .. } => build_remediation_approval_card(&dialog),
-        };
+        });
     }
     if is_approval_action(action_id) {
         let ticked = teams_ticked_fields(&Value::Object(press.clone()));
@@ -319,17 +339,17 @@ async fn card_of_press(
                 pressed_in: PressedIn::MicrosoftTeams,
             },
         )
-        .await;
-        return match pressed {
+        .await?;
+        return Ok(match pressed {
             PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => {
-                teams_text_card(&answer)
+                message.answer_card(&ChatAnswer::plain(&answer))
             }
             // Approve Some's card, in place of the one pressed, for whoever pressed.
             PlaybookPressed::Form(form) => approve_some_card(
                 &form,
                 state.token_signing_key.as_deref().unwrap_or_default(),
             ),
-        };
+        });
     }
     let on_a_record = RecordPress {
         workspace,
@@ -338,26 +358,30 @@ async fn card_of_press(
         action_id,
         value: action_val,
     };
-    if let Some(answer) = press_record_move(state, pool, service, on_a_record).await {
-        return teams_text_card(&answer);
+    if let Some(moved) = press_record_move(state, pool, service, on_a_record).await {
+        return moved.map(|answer| message.answer_card(&answer));
     }
-    if let Some(note) = teams_note_step(action_id) {
-        return answer_teams_note(
-            state,
-            pool,
-            service,
-            TeamsNoteAction {
-                workspace,
-                teams_user_id,
-                target: note,
-                action_val,
-                press,
-            },
-        )
-        .await
-        .unwrap_or_else(|refusal| teams_text_card(&refusal.text(workspace)));
+    let Some(target) = teams_note_step(action_id) else {
+        let why = unknown_button(product_name_of(state));
+        return Ok(message.answer_card(&ChatAnswer::plain(&why)));
+    };
+    let note = TeamsNoteAction {
+        target,
+        action_val,
+        press,
+    };
+    match answer_teams_note(state, pool, service, message, note).await {
+        Ok(card) => Ok(card),
+        Err(ChatRefusal::NotConnected) => {
+            let (_, kind, _) = target;
+            let project_id = match Uuid::try_parse(action_val.trim()) {
+                Ok(id) => project_of_record(pool, kind, id).await.unwrap_or_default(),
+                Err(_) => None,
+            };
+            Err(NotConnected { project_id })
+        }
+        Err(refusal) => Ok(message.answer_card(&ChatAnswer::plain(&refusal.text(workspace)))),
     }
-    teams_text_card(&format!("Unsupported action `{action_id}`."))
 }
 
 /// The token the bot posts with: the one the Bot Framework gives the server's Teams app, signed
