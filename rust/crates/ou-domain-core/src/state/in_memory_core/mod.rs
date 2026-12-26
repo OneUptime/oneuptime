@@ -69,7 +69,6 @@ pub(in super::super) struct InMemoryData {
     pub(in super::super) audit_seq: u64,
     pub(in super::super) network_devices: HashMap<String, NetworkDeviceRecord>,
     pub(in super::super) network_sites: HashMap<String, NetworkSiteRecord>,
-    pub(in super::super) discovered_devices: HashMap<String, NetworkDiscoveredDeviceRecord>,
     pub(in super::super) discovery_imports: HashMap<String, NetworkDiscoveryImportRecord>,
     pub(in super::super) linked_appliances: HashMap<(String, String), String>,
     pub(in super::super) hosts: HashMap<String, HostRecord>,
@@ -469,14 +468,6 @@ impl InMemoryCoreStore {
             .write()
             .network_sites
             .insert(site.id.to_ascii_lowercase(), site);
-    }
-
-    /// Seeds a discovered network device synchronously.
-    pub fn insert_discovered_device(&self, device: NetworkDiscoveredDeviceRecord) {
-        self.inner
-            .write()
-            .discovered_devices
-            .insert(device.id.to_ascii_lowercase(), device);
     }
 
     /// Seeds a host synchronously.

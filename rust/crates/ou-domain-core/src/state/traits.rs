@@ -1068,16 +1068,6 @@ pub trait NetworkInventoryStore: Send + Sync {
             .collect();
         Ok((hosts, false))
     }
-    /// Lists discovered devices in a project.
-    async fn list_discovered_devices(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError>;
-    /// Saves a discovered device.
-    async fn upsert_discovered_device(
-        &self,
-        device: NetworkDiscoveredDeviceRecord,
-    ) -> Result<(), DomainError>;
     /// Fetches a discovery import job.
     async fn get_discovery_import(
         &self,
@@ -2046,18 +2036,6 @@ mod coverage_push_tests {
         ) -> Result<bool, DomainError> {
             self.0.delete_network_site(project_id, site_id).await
         }
-        async fn list_discovered_devices(
-            &self,
-            project_id: &str,
-        ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError> {
-            self.0.list_discovered_devices(project_id).await
-        }
-        async fn upsert_discovered_device(
-            &self,
-            device: NetworkDiscoveredDeviceRecord,
-        ) -> Result<(), DomainError> {
-            self.0.upsert_discovered_device(device).await
-        }
         async fn get_discovery_import(
             &self,
             import_id: &str,
@@ -2464,16 +2442,6 @@ mod coverage_push_tests {
         let _ = bare.get_network_device(pid, "nd1").await?;
         let _ = bare.list_network_sites(pid).await?;
         let _ = bare.delete_network_site(pid, "ns1").await?;
-        bare.upsert_discovered_device(NetworkDiscoveredDeviceRecord {
-            id: "dd1".into(),
-            project_id: pid.into(),
-            scan_id: "s1".into(),
-            hostname: "pos".into(),
-            ip_address: "10.0.0.2".into(),
-            hidden_from_map: false,
-        })
-        .await?;
-        let _ = bare.list_discovered_devices(pid).await?;
         bare.upsert_discovery_import(NetworkDiscoveryImportRecord {
             id: "imp1".into(),
             project_id: pid.into(),
