@@ -20,6 +20,7 @@ use ou_model_hooks::feed::{
     create_feed_item, labelled_markdown_link, record_markdown_link, FeedItem, FeedTable,
 };
 use ou_model_hooks::DashboardUrl;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The SLO's feed (`ServiceLevelObjectiveFeed`).
@@ -275,7 +276,8 @@ pub fn format_template_request_budget(budget: &SloFeedRequestBudget) -> String {
 }
 
 /// A request or metric SLO's budget, in the bad events it has left (`SloFeedRequestBudget`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SloFeedRequestBudget {
     /// The SLO's SLI type (`Request Success`, `Request Latency`, `Metric`).
     pub sli_type: String,

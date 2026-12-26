@@ -1,9 +1,9 @@
 //! `ScrubTelemetry` AI action: plans proven scrub rules for a telemetry issue (with AI rule
-//! writing fallback and finding-level caching), applies them atomically with rollback, sends
-//! containment notices on autonomous changes, and undoes them cleanly (Node's
+//! writing fallback and finding-level caching), applies them atomically with rollback, says what
+//! a store's owners are told of autonomous changes, and undoes them cleanly (Node's
 //! `Server/Utils/AI/DataSecurity/Actions/ScrubTelemetryAction.ts` at `9d77202ce4e`).
 
-use super::containment_notice::{send_containment_notice, ContainmentNoticeContent};
+use super::containment_notice::{Containment, ContainmentNoticeContent};
 use super::input::DataTypeNamer;
 use super::proposals::{PlanOutcome, PlannedChange};
 use super::scrub_plan::{
@@ -1747,42 +1747,36 @@ pub async fn apply_scrub_telemetry(
     })
 }
 
-/// Sends the containment notice email after OneUptime AI applied a `ScrubTelemetry` proposal
-/// without asking (`ScrubTelemetryAction.onMadeWithoutAsking`).
-pub async fn on_scrub_telemetry_made_without_asking(
-    deps: &ExecutorDeps,
+/// What a store's owners are told of a `ScrubTelemetry` proposal that OneUptime AI applied without
+/// asking, or `None` when it made no rule (`ScrubTelemetryAction.onMadeWithoutAsking`).
+pub async fn containment_of_scrub(
+    pool: &PgPool,
     project_id: Uuid,
-    data_store_id: Option<Uuid>,
-    data_security_issue_id: Option<Uuid>,
+    data_store_id: Uuid,
     proposal_title: &str,
     plan_json: Option<&Value>,
-    made_result: &Value,
-) {
-    let (Some(plan), Some(store_id)) = (read_scrub_plan(plan_json), data_store_id) else {
-        return;
+    made_result: Option<&Value>,
+) -> Result<Option<Containment>, sqlx::Error> {
+    let Some(plan) = read_scrub_plan(plan_json) else {
+        return Ok(None);
     };
-    let made: Vec<ScrubRuleUsed> = read_scrub_result(Some(made_result))
+    let made: Vec<ScrubRuleUsed> = read_scrub_result(made_result)
         .into_iter()
         .filter(|r| r.created)
         .collect();
     if made.is_empty() {
-        return;
+        return Ok(None);
     }
-    let store_row: Option<(Option<String>, Option<Uuid>)> = sqlx::query_as(
+    let store: Option<(Option<String>, Option<Uuid>)> = sqlx::query_as(
         r#"SELECT "name", "serviceId" FROM "DataStore" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
-    .bind(store_id)
+    .bind(data_store_id)
     .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .ok()
-    .flatten();
-    let store_name = store_row
-        .as_ref()
-        .and_then(|(name, _)| name.as_deref())
-        .unwrap_or("")
-        .to_string();
-    let service_id = store_row.as_ref().and_then(|(_, sid)| *sid).or_else(|| {
+    .fetch_optional(pool)
+    .await?;
+    let (store_name, service_id) = store.unwrap_or_default();
+    let store_name = store_name.unwrap_or_default();
+    let service_id = service_id.or_else(|| {
         plan.service_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok())
@@ -1825,22 +1819,17 @@ pub async fn on_scrub_telemetry_made_without_asking(
     let action_lines = scrub_rotate_lines(&plan.places, &store_name);
     let is_secret = plan.places.iter().any(|p| p.is_secret);
 
-    send_containment_notice(
-        deps,
-        project_id,
-        store_id,
-        &store_name,
+    Ok(Some(Containment {
+        store_name,
         service_id,
-        data_security_issue_id,
         is_secret,
-        &ContainmentNoticeContent {
+        content: ContainmentNoticeContent {
             title: proposal_title.to_string(),
             rule_lines,
             proof_lines,
             action_lines,
         },
-    )
-    .await;
+    }))
 }
 
 /// Undoes a `ScrubTelemetry` proposal (`ScrubTelemetryAction.undo`).

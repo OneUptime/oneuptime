@@ -458,7 +458,6 @@ fn register_core_and_security_executors(
                     &composition.database.service(),
                     &composition.datastores,
                     &worker_realtime,
-                    &composition.config.base_url(),
                 ),
             )),
         ),

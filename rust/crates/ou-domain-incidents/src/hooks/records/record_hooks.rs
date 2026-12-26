@@ -320,8 +320,9 @@ impl ModelHooks for RecordHooks {
             ),
         );
         // What a monitor adds, in Node's order (`applyToIncident`, `applyToAlert`): what the rules
-        // on an OpenStack project or domain it reaches add, then - for an incident - who is to be
-        // told of an OpenStack part, then the member roles.
+        // on an OpenStack project or domain it reaches add, then - for an incident - the member
+        // roles. Who is to be told of an OpenStack part is owed with the incident
+        // (`ou_domain_core::openstack_notice_writer`).
         finish_open_stack_rules(
             ctx,
             self.postgres.as_ref(),
@@ -335,14 +336,6 @@ impl ModelHooks for RecordHooks {
             write_down_data_alert(ctx, postgres, &record_id, &project_id, on_create).await;
         }
         if self.record == Record::Incident {
-            record_open_stack_notices(
-                ctx,
-                self.postgres.as_ref(),
-                &record_id,
-                &project_id,
-                on_create,
-            )
-            .await;
             add_member_roles(ctx, &record_id, &project_id, on_create).await;
         }
         if let Some(alerts) = carried_alerts {

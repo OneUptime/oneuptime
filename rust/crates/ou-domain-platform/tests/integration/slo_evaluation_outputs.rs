@@ -181,7 +181,8 @@ async fn deps_for(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDe
     .with_clickhouse(ch.clone()))
 }
 
-/// Runs the job as the worker does: `ou-workers`' executors, then this crate's.
+/// Runs the job as the worker does: `ou-workers`' executors, then this crate's. What it owes people
+/// is told by jobs of their own, which run after it.
 async fn run_job(deps: &ExecutorDeps) -> TestResult<JobExecutionResult> {
     let (stub, mut registry) = WorkerRuntime::default_in_memory_executors();
     ou_workers::register_executors(&mut registry, deps);
@@ -192,6 +193,8 @@ async fn run_job(deps: &ExecutorDeps) -> TestResult<JobExecutionResult> {
     assert_eq!(stub.execution_count(JOB), 0, "{JOB} ran the stub");
     // What it tells people goes out behind it.
     ou_workers::notices_on_their_way::finish().await;
+    let failures = ou_workers::testing::run_owed_notices(&registry, &deps.pool).await?;
+    assert!(failures.is_empty(), "{failures:?}");
     Ok(result)
 }
 

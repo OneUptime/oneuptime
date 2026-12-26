@@ -100,6 +100,8 @@ hmac.workspace = true
 ou-mcp.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+# Runs the notices that are owed to people.
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-cache = { workspace = true, features = ["testing"] }

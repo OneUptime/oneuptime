@@ -7,7 +7,6 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use ou_app::database::{register_model_hooks, workflow_hook_deps};
-use ou_app::mail::mail_service_from_parts;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{
@@ -431,21 +430,14 @@ fn a_certificate_uploaded_through_the_api_is_told_of_before_it_ends() -> TestRes
             .collect();
         assert_eq!(ending, [json!([NAME, iso(ends)])], "{health}");
 
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        ));
-        let url = "https://oneuptime.example.com";
-        let mail = mail_service_from_parts(&env, Arc::clone(&service), None, url);
         let run = NoticeRun {
             now,
             may_tell: true,
             primary_host: "oneuptime.example.com",
-            dashboard_url: Some(url),
             deadline: None,
         };
         let cache = LocalCacheBackend::new(1_000);
-        let told = notices::run(&pool, &cache, &service, Some(&mail), run).await?;
+        let told = notices::run(&pool, &cache, run).await?;
         assert_eq!((told.told, told.emailed_projects), (1, 1));
         let notice: Value =
             sqlx::query_scalar(r#"SELECT "certificateNotice" FROM "StatusPageDomain""#)
