@@ -387,7 +387,7 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     assert_eq!(eh_job.as_deref(), Some(WORKER_QUEUE_NAME));
 
     // Running CloudConnection:Read on invalid credentials records honest lastError and leaves lastSuccessfulPullAt NULL!
-    let ran = read_single_cloud_connection(&pool, aws_conn_id, "enc-sec", None, None, now).await?;
+    let ran = read_single_cloud_connection(&pool, aws_conn_id, "enc-sec", None, now).await?;
     assert!(ran);
     let (last_err, last_ok): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
         r#"SELECT "lastError", "lastSuccessfulPullAt" FROM "CloudConnection" WHERE "_id" = $1"#,

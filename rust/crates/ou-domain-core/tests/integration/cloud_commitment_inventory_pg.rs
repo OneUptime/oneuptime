@@ -135,22 +135,32 @@ async fn handle(
         body: body.clone(),
     });
 
-    // Connection sign-in probes
-    if path == "/probe" {
+    // The connection's sign-in, and what each cloud has.
+    if path.starts_with("/aws/sts/") {
         return xml(format!(
             "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::{AWS_ACCOUNT}:user/reader</Arn><UserId>AIDAREADER</UserId><Account>{AWS_ACCOUNT}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>"
         ));
     }
-    if path == "/probe/token" || path.ends_with("/oauth2/v2.0/token") || path == "/gcp-token" {
+    if target == "GraniteServiceVersion20100801.ListMetrics" {
+        let is_of_vms = path == "/aws/monitoring/us-east-1/" && body.contains("AWS/EC2");
+        let vm = json!({
+            "Namespace": "AWS/EC2",
+            "MetricName": "CPUUtilization",
+            "Dimensions": [{ "Name": "InstanceId", "Value": "i-0000000000000001" }],
+        });
+        let metrics = if is_of_vms { json!([vm]) } else { json!([]) };
+        return json_response(StatusCode::OK, json!({ "Metrics": metrics }));
+    }
+    if path.ends_with("/oauth2/v2.0/token") || path == "/gcp-token" {
         return json_response(
             StatusCode::OK,
             json!({"access_token": "fake-token", "token_type": "Bearer", "expires_in": 3600}),
         );
     }
-    if path.starts_with("/probe/v3/projects/") {
-        return json_response(StatusCode::OK, json!({"metricDescriptors": []}));
+    if path == format!("/gcp-monitoring/projects/{GCP_PROJECT}/timeSeries") {
+        return json_response(StatusCode::OK, json!({}));
     }
-    if path == "/probe/subscriptions" && method == Method::GET {
+    if path == "/azure/subscriptions" && method == Method::GET {
         return json_response(
             StatusCode::OK,
             json!({"value": [
@@ -158,10 +168,10 @@ async fn handle(
             ]}),
         );
     }
-    if path.starts_with("/probe/subscriptions/") {
+    if path == format!("/azure/subscriptions/{AZURE_SUB}/resources") {
         return json_response(
             StatusCode::OK,
-            json!({"value": [{"id": format!("/subscriptions/{AZURE_SUB}/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01"), "type": "Microsoft.Compute/virtualMachines", "location": "westus"}]}),
+            json!({"value": [{"id": format!("/subscriptions/{AZURE_SUB}/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01"), "name": "web-01", "type": "Microsoft.Compute/virtualMachines", "location": "westus"}]}),
         );
     }
 
@@ -339,7 +349,6 @@ struct World {
     pool: PgPool,
     fake: Arc<FakeCloud>,
     reading: CloudReading,
-    probe: String,
     project_id: Uuid,
     resolved_state_id: Uuid,
 }
@@ -423,7 +432,6 @@ async fn setup_world(pool: PgPool, clickhouse: ClickHouseClient) -> Result<World
         pool,
         fake,
         reading,
-        probe: format!("{base}/probe"),
         project_id,
         resolved_state_id,
     })
@@ -474,7 +482,6 @@ impl World {
             &self.pool,
             connection_id,
             SECRET,
-            Some(&self.probe),
             Some(&self.reading),
             now,
         )

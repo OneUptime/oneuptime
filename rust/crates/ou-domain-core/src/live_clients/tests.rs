@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[test]
 fn secret_scrubbing_redacts_api_keys() {
-    let scrubbed = scrub_secrets(
+    let scrubbed = crate::cloud_savings::cloud::scrub(
         "request failed with key super-secret-key-1234",
         &["super-secret-key-1234"],
     );

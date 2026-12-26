@@ -566,7 +566,6 @@ async fn aws_role_sign_in_remembers_key_in_valkey_and_marks_own_session_changes_
         &pool,
         connection_id,
         SECRET,
-        None,
         Some(&reading),
         now + Duration::minutes(1),
     )
@@ -946,10 +945,7 @@ async fn aws_oneuptime_ai_fix_rollback_alert_and_unmatched_changes_are_attribute
         base_url: "https://oneuptime.example.com".to_string(),
     };
 
-    assert!(
-        read_single_cloud_connection(&pool, connection_id, SECRET, None, Some(&reading), now)
-            .await?
-    );
+    assert!(read_single_cloud_connection(&pool, connection_id, SECRET, Some(&reading), now).await?);
 
     let events = load_change_events_by_id(&clickhouse, project_id).await?;
     assert_eq!(events.len(), 4, "{events:#?}");
@@ -1340,13 +1336,8 @@ async fn azure_and_gcp_oneuptime_ai_changes_are_attributed_on_change_event_v1() 
         base_url: "https://oneuptime.example.com".to_string(),
     };
 
-    assert!(
-        read_single_cloud_connection(&pool, azure_conn_id, SECRET, None, Some(&reading), now)
-            .await?
-    );
-    assert!(
-        read_single_cloud_connection(&pool, gcp_conn_id, SECRET, None, Some(&reading), now).await?
-    );
+    assert!(read_single_cloud_connection(&pool, azure_conn_id, SECRET, Some(&reading), now).await?);
+    assert!(read_single_cloud_connection(&pool, gcp_conn_id, SECRET, Some(&reading), now).await?);
 
     let events = load_change_events_by_id(&clickhouse, project_id).await?;
     assert_eq!(events.len(), 4, "{events:#?}");

@@ -60,7 +60,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Calls asked at once (`CONCURRENCY`).
-const CONCURRENCY: usize = 6;
+pub(super) const CONCURRENCY: usize = 6;
 /// Passes one read makes at most: the first, one for what it found (a resource type, a VM's
 /// Ops Agent), and one for what that found (the agent on a VM found in the second).
 const MAX_READ_PASSES: usize = 3;
@@ -262,10 +262,10 @@ fn monitoring_error(mut error: CloudError) -> CloudError {
 }
 
 /// A connection's Cloud Monitoring client (`GcpMonitoring`).
-struct Monitoring<'a> {
-    clouds: &'a Clouds,
-    token: &'a str,
-    budget: &'a ReadBudget,
+pub(super) struct Monitoring<'a> {
+    pub(super) clouds: &'a Clouds,
+    pub(super) token: &'a str,
+    pub(super) budget: &'a ReadBudget,
 }
 
 impl Monitoring<'_> {
@@ -279,19 +279,27 @@ impl Monitoring<'_> {
         window: &MetricWindow,
         added: Option<&AddedAsk>,
     ) -> Result<Vec<TimeSeries>, ReadError> {
-        self.list_time_series_over(project_id, metric, window, window.period_seconds, added)
-            .await
+        self.list_time_series_over(
+            project_id,
+            metric,
+            window,
+            window.period_seconds,
+            added,
+            MAX_PAGES,
+        )
+        .await
     }
 
-    /// The same, aligned to `alignment_seconds` a point: a split's learning reads its hour as
-    /// one.
-    async fn list_time_series_over(
+    /// The same, aligned to `alignment_seconds` a point, and `max_pages` pages of it at most: a
+    /// split's learning reads its hour as one, and a test of a connection one page.
+    pub(super) async fn list_time_series_over(
         &self,
         project_id: &str,
         metric: &GcpReadMetric,
         window: &MetricWindow,
         alignment_seconds: i64,
         added: Option<&AddedAsk>,
+        max_pages: usize,
     ) -> Result<Vec<TimeSeries>, ReadError> {
         let project_id = project_id.trim();
         if !is_project_id(project_id) {
@@ -305,7 +313,7 @@ impl Monitoring<'_> {
         let step = format!("{} request", metric.metric_type);
         let mut series = Vec::new();
         let mut page_token = String::new();
-        for _ in 0..MAX_PAGES {
+        for _ in 0..max_pages {
             let mut query = vec![
                 ("filter", super::gcp_added::build_filter(metric, added)),
                 ("interval.startTime", iso(window.start)),
@@ -528,6 +536,7 @@ impl Monitoring<'_> {
                 &window,
                 GCP_SPLIT_LEARN_LOOK_BACK_SECONDS,
                 Some(ask),
+                MAX_PAGES,
             )
             .await
         {

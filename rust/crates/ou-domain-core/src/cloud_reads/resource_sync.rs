@@ -262,7 +262,7 @@ async fn archive(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<u64, D
 }
 
 /// The top values of a count, the most first then by name (`sumCloudConnectionValues`).
-fn top_values(counted: &[(String, i64)]) -> Vec<(String, i64)> {
+pub(super) fn top_values(counted: &[(String, i64)]) -> Vec<(String, i64)> {
     let mut sums: Vec<(String, i64)> = Vec::new();
     for (value, count) in counted {
         if value.is_empty() || *count <= 0 {
