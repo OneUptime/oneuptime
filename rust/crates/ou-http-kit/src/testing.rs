@@ -4,7 +4,8 @@
 //! which the workspace forbids). A process reads `NODE_EXTRA_CA_CERTS` once
 //! (see [`crate::TrustRoots::of_process`]), so each setting is a child's.
 //!
-//! And an outbound proxy for the requests of such a child ([`run_behind_a_proxy`]).
+//! And an outbound proxy for the requests of such a child ([`run_behind_a_proxy`]), and a server
+//! that keeps who calls it ([`CalledServer`]).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -98,6 +99,95 @@ impl SilentAddress {
     pub fn address(&self) -> SocketAddr {
         self.address
     }
+}
+
+/// A server that answers every request with the same JSON, and keeps who sent it as a firewall in
+/// front of OneUptime reads it. It serves until the test ends.
+#[derive(Debug)]
+pub struct CalledServer {
+    address: SocketAddr,
+    callers: Arc<Mutex<Vec<String>>>,
+}
+
+impl CalledServer {
+    /// One that answers with `json`.
+    pub async fn answering(json: &str) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let callers = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&callers);
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+            json.len()
+        );
+        tokio::spawn(async move {
+            while let Ok((mut connection, _)) = listener.accept().await {
+                let (seen, answer) = (Arc::clone(&seen), answer.clone());
+                tokio::spawn(async move { keep_the_caller(&mut connection, &seen, &answer).await });
+            }
+        });
+        Ok(Self { address, callers })
+    }
+
+    /// Its address, without a slash at the end.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Each request so far with its `User-Agent`: `POST /probe-ingest/alive OneUptime-Probe/19.0.0`,
+    /// or `POST /probe-ingest/alive ` of one that has none.
+    pub fn callers(&self) -> Vec<String> {
+        self.callers.lock().clone()
+    }
+}
+
+/// Reads the one request of a connection to a [`CalledServer`], keeps who sent it, and answers it.
+async fn keep_the_caller(
+    connection: &mut TcpStream,
+    callers: &Mutex<Vec<String>>,
+    answer: &str,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(connection);
+    let (request, head) = read_head(&mut reader).await?;
+    let user_agent = header(&head, "user-agent").unwrap_or_default();
+    callers.lock().push(format!("{request} {user_agent}"));
+    read_body(&mut reader, &head).await?;
+    reader.get_mut().write_all(answer.as_bytes()).await
+}
+
+/// What a request asks for ("POST /alert"), and its headers' lines. A connection that ends before
+/// it asked for anything is an error.
+async fn read_head(
+    reader: &mut BufReader<&mut TcpStream>,
+) -> std::io::Result<(String, Vec<String>)> {
+    let mut head: Vec<String> = Vec::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        match line.trim_end() {
+            "" => break,
+            line => head.push(line.to_string()),
+        }
+    }
+    let request = head.first().map(String::as_str).unwrap_or_default();
+    Ok((request.trim_end_matches(" HTTP/1.1").to_string(), head))
+}
+
+/// The header `name` of a request's `head`.
+fn header<'a>(head: &'a [String], name: &str) -> Option<&'a str> {
+    head.iter().skip(1).find_map(|line| {
+        let (named, value) = line.split_once(':')?;
+        named.eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+/// Reads a request's body, as long as its `head` says.
+async fn read_body(reader: &mut BufReader<&mut TcpStream>, head: &[String]) -> std::io::Result<()> {
+    let length = header(head, "content-length").and_then(|length| length.parse().ok());
+    let mut body = vec![0; length.unwrap_or(0)];
+    reader.read_exact(&mut body).await.map(drop)
 }
 
 /// Runs the test named `test` (its full path: `module::tests::name` for a
@@ -217,27 +307,9 @@ async fn answer_as_a_proxy(
     asked: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(connection);
-    let mut head: Vec<String> = Vec::new();
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).await?;
-        match line.trim_end() {
-            "" => break,
-            line => head.push(line.to_string()),
-        }
-    }
-    let header = |name: &str| {
-        head.iter().skip(1).find_map(|line| {
-            let (named, value) = line.split_once(':')?;
-            named.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    };
-    let length = header("content-length").and_then(|length| length.parse().ok());
-    let mut body = vec![0; length.unwrap_or(0)];
-    let line = head.first().map(String::as_str).unwrap_or_default();
-    let mut request = line.trim_end_matches(" HTTP/1.1").to_string();
+    let (mut request, head) = read_head(&mut reader).await?;
     let signed_in = format!("Basic {}", STANDARD.encode(PROXY_SIGN_IN));
-    if header("proxy-authorization") != Some(signed_in.as_str()) {
+    if header(&head, "proxy-authorization") != Some(signed_in.as_str()) {
         request.push_str(" (without the proxy's user name and password)");
     }
     let answer = if request.starts_with("CONNECT ") {
@@ -246,7 +318,7 @@ async fn answer_as_a_proxy(
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"
     };
     asked.lock().push(request);
-    reader.read_exact(&mut body).await?;
+    read_body(&mut reader, &head).await?;
     reader.get_mut().write_all(answer.as_bytes()).await
 }
 

@@ -45,6 +45,7 @@ mod job_lifecycle;
 mod runtime_loop;
 mod step_executor;
 
+pub(crate) use ingest_client::client_for_oneuptime;
 pub use ingest_client::{
     compute_next_poll_delay_ms, is_retryable_ingest_status, result_submit_backoff,
     ClaimedRunnerJob, JobHeartbeatOutcome, KubernetesAgentRegistrationError,

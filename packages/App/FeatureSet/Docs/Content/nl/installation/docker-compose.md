@@ -762,6 +762,22 @@ Open `https://oneuptime.example.com`. U zou de aanmeldpagina van OneUptime moete
 > [!NOTE]
 > OTLP via HTTP (`/otlp`) bereikt OneUptime via uw proxy zonder verdere instellingen. Laat uw proxy OTLP via gRPC doorgeven aan poort 4317: zie [Via uw eigen proxy](#via-uw-eigen-proxy).
 
+### Let probes, agents and the CLI through a firewall
+
+A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+
+| Program | `User-Agent` |
+| --- | --- |
+| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
+| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+
+Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+
 ### Eigen domeinen achter uw eigen proxy
 
 Statuspagina's, dashboards en formulieren op hun eigen domeinen bereiken OneUptime ook via uw proxy, dus de proxy moet elk van die domeinen via HTTPS serveren. Twee opstellingen doen dat zonder dat de proxy hoeft te veranderen wanneer iemand een domein toevoegt, en alleen voor een domein waarvan OneUptime het CNAME-record heeft geverifieerd:

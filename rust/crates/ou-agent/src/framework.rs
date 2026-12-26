@@ -1,13 +1,13 @@
 //! Core agent framework: `Collector` trait, modular registry, `Retry-After`
 //! parsing, and the `sameServerRedirectsOnly` HTTP redirect guard.
 
-use crate::config::{AgentRuntimeConfig, CollectorKind, ConfigError};
+use crate::config::{resolved_agent_version, AgentRuntimeConfig, CollectorKind, ConfigError};
 use crate::health::HealthState;
 use crate::otlp::OtlpExporter;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::with_process_roots;
+use ou_http_kit::{program_user_agent, with_process_roots};
 use reqwest::{redirect, Client, NoProxy, Proxy};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -174,6 +174,9 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
 ///
 /// It speaks HTTP/1.1, as Node's agents did. The library offers HTTP/2 as well when another crate
 /// of the same build asks for that, and an agent is the same one however it was built.
+///
+/// Its requests say that the agent sends them, but for one that gives a name of its own,
+/// as the AI agents' do.
 pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
     static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let native = NATIVE_CERTS.get_or_init(|| {
@@ -194,6 +197,13 @@ pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
             reqwest::ClientBuilder::add_root_certificate,
         )
         .http1_only()
+        .user_agent(agent_user_agent())
+}
+
+/// What the agent calls itself, with the version its heartbeats report: this process's own.
+fn agent_user_agent() -> String {
+    let env = EnvSource::from_os_pairs(std::env::vars_os());
+    program_user_agent("OneUptime-Agent", &resolved_agent_version(&env))
 }
 
 /// Builds a pooled `reqwest::Client` configured with `same_server_redirect_policy`,

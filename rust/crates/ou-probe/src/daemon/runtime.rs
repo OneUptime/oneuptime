@@ -742,8 +742,7 @@ pub async fn export_otlp_metrics_once(
         format!("{}/v1/metrics", endpoint.trim_end_matches('/'))
     };
     let client = config
-        .proxy
-        .for_oneuptime(config.trusted_cas.trusted_by(reqwest::Client::builder()))
+        .client_for_oneuptime()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;

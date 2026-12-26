@@ -375,6 +375,8 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 プローブが送るすべてのリクエストには、プローブの ID とキー、動かしているリリース、できることが含まれます。また毎分、自身が認識しているアドレスと、前回のチェックイン以降に起きた問題を添えてチェックインします。チェックの結果と、警告やエラーの内容のほかに、ネットワークについての情報は送られません。
 
+Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+
 | フィールド | 送信 | OneUptime の使い方 |
 | --- | --- | --- |
 | `probeVersion` | すべてのリクエスト | プローブが動作しているリリースを保持します。プローブのページと **カスタムプローブ** は、OneUptime より古いときにそう表示し、メジャーリリース 1 つ分遅れたときに所有者へ 1 回通知します。 |

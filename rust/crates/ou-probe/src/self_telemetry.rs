@@ -232,12 +232,7 @@ impl ProbeSelfTelemetry {
     ) -> Result<Self, String> {
         let config = ProbeSelfTelemetryConfig::from_probe_config(probe_config);
         let http = probe_config
-            .proxy
-            .for_oneuptime(
-                probe_config
-                    .trusted_cas
-                    .trusted_by(reqwest::Client::builder()),
-            )
+            .client_for_oneuptime()
             .timeout(config.export_timeout)
             .build()
             .map_err(|err| format!("failed to build probe OTLP HTTP client: {err}"))?;

@@ -17,7 +17,7 @@ use integrations::*;
 use resources::*;
 use spec::*;
 
-use crate::client::{AdminDoctorHealthResponse, ApiClient, ConnectionSettings};
+use crate::client::{AdminDoctorHealthResponse, ApiClient, ConnectionSettings, CLI_VERSION};
 use crate::color::color_enabled;
 use crate::commander::{
     read_command, read_group, split_operands, ArgSpec, CommandSpec, Given, GroupReading,
@@ -259,10 +259,7 @@ impl CliRuntime {
             stdin_is_tty: false,
             stdin_data: None,
             prompter: SharedPrompter::default(),
-            cli_version: option_env!("ONEUPTIME_CLI_VERSION")
-                .filter(|v| !v.is_empty())
-                .unwrap_or(env!("CARGO_PKG_VERSION"))
-                .to_string(),
+            cli_version: CLI_VERSION.to_string(),
             retry_wait_unit: Duration::from_secs(1),
             live_stderr: LiveStderr::default(),
             live_stdout: LiveStdout::default(),

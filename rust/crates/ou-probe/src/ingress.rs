@@ -128,12 +128,10 @@ pub struct IngressState {
 }
 
 impl IngressState {
-    /// Constructs an `IngressState` from `ProbeConfig` and `ProbeApiClient`.
+    /// Constructs an `IngressState` from `ProbeConfig` and `ProbeApiClient`. What it passes on
+    /// keeps its caller's `User-Agent`, and gets the probe's when the caller sent none.
     pub fn new(config: &ProbeConfig, client: ProbeApiClient) -> Result<Self, String> {
-        let builder = config
-            .proxy
-            .for_oneuptime(config.trusted_cas.trusted_by(Client::builder()));
-        Self::with_forward_client_builder(config, client, builder)
+        Self::with_forward_client_builder(config, client, config.client_for_oneuptime())
     }
 
     /// [`Self::new`], starting the forward client from `builder` (which can carry
@@ -344,14 +342,16 @@ async fn forward_with_retry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{capture_logs, serve};
+    use crate::test_support::{capture_logs, serve, wait_until};
     use axum::body::Body;
+    use axum::http::header::USER_AGENT;
     use axum::http::Request;
     use axum::routing::post;
     use flate2::write::{GzEncoder, ZlibEncoder};
     use flate2::Compression;
     use http_body_util::BodyExt;
     use ou_config::EnvSource;
+    use ou_http_kit::testing::CalledServer;
     use parking_lot::Mutex;
     use sha2::{Digest, Sha256};
     use std::collections::VecDeque;
@@ -360,6 +360,42 @@ mod tests {
     use tower::ServiceExt;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn what_a_probe_passes_on_keeps_the_name_of_its_sender() -> TestResult {
+        let oneuptime = CalledServer::answering("{}").await?;
+        let url = oneuptime.url();
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", url.as_str()),
+            ("PROBE_ID", "probe-ingress"),
+            ("PROBE_KEY", "a-strong-random-ingress-key-456"),
+            ("APP_VERSION", "19.0.0"),
+        ]);
+        let config = ProbeConfig::from_env(&env, None)?;
+        let state = IngressState::new(&config, ProbeApiClient::new(&config)?)?;
+        let ingress = build_incoming_request_ingress_router(state);
+        for sender in [Some("nightly-backup/2.1"), None] {
+            let mut request = Request::builder().uri("/heartbeat/a-key");
+            if let Some(name) = sender {
+                request = request.header(USER_AGENT, name);
+            }
+            let request = request.body(Body::empty())?;
+            let answer = ingress.clone().oneshot(request).await?;
+            assert_eq!(answer.status(), StatusCode::OK);
+        }
+        // They are passed on after their answers, in any order.
+        wait_until(&|| oneuptime.callers().len() == 2).await?;
+        let mut callers = oneuptime.callers();
+        callers.sort();
+        assert_eq!(
+            callers,
+            [
+                "GET /incoming-request-ingest/incoming-request/a-key OneUptime-Probe/19.0.0",
+                "GET /incoming-request-ingest/incoming-request/a-key nightly-backup/2.1",
+            ]
+        );
+        Ok(())
+    }
 
     fn ingress_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
         let env = EnvSource::from_pairs([
