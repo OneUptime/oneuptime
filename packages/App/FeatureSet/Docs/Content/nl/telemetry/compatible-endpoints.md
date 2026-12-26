@@ -153,7 +153,7 @@ Een `200` met `{"text": "Success", "code": 0}` betekent dat het event is aangeno
 
 ### Wat een event wordt
 
-- **Een log**, met de `time` van het event als tijdstempel. Is het event een string, dan is dat de inhoud; is het een object, dan is `message`, `msg`, `log`, `line` of `text` de inhoud en zijn de andere velden attributen.
+- **Een log**, met de `time` van het event als tijdstempel. Is het event een string, dan is dat de inhoud; is het een object, dan is `message`, `msg`, `log`, `line` of `text` de inhoud en zijn de andere velden attributen. Een JSON-regel van een container, die de Docker-driver als object in `line` zet, wordt net zo gelezen: het eigen bericht is de inhoud, `level` is het niveau van het log, en de andere velden zijn attributen zoals `line.order`.
 - **De metadata blijft:** `host` is de host, en `source`, `sourcetype` en `index` worden bewaard als `com.splunk.source`, `com.splunk.sourcetype` en `com.splunk.index`. `host`, `source`, `sourcetype` en `index` in de querystring vullen aan wat een event weglaat.
 - **De velden zijn attributen.** Een veld `service.name` noemt de service, en het veld `service` van een log doet dat ook.
 - **Metric-events** (`"event": "metric"`, met `metric_name` en `_value`, of velden `metric_name:<name>`) worden als metrics opgeslagen, nooit als logs.

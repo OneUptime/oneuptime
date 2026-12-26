@@ -153,7 +153,7 @@ Un `200` con `{"text": "Success", "code": 0}` significa que el evento se aceptó
 
 ### En qué se convierte un evento
 
-- **Un registro**, con su `time` como marca de tiempo. Un evento de tipo cadena es el cuerpo; en un evento de tipo objeto, `message`, `msg`, `log`, `line` o `text` es el cuerpo, y sus demás campos son atributos.
+- **Un registro**, con su `time` como marca de tiempo. Un evento de tipo cadena es el cuerpo; en un evento de tipo objeto, `message`, `msg`, `log`, `line` o `text` es el cuerpo, y sus demás campos son atributos. Una línea JSON de un contenedor, que el controlador de Docker pone en `line` como objeto, se lee igual: su propio mensaje es el cuerpo, su `level` es el nivel del registro, y sus demás campos son atributos como `line.order`.
 - **Sus metadatos se mantienen:** `host` es el host, y `source`, `sourcetype` e `index` se conservan como `com.splunk.source`, `com.splunk.sourcetype` y `com.splunk.index`. Los `host`, `source`, `sourcetype` e `index` de la cadena de consulta completan lo que un evento omite.
 - **Sus campos son atributos.** Un campo `service.name` da nombre al servicio, igual que el campo `service` de un registro.
 - **Los eventos de métricas** (`"event": "metric"`, con `metric_name` y `_value`, o con campos `metric_name:<name>`) se guardan como métricas, nunca como registros.

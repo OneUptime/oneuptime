@@ -153,7 +153,7 @@ En `200` med `{"text": "Success", "code": 0}` betyder att händelsen togs emot. 
 
 ### Vad en händelse blir
 
-- **En logg**, med händelsens `time` som tidsstämpel. Är händelsen en sträng är den innehållet; är den ett objekt är `message`, `msg`, `log`, `line` eller `text` innehållet, och dess övriga fält är attribut.
+- **En logg**, med händelsens `time` som tidsstämpel. Är händelsen en sträng är den innehållet; är den ett objekt är `message`, `msg`, `log`, `line` eller `text` innehållet, och dess övriga fält är attribut. En JSON-rad från en container, som Docker-drivrutinen lägger i `line` som ett objekt, läses på samma sätt: dess eget meddelande är innehållet, dess `level` är loggens nivå, och dess övriga fält är attribut som `line.order`.
 - **Metadatan behålls:** `host` är värden, och `source`, `sourcetype` och `index` sparas som `com.splunk.source`, `com.splunk.sourcetype` och `com.splunk.index`. Frågesträngens `host`, `source`, `sourcetype` och `index` fyller i det som en händelse utelämnar.
 - **Fälten är attribut.** Ett `service.name`-fält anger tjänsten, och det gör även en loggs `service`-fält.
 - **Mätvärdeshändelser** (`"event": "metric"`, med `metric_name` och `_value`, eller `metric_name:<name>`-fält) sparas som mätvärden, aldrig som loggar.

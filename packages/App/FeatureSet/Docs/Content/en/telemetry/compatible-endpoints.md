@@ -153,7 +153,7 @@ A `200` with `{"text": "Success", "code": 0}` means the event was accepted. The 
 
 ### What an event becomes
 
-- **A log**, with its `time` as its timestamp. A string event is the body; an object event's `message`, `msg`, `log`, `line` or `text` is the body, and its other fields are attributes.
+- **A log**, with its `time` as its timestamp. A string event is the body; an object event's `message`, `msg`, `log`, `line` or `text` is the body, and its other fields are attributes. A container's line of JSON, which the Docker driver puts into `line` as an object, is read the same way: its own message is the body, its `level` is the level of the log, and its other fields are attributes such as `line.order`.
 - **Its metadata stays:** `host` is the host, and `source`, `sourcetype` and `index` are kept as `com.splunk.source`, `com.splunk.sourcetype` and `com.splunk.index`. The query string's `host`, `source`, `sourcetype` and `index` fill in what an event leaves out.
 - **Its fields are attributes.** A `service.name` field names the service, and so does a log's `service` field.
 - **Metric events** (`"event": "metric"`, with `metric_name` and `_value`, or `metric_name:<name>` fields) are stored as metrics, never as logs.

@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### イベントがどうなるか
 
-- **ログ** になり、`time` がタイムスタンプになります。文字列のイベントはそのまま本文になります。オブジェクトのイベントでは `message`、`msg`、`log`、`line`、`text` のいずれかが本文になり、そのほかのフィールドは属性になります。
+- **ログ** になり、`time` がタイムスタンプになります。文字列のイベントはそのまま本文になります。オブジェクトのイベントでは `message`、`msg`、`log`、`line`、`text` のいずれかが本文になり、そのほかのフィールドは属性になります。コンテナが出力した JSON の行は、Docker のドライバーが `line` にオブジェクトとして入れるもので、同じように読み取られます。その行自身のメッセージが本文に、`level` がログのレベルになり、そのほかのフィールドは `line.order` のような属性になります。
 - **メタデータは残ります:** `host` はホストになり、`source`、`sourcetype`、`index` は `com.splunk.source`、`com.splunk.sourcetype`、`com.splunk.index` として保持されます。イベントに含まれていないものは、クエリ文字列の `host`、`source`、`sourcetype`、`index` で補われます。
 - **フィールドは属性になります。** `service.name` フィールドがサービスを示し、ログの `service` フィールドも同様です。
 - **メトリクスイベント** (`metric_name` と `_value`、または `metric_name:<name>` フィールドを持つ `"event": "metric"`) は、ログではなく必ずメトリクスとして保存されます。

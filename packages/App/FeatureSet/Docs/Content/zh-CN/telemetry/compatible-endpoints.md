@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### 事件会变成什么
 
-- **一条日志**，以其 `time` 作为时间戳。字符串事件本身就是正文；对象事件的 `message`、`msg`、`log`、`line` 或 `text` 是正文，其他字段是属性。
+- **一条日志**，以其 `time` 作为时间戳。字符串事件本身就是正文；对象事件的 `message`、`msg`、`log`、`line` 或 `text` 是正文，其他字段是属性。容器输出的 JSON 行由 Docker 驱动作为对象放入 `line`，读取方式相同：它自己的消息是正文，`level` 是日志的级别，其他字段是 `line.order` 这样的属性。
 - **元数据会保留：** `host` 是主机，`source`、`sourcetype` 和 `index` 分别保存为 `com.splunk.source`、`com.splunk.sourcetype` 和 `com.splunk.index`。事件中缺少的部分，由查询字符串中的 `host`、`source`、`sourcetype` 和 `index` 补上。
 - **字段都是属性。** `service.name` 字段指定服务，日志的 `service` 字段也一样。
 - **指标事件**（`"event": "metric"`，带有 `metric_name` 和 `_value`，或 `metric_name:<name>` 字段）会存储为指标，绝不会存储为日志。

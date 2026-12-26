@@ -153,7 +153,7 @@ Et `200` med `{"text": "Success", "code": 0}` betyder, at hændelsen blev accept
 
 ### Hvad en hændelse bliver til
 
-- **En log** med hændelsens `time` som tidsstempel. Er hændelsen en streng, er den indholdet; er den et objekt, er `message`, `msg`, `log`, `line` eller `text` indholdet, og dens øvrige felter er attributter.
+- **En log** med hændelsens `time` som tidsstempel. Er hændelsen en streng, er den indholdet; er den et objekt, er `message`, `msg`, `log`, `line` eller `text` indholdet, og dens øvrige felter er attributter. En containers JSON-linje, som Docker-driveren lægger i `line` som et objekt, læses på samme måde: dens egen besked er indholdet, dens `level` er loggens niveau, og dens øvrige felter er attributter såsom `line.order`.
 - **Metadataene bevares:** `host` er værten, og `source`, `sourcetype` og `index` gemmes som `com.splunk.source`, `com.splunk.sourcetype` og `com.splunk.index`. Forespørgselsstrengens `host`, `source`, `sourcetype` og `index` udfylder det, en hændelse udelader.
 - **Felterne er attributter.** Et `service.name`-felt angiver tjenesten, og det gør en logs `service`-felt også.
 - **Metrikhændelser** (`"event": "metric"` med `metric_name` og `_value` eller med felter som `metric_name:<name>`) gemmes som metrikker, aldrig som logs.
