@@ -12,9 +12,11 @@
 //! time is a job, which its queue tries for as long.
 
 use crate::security_event_alerting::SecurityRecordKind;
+use crate::PlatformError;
 use chrono::{DateTime, TimeDelta, Utc};
-use ou_db_ch::ClickHouseError;
+use ou_db_ch::{ClickHouseError, CLICKHOUSE_AWAY_MESSAGE};
 use ou_db_pg::DbError;
+use ou_wire::ExceptionCode;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -39,6 +41,8 @@ pub struct Failure {
     in_words: String,
     /// Whether it says no to what was asked, as it would to another try.
     is_refusal: bool,
+    /// The answer to a request that asked for it, where that says what to do about it.
+    answer: Option<(ExceptionCode, String)>,
 }
 
 impl Failure {
@@ -53,6 +57,7 @@ impl Failure {
                 DATABASE_FAILED.to_string()
             },
             is_refusal,
+            answer: None,
         }
     }
 
@@ -83,10 +88,24 @@ impl Failure {
                 | ClickHouseError::Protocol(_)
         );
         let said = format!("{what_failed}: {error}");
+        let answer = match error {
+            ClickHouseError::TooLarge { .. } | ClickHouseError::BadQuery(_) => {
+                Some((ExceptionCode::BadDataException, said.clone()))
+            }
+            ClickHouseError::Timeout(_) => {
+                Some((ExceptionCode::QueryTimeoutException, said.clone()))
+            }
+            ClickHouseError::Away(_) => Some((
+                ExceptionCode::ServiceUnavailableException,
+                CLICKHOUSE_AWAY_MESSAGE.to_string(),
+            )),
+            _ => None,
+        };
         Self {
             for_the_log: said.clone(),
             in_words: said,
             is_refusal,
+            answer,
         }
     }
 
@@ -94,6 +113,7 @@ impl Failure {
     pub(crate) fn of_what_is_wrong(why: String) -> Self {
         Self {
             for_the_log: why.clone(),
+            answer: Some((ExceptionCode::BadDataException, why.clone())),
             in_words: why,
             is_refusal: true,
         }
@@ -115,7 +135,21 @@ impl From<String> for Failure {
             for_the_log,
             in_words: DATABASE_FAILED.to_string(),
             is_refusal: false,
+            answer: None,
         }
+    }
+}
+
+/// The answer to a request that asked for it.
+impl From<Failure> for PlatformError {
+    fn from(failure: Failure) -> Self {
+        let Some((code, message)) = failure.answer else {
+            return Self::ThrownInternal(failure.for_the_log);
+        };
+        if code == ExceptionCode::ServiceUnavailableException {
+            tracing::warn!(error = %failure.for_the_log, "ClickHouse did not answer a read");
+        }
+        Self::Thrown { code, message }
     }
 }
 
@@ -477,6 +511,7 @@ pub(crate) async fn still_said(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_ch::ReadLimit;
 
     fn refused(why: &str) -> Failure {
         Failure::of_write("The alert", &DbError::BadData(why.to_string()))
@@ -502,6 +537,50 @@ mod tests {
         assert!(!lost.is_refusal());
         let missing = Failure::of_statement("The count", &sqlx::Error::RowNotFound);
         assert!(missing.is_refusal());
+    }
+
+    #[test]
+    fn a_request_is_told_what_kept_its_events_from_being_read() {
+        let read =
+            |error: ClickHouseError| Failure::of_read("The events could not be read", &error);
+        for (failure, code, said) in [
+            (
+                read(ClickHouseError::Timeout("It took too long.".to_string())),
+                ExceptionCode::QueryTimeoutException,
+                "The events could not be read: ClickHouse query timeout: It took too long.",
+            ),
+            (
+                read(ClickHouseError::TooLarge {
+                    limit: ReadLimit::Rows,
+                    message: "Try a shorter time range.".to_string(),
+                }),
+                ExceptionCode::BadDataException,
+                "The events could not be read: Try a shorter time range.",
+            ),
+            (
+                read(ClickHouseError::Away("clickhouse:8123 refused".to_string())),
+                ExceptionCode::ServiceUnavailableException,
+                CLICKHOUSE_AWAY_MESSAGE,
+            ),
+            (
+                Failure::of_what_is_wrong("The rule names no events.".to_string()),
+                ExceptionCode::BadDataException,
+                "The rule names no events.",
+            ),
+        ] {
+            let answer = PlatformError::from(failure);
+            assert!(
+                matches!(&answer, PlatformError::Thrown { code: answered, message }
+                    if *answered == code && message == said),
+                "{answer:?}"
+            );
+        }
+        // What nobody who asks can do anything about is for the log.
+        let broken = read(ClickHouseError::Http("no such table".to_string()));
+        assert!(matches!(
+            PlatformError::from(broken),
+            PlatformError::ThrownInternal(why) if why.contains("no such table")
+        ));
     }
 
     #[test]
