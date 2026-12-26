@@ -1354,11 +1354,14 @@ pub const OWN_CHECK_RUN_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// [`ServerAlertsCheckStore`] backed by a shared [`CacheBackend`] (Valkey),
 /// reading and writing Node's `OwnCheckRuns` key so every replica shares one
-/// dead-man's switch timestamp.
+/// dead-man's switch timestamp. While Valkey is away, the newest run this
+/// process knows of counts: the alerts need no Valkey (#17707), so one look
+/// too many is all that can come of it.
 #[derive(Clone)]
 pub struct CacheServerAlertsCheckStore {
     cache: Arc<dyn CacheBackend>,
     key: String,
+    known: Arc<RwLock<Option<DateTime<Utc>>>>,
 }
 
 impl fmt::Debug for CacheServerAlertsCheckStore {
@@ -1375,6 +1378,7 @@ impl CacheServerAlertsCheckStore {
         Self {
             cache,
             key: OWN_CHECK_SERVER_ALERTS_KEY.to_string(),
+            known: Arc::default(),
         }
     }
 
@@ -1389,18 +1393,22 @@ impl CacheServerAlertsCheckStore {
 #[async_trait]
 impl ServerAlertsCheckStore for CacheServerAlertsCheckStore {
     async fn last_run(&self) -> Result<Option<DateTime<Utc>>, String> {
-        let raw = self
-            .cache
-            .get(&self.key)
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(raw
-            .as_deref()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .map(|dt| dt.with_timezone(&Utc)))
+        match self.cache.get(&self.key).await {
+            Ok(raw) => {
+                *self.known.write() = raw
+                    .as_deref()
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+            }
+            Err(err) => {
+                tracing::debug!(%err, "{SERVER_ALERTS_STANDBY_JOB_NAME}: could not read when ServerAlerts:TellMasterAdmins last ran");
+            }
+        }
+        Ok(*self.known.read())
     }
 
     async fn record_run(&self, at: DateTime<Utc>) -> Result<(), String> {
+        *self.known.write() = Some(at);
         let iso = at.to_rfc3339_opts(SecondsFormat::Millis, true);
         self.cache
             .set(&self.key, iso, OWN_CHECK_RUN_TTL)
@@ -1463,7 +1471,7 @@ async fn server_alerts_standby_is_due(
     }
 
     tracing::warn!(
-        "{SERVER_ALERTS_STANDBY_JOB_NAME}: ServerAlerts:TellMasterAdmins overdue (>7m, last_run={last_run:?}); running standby check in-process"
+        "{SERVER_ALERTS_STANDBY_JOB_NAME}: this server knows of no run of ServerAlerts:TellMasterAdmins in the last 7 minutes (last: {last_run:?}); it looks itself"
     );
     true
 }

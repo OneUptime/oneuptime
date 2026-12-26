@@ -2,13 +2,16 @@
 //! they run (`ServerAlertsStandby.ts`). Timers run on paused time, so each
 //! wait and jitter elapses exactly; every log line is on.
 
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_runtime::app_metrics::cron;
 use ou_workers::cron::{
     run_server_alerts_standby, BasicCronOptions, BasicCronRegistry, BasicCronTask, FnBasicCronTask,
-    InMemoryServerAlertsCheckStore, ServerAlertsCheckStore,
+    InMemoryServerAlertsCheckStore, ServerAlertsCheckStore, OWN_CHECK_SERVER_ALERTS_KEY,
 };
-use std::sync::atomic::{AtomicU32, Ordering};
+use ou_workers::CacheServerAlertsCheckStore;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -251,5 +254,73 @@ async fn cache_server_alerts_check_store_round_trips_node_own_check_key() -> Tes
             .as_deref(),
         Some("2025-12-13T00:00:00.123Z")
     );
+    Ok(())
+}
+
+/// A Valkey that can be away.
+#[derive(Debug)]
+struct SometimesAway {
+    kept: LocalCacheBackend,
+    is_away: AtomicBool,
+}
+
+impl SometimesAway {
+    fn answers(&self) -> Result<&LocalCacheBackend, CacheError> {
+        if self.is_away.load(Ordering::SeqCst) {
+            return Err(CacheError::Away("stopped".to_string()));
+        }
+        Ok(&self.kept)
+    }
+}
+
+#[async_trait]
+impl CacheBackend for SometimesAway {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        self.answers()?.get(key).await
+    }
+
+    async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
+        self.answers()?.set(key, value, ttl).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        self.answers()?.delete(key).await
+    }
+}
+
+/// While Valkey is away nobody can say when the job last ran: the standby goes
+/// by the newest run it knows of, and looks itself when that was long ago.
+#[tokio::test]
+async fn while_valkey_is_away_the_standby_goes_by_the_newest_run_it_knows_of() -> TestResult {
+    let cache = Arc::new(SometimesAway {
+        kept: LocalCacheBackend::new(32),
+        is_away: AtomicBool::new(false),
+    });
+    let store = CacheServerAlertsCheckStore::new(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+    let up = 20 * 60 * 1000;
+    let now = Utc::now();
+    let looks_at = |minutes: i64| {
+        let at = now + ChronoDuration::minutes(minutes);
+        let store = store.clone();
+        async move { run_server_alerts_standby(at, up, &store, alert_check_succeeds).await }
+    };
+    let iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let hour = Duration::from_secs(3_600);
+    cache.set(OWN_CHECK_SERVER_ALERTS_KEY, iso, hour).await?;
+    assert!(!looks_at(1).await);
+
+    cache.is_away.store(true, Ordering::SeqCst);
+    assert!(!looks_at(6).await);
+    assert!(looks_at(8).await);
+    // Its own look counts as a run, so it does not look every minute.
+    assert!(!looks_at(9).await);
+    assert!(looks_at(16).await);
+
+    // Valkey is back, and with it the job's own word.
+    cache.is_away.store(false, Ordering::SeqCst);
+    let ran = now + ChronoDuration::minutes(17);
+    let iso = ran.to_rfc3339_opts(SecondsFormat::Millis, true);
+    cache.set(OWN_CHECK_SERVER_ALERTS_KEY, iso, hour).await?;
+    assert!(!looks_at(23).await);
     Ok(())
 }
