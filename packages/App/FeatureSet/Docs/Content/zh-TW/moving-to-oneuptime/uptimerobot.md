@@ -21,7 +21,7 @@ flowchart TB
 - **金鑰只使用一次。** OneUptime 讀取你的帳戶期間，金鑰會加密保存；讀取一結束，無論成功與否，金鑰都會立即刪除。它不會再次顯示，也不會寫入任何記錄檔。
 - **OneUptime 只讀取。** 它只呼叫 UptimeRobot 自己的 API：`api.uptimerobot.com`。它每六秒傳送一個請求，不超過 UptimeRobot 允許 Free 帳戶的每分鐘十個請求，因此大型帳戶需要幾分鐘。當 UptimeRobot 要求放慢速度時，它會等待後重試。
 - **在你開始匯入之前，不會建立任何內容。** 預覽會為每一項顯示：它是新的、已在 OneUptime 中（並依原樣使用）、已由先前的匯入帶入，或者無法匯入的原因。
-- **再次執行絕不會重複建立。** OneUptime 會依 UptimeRobot ID 記住每次匯入帶入的內容。在 UptimeRobot 中新增監測器後再次執行，只會建立新的內容。
+- **再次執行絕不會重複建立。** OneUptime 會依 UptimeRobot ID 記住每次匯入帶入的內容。在 UptimeRobot 中新增監測器後再次執行，只會建立新的內容。狀態頁面匯入後，您在其中新增的內容也會新增到 OneUptime 中的該頁面。
 
 ## 開始之前
 

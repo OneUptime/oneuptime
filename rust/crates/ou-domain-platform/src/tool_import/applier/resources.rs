@@ -277,6 +277,9 @@ impl ApplyRun<'_> {
 
     // ---- Status pages.
 
+    /// A status page with its groups and the monitors it shows. One that came
+    /// over before gets what an earlier import could not give it, and what was
+    /// added to the tool's page since.
     pub(super) async fn create_status_page(
         &mut self,
         item: &ToolImportPlanItem,
@@ -284,7 +287,57 @@ impl ApplyRun<'_> {
         let source = source_of(&self.input.snapshot.status_pages, item, |page| {
             &page.source_id
         })?;
+        let before = self.unfinished_record(item);
+        let (page_id, record) = match &before {
+            Some(before) => (before.record_id.clone(), before.id.clone()),
+            None => self.create_empty_page(item, &source).await?,
+        };
+        // What else a page that was finished does not show, somebody took off.
+        let newer = match &before {
+            Some(before) if before.is_complete => Some(self.monitors_after_page(&page_id).await?),
+            _ => None,
+        };
         let mut notes = Vec::new();
+        let is_whole = self
+            .add_parts_of_page((&source, &page_id), newer.as_ref(), &mut notes)
+            .await?;
+        if is_whole {
+            self.complete(&record).await?;
+        }
+        self.resolve(item.kind, &item.source_id, std::slice::from_ref(&page_id));
+        let run_id = Some(self.input.run_id.as_str());
+        if before.is_none_or(|before| before.run_id.as_deref() == run_id) {
+            self.report(
+                item,
+                ToolImportOutcome::Created,
+                vec![page_id],
+                None,
+                None,
+                notes,
+            );
+            return Ok(());
+        }
+        // The preview says what the page is to get, the report what it got.
+        let mut item = item.clone();
+        item.notes
+            .retain(|note| note.code != NoteCode::StatusPagePartAdded);
+        self.report(
+            &item,
+            ToolImportOutcome::AlreadyImported,
+            vec![page_id],
+            Some(note(NoteCode::AlreadyImported)),
+            None,
+            notes,
+        );
+        Ok(())
+    }
+
+    /// A status page without its groups and monitors: its id and its record's.
+    async fn create_empty_page(
+        &mut self,
+        item: &ToolImportPlanItem,
+        source: &ImportedStatusPage,
+    ) -> Result<(String, String), ItemError> {
         let mut data = self.base();
         data.insert("name".into(), json!(source.name));
         data.insert("isPublicStatusPage".into(), json!(source.is_public));
@@ -333,107 +386,253 @@ impl ApplyRun<'_> {
         let record = self.remember(item, &page_id, false, None, None).await?;
         self.mark_owner_users_told("StatusPageOwnerUser", "statusPageId", &page_id)
             .await?;
-        // The page's groups, in its order - when they may be made.
-        let mut group_ids: HashMap<String, String> = HashMap::new();
-        if self.input.can_create_status_page_groups {
-            for (index, group) in source.groups.iter().enumerate() {
-                let mut part = self.base();
-                part.insert("statusPageId".into(), json!(page_id));
+        Ok((page_id, record))
+    }
+
+    /// The tool's ids of the monitors that came over after a page was finished.
+    async fn monitors_after_page(&self, page_id: &str) -> Result<HashSet<String>, ItemError> {
+        let (project, page) = (uuid(&self.input.project_id)?, uuid(page_id)?);
+        let monitors = super::super::state::read_monitors_after_pages(
+            self.input.pool,
+            project,
+            self.input.source,
+            Some(page),
+        )
+        .await?;
+        Ok(monitors.into_iter().map(|(_, monitor)| monitor).collect())
+    }
+
+    /// Puts on a page (the tool's, and its id here) the monitors that it lacks,
+    /// each in its place and its group; whether it has then all that could come
+    /// over. `newer`: on a page that was finished, the only ones it is given.
+    async fn add_parts_of_page(
+        &self,
+        page: (&ImportedStatusPage, &str),
+        newer: Option<&HashSet<String>>,
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Result<bool, ItemError> {
+        const PART: &str = "StatusPageResource";
+        let (source, page_id) = page;
+        let mut is_whole = true;
+        // The parts whose monitors came over, each with its monitor's id.
+        let mut parts: Vec<(&ImportedStatusPageResource, String)> = Vec::new();
+        for part in &source.resources {
+            let monitor_ids = self.resolved_ids(Kind::Monitor, &part.monitor_source_id);
+            if let Some(monitor_id) = monitor_ids.into_iter().next() {
+                parts.push((part, monitor_id));
+                continue;
+            }
+            is_whole &= !self.has_failed(Kind::Monitor, &part.monitor_source_id);
+            let name = self
+                .monitor_name(&part.monitor_source_id)
+                .unwrap_or_else(|| part.display_name.clone());
+            notes.push(note_with(
+                NoteCode::StatusPageMonitorLeftOut,
+                [("name", NoteValue::from(name))],
+            ));
+        }
+        let of_page = ("statusPageId", page_id);
+        let rows = self.read_list(PART, of_page, "monitorId").await?;
+        let there: HashSet<String> = rows.iter().map(|row| row.part.clone()).collect();
+        let lacks = |part: &ImportedStatusPageResource, monitor_id: &String| {
+            !there.contains(monitor_id)
+                && newer.is_none_or(|newer| newer.contains(&part.monitor_source_id))
+        };
+        let wanted: Vec<&str> = parts
+            .iter()
+            .filter(|(part, monitor_id)| lacks(part, monitor_id))
+            .filter_map(|(part, _)| part.group_key.as_deref())
+            .collect();
+        let wanted = newer.is_some().then_some(wanted);
+        let groups = self.groups_of_page(page, wanted, &parts, notes).await?;
+        is_whole &= groups.is_whole;
+        let monitor_ids: Vec<String> = parts.iter().map(|(_, id)| id.clone()).collect();
+        let mut list = ListInOrder::new(rows, &monitor_ids);
+        let mut added: HashSet<&String> = HashSet::new();
+        for (index, (part, monitor_id)) in parts.iter().enumerate() {
+            if !lacks(part, monitor_id) {
+                continue;
+            }
+            let order = self.make_room(PART, &mut list, index).await?;
+            let mut columns = self.columns_of_part(part, page_id, monitor_id);
+            columns.insert("order".into(), json!(order));
+            let group_id = part.group_key.as_ref().and_then(|key| groups.ids.get(key));
+            if let Some(group_id) = group_id {
+                columns.insert("statusPageGroupId".into(), json!(group_id));
+            }
+            let name = &part.display_name;
+            let Some(id) = self.add_part(notes, name, PART, columns).await else {
+                // A page shows a monitor once: the second time it is refused.
+                is_whole &= added.contains(monitor_id);
+                continue;
+            };
+            list.add(index, &id, order);
+            added.insert(monitor_id);
+            if newer.is_some() {
+                notes.push(note_with(
+                    NoteCode::StatusPagePartAdded,
+                    [("name", NoteValue::from(name))],
+                ));
+            }
+        }
+        Ok(is_whole)
+    }
+
+    /// The columns of a page's part that say what it shows and how.
+    fn columns_of_part(
+        &self,
+        part: &ImportedStatusPageResource,
+        page_id: &str,
+        monitor_id: &str,
+    ) -> Map<String, Value> {
+        let mut columns = self.base();
+        columns.insert("statusPageId".into(), json!(page_id));
+        columns.insert("monitorId".into(), json!(monitor_id));
+        let name: String = part
+            .display_name
+            .chars()
+            .take(TOOL_IMPORT_MAX_NAME_LENGTH)
+            .collect();
+        columns.insert("displayName".into(), json!(name));
+        columns.insert("showCurrentStatus".into(), json!(true));
+        columns.insert("showUptimePercent".into(), json!(part.show_uptime_percent));
+        columns.insert(
+            "showStatusHistoryChart".into(),
+            json!(part.show_status_history_chart),
+        );
+        if let Some(description) = part
+            .display_description
+            .clone()
+            .filter(|text| !text.is_empty())
+        {
+            columns.insert("displayDescription".into(), json!(description));
+        }
+        columns
+    }
+
+    /// The groups of a page, those it lacks made in their places when they may
+    /// be: all of them, or the ones whose keys are `wanted`. A group that was
+    /// renamed is the one its monitors are in.
+    async fn groups_of_page(
+        &self,
+        page: (&ImportedStatusPage, &str),
+        wanted: Option<Vec<&str>>,
+        parts: &[(&ImportedStatusPageResource, String)],
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Result<PageGroups, ItemError> {
+        const GROUP: &str = "StatusPageGroup";
+        let (source, page_id) = page;
+        let names: Vec<String> = source
+            .groups
+            .iter()
+            .map(|group| {
                 let name: String = group
                     .name
                     .chars()
                     .take(TOOL_IMPORT_MAX_NAME_LENGTH)
                     .collect();
-                part.insert("name".into(), json!(name));
-                part.insert("order".into(), json!(index + 1));
-                if let Some(description) = group.description.clone().filter(|text| !text.is_empty())
-                {
-                    part.insert("description".into(), json!(description));
-                }
-                if let Some(id) = self
-                    .add_part(&mut notes, &group.name, "StatusPageGroup", part)
-                    .await
-                {
-                    group_ids.insert(group.key.clone(), id);
-                }
-            }
-        }
-        // The monitors it shows, in its order, each in its group.
-        let mut resource_ids: HashMap<String, String> = HashMap::new();
-        let mut order = 1;
-        for resource in &source.resources {
-            let monitor_ids = self.resolved_ids(Kind::Monitor, &resource.monitor_source_id);
-            let Some(monitor_id) = monitor_ids.first() else {
-                notes.push(note_with(
-                    NoteCode::StatusPageMonitorLeftOut,
-                    [(
-                        "name",
-                        NoteValue::from(
-                            self.monitor_name(&resource.monitor_source_id)
-                                .unwrap_or_else(|| resource.display_name.clone()),
-                        ),
-                    )],
-                ));
-                continue;
+                name.trim().to_string()
+            })
+            .collect();
+        let rows = self
+            .read_list(GROUP, ("statusPageId", page_id), "name")
+            .await?;
+        let of_monitors = if rows.is_empty() {
+            HashMap::new()
+        } else {
+            self.read_groups_of_monitors(page_id).await?
+        };
+        let mut list = ListInOrder::new(rows, &names);
+        let mut groups = PageGroups {
+            ids: HashMap::new(),
+            is_whole: true,
+        };
+        for (index, group) in source.groups.iter().enumerate() {
+            let renamed = || {
+                parts
+                    .iter()
+                    .filter(|(part, _)| part.group_key.as_ref() == Some(&group.key))
+                    .find_map(|(_, monitor_id)| of_monitors.get(monitor_id))
             };
-            let mut part = self.base();
-            part.insert("statusPageId".into(), json!(page_id));
-            part.insert("monitorId".into(), json!(monitor_id));
-            let name: String = resource
-                .display_name
-                .chars()
-                .take(TOOL_IMPORT_MAX_NAME_LENGTH)
-                .collect();
-            part.insert("displayName".into(), json!(name));
-            part.insert("order".into(), json!(order));
-            order += 1;
-            part.insert("showCurrentStatus".into(), json!(true));
-            part.insert(
-                "showUptimePercent".into(),
-                json!(resource.show_uptime_percent),
-            );
-            part.insert(
-                "showStatusHistoryChart".into(),
-                json!(resource.show_status_history_chart),
-            );
-            if let Some(description) = resource
-                .display_description
-                .clone()
-                .filter(|text| !text.is_empty())
-            {
-                part.insert("displayDescription".into(), json!(description));
+            if let Some(id) = list.row_of(index).or_else(renamed) {
+                groups.ids.insert(group.key.clone(), id.clone());
+                continue;
             }
-            if let Some(group_id) = resource
-                .group_key
+            let is_wanted = wanted
                 .as_ref()
-                .and_then(|key| group_ids.get(key))
-            {
-                part.insert("statusPageGroupId".into(), json!(group_id));
+                .is_none_or(|wanted| wanted.contains(&group.key.as_str()));
+            if !is_wanted || !self.input.can_create_status_page_groups {
+                continue;
             }
-            if let Some(id) = self
-                .add_part(
-                    &mut notes,
-                    &resource.display_name,
-                    "StatusPageResource",
-                    part,
-                )
-                .await
-            {
-                resource_ids.insert(resource.key.clone(), id);
+            let order = self.make_room(GROUP, &mut list, index).await?;
+            let mut columns = self.base();
+            columns.insert("statusPageId".into(), json!(page_id));
+            columns.insert("name".into(), json!(names.get(index)));
+            columns.insert("order".into(), json!(order));
+            if let Some(description) = group.description.clone().filter(|text| !text.is_empty()) {
+                columns.insert("description".into(), json!(description));
+            }
+            match self.add_part(notes, &group.name, GROUP, columns).await {
+                Some(id) => {
+                    list.add(index, &id, order);
+                    groups.ids.insert(group.key.clone(), id);
+                }
+                None => groups.is_whole = false,
             }
         }
+        Ok(groups)
+    }
+
+    /// The group that each monitor of a page is in, by the monitor's id.
+    async fn read_groups_of_monitors(
+        &self,
+        page_id: &str,
+    ) -> Result<HashMap<String, String>, ApplyStop> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "monitorId"::text, "statusPageGroupId"::text FROM "StatusPageResource"
+                WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+                  AND "monitorId" IS NOT NULL AND "statusPageGroupId" IS NOT NULL"#,
+        )
+        .bind(uuid(page_id)?)
+        .fetch_all(self.input.pool)
+        .await
+        .map_err(|error| database_error(&error))?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Which part of a page is which of the tool's page, whichever import made
+    /// it: by the tool's key, the id of the part that shows the same monitor.
+    async fn know_parts_of_page(
+        &mut self,
+        source_id: &str,
+        page_id: &str,
+    ) -> Result<(), ApplyStop> {
+        if self.status_page_resource_ids.contains_key(source_id) {
+            return Ok(());
+        }
+        let of_page = ("statusPageId", page_id);
+        let rows = self
+            .read_list("StatusPageResource", of_page, "monitorId")
+            .await?;
+        // The first one, where an old page shows a monitor twice.
+        let ids: HashMap<String, String> = rows
+            .into_iter()
+            .rev()
+            .map(|row| (row.part, row.id))
+            .collect();
+        let page =
+            (self.input.snapshot.status_pages.iter()).find(|page| page.source_id == source_id);
+        let parts = page
+            .iter()
+            .flat_map(|page| &page.resources)
+            .filter_map(|part| {
+                let monitor_ids = self.resolved_ids(Kind::Monitor, &part.monitor_source_id);
+                let id = ids.get(monitor_ids.first()?)?;
+                Some((part.key.clone(), id.clone()))
+            })
+            .collect();
         self.status_page_resource_ids
-            .insert(source.source_id.clone(), resource_ids);
-        self.complete(&record).await?;
-        self.resolve(item.kind, &item.source_id, std::slice::from_ref(&page_id));
-        self.report(
-            item,
-            ToolImportOutcome::Created,
-            vec![page_id],
-            None,
-            None,
-            notes,
-        );
+            .insert(source_id.to_string(), parts);
         Ok(())
     }
 
@@ -492,6 +691,8 @@ impl ApplyRun<'_> {
         data.insert("isSubscribedToAllEventTypes".into(), json!(true));
         // The parts of the page they follow, when every one of them came over
         // on the page this import made; otherwise the whole page, and a note.
+        self.know_parts_of_page(&source.status_page_source_id, page_id)
+            .await?;
         let followed: Vec<String> = self
             .status_page_resource_ids
             .get(&source.status_page_source_id)
@@ -511,8 +712,9 @@ impl ApplyRun<'_> {
             );
         } else {
             data.insert("isSubscribedToAllResources".into(), json!(true));
-            if !source.resource_keys.is_empty() {
-                notes.push(note(NoteCode::SubscriberFollowsWholePage));
+            let follows_all = note(NoteCode::SubscriberFollowsWholePage);
+            if !source.resource_keys.is_empty() && !item.notes.contains(&follows_all) {
+                notes.push(follows_all);
             }
         }
         let (subscriber_id, _) = self
@@ -1020,6 +1222,14 @@ impl ApplyRun<'_> {
         }
         Ok(())
     }
+}
+
+/// The groups of a status page.
+struct PageGroups {
+    /// Their ids, by their key in the tool.
+    ids: HashMap<String, String>,
+    /// Whether each one that is to be there is.
+    is_whole: bool,
 }
 
 /// The levels of a policy, and the rules it has already.
