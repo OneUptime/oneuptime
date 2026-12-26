@@ -15,6 +15,11 @@ use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
+/// How often the server has an image that is written into an answer as a list of numbers: as the
+/// database gave it, as it was read from that, and as the text of the answer, where each byte takes
+/// up to four letters.
+const COPIES_AS_NUMBERS: usize = 6;
+
 struct MonitorStatusInfo {
     name: String,
     color: String,
@@ -1036,6 +1041,7 @@ impl PgPlatformStore {
             return Ok(images_by_id);
         }
         if include_image_files {
+            self.hold_files(&file_uuids, COPIES_AS_NUMBERS).await?;
             let file_rows = sqlx::query(
                 r#"SELECT "_id", "projectId", "name", "fileType", "file"
                    FROM "File"

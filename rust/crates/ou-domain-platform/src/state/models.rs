@@ -385,7 +385,8 @@ pub struct StatusPageRecord {
     pub show_scheduled_maintenance_events: bool,
     /// Embedded form IDs attached to the status page.
     pub embedded_form_ids: Vec<String>,
-    /// Its images (favicon, logo, dark-theme-logo, cover-image) by key.
+    /// Its images (favicon, logo, dark-theme-logo, cover-image) by key, for a store to keep. A page
+    /// that is read comes without them (`PlatformStore::images_of` reads them).
     pub assets: BTreeMap<String, Vec<u8>>,
     /// MIME content types for `assets` keyed by asset name (`"logo"`, `"favicon"`, etc.).
     #[serde(default)]

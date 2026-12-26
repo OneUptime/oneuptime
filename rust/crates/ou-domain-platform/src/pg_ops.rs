@@ -7,6 +7,7 @@ use crate::maintenance_calendar::{
     TeamMaintenanceCalendarEvent, MAINTENANCE_CALENDAR_MAX_EVENTS,
 };
 use crate::oncall_calendar_feed::{segments_from_materialized, ScheduleSegments, SegmentsFallback};
+use crate::pg_files::DASHBOARD_IMAGES;
 use crate::pg_store::{failed, id_of, id_text, ip_allowlist_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::public_dashboard::extract_stored_promql_queries;
 use crate::state::{
@@ -110,12 +111,6 @@ impl PgPlatformStore {
 // Dashboards & PromQL Widget Extraction (PublicDashboardPromQLPolicy)
 // ============================================================================
 
-const DASHBOARD_ASSET_COLUMNS: [(&str, &str); 3] = [
-    ("faviconFileId", "favicon"),
-    ("logoFileId", "logo"),
-    ("darkThemeLogoFileId", "dark-theme-logo"),
-];
-
 impl PgPlatformStore {
     pub(crate) async fn pg_find_dashboard(
         &self,
@@ -206,18 +201,16 @@ impl PgPlatformStore {
         };
 
         let mut named: Vec<(Uuid, &str)> = Vec::new();
-        for (column, key) in DASHBOARD_ASSET_COLUMNS {
+        for (column, key) in DASHBOARD_IMAGES {
             if let Some(fid) = row.try_get::<Option<Uuid>, _>(column).map_err(failed)? {
                 named.push((fid, key));
             }
         }
-        let mut assets = BTreeMap::new();
-        let mut asset_file_types = BTreeMap::new();
         let mut owned_ids: BTreeMap<&str, String> = BTreeMap::new();
         if !named.is_empty() {
             let file_ids: Vec<Uuid> = named.iter().map(|(fid, _)| *fid).collect();
-            let files = sqlx::query(
-                r#"SELECT "_id", "file", "fileType" FROM "File"
+            let owned: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "File"
                    WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
             .bind(&file_ids)
@@ -225,19 +218,8 @@ impl PgPlatformStore {
             .fetch_all(self.pool())
             .await
             .map_err(failed)?;
-            for file in &files {
-                let fid: Uuid = file.try_get("_id").map_err(failed)?;
-                let bytes: Vec<u8> = file.try_get("file").map_err(failed)?;
-                let file_type: String = file
-                    .try_get::<Option<String>, _>("fileType")
-                    .map_err(failed)?
-                    .unwrap_or_else(|| "image/png".to_string());
-                for (_, key) in named.iter().filter(|(named_id, _)| *named_id == fid) {
-                    assets.insert((*key).to_string(), bytes.clone());
-                    asset_file_types.insert((*key).to_string(), file_type.clone());
-                    owned_ids.insert(*key, fid.to_string());
-                }
-            }
+            named.retain(|(fid, _)| owned.contains(fid));
+            owned_ids.extend(named.iter().map(|(fid, key)| (*key, fid.to_string())));
         }
 
         let enabled_pw: bool = row.try_get("enableMasterPassword").map_err(failed)?;
@@ -289,8 +271,8 @@ impl PgPlatformStore {
             dark_theme_logo_file_id: owned_ids.remove("dark-theme-logo"),
             stored_promql_queries,
             view_config,
-            assets,
-            asset_file_types,
+            assets: BTreeMap::new(),
+            asset_file_types: BTreeMap::new(),
         }))
     }
 
