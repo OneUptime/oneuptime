@@ -7,11 +7,14 @@
 //! of it ends the same way. Every row goes through the record service as OneUptime itself, so
 //! what its removal by hand sets off happens here too: an on-call policy's feed says who was
 //! taken off it, their on-call time ends, and a colleague they covered for is on call again.
+//!
+//! What cannot be taken away at once goes with the job of [`LeftProject`], which does all of it
+//! again: a step that finds nothing left to do does nothing.
 
 use super::who_left::is_out;
 use super::*;
-use chrono::Duration;
-use ou_db_pg::{announce_update, DeleteBy};
+use chrono::{DateTime, Duration};
+use ou_db_pg::{announce_update, DeleteBy, StepFailure, StepsLeft};
 use ou_model_hooks::ScheduleRosterRefresherRelay;
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -406,30 +409,26 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
 /// rest.
 ///
 /// `rosters` works out who is on call in the schedules they were in, and tells whoever comes on
-/// call; while nothing has filled it, that is left to the job that tells such changes.
-/// `had_joined` is whether one of the memberships they had was accepted: somebody who never joined
-/// never had the links of the project's shared calendars, so those stay as they are.
+/// call; while nothing has filled it, that is left to the job that tells such changes. A step that
+/// fails is said to be `left`, unless it was refused.
 pub async fn leave_project(
     service: &PgService,
     rosters: &ScheduleRosterRefresherRelay,
-    user_id: &str,
-    project_id: &str,
-    had_joined: bool,
+    person: &LeftProject,
+    left: &StepsLeft,
 ) -> LeaveProjectReport {
     let mut report = LeaveProjectReport::default();
-    let (Some(pool), Ok(user_id), Ok(project_id)) = (
-        service.primary_pool(),
-        Uuid::parse_str(user_id.trim()),
-        Uuid::parse_str(project_id.trim()),
-    ) else {
+    let Some(pool) = service.primary_pool() else {
         return report;
     };
     let leaver = Leaver {
         service,
         pool,
-        user_id,
-        project_id,
-        had_joined,
+        user_id: person.user_id,
+        project_id: person.project_id,
+        had_joined: person.had_joined,
+        left_at: person.at,
+        left,
     };
     if !leaver.has_left().await {
         return report;
@@ -464,11 +463,13 @@ struct Leaver<'a> {
     user_id: Uuid,
     project_id: Uuid,
     had_joined: bool,
+    left_at: DateTime<Utc>,
+    left: &'a StepsLeft,
 }
 
 impl Leaver<'_> {
-    /// Whether they are still out of the project ([`is_out`]). When that cannot be read, they are
-    /// left as they are.
+    /// Whether they are still out of the project ([`is_out`]). When that cannot be read, the rest
+    /// is left.
     async fn has_left(&self) -> bool {
         let has_joined: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
             r#"SELECT bool_or("hasAcceptedInvitation") FROM "TeamMember"
@@ -481,7 +482,7 @@ impl Leaver<'_> {
         match has_joined {
             Ok(has_joined) => is_out(self.had_joined, has_joined),
             Err(err) => {
-                self.log_failure("could not read whether they are still a member", &err);
+                self.step_failed("could not read whether they are still a member", &err);
                 false
             }
         }
@@ -492,8 +493,14 @@ impl Leaver<'_> {
             project_id = %self.project_id,
             user_id = %self.user_id,
             error = %err,
-            "cleaning up after somebody who left a project: {what} (best-effort)"
+            "cleaning up after somebody who left a project: {what}"
         );
+    }
+
+    /// The same of a step that is left to do, unless what it asked for was refused.
+    fn step_failed(&self, what: &str, err: &impl StepFailure) {
+        self.log_failure(what, err);
+        self.left.leave_unless_refused(err);
     }
 
     /// Their rows of a table: `{ projectId, userId }`.
@@ -520,7 +527,7 @@ impl Leaver<'_> {
         match self.try_remove(table_name, query, props).await {
             Ok(removed) => removed,
             Err(err) => {
-                self.log_failure(&format!("could not remove their {table_name} rows"), &err);
+                self.step_failed(&format!("could not remove their {table_name} rows"), &err);
                 0
             }
         }
@@ -558,7 +565,7 @@ impl Leaver<'_> {
         let found = match found {
             Ok(found) => found,
             Err(err) => {
-                self.log_failure(&format!("could not read their {table_name} rows"), &err);
+                self.step_failed(&format!("could not read their {table_name} rows"), &err);
                 return 0;
             }
         };
@@ -603,7 +610,7 @@ impl Leaver<'_> {
                 match self.renew_shared_calendar_links(table_name).await {
                     Ok(renewed) => report.rotated_shared_feeds += renewed,
                     Err(err) => self
-                        .log_failure(&format!("could not renew the links of {table_name}"), &err),
+                        .step_failed(&format!("could not renew the links of {table_name}"), &err),
                 }
             }
         }
@@ -630,7 +637,7 @@ impl Leaver<'_> {
                 ended.len() as u64
             }
             Err(err) => {
-                self.log_failure("could not end their on-call time", &err);
+                self.step_failed("could not end their on-call time", &err);
                 0
             }
         }
@@ -654,7 +661,7 @@ impl Leaver<'_> {
         let places = match places {
             Ok(places) => places,
             Err(err) => {
-                self.log_failure("could not read which on-call schedules they are in", &err);
+                self.step_failed("could not read which on-call schedules they are in", &err);
                 return 0;
             }
         };
@@ -678,6 +685,7 @@ impl Leaver<'_> {
             .execute(self.pool)
             .await;
             if let Err(err) = renumbered {
+                // Who is left stays in their order, with a gap in its numbers.
                 self.log_failure(
                     "could not renumber who is left in an on-call schedule layer",
                     &err,
@@ -715,21 +723,7 @@ impl Leaver<'_> {
         mut schedules: BTreeSet<Uuid>,
         report: &mut LeaveProjectReport,
     ) {
-        let still_naming_them: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ("currentUserIdOnRoster" = $2 OR "nextUserIdOnRoster" = $2)"#,
-        )
-        .bind(self.project_id)
-        .bind(self.user_id)
-        .fetch_all(self.pool)
-        .await;
-        match still_naming_them {
-            Ok(found) => schedules.extend(found),
-            Err(err) => {
-                self.log_failure("could not read which on-call rosters name them", &err);
-            }
-        }
+        schedules.extend(self.rosters_naming_them().await);
         report.refreshed_schedule_ids = schedules.into_iter().collect();
         if report.refreshed_schedule_ids.is_empty() {
             return;
@@ -739,6 +733,10 @@ impl Leaver<'_> {
                 refresher
                     .refresh_schedule(self.project_id, *schedule, &[self.user_id])
                     .await;
+            }
+            // It answers nothing: one that names them still could not be worked out.
+            if !self.rosters_naming_them().await.is_empty() {
+                self.left.leave();
             }
             return;
         }
@@ -753,8 +751,25 @@ impl Leaver<'_> {
         .execute(self.pool)
         .await;
         if let Err(err) = marked {
-            self.log_failure("could not have on-call rosters worked out again", &err);
+            self.step_failed("could not have on-call rosters worked out again", &err);
         }
+    }
+
+    /// The schedules whose stored roster has them on call now or next.
+    async fn rosters_naming_them(&self) -> Vec<Uuid> {
+        let found: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ("currentUserIdOnRoster" = $2 OR "nextUserIdOnRoster" = $2)"#,
+        )
+        .bind(self.project_id)
+        .bind(self.user_id)
+        .fetch_all(self.pool)
+        .await;
+        found.unwrap_or_else(|err| {
+            self.step_failed("could not read which on-call rosters name them", &err);
+            Vec::new()
+        })
     }
 
     /// Turns their own on-call calendar off, so what subscribed to it empties itself; it is not
@@ -772,7 +787,7 @@ impl Leaver<'_> {
         match turned_off.await {
             Ok(turned_off) => turned_off > 0,
             Err(err) => {
-                self.log_failure("could not turn their on-call calendar off", &err);
+                self.step_failed("could not turn their on-call calendar off", &err);
                 false
             }
         }
@@ -780,8 +795,8 @@ impl Leaver<'_> {
 
     /// Gives the shared on-call calendars of `table_name` that ask for it a new link when a member
     /// leaves, who may have kept the old one (`rotateFeedsForMemberLeave`). The old link serves an
-    /// empty calendar for a while, so whoever still subscribes to it sees it end. Answers how many
-    /// were renewed.
+    /// empty calendar for a while, so whoever still subscribes to it sees it end. A link that is
+    /// newer than their leaving they never had, and it stays. Answers how many were renewed.
     async fn renew_shared_calendar_links(&self, table_name: &str) -> Result<u64, DbError> {
         let table = self.table(table_name)?;
         let query = Map::from_iter([
@@ -792,6 +807,7 @@ impl Leaver<'_> {
         let select = Map::from_iter([
             ("_id".to_string(), json!(true)),
             ("tokenHash".to_string(), json!(true)),
+            ("rotatedAt".to_string(), json!(true)),
         ]);
         let feeds = self
             .service
@@ -815,6 +831,15 @@ impl Leaver<'_> {
             else {
                 continue;
             };
+            let renewed_at = feed
+                .get("rotatedAt")
+                .and_then(Value::as_str)
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+            // A record's dates are read to the millisecond.
+            if renewed_at.is_some_and(|at| at.timestamp_millis() >= self.left_at.timestamp_millis())
+            {
+                continue;
+            }
             let (token, token_hash, token_hint) = mint_calendar_feed_token();
             let now = Utc::now();
             let replaced = feed
@@ -849,7 +874,7 @@ impl Leaver<'_> {
                         .await;
                 }
                 Err(err) => {
-                    self.log_failure(
+                    self.step_failed(
                         "could not renew the link of a shared on-call calendar",
                         &err,
                     );
@@ -891,7 +916,7 @@ impl Leaver<'_> {
     /// be open, and what names them stays.
     fn open_states(&self, read: Result<Vec<Uuid>, sqlx::Error>) -> Vec<Uuid> {
         read.unwrap_or_else(|err| {
-            self.log_failure("could not read which states count as open", &err);
+            self.step_failed("could not read which states count as open", &err);
             Vec::new()
         })
     }

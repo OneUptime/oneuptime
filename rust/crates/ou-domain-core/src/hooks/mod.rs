@@ -45,7 +45,7 @@ pub(super) use crate::monitors_parity::validate_monitor_steps_sync_fields;
 pub(super) use crate::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
-pub(super) use crate::project_defaults::{end_on_call_time_logs_for_team, leave_project};
+pub(super) use crate::project_defaults::end_on_call_time_logs_for_team;
 pub(super) use crate::saas_analytics::{
     register_product_analytics_hooks, AttributionRow, SaasAnalytics, SubscriptionStartedInput,
 };

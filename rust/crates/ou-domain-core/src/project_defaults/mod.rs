@@ -12,6 +12,7 @@
 //! them. [`seed_project_defaults`] adds to a project that is there the ones it has
 //! none of the name (or kind) of.
 
+mod after_leaving;
 mod async_guards;
 mod leave_project;
 mod security_case_ai_stamps;
@@ -20,6 +21,8 @@ mod settings_rules;
 mod tests;
 mod who_left;
 
+pub(crate) use after_leaving::register_executors;
+pub use after_leaving::LeftProject;
 pub use async_guards::*;
 pub use leave_project::*;
 pub use security_case_ai_stamps::*;
