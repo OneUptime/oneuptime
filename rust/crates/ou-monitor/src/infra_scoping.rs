@@ -7,11 +7,12 @@ use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use crate::platform_filter_labels::{openstack_labels, storage_array_labels, FilterLabel};
 use chrono::{DateTime, Utc};
-use ou_db_ch::{AggregationInterval, PercentileSamples};
+use ou_db_ch::{is_mutable_metric_name, AggregationInterval, PercentileSamples};
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
 use ou_telemetry::canonicalize_entity_value;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
@@ -24,6 +25,9 @@ pub const DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS: i64 = 60;
 pub const DEFAULT_LLM_LOOKBACK_SECONDS: i64 = 900;
 pub const DEFAULT_METRICS_LOOKBACK_SECONDS: i64 = 300;
 pub const MAX_LLM_LOOKBACK_SECONDS: i64 = 7 * 86_400;
+
+/// The table of all that is measured, but for what is corrected later ([`table_of_metric`]).
+const METRIC_ROWS: &str = "MetricItemV3";
 
 /// Maximum rows fetched per aggregated metric query, the newest ones.
 pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
@@ -1100,9 +1104,10 @@ pub(crate) fn distribution_metric_select(
     )
 }
 
-/// The clause that leaves, of the rows `where_clauses` take, those that say what each series said
-/// last in every time bucket. A row that `has_value` does not take says nothing.
+/// The clause that leaves, of the rows of `table` that `where_clauses` take, those that say what
+/// each series said last in every time bucket. A row that `has_value` does not take says nothing.
 pub(crate) fn latest_reading_clause(
+    table: &str,
     where_clauses: &[String],
     has_value: &str,
     group_by: &[String],
@@ -1116,21 +1121,67 @@ pub(crate) fn latest_reading_clause(
         .collect();
     format!(
         "({bucket}, time{series}) GLOBAL IN (\
-            SELECT {bucket} AS readIn, max(time){series} FROM MetricItemV3 \
+            SELECT {bucket} AS readIn, max(time){series} FROM {table} \
             WHERE {} AND {has_value} GROUP BY readIn{series}\
         )",
         where_clauses.join(" AND ")
     )
 }
 
-/// Scalar fallback SQL when running against minimal test `MetricItemV3` tables that
-/// lack histogram columns (`count`, `sum`, `bucketCounts`, `explicitBounds`).
+/// Where the rows of a metric are read.
+///
+/// What OneUptime measures of incidents, alerts and maintenance events is corrected and deleted
+/// after it was written, so it has a table of its own. Of each point the newest version counts,
+/// unless it is deleted, as in the explorer's chart (`MetricRollupRouter`).
+pub(crate) fn table_of_metric(project_id: Uuid, metric_name: &str) -> Cow<'static, str> {
+    if !is_mutable_metric_name(metric_name) {
+        return Cow::Borrowed(METRIC_ROWS);
+    }
+    Cow::Owned(format!(
+        "(SELECT * FROM (\
+            SELECT projectId, name, primaryEntityId, \
+                argMax(time, version) AS time, argMax(attributes, version) AS attributes, \
+                argMax(value, version) AS value, argMax(retentionDate, version) AS retentionDate, \
+                argMax(isDeleted, version) AS isDeleted \
+            FROM MutableMetricItem WHERE projectId = {} AND name = {} \
+            GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+        ) WHERE isDeleted = false AND retentionDate >= now())",
+        ch_quote(&project_id.to_string()),
+        ch_quote(metric_name),
+    ))
+}
+
+/// The statement of a table without the columns of histograms: that of [`table_of_metric`] for
+/// what OneUptime measures itself, and the small ones of tests.
 pub fn build_scalar_metric_sql(
+    table: &str,
     where_clauses: &[String],
     agg_type: Option<&str>,
     group_by: &[String],
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
+) -> String {
+    let data_points = scalar_metric_select(
+        table,
+        where_clauses,
+        agg_type,
+        group_by,
+        bucket_secs,
+        now,
+        false,
+    );
+    format!("{data_points} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}")
+}
+
+/// The data points [`build_scalar_metric_sql`] reads, as [`distribution_metric_select`] has them.
+pub(crate) fn scalar_metric_select(
+    table: &str,
+    where_clauses: &[String],
+    agg_type: Option<&str>,
+    group_by: &[String],
+    bucket_secs: Option<i64>,
+    now: DateTime<Utc>,
+    reads_kept_until: bool,
 ) -> String {
     let agg_norm = agg_type
         .map(|s| s.trim().to_ascii_lowercase())
@@ -1160,8 +1211,11 @@ pub fn build_scalar_metric_sql(
         select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
         group_cols.push(alias);
     }
+    if reads_kept_until {
+        select_cols.push(KEPT_UNTIL_SQL.to_string());
+    }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM {table} WHERE {} GROUP BY {}",
         select_cols.join(", "),
         all_where.join(" AND "),
         group_cols.join(", "),

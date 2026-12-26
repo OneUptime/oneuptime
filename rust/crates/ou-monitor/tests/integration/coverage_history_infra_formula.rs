@@ -438,6 +438,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         "sum", "min", "max", "count", "p50", "p75", "p90", "p95", "p99", "avg",
     ] {
         let sql = build_scalar_metric_sql(
+            "MetricItemV3",
             &["projectId = 'p'".to_string()],
             Some(agg),
             &["host".to_string()],
@@ -447,7 +448,8 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         assert!(sql.contains("MetricItemV3") && sql.contains("g_0"), "{agg}");
     }
     assert!(
-        build_scalar_metric_sql(&["1=1".to_string()], None, &[], None, now).contains("avg(value)")
+        build_scalar_metric_sql("MetricItemV3", &["1=1".to_string()], None, &[], None, now)
+            .contains("avg(value)")
     );
     assert!((convert_value_for_legend(1024.0, Some("KiB"), Some("MiB")) - 1.0).abs() < 1e-6);
     assert_eq!(convert_value_for_legend(5.0, None, Some("MiB")), 5.0);
