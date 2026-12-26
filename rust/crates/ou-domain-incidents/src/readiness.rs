@@ -8,10 +8,12 @@
 
 mod deliveries;
 pub mod digest;
+mod setup_reminder;
 
 pub(crate) use deliveries::{
     refused_by_recipient, SentPage, CANNOT_BE_REACHED, JUDGED_CHANNELS, PAGES_JUDGED,
 };
+pub(crate) use setup_reminder::SetupReminder;
 
 use crate::state::{
     DomainError, OnCallScheduleRecord, OnCallStore, ProjectReadinessSettings,
@@ -519,23 +521,39 @@ pub async fn of_member(
     user_id: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<PersonReadiness>, DomainError> {
-    let facts = store
-        .readiness_facts(project_id, &[user_id.to_string()])
-        .await?;
-    let Some(facts) = facts
+    let people = of_people(store, project_id, &[user_id.to_string()], now).await?;
+    Ok(people
         .into_iter()
-        .find(|facts| facts.standing == Standing::Member)
-    else {
-        return Ok(None);
-    };
+        .find(|(facts, _)| facts.standing == Standing::Member)
+        .map(|(_, person)| person))
+}
+
+/// The readiness of the people `user_ids`, on a policy or not, members or not, each beside what
+/// it was worked out from. Somebody without an account is left out.
+pub(crate) async fn of_people(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    user_ids: &[String],
+    now: DateTime<Utc>,
+) -> Result<Vec<(ReadinessFacts, PersonReadiness)>, DomainError> {
+    let people = store.readiness_facts(project_id, user_ids).await?;
+    if people.is_empty() {
+        return Ok(Vec::new());
+    }
     let policies = policy_ids(store, project_id).await?;
     let reached = whom_they_reach(store, project_id, &policies, now).await?;
     let settings = store.get_project_readiness_settings(project_id).await?;
-    let (reached_via, teams) = reached
-        .get(&facts.profile.user_id.to_lowercase())
-        .map(Reached::as_said)
-        .unwrap_or_default();
-    Ok(Some(assess(&facts, &settings, reached_via, teams)))
+    Ok(people
+        .into_iter()
+        .map(|facts| {
+            let (reached_via, teams) = reached
+                .get(&facts.profile.user_id.to_lowercase())
+                .map(Reached::as_said)
+                .unwrap_or_default();
+            let person = assess(&facts, &settings, reached_via, teams);
+            (facts, person)
+        })
+        .collect())
 }
 
 async fn policy_ids(store: &dyn OnCallStore, project_id: &str) -> Result<Vec<String>, DomainError> {

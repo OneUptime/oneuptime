@@ -12,6 +12,7 @@
 //! - `policy_runs/execute_pending.rs` (archived/deleted policies, record lifecycle states,
 //!   waiting runs, test-page timeout, direct-page completion, retry backoff).
 
+use crate::readiness_pg::without_a_method;
 use axum::http::StatusCode;
 use axum::routing::{any, post};
 use axum::{Json, Router};
@@ -1452,14 +1453,15 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
     assert!(mail_transport.sent.load(Ordering::SeqCst) >= 4);
     assert!(hits.load(Ordering::SeqCst) >= 5);
 
-    // Setup reminder: valid user succeeds; missing user errors!
+    // A setup reminder goes to the address of the person, and to none that is no address.
+    let project_id = seed.project_id.to_string();
+    let person = without_a_method(seed.user_id, "oncall@example.com");
     dispatcher
-        .dispatch_setup_reminder(&seed.project_id.to_string(), &seed.user_id.to_string())
+        .dispatch_setup_reminder(&project_id, &person)
         .await?;
-    assert!(dispatcher
-        .dispatch_setup_reminder(&seed.project_id.to_string(), &Uuid::new_v4().to_string())
-        .await
-        .is_err());
+    let nowhere = without_a_method(seed.user_id, "nowhere");
+    let refused = dispatcher.dispatch_setup_reminder(&project_id, &nowhere);
+    assert!(refused.await.is_err());
 
     Ok(())
 }
