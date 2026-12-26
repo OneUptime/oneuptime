@@ -10,6 +10,7 @@ use crate::heap_future::boxed;
 use crate::hooks::{
     id_query, DeleteBy, FailedStatement, HookContext, ModelHooks, OnDelete, OnUpdate, UpdateBy,
 };
+use crate::id_values::refuse_values_that_are_no_id;
 use crate::metadata::{find_column, list_order_spec};
 use crate::project_references::{self};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -300,6 +301,7 @@ impl PgService {
                 &update_by.data,
                 &update_by.props,
             )?;
+            refuse_values_that_are_no_id(table, &update_by.data, &[])?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
             boxed(|| self.check_moved_private_parent(table, &update_by, &pre_query.branches))
@@ -378,6 +380,7 @@ impl PgService {
             )?;
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
+            refuse_values_that_are_no_id(table, &update_by.data, &[])?;
             boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &checked.branches))
                 .await?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only

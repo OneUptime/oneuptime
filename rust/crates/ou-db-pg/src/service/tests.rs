@@ -3679,6 +3679,8 @@ async fn required_fields_validation_returns_400_naming_missing_column(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let exec = Arc::new(InMemoryPgExecutor::new());
     exec.set_enforce_required_fields(true);
+    let state = json!({ "_id": U1, "projectId": P1 });
+    exec.seed_row("IncidentState", row_of(state));
     let svc = PgService::new(exec, PgServiceConfig::default());
     let label = find_pg_table("Label").ok_or("Label")?;
     // Label requires projectId, name, color (slug is auto-generated).
@@ -3699,6 +3701,31 @@ async fn required_fields_validation_returns_400_naming_missing_column(
             assert!(msg.contains("Fill in Color"), "unexpected msg: {msg}");
         }
         other => return Err(format!("expected BadData, got {other:?}").into()),
+    }
+
+    // A field is told by its title, as the form shows it, and of several the form's first.
+    for (table, given, words) in [
+        (
+            "Incident",
+            json!({ "projectId": P1, "title": "Checkout is down", "currentIncidentStateId": U1 }),
+            "incidentSeverityId is required. Fill in Incident Severity ID, then try again.",
+        ),
+        (
+            "Incident",
+            json!({ "projectId": P1 }),
+            "title is required. Fill in Title, then try again.",
+        ),
+        (
+            "IncidentReminderRule",
+            json!({ "projectId": P1, "name": "Every hour" }),
+            "reminderIntervalInMinutes is required. Fill in Reminder Interval (Minutes), then try again.",
+        ),
+    ] {
+        let table = find_pg_table(table).ok_or(table)?;
+        let refused = svc
+            .create(table, row_of(given), &InteractionProps::root(), Vec::new())
+            .await;
+        assert_eq!(refused.err(), Some(DbError::BadData(words.to_owned())));
     }
 
     // Explicit null on a column with a SQL default is stripped rather than failing.
