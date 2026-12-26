@@ -20,7 +20,7 @@ use uuid::Uuid;
 const ENTRY_TYPE: &str = "SubscriberNotificationSent";
 const BLUE: &str = "#3b82f6";
 const RED: &str = "#ef4444";
-const YELLOW: &str = "#eab308";
+const YELLOW: &str = "#ffbf53";
 
 const NOT_SENT_FOR_THE_CREATION: &str =
     "📧 **No notification sent to subscribers** for the creation of ";
