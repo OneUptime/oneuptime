@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use ou_config::EnvSource;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -32,6 +32,12 @@ const OWN_SERVICE_HOST_SETTINGS: [&str; 9] = [
 ];
 /// The setting that names one by its URL (`OWN_SERVICE_URL_SETTINGS`).
 const OWN_SERVICE_URL_SETTING: &str = "TELEMETRY_WRITER_URL";
+/// What the server logs once when Twilio's requests alone go through `HTTP_PROXY`
+/// (`TWILIO_HTTP_PROXY_FALLBACK_MESSAGE`).
+const TWILIO_TAKES_HTTP_PROXY: &str = "Twilio's SMS and calls go through the outbound proxy set in HTTP_PROXY, because neither HTTPS_PROXY nor ALL_PROXY is set: Twilio's own client read HTTP_PROXY alone, so they keep going where they went. Every other HTTPS request of this server goes directly. To send them all through a proxy, set HTTPS_PROXY to it too.";
+/// The host a request is sent to whose own proxy cannot be used. No host has this name, and its
+/// lookup is answered with what is wrong with the setting ([`NoWayOut`]).
+const NO_WAY_OUT: &str = "outbound-proxy.invalid";
 
 /// Why a request that has to go through the outbound proxy cannot. The words name the settings
 /// and not what they hold: a proxy's URL may hold its password.
@@ -50,6 +56,8 @@ pub enum ProxySettingError {
 pub struct ProxyConfig {
     /// `HTTP_PROXY`: the proxy of `http:` requests.
     pub http_proxy: Option<String>,
+    /// Whether it is set in capitals too, the one spelling Twilio's own client read.
+    pub http_proxy_in_capitals: bool,
     /// `HTTPS_PROXY`: the proxy of `https:` requests.
     pub https_proxy: Option<String>,
     /// `ALL_PROXY`: the proxy of requests that have none of their own.
@@ -142,6 +150,8 @@ impl ProxyConfig {
         };
         Self {
             http_proxy: set("HTTP_PROXY"),
+            http_proxy_in_capitals: setting("HTTP_PROXY")
+                .is_some_and(|value| !value.trim().is_empty()),
             https_proxy: set("HTTPS_PROXY"),
             all_proxy: set("ALL_PROXY"),
             no_proxy: set("NO_PROXY")
@@ -157,6 +167,27 @@ impl ProxyConfig {
     /// The proxy a request to `url` goes through, or `None` for one that goes directly. A request
     /// whose proxy cannot be used must fail: it may not go around the proxy unseen.
     pub fn proxy_for(&self, url: &Url) -> Result<Option<Url>, ProxySettingError> {
+        self.proxy_over(url.scheme(), url)
+    }
+
+    /// The same for a request to Twilio (`TwilioHttpClient.getProxyFor`). Twilio's own client read
+    /// `HTTP_PROXY` alone, so where neither `HTTPS_PROXY` nor `ALL_PROXY` is set, texts and calls
+    /// take that one still, unless `NO_PROXY` names Twilio. The log says so once.
+    pub fn proxy_for_twilio(&self, url: &Url) -> Result<Option<Url>, ProxySettingError> {
+        let proxy = self.proxy_for(url)?;
+        if proxy.is_some() || url.scheme() != "https" || !self.http_proxy_in_capitals {
+            return Ok(proxy);
+        }
+        let proxy = self.proxy_over("http", url)?;
+        if proxy.is_some() {
+            static SAID: Once = Once::new();
+            SAID.call_once(|| tracing::warn!("{TWILIO_TAKES_HTTP_PROXY}"));
+        }
+        Ok(proxy)
+    }
+
+    /// The proxy a request over `scheme` takes to the host and port of `url`.
+    fn proxy_over(&self, scheme: &str, url: &Url) -> Result<Option<Url>, ProxySettingError> {
         let host = bare_host(url.host_str().unwrap_or_default());
         let port = url.port_or_known_default().unwrap_or_default();
         if self.own_services.include(host)
@@ -164,14 +195,14 @@ impl ProxyConfig {
         {
             return Ok(None);
         }
-        let Some(proxy) = self.proxy_of(url.scheme())? else {
+        let Some(proxy) = self.proxy_of(scheme)? else {
             return Ok(None);
         };
         // A proxy on another machine that is asked for `localhost` reaches its own.
         if is_this_machine(host) && !is_this_machine(proxy.host_str().unwrap_or_default()) {
             return Ok(None);
         }
-        if !matches!(proxy.scheme(), "http" | "https") {
+        if !is_http(&proxy) {
             return Err(ProxySettingError::NotHttp);
         }
         Ok(Some(proxy))
@@ -195,6 +226,55 @@ impl ProxyConfig {
         };
         proxy.map(Some).map_err(|_| ProxySettingError::NotAUrl)
     }
+
+    /// What is wrong with a proxy that is set, if any of them cannot be used.
+    fn problem(&self) -> Option<ProxySettingError> {
+        ["https", "http"]
+            .iter()
+            .find_map(|scheme| match self.proxy_of(scheme) {
+                Ok(Some(proxy)) if !is_http(&proxy) => Some(ProxySettingError::NotHttp),
+                Ok(_) => None,
+                Err(problem) => Some(problem),
+            })
+    }
+
+    /// `builder`, its client sending each request where `way` says, asked for every connection.
+    fn lead(self, builder: ClientBuilder, way: Way) -> ClientBuilder {
+        let set = [&self.http_proxy, &self.https_proxy, &self.all_proxy];
+        if set.iter().all(|proxy| proxy.is_none()) {
+            return builder;
+        }
+        let problem = self.problem();
+        let builder = builder.proxy(Proxy::custom(move |url| match way(&self, url) {
+            Ok(proxy) => proxy.map(String::from),
+            Err(_) => Some(format!("http://{NO_WAY_OUT}")),
+        }));
+        match problem {
+            Some(problem) => builder.dns_resolver(Arc::new(NoWayOut(problem))),
+            None => builder,
+        }
+    }
+}
+
+/// Which proxy of the settings a request takes: [`ProxyConfig::proxy_for`] or Twilio's.
+type Way = fn(&ProxyConfig, &Url) -> Result<Option<Url>, ProxySettingError>;
+
+/// `builder`, its client sending each request through the outbound proxy this process's settings
+/// name for it, or directly ([`ProxyConfig::proxy_for`]). reqwest is not left to read the settings
+/// itself: a blank `HTTPS_PROXY`, which `docker-compose.yml` hands every container, hides an
+/// `https_proxy` from it, and it knows neither OneUptime's own services nor every form of
+/// `NO_PROXY`. A client that must go directly says `.no_proxy()` after this.
+pub fn through_the_outbound_proxy(builder: ClientBuilder) -> ClientBuilder {
+    ProxyConfig::of_process().lead(builder, ProxyConfig::proxy_for)
+}
+
+/// `builder`, a client's for Twilio, going by [`ProxyConfig::proxy_for_twilio`].
+pub fn through_twilios_proxy(builder: ClientBuilder) -> ClientBuilder {
+    ProxyConfig::of_process().lead(builder, ProxyConfig::proxy_for_twilio)
+}
+
+fn is_http(proxy: &Url) -> bool {
+    matches!(proxy.scheme(), "http" | "https")
 }
 
 /// `builder`, its client going through `proxy` and nowhere else.
@@ -214,7 +294,7 @@ pub(crate) fn client_without_a_way_out(
     // Whatever a request's URL holds, a name is looked up, which gives the words.
     builder
         .no_proxy()
-        .proxy(Proxy::custom(|_| Some("http://outbound-proxy.invalid")))
+        .proxy(Proxy::custom(|_| Some(format!("http://{NO_WAY_OUT}"))))
         .dns_resolver(Arc::new(NoWayOut(problem)))
 }
 
@@ -246,14 +326,22 @@ impl Resolve for ProxyNames {
     }
 }
 
-/// Answers every name with why the outbound proxy cannot be used.
+/// Answers the name [`NO_WAY_OUT`] with why the outbound proxy cannot be used, and looks every
+/// other one up: what `NO_PROXY` names is still reached.
 #[derive(Debug)]
 struct NoWayOut(ProxySettingError);
 
 impl Resolve for NoWayOut {
-    fn resolve(&self, _name: Name) -> Resolving {
+    fn resolve(&self, name: Name) -> Resolving {
         let problem = self.0;
-        Box::pin(async move { Err(problem.into()) })
+        Box::pin(async move {
+            if name.as_str() == NO_WAY_OUT {
+                return Err(problem.into());
+            }
+            let found: Vec<SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
     }
 }
 

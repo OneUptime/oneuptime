@@ -128,12 +128,35 @@ pub fn is_behind_a_proxy() -> bool {
 ///
 /// `no_proxy` is the child's `NO_PROXY`.
 pub async fn run_behind_a_proxy(test: &str, no_proxy: &str) -> Result<Vec<String>, TestError> {
+    let settings = [
+        ("HTTPS_PROXY", THE_PROXY),
+        ("HTTP_PROXY", THE_PROXY),
+        ("NO_PROXY", no_proxy),
+    ];
+    let (asked, _) = run_behind_a_proxy_set_as(test, &settings).await?;
+    Ok(asked)
+}
+
+/// Stands for the proxy's address in the settings of [`run_behind_a_proxy_set_as`].
+pub const THE_PROXY: &str = "the proxy";
+
+/// The same with `settings` as the child's, which name the proxy as [`THE_PROXY`]. What the child
+/// printed comes back too.
+pub async fn run_behind_a_proxy_set_as(
+    test: &str,
+    settings: &[(&'static str, &str)],
+) -> Result<(Vec<String>, String), TestError> {
     let proxy = TcpListener::bind("127.0.0.1:0").await?;
     // `localhost` is a name to look up that needs no DNS server.
-    let address = OsString::from(format!(
+    let address = format!(
         "http://us%40er:p%40ss%3Aword@localhost:{}",
         proxy.local_addr()?.port()
-    ));
+    );
+    let mut set: Vec<(&str, OsString)> = vec![(BEHIND_A_PROXY, "yes".into())];
+    for (name, value) in settings {
+        let is_the_proxy = *value == THE_PROXY;
+        set.push((name, if is_the_proxy { &address } else { *value }.into()));
+    }
     let asked = Arc::new(Mutex::new(Vec::new()));
     let heard = Arc::clone(&asked);
     let serving = tokio::spawn(async move {
@@ -141,27 +164,21 @@ pub async fn run_behind_a_proxy(test: &str, no_proxy: &str) -> Result<Vec<String
             let _ = answer_as_a_proxy(&mut connection, &heard).await;
         }
     });
-    let ran = run_again(
-        test,
-        &[
-            (BEHIND_A_PROXY, "yes".into()),
-            ("HTTPS_PROXY", address.clone()),
-            ("HTTP_PROXY", address),
-            ("NO_PROXY", no_proxy.into()),
-        ],
-        &[
-            "https_proxy",
-            "http_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-            "no_proxy",
-        ],
-    )
-    .await;
+    let unset = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+    let ran = run_again(test, &set, &unset).await;
     serving.abort();
-    ran?;
+    let printed = ran?;
     let asked = std::mem::take(&mut *asked.lock());
-    Ok(asked)
+    Ok((asked, printed))
 }
 
 /// Reads the one request of a connection to the proxy, keeps what it asks for in `asked`, and

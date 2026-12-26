@@ -7,7 +7,7 @@ use crate::client::causes;
 use crate::metrics::MeasuredRequestExt;
 use crate::proxy::{ProxyConfig, ProxyNames, ProxySettingError};
 use crate::ssrf::{SsrfError, SsrfPolicy};
-use crate::tls::trusting_process_roots;
+use crate::tls::with_process_roots;
 use bytes::Bytes;
 use http::{HeaderMap, Method};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -121,7 +121,7 @@ impl GuardedClient {
         let direct_resolver = GuardedResolver {
             policy: policy.clone(),
         };
-        let direct_client = trusting_process_roots(Client::builder())
+        let direct_client = with_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .no_proxy()
             .read_timeout(idle)
@@ -134,7 +134,7 @@ impl GuardedClient {
         let named = ["http", "https"].map(|scheme| proxies.proxy_of(scheme).ok().flatten());
         let proxy_resolver = ProxyNames::of(named.iter().flatten());
         let routes = proxies.clone();
-        let proxy_client = trusting_process_roots(Client::builder())
+        let proxy_client = with_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .read_timeout(idle)
             .connect_timeout(idle)
