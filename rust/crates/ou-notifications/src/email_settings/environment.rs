@@ -487,6 +487,15 @@ fn written<'a>(environment: &'a BTreeMap<String, String>, variable: &str) -> &'a
         .map_or("", |written| written.trim_matches(is_js_space))
 }
 
+/// [`read_server_email_environment`] of the variables `env` has.
+pub(crate) fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
+    let variables: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+        .iter()
+        .filter_map(|&name| Some((name.to_owned(), env.get(name)?.to_owned())))
+        .collect();
+    read_server_email_environment(&variables)
+}
+
 /// The settings the `GLOBAL_EMAIL_` variables in `environment` describe, and what is
 /// wrong with them (`ServerEmailEnvironment.read`): a variable is set when it holds
 /// more than white space.

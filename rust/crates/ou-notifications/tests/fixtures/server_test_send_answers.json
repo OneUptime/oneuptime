@@ -4,21 +4,33 @@
     "result": "not-set-up",
     "to": "ada@example.com",
     "sentThrough": null,
-    "message": "Nothing is set up for email."
+    "message": "Nothing is set up under Settings > Emails yet.",
+    "messageWords": {
+      "template": "Nothing is set up under Settings > Emails yet.",
+      "values": {}
+    }
   },
   "sms, not set up": {
     "channel": "sms",
     "result": "not-set-up",
     "to": "+14155550100",
     "sentThrough": "Twilio",
-    "message": "Nothing is set up for SMS."
+    "message": "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+    "messageWords": {
+      "template": "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+      "values": {}
+    }
   },
   "call, not set up": {
     "channel": "call",
     "result": "not-set-up",
     "to": "+14155550100",
     "sentThrough": "Twilio",
-    "message": "Nothing is set up for phone calls."
+    "message": "No Twilio account or call gateway is set up under Settings > Call and SMS.",
+    "messageWords": {
+      "template": "No Twilio account or call gateway is set up under Settings > Call and SMS.",
+      "values": {}
+    }
   },
   "push, not set up": {
     "channel": "push",
@@ -117,7 +129,11 @@
     "result": "not-set-up",
     "to": "",
     "sentThrough": null,
-    "message": "Push notifications are turned off under Settings > Push Notifications."
+    "message": "Push notifications are turned off under Settings > Push Notifications.",
+    "messageWords": {
+      "template": "Push notifications are turned off under Settings > Push Notifications.",
+      "values": {}
+    }
   },
   "push, no keys for a browser": {
     "channel": "push",

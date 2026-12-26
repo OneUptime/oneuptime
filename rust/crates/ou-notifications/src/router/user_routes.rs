@@ -14,6 +14,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_auth::set_up_problems::{EMAIL_NOT_SET_UP, PUSH_TURNED_OFF};
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_wire::ExceptionCode;
@@ -78,9 +79,7 @@ const SERVER_TEST_CALL_TEXT: &str =
 const SERVER_TEST_PUSH_TITLE: &str = "Test push from OneUptime";
 const SERVER_TEST_PUSH_TEXT: &str =
     "This is a test push from your OneUptime server. Push notifications from this server reach this device.";
-// The Admin Dashboard says these three in every language (`SERVER_TEST_PUSH_REASONS`).
-const SERVER_TEST_PUSH_TURNED_OFF: &str =
-    "Push notifications are turned off under Settings > Push Notifications.";
+// The Admin Dashboard says these two in every language (`SERVER_TEST_PUSH_REASONS`).
 const SERVER_TEST_PUSH_NO_DEVICES: &str = "You have no phone or browser registered for push notifications. Register one under User Settings > Notification Methods in the Dashboard.";
 const SERVER_TEST_PUSH_NO_VAPID_KEYS: &str = "Your browsers cannot get a push from this server: it has no VAPID keys. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or register a phone with the OneUptime On-Call app.";
 
@@ -487,7 +486,7 @@ async fn send_server_test_email(
         });
     }
 
-    server_test_answer(&answer.not_set_up("Nothing is set up for email."))
+    server_test_answer(&answer.not_set_up(EMAIL_NOT_SET_UP))
 }
 
 /// `POST /server-test/sms` — master admin test SMS through server Twilio settings.
@@ -725,7 +724,7 @@ async fn send_server_test_push(
     };
     if let Some(pool) = store.pg_pool() {
         if is_push_turned_off(pool).await? {
-            return Ok(answer.not_set_up(SERVER_TEST_PUSH_TURNED_OFF));
+            return Ok(answer.not_set_up(PUSH_TURNED_OFF));
         }
     }
     let mut devices = store.list_user_push_devices(admin_id).await?;

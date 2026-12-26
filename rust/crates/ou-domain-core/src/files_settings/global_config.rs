@@ -1,3 +1,6 @@
+use ou_auth::set_up_problems::{
+    set_up_problem_words, CALL_NOT_SET_UP, EMAIL_NOT_SET_UP, PUSH_TURNED_OFF, SMS_NOT_SET_UP,
+};
 use ou_notifications::sending_entry::recipient_refusals;
 
 use super::*;
@@ -110,10 +113,10 @@ pub(super) fn build_server_channel_status(
         (
             "not-set-up",
             set_up_problem.or(match channel {
-                "email" => Some("Nothing is set up for email."),
-                "sms" => Some("Nothing is set up for SMS."),
-                "call" => Some("Nothing is set up for phone calls."),
-                "push" => Some("Push notifications are turned off on this server."),
+                "email" => Some(EMAIL_NOT_SET_UP),
+                "sms" => Some(SMS_NOT_SET_UP),
+                "call" => Some(CALL_NOT_SET_UP),
+                "push" => Some(PUSH_TURNED_OFF),
                 _ => Some("Not set up."),
             }),
         )
@@ -139,6 +142,10 @@ pub(super) fn build_server_channel_status(
         json!(failure.last_failure.filter(|_| is_failing)),
     );
     status.insert("setUpProblem".to_string(), json!(problem));
+    // For a page to say it in its reader's language.
+    if let Some(words) = problem.and_then(set_up_problem_words) {
+        status.insert("setUpProblemWords".to_string(), words);
+    }
     if is_failing && failure.is_undelivered {
         status.insert("isUndelivered".to_string(), json!(true));
     }
@@ -192,8 +199,7 @@ pub(crate) fn server_channel_statuses(cfg: &GlobalConfigState) -> ServerChannelS
         push: build_server_channel_status(
             "push",
             !cfg.disable_push_notifications,
-            cfg.disable_push_notifications
-                .then_some("Push notifications are turned off on this server."),
+            cfg.disable_push_notifications.then_some(PUSH_TURNED_OFF),
             health,
         ),
     }

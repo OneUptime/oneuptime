@@ -149,7 +149,8 @@ impl PgIdentityStore {
                    "smtpPort" = NULL, "smtpUsername" = NULL, "smtpPassword" = NULL,
                    "smtpFromEmail" = NULL, "smtpFromName" = NULL, "smtpTransportType" = 'SMTP',
                    "smtpAuthType" = 'Username and Password', "smtpClientId" = NULL,
-                   "smtpClientSecret" = NULL, "smtpTokenUrl" = NULL, "sendgridApiKey" = NULL,
+                   "smtpClientSecret" = NULL, "smtpTokenUrl" = NULL, "smtpScope" = NULL,
+                   "sendgridApiKey" = NULL,
                    "sendgridFromEmail" = NULL, "sendgridFromName" = NULL,
                    "amazonSesAuthenticationType" = NULL, "amazonSesAccessKeyId" = NULL,
                    "amazonSesSecretAccessKey" = NULL, "amazonSesRegion" = NULL,
@@ -173,10 +174,10 @@ impl PgIdentityStore {
                "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
                "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
                "postmarkServerToken", "postmarkFromEmail",
-               "resendApiKey", "resendFromEmail", "serverSendingHealth",
+               "resendApiKey", "resendFromEmail", "serverSendingHealth", "smtpScope",
                "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-               $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, 1,
+               $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, 1,
                now(), now())
                ON CONFLICT ("_id") DO UPDATE SET
                "emailServerType" = EXCLUDED."emailServerType",
@@ -206,7 +207,8 @@ impl PgIdentityStore {
                "postmarkFromEmail" = EXCLUDED."postmarkFromEmail",
                "resendApiKey" = EXCLUDED."resendApiKey",
                "resendFromEmail" = EXCLUDED."resendFromEmail",
-               "serverSendingHealth" = EXCLUDED."serverSendingHealth""#,
+               "serverSendingHealth" = EXCLUDED."serverSendingHealth",
+               "smtpScope" = EXCLUDED."smtpScope""#,
         )
         .bind(Uuid::nil())
         .bind(&cfg.email_server_type)
@@ -241,6 +243,7 @@ impl PgIdentityStore {
         .bind(&cfg.resend_api_key)
         .bind(&cfg.resend_from_email)
         .bind(&cfg.server_sending_health)
+        .bind(&cfg.smtp_scope)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
