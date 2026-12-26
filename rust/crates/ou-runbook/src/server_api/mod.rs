@@ -200,8 +200,6 @@ pub struct RegisteredRunner {
     pub connection_status: RunnerConnectionStatus,
     /// Last heartbeat timestamp.
     pub last_alive: Option<DateTime<Utc>>,
-    /// Bounded diagnostic log lines uploaded by Global Runners.
-    pub diagnostic_log_lines: Vec<String>,
 }
 
 impl std::fmt::Debug for RegisteredRunner {
@@ -218,10 +216,6 @@ impl std::fmt::Debug for RegisteredRunner {
             .field("takes_code_fixes", &self.takes_code_fixes)
             .field("connection_status", &self.connection_status)
             .field("last_alive", &self.last_alive)
-            .field(
-                "diagnostic_log_line_count",
-                &self.diagnostic_log_lines.len(),
-            )
             .finish_non_exhaustive()
     }
 }

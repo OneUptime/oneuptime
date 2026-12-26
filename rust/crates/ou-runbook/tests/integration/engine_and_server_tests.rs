@@ -533,7 +533,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
-        diagnostic_log_lines: Vec::new(),
     });
     let app = build_router(state.clone());
 
@@ -968,7 +967,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         takes_code_fixes: Some(true),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: None,
-        diagnostic_log_lines: Vec::new(),
     });
 
     // Project Runner with MCP server config
@@ -990,7 +988,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: None,
-        diagnostic_log_lines: Vec::new(),
     });
     let mcp_id = Uuid::new_v4();
     state.upsert_external_mcp_server(ExternalMcpServerConfig {
@@ -1613,7 +1610,6 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
-        diagnostic_log_lines: Vec::new(),
     });
     state.upsert_runner(RegisteredRunner {
         id: global_id,
@@ -1632,7 +1628,6 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         takes_code_fixes: Some(true),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
-        diagnostic_log_lines: Vec::new(),
     });
 
     // 1. Continue-on-error across HttpRequest (500), AI (empty prompt), and failed RunnerJob;
