@@ -402,7 +402,11 @@ pub(super) async fn post_owner_rule_preview(
     let pool = state.incidents_store.pg_pool().ok_or_else(|| {
         DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
     })?;
-    let answer = build_owner_rule_preview(pool, event, project_uuid, &props, &draft).await?;
+    let service = pg_service_for_request(&state).ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let answer =
+        build_owner_rule_preview(&service, pool, event, project_uuid, &props, &draft).await?;
     Ok(json_never_kept(&answer))
 }
 
