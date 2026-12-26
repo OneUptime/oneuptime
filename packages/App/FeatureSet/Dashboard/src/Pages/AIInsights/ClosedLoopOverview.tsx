@@ -12,12 +12,12 @@ import ProjectAiNotice from "../../Components/AISettings/ProjectAiNotice";
 import { ProjectAiNoticeContext } from "../../Components/AISettings/ProjectAiSettingsCopy";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { AutonomyTrustLevel } from "Common/Types/AI/AutonomyTrustLevel";
 import {
   CLOSED_LOOP_OVERVIEW_AUTONOMY_PATH,
   CLOSED_LOOP_OVERVIEW_SUMMARY_PATH,
   ClosedLoopAutonomyAdjustmentResponse,
   ClosedLoopAutonomyLaneSummary,
+  ClosedLoopAutonomyLevel,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
   parseClosedLoopAutonomyAdjustmentResponse,
@@ -148,11 +148,11 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
 
   const handleAdjustAutonomy: (
     lane: ClosedLoopAutonomyLaneSummary,
-    targetLevel: AutonomyTrustLevel,
+    targetLevel: ClosedLoopAutonomyLevel,
   ) => void = useCallback(
     (
       lane: ClosedLoopAutonomyLaneSummary,
-      targetLevel: AutonomyTrustLevel,
+      targetLevel: ClosedLoopAutonomyLevel,
     ): void => {
       setUpdatingLaneTaskType(lane.taskType);
       setActionError(null);
@@ -200,11 +200,6 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
                       : existing;
                   },
                 ),
-                advancedSettings: {
-                  ...current.advancedSettings,
-                  projectAutoMergeOptIn: updated.projectAutoMergeOptIn,
-                  optedInTaskTypes: updated.optedInTaskTypes,
-                },
               };
             },
           );
