@@ -1,0 +1,435 @@
+//! A record that a grouping rule puts in an open episode may make it more severe, and the episode's
+//! title or description may say how many it holds. Where a policy of the episode waits for working
+//! hours, and a rule pages right away for what the episode is now, it pages at once (#18124).
+
+use crate::failed_reads_pg::outside_working_hours;
+use crate::failed_starts_pg::run_sql;
+use crate::on_call_world::{
+    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, DAN, PROJECT,
+};
+use crate::quiet_alerts_pg::worker;
+use axum::http::{Method, StatusCode};
+use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
+use ou_workers::queues::QueueName;
+use ou_workers::PgQueueBackend;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::sleep;
+use uuid::Uuid;
+
+/// What a rule groups into episodes.
+const GROUPED: [Kind; 2] = [Kind::Incident, Kind::Alert];
+
+/// The policy pages for an episode of low severity once working hours begin, in two hours.
+async fn waits_for_working_hours(w: &OnCallWorld, episodes: Kind, policy: Uuid) -> TestResult {
+    let rule = w
+        .on_call_rule(episodes, "Low", "Working Hours", Severity::Low, &[policy])
+        .await?;
+    outside_working_hours(w, episodes, rule).await
+}
+
+/// The same policy pages right away for a critical one.
+async fn pages_critical_ones(w: &OnCallWorld, episodes: Kind, policy: Uuid) -> TestResult {
+    w.on_call_rule(
+        episodes,
+        "Critical",
+        "Right Away",
+        Severity::Critical,
+        &[policy],
+    )
+    .await?;
+    Ok(())
+}
+
+/// A rule that puts everything into one episode, with what else it says.
+async fn grouping_rule(w: &OnCallWorld, kind: Kind, more: Value) -> TestResult<Uuid> {
+    let mut rule = json!({
+        "projectId": PROJECT,
+        "name": "All together",
+        "priority": 1,
+        "isEnabled": true,
+    });
+    for (column, value) in more.as_object().into_iter().flatten() {
+        rule[column] = value.clone();
+    }
+    w.create_row(&format!("{}GroupingRule", kind.table()), rule)
+        .await
+}
+
+/// The episode the record is in.
+async fn episode_of(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Uuid> {
+    let (members, record_column) = kind.membership();
+    let (_, episode_column, _) = kind.episode().state_timeline();
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{episode_column}" FROM "{members}"
+           WHERE "{record_column}" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(record)
+    .fetch_one(&w.pool)
+    .await?)
+}
+
+/// Opens a record that pages nobody itself, and answers the episode it is in.
+async fn one_more(w: &OnCallWorld, kind: Kind, severity: Severity) -> TestResult<Uuid> {
+    let record = w.open(kind, severity, &[]).await?;
+    w.settle().await;
+    episode_of(w, kind, record).await
+}
+
+/// The episode's one run waits, and nobody was paged.
+async fn assert_it_waits(w: &OnCallWorld, episodes: Kind, episode: Uuid) -> TestResult {
+    let runs = w.runs(episodes, episode).await?;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].status, "Waiting", "{runs:?}");
+    assert!(w.people_notified(episodes, episode).await?.is_empty());
+    Ok(())
+}
+
+/// The severities that the episode's feed says it was given.
+async fn severities_told(
+    w: &OnCallWorld,
+    episodes: Kind,
+    episode: Uuid,
+) -> TestResult<Vec<String>> {
+    let table = episodes.table();
+    let key = format!("{}{}", table[..1].to_lowercase(), &table[1..]);
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "feedInfoInMarkdown" FROM "{table}Feed"
+           WHERE "{key}Id" = $1 AND "{key}FeedEventType" = 'SeverityChanged'
+           ORDER BY "postedAt", "createdAt""#
+    )))
+    .bind(episode)
+    .fetch_all(&w.pool)
+    .await?)
+}
+
+const NOW_CRITICAL: &str = "Episode severity changed to **Critical**";
+
+/// The episode's severity.
+async fn severity_of(w: &OnCallWorld, episodes: Kind, episode: Uuid) -> TestResult<Uuid> {
+    let (table, column) = (episodes.table(), episodes.severity_column());
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{column}" FROM "{table}" WHERE "_id" = $1"#
+    )))
+    .bind(episode)
+    .fetch_one(&w.pool)
+    .await?)
+}
+
+/// Has another server's worker run the follow-up jobs that wait.
+async fn run_jobs(w: &OnCallWorld) -> TestResult {
+    run_sql(
+        w,
+        r#"UPDATE "ou_jobs" SET "available_at" = now() WHERE "status" = 'queued'"#,
+    )
+    .await?;
+    let run_starter = RunStarterRelay::default();
+    run_starter.fill(Arc::clone(&w.starter));
+    let queue = Arc::new(PgQueueBackend::new(w.pool.clone()));
+    let worker = worker(&w.pool, &w.service, queue, run_starter).await?;
+    while worker
+        .process_next_job(QueueName::RecordCreatedFollowUp)
+        .await
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {}
+    w.settle().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_more_severe_record_starts_the_pages_of_its_episode_that_wait_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    for kind in GROUPED {
+        let episodes = kind.episode();
+        waits_for_working_hours(&w, episodes, policy).await?;
+        pages_critical_ones(&w, episodes, policy).await?;
+        grouping_rule(&w, kind, json!({})).await?;
+        let episode = one_more(&w, kind, Severity::Low).await?;
+        assert_eq!(one_more(&w, kind, Severity::Low).await?, episode);
+        w.run_job(0).await?;
+        assert_it_waits(&w, episodes, episode).await?;
+        assert!(severities_told(&w, episodes, episode).await?.is_empty());
+
+        assert_eq!(one_more(&w, kind, Severity::Critical).await?, episode);
+        let paged = w.wait_for_people(episodes, episode, 1).await?;
+        assert_eq!(paged, ["Ada"], "{kind:?}");
+        // One that is less severe leaves it as it is.
+        assert_eq!(one_more(&w, kind, Severity::Low).await?, episode);
+        assert_eq!(
+            severity_of(&w, episodes, episode).await?,
+            episodes.severity(Severity::Critical)
+        );
+        assert_eq!(
+            severities_told(&w, episodes, episode).await?,
+            [NOW_CRITICAL],
+            "{kind:?}"
+        );
+        assert_eq!(w.people_notified(episodes, episode).await?, ["Ada"]);
+        assert_eq!(w.runs(episodes, episode).await?.len(), 1, "{kind:?}");
+    }
+    Ok(())
+}
+
+/// The episode was over, and is opened again for a record that is more severe than the ones in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_opened_again_for_a_more_severe_record_pages_right_away_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    for kind in GROUPED {
+        let episodes = kind.episode();
+        waits_for_working_hours(&w, episodes, policy).await?;
+        pages_critical_ones(&w, episodes, policy).await?;
+        let reopens = json!({ "enableReopenWindow": true, "reopenWindowMinutes": 30 });
+        grouping_rule(&w, kind, reopens).await?;
+        let episode = one_more(&w, kind, Severity::Low).await?;
+        assert_it_waits(&w, episodes, episode).await?;
+        w.move_to(episodes, episode, State::Resolved, &signed_in(DAN))
+            .await?;
+        w.settle().await;
+
+        assert_eq!(one_more(&w, kind, Severity::Critical).await?, episode);
+        let paged = w.wait_for_people(episodes, episode, 1).await?;
+        assert_eq!(paged, ["Ada"], "{kind:?}");
+        let runs = w.runs(episodes, episode).await?;
+        let stand: Vec<&str> = runs.iter().map(|run| run.status.as_str()).collect();
+        assert_eq!(stand, ["Execution Completed", "Executing"], "{kind:?}");
+        assert_eq!(
+            severities_told(&w, episodes, episode).await?,
+            [NOW_CRITICAL],
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// How a record comes into an episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    ByRule,
+    ByHand,
+    SeveralByHand,
+}
+
+/// The title of an episode says how many records it holds, and a rule pages right away for the
+/// title it has with three.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_title_that_counts_starts_the_pages_that_wait_pg() -> TestResult {
+    for way in [Way::ByRule, Way::ByHand, Way::SeveralByHand] {
+        let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+        let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+        for (kind, title) in [
+            (Kind::Incident, "{{incidentCount}} at once"),
+            (Kind::Alert, "{{alertCount}} at once"),
+        ] {
+            let episodes = kind.episode();
+            waits_for_working_hours(&w, episodes, policy).await?;
+            let many = w
+                .on_call_rule(episodes, "Many", "Right Away", Severity::Low, &[policy])
+                .await?;
+            run_sql(
+                &w,
+                &format!(
+                    r#"UPDATE "{}OnCallRule" SET "episodeTitlePattern" = '^3 at once$'
+                       WHERE "_id" = '{many}'"#,
+                    episodes.table()
+                ),
+            )
+            .await?;
+            let rule = grouping_rule(&w, kind, json!({ "episodeTitleTemplate": title })).await?;
+            let episode = one_more(&w, kind, Severity::Low).await?;
+            assert_it_waits(&w, episodes, episode).await?;
+
+            if way == Way::ByRule {
+                assert_eq!(one_more(&w, kind, Severity::Low).await?, episode);
+                run_jobs(&w).await?;
+                assert_it_waits(&w, episodes, episode).await?;
+                assert_eq!(one_more(&w, kind, Severity::Low).await?, episode);
+            } else {
+                let rules = format!("{}GroupingRule", kind.table());
+                w.change(&rules, rule, json!({ "isEnabled": false }))
+                    .await?;
+                let records = [
+                    w.open(kind, Severity::Low, &[]).await?,
+                    w.open(kind, Severity::Low, &[]).await?,
+                ];
+                add(&w, kind, episode, &records, way).await?;
+            }
+            run_jobs(&w).await?;
+            let paged = w.wait_for_people(episodes, episode, 1).await?;
+            assert_eq!(paged, ["Ada"], "{kind:?}, {way:?}");
+            assert_eq!(w.runs(episodes, episode).await?.len(), 1, "{kind:?}");
+            assert!(severities_told(&w, episodes, episode).await?.is_empty());
+        }
+    }
+    Ok(())
+}
+
+/// Adds the records to the episode, each by itself or all at once.
+async fn add(w: &OnCallWorld, kind: Kind, episode: Uuid, records: &[Uuid], way: Way) -> TestResult {
+    let (members, record_column) = kind.membership();
+    let (_, episode_column, _) = kind.episode().state_timeline();
+    if way == Way::ByHand {
+        for record in records {
+            let row = json!({
+                "projectId": PROJECT, episode_column: episode, record_column: record,
+            });
+            w.create_row(members, row).await?;
+        }
+        return Ok(());
+    }
+    let (path, ids) = match kind {
+        Kind::Incident => ("/incident-episode-member/add-incidents", "incidentIds"),
+        _ => ("/alert-episode-member/add-alerts", "alertIds"),
+    };
+    let body = json!({ episode_column: episode, ids: records });
+    let (status, answer) = w.send(DAN, Method::POST, path, Some(&body)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// Whether a raise has compared the severities and waits to write its own (`first_waits`).
+async fn does_one_wait(w: &OnCallWorld) -> TestResult<bool> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_locks
+               WHERE NOT granted AND locktype = 'advisory' AND classid = 18124 AND objid = 2
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"#,
+    )
+    .fetch_one(&w.pool)
+    .await?)
+}
+
+/// Two records join an episode at the same moment, and both are more severe than it is. The one
+/// that has compared first writes last: the episode takes the severity of the other all the same,
+/// which is the more severe one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_raises_at_once_the_more_severe_one_stays_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    // The first write of a severity waits while the test holds the second lock.
+    run_sql(
+        &w,
+        r#"CREATE FUNCTION first_waits() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN
+               IF pg_try_advisory_xact_lock(18124, 1) THEN
+                   PERFORM pg_advisory_xact_lock(18124, 2);
+               END IF;
+               RETURN NULL;
+           END $$"#,
+    )
+    .await?;
+    for kind in GROUPED {
+        let episodes = kind.episode();
+        let (column, table) = (kind.severity_column(), episodes.table());
+        let severities = format!("{}Severity", kind.table());
+        let (low, major) = (kind.severity(Severity::Low), Uuid::new_v4());
+        run_sql(
+            &w,
+            &format!(
+                r#"UPDATE "{severities}" SET "order" = 3 WHERE "_id" = '{low}';
+                   INSERT INTO "{severities}"
+                       ("_id", "version", "projectId", "name", "slug", "color", "order")
+                   VALUES ('{major}', 1, '{PROJECT}', 'Major', 'major-{severities}', '#ea580c', 2);
+                   CREATE TRIGGER first_waits BEFORE UPDATE OF "{column}" ON "{table}"
+                   FOR EACH STATEMENT EXECUTE FUNCTION first_waits()"#
+            ),
+        )
+        .await?;
+        let episode = w.open(episodes, Severity::Low, &[]).await?;
+        let severe = w.open(kind, Severity::Critical, &[]).await?;
+        let less_severe = [w
+            .create_row(
+                kind.table(),
+                json!({ "projectId": PROJECT, "title": "Checkout down", column: major }),
+            )
+            .await?];
+
+        let mut held_up = w.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(18124, 2)")
+            .execute(&mut *held_up)
+            .await?;
+        let first = add(&w, kind, episode, &less_severe, Way::ByHand);
+        let second = async {
+            for _ in 0..400 {
+                if does_one_wait(&w).await? {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            assert!(does_one_wait(&w).await?, "{kind:?}: nobody raises it");
+            add(&w, kind, episode, &[severe], Way::ByHand).await?;
+            held_up.commit().await?;
+            TestResult::Ok(())
+        };
+        tokio::try_join!(first, second)?;
+        w.settle().await;
+        assert_eq!(
+            severity_of(&w, episodes, episode).await?,
+            episodes.severity(Severity::Critical),
+            "{kind:?}"
+        );
+        assert_eq!(
+            severities_told(&w, episodes, episode).await?,
+            [NOW_CRITICAL],
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// An episode that cannot be raised pages for less than it holds: the record that is more severe
+/// pages for itself, an alert too. The job that follows on the record raises the episode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_that_could_not_be_raised_is_raised_a_moment_later_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    run_sql(
+        &w,
+        r#"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'the connection was lost'; END $$"#,
+    )
+    .await?;
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    let own = w.policy("Checkout", &[(&[BOB], 30)]).await?;
+    for kind in GROUPED {
+        let episodes = kind.episode();
+        waits_for_working_hours(&w, episodes, policy).await?;
+        pages_critical_ones(&w, episodes, policy).await?;
+        let more = match kind {
+            Kind::Alert => json!({ "suppressAlertNotifications": true }),
+            _ => json!({}),
+        };
+        grouping_rule(&w, kind, more).await?;
+        let episode = one_more(&w, kind, Severity::Low).await?;
+        run_jobs(&w).await?;
+        assert_it_waits(&w, episodes, episode).await?;
+
+        let (table, column) = (episodes.table(), episodes.severity_column());
+        run_sql(
+            &w,
+            &format!(
+                r#"CREATE TRIGGER refuse BEFORE UPDATE OF "{column}" ON "{table}"
+                   FOR EACH STATEMENT EXECUTE FUNCTION refuse()"#
+            ),
+        )
+        .await?;
+        let record = w.open(kind, Severity::Critical, &[own]).await?;
+        assert_eq!(episode_of(&w, kind, record).await?, episode, "{kind:?}");
+        assert_eq!(w.wait_for_people(kind, record, 1).await?, ["Bob"]);
+        w.settle().await;
+        assert_it_waits(&w, episodes, episode).await?;
+
+        run_sql(&w, &format!(r#"DROP TRIGGER refuse ON "{table}""#)).await?;
+        run_jobs(&w).await?;
+        let paged = w.wait_for_people(episodes, episode, 1).await?;
+        assert_eq!(paged, ["Ada"], "{kind:?}");
+        assert_eq!(
+            severities_told(&w, episodes, episode).await?,
+            [NOW_CRITICAL],
+            "{kind:?}"
+        );
+        assert_eq!(w.people_notified(kind, record).await?, ["Bob"], "{kind:?}");
+    }
+    Ok(())
+}

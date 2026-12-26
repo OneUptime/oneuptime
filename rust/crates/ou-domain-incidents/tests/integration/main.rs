@@ -88,6 +88,7 @@ mod postmortem_comments_pg;
 mod public_note_approvers_pg;
 mod public_notes_pg;
 mod quiet_alerts_pg;
+mod raised_episodes_pg;
 mod reaction_notes_pg;
 mod readiness_pg;
 mod record_access_and_owner_rule_preview_pg;
