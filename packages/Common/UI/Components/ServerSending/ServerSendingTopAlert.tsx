@@ -139,30 +139,33 @@ export const SERVER_SENDING_ALERT_COPY: {
   seeGlobalProbes: translationKey("See global probes"),
   smsFailingTitle: translationKey("SMS is failing"),
   smsFailingDescription: translationKey(
-    "No SMS has gone out through this server's Twilio account since {{time}}.",
+    "No SMS has gone out from this server since {{time}}.",
   ),
-  // With what the provider said, one sentence each, as email's (Docs/ux/README.md#errors).
+  /*
+   * With what the provider said, one sentence each, as email's (Docs/ux/README.md#errors). It is
+   * Twilio, another provider or a gateway of one's own, so none is named.
+   */
   smsFailingWithReasonDescription: translationKey(
-    "No SMS has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}",
+    "No SMS has gone out from this server since {{time}}. The SMS provider said: {{reason}}",
   ),
   smsUndeliveredDescription: translationKey(
     "SMS this server sent have not been delivered since {{time}}.",
   ),
   smsUndeliveredWithReasonDescription: translationKey(
-    "SMS this server sent have not been delivered since {{time}}. Twilio said: {{reason}}",
+    "SMS this server sent have not been delivered since {{time}}. The SMS provider said: {{reason}}",
   ),
   callFailingTitle: translationKey("Phone calls are failing"),
   callFailingDescription: translationKey(
-    "No phone call has gone out through this server's Twilio account since {{time}}.",
+    "No phone call has gone out from this server since {{time}}.",
   ),
   callFailingWithReasonDescription: translationKey(
-    "No phone call has gone out through this server's Twilio account since {{time}}. Twilio said: {{reason}}",
+    "No phone call has gone out from this server since {{time}}. The call provider said: {{reason}}",
   ),
   callUndeliveredDescription: translationKey(
     "Phone calls this server made have not reached anyone since {{time}}.",
   ),
   callUndeliveredWithReasonDescription: translationKey(
-    "Phone calls this server made have not reached anyone since {{time}}. Twilio said: {{reason}}",
+    "Phone calls this server made have not reached anyone since {{time}}. The call provider said: {{reason}}",
   ),
   pushFailingTitle: translationKey("Push notifications are failing"),
   pushFailingDescription: translationKey(
