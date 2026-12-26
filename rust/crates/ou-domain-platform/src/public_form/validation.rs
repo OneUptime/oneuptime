@@ -4,6 +4,7 @@ use super::builder::*;
 use super::files::{check_form_file, form_file_size};
 use super::*;
 use chrono::{DateTime, NaiveDate, Utc};
+use ou_model_hooks::wave4_defaults_and_checks::value_refusal;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -335,35 +336,28 @@ pub(super) fn validate_one_answer(
             Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => Some(cleaned),
             Value::String(s) if s.parse::<f64>().is_ok_and(f64::is_finite) => Some(cleaned),
             _ => {
-                errors.push(format!("{label} must be a valid number."));
+                errors.push(value_refusal(label, "a number", &cleaned));
                 None
             }
         },
         "Date" => {
-            let Some(s) = cleaned.as_str() else {
-                errors.push(format!("{label} must be a valid date."));
+            let is_date = |text: &&str| {
+                NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+                    || DateTime::parse_from_rfc3339(text).is_ok()
+            };
+            let Some(date) = cleaned.as_str().filter(is_date) else {
+                errors.push(value_refusal(label, "a date", &cleaned));
                 return None;
             };
-            if NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
-                || DateTime::parse_from_rfc3339(s).is_ok()
-            {
-                Some(Value::String(s.to_string()))
-            } else {
-                errors.push(format!("{label} must be a valid date."));
-                None
-            }
+            Some(Value::String(date.to_string()))
         }
         "DateTime" => {
-            let Some(s) = cleaned.as_str() else {
-                errors.push(format!("{label} must be a valid date and time."));
+            let is_moment = |text: &&str| parse_datetime_answer(text).is_some();
+            let Some(moment) = cleaned.as_str().filter(is_moment) else {
+                errors.push(value_refusal(label, "a date and time", &cleaned));
                 return None;
             };
-            if parse_datetime_answer(s).is_some() {
-                Some(Value::String(s.to_string()))
-            } else {
-                errors.push(format!("{label} must be a valid date and time."));
-                None
-            }
+            Some(Value::String(moment.to_string()))
         }
         _ => None,
     }
