@@ -611,7 +611,7 @@ Si le cloud exécute [CloudKitty](https://github.com/openstack/cloudkitty), ce q
 
 ### Budgets
 
-Un budget dit ce qu'un projet, ou un cloud entier, peut atteindre en un mois, dans la devise de vos tarifs. Comme pour [les budgets d'un cloud connecté](/docs/telemetry/cloud-costs), il déclenche une alerte la première fois dans un mois que l'estimation dépasse chaque part de celui-ci (80 % et 100 % sauf indication contraire), et une autre quand conserver ce qui est détenu maintenant le dépasserait avant la fin du mois. Un nouveau mois repart de rien, et les alertes du mois dernier sont résolues. Un budget ne fait qu'alerter : il n'arrête rien. Sans tarifs ni CloudKitty, il n'y a rien à comparer, il reste donc silencieux et sa ligne indique qu'il n'a pas été vérifié.
+Un budget dit ce qu'un projet, ou un cloud entier, peut atteindre en un mois, dans la devise de vos tarifs. Comme pour [les budgets d'un cloud connecté](/docs/telemetry/cloud-costs), il déclenche une alerte la première fois dans un mois que l'estimation dépasse chaque part de celui-ci (80 % et 100 % sauf indication contraire), et une autre quand conserver ce qui est détenu maintenant le dépasserait avant la fin du mois. Un nouveau mois repart de rien, et les alertes du mois dernier sont résolues. Désactiver ou supprimer un budget résout aussi ses alertes. Un budget ne fait qu'alerter : il n'arrête rien. Sans tarifs ni CloudKitty, il n'y a rien à comparer, il reste donc silencieux et sa ligne indique qu'il n'a pas été vérifié.
 
 ### Ce qui pourrait être récupéré
 
