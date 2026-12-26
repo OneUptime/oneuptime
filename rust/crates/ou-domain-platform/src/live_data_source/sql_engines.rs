@@ -1053,23 +1053,48 @@ pub fn sanitize_sql_error(raw: &str, source: &DataSourceRecord) -> String {
     truncate_chars(&without_secrets(raw, source), ERROR_TEXT_MAX_CHARS)
 }
 
+/// What an error shows in place of a secret of its connection.
+const REDACTED: &str = "[REDACTED]";
+
 /// `raw` without what `source` is connected to with.
 pub(super) fn without_secrets(raw: &str, source: &DataSourceRecord) -> String {
-    let settings = [
-        source.password.as_deref(),
-        source.api_token.as_deref(),
-        source.database_host.as_deref(),
-        source.username.as_deref(),
-    ];
+    let secrets = [source.password.as_deref(), source.api_token.as_deref()];
     // A shorter one is no secret, and stands in many words.
     let headers = source.custom_headers.values().map(String::as_str);
     let headers = headers.filter(|value| value.len() >= 4);
     let mut cleaned = raw.to_string();
-    for secret in settings.into_iter().flatten().chain(headers) {
+    for secret in secrets.into_iter().flatten().chain(headers) {
         if !secret.is_empty() {
-            cleaned = cleaned.replace(secret, "[REDACTED]");
+            cleaned = cleaned.replace(secret, REDACTED);
         }
     }
+    let names = [source.database_host.as_deref(), source.username.as_deref()];
+    for name in names.into_iter().flatten().filter(|name| !name.is_empty()) {
+        cleaned = without_name(&cleaned, name);
+    }
+    cleaned
+}
+
+/// `text` without the host or the user called `name`. One that is a plain word, such as `sa`,
+/// stands in other words too: those stay as they are.
+fn without_name(text: &str, name: &str) -> String {
+    let is_of_a_word = |letter: char| letter.is_alphanumeric() || letter == '_';
+    if !name.chars().all(is_of_a_word) {
+        return text.replace(name, REDACTED);
+    }
+    let mut cleaned = String::with_capacity(text.len());
+    let mut taken = 0;
+    for (start, _) in text.match_indices(name) {
+        let end = start + name.len();
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.into_iter().chain(after).any(is_of_a_word) {
+            cleaned.push_str(&text[taken..start]);
+            cleaned.push_str(REDACTED);
+            taken = end;
+        }
+    }
+    cleaned.push_str(&text[taken..]);
     cleaned
 }
 

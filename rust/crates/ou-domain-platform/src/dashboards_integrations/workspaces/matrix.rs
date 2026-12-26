@@ -2,6 +2,7 @@
 //! matching Node `MatrixAPI.ts` and `MatrixActions.ts`.
 
 use super::super::dashboard_pg_service;
+use super::super::workspaces_sign_in::is_valid_matrix_user_id;
 use super::mattermost::encode_path_segment;
 use super::{
     db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
@@ -244,6 +245,16 @@ fn entered_connection(payload: &Value) -> Result<(String, String), &'static str>
         normalize_matrix_homeserver_url(address)?,
         normalize_matrix_access_token(payload.get("accessToken"))?,
     ))
+}
+
+/// The bot whose access token was entered, by what the homeserver answers: a server that names
+/// none is not connected (`MatrixUtil.whoAmI`).
+fn bot_of(answer: &Value) -> Result<String, &'static str> {
+    let bot = answer.get("user_id").and_then(Value::as_str);
+    bot.map(str::trim)
+        .filter(|bot| is_valid_matrix_user_id(bot))
+        .map(str::to_owned)
+        .ok_or("The server at this address did not say which Matrix account the access token belongs to. Check that it is the address of your Matrix homeserver.")
 }
 
 pub(super) fn normalize_matrix_appservice_hs_token(
@@ -593,11 +604,10 @@ pub(in super::super) async fn matrix_test_connection(
     )
     .await
     {
-        Ok((st, val)) if st.is_success() => val
-            .get("user_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
+        Ok((st, val)) if st.is_success() => match bot_of(&val) {
+            Ok(bot) => bot,
+            Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+        },
         Ok((st, val)) => {
             return json_error_response(
                 StatusCode::BAD_REQUEST,
@@ -633,29 +643,27 @@ pub(in super::super) async fn matrix_test_connection(
     };
 
     let mut bot_display_name = String::new();
-    if !bot_user_id.is_empty() {
-        let profile_url = format!(
-            "{base}/_matrix/client/v3/profile/{}/displayname",
-            encode_path_segment(&bot_user_id)
-        );
-        if let Ok((st, val)) = pinned_json_call(
-            &policy,
-            MATRIX_HOMESERVER_ADDRESS,
-            Method::GET,
-            &profile_url,
-            Some(&access_token),
-            None,
-            None,
-        )
-        .await
-        {
-            if st.is_success() {
-                bot_display_name = val
-                    .get("displayname")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-            }
+    let profile_url = format!(
+        "{base}/_matrix/client/v3/profile/{}/displayname",
+        encode_path_segment(&bot_user_id)
+    );
+    if let Ok((st, val)) = pinned_json_call(
+        &policy,
+        MATRIX_HOMESERVER_ADDRESS,
+        Method::GET,
+        &profile_url,
+        Some(&access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        if st.is_success() {
+            bot_display_name = val
+                .get("displayname")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
         }
     }
 
@@ -739,11 +747,10 @@ pub(in super::super) async fn matrix_connect(
     )
     .await
     {
-        Ok((st, val)) if st.is_success() => val
-            .get("user_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
+        Ok((st, val)) if st.is_success() => match bot_of(&val) {
+            Ok(bot) => bot,
+            Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+        },
         Ok((st, _)) => {
             return json_error_response(
                 StatusCode::BAD_REQUEST,
@@ -753,30 +760,28 @@ pub(in super::super) async fn matrix_connect(
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
     let mut bot_display_name = String::new();
-    if !bot_user_id.is_empty() {
-        let profile_url = format!(
-            "{homeserver_url}/_matrix/client/v3/profile/{}/displayname",
-            encode_path_segment(&bot_user_id)
-        );
-        if let Ok((st, val)) = pinned_json_call(
-            &policy,
-            MATRIX_HOMESERVER_ADDRESS,
-            Method::GET,
-            &profile_url,
-            Some(&access_token),
-            None,
-            None,
-        )
-        .await
-        {
-            if st.is_success() {
-                bot_display_name = val
-                    .get("displayname")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_owned();
-            }
+    let profile_url = format!(
+        "{homeserver_url}/_matrix/client/v3/profile/{}/displayname",
+        encode_path_segment(&bot_user_id)
+    );
+    if let Ok((st, val)) = pinned_json_call(
+        &policy,
+        MATRIX_HOMESERVER_ADDRESS,
+        Method::GET,
+        &profile_url,
+        Some(&access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        if st.is_success() {
+            bot_display_name = val
+                .get("displayname")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
         }
     }
 

@@ -18,9 +18,9 @@ use ou_db_pg::hooks::create_limit::{self, CreateLimit};
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::DbError;
 use ou_model_hooks::resource_defaults::allowed_email_domains;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -57,6 +57,35 @@ fn not_added(err: DbError) -> PlatformError {
             }
         }
     }
+}
+
+/// Makes `resource_ids` the resources of its status page that a subscription follows.
+async fn write_followed_resources(
+    conn: &mut PgConnection,
+    subscription: Uuid,
+    resource_ids: &[String],
+) -> StoreResult<()> {
+    sqlx::query(
+        r#"DELETE FROM "StatusPageSubscriberStatusPageResource"
+           WHERE "statusPageSubscriberId" = $1"#,
+    )
+    .bind(subscription)
+    .execute(&mut *conn)
+    .await
+    .map_err(failed)?;
+    let followed: Vec<Uuid> = resource_ids.iter().filter_map(|id| id_of(id)).collect();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSubscriberStatusPageResource"
+             ("statusPageSubscriberId", "statusPageResourceId")
+           SELECT DISTINCT $1::uuid, followed FROM unnest($2::uuid[]) AS followed
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(subscription)
+    .bind(followed)
+    .execute(&mut *conn)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 impl PgPlatformStore {
@@ -341,34 +370,7 @@ impl PgPlatformStore {
             return Ok(());
         }
 
-        // Sync resource memberships.
-        sqlx::query(
-            r#"DELETE FROM "StatusPageSubscriberStatusPageResource"
-               WHERE "statusPageSubscriberId" = $1"#,
-        )
-        .bind(sub_uuid)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-
-        let mut seen_res = HashSet::new();
-        for res_id in &sub.record.subscribed_resource_ids {
-            if let Some(res_uuid) = id_of(res_id) {
-                if seen_res.insert(res_uuid) {
-                    sqlx::query(
-                        r#"INSERT INTO "StatusPageSubscriberStatusPageResource"
-                             ("statusPageSubscriberId", "statusPageResourceId")
-                           VALUES ($1, $2)
-                           ON CONFLICT DO NOTHING"#,
-                    )
-                    .bind(sub_uuid)
-                    .bind(res_uuid)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?;
-                }
-            }
-        }
+        write_followed_resources(&mut tx, sub_uuid, &sub.record.subscribed_resource_ids).await?;
         for job in jobs {
             job.queue_on(&mut tx).await.map_err(failed)?;
         }
@@ -382,6 +384,57 @@ impl PgPlatformStore {
             );
         }
         Ok(())
+    }
+
+    /// Writes what `changed` holds, by the names of the columns, and nothing else of the row.
+    pub(crate) async fn pg_update_subscriber(
+        &self,
+        sub: &StatusPageSubscriberFull,
+        changed: &Map<String, Value>,
+    ) -> StoreResult<()> {
+        let Some(sub_uuid) = id_of(&sub.record.id) else {
+            return Ok(());
+        };
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let updated = sqlx::query(
+            r#"UPDATE "StatusPageSubscriber" SET
+                 "isSubscribedToAllResources" = COALESCE(
+                   ($2::jsonb->>'isSubscribedToAllResources')::boolean,
+                   "isSubscribedToAllResources"
+                 ),
+                 "isSubscribedToAllEventTypes" = COALESCE(
+                   ($2::jsonb->>'isSubscribedToAllEventTypes')::boolean,
+                   "isSubscribedToAllEventTypes"
+                 ),
+                 "statusPageEventTypes" = COALESCE(
+                   $2::jsonb->'statusPageEventTypes', "statusPageEventTypes"
+                 ),
+                 "language" = CASE
+                   WHEN $2::jsonb ? 'language' THEN $2::jsonb->>'language'
+                   ELSE "language"
+                 END,
+                 "isUnsubscribed" = COALESCE(
+                   ($2::jsonb->>'isUnsubscribed')::boolean, "isUnsubscribed"
+                 ),
+                 "unsubscribedAt" = CASE ($2::jsonb->>'isUnsubscribed')::boolean
+                   WHEN true THEN COALESCE("unsubscribedAt", NOW())
+                   WHEN false THEN NULL
+                   ELSE "unsubscribedAt"
+                 END,
+                 "version" = "version" + 1,
+                 "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(sub_uuid)
+        .bind(Value::Object(changed.clone()))
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if updated.rows_affected() == 1 && changed.contains_key("subscribedResourceIds") {
+            let followed = &sub.record.subscribed_resource_ids;
+            write_followed_resources(&mut tx, sub_uuid, followed).await?;
+        }
+        tx.commit().await.map_err(failed)
     }
 
     /// Of the openings of one link, the first to write the row confirms the subscription; the

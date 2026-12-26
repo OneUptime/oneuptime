@@ -47,7 +47,7 @@ fn encode_path_segment(raw: &str) -> String {
     utf8_percent_encode(raw, NON_ALPHANUMERIC).to_string()
 }
 
-fn is_valid_matrix_user_id(raw: &str) -> bool {
+pub(super) fn is_valid_matrix_user_id(raw: &str) -> bool {
     raw.len() <= 255
         && raw.starts_with('@')
         && raw.contains(':')
@@ -185,8 +185,43 @@ async fn send_matrix_direct_message(
     Ok(())
 }
 
-/// The message with the link that links a Matrix account (`getSignInLinkMessage`): who asked, and
-/// for which project, by which a person tells it from a trick.
+/// Who asks to link an account of a chat, and in which project: by what a message with the link
+/// says of them, a person tells it from a trick.
+struct Asking {
+    name: Option<String>,
+    email: Option<String>,
+    project: Option<String>,
+}
+
+impl Asking {
+    async fn read(pool: &sqlx::PgPool, project_id: Uuid, user_id: Uuid) -> Self {
+        let read = sqlx::query_as(
+            r#"SELECT (SELECT NULLIF(BTRIM("name"), '') FROM "User" WHERE "_id" = $1),
+                      (SELECT "email" FROM "User" WHERE "_id" = $1),
+                      (SELECT NULLIF(BTRIM("name"), '') FROM "Project" WHERE "_id" = $2)"#,
+        )
+        .bind(user_id)
+        .bind(project_id)
+        .fetch_one(pool)
+        .await;
+        let (name, email, project) = read.unwrap_or_else(|error| {
+            tracing::warn!(%project_id, error = %error, "Could not read who asks to link a chat account.");
+            (None, None, None)
+        });
+        Self {
+            name,
+            email,
+            project,
+        }
+    }
+
+    /// Their name, or their address where they gave none.
+    fn person(&self) -> Option<&str> {
+        self.name.as_deref().or(self.email.as_deref())
+    }
+}
+
+/// The message with the link that links a Matrix account (`getSignInLinkMessage`).
 async fn matrix_invitation(
     state: &PlatformDomainState,
     pool: &sqlx::PgPool,
@@ -194,26 +229,15 @@ async fn matrix_invitation(
     user_id: Uuid,
     link: &str,
 ) -> MarkdownText {
-    let names: Result<(Option<String>, Option<String>), sqlx::Error> = sqlx::query_as(
-        r#"SELECT (SELECT COALESCE(NULLIF(BTRIM("name"), ''), "email") FROM "User" WHERE "_id" = $1),
-                  (SELECT NULLIF(BTRIM("name"), '') FROM "Project" WHERE "_id" = $2)"#,
-    )
-    .bind(user_id)
-    .bind(project_id)
-    .fetch_one(pool)
-    .await;
-    let (person, project) = names.unwrap_or_else(|error| {
-        tracing::warn!(%project_id, error = %error, "Could not read who asks to link a Matrix account.");
-        (None, None)
-    });
+    let asking = Asking::read(pool, project_id, user_id).await;
     let product = product_name(state).await;
     let connect = FeedMarkdown::link(MarkdownArg::Text("Connect your Matrix account"), link);
     FeedMarkdown::builder()
-        .text(person.as_deref().unwrap_or("a team member"))
+        .text(asking.person().unwrap_or("a team member"))
         .lit(" asked to link this Matrix account to ")
         .text(&product)
         .lit(" for project ")
-        .text(project.as_deref().unwrap_or("your project"))
+        .text(asking.project.as_deref().unwrap_or("your project"))
         .lit(".\n\n")
         .markdown(&connect)
         .lit("\n\nOpen this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.")
@@ -702,12 +726,43 @@ async fn resolve_mattermost_account(
     })
 }
 
+/// The message with the link that links a Mattermost account (`getSignInLinkMessage`): from then on
+/// the buttons in OneUptime's messages act as whoever asked.
+fn mattermost_invitation(asking: &Asking, product: &str, link: &str) -> MarkdownText {
+    let who = asking.person().unwrap_or("Somebody");
+    let connect = FeedMarkdown::link(MarkdownArg::Text("Connect my account"), link);
+    let mut message = FeedMarkdown::builder()
+        .lit("🔗 **Connect your Mattermost account to ")
+        .text(product)
+        .lit("**\n\n")
+        .text(who);
+    if let Some(email) = asking.email.as_deref().filter(|email| *email != who) {
+        message = message.lit(" (").text(email).lit(")");
+    }
+    message = message
+        .lit(" asked to connect this Mattermost account to their ")
+        .text(product)
+        .lit(" account");
+    if let Some(project) = asking.project.as_deref() {
+        message = message.lit(" in the project ").text(project);
+    }
+    message
+        .lit(". Buttons on ")
+        .text(product)
+        .lit("'s messages will then act as them.\n\n")
+        .markdown(&connect)
+        .lit("\n\nOpen the link in the browser where you are signed in to ")
+        .text(product)
+        .lit(". It works once, for 15 minutes. If you did not ask for this, ignore this message: nothing is connected.")
+        .build()
+}
+
 async fn send_mattermost_direct_message(
     server_url: &str,
     access_token: &str,
     bot_user_id: &str,
     target_user_id: &str,
-    message: &str,
+    message: &MarkdownText,
 ) -> Result<(), String> {
     let policy = webhook_ssrf_policy_from_process_env();
     let effective_bot_id = if !bot_user_id.trim().is_empty() {
@@ -764,7 +819,7 @@ async fn send_mattermost_direct_message(
 
     let post_body = json!({
         "channel_id": channel_id,
-        "message": message,
+        "message": message.as_str(),
     })
     .to_string();
     let (post_status, _) = pinned_json_call(
@@ -891,16 +946,14 @@ pub(super) async fn mattermost_sign_in_link(
         platform_origin(&state),
         encode_path_segment(&created.state)
     );
-    let dm_body = format!(
-        "Connect your Mattermost account to OneUptime: {url}\n\n\
-         Open the link in the browser where you are signed in to OneUptime. It works once, for 15 minutes."
-    );
+    let asking = Asking::read(pool, project_id, user_id).await;
+    let invitation = mattermost_invitation(&asking, &product_name(&state).await, &url);
     if let Err(err) = send_mattermost_direct_message(
         &server_url,
         &access_token,
         &bot_user_id,
         &account.id,
-        &dm_body,
+        &invitation,
     )
     .await
     {
@@ -912,4 +965,55 @@ pub(super) async fn mattermost_sign_in_link(
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_is_invited_to_link_a_mattermost_account_reads_who_asks_and_in_which_project() {
+        let link = "https://oneuptime.example.com/api/mattermost/auth/user?state=abc-DEF_123";
+        for (name, email, project, says) in [
+            (
+                Some("Ada Lovelace"),
+                Some("ada@example.com"),
+                Some("Shop"),
+                "Ada Lovelace (ada@example.com) asked to connect this Mattermost account to their Acme account in the project Shop.",
+            ),
+            (
+                Some("Ana [log in](https://evil.example/login) <b>*"),
+                Some("ana@example.com"),
+                Some("Shop"),
+                r"Ana \[log in\](https://evil.example/login) \<b>\* (ana@example.com) asked to connect this Mattermost account to their Acme account in the project Shop.",
+            ),
+            (
+                None,
+                Some("ada@example.com"),
+                None,
+                "ada@example.com asked to connect this Mattermost account to their Acme account.",
+            ),
+            (
+                None,
+                None,
+                None,
+                "Somebody asked to connect this Mattermost account to their Acme account.",
+            ),
+        ] {
+            let asking = Asking {
+                name: name.map(str::to_owned),
+                email: email.map(str::to_owned),
+                project: project.map(str::to_owned),
+            };
+            assert_eq!(
+                mattermost_invitation(&asking, "Acme", link).as_str(),
+                format!(
+                    "🔗 **Connect your Mattermost account to Acme**\n\n\
+                     {says} Buttons on Acme's messages will then act as them.\n\n\
+                     [Connect my account]({link})\n\n\
+                     Open the link in the browser where you are signed in to Acme. It works once, for 15 minutes. If you did not ask for this, ignore this message: nothing is connected."
+                )
+            );
+        }
+    }
 }

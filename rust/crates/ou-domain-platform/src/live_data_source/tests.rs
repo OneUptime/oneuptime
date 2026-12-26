@@ -1324,3 +1324,40 @@ fn live_data_source_executor_blocks_private_addresses_when_billing_enabled_even_
         assert_eq!(checked.is_ok(), is_asked);
     }
 }
+
+/// The host and the user of a connection are names: one that is a plain word stands in the words
+/// of an error too, and those stay readable (#19600).
+#[test]
+fn an_error_keeps_the_words_that_the_user_or_the_host_is_only_a_part_of() {
+    let mut source = DataSourceRecord {
+        password: Some("sesame".into()),
+        api_token: Some("tok".into()),
+        database_host: Some("db".into()),
+        username: Some("sa".into()),
+        ..DataSourceRecord::default()
+    };
+    for (error, shown) in [
+        (
+            "Invalid object name 'sales.messages'.",
+            "Invalid object name 'sales.messages'.",
+        ),
+        (
+            "Login failed for user 'sa'. (db:1433)",
+            "Login failed for user '[REDACTED]'. ([REDACTED]:1433)",
+        ),
+        (
+            "sa@db: no feedback for dba, sa_1, größe_sa and ésa: sa",
+            "[REDACTED]@[REDACTED]: no feedback for dba, sa_1, größe_sa and ésa: [REDACTED]",
+        ),
+        ("opensesame mytoken", "open[REDACTED] my[REDACTED]en"),
+    ] {
+        assert_eq!(sanitize_sql_error(error, &source), shown);
+    }
+    // No other word holds a name such as these: it goes wherever it stands.
+    source.database_host = Some("db.example.com".into());
+    source.username = Some("app@shop".into());
+    assert_eq!(
+        sanitize_sql_error("x%2Fdb.example.com%2F as myapp@shops", &source),
+        "x%2F[REDACTED]%2F as my[REDACTED]s"
+    );
+}
