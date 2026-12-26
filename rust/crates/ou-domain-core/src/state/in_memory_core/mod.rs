@@ -69,7 +69,6 @@ pub(in super::super) struct InMemoryData {
     pub(in super::super) network_devices: HashMap<String, NetworkDeviceRecord>,
     pub(in super::super) network_sites: HashMap<String, NetworkSiteRecord>,
     pub(in super::super) discovery_imports: HashMap<String, NetworkDiscoveryImportRecord>,
-    pub(in super::super) linked_appliances: HashMap<(String, String), String>,
     pub(in super::super) hosts: HashMap<String, HostRecord>,
     pub(in super::super) host_log_sessions: HashMap<String, HostLogSessionRecord>,
     pub(in super::super) openstack_notices: HashMap<String, OpenStackNoticeRecord>,

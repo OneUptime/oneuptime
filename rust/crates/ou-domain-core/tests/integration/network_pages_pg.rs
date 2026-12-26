@@ -62,6 +62,16 @@ pub(super) fn sign_in(
     person: &str,
     permissions: &[&str],
 ) -> TestResult<String> {
+    let permissions = permissions.iter().map(|it| UserPermission::allow(*it));
+    sign_in_holding(people, person, permissions.collect())
+}
+
+/// Signs a person in who holds `permissions` in the project.
+pub(super) fn sign_in_holding(
+    people: &InMemoryAuthResolver,
+    person: &str,
+    permissions: Vec<UserPermission>,
+) -> TestResult<String> {
     people.set_user_global_permissions(
         person,
         UserGlobalAccessPermission {
@@ -73,10 +83,7 @@ pub(super) fn sign_in(
         person,
         PROJECT,
         UserTenantAccessPermission {
-            permissions: permissions
-                .iter()
-                .map(|it| UserPermission::allow(*it))
-                .collect(),
+            permissions,
             is_sso_sign_in_awaited: false,
         },
         Vec::new(),
