@@ -42,7 +42,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const serviceListMock: MockFunction = getJestMockFunction();
 const savedViewMock: MockFunction = getJestMockFunction();
-const spanListMock: MockFunction = getJestMockFunction();
+const insightsMock: MockFunction = getJestMockFunction();
 
 /*
  * The arrow wrappers are load bearing: jest.mock is hoisted above the
@@ -66,21 +66,13 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
-jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: (...args: Array<any>) => {
-        return spanListMock(...args);
-      },
-    },
-  };
-});
-
 jest.mock("../../../UI/Utils/API/API", () => {
   return {
     __esModule: true,
     default: {
+      post: (...args: Array<any>) => {
+        return insightsMock(...args);
+      },
       getFriendlyErrorMessage: () => {
         return "error";
       },
@@ -113,6 +105,8 @@ import { ERROR_COUNT } from "../../../../App/FeatureSet/Dashboard/src/Utils/Trac
 import Span, { SpanStatus } from "../../../Models/AnalyticsModels/Span";
 import Service from "../../../Models/DatabaseModels/Service";
 import Color from "../../../Types/Color";
+import OneUptimeDate from "../../../Types/Date";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import {
@@ -136,6 +130,7 @@ import {
   textsThatSkippedTranslation,
   word,
 } from "./TracesLanguageHarness";
+import { tracesInsightsOf } from "./InsightsAnswers";
 
 // A text query folds the page's spaces, a no-break one too: so does its matcher.
 const asQuery: (text: string) => string = (text: string): string => {
@@ -211,6 +206,8 @@ const SPANS: () => Array<Span> = (): Array<Span> => {
 };
 
 let spansInRange: Array<Span> = [];
+// Of a range too large to read whole: the part that the answer describes.
+let describedPart: JSONObject = {};
 
 const renderDashboard: (
   language: string,
@@ -270,13 +267,8 @@ beforeEach(() => {
   serviceListMock.mockImplementation(async () => {
     return { data: services(), count: 4, skip: 0, limit: 10000 };
   });
-  spanListMock.mockImplementation(async () => {
-    return {
-      data: spansInRange,
-      count: spansInRange.length,
-      skip: 0,
-      limit: 5000,
-    };
+  insightsMock.mockImplementation(async () => {
+    return { data: { ...tracesInsightsOf(spansInRange), ...describedPart } };
   });
   savedViewMock.mockImplementation(async () => {
     return { name: "Checkout errors" };
@@ -286,7 +278,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   serviceListMock.mockReset();
-  spanListMock.mockReset();
+  insightsMock.mockReset();
+  describedPart = {};
   savedViewMock.mockReset();
   window.history.replaceState({}, "", "/");
 });
@@ -296,6 +289,9 @@ afterEach(() => {
  * The words, in the Dashboard's locales
  * ---------------------------------------------------------------------------
  */
+
+const PART_OF_THE_RANGE: string =
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.";
 
 const INSIGHTS_WORDS: Array<string> = [
   "Insights",
@@ -340,6 +336,7 @@ const INSIGHTS_WORDS: Array<string> = [
   "Request health, error rates, and latency in the selected time range.",
   "Once your services start sending distributed tracing data, you'll see request rates, error rates, latency percentiles, and more. Try widening the time range or check your collectors.",
   "Also filtered in the Viewer, not applied here: {{filters}}",
+  PART_OF_THE_RANGE,
 ];
 
 describe("the Insights tab's words, in the Dashboard's locales", () => {
@@ -530,6 +527,26 @@ describe.each(LANGUAGES)("the Insights tab in %s", (language: string) => {
     expect(
       screen.getByRole("link", { name: word(language, "Setup Guide") }),
     ).toBeInTheDocument();
+  });
+
+  test("of a range too large to read whole it says which part it describes", async () => {
+    const since: Date = new Date(NOW - 3 * 60 * 60 * 1000);
+    const said: string = asQuery(
+      sentence(language, PART_OF_THE_RANGE, {
+        time: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(since),
+      }),
+    );
+
+    await renderDashboard(language);
+
+    expect(screen.queryByText(said)).toBeNull();
+
+    cleanup();
+
+    describedPart = { isWholeRange: false, startTime: since.toISOString() };
+    await renderDashboard(language);
+
+    expect(screen.getByText(said)).toBeVisible();
   });
 
   test("a custom range has sentences of its own", async () => {

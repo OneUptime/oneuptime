@@ -113,7 +113,7 @@ The **Insights** tab sums up the requests in a time range:
 - a health table of your services, sorted by error rate, so the services that need attention come first;
 - the most recent failed requests, and the slowest ones.
 
-Scope it to some services with the dropdown beside the time picker.
+Scope it to some services with the dropdown beside the time picker. When a time range holds too much to count at once, the tab describes its newest part, and says since when.
 
 ## Find and fix slow and failing operations with AI
 

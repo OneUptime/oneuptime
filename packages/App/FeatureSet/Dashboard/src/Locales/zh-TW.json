@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "此時間採用排程的時區：{{timezone}}。",
   "This time is in your local timezone: {{timezone}}.": "此時間採用你的本地時區：{{timezone}}。",
   "This time is in your {{timezone}} timezone.": "This time is in your {{timezone}} timezone.",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "此時間範圍內的資料太多，無法一次統計。本頁顯示自 {{time}} 起傳送的資料。",
   "This tool is read with its API key, not from a file.": "此工具透過其 API 金鑰讀取，而不是從檔案讀取。",
   "This tool looks like it may change things": "此工具似乎可能會變更內容",
   "This trace": "This trace",

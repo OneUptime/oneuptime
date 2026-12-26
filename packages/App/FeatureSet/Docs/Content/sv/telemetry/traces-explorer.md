@@ -113,7 +113,7 @@ Fliken **Insikter** sammanfattar förfrågningarna i ett tidsintervall:
 - en hälsotabell över dina tjänster, sorterad på felfrekvens, så att de tjänster som behöver uppmärksamhet kommer först;
 - de senaste misslyckade förfrågningarna, och de långsammaste.
 
-Begränsa den till vissa tjänster med listrutan bredvid tidsväljaren.
+Begränsa den till vissa tjänster med listrutan bredvid tidsväljaren. När ett tidsintervall innehåller för mycket för att räknas på en gång beskriver fliken den senaste delen och anger från när.
 
 ## Hitta och åtgärda långsamma och felande operationer med AI
 

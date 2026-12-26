@@ -113,7 +113,7 @@ Het tabblad **Inzichten** vat de verzoeken in een tijdsbereik samen:
 - een gezondheidstabel van uw services, gesorteerd op foutpercentage, zodat de services die aandacht nodig hebben bovenaan staan;
 - de meest recente mislukte verzoeken, en de traagste.
 
-Beperk het tot bepaalde services met de keuzelijst naast de tijdkiezer.
+Beperk het tot bepaalde services met de keuzelijst naast de tijdkiezer. Bevat een tijdsbereik te veel om in één keer te tellen, dan beschrijft het tabblad het nieuwste deel en vermeldt het vanaf wanneer.
 
 ## Trage en falende bewerkingen vinden en oplossen met AI
 

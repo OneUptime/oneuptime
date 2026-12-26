@@ -117,7 +117,7 @@ Arrastre sobre un gráfico para acercarse a un momento y haga doble clic para al
 
 ## Análisis de métricas
 
-La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Métricas activas**, **Servicios que envían datos** y la media por servicio. Agrupa las métricas en categorías y enumera los servicios que las informan.
+La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Métricas activas**, **Servicios que envían datos** y la media por servicio. Agrupa las métricas en categorías y enumera los servicios que las informan. Cuando un intervalo de tiempo contiene demasiados datos para contarlos de una vez, la pestaña describe su parte más reciente e indica desde cuándo.
 
 ## Mejorar las métricas y añadir las que faltan con IA
 

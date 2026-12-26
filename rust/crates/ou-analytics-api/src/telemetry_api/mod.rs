@@ -10,6 +10,7 @@ mod attribute_lists;
 mod attributes_facets;
 mod charts;
 mod facet_counts;
+mod insights;
 mod logs;
 mod logs_context;
 mod metrics_exceptions_profiles;
@@ -23,6 +24,7 @@ use attribute_lists::*;
 use attributes_facets::*;
 use charts::*;
 use facet_counts::run_signal_facets;
+use insights::{metrics_insights, traces_insights};
 use logs::*;
 use logs_context::logs_context;
 use metrics_exceptions_profiles::*;
@@ -261,6 +263,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
         .route("/telemetry/traces/health", post(traces_health))
         .route("/telemetry/traces/facets", post(traces_facets))
         .route("/telemetry/traces/analytics", post(traces_analytics))
+        .route("/telemetry/traces/insights", post(traces_insights))
         .route(
             "/telemetry/traces/session-count",
             post(traces_session_count),
@@ -278,6 +281,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
         .route("/telemetry/llm/setup-check", post(llm_setup_check))
         // Metrics
         .route("/telemetry/metrics/facets", post(metrics_facets))
+        .route("/telemetry/metrics/insights", post(metrics_insights))
         .route(
             "/telemetry/metrics/has-exemplars",
             post(metrics_has_exemplars),

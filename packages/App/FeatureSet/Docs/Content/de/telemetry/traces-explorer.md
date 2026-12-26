@@ -113,7 +113,7 @@ Der Tab **Einblicke** fasst die Anfragen eines Zeitraums zusammen:
 - eine Gesundheitstabelle Ihrer Dienste, nach Fehlerrate sortiert, sodass die Dienste, die Aufmerksamkeit brauchen, zuerst kommen;
 - die jüngsten fehlgeschlagenen Anfragen und die langsamsten.
 
-Beschränken Sie ihn mit der Auswahlliste neben der Zeitauswahl auf bestimmte Dienste.
+Beschränken Sie ihn mit der Auswahlliste neben der Zeitauswahl auf bestimmte Dienste. Enthält ein Zeitraum zu viel, um auf einmal gezählt zu werden, beschreibt der Tab seinen neuesten Teil und gibt an, ab wann.
 
 ## Langsame und fehlschlagende Vorgänge mit KI finden und beheben
 
