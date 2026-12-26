@@ -29,6 +29,8 @@ const MAX_DIGEST_ARGUMENTS_CHARS: usize = 200;
 const MAX_SHOWN_SUMMARY_CHARS: usize = 300;
 /// The longest generated title (`MAX_TITLE_CHARS`).
 pub const MAX_TITLE_CHARS: usize = 90;
+/// How much of its first question a conversation is called by until it is named.
+const FIRST_TITLE_LENGTH: usize = 90;
 
 /// One earlier message as the conversation keeps it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -47,6 +49,11 @@ pub struct StoredMessage {
     pub tool_actions: Vec<Value>,
     /// Who the message is of, in a thread several people ask in.
     pub author: Option<String>,
+}
+
+/// What a conversation is called until it is named: the start of its first question.
+pub(super) fn first_title(question: &str) -> String {
+    utf16_prefix(question, FIRST_TITLE_LENGTH)
 }
 
 /// Who a message is of, as the model and the box name them (`getMessageAuthorName`): their

@@ -10,7 +10,7 @@
 
 use crate::common::TestResult;
 use crate::issue_group_ai::insert_gitlab_repo;
-use crate::support::{refused, Platform};
+use crate::support::{refused, Caller, Platform};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
@@ -28,8 +28,10 @@ use ou_domain_platform::data_security::ai::impact_assessment::NOT_NEEDED_MESSAGE
 use ou_domain_platform::data_security::ai::telemetry_fixes::TELEMETRY_FIX_UNDO_REFUSED_MESSAGE;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Scripted `ProjectLlm` returning per-feature JSON answers and recording every `AiLogRequest`.
@@ -37,6 +39,8 @@ use uuid::Uuid;
 struct ScriptedModel {
     answers: HashMap<&'static str, String>,
     calls: Mutex<Vec<AiLogRequest>>,
+    /// What a person writes, in SQL, that is not seen before the next answer is being saved.
+    as_it_is_saved: Mutex<Option<(PgPool, String)>>,
 }
 
 impl ScriptedModel {
@@ -47,7 +51,7 @@ impl ScriptedModel {
         }
         Arc::new(Self {
             answers,
-            calls: Mutex::new(Vec::new()),
+            ..Self::default()
         })
     }
 
@@ -96,6 +100,12 @@ impl ProjectLlm for ScriptedModel {
                 .unwrap_or_else(|| "{}".to_string())
         };
         self.calls.lock().push(request);
+        let as_it_is_saved = self.as_it_is_saved.lock().take();
+        if let Some((pool, sql)) = as_it_is_saved {
+            commit_once_waited_for(pool, sql)
+                .await
+                .map_err(|error| DbError::BadData(error.to_string()))?;
+        }
         Ok(AiLogResponse {
             content,
             tool_calls: None,
@@ -105,6 +115,30 @@ impl ProjectLlm for ScriptedModel {
             llm_log: log,
         })
     }
+}
+
+/// Runs `sql` in a transaction that is committed once another write waits for it.
+async fn commit_once_waited_for(pool: PgPool, sql: String) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *transaction)
+        .await?;
+    tokio::spawn(async move {
+        for _ in 0..1_000 {
+            let is_waited_for: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock')"#,
+            )
+            .fetch_one(&pool)
+            .await?;
+            if is_waited_for {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        transaction.commit().await
+    });
+    Ok(())
 }
 
 /// Asserts that every Data Security AI call suppresses content previews, error details, and
@@ -952,5 +986,198 @@ async fn a_field_confirmed_on_the_code_that_declares_a_store_stands() -> TestRes
     let fields = answer["row"]["fields"].as_array().ok_or("no fields")?;
     assert!(fields.iter().any(|field| field["status"] == "Confirmed"));
     assert!(model.calls().is_empty());
+    Ok(())
+}
+
+/// What `POST /api{path}` answers `caller`, answered 200.
+async fn press(platform: &Platform, caller: &Caller, path: &str, body: Value) -> TestResult<Value> {
+    let (status, answer) = platform.post_api(caller, path, body).await?;
+    if status == StatusCode::OK {
+        Ok(answer)
+    } else {
+        Err(format!("{path} answered {status}: {answer}").into())
+    }
+}
+
+/// A statement that writes these columns of a record of `table` again, as they are stored now.
+async fn written_again(
+    platform: &Platform,
+    (table, id, columns): (&str, &str, &[&str]),
+) -> TestResult<String> {
+    let read: Vec<String> = columns
+        .iter()
+        .map(|column| format!(r#"quote_nullable("{column}") AS "{column}""#))
+        .collect();
+    let stored = platform
+        .read(&format!(
+            r#"SELECT {} FROM "{table}" WHERE "_id" = '{id}'"#,
+            read.join(", ")
+        ))
+        .await?;
+    let written: Vec<String> = columns
+        .iter()
+        .map(|column| {
+            let value = stored[0][*column].as_str().unwrap_or("NULL");
+            format!(r#""{column}" = {value}"#)
+        })
+        .collect();
+    Ok(format!(
+        r#"UPDATE "{table}" SET {} WHERE "_id" = '{id}'"#,
+        written.join(", ")
+    ))
+}
+
+/// Has a person press `path`, which writes `record`, and has what they wrote seen only as the
+/// model's next draft is being saved.
+async fn press_as_a_draft_is_saved(
+    (platform, model, caller): (&Platform, &ScriptedModel, &Caller),
+    record: (&str, &str, &[&str]),
+    path: &str,
+    body: Value,
+) -> TestResult {
+    let before = written_again(platform, record).await?;
+    press(platform, caller, path, body).await?;
+    let after = written_again(platform, record).await?;
+    platform.run(&[&before]).await?;
+    *model.as_it_is_saved.lock() = Some((platform.pool.clone(), after));
+    Ok(())
+}
+
+/// What a person writes in the very moment OneUptime AI's draft of the same document is saved
+/// stays: the draft is put beside it.
+#[tokio::test]
+async fn a_draft_takes_back_nothing_a_person_wrote_as_it_was_being_saved() -> TestResult {
+    let model = ScriptedModel::with_answers(&[
+        (
+            "AI Data Security Impact Assessment",
+            json!({
+                "processing": { "markdown": "Stores patient health records in PostgreSQL.", "facts": ["F1"] },
+                "risks": { "markdown": "Unauthorised access to health records poses high risk to patients.", "facts": ["F1"] },
+            }),
+        ),
+        (
+            "AI Data Security Record Draft Request",
+            json!({
+                "purpose": { "text": "Holds the health records of the patients.", "facts": ["F1"] },
+                "legalBasis": {
+                    "value": "Contract",
+                    "reason": "The records are needed to treat the patients.",
+                    "facts": ["F1"]
+                },
+            }),
+        ),
+    ]);
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    else {
+        return Ok(());
+    };
+    let store = Uuid::new_v4().to_string();
+    platform
+        .run(&[
+            r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#,
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                       "provider", "family", "environment", "region", "sensitivity", "dataTypeIds",
+                       "dataCategories", "isArchived")
+                   VALUES ('{store}', 1, '{{project}}', 'patient-ehr', 'pg:patient-ehr',
+                       'PostgreSQL', 'aws', 'Database', 'Production', 'eu-west-1', 'Restricted',
+                       '["health-record-id"]'::jsonb, '["Health"]'::jsonb, false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId",
+                       "findingKey", "dataTypeId", "dataTypeName", "dataCategory", "sensitivity",
+                       "location", "locationKind", "confidence", "matchCount", "isConfirmed",
+                       "isSuppressed")
+                   VALUES (gen_random_uuid(), 1, '{{project}}', '{store}',
+                       'health-record-id:public.patients.mrn', 'health-record-id',
+                       'Health record ID', 'Health', 'Restricted',
+                       'public.patients.mrn', 'Column', 'High', 250, true, false)"#
+            ),
+        ])
+        .await?;
+    let member = platform.member("SecurityMember").await?;
+    let on_store = |path: &str| format!("/data-store/{store}/{path}");
+    let words = "Our privacy team reviewed this and added encryption.";
+
+    // A part of the store's impact assessment. Its timeline says what the draft left alone.
+    press_as_a_draft_is_saved(
+        (&platform, &model, &member),
+        ("DataStore", &store, &["impactAssessment"]),
+        &on_store("impact-assessment/edit"),
+        json!({ "part": "risks", "markdown": words }),
+    )
+    .await?;
+    let path = on_store("impact-assessment/draft");
+    let drafted = press(&platform, &member, &path, json!({})).await?;
+    let sections = &drafted["assessment"]["sections"];
+    assert_eq!(sections["processing"]["source"], "Drafted", "{drafted}");
+    assert_eq!(sections["risks"]["source"], "Edited", "{drafted}");
+    assert_eq!(sections["risks"]["markdown"], words, "{drafted}");
+    let said = platform
+        .read(&format!(
+            r#"SELECT "feedInfoInMarkdown" AS said FROM "DataStoreFeed"
+                WHERE "dataStoreId" = '{store}' AND "dataStoreFeedEventType" = 'AiProposed'"#
+        ))
+        .await?;
+    assert_eq!(
+        said,
+        [
+            json!({ "said": "OneUptime AI drafted this store's data protection impact assessment, for you to review and edit: **The Processing and Its Purposes**. Your team edited this in the meantime, so it stays as you wrote it: **Risks to the People It Is About**." })
+        ]
+    );
+
+    // A draft of its record of processing, confirmed.
+    let path = on_store("draft-record");
+    press(&platform, &member, &path, json!({})).await?;
+    let purpose = format!(
+        r#"SELECT "purpose", "recordDrafts"->'fields'->'purpose' AS "drafts"
+             FROM "DataStore" WHERE "_id" = '{store}'"#
+    );
+    let shown = platform.read(&purpose).await?[0]["drafts"]["draft"]["draftedAt"].clone();
+    press_as_a_draft_is_saved(
+        (&platform, &model, &member),
+        ("DataStore", &store, &["purpose", "recordDrafts"]),
+        &on_store("record-field"),
+        json!({ "field": "purpose", "action": "Confirm", "shownDraftedAt": shown }),
+    )
+    .await?;
+    let drafted = press(&platform, &member, &path, json!({ "force": true })).await?;
+    assert_eq!(drafted["draftedFields"], json!(["legalBasis"]), "{drafted}");
+    let kept = platform.read(&purpose).await?;
+    assert_eq!(
+        kept[0]["purpose"],
+        "Holds the health records of the patients."
+    );
+    assert!(kept[0]["drafts"]["confirmed"].is_object(), "{kept:?}");
+
+    // A paragraph of the project's audit evidence.
+    let admin = platform.member("ProjectAdmin").await?;
+    let gdpr = json!({ "framework": "GDPR", "periodInDays": 90 });
+    let path = "/data-security/audit-evidence/draft";
+    let drafted = press(&platform, &admin, path, gdpr.clone()).await?;
+    let setting = platform
+        .read(r#"SELECT "_id" FROM "DataSecuritySetting" WHERE "projectId" = '{project}'"#)
+        .await?;
+    let setting = setting[0]["_id"].as_str().ok_or("no setting")?;
+    press_as_a_draft_is_saved(
+        (&platform, &model, &admin),
+        ("DataSecuritySetting", setting, &["auditEvidence"]),
+        "/data-security/audit-evidence/edit",
+        json!({
+            "framework": "GDPR",
+            "periodInDays": 90,
+            "requirement": drafted["requirements"][0]["requirement"],
+            "text": words,
+        }),
+    )
+    .await?;
+    press(&platform, &admin, path, gdpr).await?;
+    let kept = platform
+        .read(&format!(
+            r#"SELECT "auditEvidence"::text LIKE '%{words}%' AS "isKept"
+                 FROM "DataSecuritySetting" WHERE "_id" = '{setting}'"#
+        ))
+        .await?;
+    assert_eq!(kept, [json!({ "isKept": true })]);
     Ok(())
 }

@@ -7,6 +7,9 @@
 //!   template and which LLM provider.
 //! - It waits for the transcripts of the incident's calls that are still being prepared, and
 //!   is not written once the incident is open again or someone wrote a postmortem.
+//! - What people do while the model writes comes before the draft: a postmortem they wrote, are
+//!   writing or published stays as it is, and the draft is kept beside it, in its version
+//!   history. An incident opened again by then, or a project that stopped drafting, gets none.
 //! - The incident is marked when it resolves ([`want_draft`]), and the drafts are written by
 //!   the worker ([`PostmortemDrafter::write_wanted`]), one worker at a time, so a server that
 //!   restarts loses none.
@@ -54,6 +57,11 @@ const WAITS_FOR_A_CALL: &str = r#"EXISTS (
           ELSE FALSE END)"#;
 /// How much of the draft the incident's feed holds (`MAX_FEED_PREVIEW_CHARS`).
 const MAX_FEED_PREVIEW_CHARS: usize = 6_000;
+/// What a draft kept beside the postmortem is called in its version history.
+const DRAFT_VERSION_NAME: &str = "Draft by OneUptime AI";
+/// How often a draft is saved anew when the incident moved on between the look at it and the
+/// save.
+const MAX_SAVES: usize = 3;
 /// What the template pick's log entry names (`POSTMORTEM_TEMPLATE_PICK_FEATURE`).
 const TEMPLATE_PICK_FEATURE: &str = "Incident Postmortem";
 /// `POSTMORTEM_TEMPLATE_PICK_SYSTEM_PROMPT`.
@@ -119,8 +127,28 @@ struct Wanted {
     project_id: Uuid,
     number: Option<i32>,
     title: String,
-    /// What it had as its postmortem: nothing, or blanks.
-    postmortem: Option<String>,
+}
+
+/// What became of an incident while the model wrote its draft.
+enum Meanwhile {
+    /// It takes the draft, as long as it is in this resolved state and has this blank postmortem.
+    TakesIt {
+        state: Uuid,
+        postmortem: Option<String>,
+    },
+    /// People wrote its postmortem, are writing it, or put it on the status page.
+    HasPostmortem,
+    /// It is open again or gone, or its project drafts no postmortems any more.
+    WantsNone,
+}
+
+/// Where a draft was kept.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// On the incident, as its postmortem.
+    AsPostmortem,
+    /// In the postmortem's version history, beside what people wrote.
+    AsVersion,
 }
 
 /// A postmortem template a rule names.
@@ -213,7 +241,6 @@ impl PostmortemDrafter {
                  FROM "Project" project
                 WHERE record."_id" = $1 AND project."_id" = record."projectId" AND {is_over}
             RETURNING record."projectId", record."incidentNumber", record.title,
-                      record."postmortemNote",
                       {is_resolved} AND COALESCE(btrim(record."postmortemNote"), '') = ''
                           AND NOT record."showPostmortemOnStatusPage"
                           AND COALESCE(project."enableAi", TRUE)
@@ -233,7 +260,6 @@ impl PostmortemDrafter {
             project_id: row.try_get("projectId")?,
             number: row.try_get("incidentNumber")?,
             title: row.try_get("title")?,
-            postmortem: row.try_get("postmortemNote")?,
         }))
     }
 
@@ -289,32 +315,139 @@ impl PostmortemDrafter {
         if draft.trim().is_empty() {
             return Ok(false);
         }
+        let Some(kept) = self.keep(incident, &draft).await? else {
+            return Ok(false);
+        };
+        self.tell(
+            incident,
+            &plan,
+            &llm_provider,
+            template.as_ref(),
+            &draft,
+            kept,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Keeps a draft the model wrote: on the incident, where its postmortem still waits for one,
+    /// else beside what people wrote meanwhile. `None` when it is wanted no more.
+    async fn keep(&self, incident: &Wanted, draft: &str) -> Result<Option<Kept>, String> {
+        for _ in 0..MAX_SAVES {
+            let meanwhile = self
+                .meanwhile(incident.id)
+                .await
+                .map_err(|error| error.to_string())?;
+            match meanwhile {
+                Meanwhile::TakesIt { state, postmortem } => {
+                    if self.save(incident.id, state, postmortem, draft).await? {
+                        return Ok(Some(Kept::AsPostmortem));
+                    }
+                }
+                Meanwhile::HasPostmortem => {
+                    self.keep_as_version(incident, draft).await?;
+                    return Ok(Some(Kept::AsVersion));
+                }
+                Meanwhile::WantsNone => return Ok(None),
+            }
+        }
+        Err("the incident kept changing while its postmortem draft was saved".to_string())
+    }
+
+    /// What became of the incident by now.
+    async fn meanwhile(&self, incident_id: Uuid) -> Result<Meanwhile, sqlx::Error> {
+        let is_resolved = resolved_in_sql(RuleEntity::Incident);
+        // What people type into the shared editor is in its document first, and on the incident
+        // once they pause.
+        let wants_a_draft = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT record."currentIncidentStateId", record."postmortemNote",
+                      COALESCE(btrim(record."postmortemNote"), '') = ''
+                          AND NOT record."showPostmortemOnStatusPage"
+                          AND NOT EXISTS (
+                              SELECT 1 FROM "IncidentPostmortemDocument" document
+                               WHERE document."incidentId" = record."_id"
+                                 AND document."isWriteBackPending"
+                                 AND document."deletedAt" IS NULL) AS "takesIt"
+                 FROM "Incident" record
+                 JOIN "Project" project
+                   ON project."_id" = record."projectId" AND project."deletedAt" IS NULL
+                WHERE record."_id" = $1 AND record."deletedAt" IS NULL AND {is_resolved}
+                  AND COALESCE(project."enableAi", TRUE)
+                  AND project."enableAutomaticPostmortemDraft""#
+        )))
+        .bind(incident_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = wants_a_draft else {
+            return Ok(Meanwhile::WantsNone);
+        };
+        if !row.try_get::<bool, _>("takesIt")? {
+            return Ok(Meanwhile::HasPostmortem);
+        }
+        Ok(Meanwhile::TakesIt {
+            state: row.try_get("currentIncidentStateId")?,
+            postmortem: row.try_get("postmortemNote")?,
+        })
+    }
+
+    /// Saves a draft as the incident's postmortem, in one write that holds to all that lets it:
+    /// the incident is in the resolved `state` it was seen in, its postmortem is the blank it
+    /// was and on no status page, and its project drafts postmortems. Whether it did.
+    async fn save(
+        &self,
+        incident_id: Uuid,
+        state: Uuid,
+        postmortem: Option<String>,
+        draft: &str,
+    ) -> Result<bool, String> {
         let table = find_table("Incident").ok_or("no table Incident")?;
-        let mut data = Map::new();
-        data.insert("postmortemNote".to_string(), json!(draft));
-        // A postmortem someone wrote while the model did, or put on the status page, stays.
-        let as_it_was = Map::from_iter(
+        let as_it_is = Map::from_iter(
             [
-                ("_id", json!(incident.id)),
+                ("_id", json!(incident_id)),
+                ("currentIncidentStateId", json!(state)),
                 (
                     "postmortemNote",
-                    json!({ "_type": "EqualTo", "value": incident.postmortem }),
+                    json!({ "_type": "EqualTo", "value": postmortem }),
                 ),
                 ("showPostmortemOnStatusPage", json!(false)),
+                (
+                    "project",
+                    json!({
+                        "enableAi": { "_type": "EqualToOrNull", "value": true },
+                        "enableAutomaticPostmortemDraft": true,
+                    }),
+                ),
             ]
             .map(|(column, value)| (column.to_string(), value)),
         );
+        let data = Map::from_iter([("postmortemNote".to_string(), json!(draft))]);
         let saved = self
             .service
-            .update_one_by(table, as_it_was, data, &InteractionProps::root())
+            .update_one_by(table, as_it_is, data, &InteractionProps::root())
             .await
             .map_err(|error| error.to_string())?;
-        if saved == 0 {
-            return Ok(false);
-        }
-        self.tell(incident, &plan, &llm_provider, template.as_ref(), &draft)
-            .await?;
-        Ok(true)
+        Ok(saved > 0)
+    }
+
+    /// Keeps a draft in the version history of a postmortem people wrote themselves, to read
+    /// there or to restore.
+    async fn keep_as_version(&self, incident: &Wanted, draft: &str) -> Result<(), String> {
+        let table = find_table("IncidentPostmortemVersion").ok_or("no table of versions")?;
+        let version = Map::from_iter(
+            [
+                ("projectId", json!(incident.project_id)),
+                ("incidentId", json!(incident.id)),
+                ("kind", json!("Saved")),
+                ("name", json!(DRAFT_VERSION_NAME)),
+                ("markdown", json!(draft)),
+            ]
+            .map(|(column, value)| (column.to_string(), value)),
+        );
+        self.service
+            .create(table, version, &InteractionProps::root(), Vec::new())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     /// The template the draft fills in, when the rule names one: of several, the one that fits
@@ -468,8 +601,8 @@ impl PostmortemDrafter {
         Ok(picked_template(&answer.content, templates).unwrap_or(0))
     }
 
-    /// Says on the incident that its postmortem was drafted, from what, and that it waits for
-    /// a person.
+    /// Says on the incident that its postmortem was drafted, from what, and where the draft
+    /// waits for a person. The incident's channels hear only of one that is its postmortem now.
     async fn tell(
         &self,
         incident: &Wanted,
@@ -477,6 +610,7 @@ impl PostmortemDrafter {
         llm_provider: &RuleLlmProviderChoice,
         template: Option<&Template>,
         draft: &str,
+        kept: Kept,
     ) -> Result<(), String> {
         let (calls, has_ai_context): (i64, bool) = sqlx::query_as(
             r#"SELECT (SELECT COUNT(*) FROM "IncidentVideoCall"
@@ -515,9 +649,21 @@ impl PostmortemDrafter {
             .number
             .map(|number| format!(" #{number}"))
             .unwrap_or_default();
+        let (outcome, place) = match kept {
+            Kept::AsPostmortem => (
+                "It has been saved on the incident for you to review and edit.".to_string(),
+                "saved on the incident",
+            ),
+            Kept::AsVersion => (
+                format!(
+                    "Your team wrote or published the postmortem in the meantime, so it stays as it is. The draft is in its **Version History**, as **{DRAFT_VERSION_NAME}**, for you to read or restore."
+                ),
+                "in the postmortem's version history",
+            ),
+        };
         let preview = if draft.chars().count() > MAX_FEED_PREVIEW_CHARS {
             let preview: String = draft.chars().take(MAX_FEED_PREVIEW_CHARS).collect();
-            format!("{preview}\n\n…(truncated — the full draft is saved on the incident.)")
+            format!("{preview}\n\n…(truncated — the full draft is {place}.)")
         } else {
             draft.to_string()
         };
@@ -529,13 +675,16 @@ impl PostmortemDrafter {
         let entry = RecordEntry::new(
             IncidentFeedEventType::POSTMORTEM_NOTE.as_str(),
             format!(
-                "## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident{number} from {} and {last}{followed}.{rule} It has been saved on the incident for you to review and edit.",
+                "## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident{number} from {} and {last}{followed}.{rule} {outcome}",
                 sources.join(", ")
             ),
         )
         .color(BLUE_500)
-        .more_information(Some(preview))
-        .posted();
+        .more_information(Some(preview));
+        let entry = match kept {
+            Kept::AsPostmortem => entry.posted(),
+            Kept::AsVersion => entry,
+        };
         self.feeds.write(&self.service, &record, entry).await;
         Ok(())
     }
