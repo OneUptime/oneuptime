@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 /// A run gets a line.
 pub(crate) const NEW_LINE: &str = r#"INSERT ON "OnCallDutyPolicyExecutionLogTimeline""#;
+/// A line of a run says something else.
+const CHANGED_LINE: &str = r#"UPDATE ON "OnCallDutyPolicyExecutionLogTimeline""#;
 /// A run moves on.
 const MOVE: &str = r#"UPDATE OF "lastEscalationRuleExecutedAt" ON "OnCallDutyPolicyExecutionLog""#;
 
@@ -216,7 +218,7 @@ async fn an_escalation_that_stopped_half_way_pages_the_next_level_within_a_minut
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_last_two_on_a_level_escalate_in_the_same_moment() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    before(&w, NEW_LINE, r#"NEW."status" = 'Passed On'"#, WAITS).await?;
+    before(&w, CHANGED_LINE, r#"NEW."status" = 'Passed On'"#, WAITS).await?;
     let policy = w
         .policy("Payments", &[(&[ADA, BOB], 30), (&[CAT], 30), (&[DAN], 30)])
         .await?;

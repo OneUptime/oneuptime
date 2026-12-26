@@ -570,11 +570,8 @@ fn call_translator(voice: Option<CallVoice>) -> ServerTranslator {
 /// What a call says the page is about: its record, or a page (`getResourceReference`).
 fn record_noun(kind: TriggeredRecordKind) -> &'static str {
     match kind {
-        TriggeredRecordKind::Incident => "incident",
-        TriggeredRecordKind::Alert => "alert",
-        TriggeredRecordKind::IncidentEpisode => "incident episode",
-        TriggeredRecordKind::AlertEpisode => "alert episode",
         TriggeredRecordKind::TestPage => "page",
+        record => record.noun(),
     }
 }
 
@@ -653,7 +650,7 @@ async fn pass_on_from_call(
     let timezone = state.oncall_store.timezone_of(&item.user_id).await?;
     let outcome = state
         .escalation_engine
-        .pass_on_execution(&item.execution_log_id, &item.user_id, None)
+        .pass_on_page(&item.execution_log_id, &item.user_id, None, Some(&item.id))
         .await?;
     let reader = PassOnReader {
         timezone: timezone.as_deref(),
@@ -732,7 +729,7 @@ async fn answer_page_of(
     }
     state
         .escalation_engine
-        .answer_page(&item.execution_log_id, &item.user_id)
+        .answer_page(&item.execution_log_id, &item.user_id, Some(item))
         .await
         .map(Some)
 }
@@ -1088,7 +1085,7 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
         let outcome = self
             .state
             .escalation_engine
-            .pass_on_execution(&item.execution_log_id, &item.user_id, None)
+            .pass_on_page(&item.execution_log_id, &item.user_id, None, Some(&item.id))
             .await
             .map_err(keypad_db_error)?;
         Ok(outcome.passed_on)

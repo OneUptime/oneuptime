@@ -272,11 +272,14 @@ async fn a_page_that_is_over_stands_for_no_other() -> TestResult {
         w.start_policy(Kind::Alert, alert, second, &InteractionProps::root())
             .await?;
         paged(&w).await?;
-        assert_eq!(
-            w.people_notified(Kind::Alert, alert).await?,
-            ["Bob", "Bob"],
-            "{over}"
-        );
+        let from_second = w
+            .notified(Kind::Alert, alert)
+            .await?
+            .into_iter()
+            .filter(|sent| sent.policy == "Second")
+            .map(|sent| sent.person)
+            .collect::<Vec<_>>();
+        assert_eq!(from_second, ["Bob"], "{over}");
     }
     Ok(())
 }

@@ -1,8 +1,10 @@
 //! Whoever answers their page waits for nothing that is not about it (#17533), and when their
-//! answer fails half way they are told so, and pressing again does the rest (#17534).
+//! answer fails half way they are told so, and pressing again does the rest (#17534). The answer
+//! is told on the line that paged them, with who gave it and by what (#17067).
 
 use crate::on_call_world::{
-    run_sql, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT, SECRET,
+    run_sql, without_links, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
+    PROJECT, SECRET,
 };
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
@@ -30,6 +32,17 @@ enum Way {
     Call,
     /// The Dashboard and the apps.
     App,
+}
+
+impl Way {
+    /// By what the record's feed says that a page was answered this way: the message, an email in
+    /// each of these tests, that was answered.
+    const fn told(self) -> &'static str {
+        match self {
+            Self::App => "",
+            Self::Link | Self::Push | Self::Call => " via email",
+        }
+    }
 }
 
 /// Each way, for a page about a kind of record of its own.
@@ -120,6 +133,29 @@ async fn acknowledge(
         }
     };
     let answer = build_router(state).oneshot(request).await?;
+    let status = answer.status();
+    let said = to_bytes(answer.into_body(), usize::MAX).await?;
+    Ok((status, String::from_utf8(said.to_vec())?))
+}
+
+/// What `person` is answered, who escalates their page about the record by the link of its email.
+pub(crate) async fn escalate_by_link(
+    w: &OnCallWorld,
+    kind: Kind,
+    record: Uuid,
+    person: Uuid,
+) -> TestResult<(StatusCode, String)> {
+    let page = w.notification_of(kind, record, person).await?.to_string();
+    let token = sign_page_link_token(SECRET, &page, Utc::now()).ok_or("no token")?;
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/user-notification-log-timeline/pass-on/{page}"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form(&[(
+            PAGE_LINK_TOKEN_PARAM.to_string(),
+            token,
+        )])))?;
+    let answer = build_router(w.state()).oneshot(request).await?;
     let status = answer.status();
     let said = to_bytes(answer.into_body(), usize::MAX).await?;
     Ok((status, String::from_utf8(said.to_vec())?))
@@ -430,6 +466,217 @@ async fn an_answer_reads_nothing_about_other_records() -> TestResult {
         }
         let moved = w.moved_by(kind, record, State::Acknowledged).await?;
         assert_eq!(moved, [Some(BOB)], "{kind:?}");
+    }
+    Ok(())
+}
+
+/// How the lines and pages about a kind of record name it.
+const fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Incident => "Incident",
+        Kind::Alert => "Alert",
+        Kind::IncidentEpisode => "Incident Episode",
+        Kind::AlertEpisode => "Alert Episode",
+    }
+}
+
+/// The lines of the runs about the record: the level, the person, and what became of their page.
+async fn lines(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Vec<[String; 4]>> {
+    let lines = w.lines(kind, record).await?.into_iter();
+    Ok(lines
+        .map(|line| {
+            let (level, person) = (line.level, line.person);
+            [
+                level.unwrap_or_default(),
+                person.unwrap_or_default(),
+                line.status,
+                line.message,
+            ]
+        })
+        .collect())
+}
+
+/// What became of each message about the record that went to Ada, the first sent first.
+async fn messages_to_ada(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Vec<String>> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "status" FROM "UserOnCallLogTimeline"
+           WHERE "{}" = $1 AND "userId" = $2 ORDER BY "createdAt""#,
+        kind.triggered_by()
+    )))
+    .bind(record)
+    .bind(ADA)
+    .fetch_all(&w.pool)
+    .await?)
+}
+
+/// The entries of the record's feed that begin with somebody's name and tell of their answer.
+async fn answers_told(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Vec<String>> {
+    let entries = w.feed(kind, record).await?;
+    Ok(entries
+        .iter()
+        .map(|entry| without_links(entry))
+        .filter(|entry| !entry.starts_with("On-call policy"))
+        .collect())
+}
+
+/// Opens a record about which the policy emailed Ada twice, and pages Bob since.
+async fn gone_on_to_bob(w: &OnCallWorld, kind: Kind, policy: Uuid) -> TestResult<Uuid> {
+    let record = open(w, kind, &[policy]).await?;
+    w.person_page_job(2).await?;
+    w.run_job(6).await?;
+    w.settle().await;
+    assert_eq!(messages_to_ada(w, kind, record).await?, ["Sent", "Sent"]);
+    Ok(record)
+}
+
+const BOB_IS_PAGED: [&str; 4] = ["Level 2", "Bob", "Notification Sent", "Alert Sent"];
+
+/// The line of the level that paged Ada says that she acknowledged the page, also when the policy
+/// pages the next level since. Her run says the same, and the feed by which message.
+#[tokio::test]
+async fn an_acknowledgement_is_told_on_the_line_that_paged_the_person() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    w.notify(ADA, 1).await?;
+    let policy = w.policy("Payments", &[(&[ADA], 5), (&[BOB], 30)]).await?;
+    for (way, kind) in WAYS {
+        let record = gone_on_to_bob(&w, kind, policy).await?;
+        let (status, said) = acknowledge(&w, way, kind, record, ADA).await?;
+        assert_eq!(status, StatusCode::OK, "{way:?}: {said}");
+        w.settle().await;
+
+        let who = format!(
+            "{} acknowledged by Ada Lovelace (ada@example.com)",
+            label(kind)
+        );
+        let answered = ["Level 1", "Ada", "Successfully Acknowledged", &who];
+        assert_eq!(
+            lines(&w, kind, record).await?,
+            [answered, BOB_IS_PAGED],
+            "{way:?}"
+        );
+        let runs = w.runs(kind, record).await?;
+        assert_eq!(runs[0].message, who, "{way:?}");
+        // Only the message she answered is acknowledged.
+        let first = if way == Way::App {
+            "Sent"
+        } else {
+            "Acknowledged"
+        };
+        assert_eq!(
+            messages_to_ada(&w, kind, record).await?,
+            [first, "Sent"],
+            "{way:?}"
+        );
+        assert_eq!(
+            answers_told(&w, kind, record).await?,
+            [format!(
+                "**Ada Lovelace** acknowledged the page from on-call policy **Payments** at **Level 1 of 2**{}.",
+                way.told()
+            )],
+            "{way:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The same when she escalates it. Her other message can still be answered.
+#[tokio::test]
+async fn an_escalation_is_told_on_the_line_that_paged_the_person() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    w.notify(ADA, 1).await?;
+    let policy = w.policy("Payments", &[(&[ADA], 5), (&[BOB], 30)]).await?;
+    for (way, kind) in [(Way::Link, Kind::Incident), (Way::App, Kind::AlertEpisode)] {
+        let record = gone_on_to_bob(&w, kind, policy).await?;
+        if way == Way::App {
+            let path = format!("/on-call-page/pass-on/{}/{record}", kind.slug());
+            w.request(ADA, Method::POST, &path).await?;
+        } else {
+            let (status, said) = escalate_by_link(&w, kind, record, ADA).await?;
+            assert_eq!(status, StatusCode::OK, "{said}");
+        }
+        w.settle().await;
+
+        let escalated = [
+            "Level 1",
+            "Ada",
+            "Passed On",
+            "Escalated: could not take this page.",
+        ];
+        assert_eq!(
+            lines(&w, kind, record).await?,
+            [escalated, BOB_IS_PAGED],
+            "{way:?}"
+        );
+        let first = if way == Way::App { "Sent" } else { "Passed On" };
+        assert_eq!(
+            messages_to_ada(&w, kind, record).await?,
+            [first, "Sent"],
+            "{way:?}"
+        );
+        assert_eq!(
+            answers_told(&w, kind, record).await?,
+            [format!(
+                "**Ada Lovelace** escalated the page from on-call policy **Payments** at **Level 1 of 2**{}.",
+                way.told()
+            )],
+            "{way:?}"
+        );
+    }
+    Ok(())
+}
+
+/// An observer who has seen the page is named the same way, and acknowledges nothing.
+#[tokio::test]
+async fn an_observer_who_has_seen_the_page_is_told_on_its_line() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let informed = w
+        .policy("Management", &[(&[DAN], 30), (&[CAT], 30)])
+        .await?;
+    for (way, kind) in WAYS {
+        let rule = w
+            .on_call_rule(
+                kind,
+                "Keep informed",
+                "Right Away",
+                Severity::Critical,
+                &[informed],
+            )
+            .await?;
+        run_sql(
+            &w.pool,
+            format!(
+                r#"UPDATE "{}OnCallRule" SET "pageAs" = 'Observers' WHERE "_id" = '{rule}'"#,
+                kind.table()
+            ),
+        )
+        .await?;
+        let record = open(&w, kind, &[]).await?;
+        if way == Way::App {
+            let path = format!("/on-call-page/seen/{}/{record}", kind.slug());
+            w.request(DAN, Method::POST, &path).await?;
+        } else {
+            let (status, said) = acknowledge(&w, way, kind, record, DAN).await?;
+            assert_eq!(status, StatusCode::OK, "{way:?}: {said}");
+        }
+        w.settle().await;
+
+        let who = format!(
+            "Seen by Dan Rather (dan@example.com), paged as an observer. The {} is not acknowledged by this.",
+            label(kind).to_lowercase()
+        );
+        let seen = ["Level 1", "Dan", "Successfully Acknowledged", &who];
+        assert_eq!(lines(&w, kind, record).await?, [seen], "{way:?}");
+        assert_eq!(w.runs(kind, record).await?[0].message, who, "{way:?}");
+        assert_eq!(
+            answers_told(&w, kind, record).await?,
+            [format!(
+                "**Dan Rather** has seen the page from on-call policy **Management** at **Level 1 of 2**{}, as an observer.",
+                way.told()
+            )],
+            "{way:?}"
+        );
+        let open = Some(kind.state(State::Created));
+        assert_eq!(w.state_of(kind, record).await?, open, "{way:?}");
     }
     Ok(())
 }
