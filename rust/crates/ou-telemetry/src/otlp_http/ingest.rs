@@ -3,7 +3,7 @@ use super::request_rows::RequestRows;
 use super::*;
 use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
 use crate::named_logs::complete_network_event;
-use crate::otlp_codec::LogItemV3;
+use crate::otlp_codec::{retention_date, LogItemV3};
 use crate::pipelines::{bytes_of_attributes, bytes_of_log, bytes_of_span};
 use crate::syslog_raw_copies;
 use ou_security::log_parsers::log_line::{
@@ -1351,6 +1351,7 @@ impl OtlpIngestService {
         let mut stats = IngestResultStats::default();
         let whole = profiles_bytes(req, self.wal_writer.max_disk_bytes())?;
         let mut rows = RequestRows::new(self, project_id, now, whole);
+        let mut stacks = self.service_resolver.stored_stacks.of_request();
 
         for rp in &req.resource_profiles {
             let (ctx, resolved) = self
@@ -1387,8 +1388,11 @@ impl OtlpIngestService {
                         meter.record_row(metered, None, &sample);
                         rows.add(TABLE_PROFILE_SAMPLE_V3, &sample)?;
                     }
+                    let samples_until = retention_date(ctx.now, ctx.retention_days);
                     for stack in st_rows {
-                        rows.add(TABLE_PROFILE_STACK_V1, &stack)?;
+                        if let Some(stack) = stacks.row(stack, samples_until) {
+                            rows.add(TABLE_PROFILE_STACK_V1, &stack)?;
+                        }
                     }
                     rows.store_part().await?;
                 }
@@ -1396,6 +1400,7 @@ impl OtlpIngestService {
         }
 
         rows.finish(&ScrubSidecars::default()).await?;
+        stacks.remember();
         Ok(stats)
     }
 

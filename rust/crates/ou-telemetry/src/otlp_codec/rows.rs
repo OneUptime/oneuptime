@@ -657,15 +657,18 @@ pub fn format_ch_datetime(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// Computes ClickHouse `retentionDate` string (`now + retention_days`), at most the longest a
-/// retention may be set to.
+/// Until when a row is kept (`now + retention_days`), at most the longest a retention may be set
+/// to.
+pub(crate) fn retention_date(now: DateTime<Utc>, retention_days: i64) -> DateTime<Utc> {
+    now + ChronoDuration::days(retention_days.clamp(
+        1,
+        crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+    ))
+}
+
+/// Computes ClickHouse `retentionDate` string ([`retention_date`]).
 pub fn format_retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
-    format_ch_datetime(
-        now + ChronoDuration::days(retention_days.clamp(
-            1,
-            crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
-        )),
-    )
+    format_ch_datetime(retention_date(now, retention_days))
 }
 
 /// Maps OTLP SpanKind integer to ClickHouse stored enum string.
@@ -1489,7 +1492,7 @@ fn summary_metric_row(
     }
 }
 
-const PROFILE_STACK_FRAME_SEPARATOR: &str = "|";
+pub(crate) const PROFILE_STACK_FRAME_SEPARATOR: &str = "|";
 
 const PROFILE_TRACE_ID_KEYS: &[&str] = &[
     "trace_id",
