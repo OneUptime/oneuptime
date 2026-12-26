@@ -4,6 +4,7 @@
 //! request through its own router, in the same process, so a tool reads what the dashboard and the
 //! status page read, with their permissions and their checks (#14465).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
@@ -13,7 +14,7 @@ use axum::Router;
 use ou_config::TextRoom;
 use ou_runtime::answer_memory;
 use ou_wire::{HEADER_FIELDS_LEFT_OUT, HEADER_WRITE_WARNING};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 /// The biggest answer a call to a route of this process reads.
@@ -92,6 +93,20 @@ pub trait McpApiClient: Send + Sync + std::fmt::Debug {
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String>;
 
+    /// [`Self::post_json`] of a list to read, whose `sort` names its columns in the order of
+    /// `sort_order`: the API sorts by the column it reads first. A client that hands `body` on as
+    /// a [`Value`], which has no such order, reads the list as `post_json` does.
+    async fn post_list(
+        &self,
+        path: &str,
+        body: Value,
+        sort_order: &[String],
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let _ = sort_order;
+        self.post_json(path, body, headers).await
+    }
+
     /// `GET`s `path`, query string included (such as `/api/setup-health?refresh=true`), with
     /// `headers`, and answers with what the route answered. A client that cannot send a `GET`
     /// fails the request, so a tool that needs one does nothing and says so.
@@ -152,6 +167,33 @@ pub trait McpApiClient: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// `body` as JSON, the columns of its `sort` in the order `sort_order` names them.
+fn list_body(body: &Value, sort_order: &[String]) -> String {
+    let (Some(fields), Some(sort)) = (body.as_object(), body["sort"].as_object()) else {
+        return body.to_string();
+    };
+    // A column that is named twice stands where it was named first, as in JavaScript.
+    let mut others: BTreeMap<&String, &Value> = sort.iter().collect();
+    let named: Vec<(&String, &Value)> = sort_order
+        .iter()
+        .filter_map(|column| others.remove_entry(column))
+        .collect();
+    let columns = named.into_iter().chain(others);
+    let sort = object_text(columns.map(|(column, by)| (column, by.to_string())));
+    object_text(fields.iter().map(|(name, value)| match name.as_str() {
+        "sort" => (name, sort.clone()),
+        _ => (name, value.to_string()),
+    }))
+}
+
+/// The JSON object with these fields, in this order, each with its value as JSON.
+fn object_text<'a>(fields: impl Iterator<Item = (&'a String, String)>) -> String {
+    let fields: Vec<String> = fields
+        .map(|(name, value)| format!("{}:{value}", json!(name)))
+        .collect();
+    format!("{{{}}}", fields.join(","))
+}
+
 /// Calls the routes of a router in this process: the app's own for its MCP server, which are all
 /// mounted only after the MCP server is made (Node's called the API over HTTP). A call before
 /// [`Self::serve`] is refused.
@@ -174,13 +216,13 @@ impl RouterApiClient {
         let _ = self.router.set(router);
     }
 
-    /// Sends `method` to `path`, with `body` as JSON when there is one, and answers with what the
-    /// route answered, and with its headers.
+    /// Sends `method` to `path`, with `body`, which is JSON, when there is one, and answers with
+    /// what the route answered, and with its headers.
     async fn send(
         &self,
         method: Method,
         path: &str,
-        body: Option<Value>,
+        body: Option<String>,
         headers: &[(String, String)],
     ) -> Result<(McpApiResponse, HeaderMap), String> {
         let router = self.router.get().cloned();
@@ -195,7 +237,7 @@ impl RouterApiClient {
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
-        let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+        let body = body.map_or_else(Body::empty, Body::from);
         let request = request.body(body).map_err(|error| error.to_string())?;
         let response = match router.oneshot(request).await {
             Ok(response) => response,
@@ -231,8 +273,19 @@ impl McpApiClient for RouterApiClient {
         body: Value,
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String> {
-        let sent = self.send(Method::POST, path, Some(body), headers);
+        let sent = self.send(Method::POST, path, Some(body.to_string()), headers);
         Ok(sent.await?.0)
+    }
+
+    async fn post_list(
+        &self,
+        path: &str,
+        body: Value,
+        sort_order: &[String],
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let body = list_body(&body, sort_order);
+        Ok(self.send(Method::POST, path, Some(body), headers).await?.0)
     }
 
     async fn get_json(
@@ -249,7 +302,7 @@ impl McpApiClient for RouterApiClient {
         body: Value,
         headers: &[(String, String)],
     ) -> Result<McpRecordWritten, String> {
-        let sent = self.send(Method::POST, path, Some(body), headers);
+        let sent = self.send(Method::POST, path, Some(body.to_string()), headers);
         let (answer, answered) = sent.await?;
         Ok(McpRecordWritten::read(answer, &answered))
     }
@@ -260,7 +313,7 @@ impl McpApiClient for RouterApiClient {
         body: Value,
         headers: &[(String, String)],
     ) -> Result<McpRecordWritten, String> {
-        let sent = self.send(Method::PUT, path, Some(body), headers);
+        let sent = self.send(Method::PUT, path, Some(body.to_string()), headers);
         let (answer, answered) = sent.await?;
         Ok(McpRecordWritten::read(answer, &answered))
     }
@@ -271,7 +324,7 @@ impl McpApiClient for RouterApiClient {
         body: Value,
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String> {
-        let sent = self.send(Method::PUT, path, Some(body), headers);
+        let sent = self.send(Method::PUT, path, Some(body.to_string()), headers);
         Ok(sent.await?.0)
     }
 
@@ -286,4 +339,23 @@ impl McpApiClient for RouterApiClient {
 
 fn cannot_send(method: &str, path: &str, done: &str) -> String {
     format!("This server's API client cannot send {method} {path}, so nothing was {done}.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_asked_for_with_the_columns_of_its_sort_in_their_order() {
+        let by = json!({ "a": "ASC", "b": { "direction": "DESC" }, "c": "ASC" });
+        let body = json!({ "limit": 5, "query": { "na\"me": "x" }, "sort": by });
+        let order = ["b", "a", "gone", "b"].map(str::to_owned);
+        assert_eq!(
+            list_body(&body, &order),
+            r#"{"limit":5,"query":{"na\"me":"x"},"sort":{"b":{"direction":"DESC"},"a":"ASC","c":"ASC"}}"#
+        );
+        assert_eq!(list_body(&body, &[]), body.to_string());
+        let unsorted = json!({ "limit": 5 });
+        assert_eq!(list_body(&unsorted, &order), unsorted.to_string());
+    }
 }

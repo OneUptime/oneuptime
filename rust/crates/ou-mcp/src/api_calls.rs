@@ -73,12 +73,13 @@ pub(crate) async fn read_with_select_retry(
     api: &dyn McpApiClient,
     path: &str,
     mut body: Map<String, Value>,
+    sort_order: &[String],
     headers: &[(String, String)],
 ) -> Result<Value, McpToolFailure> {
     let mut attempt = 0usize;
     loop {
         let response = api
-            .post_json(path, Value::Object(body.clone()), headers)
+            .post_list(path, Value::Object(body.clone()), sort_order, headers)
             .await?;
         let failure = match accepted(response) {
             Ok(answer) => return Ok(answer),
@@ -186,7 +187,7 @@ mod tests {
             select.extend(unreadable.iter().map(|name| (name.clone(), json!(true))));
             let body = Map::from_iter([("select".to_owned(), Value::Object(select))]);
             let route = Unreadable(unreadable);
-            read_with_select_retry(&route, "/api/incident/get-list", body, &[]).await
+            read_with_select_retry(&route, "/api/incident/get-list", body, &[], &[]).await
         };
         for unreadable in [columns(0), columns(10)] {
             let answer = read(unreadable).await.map_err(|failure| failure.message)?;
