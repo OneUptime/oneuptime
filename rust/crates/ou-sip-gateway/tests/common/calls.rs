@@ -170,6 +170,12 @@ impl People {
                 let Ok(msg) = parse_sip_message(&buf) else {
                     continue;
                 };
+                if matches!(msg.method.as_deref(), Some("BYE" | "CANCEL")) {
+                    let to = msg.header("to").unwrap_or_default();
+                    let _ = sip
+                        .send_to(&reply(&msg, 200, "OK", to, &[], None), from)
+                        .await;
+                }
                 if msg.method.as_deref() != Some("INVITE") {
                     continue;
                 }
