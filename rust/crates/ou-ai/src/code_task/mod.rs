@@ -79,6 +79,7 @@ pub mod stack_repository;
 pub mod task_list;
 pub mod telemetry;
 pub mod telemetry_ai;
+pub(crate) mod writer;
 mod writes;
 
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
@@ -745,11 +746,11 @@ impl CodeTaskApiState {
                 &[".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]
             };
         for path in paths {
-            match reader.file_text(&branch, path).await {
-                Ok(Some(text)) => {
+            match reader.file_content(&branch, path).await {
+                Ok(Some(file)) => {
                     return Some((
                         (*path).to_string(),
-                        ou_code_host::code_owners::parse_code_owners(&text),
+                        ou_code_host::code_owners::parse_code_owners(&file.content),
                     ));
                 }
                 Ok(None) => {}

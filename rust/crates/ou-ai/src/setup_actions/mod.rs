@@ -158,12 +158,15 @@ pub struct Prepared {
 }
 
 /// Why an action was not made without a person's approval.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NotRunWithoutApproval {
     /// What the model is told instead of a result.
     pub told_model: String,
-    /// What the answer's record of the action says of it.
-    pub summary: &'static str,
+    /// What the answer's record of the action says of it, in English.
+    pub summary: String,
+    /// The same as a sentence the Dashboard says in the reader's language, under the action's
+    /// title. Without one, its row is its title and that it was skipped.
+    pub reason: Option<Sentence>,
 }
 
 /// Why a call was refused (`AIToolRefusal`).
@@ -226,8 +229,8 @@ pub struct ActionResult {
     pub citation_target: Option<Value>,
     /// The card it leaves under the answer (`widget`, `WidgetBuilder.actionCard`).
     pub card: Option<cards::ActionCard>,
-    /// What the model has seen of the record it made or changed (`recordSeen`).
-    pub record_seen: Option<RecordSeen>,
+    /// What the model has seen of the records it made or changed (`recordSeen`).
+    pub record_seen: Option<Vec<RecordSeen>>,
 }
 
 /// Why an action failed when it ran.

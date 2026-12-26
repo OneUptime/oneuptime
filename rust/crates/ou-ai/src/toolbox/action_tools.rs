@@ -6,9 +6,9 @@ use crate::agentic::ToolExecutionOutcome;
 use crate::command_switches;
 use crate::evidence_for_viewer::resource_table;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, DbError};
 use ou_schema_ir::PgTableDescriptor;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,14 +41,6 @@ pub(super) fn pg_table(name: &'static str) -> Result<&'static PgTableDescriptor,
     find_table(name).ok_or_else(|| format!("Unknown database table '{name}'."))
 }
 
-/// Builds a `PgService` projection selecting only the given column names.
-pub(super) fn pg_select(columns: &[&str]) -> Map<String, Value> {
-    columns
-        .iter()
-        .map(|col| ((*col).to_string(), Value::Bool(true)))
-        .collect()
-}
-
 /// Formats a `DbError` cleanly without losing authorization or validation reasons.
 pub(super) fn format_db_error(action: &str, err: DbError) -> String {
     match err {
@@ -68,18 +60,6 @@ pub(super) fn opt_arg_uuid(args: &Value, key: &str) -> Result<Option<Uuid>, Stri
     Uuid::parse_str(raw)
         .map(Some)
         .map_err(|_| format!("{key} must be a valid UUID."))
-}
-
-/// Reads a UUID column or relation ID from a `PgService` row.
-pub(super) fn row_uuid(row: &PgRow, column: &str) -> Option<Uuid> {
-    row.get(column)
-        .and_then(ou_db_pg::relation_id::read)
-        .and_then(|id| Uuid::parse_str(&id).ok())
-}
-
-/// Reads a string column from a `PgService` row.
-pub(super) fn row_str<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
-    row.get(column).and_then(Value::as_str)
 }
 
 impl PgClickHouseToolExecutor {
@@ -448,22 +428,6 @@ impl PgClickHouseToolExecutor {
     }
 
     // --- PG Write Helpers & Tools ---
-
-    /// Returns the configured [`PgService`] and caller [`InteractionProps`] pinned to
-    /// `self.caller.project_id`, or fails closed with [`TOOL_CREATES_NOT_WIRED_MESSAGE`]
-    /// when no record writer was wired (never falling back to raw SQL).
-    pub(super) fn require_writer(&self) -> Result<(Arc<PgService>, InteractionProps), String> {
-        let writer = self
-            .writer
-            .as_ref()
-            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
-        let mut props = writer.props.clone();
-        props.tenant_id = Some(self.caller.project_id.to_string());
-        if props.user_id.is_none() {
-            props.user_id = self.caller.user_id.map(|u| u.to_string());
-        }
-        Ok((Arc::clone(&writer.service), props))
-    }
 
     /// Where an action runs as the writer's props, pinned to the caller's project; none
     /// without a writer.

@@ -180,6 +180,9 @@ pub enum CodeHostHttpErrorKind {
     TooLarge,
     /// The server refused the request for another reason (4xx).
     Rejected,
+    /// A commit was refused, as files it was held to changed since they were read
+    /// (`CodeHostFilesMovedError`). Nothing was written.
+    FilesMoved,
     /// The answer was not what the server's API documents.
     BadResponse,
     /// OneUptime may not reach the address at all: the egress guard refused it, or it is

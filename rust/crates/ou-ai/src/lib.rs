@@ -68,6 +68,7 @@ pub mod change_impact;
 pub mod chat_ops;
 pub mod closed_loop;
 pub mod cloud_live_read;
+pub mod code_changes;
 pub mod code_connect;
 pub mod code_fix;
 pub mod code_host_commits;

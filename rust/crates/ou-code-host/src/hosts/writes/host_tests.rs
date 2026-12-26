@@ -12,8 +12,8 @@ use super::*;
 use crate::hosts::forgejo::ForgejoApi;
 use crate::hosts::gitlab::GitLabApi;
 use crate::hosts::http::{
-    CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
-    CodeHostTransport,
+    CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostHttpRequest,
+    CodeHostHttpResponse, CodeHostTransport,
 };
 
 const SHA_LAST: &str = "1111111111111111111111111111111111111111";
@@ -213,8 +213,11 @@ async fn gitlab_refuses_a_commit_whose_file_moved_since_it_was_read() {
         )
         .await;
     assert_eq!(
-        refused.map_err(|error| error.message),
-        Err("The files changed after they were read: GitLab refused the commit: a file it writes changed on the branch after it was read. Files: src/cart.ts.".to_string())
+        refused.map_err(|error| (error.kind, error.message)),
+        Err((
+            CodeHostHttpErrorKind::FilesMoved,
+            "The files changed after they were read: GitLab refused the commit: a file it writes changed on the branch after it was read. Files: src/cart.ts.".to_string()
+        ))
     );
     // A commit held to nothing is refused in GitLab's own words.
     let server = Scripted::new(vec![(
@@ -412,8 +415,11 @@ async fn forgejo_refuses_a_commit_whose_file_moved_and_says_what_an_old_server_l
         )
         .await;
     assert_eq!(
-        refused.map_err(|error| error.message),
-        Err("The files changed after they were read: Forgejo refused the commit: a file it writes changed on the branch after it was read. Files: src/cart.ts.".to_string())
+        refused.map_err(|error| (error.kind, error.message)),
+        Err((
+            CodeHostHttpErrorKind::FilesMoved,
+            "The files changed after they were read: Forgejo refused the commit: a file it writes changed on the branch after it was read. Files: src/cart.ts.".to_string()
+        ))
     );
     // A server older than 1.20 has no route for several files at once.
     let server = Scripted::new(vec![]);
