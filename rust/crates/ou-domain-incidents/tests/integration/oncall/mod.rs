@@ -52,7 +52,7 @@ use ou_domain_incidents::state::{
     ProjectRecord, UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
     UndeliveredNotificationDispatcher,
 };
-use ou_domain_incidents::testing::ProjectMembers;
+use ou_domain_incidents::testing::{open_incident, ProjectMembers};
 use ou_domain_incidents::twilio::{
     expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, TwilioCallbackKey,
     KEYPAD_CALLBACK, TWILIO_SIGNATURE_HEADER,
@@ -258,6 +258,13 @@ async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::
         people.add(project, user).await?;
     }
     clock.set(t0());
+    open_incident(
+        incidents.as_ref(),
+        (PROJ, INCIDENT),
+        "Checkout is down",
+        t0(),
+    )
+    .await?;
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
         app,

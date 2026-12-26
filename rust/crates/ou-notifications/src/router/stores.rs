@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_config::EnvSource;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -645,11 +644,9 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
     }
 
     /// Applies a provider keypress (`"1"` acknowledge, `"2"` pass on) as a key pressed on
-    /// Twilio's call is applied: by the incidents domain once the server has set it
-    /// ([`PgNotificationDataStore::with_keypad_answers`]); else to `UserOnCallLogTimeline`
-    /// through the records' service - so its hooks draw the run's chat message and the step's
-    /// channel list again - then to `UserOnCallLog` and `OnCallDutyPolicyExecutionLog` (used by
-    /// Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
+    /// Twilio's call is applied: by the incidents domain, which the server sets
+    /// ([`PgNotificationDataStore::with_keypad_answers`]). Used by Sinch `pie`, Azure ACS
+    /// `RecognizeCompleted`, and SIP Voice Gateway DTMF.
     async fn apply_on_call_keypad_digit(
         &self,
         _timeline_id: &str,
@@ -725,7 +722,6 @@ pub struct PgNotificationDataStore {
     pool: PgPool,
     service: Arc<PgService>,
     keypad_answers: OnCallKeypadAnswersRelay,
-    run_feed: OnCallRunFeedRelay,
 }
 
 impl fmt::Debug for PgNotificationDataStore {
@@ -743,7 +739,6 @@ impl PgNotificationDataStore {
             pool,
             service,
             keypad_answers: OnCallKeypadAnswersRelay::default(),
-            run_feed: OnCallRunFeedRelay::default(),
         }
     }
 
@@ -752,14 +747,6 @@ impl PgNotificationDataStore {
     #[must_use]
     pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
         self.keypad_answers = answers;
-        self
-    }
-
-    /// Relays on-call run endings written directly by this store into `ou-domain-incidents`'
-    /// record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
-    #[must_use]
-    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
-        self.run_feed = run_feed;
         self
     }
 

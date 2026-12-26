@@ -14,7 +14,7 @@ use crate::policy_runs::execute_pending::{
     process_pending_run, read_run, ExecutePendingDeps, PendingRunRow, PendingRunsExecuted,
 };
 use crate::policy_runs::run_message::RunMessageConfig;
-use crate::record_on_call::{unanswered_runs_of_author, RecordStateChange};
+use crate::record_on_call::{answer_own_pages, AcknowledgedBy, RecordStateChange};
 use crate::state::{NotificationDispatcher, OnCallStore, SystemClock};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -93,49 +93,23 @@ impl RunStarter {
         self.page_first_levels(observers).await;
     }
 
-    /// Whoever acknowledged a record answers with it their own pages about it that somebody
-    /// else's acknowledgement does not end, as with the page's own Acknowledge
-    /// (`OnCallPersonPageAnswer.onRecordStateChanged`). One that cannot be answered is logged:
-    /// the record is acknowledged all the same, and they can still answer their page.
+    /// Whoever acknowledged a record with `change` answers their own pages about it.
     async fn answer_pages(&self, change: RecordStateChange) {
-        let Some(author) = change.changed_by_user_id else {
+        let Some(user_id) = change.changed_by_user_id else {
             return;
-        };
-        let runs = match unanswered_runs_of_author(&self.pool, &change).await {
-            Ok(runs) => runs,
-            Err(error) => {
-                tracing::error!(record_id = %change.record_id, %error, "Could not read the pages about a record of whoever acknowledged it");
-                return;
-            }
         };
         let engine = EscalationEngine::new(
             Arc::clone(&self.oncall_store),
             Arc::clone(&self.dispatcher),
             Arc::new(SystemClock),
         );
-        let author = author.to_string();
-        let is_observer = runs.iter().any(|(_, is_observer_page)| *is_observer_page);
-        for (run_id, _) in runs
-            .iter()
-            .filter(|(_, is_observer_page)| !is_observer_page)
-        {
-            if let Err(error) = engine
-                .acknowledge_execution(&run_id.to_string(), &author)
-                .await
-            {
-                tracing::error!(%run_id, %error, "Could not answer a page of whoever acknowledged its record");
-            }
-        }
-        if is_observer {
-            let (project_id, record_id) =
-                (change.project_id.to_string(), change.record_id.to_string());
-            if let Err(error) = engine
-                .mark_observer_seen(&project_id, change.kind, &record_id, &author)
-                .await
-            {
-                tracing::error!(%record_id, %error, "Could not note that an observer saw the record they acknowledged");
-            }
-        }
+        let acknowledged = AcknowledgedBy {
+            kind: change.kind,
+            project_id: change.project_id,
+            record_id: change.record_id,
+            user_id,
+        };
+        answer_own_pages(&self.pool, &engine, acknowledged).await;
     }
 
     async fn page_first_levels(&self, runs: Vec<PendingRunRow>) {

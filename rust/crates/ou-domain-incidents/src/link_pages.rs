@@ -18,7 +18,8 @@
 //!   JSON API clients);
 //! - `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every link page response.
 
-use crate::call_keypad::{pass_on_result_sentence, ACKNOWLEDGEMENT_MOVES_ON_FROM};
+use crate::call_keypad::{pass_on_result_sentence, record_acknowledgement};
+use crate::custom_channel_actions::NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE;
 use crate::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnLevelChoice, PassOnOutcome,
     PassOnOutcomeKind, PassOnRefusal, PassOnResult, TriggeredRecordKind,
@@ -62,8 +63,6 @@ const CANT_TAKE_IT: &str = "Can't take it?";
 const ESCALATE: &str = "Escalate";
 const ESCALATE_TO_LABEL: &str = "Escalate to";
 const PICK_LEVEL_SENTENCE: &str = "Pick which level to page immediately, without waiting.";
-const OBSERVER_SEEN_STATUS_MESSAGE: &str = "Marked as seen by observer.";
-const NOTIFICATION_ACKNOWLEDGED_MESSAGE: &str = "Notification Acknowledged";
 
 /// Escapes HTML special characters so untrusted dynamic strings can never inject markup.
 pub use ou_config::escape::escape_html;
@@ -880,6 +879,38 @@ pub async fn render_acknowledge_page(
     ))
 }
 
+fn status_of(run: Option<&ExecutionLogRecord>) -> OnCallDutyPolicyStatus {
+    run.map_or(OnCallDutyPolicyStatus::ExecutionCompleted, |run| run.status)
+}
+
+/// What a press answers when the page or its record was acknowledged, or the record resolved,
+/// already: who did, and when.
+fn already_acknowledged(
+    ctx: &RecordContext,
+    item: &UserOnCallLogTimelineRecord,
+    run: Option<&ExecutionLogRecord>,
+    wants_json: bool,
+) -> Response {
+    if wants_json {
+        return json_link_response(&json!({
+            "acknowledged": true,
+            "alreadyAcknowledged": true,
+            "executionLogId": item.execution_log_id,
+            "status": status_of(run),
+        }));
+    }
+    let (heading, message) = answered_heading_and_sentence(ctx, &item.user_id);
+    render_view_message(
+        StatusCode::OK,
+        &heading,
+        &message,
+        true,
+        None,
+        Some(ctx),
+        None,
+    )
+}
+
 /// `POST /user-notification-log-timeline/acknowledge/:itemId`.
 pub async fn handle_acknowledge_post(
     state: &IncidentsDomainState,
@@ -911,22 +942,7 @@ pub async fn handle_acknowledge_post(
 
     // Observer pages mark seen and NEVER acknowledge the execution or the underlying record.
     if ctx.is_observer {
-        let now = state.clock.now();
-        let _ = state
-            .oncall_store
-            .claim_user_on_call_log_timeline_acknowledge(
-                &item.id,
-                ACKNOWLEDGEMENT_MOVES_ON_FROM,
-                now,
-                OBSERVER_SEEN_STATUS_MESSAGE,
-            )
-            .await?;
-        if let Some(ref r) = run {
-            let _ = state
-                .escalation_engine
-                .mark_observer_seen(&item.project_id, r.record_kind, &r.record_id, &item.user_id)
-                .await?;
-        }
+        record_acknowledgement(state, &item).await?;
         if wants_json {
             return Ok(json_link_response(&json!({
                 "seen": true,
@@ -958,68 +974,46 @@ pub async fn handle_acknowledge_post(
 
     // Already answered or resolved: do not acknowledge a second time.
     if !ctx.is_test_page && (ctx.is_resolved || ctx.is_acknowledged) {
-        if wants_json {
-            return Ok(json_link_response(&json!({
-                "acknowledged": true,
-                "alreadyAcknowledged": true,
-                "executionLogId": item.execution_log_id,
-                "status": run.as_ref().map(|r| r.status).unwrap_or(OnCallDutyPolicyStatus::ExecutionCompleted),
-            })));
-        }
-        let (heading, message) = answered_heading_and_sentence(&ctx, &item.user_id);
-        return Ok(render_view_message(
-            StatusCode::OK,
-            &heading,
-            &message,
-            true,
-            None,
-            Some(&ctx),
-            None,
-        ));
+        return Ok(already_acknowledged(&ctx, &item, run.as_ref(), wants_json));
     }
 
-    // Atomic CAS on the notification timeline item, then acknowledge the execution log.
-    let claimed = state
-        .oncall_store
-        .claim_user_on_call_log_timeline_acknowledge(
-            &item.id,
-            ACKNOWLEDGEMENT_MOVES_ON_FROM,
-            state.clock.now(),
-            NOTIFICATION_ACKNOWLEDGED_MESSAGE,
-        )
-        .await?;
-    let updated = if claimed {
-        let updated = state
-            .escalation_engine
-            .acknowledge_execution(&item.execution_log_id, &item.user_id)
-            .await?;
-        if ctx.is_test_page {
-            state.notify_test_page_acknowledged(
-                &item.project_id,
-                &item.execution_log_id,
-                &item.user_id,
-                &item.channel,
-            );
+    let run_now = match record_acknowledgement(state, &item).await? {
+        Some(answered) => {
+            if ctx.is_test_page {
+                state.notify_test_page_acknowledged(
+                    &item.project_id,
+                    &item.execution_log_id,
+                    &item.user_id,
+                    &item.channel,
+                );
+            }
+            Some(answered)
         }
-        updated
-    } else if let Some(existing) = state
-        .oncall_store
-        .get_execution_log(&item.execution_log_id)
-        .await?
-    {
-        existing
-    } else {
-        state
-            .escalation_engine
-            .acknowledge_execution(&item.execution_log_id, &item.user_id)
-            .await?
+        None if ctx.is_test_page => run,
+        // Not by this press: another one landing meanwhile answered it, and the page says what is
+        // so now, or it was passed on, and nothing was acknowledged.
+        None => {
+            let store = &state.oncall_store;
+            let item = store
+                .get_user_on_call_log_timeline(&item.id)
+                .await?
+                .unwrap_or(item);
+            let run = store.get_execution_log(&item.execution_log_id).await?;
+            let ctx = read_record_context(state, &item, run.as_ref()).await?;
+            if !(ctx.is_resolved || ctx.is_acknowledged) {
+                return Err(DomainError::BadData(
+                    NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE.to_string(),
+                ));
+            }
+            return Ok(already_acknowledged(&ctx, &item, run.as_ref(), wants_json));
+        }
     };
 
     if wants_json {
         return Ok(json_link_response(&json!({
             "acknowledged": true,
-            "executionLogId": updated.id,
-            "status": updated.status,
+            "executionLogId": item.execution_log_id,
+            "status": status_of(run_now.as_ref()),
         })));
     }
 
