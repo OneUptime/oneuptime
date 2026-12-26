@@ -242,6 +242,16 @@ async fn answer_key(
     let query = query_of(raw);
     let asked = |name: &str| query.get(name).map(String::as_str);
     let is_azure = headers.contains_key("x-ms-version");
+    // As a bucket with Object Lock does: nothing is taken without a checksum.
+    let checksum = headers.get("content-md5").and_then(|sum| sum.to_str().ok());
+    let is_checked = checksum == Some(ou_crypto::md5_base64(&body).as_str());
+    if method == Method::PUT && !is_azure && !is_checked {
+        return (
+            StatusCode::BAD_REQUEST,
+            "<Error><Code>InvalidRequest</Code><Message>Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with Object Lock parameters</Message></Error>",
+        )
+            .into_response();
+    }
     match (method.as_str(), asked("uploadId"), asked("comp")) {
         ("POST", None, _) => {
             let id = format!("upload-{}", held.uploads.len() + 1);

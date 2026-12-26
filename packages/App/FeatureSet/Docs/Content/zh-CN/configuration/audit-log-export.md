@@ -91,6 +91,8 @@ flowchart TB
 }
 ```
 
+启用了 Object Lock 并设有默认保留期的存储桶同样可用：在保留期结束之前，仅具有上述权限的 OneUptime 密钥无法更改或删除任何文件。OneUptime 从不删除已导出的内容，因此文件保留多久取决于存储桶自身的保留期和生命周期规则。
+
 ### S3 兼容存储
 
 字段与 Amazon S3 相同，另外先填写**端点**：存储的 S3 地址，例如 `https://minio.example.com:9000` 或 `https://<account>.r2.cloudflarestorage.com`。将**区域**设为存储要求的值：MinIO 和 Wasabi 的默认值为 `us-east-1`，Cloudflare R2 为 `auto`。

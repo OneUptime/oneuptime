@@ -125,6 +125,8 @@ Una clave para Amazon S3 u otro almacenamiento compatible con S3 necesita `s3:Pu
 
 Amazon S3 cifra cada archivo que almacena, y OneUptime se lo pide (SSE-S3) para cada archivo que escribe.
 
+También sirve un bucket con Object Lock y una retención predeterminada: con los permisos de arriba, la clave de OneUptime no puede cambiar ni quitar un archivo antes de que termine esa retención, así que tus copias están a salvo incluso de quien se haga con este servidor. **Conservar las copias de seguridad (días)** sigue quitando las copias antiguas de la lista, pero en un bucket así solo oculta sus archivos. Amazon S3 los conserva, y los cobra, hasta que termina la retención del bucket y una regla de ciclo de vida del bucket elimina las versiones no actuales. Para recuperar una copia, quita en Amazon S3 los marcadores de eliminación de sus archivos y elige después **Buscar copias de seguridad**.
+
 ### Cloudflare R2
 
 Escribe como **Endpoint** la dirección de la API S3 de tu cuenta, `https://<account-id>.r2.cloudflarestorage.com`, que está en la configuración del bucket en R2. Después escribe el **Bucket**, y el **ID de clave de acceso** y la **Clave de acceso secreta** de un token de API de R2 que pueda leer y escribir objetos en él. Volver a leer copias desde R2 no cuesta nada.

@@ -91,6 +91,8 @@ flowchart TB
 }
 ```
 
+Object Lock과 기본 보존 기간이 설정된 버킷도 사용할 수 있습니다. 그 기간이 끝나기 전에는 위의 권한만 있는 OneUptime의 키로 파일을 변경하거나 제거할 수 없습니다. OneUptime은 내보낸 것을 절대 삭제하지 않으므로, 파일이 얼마나 오래 남는지는 버킷 자체의 보존 기간과 수명 주기 규칙에 달려 있습니다.
+
 ### S3 호환 스토리지
 
 Amazon S3와 같은 필드에, 먼저 **엔드포인트**를 입력합니다. 스토리지의 S3 주소로, 예를 들면 `https://minio.example.com:9000` 또는 `https://<account>.r2.cloudflarestorage.com`입니다. **지역**은 스토리지가 기대하는 값으로 설정하세요. MinIO와 Wasabi의 기본값은 `us-east-1`, Cloudflare R2는 `auto`입니다.

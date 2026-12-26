@@ -438,16 +438,25 @@ mod tests {
             put.header("x-amz-content-sha256"),
             hex::encode(Sha256::digest(&put.body))
         );
+        // Without it a bucket with Object Lock takes no file.
+        assert_eq!(put.header("content-md5"), ou_crypto::md5_base64(&put.body));
         let signature = put.header("authorization");
         assert!(
             signature.starts_with("AWS4-HMAC-SHA256 Credential=minio/"),
             "{signature}"
         );
         assert!(
-            signature.contains("/us-east-1/s3/aws4_request"),
+            signature.contains("/us-east-1/s3/aws4_request, SignedHeaders=content-md5;host;"),
             "{signature}"
         );
         assert_eq!(put.header("user-agent"), "OneUptime test");
+        let written = export.destination().deliver(&records, true).await;
+        assert!(written.is_ok(), "{written:?}");
+        let test_file = &storage.take_asked()[0];
+        assert_eq!(
+            test_file.header("content-md5"),
+            ou_crypto::md5_base64(&test_file.body)
+        );
 
         storage.answer(403, "<Error><Code>AccessDenied</Code></Error>");
         let refused = failure(export.destination().deliver(&records, false).await)?;

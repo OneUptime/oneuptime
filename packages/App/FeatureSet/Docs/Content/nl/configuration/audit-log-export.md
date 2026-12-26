@@ -91,6 +91,8 @@ De sleutel heeft alleen `s3:PutObject` op de map nodig:
 }
 ```
 
+Een bucket met Object Lock en een standaardbewaartermijn werkt ook: met alleen het recht hierboven kan de sleutel van OneUptime een bestand niet wijzigen of verwijderen voordat die termijn voorbij is. OneUptime verwijdert nooit wat het heeft geëxporteerd, dus hoelang de bestanden blijven, bepalen de bewaartermijn en de levenscyclusregels van de bucket zelf.
+
 ### S3-compatibele opslag
 
 Dezelfde velden als bij Amazon S3, na een **Endpoint**: het S3-adres van de opslag, zoals `https://minio.example.com:9000` of `https://<account>.r2.cloudflarestorage.com`. Zet **Regio** op de regio die de opslag verwacht: `us-east-1` voor MinIO en de standaard van Wasabi, `auto` voor Cloudflare R2.
