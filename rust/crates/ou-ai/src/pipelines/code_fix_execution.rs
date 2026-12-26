@@ -54,6 +54,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_code_host::github::app::PullRequestReview;
 use ou_code_host::kind::CodeRepositoryType;
+use ou_code_host::reproduction::FixReproductionEvidence;
 use ou_code_host::task_type::CodeFixTaskType;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -449,6 +450,10 @@ pub(super) async fn code_fix_open_pr(
         .as_deref()
         .filter(|summary| !summary.is_empty())
         .map(|summary| summary.chars().take(500).collect());
+    pull_request.reproduction = request
+        .reproduction
+        .as_ref()
+        .map(FixReproductionEvidence::to_json);
     let (recorded, created) = state
         .pipeline_store
         .record_opened_pull_request(pull_request)

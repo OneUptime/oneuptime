@@ -209,7 +209,7 @@ impl WorkspaceToolRuntime {
         fs::write(&target.absolute_path, content).map_err(io_error)?;
         self.changed_files.insert(rel.clone());
         self.read_files.insert(rel.clone());
-        repro.record_source_edit();
+        repro.record_write(&rel);
         Ok(format!("wrote {rel} ({} bytes)", content.len()))
     }
 
@@ -234,7 +234,7 @@ impl WorkspaceToolRuntime {
         fs::write(&target.absolute_path, &updated).map_err(io_error)?;
         self.changed_files.insert(rel.clone());
         self.read_files.insert(rel.clone());
-        repro.record_source_edit();
+        repro.record_write(&rel);
         Ok(describe_edit(&rel, &existing, &updated))
     }
 
@@ -248,7 +248,7 @@ impl WorkspaceToolRuntime {
         fs::remove_file(&target.absolute_path).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
-        repro.record_source_edit();
+        repro.record_delete(&rel);
         Ok(format!("deleted {rel}"))
     }
 
@@ -271,14 +271,12 @@ impl WorkspaceToolRuntime {
         fs::create_dir_all(dst.absolute_path.parent().unwrap_or(self.guard.root()))
             .map_err(io_error)?;
         fs::rename(&src.absolute_path, &dst.absolute_path).map_err(io_error)?;
-        self.changed_files
-            .insert(src.relative_path.to_string_lossy().into_owned());
-        self.changed_files.insert(dst_rel.clone());
-        repro.record_source_edit();
-        Ok(format!(
-            "moved {} -> {dst_rel}",
-            src.relative_path.to_string_lossy()
-        ))
+        let src_rel = src.relative_path.to_string_lossy().into_owned();
+        repro.record_move(&src_rel, &dst_rel);
+        let moved = format!("moved {src_rel} -> {dst_rel}");
+        self.changed_files.insert(src_rel);
+        self.changed_files.insert(dst_rel);
+        Ok(moved)
     }
 
     /// The tools that go through the repository's files.
@@ -402,16 +400,15 @@ impl WorkspaceToolRuntime {
         }
         let res = ran?;
 
-        // Snapshot tracked test files on disk for deterministic Red-to-Green verification.
-        let mut snapshots = BTreeMap::new();
-        walk_files_in_workspace(self.guard.root(), self.guard.root(), &mut |rel| {
-            let rel_str = rel.to_string_lossy().into_owned();
-            if rel_str.contains("test") || rel_str.contains("spec") {
-                let content = fs::read_to_string(self.guard.root().join(rel)).ok();
-                snapshots.insert(rel_str, content);
-            }
-        });
-        repro.record_command(command, res.exit_code, res.timed_out, snapshots);
+        repro.record_command(
+            &self.guard,
+            CommandRun {
+                command,
+                exit_code: res.exit_code,
+                timed_out: res.timed_out,
+                output: &res.output,
+            },
+        );
 
         // As Node answers: a command's exit code, or its running out of time, is a result
         // the model reads with the output, not a failure of the tool.
