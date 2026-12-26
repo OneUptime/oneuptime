@@ -1,6 +1,7 @@
 //! Data stores and identities a security case puts at risk (`SecurityCaseDataAtRisk.ts`).
 
 use super::{bool_of, col_str, id_of, int_of_val, object, select, table};
+use crate::data_security::kinds::data_store_key_of_entity;
 use crate::security_signals::entities::{
     SecurityEntity, ENTITY_DATA_STORE, ENTITY_OTHER, ENTITY_USER,
 };
@@ -19,7 +20,6 @@ pub const DATA_AT_RISK_MAX_GRANTS: u32 = 1000;
 /// Maximum data type IDs listed per store (`DATA_AT_RISK_MAX_DATA_TYPES`).
 pub const DATA_AT_RISK_MAX_DATA_TYPES: usize = 5;
 
-const DATA_STORE_ENTITY_PREFIX: &str = "data-store:";
 const ASSUMED_ROLE: &str = ":assumed-role/";
 
 /// A named identity candidate (`IdentityCandidates.names`).
@@ -100,20 +100,6 @@ pub struct SecurityCaseDataAtRiskJson {
     pub identities: Vec<SecurityCaseIdentityAtRiskJson>,
     /// Whether more than 10 stores are at risk.
     pub has_more_stores: bool,
-}
-
-/// Extracts the store key from a `"data-store:<key>"` entity value (`getDataStoreKeyOfEntityValue`).
-pub fn get_data_store_key_of_entity_value(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.len() <= DATA_STORE_ENTITY_PREFIX.len() {
-        return None;
-    }
-    let (prefix, rest) = trimmed.split_at(DATA_STORE_ENTITY_PREFIX.len());
-    if !prefix.eq_ignore_ascii_case(DATA_STORE_ENTITY_PREFIX) {
-        return None;
-    }
-    let key = rest.trim();
-    (!key.is_empty()).then(|| key.to_string())
 }
 
 /// Builds identity lookup candidates from a case's entities (`getIdentityCandidates`).
@@ -262,11 +248,11 @@ pub async fn read_data_at_risk(
         if entity.entity_type != ENTITY_DATA_STORE {
             continue;
         }
-        if let Some(key) = get_data_store_key_of_entity_value(&entity.value) {
-            if seen_keys.insert(key.clone())
+        if let Some(key) = data_store_key_of_entity(&entity.value) {
+            if seen_keys.insert(key.to_string())
                 && store_keys.len() < SECURITY_CASE_IMPACT_MAX_DATA_STORES
             {
-                store_keys.push(key);
+                store_keys.push(key.to_string());
             }
         }
     }
@@ -627,9 +613,5 @@ mod tests {
         assert!(c
             .principals
             .contains(&"serviceAccount:alice@acme.example".to_string()));
-        assert_eq!(
-            get_data_store_key_of_entity_value("DATA-STORE:s3:prod-pii"),
-            Some("s3:prod-pii".to_string())
-        );
     }
 }
