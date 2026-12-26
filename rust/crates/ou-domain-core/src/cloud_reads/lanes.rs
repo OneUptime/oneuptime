@@ -552,8 +552,15 @@ pub async fn run_changes_with_audit(
     };
     let outcome = record(sink, ask.project_id, ask.provider, &result.changes, ask.now).await;
     let mut warnings = result.warnings;
+    let read_again = [
+        outcome.unwritten.as_slice(),
+        outcome.being_written.as_slice(),
+    ]
+    .concat();
+    if !read_again.is_empty() {
+        restore_window(state, &snapshot, Some(&read_again));
+    }
     if !outcome.unwritten.is_empty() {
-        restore_window(state, &snapshot, Some(&outcome.unwritten));
         warnings.push(CHANGES_NOT_SAVED_WARNING.to_string());
     }
     let mut security_events_stored = None;

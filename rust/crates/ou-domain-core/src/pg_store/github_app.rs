@@ -5,7 +5,7 @@
 use super::{failed, not_written, table, PgCoreStore};
 use crate::state::GitHubInstallationRepository;
 use crate::DomainError;
-use ou_db_pg::{InteractionProps, UpdateBy};
+use ou_db_pg::{DbError, InteractionProps, UpdateBy};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -79,7 +79,8 @@ impl PgCoreStore {
 
     /// Adds the installation's repositories to the project, and moves those it has already onto
     /// this installation. How many were added, moved and passed over: one repository that cannot
-    /// be written does not keep the others out.
+    /// be written does not keep the others out. When a try later may take one that this one did
+    /// not, the answer is an error, once the others are in.
     pub(super) async fn import_repositories(
         &self,
         project: Uuid,
@@ -102,6 +103,7 @@ impl PgCoreStore {
             .map(|name| name.to_lowercase())
             .collect();
         let (mut imported, mut reconnected, mut skipped) = (0u64, 0u64, 0u64);
+        let mut unwritten: Option<DbError> = None;
         for repo in repos {
             let there: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
                 r#"SELECT "_id", "repositoryHostedAt", "gitHubAppInstallationId"
@@ -126,6 +128,7 @@ impl PgCoreStore {
                 let moved = service.update_one_by_id(repositories, *id, data, None, &root);
                 if let Err(error) = moved.await {
                     tracing::error!(repository = %repo.full_name, %error, "Failed to move a repository onto its GitHub App installation");
+                    unwritten = unwritten.or((!error.is_refusal()).then_some(error));
                     skipped += 1;
                     continue;
                 }
@@ -139,17 +142,22 @@ impl PgCoreStore {
             let added = service.create(repositories, data, &root, Vec::new());
             if let Err(error) = added.await {
                 tracing::error!(repository = %repo.full_name, %error, "Failed to import a repository from GitHub");
+                unwritten = unwritten.or((!error.is_refusal()).then_some(error));
                 skipped += 1;
                 continue;
             }
             taken.insert(name.to_lowercase());
             imported += 1;
         }
-        Ok((imported, reconnected, skipped))
+        match unwritten {
+            Some(error) => Err(not_written(error)),
+            None => Ok((imported, reconnected, skipped)),
+        }
     }
 
     /// Deletes the repositories that were taken out of the installation, by their full names, and
-    /// says how many.
+    /// says how many. When a try later may delete one that this one did not, the answer is an
+    /// error, once the others are deleted.
     pub(super) async fn remove_repositories(
         &self,
         installation: &str,
@@ -158,6 +166,7 @@ impl PgCoreStore {
         let (repositories, root) = (table("CodeRepository")?, InteractionProps::root());
         let service = self.written_through();
         let mut deleted = 0;
+        let mut undeleted: Option<DbError> = None;
         for full_name in full_names {
             let Some((organization, name)) = full_name.split_once('/') else {
                 continue;
@@ -181,10 +190,14 @@ impl PgCoreStore {
                     Ok(gone) => deleted += gone,
                     Err(error) => {
                         tracing::error!(repository = %full_name, %error, "Failed to delete a repository that was taken out of the GitHub App");
+                        undeleted = undeleted.or((!error.is_refusal()).then_some(error));
                     }
                 }
             }
         }
-        Ok(deleted)
+        match undeleted {
+            Some(error) => Err(not_written(error)),
+            None => Ok(deleted),
+        }
     }
 }
