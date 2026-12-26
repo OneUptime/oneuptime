@@ -1722,7 +1722,9 @@ export default class MonitorOverviewPresentationUtil {
           text: t.translateTemplate("No probe can check this monitor"),
         },
         explanation: t.translateTemplate(
-          "A synthetic monitor runs in a browser, and none of its probes has one to run it in. The status shown is the last one recorded. The probe says: {{reason}}",
+          data.input.monitorType === MonitorType.SyntheticMonitor
+            ? "A synthetic monitor runs in a browser, and none of its probes has one to run it in. The status shown is the last one recorded. The probe says: {{reason}}"
+            : "None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: {{reason}}",
           { reason: data.context.noProbeCanCheckReason },
         ),
         lastKnownStatus: data.lastKnownStatus,

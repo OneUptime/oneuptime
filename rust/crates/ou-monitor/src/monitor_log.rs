@@ -91,7 +91,7 @@ pub fn compute_probe_state_fingerprint(result: &Value) -> String {
         .unwrap_or(Value::Null);
 
     // Serialize fields in the exact canonical order Node's JSON.stringify produces.
-    let payload = format!(
+    let mut payload = format!(
         r#"{{"isOnline":{},"isTimeout":{},"responseCode":{},"failureCause":{},"sslOnline":{},"sslSelfSigned":{},"sslExpiresAt":{},"dnsOnline":{},"dnsFailure":{},"customCodeError":{},"syntheticSummary":{}}}"#,
         get("isOnline"),
         get("isTimeout"),
@@ -118,6 +118,10 @@ pub fn compute_probe_state_fingerprint(result: &Value) -> String {
             .unwrap_or(Value::Null),
         synthetic_summary,
     );
+    // The next check reads from the last one how it reached the host, a ping or a connection.
+    if obj.is_some_and(|m| m.contains_key("pingFallback")) {
+        payload.push_str("withoutPing");
+    }
 
     let digest = Sha256::digest(payload.as_bytes());
     let mut hex = String::with_capacity(24);
