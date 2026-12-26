@@ -15,6 +15,7 @@
 //!   ignored cleanly;
 //! - distribution-aware ClickHouse aggregation (`Histogram`, `ExponentialHistogram`, `Summary`,
 //!   and stale `NULL` marker rows), in-place row updates, and fail-soft no-ClickHouse behavior;
+//! - what cannot be read - the readings, the hosts, the costs - leaves a recommendation as it was;
 //! - multi-cloud Azure PostgreSQL (`azure/postgresql`, upper-bound savings, case-insensitive
 //!   resource cost lookup) and GCP Compute Engine (`gcp/gce_instance`, ratio CPU + Ops Agent
 //!   memory in `state = 'used'`, URL `machineType`).
@@ -1538,6 +1539,201 @@ async fn resources_are_sized_page_by_page_and_the_next_run_goes_on_where_one_sto
     assert_eq!((whole.judged, whole.kept), (5, 5), "{whole:?}");
     assert_eq!((whole.removed, whole.stopped_after), (0, None), "{whole:?}");
     assert_eq!(load_recommendations(&pool, project_id).await?.len(), 5);
+    Ok(())
+}
+
+/// The recommendations for the resources of these names, as they are kept.
+async fn recommendations_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    names: &[&str],
+) -> Result<Vec<Value>, AnyError> {
+    let mut rows = load_recommendations(pool, project_id).await?;
+    rows.retain(|row| {
+        row["resourceName"]
+            .as_str()
+            .is_some_and(|name| names.contains(&name))
+    });
+    Ok(rows)
+}
+
+#[tokio::test]
+async fn what_cannot_be_read_leaves_a_recommendation_as_it_was() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) =
+        or_skip!(fresh_clickhouse_tables(&["MetricItemV3", "CloudCostV1"]).await?);
+
+    let now = Utc::now();
+    let project_id = create_project(&pool).await?;
+    let account_id = create_account(&pool, project_id, "aws", AWS_ACCOUNT).await?;
+    let connection_id = create_connection(&pool, project_id, "aws", json!({}), json!({})).await?;
+    let account_rows = HashMap::from([(AWS_ACCOUNT.to_string(), account_id)]);
+    // Two machines and a database whose CPU has little to do. One machine needs its memory.
+    let ec2_cpu = "amazonaws.com/aws/ec2/cpuutilization";
+    let mut metrics = metric_series(
+        project_id,
+        "system.memory.utilization",
+        json!({"resource.host.name": "host-ident-full", "state": "used"}),
+        now,
+        240,
+        300,
+        |_| 0.60,
+    );
+    let mut ids = HashMap::new();
+    for (name, resource_type, arn, properties, metric, attributes) in [
+        (
+            "web",
+            "AWS::EC2::Instance",
+            "arn:aws:ec2:us-east-1:123456789012:instance/i-0000000000000021",
+            json!({"InstanceType": "m5.2xlarge"}),
+            ec2_cpu,
+            json!({"InstanceId": "i-0000000000000021"}),
+        ),
+        (
+            "full",
+            "AWS::EC2::Instance",
+            "arn:aws:ec2:us-east-1:123456789012:instance/i-0000000000000022",
+            json!({"InstanceType": "m5.2xlarge"}),
+            ec2_cpu,
+            json!({"InstanceId": "i-0000000000000022"}),
+        ),
+        (
+            "shop",
+            "AWS::RDS::DBInstance",
+            "arn:aws:rds:us-east-1:123456789012:db:shop",
+            json!({"DBInstanceClass": "db.m5.2xlarge"}),
+            "amazonaws.com/aws/rds/cpuutilization",
+            json!({"DBInstanceIdentifier": "shop"}),
+        ),
+    ] {
+        let id = create_resource(
+            &pool,
+            project_id,
+            connection_id,
+            "aws",
+            resource_type,
+            name,
+            AWS_ACCOUNT,
+            "us-east-1",
+            arn,
+            properties,
+            attributes.clone(),
+            false,
+        )
+        .await?;
+        ids.insert(name, id);
+        metrics.extend(metric_series(
+            project_id,
+            metric,
+            attributes,
+            now,
+            240,
+            300,
+            |_| 10.0,
+        ));
+        insert_daily_costs(
+            &clickhouse,
+            project_id,
+            account_id,
+            connection_id,
+            "aws",
+            AWS_ACCOUNT,
+            arn,
+            "USD",
+            now,
+            10,
+            8.0,
+        )
+        .await?;
+    }
+    insert_metrics(&clickhouse, &metrics).await?;
+    create_host(
+        &pool,
+        project_id,
+        "full",
+        "host-ident-full",
+        "aws",
+        AWS_ACCOUNT,
+        "us-east-1",
+        "i-0000000000000022",
+    )
+    .await?;
+    let run = || {
+        run_right_sizing(
+            &pool,
+            Some(&clickhouse),
+            project_id,
+            connection_id,
+            "aws",
+            &account_rows,
+            now,
+        )
+    };
+    let everything = ["web", "full", "shop"];
+
+    let whole = run().await;
+    assert_eq!((whole.kept, whole.unread), (2, 0), "{whole:?}");
+    let kept = recommendations_of(&pool, project_id, &everything).await?;
+    let saves = |row: &Value| row["monthlySavings"].as_f64().is_some_and(|usd| usd > 0.0);
+    assert!(kept.len() == 2 && kept.iter().all(saves), "{kept:?}");
+
+    // What the resources cost cannot be read: none is said to save nothing.
+    clickhouse
+        .execute("RENAME TABLE CloudCostV1 TO CloudCostV1Away")
+        .await?;
+    let no_costs = run().await;
+    let counts = (no_costs.kept, no_costs.removed, no_costs.unread);
+    assert_eq!(counts, (0, 0, 3), "{no_costs:?}");
+    assert_eq!(
+        recommendations_of(&pool, project_id, &everything).await?,
+        kept
+    );
+    clickhouse
+        .execute("RENAME TABLE CloudCostV1Away TO CloudCostV1")
+        .await?;
+
+    // Which hosts the machines are cannot be read: the one that needs its memory is not sized by
+    // its CPU alone. A database is no host.
+    sqlx::query(r#"ALTER TABLE "Host" RENAME TO "HostAway""#)
+        .execute(&pool)
+        .await?;
+    let no_hosts = run().await;
+    let counts = (no_hosts.kept, no_hosts.removed, no_hosts.unread);
+    assert_eq!(counts, (1, 0, 2), "{no_hosts:?}");
+    let machines = recommendations_of(&pool, project_id, &["web", "full"]).await?;
+    assert!(
+        machines.len() == 1 && kept.contains(&machines[0]),
+        "{machines:?}"
+    );
+    sqlx::query(r#"ALTER TABLE "HostAway" RENAME TO "Host""#)
+        .execute(&pool)
+        .await?;
+
+    // The readings cannot be read. The database was given a smaller size in the meantime: what
+    // was said of the old one goes, readings or not.
+    sqlx::query(r#"UPDATE "CloudResource" SET "cloudProperties" = $2 WHERE "_id" = $1"#)
+        .bind(ids["shop"])
+        .bind(json!({"DBInstanceClass": "db.m5.large"}))
+        .execute(&pool)
+        .await?;
+    clickhouse
+        .execute("RENAME TABLE MetricItemV3 TO MetricItemV3Away")
+        .await?;
+    let no_readings = run().await;
+    let counts = (no_readings.kept, no_readings.removed, no_readings.unread);
+    assert_eq!(counts, (0, 1, 3), "{no_readings:?}");
+    assert_eq!(
+        recommendations_of(&pool, project_id, &everything).await?,
+        machines
+    );
+    clickhouse
+        .execute("RENAME TABLE MetricItemV3Away TO MetricItemV3")
+        .await?;
+
+    // All of it can be read again.
+    let again = run().await;
+    assert_eq!((again.kept, again.unread), (1, 0), "{again:?}");
+    assert_eq!(load_recommendations(&pool, project_id).await?.len(), 1);
     Ok(())
 }
 
