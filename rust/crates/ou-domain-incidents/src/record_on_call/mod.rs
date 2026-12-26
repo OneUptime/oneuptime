@@ -1606,30 +1606,24 @@ pub async fn release_ai_holds_on_record_change(
         return Ok(Vec::new());
     }
 
-    // 1. Check whether the record reached the project's highest severity (lowest `order`).
-    let rec_severity: Option<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{sev_col}" FROM "{rec_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    // 1. Check whether the record has the project's highest severity: one of the lowest number,
+    //    which several may have, as `ou-ai`'s first responder asks it of a new record.
+    let is_highest_severity: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "{rec_table}" record
+               JOIN "{sev_table}" severity
+                 ON severity."_id" = record."{sev_col}" AND severity."deletedAt" IS NULL
+               WHERE record."_id" = $1 AND record."deletedAt" IS NULL
+                 AND severity."order" = (
+                     SELECT MIN("order") FROM "{sev_table}"
+                     WHERE "projectId" = $2 AND "deletedAt" IS NULL))"#,
         rec_table = spec.record_table
     )))
     .bind(record_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(pg_err("release_ai_holds_on_record_change"))?;
-    let highest_severity: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id" FROM "{sev_table}"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC
-           LIMIT 1"#
-    )))
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await
     .map_err(pg_err("release_ai_holds_on_record_change"))?;
-
-    let is_highest_severity = matches!(
-        (rec_severity.flatten(), highest_severity),
-        (Some(cur), Some(top)) if cur == top
-    );
 
     let reason = if is_highest_severity {
         Some(format!(

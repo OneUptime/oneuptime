@@ -292,7 +292,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Match Criteria",
     description:
-      "JSON object defining the criteria for matching alerts to this rule",
+      "Kept for API compatibility: OneUptime does not read it, so it does not change which alerts this rule matches. To choose them, use criteria, or single settings such as monitors and alertTitlePattern.",
   })
   public matchCriteria?: AlertGroupingRuleMatchCriteria = undefined;
 
@@ -1033,7 +1033,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Group By Fields",
     description:
-      "JSON object defining the fields to group alerts by (e.g., monitorId, severity)",
+      "Kept for API compatibility: OneUptime does not read it, so it does not change how alerts are grouped. To choose that, use the Group By settings, such as groupByMonitor and groupBySeverity.",
   })
   public groupByFields?: AlertGroupingRuleGroupByFields = undefined;
 

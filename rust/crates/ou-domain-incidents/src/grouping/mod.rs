@@ -972,7 +972,9 @@ pub use pg_grouping::{
     group_record_in_postgres_with_options, PgGroupingOptions,
 };
 use pg_helpers::*;
-pub(crate) use pg_helpers::{read_episode_reopened_for, sorted_ids, OPENING_ENTRIES_APART_MS};
+pub(crate) use pg_helpers::{
+    read_episode_reopened_for, sorted_ids, GROUPING_RULE_ORDER, OPENING_ENTRIES_APART_MS,
+};
 pub use pg_helpers::{
     EPISODE_MEMBERS_ADDED_TOGETHER, EPISODE_REOPENED_BY_NEW_ALERT,
     EPISODE_REOPENED_BY_NEW_INCIDENT, GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,

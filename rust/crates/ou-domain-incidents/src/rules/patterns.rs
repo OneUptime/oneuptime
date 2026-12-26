@@ -52,11 +52,18 @@ fn matches_pattern(text: &str, pattern: &str) -> Option<bool> {
     (no_answer == NoAnswer::CannotRun).then_some(false)
 }
 
-/// Whether each text matches the pattern of its column, where the rule sets one.
+/// The pattern a rule's column sets: none when nothing is written in it, as in one that was
+/// emptied, which is kept as an empty text. "Leave empty to match any title", the forms and the API
+/// say, so it asks for nothing: not for a title, and not for a monitor either.
+pub(crate) fn set_pattern(column: Option<&str>) -> Option<&str> {
+    column.filter(|pattern| !pattern.trim().is_empty())
+}
+
+/// Whether each text matches the pattern of its column, where the rule sets one ([`set_pattern`]).
 pub(crate) fn columns_match(columns: [(&str, Option<&str>); 2]) -> Option<bool> {
-    all(columns
-        .into_iter()
-        .filter_map(|(text, pattern)| pattern.map(|pattern| matches_pattern(text, pattern))))
+    all(columns.into_iter().filter_map(|(text, column)| {
+        set_pattern(column).map(|pattern| matches_pattern(text, pattern))
+    }))
 }
 
 /// Whether a condition on a text holds of `texts`: the record's own, or one for each of its
@@ -143,6 +150,11 @@ mod tests {
         assert_eq!(
             columns_match([("api", Some("^api$")), ("", Some(".*"))]),
             Some(false)
+        );
+        // A column that was emptied asks for nothing, of an empty text either.
+        assert_eq!(
+            columns_match([("api", Some("  ")), ("", Some(""))]),
+            Some(true)
         );
     }
 

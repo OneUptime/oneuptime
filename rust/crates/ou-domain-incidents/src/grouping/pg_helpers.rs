@@ -30,14 +30,22 @@ pub(super) async fn load_pg_join_map(
     Ok(out)
 }
 
+/// The order a project's grouping rules are asked in, the first that matches being the one: from the
+/// top of their list down, and of two at one number the older first, as the setting says. "Who is
+/// told" reads them in it too, so both name the same rule.
+pub(crate) const GROUPING_RULE_ORDER: &str = r#""priority" ASC, "createdAt" ASC, "_id" ASC"#;
+
+/// The project's enabled grouping rules, in [`GROUPING_RULE_ORDER`]. Which records one matches is
+/// said by its `criteria` or, without any, by its single settings; its `matchCriteria` and
+/// `groupByFields`, which the API takes as well, say nothing.
 pub(super) async fn load_pg_grouping_rules(
     pool: &PgPool,
     kind: EpisodeKind,
     project_id: Uuid,
 ) -> Result<Vec<PgGroupingRule>, DomainError> {
     let rows = match kind {
-        EpisodeKind::Incident => sqlx::query(
-            r#"SELECT "_id", "name", "priority", "criteria", "matchCriteria",
+        EpisodeKind::Incident => sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", "name", "priority", "criteria",
                       "incidentTitlePattern" AS "titlePattern",
                       "incidentDescriptionPattern" AS "descriptionPattern",
                       "monitorNamePattern", "monitorDescriptionPattern",
@@ -67,14 +75,14 @@ pub(super) async fn load_pg_grouping_rules(
                       COALESCE("showEpisodeOnStatusPage", FALSE) AS "showEpisodeOnStatusPage"
                FROM "IncidentGroupingRule"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isEnabled", TRUE) = TRUE
-               ORDER BY "priority" ASC, "_id" ASC"#,
-        )
+               ORDER BY {GROUPING_RULE_ORDER}"#
+        )))
         .bind(project_id)
         .fetch_all(pool)
         .await
         .map_err(pg_err("grouping"))?,
-        EpisodeKind::Alert => sqlx::query(
-            r#"SELECT "_id", "name", "priority", "criteria", "matchCriteria",
+        EpisodeKind::Alert => sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", "name", "priority", "criteria",
                       "alertTitlePattern" AS "titlePattern",
                       "alertDescriptionPattern" AS "descriptionPattern",
                       "monitorNamePattern", "monitorDescriptionPattern",
@@ -104,8 +112,8 @@ pub(super) async fn load_pg_grouping_rules(
                       FALSE AS "showEpisodeOnStatusPage"
                FROM "AlertGroupingRule"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isEnabled", TRUE) = TRUE
-               ORDER BY "priority" ASC, "_id" ASC"#,
-        )
+               ORDER BY {GROUPING_RULE_ORDER}"#
+        )))
         .bind(project_id)
         .fetch_all(pool)
         .await
@@ -172,19 +180,10 @@ pub(super) async fn load_pg_grouping_rules(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.try_get("_id").map_err(pg_err("grouping"))?;
-        let criteria: Option<Value> = row
-            .try_get::<Option<Value>, _>("criteria")
-            .ok()
-            .flatten()
-            .or_else(|| {
-                row.try_get::<Option<Value>, _>("matchCriteria")
-                    .ok()
-                    .flatten()
-            });
         let min_count_i32: i32 = row.try_get("minCount").unwrap_or(1);
         let flap_thresh_i32: i32 = row.try_get("flappingThreshold").unwrap_or(3);
         let filter = LegacyRuleFilter {
-            criteria,
+            criteria: row.try_get("criteria").ok().flatten(),
             severity_ids: sevs
                 .get(&id)
                 .map(|v| v.iter().copied().collect())

@@ -295,7 +295,7 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Match Criteria",
     description:
-      "JSON object defining the criteria for matching incidents to this rule",
+      "Kept for API compatibility: OneUptime does not read it, so it does not change which incidents this rule matches. To choose them, use criteria, or single settings such as monitors and incidentTitlePattern.",
   })
   public matchCriteria?: IncidentGroupingRuleMatchCriteria = undefined;
 
@@ -965,7 +965,7 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Group By Fields",
     description:
-      "JSON object defining the fields to group incidents by (e.g., monitorId, severity)",
+      "Kept for API compatibility: OneUptime does not read it, so it does not change how incidents are grouped. To choose that, use the Group By settings, such as groupByMonitor and groupBySeverity.",
   })
   public groupByFields?: IncidentGroupingRuleGroupByFields = undefined;
 

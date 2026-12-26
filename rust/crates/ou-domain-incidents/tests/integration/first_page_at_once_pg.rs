@@ -559,6 +559,53 @@ async fn a_held_record_raised_to_the_highest_severity_pages_at_once() -> TestRes
     Ok(())
 }
 
+/// Two severities share the top number of the project's list: a record raised to either has the
+/// highest one, so its page goes out, though its rule would let OneUptime AI go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_record_raised_to_either_of_two_highest_severities_pages_at_once() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    for kind in [Kind::Incident, Kind::Alert] {
+        let table = kind.table();
+        let critical = kind.severity(Severity::Critical);
+        let outage = Uuid::from_u128(1);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}Severity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               SELECT $1, 1, "projectId", 'Outage', 'outage', "color", "order"
+               FROM "{table}Severity" WHERE "_id" = $2"#
+        )))
+        .bind(outage)
+        .bind(critical)
+        .execute(&w.pool)
+        .await?;
+        let mut records = Vec::new();
+        for severity in [critical, outage] {
+            let record = w.open(kind, Severity::Low, &[]).await?;
+            w.hold(kind, record, policy).await?;
+            records.push((record, severity));
+        }
+        // Written after the records, so that it is not asked about them. It is for all severities.
+        let holds = "After OneUptime AI";
+        w.on_call_rule(kind, "Let AI try first", holds, Severity::Low, &[policy])
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"DELETE FROM "{table}OnCallRule{table}Severity""#
+        )))
+        .execute(&w.pool)
+        .await?;
+        for (record, severity) in records {
+            let raised = json!({ kind.severity_column(): severity });
+            w.change(table, record, raised).await?;
+            assert_eq!(
+                w.wait_for_people(kind, record, 1).await?,
+                ["Ada"],
+                "{kind:?}, {severity}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The on-call rule that lets OneUptime AI go first is changed, switched off or deleted: the
 /// pages of its policies go out at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
