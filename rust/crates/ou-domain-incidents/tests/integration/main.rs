@@ -22,6 +22,7 @@ mod declared_from_alerts_pg;
 mod epic_14394_oncall_regressions;
 mod episode_bulk_add_and_create_with_members_pg;
 mod episode_roles_pg;
+mod episodes_made_by_hand_pg;
 mod failed_reads_pg;
 mod failed_starts_pg;
 mod first_code_logs_pg;
