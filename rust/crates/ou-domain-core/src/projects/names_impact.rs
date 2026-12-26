@@ -13,7 +13,9 @@ pub(super) const MAX_CHECKED_NAME_LENGTH: usize = 1000;
 pub(super) const USED_BY_PREVIEW_ROW_COUNT: usize = 3;
 pub(super) const USED_BY_PAGE_SIZE: usize = 50;
 pub(super) const USED_BY_MAX_PAGE_SIZE: usize = 100;
-pub(super) const USED_BY_BULK_MAX_RECORDS: usize = 1000;
+/// The most records one summary counts together: as many as Select All loads of a list
+/// (`USED_BY_BULK_MAX_RECORDS`).
+pub(super) const USED_BY_BULK_MAX_RECORDS: usize = 10_000;
 const VISIBLE_READ_CHUNK_SIZE: usize = 1000;
 pub(super) const USED_BY_TARGET_NOT_FOUND_MESSAGE: &str = "This record was not found in the project, or you may not read it. Check the link, or ask a Project Admin for access.";
 

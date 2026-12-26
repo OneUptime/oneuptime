@@ -46,7 +46,8 @@ pub(super) const FOLDED_PERSON_KEY_SQL: &str =
 pub(super) const DEFAULT_RETENTION_MONTHS: u64 = 13;
 pub(super) const RETENTION_MONTHS_OPTIONS: &[u64] = &[3, 6, 13, 25];
 pub(super) const PRODUCT_ANALYTICS_MAX_RANGE_DAYS: i64 = 400;
-pub(super) const PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH: usize = 128;
+/// The longest search text, in the UTF-16 code units its page counts.
+pub(super) const PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH: usize = 200;
 pub(super) const PRODUCT_ANALYTICS_WEEKLY_WINDOW_DAYS: i64 = 7;
 pub(super) const PRODUCT_ANALYTICS_MONTHLY_WINDOW_DAYS: i64 = 30;
 pub(super) const PRODUCT_ANALYTICS_BREAKDOWN_LIMIT: usize = 50;

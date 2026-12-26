@@ -41,7 +41,7 @@ pub const MAX_MONITORS_ENRICHED: usize = 200;
 pub const MAX_SLOS_ENRICHED: usize = 200;
 pub const MAX_RUM_APPS_ENRICHED: usize = 200;
 pub const MAX_CLOUD_ACCOUNTS_ENRICHED: usize = 100;
-pub const MAX_EXCEPTION_LIST_STATS_IDS: usize = 100;
+pub const MAX_EXCEPTION_LIST_STATS_IDS: usize = 200;
 
 pub const AFFECTED_USERS_LOOKBACK_HOURS: i64 = 24;
 pub const RUM_RECENT_WINDOW_HOURS: i64 = 24;

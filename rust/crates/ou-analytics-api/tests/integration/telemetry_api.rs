@@ -3819,7 +3819,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/rum/product-analytics/people",
-            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "search": "a".repeat(200) }),
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "search": "a".repeat(201) }),
             StatusCode::BAD_REQUEST,
         ),
         (

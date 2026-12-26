@@ -18,7 +18,7 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const LIMIT_PER_PROJECT: i64 = 200;
+const LIMIT_PER_PROJECT: i64 = 10_000;
 
 /// A match that opens an alert or an incident (`AlertableMatch`).
 #[derive(Debug, Clone, Default)]

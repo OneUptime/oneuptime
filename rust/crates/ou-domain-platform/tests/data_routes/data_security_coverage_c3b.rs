@@ -21,7 +21,7 @@ use ou_ai::code_fix::fix_production::verifier::{
     FixProductionVerifier, FollowedFix, ShippedFix, VerifierRun,
 };
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
-use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
@@ -120,12 +120,15 @@ use uuid::Uuid;
 #[derive(Debug, Default)]
 struct ScriptedLlm {
     answers: Mutex<Vec<Result<String, String>>>,
+    /// How long each request may take.
+    given_ms: Mutex<Vec<Option<u64>>>,
 }
 
 impl ScriptedLlm {
     fn from_results(items: Vec<Result<String, String>>) -> Arc<Self> {
         Arc::new(Self {
             answers: Mutex::new(items),
+            ..Self::default()
         })
     }
 
@@ -142,6 +145,7 @@ impl ProjectLlm for ScriptedLlm {
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         let project_id = request.project_id;
+        self.given_ms.lock().push(request.request_timeout_in_ms);
         let next = {
             let mut list = self.answers.lock();
             if list.is_empty() {
@@ -2055,6 +2059,11 @@ async fn ai_data_types_proving_and_field_suggestion_cover_sentence_discovery_and
     )
     .await?;
     assert_eq!(described.draft.name, "Insurance policy number");
+    // A person waits for it as long as for anything else OneUptime AI writes (#18799).
+    assert_eq!(
+        *llm_retry_ok.given_ms.lock(),
+        [Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS); 2]
+    );
 
     let llm_always_bad = ScriptedLlm::answering(&[&bad_pattern_json, &bad_pattern_json]);
     assert_eq!(

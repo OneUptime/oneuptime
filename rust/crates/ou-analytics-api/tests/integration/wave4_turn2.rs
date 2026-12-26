@@ -2934,7 +2934,7 @@ async fn product_analytics_plan_gate_validation_and_segment_filter_branches() ->
         ),
         (
             "/telemetry/rum/product-analytics/people",
-            json!({ "rumApplicationId": RUM_APP_A, "search": "x".repeat(200) }),
+            json!({ "rumApplicationId": RUM_APP_A, "search": "x".repeat(201) }),
         ),
         (
             "/telemetry/rum/product-analytics/person",
