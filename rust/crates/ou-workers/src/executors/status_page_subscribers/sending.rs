@@ -122,15 +122,24 @@ pub(super) struct Held {
 
 type HeldRow = (Uuid, i32, i32, Json<Progress>);
 
+/// What became of claiming a notification.
+pub(super) enum Claimed {
+    /// This turn has it, with how far it has come.
+    Held(Held, Progress),
+    /// Its record is not as it was read any more.
+    Changed,
+    /// A turn has it still.
+    Busy,
+}
+
 /// Claims the notification that waits, as it was at `version`, and begins its next round: with
-/// everybody when nobody was told yet or it `starts_over`, else with those who were not. `None`
-/// when it is not the one that was read any more, or a turn has it still.
+/// everybody when nobody was told yet or it `starts_over`, else with those who were not.
 pub(super) async fn claim(
     pool: &PgPool,
     of: Notification,
     version: i32,
     starts_over: bool,
-) -> Result<Option<(Held, Progress)>, sqlx::Error> {
+) -> Result<Claimed, sqlx::Error> {
     let JobMetadata {
         table,
         status_col,
@@ -155,7 +164,7 @@ pub(super) async fn claim(
     .execute(&mut *tx)
     .await?;
     if claimed.rows_affected() == 0 {
-        return Ok(None);
+        return Ok(Claimed::Changed);
     }
     if starts_over {
         forget(&mut tx, of).await?;
@@ -182,7 +191,7 @@ pub(super) async fn claim(
     .fetch_optional(&mut *tx)
     .await?;
     let Some((id, round, tries, Json(progress))) = held else {
-        return Ok(None);
+        return Ok(Claimed::Busy);
     };
     // Whoever is told of a note now is told what it says now. After a Retry some were told before.
     if let Some((update_status, update_message)) = also_skip_update_col.filter(|_| round == 1) {
@@ -204,7 +213,7 @@ pub(super) async fn claim(
         round,
         tries,
     };
-    Ok(Some((held, progress)))
+    Ok(Claimed::Held(held, progress))
 }
 
 /// Takes the sending of a notification that is under way. `None` when a turn has it still, or it

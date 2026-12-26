@@ -278,7 +278,7 @@ async fn about_postmortem(pool: &PgPool, id: Uuid) -> Result<&'static str, sqlx:
 }
 
 /// Skips the notification of the row that was read at `version`. One that was changed since stays
-/// pending: the next run decides on what it is then. Whether it was skipped.
+/// pending, to be read again. Whether it was skipped.
 pub(super) async fn skip_pending_row(
     pool: &PgPool,
     meta: JobMetadata,

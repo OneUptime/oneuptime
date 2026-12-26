@@ -7,7 +7,7 @@ use super::delivery_record::{PageDelivery, Settlement, Stopped};
 use super::feed_text::write_feed_entry;
 use super::pages::{prepare_send, PreparedPage, PreparedSend};
 use super::sending::{
-    asks_for_everybody, claim, cut_short_message, forget, take, News, Notification, Place,
+    asks_for_everybody, claim, cut_short_message, forget, take, Claimed, News, Notification, Place,
     Progress, Said,
 };
 use super::skip_reasons::{is_in_first_state, reason_to_skip, skip_pending_row};
@@ -62,6 +62,8 @@ const KEPT_FOR_THE_LAST_MESSAGES: Duration = Duration::from_secs(10 * 60);
 const SHORTEST_TURN: Duration = Duration::from_secs(30);
 /// How long a run leaves alone what it could do nothing about.
 const LEFT_ALONE: Duration = Duration::from_secs(30);
+/// How often a run reads a notification again at once whose record was changed meanwhile.
+const READ_AGAIN: u32 = 5;
 /// How many turns in a row may tell nobody before the notification ends as failed.
 const MAX_TRIES: i32 = 5;
 
@@ -121,6 +123,8 @@ struct Hands {
     under_way: HashMap<Uuid, Uuid>,
     /// Those that are left alone until then.
     left_alone: HashMap<Uuid, Instant>,
+    /// How often the record of a notification was changed after this run had read it.
+    changed: HashMap<Uuid, u32>,
     processed: u64,
     /// The first one.
     problem: Option<HandlerError>,
@@ -146,6 +150,8 @@ enum Moved {
     Ended,
     /// It waits for its next turn.
     On,
+    /// Nothing: its record was changed after it was read.
+    Changed,
     /// Nothing: it is not due yet, or another run has it.
     Not,
 }
@@ -166,6 +172,14 @@ impl Hands {
             notifications.copied().collect(),
             turns.into_keys().collect(),
         )
+    }
+
+    /// Whether the notification, whose record was changed meanwhile, is read again at once. One
+    /// that is changed again and again holds up no other.
+    fn is_read_again(&mut self, id: Uuid) -> bool {
+        let times = self.changed.entry(id).or_default();
+        *times += 1;
+        *times <= READ_AGAIN
     }
 }
 
@@ -243,12 +257,17 @@ impl<'a> Run<'a> {
             let moved = boxed(|| self.tell(waiting)).await;
             let mut hands = self.hands.lock();
             hands.under_way.remove(&id);
-            if !matches!(moved, Ok(Moved::Ended | Moved::On)) {
+            let is_left_alone = match &moved {
+                Ok(Moved::Ended | Moved::On) => false,
+                Ok(Moved::Changed) => !hands.is_read_again(id),
+                Ok(Moved::Not) | Err(_) => true,
+            };
+            if is_left_alone {
                 hands.left_alone.insert(id, Instant::now() + LEFT_ALONE);
             }
             match moved {
                 Ok(Moved::Ended) => hands.processed += 1,
-                Ok(Moved::On | Moved::Not) => {}
+                Ok(Moved::On | Moved::Changed | Moved::Not) => {}
                 Err(error) => {
                     hands.problem.get_or_insert(error);
                 }
@@ -375,7 +394,11 @@ impl<'a> Run<'a> {
             }
             let skipped = skip_pending_row(pool, of.meta, of.id, waiting.version, reason).await;
             let is_skipped = skipped.map_err(failed)?;
-            return Ok(if is_skipped { Moved::Ended } else { Moved::Not });
+            return Ok(if is_skipped {
+                Moved::Ended
+            } else {
+                Moved::Changed
+            });
         }
         let Some((held, progress)) = take(pool, of).await.map_err(failed)? else {
             return Ok(Moved::Not);
@@ -406,13 +429,18 @@ impl<'a> Run<'a> {
     ) -> Result<Moved, HandlerError> {
         let (deps, kind, of) = (self.deps, self.kind, waiting.of);
         let pool = &deps.pool;
-        let held = if waiting.is_queued {
-            claim(pool, of, waiting.version, waiting.starts_over).await
+        let (held, progress) = if waiting.is_queued {
+            let claimed = claim(pool, of, waiting.version, waiting.starts_over).await;
+            match claimed.map_err(failed)? {
+                Claimed::Held(held, progress) => (held, progress),
+                Claimed::Changed => return Ok(Moved::Changed),
+                Claimed::Busy => return Ok(Moved::Not),
+            }
         } else {
-            take(pool, of).await
-        };
-        let Some((held, progress)) = held.map_err(failed)? else {
-            return Ok(Moved::Not);
+            match take(pool, of).await.map_err(failed)? {
+                Some(taken) => taken,
+                None => return Ok(Moved::Not),
+            }
         };
         let mut news = News {
             progress,

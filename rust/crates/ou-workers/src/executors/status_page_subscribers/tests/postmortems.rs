@@ -260,7 +260,7 @@ async fn until_a_statement_waits(pool: &PgPool) -> TestResult {
 }
 
 #[tokio::test]
-async fn a_postmortem_that_can_be_sent_once_the_job_has_read_it_is_sent_by_the_next_run(
+async fn a_postmortem_that_can_be_sent_once_the_job_has_read_it_is_sent_by_the_same_run(
 ) -> TestResult {
     let Some(shop) = Subscribed::new().await? else {
         return Ok(());
@@ -292,11 +292,9 @@ async fn a_postmortem_that_can_be_sent_once_the_job_has_read_it_is_sent_by_the_n
             TestResult::Ok(())
         });
         updated?;
-        assert_eq!(told?, Vec::<Value>::new());
-        assert_eq!(shop.ended(PUBLISHED, incident).await?.0, "Pending");
-
-        assert_eq!(shop.told_by(PUBLISHED).await?.len(), 1);
+        assert_eq!(told?.len(), 1);
         assert_eq!(shop.ended(PUBLISHED, incident).await?.0, "Success");
+        assert_eq!(shop.told_by(PUBLISHED).await?, Vec::<Value>::new());
     }
     Ok(())
 }
