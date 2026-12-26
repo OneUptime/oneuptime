@@ -5115,9 +5115,13 @@ async fn an_older_pyroscope_sdks_upload_is_stored_under_its_service_and_time() -
     let profiles = buffer.rows_for_table("ProfileItemV3");
     assert_eq!(profiles.len(), 2);
     for profile in &profiles {
-        let service = &profile["attributes"]["resource.service.name"];
-        assert_eq!(service, "orders-api");
+        let attribute = |key: &str| &profile["attributes"][key];
+        assert_eq!(attribute("resource.service.name"), "orders-api");
         assert_eq!(profile["profileType"], "samples");
+        // What marks a profile as Pyroscope's: filters on it find older ones too.
+        assert_eq!(attribute("resource.telemetry.sdk.name"), "pyroscope");
+        assert_eq!(attribute("scope.name"), "pyroscope");
+        assert_eq!(attribute("scope.version"), "1.0.0");
     }
     let second = 1_000_000_000;
     assert_eq!(profiles[0]["startTimeUnixNano"], json!(from * second));
