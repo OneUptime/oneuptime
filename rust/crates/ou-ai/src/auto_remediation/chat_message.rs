@@ -18,6 +18,9 @@ use ou_notifications::remediation_approval::{
     BUTTON_DISMISS, BUTTON_REVIEW_AND_APPROVE, DISMISS_REMEDIATION, OPEN_IN_ONEUPTIME,
     VIEW_APPROVE_REMEDIATION,
 };
+use ou_resource_policy::openstack::{
+    describe_openstack_change_reach_counts, OpenStackChangeReach, OpenStackReachKind,
+};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -525,129 +528,76 @@ fn describe_dry_run(dry_run: &Value) -> Option<MarkdownText> {
     })
 }
 
-fn describe_openstack_reach_counts(reach: &Value) -> Option<String> {
-    let kind = reach.get("kind").and_then(Value::as_str)?;
-    let instance_count = reach
-        .get("instanceCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let project_count = reach
-        .get("projects")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    let inst_word = if instance_count == 1 {
-        "instance"
-    } else {
-        "instances"
+/// What an OpenStack change touches, as its cloud's AI agent read it (`describeReach`): how many,
+/// whose, and the first of them by name. The names come from the cloud's tenants, so each goes in
+/// as a value, and nothing in one acts.
+fn describe_reach(reach: &OpenStackChangeReach) -> MarkdownText {
+    let named = |name: Option<&String>, id: &str| {
+        let name = name.map(String::as_str).filter(|name| !name.is_empty());
+        let shown = capped(name.unwrap_or(id), 80);
+        FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(&shown)])
     };
-    let proj_word = if project_count == 1 {
-        "project"
-    } else {
-        "projects"
+    let listed = |names: &[MarkdownText]| {
+        let names: Vec<MarkdownArg<'_>> = names.iter().map(MarkdownArg::Markdown).collect();
+        FeedMarkdown::join(&names, ", ")
     };
-    if kind == "changes" {
-        Some(format!(
-            "Touches {instance_count} {inst_word} in {project_count} {proj_word}."
-        ))
-    } else if kind == "leavesUnchanged" || instance_count == 0 {
-        Some("Touches 0 running instances.".to_owned())
-    } else {
-        Some(format!(
-            "Touches {instance_count} {inst_word} in {project_count} {proj_word}."
-        ))
-    }
-}
-
-fn describe_reach(reach: &Value) -> Option<MarkdownText> {
-    let counts = describe_openstack_reach_counts(reach)?;
-    let mut lines: Vec<MarkdownText> = vec![FeedMarkdown::template(
+    let counts = describe_openstack_change_reach_counts(reach);
+    let mut lines = vec![FeedMarkdown::template(
         &["", ""],
         &[MarkdownArg::Text(&counts)],
     )];
-    if let Some(projects) = reach.get("projects").and_then(Value::as_array) {
-        let project_parts: Vec<MarkdownText> = projects
-            .iter()
-            .take(MAX_REACH_NAMES_IN_CHAT)
-            .filter_map(|p| {
-                let name = p
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| p.get("id").and_then(Value::as_str))?;
-                let count = p.get("instanceCount").and_then(Value::as_u64).unwrap_or(0);
-                let shown = capped(name, 80);
-                let count_str = count.to_string();
-                Some(FeedMarkdown::template(
-                    &["", " (", ")"],
-                    &[MarkdownArg::Text(&shown), MarkdownArg::Text(&count_str)],
-                ))
-            })
-            .collect();
-        if !project_parts.is_empty() {
-            let args: Vec<MarkdownArg<'_>> =
-                project_parts.iter().map(MarkdownArg::Markdown).collect();
-            let joined = FeedMarkdown::join(&args, ", ");
-            lines.push(FeedMarkdown::template(
-                &["Projects: ", "."],
-                &[MarkdownArg::Markdown(&joined)],
-            ));
-        }
-    }
-    if reach.get("kind").and_then(Value::as_str) == Some("changes") {
-        if let Some(instances) = reach.get("instances").and_then(Value::as_array) {
-            let inst_parts: Vec<MarkdownText> = instances
-                .iter()
-                .take(MAX_REACH_NAMES_IN_CHAT)
-                .filter_map(|i| {
-                    let name = i
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| i.get("id").and_then(Value::as_str))?;
-                    let shown = capped(name, 80);
-                    Some(FeedMarkdown::template(
-                        &["", ""],
-                        &[MarkdownArg::Text(&shown)],
-                    ))
-                })
-                .collect();
-            let total = reach
-                .get("instanceCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(inst_parts.len() as u64);
-            let more = total.saturating_sub(inst_parts.len() as u64);
-            if !inst_parts.is_empty() {
-                let args: Vec<MarkdownArg<'_>> =
-                    inst_parts.iter().map(MarkdownArg::Markdown).collect();
-                let joined = FeedMarkdown::join(&args, ", ");
-                if more > 0 {
-                    let more_str = more.to_string();
-                    lines.push(FeedMarkdown::template(
-                        &["Instances: ", ", and ", " more."],
-                        &[MarkdownArg::Markdown(&joined), MarkdownArg::Text(&more_str)],
-                    ));
-                } else {
-                    lines.push(FeedMarkdown::template(
-                        &["Instances: ", "."],
-                        &[MarkdownArg::Markdown(&joined)],
-                    ));
-                }
-            }
-        }
-    }
-    if let Some(left) = reach
-        .get("leftBehindCount")
-        .and_then(Value::as_u64)
-        .filter(|n| *n > 0)
-    {
-        let left_str = left.to_string();
+
+    let projects: Vec<MarkdownText> = reach
+        .projects
+        .iter()
+        .take(MAX_REACH_NAMES_IN_CHAT)
+        .map(|project| {
+            let name = named(project.name.as_ref(), &project.id);
+            let count = project.instance_count.to_string();
+            FeedMarkdown::template(
+                &["", " (", ")"],
+                &[MarkdownArg::Markdown(&name), MarkdownArg::Text(&count)],
+            )
+        })
+        .collect();
+    if !projects.is_empty() {
         lines.push(FeedMarkdown::template(
-            &["It leaves ", " more on that host, which it does not name."],
-            &[MarkdownArg::Text(&left_str)],
+            &["Projects: ", "."],
+            &[MarkdownArg::Markdown(&listed(&projects))],
         ));
     }
-    let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
-    Some(FeedMarkdown::join(&args, " "))
+
+    let instances: Vec<MarkdownText> = reach
+        .instances
+        .iter()
+        .filter(|_| reach.kind == OpenStackReachKind::Changes)
+        .take(MAX_REACH_NAMES_IN_CHAT)
+        .map(|instance| named(instance.name.as_ref(), &instance.id))
+        .collect();
+    if !instances.is_empty() {
+        let names = listed(&instances);
+        let more = reach.instance_count.saturating_sub(instances.len());
+        lines.push(if more > 0 {
+            FeedMarkdown::template(
+                &["Instances: ", ", and ", " more."],
+                &[
+                    MarkdownArg::Markdown(&names),
+                    MarkdownArg::Text(&more.to_string()),
+                ],
+            )
+        } else {
+            FeedMarkdown::template(&["Instances: ", "."], &[MarkdownArg::Markdown(&names)])
+        });
+    }
+
+    if reach.left_behind_count > 0 {
+        lines.push(FeedMarkdown::template(
+            &["It leaves ", " more on that host, which it does not name."],
+            &[MarkdownArg::Text(&reach.left_behind_count.to_string())],
+        ));
+    }
+    let lines: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
+    FeedMarkdown::join(&lines, " ")
 }
 
 fn describe_command(
@@ -692,8 +642,9 @@ fn describe_command(
         }
     }
 
-    if let Some(reach) = command.reach.as_ref().and_then(describe_reach) {
-        lines.push(reach);
+    // What it touches: the numbers always, for whoever is about to press Approve.
+    if let Some(reach) = &command.reach {
+        lines.push(describe_reach(reach));
     }
 
     if let (Some(iac), Some(kind)) = (
@@ -1497,6 +1448,59 @@ mod tests {
         assert_eq!(note, "✅ **Alice** approved this fix.");
     }
 
+    /// What an evacuation of twelve instances of two projects touches, as its plan keeps it.
+    fn evacuation_reach(kind: &str, is_complete: bool) -> Option<OpenStackChangeReach> {
+        let mut instances: Vec<Value> = (1..=9)
+            .map(|number| json!({ "id": format!("id-{number}"), "name": format!("web-{number}") }))
+            .collect();
+        instances[1] = json!({ "id": "id-2", "name": "" });
+        instances[2] = json!({ "id": "id-3", "name": null });
+        OpenStackChangeReach::parse_stored(&json!({
+            "route": "server evacuate",
+            "kind": kind,
+            "instanceCount": 12,
+            "projectCount": 2,
+            "leftBehindCount": 2,
+            "isComplete": is_complete,
+            "projects": [
+                { "id": "p1", "name": "Payments *team*", "instanceCount": 9 },
+                { "id": "p2", "instanceCount": 3 }
+            ],
+            "instances": instances,
+        }))
+    }
+
+    #[test]
+    fn a_chat_message_says_which_instances_an_openstack_change_touches_and_whose() {
+        let says = |reach: Option<OpenStackChangeReach>| {
+            reach
+                .map(|reach| describe_reach(&reach).into_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            says(evacuation_reach("changes", true)),
+            "This changes 12 instances in 2 projects. Projects: Payments \\*team\\* (9), p2 (3). Instances: web-1, id-2, id-3, web-4, web-5, web-6, web-7, web-8, and 4 more. It leaves 2 more on that host, which it does not name."
+        );
+        // Of a host that is only disabled it names no instance, and what the agent could not
+        // count it does not pass off as all.
+        assert_eq!(
+            says(evacuation_reach("on-host", false)),
+            "This changes no instance, and the host it is about holds at least 12 instances in at least 2 projects. Projects: Payments \\*team\\* (9), p2 (3). It leaves 2 more on that host, which it does not name."
+        );
+        let one = evacuation_reach("changes", true).map(|mut reach| {
+            reach.instance_count = 1;
+            reach.project_count = 1;
+            reach.instances.truncate(1);
+            reach.projects.truncate(1);
+            reach.left_behind_count = 0;
+            reach
+        });
+        assert_eq!(
+            says(one),
+            "This changes 1 instance in 1 project. Projects: Payments \\*team\\* (9). Instances: web-1."
+        );
+    }
+
     #[test]
     fn covers_dry_run_openstack_reach_two_approvals_mcp_runbook_and_teams_variants() {
         // 1. describe_dry_run across all statuses
@@ -1524,63 +1528,13 @@ mod tests {
             .contains("being checked now"));
         assert!(describe_dry_run(&json!({})).is_none());
 
-        // 2. describe_reach across changes (truncation + leftBehindCount), leavesUnchanged, and fallback
-        let reach_changes = json!({
-            "kind": "changes",
-            "instanceCount": 6,
-            "leftBehindCount": 2,
-            "projects": [
-                { "id": "p1", "name": "Payments", "instanceCount": 4 },
-                { "id": "p2", "instanceCount": 2 }
-            ],
-            "instances": [
-                { "id": "i1", "name": "vm-1" },
-                { "id": "i2", "name": "vm-2" },
-                { "id": "i3", "name": "vm-3" },
-                { "id": "i4", "name": "vm-4" },
-                { "id": "i5", "name": "vm-5" }
-            ]
-        });
-        let reach_md = describe_reach(&reach_changes)
-            .map(MarkdownText::into_string)
-            .unwrap_or_default();
-        assert!(reach_md.contains("Touches 6 instances in 2 projects."));
-        assert!(reach_md.contains("Payments (4)"));
-        assert!(reach_md.contains("and 2 more.") || reach_md.contains("and 1 more."));
-        assert!(reach_md.contains("It leaves 2 more on that host"));
-
-        let reach_single = json!({
-            "kind": "changes",
-            "instanceCount": 1,
-            "projects": [{ "id": "p1", "name": "Core", "instanceCount": 1 }],
-            "instances": [{ "id": "i1", "name": "vm-only" }]
-        });
-        let single_md = describe_reach(&reach_single)
-            .map(MarkdownText::into_string)
-            .unwrap_or_default();
-        assert!(single_md.contains("Touches 1 instance in 1 project."));
-        assert!(single_md.contains("Instances: vm-only."));
-
-        let reach_unchanged =
-            json!({ "kind": "leavesUnchanged", "instanceCount": 0, "projects": [] });
-        assert!(describe_reach(&reach_unchanged)
-            .map(MarkdownText::into_string)
-            .unwrap_or_default()
-            .contains("Touches 0 running instances."));
-
-        let reach_other = json!({ "kind": "unknown", "instanceCount": 2, "projects": [{ "id": "p1", "name": "A", "instanceCount": 2 }] });
-        assert!(describe_reach(&reach_other)
-            .map(MarkdownText::into_string)
-            .unwrap_or_default()
-            .contains("Touches 2 instances in 1 project."));
-
-        // 3. CommandPlan with dry_run + reach + Teams workspace + 2-approvals states
+        // 2. CommandPlan with dry_run + reach + Teams workspace + 2-approvals states
         let mut cmd_fix = sample_command_fix();
         cmd_fix.approvals_needed = 2;
         if let Some(plan) = cmd_fix.command_plan.as_mut() {
             if let Some(cmd) = plan.commands.first_mut() {
                 cmd.dry_run = Some(json!({ "status": "WouldRun" }));
-                cmd.reach = Some(reach_changes);
+                cmd.reach = evacuation_reach("changes", true);
             }
         }
         let first_approved = get_approval_blocks(
@@ -1594,7 +1548,7 @@ mod tests {
         assert!(first_approved.iter().any(|b| matches!(
             b,
             WorkspaceMessageBlocks::Markdown { text, workspaces }
-                if workspaces.contains(&WorkspaceType::MicrosoftTeams) && text.contains("Touches 6 instances")
+                if workspaces.contains(&WorkspaceType::MicrosoftTeams) && text.contains("This changes 12 instances")
         )));
         let two_approved = get_approval_blocks(
             &cmd_fix,
@@ -1632,7 +1586,7 @@ mod tests {
         );
         assert!(!dismissed_anon.is_empty());
 
-        // 4. describe_approval_parts for CommandPlan, McpToolCalls, and Runbook with track record
+        // 3. describe_approval_parts for CommandPlan, McpToolCalls, and Runbook with track record
         let watched = FeedMarkdown::as_markdown("Watched.");
         assert!(describe_what_approving_does(
             Some(&RemediationChatApprovals {

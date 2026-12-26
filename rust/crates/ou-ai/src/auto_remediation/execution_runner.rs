@@ -26,6 +26,7 @@ use chrono::{DateTime, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{GREEN_500, INDIGO_500, RED_500, YELLOW_500};
 use ou_resource_policy::get_write_command_guide;
+use ou_resource_policy::openstack::{OpenStackChangeReach, OpenStackReachKind};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -1190,45 +1191,32 @@ pub async fn announce_proposed_plan(
     }
 }
 
+/// How much an OpenStack plan touches, in the feed item that asks for its approval: the numbers
+/// its cloud's AI agent read, added up over its commands.
 fn describe_openstack_reach_for_feed(commands: &[PlanCommand]) -> String {
-    let mut instances: u64 = 0;
-    let mut project_ids: HashSet<String> = HashSet::new();
-    let mut has_changes = false;
-    for cmd in commands {
-        let Some(reach) = cmd.reach.as_ref() else {
-            continue;
-        };
-        if reach.get("kind").and_then(Value::as_str) != Some("changes") {
-            continue;
-        }
-        has_changes = true;
-        instances += reach
-            .get("instanceCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if let Some(projects) = reach.get("projects").and_then(Value::as_array) {
-            for p in projects {
-                if let Some(id) = p.get("id").and_then(Value::as_str) {
-                    project_ids.insert(id.to_owned());
-                }
-            }
-        }
-    }
-    if !has_changes {
+    let reaches: Vec<&OpenStackChangeReach> = commands
+        .iter()
+        .filter_map(|command| command.reach.as_ref())
+        .filter(|reach| reach.kind == OpenStackReachKind::Changes)
+        .collect();
+    if reaches.is_empty() {
         return String::new();
     }
-    let inst_word = if instances == 1 {
-        "instance"
-    } else {
-        "instances"
+    let instances: usize = reaches.iter().map(|reach| reach.instance_count).sum();
+    let projects: HashSet<&str> = reaches
+        .iter()
+        .flat_map(|reach| &reach.projects)
+        .map(|project| project.id.as_str())
+        .collect();
+    let counted = |count: usize, what: &str| {
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {what}{plural}")
     };
-    let proj_count = project_ids.len();
-    let proj_word = if proj_count == 1 {
-        "project"
-    } else {
-        "projects"
-    };
-    format!(" It changes {instances} {inst_word} in {proj_count} {proj_word}.")
+    format!(
+        " It changes {} in {}.",
+        counted(instances, "instance"),
+        counted(projects.len(), "project")
+    )
 }
 
 fn describe_proposed_plan_for_feed(
