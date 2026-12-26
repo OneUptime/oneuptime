@@ -841,7 +841,12 @@ impl SignedInReader<'_> {
         })
     }
 
-    async fn read_check(
+    /// [`Self::check`] of an address as [`read_value`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// When the requests and sign-ins could not be read.
+    pub(super) async fn read_check(
         &self,
         project_id: Uuid,
         value: &str,

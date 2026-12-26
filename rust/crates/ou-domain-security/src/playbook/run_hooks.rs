@@ -22,6 +22,7 @@ use super::step::{parse_steps, Step};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
     relation_id, CreateBy, CreateResult, DbError, HookContext, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
@@ -116,6 +117,15 @@ pub async fn start_one_step_run(
     service: &PgService,
     request: &OneStepRunRequest,
 ) -> Result<CreateResult, DbError> {
+    start_one_step_run_with(service, request, Vec::new()).await
+}
+
+/// [`start_one_step_run`], with what `writes` says written with the run: all of it, or nothing.
+pub(crate) async fn start_one_step_run_with(
+    service: &PgService,
+    request: &OneStepRunRequest,
+    writes: Vec<Arc<dyn WritesWithRecord>>,
+) -> Result<CreateResult, DbError> {
     let name = action_name(&request.step);
     let action =
         PlaybookAction::parse(&name).filter(|action| ONE_STEP_RUN_ACTIONS.contains(action));
@@ -160,7 +170,7 @@ pub async fn start_one_step_run(
             data.insert("triggeredByUserId".to_string(), json!(user_id));
         }
     }
-    create_marked(service, data, ONE_STEP_RUN_MARK).await
+    create_marked(service, data, ONE_STEP_RUN_MARK, writes).await
 }
 
 /// Live implementation of [`OneStepBlockRunStarter`] backed by [`start_one_step_run`] and the
@@ -247,16 +257,19 @@ pub async fn start_ai_step_run(
         ("steps", steps),
         ("stepResults", results),
     ]);
-    create_marked(service, data, AI_STEP_RUN_MARK).await
+    create_marked(service, data, AI_STEP_RUN_MARK, Vec::new()).await
 }
 
-/// Creates the run `data`, as OneUptime, marked so its hooks ready it by `mark`'s rules.
+/// Creates the run `data`, as OneUptime, marked so its hooks ready it by `mark`'s rules, and with
+/// it what `writes` says.
 async fn create_marked(
     service: &PgService,
     data: PgRow,
     mark: &str,
+    writes: Vec<Arc<dyn WritesWithRecord>>,
 ) -> Result<CreateResult, DbError> {
     let mut create_by = CreateBy::new(data, InteractionProps::root());
+    create_by.writes = writes;
     create_by
         .misc_data_props
         .insert(mark.to_string(), json!(true));

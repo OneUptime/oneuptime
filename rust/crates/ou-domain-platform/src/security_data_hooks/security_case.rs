@@ -8,8 +8,9 @@
 //!   The notices of a new case (`security_case_notifications`) are queued in the transaction that
 //!   writes it (`CaseNotices`): no case is there that nobody hears of.
 //! - `on_create_success`: decides whether OneUptime AI holds the case's alerts
-//!   (`security_case_ai_hold::on_case_opened`), writes the initial `SecurityCaseFeed` timeline
-//!   entry, and launches matching enabled `SecurityPlaybook`s (`trigger = 'Case Opened'`).
+//!   (`security_case_ai_hold::on_case_opened`), and writes the initial `SecurityCaseFeed` timeline
+//!   entry. The project's playbooks for a new case (`trigger = 'Case Opened'`) start in a job that
+//!   is written with it (`security_case_follow_ups`).
 //! - `on_before_update`: works out what a new status, priority, assignee or team changes on each
 //!   case (`CaseChange`). Its close/reopen/ack/contain/target stamps
 //!   (`getDueTimesAfterPriorityChange`, `getContainTargetAfterReopen`, `getTargetBookkeeping`),
@@ -30,9 +31,8 @@ use super::security_case_lines::{
     assignee_changed, case_opened_by_person, priority_changed, status_changed,
 };
 use crate::security_case_ai_hold::{self, AiHoldOutcome, ORANGE_500, PURPLE_500};
-use crate::security_case_ingest::{
-    launch_playbooks, PlaybookLaunch, OPENED_BY_DETECTION_KEY, TRIGGER_CASE_OPENED,
-};
+use crate::security_case_follow_ups::{let_go, CaseOpenedByHand};
+use crate::security_case_ingest::OPENED_BY_DETECTION_KEY;
 use crate::security_case_notifications::kept_with::CaseNotices;
 use crate::security_case_targets::{
     due_times_for_new_case, target_bookkeeping, target_changes_after_update, PriorityTargets,
@@ -259,6 +259,12 @@ fn format_case_number_with_prefix(prefix: Option<&str>, counter: i64) -> String 
         Some(p) => format!("{p}{counter}"),
         None => format!("#{counter}"),
     }
+}
+
+/// Whether the detection ingest opens the case, and no person.
+fn is_opened_by_detection(create_by: &CreateBy) -> bool {
+    let mark = create_by.misc_data_props.get(OPENED_BY_DETECTION_KEY);
+    mark.and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// The setup test's case, which nobody is told about and whose targets are never set
@@ -1384,6 +1390,12 @@ impl ModelHooks for SecurityCaseHooks {
             ..CaseNotices::default()
         };
         on_create.create_by.writes.push(Arc::new(notices));
+        // One that a detection opens is written with what the detection starts.
+        let is_by_hand = !is_opened_by_detection(&on_create.create_by);
+        if is_by_hand && !is_setup_test_case(&on_create.create_by.data) {
+            let writes = &mut on_create.create_by.writes;
+            writes.push(Arc::new(CaseOpenedByHand));
+        }
         Ok(())
     }
 
@@ -1401,12 +1413,7 @@ impl ModelHooks for SecurityCaseHooks {
         let Some(case_id) = id_of(&created, "_id") else {
             return Ok(created);
         };
-        let opened_by_detection = on_create
-            .create_by
-            .misc_data_props
-            .get(OPENED_BY_DETECTION_KEY)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let opened_by_detection = is_opened_by_detection(&on_create.create_by);
 
         if !is_setup_test_case(&created) {
             if let (Some(pool), Some(p), Some(c)) = (
@@ -1451,27 +1458,10 @@ impl ModelHooks for SecurityCaseHooks {
         )
         .await;
 
-        if !is_setup_test_case(&created) {
-            if let (Some(pool), Some(project), Some(case)) = (
-                self.deps.postgres.as_ref(),
-                parse_uuid(Some(&project_id)),
-                parse_uuid(Some(&case_id)),
-            ) {
-                launch_playbooks(
-                    ctx.service,
-                    pool,
-                    PlaybookLaunch {
-                        project_id: project,
-                        case_id: case,
-                        trigger: TRIGGER_CASE_OPENED,
-                        detections: &[],
-                        only_playbooks_that_stay_inside: false,
-                    },
-                )
-                .await;
-            }
+        let case = parse_uuid(Some(&case_id));
+        if let Some((pool, case)) = self.deps.postgres.as_ref().zip(case) {
+            let_go(pool, case).await;
         }
-
         Ok(created)
     }
 

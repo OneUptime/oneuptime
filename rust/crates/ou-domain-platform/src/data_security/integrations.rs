@@ -358,7 +358,7 @@ async fn open_security_cases(
         })
         .collect();
     let ingested =
-        record_detections_of_run(deps, None, project_id, &signals, LONGEST_WAIT_FOR_CASES).await;
+        record_detections_of_run(deps, project_id, &signals, LONGEST_WAIT_FOR_CASES).await;
     let (missing, why): (HashSet<String>, Vec<Failure>) = ingested.not_recorded.into_iter().unzip();
     unwritten.add_each(Written::Case, why);
     let recorded: Vec<&OpenedOnStore> = issues

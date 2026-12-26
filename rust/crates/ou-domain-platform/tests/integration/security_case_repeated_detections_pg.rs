@@ -12,6 +12,7 @@ use ou_domain_platform::security_case_ingest::{
     record_detections, SecurityCaseIngestResult, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
 use ou_domain_platform::security_signals::security_case_grouping_key;
+use ou_domain_platform::testing::follow_ups::run_follow_ups;
 use ou_jobs::PgJobQueue;
 use ou_workers::ExecutorDeps;
 use serde_json::json;
@@ -172,6 +173,7 @@ async fn a_detection_on_its_open_case_is_counted_up_however_many_closed_cases_th
             .fetch_one(&pool)
             .await?;
     assert_eq!(told, 0, "no case's timeline tells of a new detection");
+    run_follow_ups(&deps, None).await?;
     assert!(started_playbooks(&pool, project).await?.is_empty());
 
     // What another rule finds about one of them is new on the case, and starts the playbook.
@@ -183,6 +185,7 @@ async fn a_detection_on_its_open_case_is_counted_up_however_many_closed_cases_th
             ..SecurityCaseIngestResult::default()
         }
     );
+    run_follow_ups(&deps, None).await?;
     assert_eq!(started_playbooks(&pool, project).await?, ["Sign them out"]);
     Ok(())
 }
@@ -220,6 +223,7 @@ async fn a_playbook_for_one_rule_starts_on_what_that_rule_finds() -> TestResult 
     added.detection_rule_id = Some(rule);
     let result = record_detections(&deps, vec![added]).await;
     assert_eq!((result.detections_added, result.cases_opened), (1, 0));
+    run_follow_ups(&deps, None).await?;
     assert_eq!(
         started_playbooks(&pool, project).await?,
         ["For it, in capitals", "For this rule"]
@@ -248,6 +252,7 @@ async fn a_project_s_playbooks_are_all_looked_at_when_a_detection_is_added() -> 
     let added = vec![signal(project, "Sign-in from two countries", 0)];
     let result = record_detections(&deps, added).await;
     assert_eq!((result.detections_added, result.cases_opened), (1, 0));
+    run_follow_ups(&deps, None).await?;
     assert_eq!(started_playbooks(&pool, project).await?, ["Sign them out"]);
     Ok(())
 }

@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["De zaak zegt wat er<br/>geblokkeerd is, waar<br/>en hoe snel"]
 ```
 
-Een beleid reageert op een detectie zodra die in de zaak is vastgelegd, een paar seconden nadat de regel afgaat. De blokkering komt op je [blokkeerlijst](/docs/telemetry/security-cases#blokkeerlijst) zoals bij de playbookstap **Adres blokkeren**, met de naam van het beleid als maker: de bestemmingen die je blokkeerlijst afdwingen houden haar vast, ze verschijnt in de tijdlijn van de zaak en in het auditlogboek, en ze verloopt vanzelf. Ze heeft niemands goedkeuring nodig: wie het beleid aanzette, keurde de blokkeringen goed.
+Een beleid reageert op een detectie zodra die in de zaak is vastgelegd, een paar seconden nadat de regel afgaat. De blokkering komt op je [blokkeerlijst](/docs/telemetry/security-cases#blokkeerlijst) zoals bij de playbookstap **Adres blokkeren**, met de naam van het beleid als maker: de bestemmingen die je blokkeerlijst afdwingen houden haar vast, ze verschijnt in de tijdlijn van de zaak en in het auditlogboek, en ze verloopt vanzelf. Ze heeft niemands goedkeuring nodig: wie het beleid aanzette, keurde de blokkeringen goed. Een beslissing die op dat moment niet kan worden genomen, omdat de database niet antwoordt of de server opnieuw start, wordt ongeveer 40 minuten lang opnieuw geprobeerd. Lukt het dan nog niet, dan zegt de zaak dat, en beslist een mens over het adres.
 
 ## Voordat je begint
 
@@ -100,7 +100,7 @@ Een eigen beleid begint uit, draait een week proefperiode zoals een kant-en-klaa
 ## Problemen oplossen
 
 :::details Een beleid staat aan, maar heeft een adres niet geblokkeerd
-Kijk in de tijdlijn van de zaak: een beleid dat een adres met rust liet, zegt waarom, bijvoorbeeld omdat een aangemelde gebruiker het had gebruikt. Controleer of een bestemming je blokkeerlijst afdwingt, en of de regels van het beleid **Realtime** tonen op de kaart.
+Kijk in de tijdlijn van de zaak: een beleid dat een adres met rust liet, zegt waarom, bijvoorbeeld omdat een aangemelde gebruiker het had gebruikt. Controleer of een bestemming je blokkeerlijst afdwingt, en of de regels van het beleid **Realtime** tonen op de kaart. Zegt de tijdlijn dat OneUptime niet kon lezen wat de beslissing nodig heeft, blokkeer het adres dan zelf vanuit de zaak.
 :::
 
 :::details De pagina zegt dat de automatische blokkeringen van het uur op zijn
