@@ -16,7 +16,9 @@ use super::sync::{Owner, StoredDevice};
 use crate::network_controller::meraki::{normalize_mac, substring_utf16};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::rollup::key_for_host;
-use ou_db_pg::inventory_items::{written_by_a_person_sql, IS_ARCHIVED_BY_ONEUPTIME_SQL};
+use ou_db_pg::inventory_items::{
+    written_by_a_person_sql, IS_ARCHIVED_BY_ONEUPTIME_SQL, MANAGED_DEVICE as RESOURCE_TYPE,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -24,8 +26,6 @@ use uuid::Uuid;
 
 /// Devices worked on at a time (`PAGE_SIZE`).
 const PAGE: usize = 500;
-/// The kind of record the host is of (`MANAGED_DEVICE_RESOURCE_TYPE`).
-const RESOURCE_TYPE: &str = "ManagedDevice";
 /// The services' own attributes (`MANAGED_DEVICE_SERVICE_ATTRIBUTE_NAMESPACES`).
 const NAMESPACES: [&str; 4] = ["esper", "intune", "workspaceone", "soti"];
 
@@ -280,12 +280,14 @@ fn merge_attributes(
     is_changed.then_some((next, ours))
 }
 
-/// `isImportOnlyHost`: a host made for the device that holds nothing but what OneUptime wrote.
+/// `isImportOnlyHost`: a host made for the device that holds nothing but what OneUptime wrote, and
+/// that telemetry does not report.
 fn is_import_only(item: &Item, device: &StoredDevice, written: &Written) -> bool {
     device.inventory_match.as_deref() == Some(HostMatch::Created.as_str())
         && device.inventory_item_id == Some(item.id)
         && item.is_of(device)
         && !item.is_written_on
+        && !item.is_reported
         && item.attributes.iter().all(|(key, value)| {
             value.as_str().is_some() && value.as_str() == written.attributes.get(key).map(|v| &**v)
         })
@@ -1354,7 +1356,8 @@ mod tests {
         async fn items(&self) -> Result<Vec<String>, sqlx::Error> {
             sqlx::query_scalar(
                 r#"SELECT concat_ws(', ', "displayName", "source",
-                     CASE WHEN "resourceId" IS NULL THEN 'of no device' ELSE 'of a device' END,
+                     CASE WHEN "resourceId" IS NULL THEN 'of no device'
+                          WHEN "resourceType" = 'Host' THEN 'of a host' ELSE 'of a device' END,
                      CASE WHEN "isArchived" THEN 'archived' ELSE 'listed' END,
                      "customFields" ->> 'Asset tag')
                    FROM "InventoryItem" ORDER BY "displayName""#,
@@ -1436,14 +1439,15 @@ mod tests {
     }
 
     /// A connection that is deleted takes only those items with it that nobody wrote on. One that
-    /// telemetry reports too goes on without what the device manager said of it.
+    /// telemetry reports too goes on without what the device manager said of it, also when telemetry
+    /// says nothing else.
     #[tokio::test]
     async fn a_deleted_connection_leaves_the_items_people_wrote_on() -> TestResult {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
         let fleet = Fleet::connect(pool).await?;
-        for name in ["Till 1", "Till 2", "Till 3", "Till 4", "Till 5"] {
+        for name in ["Till 1", "Till 2", "Till 3", "Till 4", "Till 5", "Till 6"] {
             fleet.enroll(name, "13").await?;
         }
         fleet.tag("Till 1").await?;
@@ -1461,6 +1465,9 @@ mod tests {
                             "descriptiveAttributes" = "descriptiveAttributes" || '{"host.arch":"arm64"}'
                         WHERE "displayName" = $1"#;
         fleet.change(report, "Till 4").await?;
+        let name_it = r#"UPDATE "InventoryItem" SET "coarseLastSeenAt" = date_trunc('day', now())
+                         WHERE "displayName" = $1"#;
+        fleet.change(name_it, "Till 6").await?;
 
         release_connection(&fleet.pool, fleet.owner).await?;
         assert_eq!(
@@ -1470,6 +1477,7 @@ mod tests {
                 "Till 2, inventory, of no device, archived",
                 "Till 3, inventory, of no device, archived",
                 "Till 4, discovered, of no device, listed, A-Till 4",
+                "Till 6, discovered, of no device, listed",
             ]
         );
         let said: Vec<String> = sqlx::query_scalar(
@@ -1479,6 +1487,46 @@ mod tests {
         .fetch_all(&fleet.pool)
         .await?;
         assert_eq!(said, ["host.arch", "os.name", "os.version"]);
+        Ok(())
+    }
+
+    /// The item on which telemetry wrote its host over the device names the device again, and is
+    /// telemetry's when the device was deleted.
+    #[tokio::test]
+    async fn an_update_gives_the_items_that_name_a_host_back() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let fleet = Fleet::connect(pool).await?;
+        for name in ["Till 1", "Till 2", "Till 3"] {
+            fleet.enroll(name, "13").await?;
+        }
+        let overwrite = r#"UPDATE "InventoryItem"
+                           SET "resourceType" = 'Host', "resourceId" = gen_random_uuid()
+                           WHERE "displayName" = $1"#;
+        fleet.change(overwrite, "Till 1").await?;
+        fleet.change(overwrite, "Till 2").await?;
+        let delete = r#"DELETE FROM "ManagedDevice" WHERE "deviceName" = $1"#;
+        fleet.change(delete, "Till 2").await?;
+
+        let update =
+            include_str!("../../../ou-db-pg/migrations/1809358560000-HandHostsBackToTelemetry.sql");
+        sqlx::raw_sql(update).execute(&fleet.pool).await?;
+        assert_eq!(
+            fleet.items().await?,
+            [
+                "Till 1, inventory, of a device, listed",
+                "Till 2, discovered, of a host, listed",
+                "Till 3, inventory, of a device, listed",
+            ]
+        );
+        let said: Vec<String> = sqlx::query_scalar(
+            r#"SELECT jsonb_object_keys("descriptiveAttributes") FROM "InventoryItem"
+               WHERE "displayName" = 'Till 2' ORDER BY 1"#,
+        )
+        .fetch_all(&fleet.pool)
+        .await?;
+        assert_eq!(said, ["os.name", "os.version"]);
         Ok(())
     }
 
