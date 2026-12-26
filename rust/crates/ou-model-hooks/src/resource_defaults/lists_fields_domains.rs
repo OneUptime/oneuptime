@@ -991,30 +991,17 @@ pub fn validate_status_page_write(data: &mut PgRow) -> Result<(), DbError> {
                     "Allowed subscriber email domains must be a string.".to_string(),
                 ));
             };
-            let mut normalized: Vec<String> = Vec::new();
-            let mut seen: HashSet<String> = HashSet::new();
-            for part in raw.split(['\n', ',', ';']) {
-                let cleaned = part.trim().trim_start_matches('@').to_ascii_lowercase();
-                if cleaned.is_empty() {
-                    continue;
-                }
-                if !is_valid_email_domain_entry(&cleaned) {
-                    return Err(DbError::BadData(format!(
-                        "Invalid email domain \"{cleaned}\" in allowedSubscriberEmailDomains."
-                    )));
-                }
-                if seen.insert(cleaned.clone()) {
-                    normalized.push(cleaned);
-                }
+            // Kept one a line, however they were separated.
+            let domains = allowed_email_domains(raw);
+            if let Some(problem) = allowed_email_domains_problem(&domains) {
+                return Err(DbError::BadData(problem));
             }
-            if normalized.is_empty() {
-                data.insert("allowedSubscriberEmailDomains".to_string(), Value::Null);
+            let kept = if domains.is_empty() {
+                Value::Null
             } else {
-                data.insert(
-                    "allowedSubscriberEmailDomains".to_string(),
-                    Value::String(normalized.join("\n")),
-                );
-            }
+                Value::String(domains.join("\n"))
+            };
+            data.insert("allowedSubscriberEmailDomains".to_string(), kept);
         }
     }
 
