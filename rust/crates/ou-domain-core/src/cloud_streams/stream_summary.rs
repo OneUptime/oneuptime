@@ -100,7 +100,8 @@ pub async fn note_read(pool: &PgPool, connection_id: Uuid, now: DateTime<Utc>) {
     write(pool, connection_id, seen, now).await;
 }
 
-/// Which event hubs are behind after a read, and what they let go of unread.
+/// Which event hubs are behind after a read, what they let go of unread, and when the
+/// connection's own reads write their metrics.
 pub(super) async fn note_standing(
     pool: &PgPool,
     connection_id: Uuid,
@@ -110,6 +111,7 @@ pub(super) async fn note_standing(
     let seen = CloudStreamSummary {
         behind: Some(standing.behind.clone()),
         lost: Some(standing.lost.clone()),
+        own_reads: Some(standing.own_reads.clone()),
         ..CloudStreamSummary::default()
     };
     write(pool, connection_id, seen, now).await;

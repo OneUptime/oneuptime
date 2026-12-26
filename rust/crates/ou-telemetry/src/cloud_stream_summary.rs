@@ -81,6 +81,19 @@ pub struct CloudStreamLoss {
     pub last_at: String,
 }
 
+/// A time for which an Azure connection's own reads write the metrics of a region, as its event
+/// hub is far behind: what was measured from `from` on, until before `until`. The stream leaves
+/// it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStreamOwnReads {
+    pub region: String,
+    pub from: String,
+    /// `None` while the event hub is still behind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
 /// `CloudConnection.streamSummary` (`CloudStreamSummary`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +114,10 @@ pub struct CloudStreamSummary {
     /// What each event hub let go of unread; `None` when nothing is said of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lost: Option<Vec<CloudStreamLoss>>,
+    /// When the connection's own reads write metrics in place of the event hubs; `None` when
+    /// nothing is said of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_reads: Option<Vec<CloudStreamOwnReads>>,
 }
 
 /// A name as kept: trimmed, at most [`CLOUD_STREAM_MAX_NAME_LENGTH`] characters.
@@ -154,7 +171,7 @@ pub fn merge_unique_names(preferred: &[String], existing: &[String], limit: usiz
 
 /// `seen` merged into `stored` (`mergeCloudStreamSummary`): sources and losses a week old or more
 /// are dropped, the newest of each time kept. What `seen` says of the event hubs that are behind,
-/// and of what was lost, takes the place of what is stored.
+/// of what was lost and of the connection's own reads takes the place of what is stored.
 pub fn merge_stream_summary(
     stored: &CloudStreamSummary,
     seen: &CloudStreamSummary,
@@ -260,6 +277,7 @@ pub fn merge_stream_summary(
     if let Some(lost) = &mut lost {
         lost.retain(|loss| is_fresh(&loss.last_at));
     }
+    let own_reads = seen.own_reads.as_ref().or(stored.own_reads.as_ref());
 
     CloudStreamSummary {
         last_delivery_at: newest_iso(
@@ -272,6 +290,7 @@ pub fn merge_stream_summary(
         last_refusal,
         behind: behind.filter(|behind| !behind.is_empty()),
         lost: lost.filter(|lost| !lost.is_empty()),
+        own_reads: own_reads.filter(|own| !own.is_empty()).cloned(),
     }
 }
 
@@ -524,11 +543,17 @@ mod tests {
                     last_at: (now - ChronoDuration::days(8)).to_rfc3339(),
                 },
             ]),
+            own_reads: Some(vec![CloudStreamOwnReads {
+                region: "westeurope".to_string(),
+                from: (now - ChronoDuration::hours(2)).to_rfc3339(),
+                until: None,
+            }]),
             ..CloudStreamSummary::default()
         };
-        // A note of something else leaves both; what was lost more than a week ago goes.
+        // A note of something else leaves them; what was lost more than a week ago goes.
         let merged = merge_stream_summary(&said, &CloudStreamSummary::default(), now);
         assert_eq!(merged.behind, said.behind);
+        assert_eq!(merged.own_reads, said.own_reads);
         let regions = |summary: &CloudStreamSummary| -> Vec<String> {
             let lost = summary.lost.iter().flatten();
             lost.map(|loss| loss.region.clone()).collect()
@@ -538,11 +563,12 @@ mod tests {
         // A read that found nothing left says so, and nothing is kept of it.
         let read_to_the_end = CloudStreamSummary {
             behind: Some(Vec::new()),
+            own_reads: Some(Vec::new()),
             ..CloudStreamSummary::default()
         };
         let merged = merge_stream_summary(&merged, &read_to_the_end, now);
-        assert_eq!(merged.behind, None);
         assert_eq!(regions(&merged), vec!["eastus"]);
+        assert_eq!((merged.behind, merged.own_reads), (None, None));
     }
 
     #[tokio::test]

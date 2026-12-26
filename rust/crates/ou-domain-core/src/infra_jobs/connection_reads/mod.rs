@@ -37,7 +37,7 @@ pub(super) use crate::cloud_reads::readings;
 pub(super) use crate::cloud_reads::resource_sync::{
     self, load_held, resource_budget_warning, SyncResult,
 };
-pub(super) use crate::cloud_reads::streamed::{streamed_metric_keys, without_streamed_metrics};
+pub(super) use crate::cloud_reads::streamed::{without_streamed_metrics, StreamedMetrics};
 pub(super) use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 pub(super) use crate::cloud_savings::clouds::Clouds;
 pub(super) use crate::cloud_streams::event_hubs::TlsKafkaConnector;
@@ -85,7 +85,7 @@ pub(super) use ou_workers::queues::QueueName;
 pub(super) use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerQueueBackend};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Instant;
 pub(super) use uuid::Uuid;

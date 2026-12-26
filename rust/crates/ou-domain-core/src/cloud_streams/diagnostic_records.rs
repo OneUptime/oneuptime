@@ -40,6 +40,7 @@ use super::kafka_protocol::KafkaRecord;
 use crate::cloud_reads::payload::{
     connection_resource_attributes, string_attribute, OtlpAttribute,
 };
+use crate::cloud_reads::streamed::OwnReads;
 use ou_telemetry::discovery::cloud_monitored::{canonical_cloud_resource_type, AzureResourceId};
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
@@ -164,6 +165,8 @@ pub struct AzureStreamContext {
     pub resources: HashMap<String, AzureStreamResource>,
     /// Lowercase type -> lowercase metric name -> how the reads read it.
     pub definitions: HashMap<String, HashMap<String, AzureStreamMetricDefinition>>,
+    /// When the reads write a region's metrics themselves.
+    pub own_reads: OwnReads,
 }
 
 /// Where a delivery's events came from (`CloudStreamSighting`).
@@ -589,6 +592,22 @@ impl DiagnosticAccumulator<'_> {
         } else {
             known.resource_type.clone()
         };
+        // The resource's own region, as the read writes it on each datapoint.
+        let place = self.metric_places.get_or_insert_with(
+            &format!("{subscription_id}|{}", known.region),
+            || Place {
+                subscription_id: subscription_id.to_string(),
+                region: known.region.clone(),
+                seen: Vec::new(),
+            },
+        );
+        if !place.seen.contains(&shown_type) {
+            place.seen.push(shown_type.clone());
+        }
+        if self.context.own_reads.has(&known.region, time_ms) {
+            self.decoded.left_to_read += 1;
+            return;
+        }
         let mut attributes = vec![
             string_attribute("azuremonitor.resource_id", &known.resource_id),
             string_attribute("name", &known.name),
@@ -620,18 +639,6 @@ impl DiagnosticAccumulator<'_> {
                 "attributes": attributes_json(&attributes),
             }));
         self.decoded.datapoints += 1;
-        // The resource's own region, as the read writes it on each datapoint.
-        let place = self.metric_places.get_or_insert_with(
-            &format!("{subscription_id}|{}", known.region),
-            || Place {
-                subscription_id: subscription_id.to_string(),
-                region: known.region.clone(),
-                seen: Vec::new(),
-            },
-        );
-        if !place.seen.contains(&shown_type) {
-            place.seen.push(shown_type);
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -986,6 +993,7 @@ mod tests {
                 "microsoft.compute/virtualmachines".to_string(),
                 HashMap::from([("percentage cpu".to_string(), cpu)]),
             )]),
+            own_reads: OwnReads::default(),
         }
     }
 

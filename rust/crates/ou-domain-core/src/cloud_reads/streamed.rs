@@ -17,7 +17,8 @@
 //! What the read leaves out still makes the resource's readings, which are read from the read's
 //! own payloads (merged with the AWS stream's `CloudStreamReadings`), so a resource's health
 //! reads the same whether its account streams or not. When a stream goes quiet the read writes
-//! everything again.
+//! everything again. While the event hub of an Azure region is far behind, the read writes what
+//! was measured since then, and the stream leaves that out ([`OwnReads`]).
 
 use super::aws_catalog::key_metric_of_stored_name;
 use super::azure_catalog::{key_metrics, stored_metric_name};
@@ -25,8 +26,9 @@ use crate::cloud_streams::diagnostic_records::{is_azure_streamed_key_metric, STR
 use chrono::{DateTime, Utc};
 use ou_security::log_parsers::js::js_date_parse;
 use ou_telemetry::aws_stream_stack::{is_aws_key_metric_left_to_stream, AwsStreamCoverage};
+use ou_telemetry::cloud_stream_summary::CloudStreamOwnReads;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How long after its last delivery a stream is taken to deliver still
 /// (`CLOUD_STREAM_ACTIVE_WINDOW_MS`): a stream quiet longer is read again.
@@ -120,6 +122,76 @@ pub fn streamed_metric_keys(summary: Option<&Value>, now: DateTime<Utc>) -> Hash
     keys
 }
 
+/// When a connection's own reads write the metrics of an Azure region, as its event hub is far
+/// behind (`streamSummary.ownReads`). The stream leaves out what was measured then and the reads
+/// leave out the rest, so each datapoint is written once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnReads {
+    /// Region, in lower case -> from when until before when, in epoch milliseconds.
+    times: HashMap<String, Vec<(i64, i64)>>,
+}
+
+impl OwnReads {
+    /// What a connection's `streamSummary` says of them.
+    pub fn of(summary: Option<&Value>) -> Self {
+        let said = summary.and_then(|summary| summary.get("ownReads")).cloned();
+        let said: Vec<CloudStreamOwnReads> = said
+            .and_then(|said| serde_json::from_value(said).ok())
+            .unwrap_or_default();
+        let at = |iso: &str| js_date_parse(iso).map(|at| at.timestamp_millis());
+        let mut times: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        for own in said {
+            let until = own.until.as_deref().map_or(Some(i64::MAX), at);
+            if let (Some(from), Some(until)) = (at(&own.from), until) {
+                let region = own.region.trim().to_lowercase();
+                times.entry(region).or_default().push((from, until));
+            }
+        }
+        Self { times }
+    }
+
+    /// Whether they write what was measured in the region at `time_ms`.
+    pub fn has(&self, region: &str, time_ms: i64) -> bool {
+        let times = self.times.get(&region.trim().to_lowercase());
+        times
+            .into_iter()
+            .flatten()
+            .any(|(from, until)| (*from..*until).contains(&time_ms))
+    }
+}
+
+/// What the event hubs of an Azure connection write in place of its own reads.
+#[derive(Debug, Clone, Default)]
+pub struct StreamedMetrics {
+    /// The namespaces delivered lately ([`streamed_metric_keys`]).
+    keys: HashSet<String>,
+    own_reads: OwnReads,
+}
+
+impl StreamedMetrics {
+    /// What a connection's `streamSummary` says of it.
+    pub fn of(summary: Option<&Value>, now: DateTime<Utc>) -> Self {
+        Self {
+            keys: streamed_metric_keys(summary, now),
+            own_reads: OwnReads::of(summary),
+        }
+    }
+
+    /// Whether they write what was measured of a namespace at `time_ms`.
+    pub fn has(&self, account_id: &str, region: &str, namespace: &str, time_ms: i64) -> bool {
+        self.keys
+            .contains(&streamed_metric_key(account_id, region, namespace))
+            && !self.own_reads.has(region, time_ms)
+    }
+}
+
+/// When a datapoint was measured, in epoch milliseconds.
+fn measured_at_ms(point: &Value) -> i64 {
+    let time = point.get("timeUnixNano").and_then(Value::as_str);
+    let nanoseconds: i64 = time.and_then(|time| time.parse().ok()).unwrap_or_default();
+    nanoseconds / 1_000_000
+}
+
 /// The key metric of the type a stored name is, whatever aggregation it is stored under
 /// (`getAzureKeyMetricOfStoredName`): the type's first metric stored under the name.
 fn azure_key_metric_of_stored_name(resource_type: &str, stored_name: &str) -> Option<String> {
@@ -164,16 +236,16 @@ fn string_attribute(attributes: Option<&Value>, key: &str) -> String {
 /// its place, and how many it left out (`withoutStreamedMetrics`): none to write when nothing
 /// is left.
 ///
-/// - `streamed_keys`: Azure subscriptions, regions and resource types delivered lately
-///   ([`streamed_metric_keys`]).
+/// - `streamed`: what the connection's event hubs write, by subscription, region, resource type
+///   and time.
 /// - `aws_coverage`: AWS accounts and Regions delivered lately, with what each stack carries
 ///   (`ou_telemetry::aws_stream_stack::aws_stream_coverage`).
 pub fn without_streamed_metrics(
     payload: &Value,
-    streamed_keys: &HashSet<String>,
+    streamed: &StreamedMetrics,
     aws_coverage: &AwsStreamCoverage,
 ) -> (Option<Value>, usize) {
-    if streamed_keys.is_empty() && aws_coverage.is_empty() {
+    if streamed.keys.is_empty() && aws_coverage.is_empty() {
         return (Some(payload.clone()), 0);
     }
     let mut left_out: usize = 0;
@@ -198,11 +270,12 @@ pub fn without_streamed_metrics(
                 return !resource_type.is_empty()
                     && grain.to_uppercase() == STREAMED_TIME_GRAIN
                     && is_azure_streamed_key_metric_stored_name(&resource_type, metric_name)
-                    && streamed_keys.contains(&streamed_metric_key(
+                    && streamed.has(
                         &subscription_id,
                         &string_attribute(attributes, "location"),
                         &resource_type,
-                    ));
+                        measured_at_ms(point),
+                    );
             }
             let Some(stored) = key_metric_of_stored_name(metric_name) else {
                 return false;
@@ -345,29 +418,31 @@ mod tests {
             .collect()
     }
 
-    fn streaming(now: DateTime<Utc>) -> HashSet<String> {
-        streamed_metric_keys(
-            Some(&json!({ "metricSources": [{
-                "accountId": SUBSCRIPTION,
-                "region": "westeurope",
-                "namespaces": ["Microsoft.Compute/virtualMachines"],
-                "lastAt": "2026-12-18T10:00:00.000Z",
-            }]})),
-            now,
-        )
+    fn summary() -> Value {
+        json!({ "metricSources": [{
+            "accountId": SUBSCRIPTION,
+            "region": "westeurope",
+            "namespaces": ["Microsoft.Compute/virtualMachines"],
+            "lastAt": "2026-12-18T10:00:00.000Z",
+        }]})
+    }
+
+    fn streaming(now: DateTime<Utc>) -> StreamedMetrics {
+        StreamedMetrics::of(Some(&summary()), now)
     }
 
     #[test]
     fn a_stream_delivers_the_namespaces_it_delivered_in_the_last_fifteen_minutes() {
         let now = time("2026-12-18T10:10:00Z");
         assert_eq!(
-            streaming(now),
+            streamed_metric_keys(Some(&summary()), now),
             HashSet::from([format!(
                 "{SUBSCRIPTION}|westeurope|microsoft.compute/virtualmachines"
             )])
         );
         // Quiet for longer: the read writes everything again.
-        assert!(streaming(time("2026-12-18T10:16:00Z")).is_empty());
+        let quiet = time("2026-12-18T10:16:00Z");
+        assert!(streamed_metric_keys(Some(&summary()), quiet).is_empty());
         // A source without its account, or its time, is no source.
         let odd = json!({ "metricSources": [
             { "region": "westeurope", "namespaces": ["a"], "lastAt": "2026-12-18T10:00:00.000Z" },
@@ -402,6 +477,51 @@ mod tests {
     }
 
     #[test]
+    fn what_was_measured_while_a_region_was_far_behind_is_the_reads() {
+        let now = time("2026-12-18T10:10:00Z");
+        let mut said = summary();
+        said["ownReads"] = json!([
+            { "region": "WestEurope", "from": "2026-12-18T07:30:00.000Z", "until": "2026-12-18T09:00:30.000Z" },
+            { "region": "westeurope", "from": "2026-12-18T10:01:30.000Z" },
+        ]);
+        let streamed = StreamedMetrics::of(Some(&said), now);
+        let minutes = [
+            ("07:29", true),
+            ("07:30", false),
+            ("09:00", false),
+            ("09:01", true),
+            ("10:01", true),
+            ("10:02", false),
+        ];
+        let measured = |minute: &str, location: &str| {
+            let mut point = point(1.0, "PT1M", location);
+            let at = time(&format!("2026-12-18T{minute}:00Z"));
+            point["timeUnixNano"] = json!(format!("{}000000", at.timestamp_millis()));
+            payload(vec![("azure_percentage_cpu_average", vec![point])])
+        };
+        let empty_aws = AwsStreamCoverage::new();
+        for (minute, is_streamed) in minutes {
+            let read = measured(minute, "westeurope");
+            let (kept, _) = without_streamed_metrics(&read, &streamed, &empty_aws);
+            assert_eq!(kept.is_none(), is_streamed, "{minute}");
+            let of_event_hub = OwnReads::of(Some(&said));
+            let at = time(&format!("2026-12-18T{minute}:00Z")).timestamp_millis();
+            assert_eq!(!of_event_hub.has("westeurope", at), is_streamed, "{minute}");
+            assert!(!of_event_hub.has("northeurope", at), "{minute}");
+        }
+        // Times that cannot be read are none.
+        let odd = json!({ "ownReads": [
+            { "region": "westeurope", "from": "soon" },
+            { "region": "westeurope", "from": "2026-12-18T07:30:00.000Z", "until": "later" },
+        ]});
+        assert_eq!(OwnReads::of(Some(&odd)), OwnReads::default());
+        assert_eq!(
+            OwnReads::of(Some(&json!({ "ownReads": "junk" }))),
+            OwnReads::default()
+        );
+    }
+
+    #[test]
     fn a_coarser_grain_another_region_or_no_stream_is_still_written() {
         let now = time("2026-12-18T10:10:00Z");
         let empty_aws = AwsStreamCoverage::new();
@@ -426,7 +546,8 @@ mod tests {
             .collect();
         assert_eq!(values, vec![1.0, 2.0]);
         // No stream lately: the payload as it is.
-        let (unchanged, none) = without_streamed_metrics(&read, &HashSet::new(), &empty_aws);
+        let nothing = StreamedMetrics::default();
+        let (unchanged, none) = without_streamed_metrics(&read, &nothing, &empty_aws);
         assert_eq!((unchanged, none), (Some(read), 0));
     }
 
@@ -517,7 +638,8 @@ mod tests {
             })),
             now,
         );
-        let (kept_t1, left_t1) = without_streamed_metrics(&aws_payload, &HashSet::new(), &t1_cov);
+        let nothing = StreamedMetrics::default();
+        let (kept_t1, left_t1) = without_streamed_metrics(&aws_payload, &nothing, &t1_cov);
         assert_eq!(left_t1, 2);
         assert_eq!(
             names(&kept_t1.unwrap_or_default()),
@@ -543,8 +665,7 @@ mod tests {
             })),
             now,
         );
-        let (kept_all, left_all) =
-            without_streamed_metrics(&aws_payload, &HashSet::new(), &every_cov);
+        let (kept_all, left_all) = without_streamed_metrics(&aws_payload, &nothing, &every_cov);
         assert_eq!(left_all, 4);
         assert_eq!(
             names(&kept_all.unwrap_or_default()),

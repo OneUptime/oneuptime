@@ -24,7 +24,7 @@ use super::azure_catalog::{
 use super::azure_metric_memory::{MetricNotRead, MetricStatus, ResourceFailed};
 use super::azure_metric_reads::NotReadKind;
 use super::gcp_catalog;
-use super::streamed::{streamed_metric_key, streamed_metric_keys};
+use super::streamed::StreamedMetrics;
 use crate::cloud_streams::diagnostic_records::is_azure_streamed_key_metric;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::{
@@ -790,8 +790,11 @@ fn is_left_to_stream(
         "azure" => {
             metric.interval_seconds.is_none()
                 && is_azure_streamed_key_metric(&target.resource_type, &metric.name)
-                && streamed_metric_keys(connection.stream_summary.as_ref(), now).contains(
-                    &streamed_metric_key(&target.account_id, &target.region, &target.resource_type),
+                && StreamedMetrics::of(connection.stream_summary.as_ref(), now).has(
+                    &target.account_id,
+                    &target.region,
+                    &target.resource_type,
+                    now.timestamp_millis(),
                 )
         }
         _ => false,
