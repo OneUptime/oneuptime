@@ -360,6 +360,11 @@ async fn dashboard_and_form_sso_start_routes_validate_provider_config() -> TestR
             name: format!("Test {slug}"),
         });
 
+        // What its visitor reads of a provider that lacks something: whom to ask, and where.
+        let lacks = |provider: &str, part: &str, it: &str| {
+            json!(format!("This {provider} provider has no {part}. Ask the {slug}'s team to add {it} on the {slug}'s Single Sign-On page."))
+        };
+
         // 1. SAML provider missing sign_on_url -> 400 BadData before redirect.
         let saml_id = Uuid::new_v4().to_string();
         app.store.seed_saml_provider(SamlProviderConfig {
@@ -385,7 +390,10 @@ async fn dashboard_and_form_sso_start_routes_validate_provider_config() -> TestR
         let (st, _, raw) = app.send(req).await?;
         let body: Value = serde_json::from_slice(&raw)?;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{slug} SAML: {body}");
-        assert_eq!(body["message"], json!("Sign On URL not found"));
+        assert_eq!(
+            body["message"],
+            lacks("single sign-on", "Sign On URL", "it")
+        );
 
         // 2. OIDC provider missing discovery_url -> 400 BadData before redirect/discovery.
         let oidc_no_disc = Uuid::new_v4().to_string();
@@ -421,7 +429,10 @@ async fn dashboard_and_form_sso_start_routes_validate_provider_config() -> TestR
             StatusCode::BAD_REQUEST,
             "{slug} OIDC no discovery: {body}"
         );
-        assert_eq!(body["message"], json!("Discovery URL not configured"));
+        assert_eq!(
+            body["message"],
+            lacks("OpenID Connect", "Discovery URL", "it")
+        );
 
         // 3. OIDC provider missing client_secret -> 400 BadData before redirect/discovery.
         let oidc_no_secret = Uuid::new_v4().to_string();
@@ -455,7 +466,7 @@ async fn dashboard_and_form_sso_start_routes_validate_provider_config() -> TestR
         assert_eq!(st, StatusCode::BAD_REQUEST, "{slug} OIDC no secret: {body}");
         assert_eq!(
             body["message"],
-            json!("OIDC client credentials not configured")
+            lacks("OpenID Connect", "client ID or client secret", "them")
         );
     }
 

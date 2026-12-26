@@ -953,11 +953,16 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(st, StatusCode::OK);
     assert!(res_auth["access"].is_string());
 
-    let (st, _, cert_bytes) = app
+    let (st, headers, cert_bytes) = app
         .get_req("/api/identity/saml-signing-certificate", &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(String::from_utf8(cert_bytes)?.contains("BEGIN CERTIFICATE"));
+    // A browser saves it as a file that says what it is.
+    let saved_as = headers.get(header::CONTENT_DISPOSITION);
+    let saved_as = saved_as.and_then(|value| value.to_str().ok());
+    let file = "attachment; filename=\"oneuptime-saml-signing.crt\"";
+    assert_eq!(saved_as, Some(file));
 
     Ok(())
 }
@@ -3765,7 +3770,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app
         .get_req("/api/identity/global-idp-logout/missing", &[])
         .await?;

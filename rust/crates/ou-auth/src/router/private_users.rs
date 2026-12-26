@@ -972,7 +972,11 @@ pub(super) async fn private_exchange_code_common(
         .take(&format!("private-login-code-{kind:?}-{resource_id}-{code}"))
         .await?
         .ok_or_else(|| {
-            AuthError::BadData("This sign-in link is not valid or has expired.".to_string())
+            let spent = "This sign-in link is not valid or has expired.";
+            AuthError::BadData(match kind {
+                PrivateResourceKind::StatusPage => spent.to_string(),
+                _ => format!("{spent} Sign in again."),
+            })
         })?;
     let (user_id, sso_binding, sign_in, issued_at) =
         if let Ok(parsed) = serde_json::from_str::<Value>(&stored_payload) {
@@ -1075,7 +1079,7 @@ pub(super) async fn handle_sp_login(
 
 pub(super) async fn handle_sp_logout(
     State(state): State<Arc<IdentityAppState>>,
-    Path(sp_id): Path<String>,
+    Path(PathId(sp_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
@@ -1091,7 +1095,7 @@ pub(super) async fn handle_sp_logout(
 
 pub(super) async fn handle_sp_refresh(
     State(state): State<Arc<IdentityAppState>>,
-    Path(sp_id): Path<String>,
+    Path(PathId(sp_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
@@ -1234,7 +1238,7 @@ pub(super) async fn handle_sp_login_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(sp_id): Path<String>,
+    Path(PathId(sp_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     if !is_hyphenated_uuid(&sp_id) {
@@ -1267,7 +1271,7 @@ pub(super) async fn handle_sp_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(sp_id): Path<String>,
+    Path(PathId(sp_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     private_exchange_code_common(
@@ -1286,7 +1290,7 @@ pub(super) async fn handle_dash_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     private_login_common(
@@ -1302,7 +1306,7 @@ pub(super) async fn handle_dash_login(
 
 pub(super) async fn handle_dash_logout(
     State(state): State<Arc<IdentityAppState>>,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
@@ -1318,7 +1322,7 @@ pub(super) async fn handle_dash_logout(
 
 pub(super) async fn handle_dash_refresh(
     State(state): State<Arc<IdentityAppState>>,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
@@ -1334,7 +1338,7 @@ pub(super) async fn handle_dash_refresh(
 
 pub(super) async fn handle_dash_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
     MessageClient(client): MessageClient,
     meta: RequestMeta,
     Json(body): Json<Value>,
@@ -1346,7 +1350,7 @@ pub(super) async fn handle_dash_forgot_password(
 
 pub(super) async fn handle_dash_reset_password(
     State(state): State<Arc<IdentityAppState>>,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -1365,7 +1369,7 @@ pub(super) async fn handle_dash_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     private_exchange_code_common(
@@ -1382,7 +1386,7 @@ pub(super) async fn handle_dash_exchange_code(
 pub(super) async fn handle_dash_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path(dash_id): Path<String>,
+    Path(PathId(dash_id)): Path<PathId>,
 ) -> Result<Response, AuthError> {
     private_sign_in_methods_common(&state, PrivateResourceKind::Dashboard, &dash_id, &meta).await
 }
@@ -1392,7 +1396,7 @@ pub(super) async fn handle_form_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     private_login_common(
@@ -1408,7 +1412,7 @@ pub(super) async fn handle_form_login(
 
 pub(super) async fn handle_form_logout(
     State(state): State<Arc<IdentityAppState>>,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
@@ -1417,7 +1421,7 @@ pub(super) async fn handle_form_logout(
 
 pub(super) async fn handle_form_refresh(
     State(state): State<Arc<IdentityAppState>>,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
@@ -1426,7 +1430,7 @@ pub(super) async fn handle_form_refresh(
 
 pub(super) async fn handle_form_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
     MessageClient(client): MessageClient,
     meta: RequestMeta,
     Json(body): Json<Value>,
@@ -1438,7 +1442,7 @@ pub(super) async fn handle_form_forgot_password(
 
 pub(super) async fn handle_form_reset_password(
     State(state): State<Arc<IdentityAppState>>,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -1450,7 +1454,7 @@ pub(super) async fn handle_form_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     private_exchange_code_common(
@@ -1467,7 +1471,7 @@ pub(super) async fn handle_form_exchange_code(
 pub(super) async fn handle_form_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path(form_id): Path<String>,
+    Path(PathId(form_id)): Path<PathId>,
 ) -> Result<Response, AuthError> {
     private_sign_in_methods_common(&state, PrivateResourceKind::Form, &form_id, &meta).await
 }

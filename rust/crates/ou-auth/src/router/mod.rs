@@ -82,14 +82,14 @@ use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
 use crate::oidc::{
     build_oidc_authorization_url, build_oidc_state_cookie,
-    complete_oidc_code_exchange_with_name_claim, discover_oidc_provider,
-    evaluate_provider_sign_in_gate, is_valid_email, verify_oidc_state_cookie, ExistingProviderUser,
-    GoogleSignIn, MicrosoftSignIn, MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoSignIn,
-    OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
-    OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
-    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
-    MOBILE_SSO_HAND_OFF_FAILED_ERROR, OIDC_RESPONSE_REFUSAL, OIDC_STATE_COOKIE_TTL_SECONDS,
-    SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
+    complete_oidc_code_exchange_with_name_claim, evaluate_provider_sign_in_gate,
+    fetch_oidc_discovery, is_valid_email, read_oidc_discovery, usable_id_token_algorithms,
+    verify_oidc_state_cookie, ExistingProviderUser, GoogleSignIn, MicrosoftSignIn,
+    MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoSignIn, OidcAuthParameters,
+    OidcEmailVerificationGate, OidcHttpFetcher, OidcScope, OidcStateCookiePayload,
+    ProviderSignInAccountCheck, ProviderSignInDecision, MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
+    MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, MOBILE_SSO_HAND_OFF_FAILED_ERROR, OIDC_RESPONSE_REFUSAL,
+    OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
 };
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
