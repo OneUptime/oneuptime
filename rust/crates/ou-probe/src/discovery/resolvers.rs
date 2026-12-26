@@ -2,6 +2,8 @@
 
 use super::scanner::truncate_str;
 use super::*;
+use futures::future::join_all;
+use std::collections::VecDeque;
 
 // ============================================================================
 // 4. DiscoveryPing (`fping` batch + per-host `ping` fallback)
@@ -248,6 +250,27 @@ pub(super) enum PtrAttempt {
     },
 }
 
+impl PtrAttempt {
+    fn failure(status: &'static str, server_responded: bool, reason: &str) -> Self {
+        Self::Failure {
+            status,
+            server_responded,
+            reason: reason.to_string(),
+        }
+    }
+
+    /// Whether a server said anything at all, be it that it could not tell.
+    fn is_answer(&self) -> bool {
+        !matches!(
+            self,
+            Self::Failure {
+                server_responded: false,
+                ..
+            }
+        )
+    }
+}
+
 pub(super) async fn query_ptr_on_server(
     reverse_name: &str,
     server: SocketAddr,
@@ -337,6 +360,207 @@ impl Default for ReverseDnsConfig {
     }
 }
 
+/// How a lookup asks the probe's DNS servers for the name of an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PtrLookup {
+    /// The first server alone, with a short wait: the first try for an address.
+    Quick,
+    /// Each server in turn, with a longer wait. That an address has no name counts only from the
+    /// first one: a public server says so of every private address.
+    Thorough,
+    /// The same past a first server that has not answered yet: it goes last, and the servers that
+    /// gave a private address its name go first and count as much as it does.
+    PastSilentServer,
+}
+
+/// The reverse DNS pass after a scan, and what came of it so far.
+struct ReverseDnsPass<'a> {
+    cfg: &'a ReverseDnsConfig,
+    /// The probe's DNS servers, in their order, as many as a lookup may ask.
+    servers: Vec<SocketAddr>,
+    deadline: Instant,
+    /// The servers that gave a private address its name, which no public server does.
+    naming_servers: Mutex<HashSet<SocketAddr>>,
+    names: HashMap<String, String>,
+    statuses: HashMap<String, &'static str>,
+    /// The addresses whose first lookup failed. Each gets one more.
+    failed_once: Vec<String>,
+    has_answer: bool,
+    /// First lookups that no server answered.
+    unanswered_count: usize,
+    not_looked_up_count: usize,
+    is_time_budget_exhausted: bool,
+    first_failure: Option<String>,
+}
+
+impl ReverseDnsPass<'_> {
+    fn is_out_of_time(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Whether so many lookups met silence, and none an answer, that the probe seems to have no
+    /// DNS server that works.
+    fn is_dns_unusable(&self) -> bool {
+        !self.has_answer && self.unanswered_count >= self.cfg.failure_budget
+    }
+
+    async fn look_up(&self, ip: &str, lookup: PtrLookup) -> PtrAttempt {
+        let Some(name) = to_reverse_lookup_name(ip) else {
+            return PtrAttempt::failure("failed", true, "invalid IPv4 address");
+        };
+        let Some(&first) = self.servers.first() else {
+            return PtrAttempt::failure("unreachable", false, "no DNS nameserver configured");
+        };
+        if lookup == PtrLookup::Quick {
+            let timeout = Duration::from_millis(self.cfg.timeout_ms.max(1));
+            return query_ptr_on_server(&name, first, timeout).await;
+        }
+
+        let timeout = Duration::from_millis(self.cfg.retry_timeout_ms.max(1));
+        let is_past_silent = lookup == PtrLookup::PastSilentServer;
+        let has_named = |server: &SocketAddr| self.naming_servers.lock().contains(server);
+        let mut order = self.servers.clone();
+        if is_past_silent {
+            order.sort_by_key(|server| (!has_named(server), *server == first));
+        }
+        let mut failures: Vec<(SocketAddr, PtrAttempt)> = Vec::new();
+        for (index, server) in order.into_iter().enumerate() {
+            if index > 0 && self.is_out_of_time() {
+                break;
+            }
+            let attempt = query_ptr_on_server(&name, server, timeout).await;
+            match &attempt {
+                PtrAttempt::Named(_) | PtrAttempt::UnusableName => {
+                    if is_netbios_query_address_allowed(ip) {
+                        self.naming_servers.lock().insert(server);
+                    }
+                    return attempt;
+                }
+                PtrAttempt::NoRecord
+                    if server == first || (is_past_silent && has_named(&server)) =>
+                {
+                    return attempt;
+                }
+                PtrAttempt::NoRecord => {}
+                PtrAttempt::Failure { .. } => failures.push((server, attempt)),
+            }
+        }
+        // The failure of the first server that failed says most of the probe's DNS.
+        let of_first = self.servers.iter().find_map(|server| {
+            let at = failures.iter().position(|(failed, _)| failed == server)?;
+            Some(failures.swap_remove(at).1)
+        });
+        of_first.unwrap_or_else(|| {
+            PtrAttempt::failure("timeout", false, "the time for reverse DNS lookups ran out")
+        })
+    }
+
+    /// Looks up `addresses` side by side.
+    async fn look_up_each(&self, addresses: &[String], lookup: PtrLookup) -> Vec<PtrAttempt> {
+        join_all(addresses.iter().map(|ip| self.look_up(ip, lookup))).await
+    }
+
+    /// Keeps the name of `ip`, or why it has none. False when the lookup failed.
+    fn keep(&mut self, ip: &str, attempt: PtrAttempt) -> bool {
+        let status = match attempt {
+            PtrAttempt::Named(name) => {
+                self.statuses.remove(ip);
+                self.names.insert(ip.to_string(), name);
+                return true;
+            }
+            PtrAttempt::NoRecord => "no-record",
+            PtrAttempt::UnusableName => "unusable-name",
+            PtrAttempt::Failure { status, reason, .. } => {
+                self.statuses.insert(ip.to_string(), status);
+                self.first_failure
+                    .get_or_insert_with(|| truncate_str(&reason, 200));
+                return false;
+            }
+        };
+        self.statuses.insert(ip.to_string(), status);
+        true
+    }
+
+    /// Before the pass ends because nobody answers, three addresses are asked of every server,
+    /// with more time (`rescueFromBreaker`): the first that failed, and the next and the last of
+    /// `left`, as all lookups so far may lie in a zone that nobody answers for. True when one of
+    /// them got its name, or a "no such name" that counts.
+    async fn finds_another_way(&mut self, left: &mut VecDeque<String>) -> bool {
+        if self.servers.is_empty() {
+            return false;
+        }
+        let failed = (!self.failed_once.is_empty()).then(|| self.failed_once.remove(0));
+        let asked: Vec<String> = [failed.clone(), left.pop_front(), left.pop_back()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let attempts = self.look_up_each(&asked, PtrLookup::PastSilentServer).await;
+        for (ip, attempt) in asked.into_iter().zip(attempts) {
+            if self.keep(&ip, attempt) {
+                self.has_answer = true;
+            } else if failed.as_ref() != Some(&ip) {
+                self.failed_once.push(ip);
+            }
+        }
+        if self.has_answer {
+            tracing::warn!(
+                reason = self.first_failure,
+                "the probe's first DNS server did not answer the reverse DNS lookups of a scan; the others are asked before it now"
+            );
+        }
+        self.has_answer
+    }
+
+    fn skip(&mut self, addresses: VecDeque<String>, status: &'static str) {
+        self.not_looked_up_count += addresses.len();
+        let skipped = addresses.into_iter().map(|ip| (ip, status));
+        self.statuses.extend(skipped);
+    }
+
+    /// Looks up `left` in waves, and once more what failed. No wave begins after the deadline.
+    async fn run(&mut self, mut left: VecDeque<String>) {
+        let concurrency = self.cfg.concurrency.max(1);
+        let (mut first_lookup, mut second_lookup) = (PtrLookup::Quick, PtrLookup::Thorough);
+        while !left.is_empty() {
+            if self.is_out_of_time() {
+                self.is_time_budget_exhausted = true;
+                return self.skip(left, "skipped-time-budget");
+            }
+            if self.is_dns_unusable() {
+                if !self.finds_another_way(&mut left).await {
+                    return self.skip(left, "skipped-no-resolver");
+                }
+                first_lookup = PtrLookup::PastSilentServer;
+                second_lookup = PtrLookup::PastSilentServer;
+                continue;
+            }
+            let wave: Vec<String> = left.drain(..concurrency.min(left.len())).collect();
+            let attempts = self.look_up_each(&wave, first_lookup).await;
+            for (ip, attempt) in wave.into_iter().zip(attempts) {
+                if attempt.is_answer() {
+                    self.has_answer = true;
+                } else {
+                    self.unanswered_count += 1;
+                }
+                if !self.keep(&ip, attempt) {
+                    self.failed_once.push(ip);
+                }
+            }
+        }
+        let failed = std::mem::take(&mut self.failed_once);
+        for wave in failed.chunks(concurrency) {
+            if self.is_out_of_time() {
+                return;
+            }
+            let attempts = self.look_up_each(wave, second_lookup).await;
+            for (ip, attempt) in wave.iter().zip(attempts) {
+                self.has_answer |= attempt.is_answer();
+                self.keep(ip, attempt);
+            }
+        }
+    }
+}
+
 /// Enriches `hosts` with `dns_hostname` (and `dns_hostname_status` when unnamed). Never fails.
 pub async fn attach_reverse_dns_hostnames(
     hosts: &mut [DiscoveredHost],
@@ -374,207 +598,49 @@ pub async fn attach_reverse_dns_hostnames(
         Some(list) => list.clone(),
         None => system_dns_servers(Path::new("/etc/resolv.conf")).await,
     };
-    let primary = servers.first().copied();
-    let retry_servers: Vec<SocketAddr> = servers
-        .into_iter()
-        .take(MAX_REVERSE_DNS_RETRY_SERVERS)
-        .collect();
-
-    let mut name_by_ip: HashMap<String, String> = HashMap::new();
-    let mut status_by_ip: HashMap<String, &'static str> = HashMap::new();
-    let mut to_query: Vec<String> = Vec::new();
-
-    for ip in &distinct_ips {
+    let mut pass = ReverseDnsPass {
+        cfg,
+        servers: servers
+            .into_iter()
+            .take(MAX_REVERSE_DNS_RETRY_SERVERS)
+            .collect(),
+        deadline: Instant::now() + Duration::from_millis(total_budget_ms),
+        naming_servers: Mutex::default(),
+        names: HashMap::new(),
+        statuses: HashMap::new(),
+        failed_once: Vec::new(),
+        has_answer: false,
+        unanswered_count: 0,
+        not_looked_up_count: 0,
+        is_time_budget_exhausted: false,
+        first_failure: None,
+    };
+    let mut to_query = VecDeque::new();
+    for ip in distinct_ips {
         let local_name = ip.parse().ok().and_then(|ip: IpAddr| hosts_names.get(&ip));
         if let Some(local_name) = local_name {
-            name_by_ip.insert(ip.clone(), local_name.clone());
+            pass.names.insert(ip, local_name.clone());
         } else {
-            to_query.push(ip.clone());
+            to_query.push_back(ip);
         }
     }
-
-    let deadline = Instant::now() + Duration::from_millis(total_budget_ms);
-    let mut is_time_budget_exhausted = false;
-    let mut is_reverse_dns_available = true;
-    let mut any_server_response = false;
-    let mut silence_failures = 0usize;
-    let mut first_failure_reason: Option<String> = None;
-    let mut failed_for_retry: Vec<String> = Vec::new();
-    let mut not_looked_up = 0usize;
-
-    let conc = cfg.concurrency.max(1);
-    let timeout = Duration::from_millis(cfg.timeout_ms.max(1));
-
-    // Pass 1: wave-by-wave against primary nameserver.
-    let mut idx = 0usize;
-    while idx < to_query.len() {
-        if Instant::now() >= deadline {
-            is_time_budget_exhausted = true;
-            for skipped in &to_query[idx..] {
-                status_by_ip.insert(skipped.clone(), "skipped-time-budget");
-                not_looked_up += 1;
-            }
-            break;
-        }
-        if !any_server_response && silence_failures >= cfg.failure_budget {
-            is_reverse_dns_available = false;
-            for skipped in &to_query[idx..] {
-                status_by_ip.insert(skipped.clone(), "skipped-no-resolver");
-                not_looked_up += 1;
-            }
-            break;
-        }
-        let end = (idx + conc).min(to_query.len());
-        let wave = &to_query[idx..end];
-        let results: Vec<(String, PtrAttempt)> = stream::iter(wave.iter().cloned())
-            .map(|ip| async move {
-                let attempt = match (to_reverse_lookup_name(&ip), primary) {
-                    (Some(rev), Some(srv)) => query_ptr_on_server(&rev, srv, timeout).await,
-                    (None, _) => PtrAttempt::Failure {
-                        status: "failed",
-                        server_responded: true,
-                        reason: "invalid IPv4 address".to_string(),
-                    },
-                    (_, None) => PtrAttempt::Failure {
-                        status: "unreachable",
-                        server_responded: false,
-                        reason: "no DNS nameserver configured".to_string(),
-                    },
-                };
-                (ip, attempt)
-            })
-            .buffer_unordered(conc)
-            .collect()
-            .await;
-
-        for (ip, attempt) in results {
-            match attempt {
-                PtrAttempt::Named(name) => {
-                    any_server_response = true;
-                    name_by_ip.insert(ip, name);
-                }
-                PtrAttempt::NoRecord => {
-                    any_server_response = true;
-                    status_by_ip.insert(ip, "no-record");
-                }
-                PtrAttempt::UnusableName => {
-                    any_server_response = true;
-                    status_by_ip.insert(ip, "unusable-name");
-                }
-                PtrAttempt::Failure {
-                    status,
-                    server_responded,
-                    reason,
-                } => {
-                    if server_responded {
-                        any_server_response = true;
-                    } else {
-                        silence_failures += 1;
-                    }
-                    if first_failure_reason.is_none() {
-                        first_failure_reason = Some(truncate_str(&reason, 200));
-                    }
-                    status_by_ip.insert(ip.clone(), status);
-                    failed_for_retry.push(ip);
-                }
-            }
-        }
-        idx = end;
-    }
-
-    // Pass 2: retry failed addresses walking up to 3 configured servers with longer timeout.
-    if !failed_for_retry.is_empty()
-        && is_reverse_dns_available
-        && !is_time_budget_exhausted
-        && !retry_servers.is_empty()
-    {
-        let retry_timeout = Duration::from_millis(cfg.retry_timeout_ms.max(1));
-        let mut r_idx = 0usize;
-        while r_idx < failed_for_retry.len() {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let r_end = (r_idx + conc).min(failed_for_retry.len());
-            let wave = &failed_for_retry[r_idx..r_end];
-            let retry_srv_ref = &retry_servers;
-            let results: Vec<(String, PtrAttempt)> = stream::iter(wave.iter().cloned())
-                .map(|ip| async move {
-                    let Some(rev) = to_reverse_lookup_name(&ip) else {
-                        return (
-                            ip,
-                            PtrAttempt::Failure {
-                                status: "failed",
-                                server_responded: true,
-                                reason: "invalid IPv4 address".to_string(),
-                            },
-                        );
-                    };
-                    let mut first_err: Option<PtrAttempt> = None;
-                    for (srv_idx, &srv) in retry_srv_ref.iter().enumerate() {
-                        let res = query_ptr_on_server(&rev, srv, retry_timeout).await;
-                        match &res {
-                            PtrAttempt::Named(_) | PtrAttempt::UnusableName => {
-                                return (ip, res);
-                            }
-                            PtrAttempt::NoRecord if srv_idx == 0 => {
-                                return (ip, res);
-                            }
-                            PtrAttempt::NoRecord => {}
-                            PtrAttempt::Failure { .. } => {
-                                if first_err.is_none() {
-                                    first_err = Some(res);
-                                }
-                            }
-                        }
-                    }
-                    (
-                        ip,
-                        first_err.unwrap_or(PtrAttempt::Failure {
-                            status: "failed",
-                            server_responded: false,
-                            reason: "retry failed".to_string(),
-                        }),
-                    )
-                })
-                .buffer_unordered(conc)
-                .collect()
-                .await;
-
-            for (ip, attempt) in results {
-                match attempt {
-                    PtrAttempt::Named(name) => {
-                        status_by_ip.remove(&ip);
-                        name_by_ip.insert(ip, name);
-                    }
-                    PtrAttempt::NoRecord => {
-                        status_by_ip.insert(ip, "no-record");
-                    }
-                    PtrAttempt::UnusableName => {
-                        status_by_ip.insert(ip, "unusable-name");
-                    }
-                    PtrAttempt::Failure { status, .. } => {
-                        status_by_ip.insert(ip, status);
-                    }
-                }
-            }
-            r_idx = r_end;
-        }
-    }
+    pass.run(to_query).await;
 
     let mut resolved_count = 0usize;
     for host in hosts.iter_mut() {
-        if let Some(name) = name_by_ip.get(&host.ip_address) {
+        if let Some(name) = pass.names.get(&host.ip_address) {
             host.dns_hostname = Some(name.clone());
             host.dns_hostname_status = None;
             resolved_count += 1;
         } else if !host.has_usable_sys_name() {
-            if let Some(&status) = status_by_ip.get(&host.ip_address) {
+            if let Some(&status) = pass.statuses.get(&host.ip_address) {
                 host.dns_hostname_status = Some(status.to_string());
             }
         }
     }
 
-    let failed_address_count = status_by_ip
+    let failed_address_count = pass
+        .statuses
         .values()
         .filter(|&&st| {
             matches!(
@@ -587,13 +653,13 @@ pub async fn attach_reverse_dns_hostnames(
     ReverseDnsOutcome {
         resolved_count,
         address_count,
-        named_address_count: name_by_ip.len(),
-        not_looked_up_count: not_looked_up,
+        named_address_count: pass.names.len(),
+        not_looked_up_count: pass.not_looked_up_count,
         failed_address_count,
-        is_time_budget_exhausted,
-        is_reverse_dns_available,
+        is_time_budget_exhausted: pass.is_time_budget_exhausted,
+        is_reverse_dns_available: !pass.is_dns_unusable(),
         total_budget_ms,
-        failure_reason: first_failure_reason,
+        failure_reason: pass.first_failure,
     }
 }
 
