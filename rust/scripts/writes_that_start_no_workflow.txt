@@ -374,6 +374,9 @@ rust/crates/ou-domain-platform/src/data_security/integrations.rs
 rust/crates/ou-domain-platform/src/data_security/issue_resolutions.rs
   mark_came_back: UPDATE DataSecurityIssue - Node: DataSecurityIssueResolutions.markCameBack, without hooks
 
+rust/crates/ou-domain-platform/src/data_security/opened_issues.rs
+  note_opening: UPDATE DataSecurityIssue - only openedAt, which the model does not have; the update it is written with starts them
+
 rust/crates/ou-domain-platform/src/data_security/reconciler.rs
   touch: UPDATE DataSecurityIssue - Node: DataSecurityIssueReconciler.touch, without hooks
 
