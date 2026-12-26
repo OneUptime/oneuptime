@@ -12,9 +12,11 @@ import {
   PAGERDUTY_REGION_US,
 } from "Common/Types/ToolImport/ToolImportCatalog";
 import {
+  isToolImportOtherList,
   ToolImportNote,
   ToolImportNoteCode,
   ToolImportNoteValue,
+  ToolImportOtherList,
 } from "Common/Types/ToolImport/ToolImportNote";
 import {
   ToolImportAction,
@@ -95,6 +97,16 @@ export const TOOL_IMPORT_KIND_TERMS: Record<ToolImportResourceKind, string> = {
   [ToolImportResourceKind.Monitor]: translationKey("monitors"),
   [ToolImportResourceKind.StatusPage]: translationKey("status pages"),
   [ToolImportResourceKind.StatusPageSubscriber]: translationKey("subscribers"),
+};
+
+// The same for the lists of a tool that are no kind of their own.
+export const TOOL_IMPORT_LIST_TERMS: Record<ToolImportOtherList, string> = {
+  [ToolImportOtherList.SslCheck]: translationKey("SSL checks"),
+  [ToolImportOtherList.HeartbeatCheck]: translationKey("heartbeat checks"),
+  [ToolImportOtherList.MaintenanceWindow]: translationKey(
+    "maintenance windows",
+  ),
+  [ToolImportOtherList.ComponentGroup]: translationKey("component groups"),
 };
 
 // One line under a section's title: what each item becomes in OneUptime.
@@ -1105,6 +1117,12 @@ function toTemplateValue(
 ): TemplateValue {
   if (key === "kind" && isToolImportResourceKind(value)) {
     return translatableTerm(TOOL_IMPORT_KIND_TERMS[value], {
+      inSentence: true,
+    });
+  }
+
+  if (key === "kind" && isToolImportOtherList(value)) {
+    return translatableTerm(TOOL_IMPORT_LIST_TERMS[value], {
       inSentence: true,
     });
   }
