@@ -124,7 +124,7 @@ En etikett som har samma namn som en annan etikett, från tiden innan namn behö
 
 ## Ta bort projektet
 
-Att ta bort ett projekt tar bort allt i det, för alla medlemmar: monitorer, incidenter, statussidor, jourinställningar och telemetri. Ingenting tar tillbaka det.
+Att ta bort ett projekt tar bort allt i det, för alla medlemmar: monitorer, incidenter, statussidor och jourinställningar direkt, telemetrin inom ett dygn. Ingenting tar tillbaka det.
 
 :::steps
 ### Öppna farozonen

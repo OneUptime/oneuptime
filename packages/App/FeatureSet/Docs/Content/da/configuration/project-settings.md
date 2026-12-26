@@ -124,7 +124,7 @@ En etiket, der har samme navn som en anden etiket fra dengang, navne ikke behøv
 
 ## Slet projektet
 
-At slette et projekt sletter alt i det, for alle medlemmer: monitorer, hændelser, statussider, vagtopsætning og telemetri. Intet bringer det tilbage.
+At slette et projekt sletter alt i det, for alle medlemmer: monitorer, hændelser, statussider og vagtopsætning med det samme, telemetrien inden for et døgn. Intet bringer det tilbage.
 
 :::steps
 ### Åbn farezonen

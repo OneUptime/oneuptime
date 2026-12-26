@@ -165,7 +165,7 @@ Auf der Rechnung hat jede Ressource eine Zeile für ihre Benutzer, ihre aktiven 
 | Das Projekt in OneUptime löschen | Die Ressource wird auch in Vercel gelöscht. |
 
 > [!CAUTION]
-> Das Löschen eines Projekts löscht seine Monitore, seine Statusseite, seine Vorfälle und seine Telemetrie endgültig. Exportieren Sie vorher alles, was Sie behalten möchten.
+> Das Löschen eines Projekts löscht seine Monitore, seine Statusseite und seine Vorfälle endgültig, und seine Telemetrie innerhalb eines Tages. Exportieren Sie vorher alles, was Sie behalten möchten.
 
 ## Selbst gehostetes OneUptime
 

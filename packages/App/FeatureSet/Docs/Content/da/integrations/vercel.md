@@ -165,7 +165,7 @@ På fakturaen har hver ressource en linje for sine brugere, sine aktive monitore
 | Sletter projektet i OneUptime | Ressourcen slettes også i Vercel. |
 
 > [!CAUTION]
-> At slette et projekt sletter dets monitorer, statusside, hændelser og telemetri for altid. Eksportér først alt, du vil beholde.
+> At slette et projekt sletter dets monitorer, statusside og hændelser for altid, og dets telemetri inden for et døgn. Eksportér først alt, du vil beholde.
 
 ## Selvhostet OneUptime
 

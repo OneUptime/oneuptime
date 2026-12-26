@@ -181,7 +181,7 @@ För att sluta betala för platser flyttar du projektet till gratisplanen. Klick
 - **Användning faktureras fortfarande.** Betalning efter användning fortsätter på gratisplanen: telemetrin som dina tjänster skickar, och varje övervakning som inte är en manuell övervakning. Sluta skicka telemetri och ta bort de övervakningar du inte längre behöver för att stoppa även de avgifterna.
 - **Frågor om din faktura?** Klicka på **Kontakta support** på samma kort för att skriva till support@oneuptime.com.
 
-Att ta bort projektet stoppar all fakturering och tar bort allt i det för gott: se [Ta bort projektet](/docs/configuration/project-settings#ta-bort-projektet). Ett projekt som köpts via en återförsäljare sägs upp hos återförsäljaren, och ett som köpts via en molnmarknadsplats på marknadsplatsen.
+Att ta bort projektet stoppar all fakturering och tar bort allt i det för gott, telemetrin inom ett dygn: se [Ta bort projektet](/docs/configuration/project-settings#ta-bort-projektet). Ett projekt som köpts via en återförsäljare sägs upp hos återförsäljaren, och ett som köpts via en molnmarknadsplats på marknadsplatsen.
 
 ## Felsökning
 

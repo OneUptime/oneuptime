@@ -181,7 +181,7 @@ Per non pagare più le postazioni, passa il progetto al piano gratuito. Nella sc
 - **L'utilizzo viene ancora fatturato.** Il pagamento a consumo continua con il piano gratuito: la telemetria che inviano i tuoi servizi, e ogni monitor che non è un monitor manuale. Smetti di inviare telemetria ed elimina i monitor che non ti servono più per fermare anche questi addebiti.
 - **Domande sulla tua fattura?** Fai clic su **Contatta l'assistenza** nella stessa scheda per scrivere a support@oneuptime.com.
 
-Eliminare il progetto ferma ogni fatturazione, e rimuove per sempre tutto ciò che contiene: vedi [Eliminare il progetto](/docs/configuration/project-settings#eliminare-il-progetto). Un progetto acquistato tramite un rivenditore si disdice con il rivenditore, e uno acquistato tramite un marketplace cloud sul marketplace.
+Eliminare il progetto ferma ogni fatturazione, e rimuove per sempre tutto ciò che contiene, la telemetria entro un giorno: vedi [Eliminare il progetto](/docs/configuration/project-settings#eliminare-il-progetto). Un progetto acquistato tramite un rivenditore si disdice con il rivenditore, e uno acquistato tramite un marketplace cloud sul marketplace.
 
 ## Risoluzione dei problemi
 
