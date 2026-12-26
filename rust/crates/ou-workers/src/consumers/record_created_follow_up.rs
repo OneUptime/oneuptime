@@ -361,7 +361,7 @@ impl RecordCreatedFollowUpConsumer {
     }
 
     /// Does what a record's create had left to do when its server stopped, or a step of it failed,
-    /// as whoever created it (`PgService::go_on_with_create`).
+    /// as whoever created it (`PgService::finish_create`).
     async fn go_on_with_create(
         &self,
         record: &WorkspaceRecord,
@@ -397,7 +397,10 @@ impl RecordCreatedFollowUpConsumer {
             "the create of a record ended before its steps were done: they are done now"
         );
         let create_by = after_its_request(create_by, is_last_try);
-        self.go_on(table, id, create_by, handed_on).await
+        // A Node.js release started the workflows of a new record as it wrote it, before this job.
+        let starts_workflows = data.get(CREATE_TO_GO_ON_WITH).is_some();
+        self.go_on(table, id, (create_by, handed_on), starts_workflows)
+            .await
     }
 
     /// Does what a state change of a record sets off, and was not done when its server wrote it, by
@@ -422,22 +425,26 @@ impl RecordCreatedFollowUpConsumer {
             "a state change ended before all it sets off was done: the rest is done now"
         );
         let create_by = after_its_request(create_by, is_last_try);
-        self.go_on(timeline, line_id, create_by, handed_on).await
+        self.go_on(timeline, line_id, (create_by, handed_on), true)
+            .await
     }
 
     async fn go_on(
         &self,
         table: &'static PgTableDescriptor,
         id: Uuid,
-        create_by: CreateBy,
-        handed_on: Value,
+        (create_by, handed_on): (CreateBy, Value),
+        starts_workflows: bool,
     ) -> Result<(), HandlerError> {
-        self.deps
-            .service
-            .go_on_with_create(table, id, create_by, handed_on)
-            .await
-            .map(|_| ())
-            .map_err(failed)
+        let service = &self.deps.service;
+        let went_on = if starts_workflows {
+            service.finish_create(table, id, create_by, handed_on).await
+        } else {
+            service
+                .go_on_with_create(table, id, create_by, handed_on)
+                .await
+        };
+        went_on.map(|_| ()).map_err(failed)
     }
 
     /// Whether the record is quiet, as its create wrote in the running job when it came to its end
