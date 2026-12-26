@@ -5,6 +5,7 @@
 use super::{hpe, ontap, power_max, power_scale, power_store, pure, ArraySnapshot};
 use crate::inventory::snapshot::Reading;
 use crate::pipelines::trim_js;
+use std::collections::BTreeSet;
 
 /// A product line and how its exporter's series are read (`StorageArrayPlatform`).
 #[derive(Debug)]
@@ -862,6 +863,21 @@ impl Platform {
                 .warning
                 .contains(&trim_js(status).to_lowercase().as_str())
     }
+}
+
+/// The states, in lower case, by which a platform says that a part needs somebody
+/// (`getUnhealthyHardwareStatuses`).
+pub fn unhealthy_statuses() -> Vec<&'static str> {
+    let states = |platform: &'static Platform| platform.critical.iter().chain(platform.warning);
+    let states: BTreeSet<_> = PLATFORMS.into_iter().flat_map(states).copied().collect();
+    states.into_iter().collect()
+}
+
+/// The kinds that are parts of the machine on any platform (`getHardwareKinds`).
+pub fn hardware_kinds() -> Vec<&'static str> {
+    let kinds = |platform: &'static Platform| platform.hardware_kinds;
+    let kinds: BTreeSet<_> = PLATFORMS.into_iter().flat_map(kinds).copied().collect();
+    kinds.into_iter().collect()
 }
 
 /// An endpoint that scrapes all an array says.

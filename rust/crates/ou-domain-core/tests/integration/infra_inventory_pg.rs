@@ -854,6 +854,34 @@ async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys
     )
     .await?;
 
+    let array = h.record("StorageArray", h.project, &[]).await?;
+    let part = |kind, name, status| {
+        let quoted = |text: &str| format!("'{text}'");
+        [quoted(kind), quoted(name), quoted(status)]
+    };
+    // A failed drive is in the row of its bay and in its own: one part.
+    let parts = [
+        part("Hardware", "CH0.BAY3", "critical"),
+        part("Drive", "ch0.bay3", "Failed"),
+        part("Drive", "CH0.BAY4", "missing"),
+        part("Drive", "CH0.BAY5", "unrecognized"),
+        part("Drive", "CH0.BAY6", "healthy"),
+        part("Hardware", "CH0.PWR0", "unknown"),
+        part("Controller", "CT0", "not ready"),
+        part("Controller", "CT1", "ready"),
+        part("Volume", "vol-1", "unhealthy"),
+        part("Bucket", "logs", "ok"),
+    ];
+    for [kind, name, status] in &parts {
+        let row = [
+            ("kind", kind.as_str()),
+            ("externalId", name.as_str()),
+            ("status", status.as_str()),
+        ];
+        h.rows("StorageArrayResource", "storageArrayId", array, &[&row])
+            .await?;
+    }
+
     let expected = [
         (
             "docker-swarm-resource",
@@ -945,6 +973,26 @@ async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys
                 "onlineDeviceCount": 3,
             }),
         ),
+        (
+            "storage-array-resource",
+            array,
+            json!({
+                "countsByKind": {
+                    "Bucket": 1, "Controller": 2, "Drive": 4, "Hardware": 2, "Volume": 1,
+                },
+                "volumeCount": 1,
+                "hostCount": 0,
+                "podCount": 0,
+                "hardwareCount": 2,
+                "driveCount": 4,
+                "controllerCount": 2,
+                "networkInterfaceCount": 0,
+                "directoryCount": 0,
+                "fileSystemCount": 0,
+                "bucketCount": 1,
+                "unhealthyHardwareCount": 5,
+            }),
+        ),
     ];
     for (prefix, id, summary) in expected {
         let uri = format!("/api/{prefix}/inventory-summary/{id}");
@@ -970,6 +1018,12 @@ async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys
             "No XCP-ng pool with this ID is in this project. Check the ID, and that you can see the pool.",
         ),
         ("iot-device", "IoTFleet", None, "IoT Fleet not found"),
+        (
+            "storage-array-resource",
+            "StorageArray",
+            None,
+            "Storage Array not found",
+        ),
     ] {
         let extra: Vec<(&str, &str)> = extra.into_iter().collect();
         let theirs = h.record(table, h.other_project, &extra).await?;
