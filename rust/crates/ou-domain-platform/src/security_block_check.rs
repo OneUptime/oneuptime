@@ -105,10 +105,10 @@ pub(crate) async fn post_check(
     let read = read_indicator(js::trim(&value));
     let problem = checked_value(Some(&value), may_go_past_limits(&props, &project_id)).err();
 
+    let service = dashboard_pg_service(pool, &state);
     let mut covered_by: Option<Map<String, Value>> = None;
     let mut protection = None;
     if let (Some(read), None) = (read.as_ref(), problem.as_ref()) {
-        let service = dashboard_pg_service(pool, &state);
         let reach = reach_of(Some(read.indicator_type.as_str()), reach);
         covered_by =
             match find_covering_block_row(&service, &project_id, read, reach, Utc::now()).await {
@@ -120,6 +120,14 @@ pub(crate) async fn post_check(
             None => protected.find_indicator_protection(project, read).await,
         });
     }
+
+    let found = protection
+        .as_ref()
+        .and_then(|check| check.protection.as_ref());
+    let told = match found {
+        Some(found) => protection_json(&found.as_seen_by(&service, &props).await),
+        None => Value::Null,
+    };
 
     // The address the caller is using right now, as the server sees it: a block of it can lock
     // them out of their own app.
@@ -141,10 +149,7 @@ pub(crate) async fn post_check(
             "action": row.get("action").and_then(Value::as_str).filter(|action| !action.is_empty()),
             "expiresAt": row.get("expiresAt").and_then(date_of).map(date_text),
         })),
-        "protection": protection
-            .as_ref()
-            .and_then(|check| check.protection.as_ref())
-            .map(|found| protection_json(&found.as_seen_by(&props))),
+        "protection": told,
         "cannotTell": protection
             .as_ref()
             .is_some_and(|check| check.protection.is_none() && !check.unread_sources.is_empty()),

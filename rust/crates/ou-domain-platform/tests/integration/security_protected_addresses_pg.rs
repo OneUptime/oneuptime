@@ -122,6 +122,18 @@ fn ada() -> InteractionProps {
     props
 }
 
+/// Ada, who may read the hosts that carry `label` as well.
+fn ada_reading_hosts_of(label: Uuid) -> InteractionProps {
+    let mut props = ada();
+    if let Some(access) = props.user_tenant_access_permission.get_mut(PROJECT) {
+        access.permissions.push(UserPermission {
+            label_ids: vec![label.to_string()],
+            ..UserPermission::allow("ReadHost")
+        });
+    }
+    props
+}
+
 /// OneUptime itself, writing in the project: a playbook, a policy.
 fn oneuptime() -> InteractionProps {
     InteractionProps {
@@ -227,6 +239,45 @@ async fn a_block_of_an_address_the_project_holds_is_refused_saying_what_holds_it
         .fetch_one(&pool)
         .await?;
     assert_eq!(stored, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_that_holds_an_address_is_named_to_who_may_read_that_host() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let service = service(&pool)?;
+    let (shop, payments) = (Uuid::new_v4(), Uuid::new_v4());
+    for (label, name) in [(shop, "Shop"), (payments, "Payments")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2::uuid, $3, $3, '#000000')"#,
+        )
+        .bind(label)
+        .bind(PROJECT)
+        .bind(name)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "HostLabel" ("hostId", "labelId")
+           SELECT "_id", $1 FROM "Host" WHERE "name" = 'web-3'"#,
+    )
+    .bind(shop)
+    .execute(&pool)
+    .await?;
+
+    // web-3 carries Shop: her permission for its hosts names it, one for others does not.
+    assert_eq!(
+        block(&service, "203.0.113.7", &ada_reading_hosts_of(shop)).await,
+        "203.0.113.7 is the address of host web-3."
+    );
+    assert_eq!(
+        block(&service, "203.0.113.7", &ada_reading_hosts_of(payments)).await,
+        "203.0.113.7 is one of your project's own addresses."
+    );
     Ok(())
 }
 

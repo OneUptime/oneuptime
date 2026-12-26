@@ -221,6 +221,8 @@ pub struct AuditEvidenceRead {
     pub issue_history: Vec<EvidenceIssueHistoryRow>,
     /// Lowercased ids of stores in the framework's scope that the caller may read.
     pub readable_store_ids: Vec<String>,
+    /// Whether that is every store in the framework's scope.
+    pub reads_every_store: bool,
 }
 
 fn time_ms(at: Option<DateTime<Utc>>) -> Option<f64> {
@@ -729,12 +731,15 @@ pub async fn read_audit_evidence(
         .map(|store| store.input.id.to_lowercase())
         .filter(|id| readable.contains(id))
         .collect();
+    let reads_every_store = service.reads_every_record(store_table, props)?
+        || readable_store_ids.len() == in_scope.len();
 
     Ok(AuditEvidenceRead {
         framework,
         requirements,
         issue_history,
         readable_store_ids,
+        reads_every_store,
     })
 }
 

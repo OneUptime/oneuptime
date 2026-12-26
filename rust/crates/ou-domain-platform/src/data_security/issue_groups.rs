@@ -14,7 +14,9 @@
 //!   its facts are worked out again from their stores alone ([`facts_of_stores`]), it has no
 //!   OneUptime AI name, and it shows its pull request only when that pull request fixes one of
 //!   their issues;
-//! - a group of which they may read fewer than two issues is none of theirs.
+//! - a group of which they may read fewer than two issues is none of theirs;
+//! - the code that declares the stores is its repository's: who may not read that repository gets
+//!   the group without it, and without the name OneUptime AI gave it, which may rest on it.
 //!
 //! Nothing says a group was cut down: that alone would tell of the stores left out.
 
@@ -62,6 +64,24 @@ pub fn read_scope(props: &InteractionProps) -> ReadScope {
         ReadScope::Held
     } else {
         ReadScope::None
+    }
+}
+
+/// Those of the code repositories `ids` that the reader may read.
+pub(super) async fn readable_repositories(
+    service: &PgService,
+    ids: &[Uuid],
+    props: &InteractionProps,
+) -> Result<HashSet<Uuid>, DbError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let table = find_table("CodeRepository")
+        .ok_or_else(|| DbError::Database("CodeRepository is not in the schema.".to_string()))?;
+    match service.ids_read_among(table, ids, props).await {
+        Ok(read) => Ok(read.into_iter().collect()),
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(HashSet::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -634,11 +654,24 @@ impl IssueGroups<'_> {
             None
         };
         let is_ai_on = is_project_ai_enabled(self.pool, project_id).await;
+        let of_facts: Vec<(&KeptGroup, GroupFacts)> = groups
+            .iter()
+            .filter_map(|group| Some((group, GroupFacts::read(group.facts.as_ref())?)))
+            .collect();
+        let repositories: Vec<Uuid> = of_facts
+            .iter()
+            .filter_map(|(_, facts)| facts.code.as_ref()?.repository())
+            .collect();
+        let repositories = readable_repositories(self.service, &repositories, props).await?;
         let mut listed: Vec<ListedGroup> = Vec::new();
-        for group in &groups {
-            let Some(facts) = GroupFacts::read(group.facts.as_ref()) else {
-                continue;
-            };
+        for (group, mut facts) in of_facts {
+            let is_code_told = facts.code.as_ref().is_none_or(|code| {
+                code.repository()
+                    .is_some_and(|repository| repositories.contains(&repository))
+            });
+            if !is_code_told {
+                facts.code = None;
+            }
             let count = counts.get(&group.id).copied().unwrap_or_default();
             if count.all == 0 {
                 continue;
@@ -679,7 +712,7 @@ impl IssueGroups<'_> {
                 "fixedIssueCount": count.fixed,
             });
             if let (true, Some(name)) = (
-                is_ai_on,
+                is_ai_on && is_code_told,
                 group.name.as_ref().filter(|name| !name.is_empty()),
             ) {
                 json["name"] = json!(name);

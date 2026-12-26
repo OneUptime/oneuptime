@@ -2,7 +2,7 @@
 //! and all five `DataStoreFinding` telemetry action routes (`occurrences`, `scrub-impact`,
 //! `scrub`, `drop-metric-impact`, `drop-metric`) against real local PostgreSQL and ClickHouse.
 use crate::common;
-use crate::common::{member_headers, send_json, HttpResponse, TestResult};
+use crate::common::{member_headers, member_with_grants, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
@@ -1012,6 +1012,27 @@ async fn finding_telemetry_action_routes_cover_occurrences_scrub_proof_and_metri
         json!("NoTelemetryAccess")
     );
     assert_eq!(no_telemetry["occurrences"], json!([]));
+
+    // To who reads the logs, but only the stores of a label that this one does not carry, the
+    // finding is not there.
+    let other_label = Uuid::new_v4().to_string();
+    let of_another_label = member_with_grants(
+        insert_user(&pool).await?,
+        project_str,
+        &[
+            ("SecurityMember", &[other_label.clone()][..]),
+            ("ReadTelemetryServiceLog", &[][..]),
+        ],
+    );
+    let (status, not_found) = post_api(
+        &router,
+        &of_another_label,
+        &format!("/data-store-finding/{log_attr_finding}/occurrences"),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{not_found}");
+    assert_eq!(not_found["error"], json!("Finding not found."));
 
     let (status, occ) = post_api(
         &router,
