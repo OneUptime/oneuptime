@@ -419,8 +419,9 @@ impl Datastores {
         }
         let postgres_tls = PostgresTlsInfo::from_settings(&settings.postgres);
         let pool_of = |settings: &PostgresSettings, role: DbPoolRole| {
-            count_statements(server_pool_options(pool_size, settings, &session), role)
-                .connect_lazy_with(server_postgres_options(settings, &session))
+            let connection = server_postgres_options(settings, &session);
+            let options = server_pool_options(pool_size, settings, &session);
+            count_statements(options, role, &connection).connect_lazy_with(connection)
         };
         let postgres = pool_of(&settings.postgres, DbPoolRole::Primary);
         let read_replica = replica.map(|replica| {
@@ -700,8 +701,9 @@ pub(crate) fn session_pool(env: &EnvSource) -> Option<PgPool> {
     // What is wrong with these is said where the server's own pool is made.
     let session = PostgresSessionSettings::from_env(env, &mut Vec::new());
     let options = server_pool_options(1, &settings, &session);
-    let pool = count_statements(options, DbPoolRole::Primary)
-        .connect_lazy_with(server_postgres_options(&settings, &session));
+    let connection = server_postgres_options(&settings, &session);
+    let pool =
+        count_statements(options, DbPoolRole::Primary, &connection).connect_lazy_with(connection);
     // The log says a change of the password where the server's own pool is made.
     follow_password_file(env, vec![pool.clone()], |_| ());
     Some(pool)
