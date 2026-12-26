@@ -4,7 +4,7 @@
 
 use crate::monitors::sql::{
     js_iso_string, js_number_value, json_cell, socket_error_message, validator::runnable_query,
-    DbError, JsRow, SqlConnectionConfig,
+    DbError, JsRow, RowsRead, SqlConnectionConfig,
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
@@ -148,24 +148,33 @@ impl MySqlSession {
         limit: usize,
         timeout: Duration,
     ) -> Result<Vec<JsRow>, DbError> {
+        self.fetch_into(sql, limit, timeout, RowsRead::kept()).await
+    }
+
+    async fn fetch_into(
+        &mut self,
+        sql: &str,
+        limit: usize,
+        timeout: Duration,
+        mut rows: RowsRead,
+    ) -> Result<Vec<JsRow>, DbError> {
         let connection = self.connection.as_mut().ok_or_else(closed)?;
-        let read = async move {
+        let read = async {
             let mut stream = connection.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
-            let mut rows = Vec::new();
             while let Some(row) = stream.try_next().await? {
-                rows.push(mysql_row(&row));
-                if rows.len() >= limit {
-                    return Ok::<_, sqlx::Error>((rows, true));
+                match rows.push(|| mysql_row(&row)) {
+                    Ok(read) if read < limit => {}
+                    stopped => return Ok::<_, sqlx::Error>(Some(stopped)),
                 }
             }
-            Ok((rows, false))
+            Ok(None)
         };
         match tokio::time::timeout(timeout, read).await {
-            Ok(Ok((rows, reached_limit))) => {
-                if reached_limit {
-                    self.connection = None;
-                }
-                Ok(rows)
+            Ok(Ok(None)) => Ok(rows.into_rows()),
+            // The rest of the answer is not read.
+            Ok(Ok(Some(stopped))) => {
+                self.connection = None;
+                stopped.map(|_| rows.into_rows())
             }
             Ok(Err(error)) => Err(mysql_error(error, &self.host, self.port)),
             Err(_) => {
@@ -217,10 +226,11 @@ pub(crate) async fn run_query(
             .execute("START TRANSACTION READ ONLY", setup_timeout)
             .await?;
         session
-            .fetch(
+            .fetch_into(
                 runnable_query(query),
                 max_rows + 1,
                 config.hard_statement_timeout(),
+                RowsRead::counted(),
             )
             .await
     }

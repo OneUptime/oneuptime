@@ -6,7 +6,8 @@
 //! enough types, each made of the last, overflows the stack of the thread that lets go of them,
 //! which ends the whole process. So a connection goes through a port of this machine and is taken
 //! on to the server from there, and what the server says of its types is looked through (`types`)
-//! before the driver hears of it.
+//! before the driver hears of it. How long a row and an answer are is looked at as well: the
+//! driver reads each row as a whole, however long it is.
 //!
 //! TLS begins here too (`way`), as the driver's options ask for it.
 
