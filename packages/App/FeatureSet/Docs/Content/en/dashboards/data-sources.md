@@ -58,7 +58,7 @@ Under **Basic Info**, give it a **Name**, such as "Production Prometheus", and a
 
 ### Say where it is
 
-Under **Connection**, an HTTP source takes the **URL** it answers at. A database takes its **Database Host**, its **Database Port** (leave it empty for 5432, 3306, 1433 or 8123), and its **Database Name**.
+Under **Connection**, an HTTP source takes the **URL** it answers at. A database takes its **Database Host**, its **Database Port** (leave it empty for 5432, 3306, 1433 or 8123), and its **Database Name** (PostgreSQL reads `postgres` without one).
 
 ### Say how to sign in
 
