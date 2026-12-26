@@ -533,7 +533,7 @@ impl JsValue {
             Self::Number(n) => *n,
             Self::BigInt(b) => **b as f64,
             Self::Native(NativeHandle::Date(t)) => *t.lock(),
-            Self::String(s) => string_to_number(s),
+            Self::String(s) if clock::read(s.len()).is_ok() => string_to_number(s),
             Self::Array(_) => string_to_number(&self.to_js_string()),
             _ => f64::NAN,
         }
@@ -543,9 +543,9 @@ impl JsValue {
     ///
     /// The text of an array (or of a byte array) is a new string, made in one
     /// buffer held to the memory the run has left: an array holding one large
-    /// string many times is small, but its text is not. Past that room the run
-    /// is out of memory from then on ([`heap::exceed`]), so its next step
-    /// fails as V8's isolate would, and the text is only as long as it fit.
+    /// string many times is small, but its text is not. Past that room, or the
+    /// run's time, its next step fails as it would in V8, and the text is only
+    /// as long as it got.
     pub fn to_js_string(&self) -> String {
         match self {
             Self::Array(_)
@@ -553,9 +553,7 @@ impl JsValue {
             | Self::Object(_)
             | Self::Native(NativeHandle::TypedArray(_)) => {
                 let mut out = String::new();
-                if let Err(needed) = self.write_js_string(&mut out, heap::room()) {
-                    heap::exceed(needed);
-                }
+                let _ = self.write_js_string(&mut out, heap::room());
                 out
             }
             other => other.single_text(),
@@ -571,9 +569,9 @@ impl JsValue {
     }
 
     /// [`Self::to_js_string`] written into `out`, which may grow to `room`
-    /// bytes: `Err` with the bytes the text needs once it would pass them,
-    /// `out` then holding as much of it as fit.
-    pub fn write_js_string(&self, out: &mut String, room: usize) -> Result<(), usize> {
+    /// bytes. Where it fails, `out` holds as much of it as there was room and
+    /// time for.
+    pub fn write_js_string(&self, out: &mut String, room: usize) -> Result<(), SandboxError> {
         /// An array or an error whose parts are being written.
         struct Open {
             addr: usize,
@@ -588,15 +586,19 @@ impl JsValue {
         let mut inside = HashSet::new();
         let mut next = Some(self.clone());
         loop {
+            clock::walk(1)?;
             if let Some(value) = next.take() {
                 match value.text_parts() {
                     // An array inside itself has no text there.
-                    Some((addr, parts, separator)) if inside.insert(addr) => open.push(Open {
-                        addr,
-                        parts: parts.into_iter(),
-                        separator,
-                        is_first: true,
-                    }),
+                    Some((addr, parts, separator)) if inside.insert(addr) => {
+                        clock::walk(parts.len())?;
+                        open.push(Open {
+                            addr,
+                            parts: parts.into_iter(),
+                            separator,
+                            is_first: true,
+                        });
+                    }
                     Some(_) => {}
                     None => value.write_single_text(out, room)?,
                 }
@@ -646,7 +648,7 @@ impl JsValue {
         }
     }
 
-    fn write_single_text(&self, out: &mut String, room: usize) -> Result<(), usize> {
+    fn write_single_text(&self, out: &mut String, room: usize) -> Result<(), SandboxError> {
         match self {
             Self::String(text) => push_within(out, text, room),
             Self::Bytes(bytes) => {
@@ -706,7 +708,9 @@ impl JsValue {
                     "",
                     MAX_LOG_MESSAGE_CHARACTERS.saturating_mul(3),
                 ) {
-                    Ok(_) | Err(json::StringifyError::TooLong) => text,
+                    Ok(_) | Err(json::StringifyError::TooLong | json::StringifyError::Over(_)) => {
+                        text
+                    }
                     Err(json::StringifyError::Circular) => "[Circular]".to_string(),
                     Err(json::StringifyError::BigInt) => "[BigInt]".to_string(),
                 }
@@ -724,9 +728,11 @@ impl JsValue {
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::BigInt(a), Self::BigInt(b)) => a == b,
             (Self::Symbol(a), Self::Symbol(b)) => a.id == b.id,
-            (Self::String(a), Self::String(b)) => a.as_str() == b.as_str(),
+            (Self::String(a), Self::String(b)) => {
+                Shared::ptr_eq(a, b) || (is_read(a.len(), b.len()) && a.as_str() == b.as_str())
+            }
             (Self::Bytes(a), Self::Bytes(b)) => {
-                Shared::ptr_eq(a, b) || a.as_slice() == b.as_slice()
+                Shared::ptr_eq(a, b) || (is_read(a.len(), b.len()) && a.as_slice() == b.as_slice())
             }
             (Self::Array(a), Self::Array(b)) => SharedCell::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => SharedCell::ptr_eq(a, b),
@@ -1003,6 +1009,7 @@ impl JsonCopy<'_> {
         value: &JsValue,
         depth: usize,
     ) -> Result<Option<Json>, SandboxError> {
+        clock::walk(1)?;
         self.take(size_of::<Json>())?;
         Ok(match value {
             JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time.lock()) {
@@ -1082,6 +1089,7 @@ impl JsonCopy<'_> {
             JsValue::Object(cell) => {
                 self.enter(cell.addr(), depth)?;
                 let entries = cell.lock().enumerable_entries_cloned();
+                clock::walk(entries.len())?;
                 let mut out = JsonObject::new();
                 for (k, v) in entries {
                     if is_symbol_property_key(&k) {
@@ -1097,6 +1105,12 @@ impl JsonCopy<'_> {
             }
         })
     }
+}
+
+/// Whether two texts or byte arrays of so many bytes have to be compared, and
+/// the script has the time for it.
+fn is_read(one: usize, other: usize) -> bool {
+    one == other && clock::read(one).is_ok()
 }
 
 pub(super) fn native_strict_eq(a: &NativeHandle, b: &NativeHandle) -> bool {
