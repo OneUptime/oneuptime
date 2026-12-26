@@ -368,6 +368,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::net::TcpListener;
+    use tokio::sync::Notify;
     use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -633,6 +634,119 @@ mod tests {
         let test = "video_call_oauth::tests::a_provider_is_asked_through_the_proxy";
         let asked = run_behind_a_proxy(test, "127.0.0.1").await?;
         assert_eq!(asked, ["CONNECT 93.184.216.34:443"; 3]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_waits_for_others_of_its_account_and_is_what_stays() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let [project, user] = [Uuid::new_v4(), Uuid::new_v4()];
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Acme', 'acme')"#,
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, 'host@example.com', 'Host', 'host')"#,
+        )
+        .bind(user)
+        .execute(&pool)
+        .await?;
+
+        // Zoom takes a while to answer a refresh, and says when it was asked for one.
+        let is_refreshing = Arc::new(Notify::new());
+        let asked = Arc::clone(&is_refreshing);
+        let zoom = Router::new().fallback(any(move || {
+            let asked = Arc::clone(&asked);
+            async move {
+                asked.notify_one();
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                Json(json!({
+                    "access_token": "refreshed",
+                    "refresh_token": "refreshed",
+                    "expires_in": 3600,
+                }))
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let zoom_token_url = format!("http://{}/token", listener.local_addr()?);
+        tokio::spawn(axum::serve(listener, zoom).into_future());
+
+        let base = PlatformDomainState::in_memory();
+        let state = PlatformDomainState {
+            store: Arc::new(crate::pg_store::PgPlatformStore::new(
+                pool.clone(),
+                &base.config,
+            )),
+            ..base
+        };
+        let record = crate::oauth_state::WorkspaceOAuthStateRecord {
+            flow: WorkspaceOAuthFlow::VideoCallZoomConnect,
+            project_id: project.to_string(),
+            user_id: user.to_string(),
+            start_page: crate::oauth_state::ConnectStartPage::ProjectSettings,
+            browser_binding_hash: String::new(),
+            expires_at: None,
+            expires_at_ms: None,
+            tenant_id: None,
+            oidc_nonce: None,
+            payload: None,
+        };
+        let sign_in = async |token: &str| {
+            let grant = VideoCallOAuthGrant {
+                tokens: VideoCallOAuthTokens {
+                    access_token: token.to_owned(),
+                    refresh_token: token.to_owned(),
+                    access_token_expires_at: state.config.now() + chrono::Duration::hours(1),
+                    scope: None,
+                    api_base_url: None,
+                },
+                account: VideoCallOAuthAccount {
+                    external_user_id: "host-1".to_owned(),
+                    external_account_id: None,
+                    label: "host@example.com".to_owned(),
+                },
+            };
+            let zoom = VideoCallOAuthProviderKind::Zoom;
+            connect_with_sign_in(&state, &record, zoom, &grant, None).await
+        };
+
+        // Two people sign in to the same account at once: it is one connection.
+        let (connection, other) = tokio::join!(sign_in("one"), sign_in("other"));
+        let connection = connection?;
+        assert_eq!(other?, connection);
+
+        // Somebody signs in while the sign-in before is refreshed.
+        let sign_ins = VideoCallOAuthTokenStore::new(
+            LiveVideoCallOAuthProvider::new(VideoCallOAuthConfig {
+                zoom: Some(VideoCallAppCredentials {
+                    client_id: "zoom-client".to_owned(),
+                    client_secret: "zoom-secret".to_owned(),
+                    tenant_id: None,
+                }),
+                zoom_token_url,
+                ssrf_policy: loopback_ssrf(),
+                ..VideoCallOAuthConfig::default()
+            }),
+            state.config.encryption_secret.clone(),
+            None,
+        );
+        let in_a_month = state.config.now() + chrono::Duration::days(30);
+        let (refreshed, signed_in) =
+            tokio::join!(sign_ins.keep_sign_ins_alive(&pool, 7, in_a_month), async {
+                is_refreshing.notified().await;
+                sign_in("new").await
+            });
+        assert_eq!((refreshed?, signed_in?), (1, connection));
+        let secrets: String = sqlx::query_scalar(r#"SELECT "secrets" FROM "VideoCallConnection""#)
+            .fetch_one(&pool)
+            .await?;
+        let secrets = ou_crypto::decrypt(&secrets, &state.config.encryption_secret)?;
+        let secrets: Value = serde_json::from_str(&secrets)?;
+        assert_eq!(secrets["refreshToken"], "new");
         Ok(())
     }
 
