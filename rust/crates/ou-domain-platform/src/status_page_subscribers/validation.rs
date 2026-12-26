@@ -257,6 +257,18 @@ impl SubscriberContact {
         }
     }
 
+    /// The contact as its sign-ups are counted (`getSignUpContacts`).
+    pub(super) fn counted_as(&self) -> Result<SubscriberRateLimitContact, PlatformError> {
+        use SubscriberRateLimitChannel::{MicrosoftTeams, Slack, Webhook};
+        Ok(match self {
+            Self::Email(address) => SubscriberRateLimitContact::for_email(address)?,
+            Self::Phone(number) => SubscriberRateLimitContact::for_phone(number),
+            Self::Slack { url, .. } => SubscriberRateLimitContact::for_webhook(Slack, url),
+            Self::Teams { url, .. } => SubscriberRateLimitContact::for_webhook(MicrosoftTeams, url),
+            Self::Webhook(url) => SubscriberRateLimitContact::for_webhook(Webhook, url),
+        })
+    }
+
     /// Whether `existing` is subscribed with this contact, however either is written.
     pub(super) fn matches_existing(&self, existing: &StatusPageSubscriberFull) -> bool {
         let is_same_url = |stored: Option<&str>, url: &str| {
