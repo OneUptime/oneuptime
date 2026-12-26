@@ -937,51 +937,6 @@ impl ScheduleResolution {
             .min()
     }
 
-    /// Aggregates total on-call minutes per user across `stints` clipped to `[starts_at, ends_at]`.
-    ///
-    /// Whole minutes as Node's `getMinutesOnCallInRange` (OnCallTimeInRange.ts) counts
-    /// them: each stint cut to the range - one still going on counted up to `now`, one that
-    /// ended counted to its end - a person's stretches merged where they overlap or touch,
-    /// each rounded down to the minute, then added up. Times are read to the millisecond, as
-    /// the JavaScript dates Node reads them into hold them.
-    ///
-    /// The stints counted are the logs Node's `OnCallTimeByUserQuery` reads: started before
-    /// the range ends, and ended after it starts or still going on. Everyone with one is in
-    /// the answer, with no whole minute or none yet too; a stint with no person counts for
-    /// nothing (`OnCallTimeByUserTally.add`).
-    ///
-    /// A person is keyed by their id lower-cased, where Node keys by the id as read: Postgres
-    /// writes uuids lower-cased, so the two agree on every id Node can read, and a Rust store
-    /// that keeps the case a caller sent still counts one person's stints together.
-    pub fn minutes_by_user(
-        stints: &[TimeLogStint],
-        starts_at: DateTime<Utc>,
-        ends_at: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> HashMap<String, i64> {
-        let mut totals: HashMap<String, i64> = HashMap::new();
-        let mut by_user: HashMap<String, Vec<UtcInterval>> = HashMap::new();
-        for (uid, s, e) in stints {
-            if uid.is_empty() || *s >= ends_at || e.is_some_and(|e| e <= starts_at) {
-                continue;
-            }
-            let stretches = by_user.entry(uid.to_lowercase()).or_default();
-            let eff_e = e.unwrap_or(now).min(ends_at).trunc_subsecs(3);
-            let eff_s = (*s).max(starts_at).trunc_subsecs(3);
-            if eff_e > eff_s {
-                stretches.push((eff_s, eff_e));
-            }
-        }
-        for (uid, ivals) in by_user {
-            let minutes: i64 = merge_intervals(ivals)
-                .into_iter()
-                .map(|(s, e)| (e - s).num_milliseconds() / 60_000)
-                .sum();
-            totals.insert(uid, minutes);
-        }
-        totals
-    }
-
     /// Collects distinct active user IDs across `[window_start, window_end)`.
     pub fn distinct_users_in_window(
         layers: &[LayerInput],

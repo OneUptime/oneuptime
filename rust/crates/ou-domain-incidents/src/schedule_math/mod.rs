@@ -12,15 +12,17 @@
 //!    segments and attaching override metadata.
 
 pub(super) use chrono::{
-    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Offset, SubsecRound,
-    TimeZone, Timelike, Utc,
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike,
+    Utc,
 };
 pub(super) use ou_tz::Tz;
 pub(super) use serde::{Deserialize, Deserializer, Serialize, Serializer};
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::collections::{BTreeMap, HashSet};
 
+mod on_call_time;
 mod resolution;
 
+pub use on_call_time::OnCallTimeTally;
 pub use resolution::*;
 
 /// Default pre-window simulation cap (5,000,000 periods).
