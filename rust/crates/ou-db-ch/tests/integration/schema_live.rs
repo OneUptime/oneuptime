@@ -9,8 +9,8 @@ use ou_db_ch::{
     deserialize_clickhouse_json_row, parse_github_deployment_status, parse_github_release,
     plan_clickhouse_baseline, plan_clickhouse_migrations, write_change_event_to_clickhouse,
     ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClickHouseError,
-    ClickHouseSchemaMigration, ClusterTarget, GitHubChangeRepository, LocalDiskWal, WalConfig,
-    WalRecord, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, SCHEMA_MIGRATIONS_TABLE,
+    ClickHouseSchemaMigration, ClusterTarget, GitHubChangeRepository, LocalDiskWal, ObjectKind,
+    WalConfig, WalRecord, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, SCHEMA_MIGRATIONS_TABLE,
 };
 use ou_testkit::TestClickHouseDatabase;
 use serde::Deserialize;
@@ -187,6 +187,7 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
         .get("LogItemV3Local")
         .is_some_and(|v| v.contains(&"proj_severity_histogram_v2".to_string())));
     let healed = apply_clickhouse_baseline(&client, baseline, &target).await?;
+    assert_eq!(healed.undone(), None);
     assert!(healed
         .added_indexes
         .get("LogItemV3Local")
@@ -195,6 +196,24 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
         .added_projections
         .get("LogItemV3Local")
         .is_some_and(|v| v.contains(&"proj_severity_histogram_v2".to_string())));
+
+    // Each view of the release is made anew where another one has its name.
+    let views = baseline.objects().iter();
+    let views = views.filter(|object| object.kind() == ObjectKind::MaterializedView);
+    let mut names = Vec::new();
+    for view in views {
+        let (name, fills) = (view.name(), view.fills_table().ok_or("a table to fill")?);
+        client.execute(&format!("DROP VIEW {name} SYNC")).await?;
+        client
+            .execute(&format!(
+                "CREATE MATERIALIZED VIEW {name} TO {fills} AS SELECT projectId FROM ChangeEventV1Local"
+            ))
+            .await?;
+        names.push(name);
+    }
+    let anew = apply_clickhouse_baseline(&client, baseline, &target).await?;
+    assert_eq!(anew.undone(), None);
+    assert_eq!(anew.views_made_anew, names);
 
     // Custom ordered ClickHouse schema migration runs once and is idempotent on rerun.
     let custom = [ClickHouseSchemaMigration {
