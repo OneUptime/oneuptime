@@ -99,8 +99,9 @@ pub const METRIC_ROTATION_CURSOR_STATE_KEY: &str = "metricRotationCursor";
 pub(super) const MAX_METRIC_ROTATION_POSITION: u64 = (1u64 << 48) - 1;
 /// Default byte budget when `maxBytesTotal` is unset.
 pub(super) const DEFAULT_BYTES_PER_SCAN: u64 = 52_428_800;
-/// Most switched-off telemetry stores before refusing to scan (`MAX_TELEMETRY_STORES_NOT_SCANNED`).
-pub const MAX_TELEMETRY_STORES_NOT_SCANNED: i64 = 50_000;
+/// Most telemetry stores that are left out, whole or in part, before refusing to scan
+/// (`MAX_TELEMETRY_STORES_NOT_SCANNED`).
+pub const MAX_TELEMETRY_STORES_LEFT_OUT: i64 = 50_000;
 /// Lookback window for `DataSecurity:ScanTelemetry` project discovery (70 minutes, matching Node).
 pub(super) const TELEMETRY_SEEN_WINDOW_MINUTES: i64 = 70;
 /// Pagination size when listing projects (`DISCOVERY_PROJECTS_PAGE_SIZE`).
@@ -111,8 +112,6 @@ pub(super) const ACTIVE_SUBSCRIPTION_STATUSES: [&str; 3] = ["active", "trialing"
 pub(super) const ONEUPTIME_ATTRIBUTE_PREFIX: &str = "oneuptime.";
 /// Maximum cut escape length when closing truncated JSON strings.
 pub(super) const MAX_CUT_ESCAPE_LENGTH: usize = 6;
-/// Maximum plaintext password fields kept per store.
-pub(super) const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
 /// Maximum read log entries kept per scan.
 pub(super) const MAX_READ_LOG_ENTRIES: usize = 200;
 

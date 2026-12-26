@@ -20,15 +20,12 @@ use crate::data_security::telemetry_scrub_coverage::{
     is_finding_scrubbed, scrub_coverage, ScrubCoverage, TelemetryFindingReference,
 };
 use crate::data_security::telemetry_scrub_target::METRIC_NAME_LOCATION;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{
     DataStoreLocationKind, FindingSampleRecord, LocationFindings,
 };
-use ou_data_classifier::data_confidence::DataConfidence;
 use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions, ModelRecognitions};
-use ou_data_classifier::fingerprint::FingerprintAccumulator;
-use ou_data_classifier::ner_model::{get_model_warnings, BudgetScope};
-use ou_data_classifier::password_hashes::find_plaintext_password_fields;
+use ou_data_classifier::ner_model::{get_model_warnings, BudgetScope, RecognitionMap};
 use ou_data_classifier::shadow_count::{
     count_shadow_field, shadow_store_key, ShadowCounts, ShadowDetector,
 };
@@ -38,6 +35,7 @@ use ou_data_classifier::unplaced_fields::{
 use ou_data_classifier::FieldValue;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::ai_tool_services::restricted_ai_services;
+use ou_workers::cron::hash_cron_job_name;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
@@ -243,37 +241,121 @@ pub(super) fn share_unplaced_attributes_by_owner(scans: &mut [TelemetryStoreScan
     }
 }
 
-pub(super) async fn finalize_sample(
-    sample: StoreSample,
-    setup: &ScanSetup,
-    shadow_detectors: &[ShadowDetector],
-) -> ContentScanResult {
-    let collected = sample.collector.fields();
-    let mut locations: Vec<LocationFindings> = Vec::new();
-    let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
-    let mut plaintext_password_fields: Vec<String> = Vec::new();
-    let mut shadow_counts = ShadowCounts::new();
-    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
-    let neighbour_names_owned: Vec<String> = sample.location_kinds.keys().cloned().collect();
-    let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
-    let model_store_key = format!("{}:{}", sample.kind, sample.owner_id);
+/// The order in which the names-and-addresses model reads the stores called `names`
+/// (`orderStoresForModel`), as their places in it. Its minute is enough for some of the stores of
+/// a busy project: each hour has an order of its own, so that every store's turn comes.
+pub(super) fn order_for_model(names: &[String], until: DateTime<Utc>) -> Vec<usize> {
+    let hour = until.timestamp().div_euclid(3_600);
+    let mut order: Vec<(u32, usize)> = names
+        .iter()
+        .enumerate()
+        .map(|(place, name)| (hash_cron_job_name(&format!("{hour}:{name}")), place))
+        .collect();
+    order.sort_unstable();
+    order.into_iter().map(|(_, place)| place).collect()
+}
 
-    let recognitions = if setup.model.is_some() {
-        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = collected
+/// What the names-and-addresses model finds in the free text of each of `samples`: nothing of any
+/// without the model (`recognizeSample`).
+pub(super) async fn recognize_samples(
+    samples: &[StoreSample],
+    setup: &ScanSetup,
+    until: DateTime<Utc>,
+) -> Vec<Option<RecognitionMap>> {
+    let mut found: Vec<Option<RecognitionMap>> = samples.iter().map(|_| None).collect();
+    if setup.model.is_none() {
+        return found;
+    }
+    let names: Vec<String> = samples.iter().map(StoreSample::name).collect();
+    for place in order_for_model(&names, until) {
+        let sample = &samples[place];
+        let fields: Vec<(String, Vec<FieldValue>, bool)> = sample
+            .collector
+            .fields()
             .iter()
-            .map(|f| {
-                let path = f.path.to_string();
+            .map(|field| {
+                let path = field.path.to_string();
                 let is_body =
                     sample.location_kinds.get(&path) == Some(&DataStoreLocationKind::Body);
-                (path, f.values.clone(), is_body)
+                (path, field.values.clone(), is_body)
             })
             .collect();
-        recognize_fields_async(setup.model.as_ref(), &model_store_key, owned_fields).await
-    } else {
-        None
-    };
+        found[place] = recognize_fields_async(setup.model.as_ref(), &names[place], fields).await;
+    }
+    found
+}
 
-    for field in collected {
+/// What was read of a store, by the name of the service or the application it belongs to.
+fn read_log(
+    sample: &StoreSample,
+    owner_name: Option<&str>,
+    window: TelemetryReadWindow,
+) -> Vec<String> {
+    let noun = if sample.is_rum_application {
+        "RUM application"
+    } else {
+        "service"
+    };
+    let owner = match owner_name {
+        Some(name) => format!("{noun} \"{name}\" ({})", sample.owner_id),
+        None => format!("{noun} {}", sample.owner_id),
+    };
+    let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let written = format!(
+        "written between {} and {}",
+        iso(window.since),
+        iso(window.until)
+    );
+    let line = |read: &SourceRead| {
+        let (label, in_window) = (read.label, read.records_in_window);
+        let Some(metrics) = read.metrics_read else {
+            return format!(
+                "{owner}: read the {} newest {label} of the {in_window} {written}.",
+                read.records_read
+            );
+        };
+        let new_ones = match sample.new_metrics_read {
+            0 => String::new(),
+            count => format!("{count} new, "),
+        };
+        let extra = match sample.extra_metric_reads {
+            0 => String::new(),
+            count => format!(", {count} with reads that other services left"),
+        };
+        format!(
+            "{owner}: read {} {label}, one of each series, of {metrics} of its metrics (its busiest, {new_ones}others in turn{extra}), of the {in_window} {written}.",
+            read.records_read
+        )
+    };
+    sample
+        .reads
+        .iter()
+        .take(MAX_READ_LOG_ENTRIES)
+        .map(line)
+        .collect()
+}
+
+/// What a scan found in the sample of a store, in which the names-and-addresses model found
+/// `recognitions` (`toResult`).
+///
+/// The result keeps no fingerprints of the values: a service's logs, traces and metrics hold the
+/// same ones, and would each be called a copy of the others. Nor does it say how many records the
+/// store holds, as only those of the last hour are counted.
+pub(super) fn finalize_sample(
+    sample: StoreSample,
+    owner_name: Option<&str>,
+    window: TelemetryReadWindow,
+    setup: &ScanSetup,
+    recognitions: Option<RecognitionMap>,
+    shadow_detectors: &[ShadowDetector],
+) -> ContentScanResult {
+    let read_log = read_log(&sample, owner_name, window);
+    let mut locations: Vec<LocationFindings> = Vec::new();
+    let mut shadow_counts = ShadowCounts::new();
+    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
+    let neighbours: Vec<&str> = sample.location_kinds.keys().map(String::as_str).collect();
+
+    for field in sample.collector.fields() {
         let path = field.path.to_string();
         let location_kind = sample
             .location_kinds
@@ -289,23 +371,6 @@ pub(super) async fn finalize_sample(
         let classifications =
             classify_field_with(&path, &field.values, &setup.scanner, &field_options);
         if !classifications.is_empty() {
-            for classification in &classifications {
-                if classification.found.confidence == DataConfidence::High
-                    && !classification.is_free_text
-                    && !classification.found_by_model
-                {
-                    for val in &field.values {
-                        if let FieldValue::Text(text) = val {
-                            let raw = text.to_string();
-                            fingerprints.add(
-                                &classification.found.data_type_id,
-                                &raw,
-                                classification.found.confidence,
-                            );
-                        }
-                    }
-                }
-            }
             let sample_records = sample_records_by_data_type(
                 &classifications,
                 sample.records_by_location.get(&path).map(Vec::as_slice),
@@ -321,39 +386,13 @@ pub(super) async fn finalize_sample(
         }
 
         if let Some(unplaced) =
-            describe_unplaced_attribute(&path, location_kind, &field.values, &neighbour_refs)
+            describe_unplaced_attribute(&path, location_kind, &field.values, &neighbours)
         {
             unplaced_fields.push(unplaced);
         }
     }
 
-    let password_fields = find_plaintext_password_fields(collected);
-    for field in password_fields
-        .into_iter()
-        .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
-    {
-        plaintext_password_fields.push(field.to_string());
-    }
-
-    let mut read_log: Vec<String> = Vec::new();
-    let mut total_window_records = 0u64;
-    for r in &sample.reads {
-        total_window_records = total_window_records.saturating_add(r.records_in_window);
-        if read_log.len() < MAX_READ_LOG_ENTRIES {
-            let line = match r.metrics_read {
-                Some(m) => format!(
-                    "{} {} read across {} metrics ({} in window)",
-                    r.records_read, r.label, m, r.records_in_window
-                ),
-                None => format!(
-                    "{} {} read ({} in window)",
-                    r.records_read, r.label, r.records_in_window
-                ),
-            };
-            read_log.push(line);
-        }
-    }
-
+    let model_warnings = get_model_warnings(setup.model.as_ref(), &sample.name());
     let mut warnings = sample.warnings;
     let mut is_complete = sample.is_complete;
     if sample.too_many_locations {
@@ -364,7 +403,7 @@ pub(super) async fn finalize_sample(
         is_complete = false;
         warnings.push(warnings::SAMPLE_OUT_OF_BUDGET.to_string());
     }
-    warnings.extend(get_model_warnings(setup.model.as_ref(), &model_store_key));
+    warnings.extend(model_warnings);
 
     let next_state = sample.metric_cursor.map(|cursor| {
         let mut state = Map::new();
@@ -379,19 +418,26 @@ pub(super) async fn finalize_sample(
         rows_read: sample.rows_read,
         bytes_read: sample.bytes_read,
         warnings,
-        fingerprints: fingerprints.fingerprints(),
-        plaintext_password_fields,
-        estimated_records: (total_window_records > 0).then_some(total_window_records as i64),
         is_complete,
         next_state,
-        posture: None,
         unplaced_fields,
         shadow_counts: if shadow_detectors.is_empty() {
             BTreeMap::new()
         } else {
             shadow_counts
         },
+        ..ContentScanResult::default()
     }
+}
+
+/// Takes out of `result` what was found at a place that `exclusions` name: one excluded while the
+/// scan was running.
+pub(super) fn leave_out(result: &mut ContentScanResult, exclusions: &[String]) {
+    let is_kept = |location: &str| !is_excluded_location(location, exclusions);
+    result.locations.retain(|found| is_kept(&found.location));
+    result
+        .unplaced_fields
+        .retain(|field| is_kept(&field.location));
 }
 
 /// Scans one project's ClickHouse telemetry over `[since, until]` (`scanProjectTelemetry`).
@@ -404,7 +450,7 @@ pub async fn scan_project_telemetry(
     since: DateTime<Utc>,
     until: DateTime<Utc>,
     setup: &ScanSetup,
-    owners_not_scanned: &TelemetryOwnersNotScanned,
+    left_out: &TelemetryLeftOut,
     metric_cursors: &HashMap<String, u64>,
 ) -> Vec<TelemetryStoreScan> {
     let earliest = until - Duration::hours(TELEMETRY_SCAN_MAX_WINDOW_IN_HOURS);
@@ -482,7 +528,7 @@ pub async fn scan_project_telemetry(
         bytes_left,
         stores: Vec::new(),
         store_index: HashMap::new(),
-        owners_not_scanned,
+        left_out,
         metric_names_as_keys: HashMap::new(),
         metric_cursors,
         listed_with,
@@ -512,8 +558,11 @@ pub async fn scan_project_telemetry(
     let owners = read_owners(pool, project_id, &state.stores).await;
     let shadow_detectors_by_store =
         get_telemetry_shadow_detectors(pool, project_id, &setup.allowed_values).await;
-    let mut scans: Vec<TelemetryStoreScan> = Vec::with_capacity(state.stores.len());
-    for (_, mut sample) in state.stores {
+    let window = state.window;
+    let samples: Vec<StoreSample> = state.stores.into_iter().map(|(_, sample)| sample).collect();
+    let recognized = recognize_samples(&samples, setup, window.until).await;
+    let mut scans: Vec<TelemetryStoreScan> = Vec::with_capacity(samples.len());
+    for (mut sample, recognitions) in samples.into_iter().zip(recognized) {
         if owners.is_gone(&sample) {
             sample.warn(warnings::owner_gone(sample.is_rum_application));
         }
@@ -524,7 +573,14 @@ pub async fn scan_project_telemetry(
         let detectors = shadow_detectors_by_store
             .get(&store_key)
             .map_or(&[][..], Vec::as_slice);
-        let result = finalize_sample(sample, setup, detectors).await;
+        let result = finalize_sample(
+            sample,
+            service_name.as_deref(),
+            window,
+            setup,
+            recognitions,
+            detectors,
+        );
         scans.push(TelemetryStoreScan {
             service_id,
             service_name,
@@ -666,13 +722,13 @@ pub async fn scan_project_telemetry_job(
         create_server_model_context(setup.wants_telemetry_model, BudgetScope::Telemetry, None)
             .await;
 
-    let owners_not_scanned = match telemetry_owners_not_scanned(&deps.pool, project_id).await {
-        Ok(map) => map,
+    let left_out = match telemetry_left_out(&deps.pool, project_id).await {
+        Ok(left_out) => left_out,
         Err(error) => {
             tracing::error!(
                 %project_id,
                 %error,
-                "DataSecurity: could not read which telemetry stores turned content scanning off; skipping scan"
+                "DataSecurity: could not read what the project's telemetry stores leave out of scans; skipping scan"
             );
             return Ok(TelemetryScanOutcome::default());
         }
@@ -687,7 +743,7 @@ pub async fn scan_project_telemetry_job(
         started_at - Duration::hours(1),
         started_at,
         &setup,
-        &owners_not_scanned,
+        &left_out,
         &metric_cursors,
     )
     .await;
@@ -703,13 +759,13 @@ pub async fn scan_project_telemetry_job(
     {
         return Ok(TelemetryScanOutcome::default());
     }
-    let owners_not_scanned_now = match telemetry_owners_not_scanned(&deps.pool, project_id).await {
-        Ok(map) => map,
+    let left_out_now = match telemetry_left_out(&deps.pool, project_id).await {
+        Ok(left_out) => left_out,
         Err(error) => {
             tracing::error!(
                 %project_id,
                 %error,
-                "DataSecurity: could not re-read switched-off telemetry stores before writing; skipping write"
+                "DataSecurity: could not re-read what telemetry stores leave out of scans before writing; skipping write"
             );
             return Ok(TelemetryScanOutcome::default());
         }
@@ -731,13 +787,17 @@ pub async fn scan_project_telemetry_job(
     let finished_at = Utc::now();
     let mut should_evaluate = false;
 
-    for item in results {
+    for mut item in results {
         let Ok(owner_uuid) = Uuid::parse_str(&item.service_id) else {
             continue;
         };
-        if is_owner_not_scanned(&owners_not_scanned_now, item.kind, &item.service_id) {
+        if is_owner_not_scanned(&left_out_now.not_scanned, item.kind, &item.service_id) {
             continue;
         }
+        leave_out(
+            &mut item.result,
+            left_out_now.exclusions_of(item.kind, &item.service_id),
+        );
         let owner_name = item.service_name.as_deref().unwrap_or("Service");
         let Some(data_store_id) = ensure_telemetry_store(
             &deps.service,

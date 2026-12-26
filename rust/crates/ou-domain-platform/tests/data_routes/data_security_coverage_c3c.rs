@@ -100,7 +100,7 @@ use ou_domain_platform::data_security::record_of_processing::{
 };
 use ou_domain_platform::data_security::telemetry::scanner::{
     is_project_telemetry_scannable, read_metric_cursors, scan_project_telemetry_job,
-    telemetry_owners_not_scanned, telemetry_scan_projects,
+    telemetry_left_out, telemetry_scan_projects,
 };
 use ou_model_hooks::DashboardUrl;
 use ou_workers::executors::support::ExecutorDeps;
@@ -1299,8 +1299,9 @@ async fn cloud_runner_and_telemetry_scanner_full_pipeline() -> TestResult {
     assert!(telemetry_scan_projects(&platform.pool, now)
         .await?
         .contains(&project_id));
-    let not_scanned = telemetry_owners_not_scanned(&platform.pool, project_id).await?;
-    assert!(not_scanned
+    let left_out = telemetry_left_out(&platform.pool, project_id).await?;
+    assert!(left_out
+        .not_scanned
         .get(kind::TELEMETRY_LOGS)
         .is_some_and(|s| s.contains(&svc_skip_id.to_string())));
     let cursors = read_metric_cursors(&platform.pool, project_id).await;

@@ -2,6 +2,7 @@
 
 use super::statements::*;
 use super::*;
+use crate::data_security::ai::scan_tuning::read_string_list;
 use crate::data_security::content_scan::sampler::ContentScanResult;
 use crate::data_security::content_scan::setup::ScanSetup;
 use crate::data_security::kinds::{kind, telemetry_store_key_owner, TELEMETRY_KINDS};
@@ -24,6 +25,29 @@ use uuid::Uuid;
 
 /// Owners whose telemetry stores turned content scanning off (`TelemetryOwnersNotScanned`).
 pub type TelemetryOwnersNotScanned = HashMap<String, HashSet<String>>;
+
+/// What the settings of a project's telemetry stores leave out of its scans.
+#[derive(Debug, Clone, Default)]
+pub struct TelemetryLeftOut {
+    /// The owners whose store of a kind has its scanning off, in lower case.
+    pub not_scanned: TelemetryOwnersNotScanned,
+    /// The **Scan Exclusions** of each store that has some, by its [`store_name`].
+    pub exclusions: HashMap<String, Vec<String>>,
+}
+
+impl TelemetryLeftOut {
+    /// The **Scan Exclusions** of the store of `store_kind` that belongs to `owner_id`.
+    pub(super) fn exclusions_of(&self, store_kind: &str, owner_id: &str) -> &[String] {
+        self.exclusions
+            .get(&store_name(store_kind, owner_id))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What a scan knows a store by: its kind and its owner, whose id is in lower case (`storeKey`).
+pub(super) fn store_name(store_kind: &str, owner_id: &str) -> String {
+    format!("{store_kind}|{}", owner_id.to_lowercase())
+}
 
 pub(super) fn is_owner_not_scanned(
     not_scanned: &TelemetryOwnersNotScanned,
@@ -127,51 +151,61 @@ pub async fn is_project_telemetry_scannable(
     Ok(found.is_some())
 }
 
-/// Returns owners whose telemetry store of a kind has `isContentScanEnabled IS NOT TRUE`
-/// (`getTelemetryOwnersNotScanned`). Returns `Err` if unreadable or if `>= 50,000` rows.
-pub async fn telemetry_owners_not_scanned(
+/// What the settings of a project's telemetry stores leave out of its scans: the stores whose
+/// scanning is off (`getTelemetryOwnersNotScanned`), and what the **Scan Exclusions** of the others
+/// name. An error when that cannot be read whole: then nothing may be scanned.
+pub async fn telemetry_left_out(
     pool: &PgPool,
     project_id: Uuid,
-) -> Result<TelemetryOwnersNotScanned, String> {
+) -> Result<TelemetryLeftOut, String> {
+    type LeftOutRow = (Option<String>, Option<String>, bool, Option<Value>);
     let kinds: Vec<String> = TELEMETRY_KINDS.iter().map(|k| (*k).to_string()).collect();
-    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT ds."storeKey", ds."kind"
+    let rows: Vec<LeftOutRow> = sqlx::query_as(
+        r#"SELECT ds."storeKey", ds."kind", (ds."isContentScanEnabled" = true) IS NOT TRUE,
+                  ds."scanExclusions"
            FROM "DataStore" ds
            WHERE ds."projectId" = $1
              AND ds."deletedAt" IS NULL
              AND ds."kind" = ANY($2::text[])
-             AND (ds."isContentScanEnabled" = true) IS NOT TRUE
+             AND ((ds."isContentScanEnabled" = true) IS NOT TRUE
+                  OR ds."scanExclusions" <> '[]'::jsonb)
            LIMIT $3"#,
     )
     .bind(project_id)
     .bind(&kinds)
-    .bind(MAX_TELEMETRY_STORES_NOT_SCANNED)
+    .bind(MAX_TELEMETRY_STORES_LEFT_OUT)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    if (rows.len() as i64) >= MAX_TELEMETRY_STORES_NOT_SCANNED {
+    if (rows.len() as i64) >= MAX_TELEMETRY_STORES_LEFT_OUT {
         return Err(format!(
-            "The project has {MAX_TELEMETRY_STORES_NOT_SCANNED} or more telemetry stores whose content scanning is off, so the scan cannot tell which services to leave out."
+            "The project has {MAX_TELEMETRY_STORES_LEFT_OUT} or more telemetry stores whose content scanning is off or that exclude something from it, so the scan cannot tell what to leave out."
         ));
     }
 
-    let mut not_scanned: TelemetryOwnersNotScanned = HashMap::new();
-    for (store_key, store_kind) in rows {
+    let mut left_out = TelemetryLeftOut::default();
+    for (store_key, store_kind, is_off, exclusions) in rows {
         let (Some(store_key), Some(store_kind)) = (store_key, store_kind) else {
             continue;
         };
-        if !TELEMETRY_KINDS.contains(&store_kind.as_str()) {
+        let Some(owner_id) = telemetry_store_key_owner(&store_key) else {
             continue;
-        }
-        if let Some(owner_id) = telemetry_store_key_owner(&store_key) {
-            not_scanned
+        };
+        if is_off {
+            left_out
+                .not_scanned
                 .entry(store_kind)
                 .or_default()
                 .insert(owner_id.to_lowercase());
+        } else {
+            left_out.exclusions.insert(
+                store_name(&store_kind, owner_id),
+                read_string_list(exclusions.as_ref()),
+            );
         }
     }
-    Ok(not_scanned)
+    Ok(left_out)
 }
 
 /// Reads each service's saved metric rotation cursor (`DataSecurityRunner.readMetricCursors`).
@@ -234,6 +268,8 @@ pub(super) struct StoreSample {
     pub(super) owner_id: String,
     pub(super) kind: &'static str,
     pub(super) is_rum_application: bool,
+    /// The places that the store's settings leave out.
+    pub(super) exclusions: Vec<String>,
     pub(super) collector: FieldCollector,
     pub(super) location_kinds: HashMap<String, DataStoreLocationKind>,
     pub(super) value_counts: HashMap<String, usize>,
@@ -266,6 +302,7 @@ impl StoreSample {
             owner_id,
             kind,
             is_rum_application,
+            exclusions: Vec::new(),
             collector: FieldCollector::new(FieldCollectorLimits {
                 max_fields: TELEMETRY_SCAN_MAX_LOCATIONS_PER_STORE,
                 max_values_per_field: max_values_per_location,
@@ -292,6 +329,11 @@ impl StoreSample {
         }
     }
 
+    /// What the scan knows the store by.
+    pub(super) fn name(&self) -> String {
+        store_name(self.kind, &self.owner_id)
+    }
+
     pub(super) fn warn(&mut self, warning: &str) {
         if !self.warnings.iter().any(|written| written == warning) {
             self.warnings.push(warning.to_string());
@@ -316,6 +358,10 @@ impl StoreSample {
             return;
         }
         if !self.location_kinds.contains_key(location) {
+            // Not one of the places that a scan keeps apart either.
+            if is_excluded_location(location, &self.exclusions) {
+                return;
+            }
             if self.location_kinds.len() >= TELEMETRY_SCAN_MAX_LOCATIONS_PER_STORE {
                 self.too_many_locations = true;
                 return;
@@ -359,7 +405,7 @@ pub(super) struct ScanState<'a> {
     pub(super) bytes_left: u64,
     pub(super) stores: Vec<(String, StoreSample)>,
     pub(super) store_index: HashMap<String, usize>,
-    pub(super) owners_not_scanned: &'a TelemetryOwnersNotScanned,
+    pub(super) left_out: &'a TelemetryLeftOut,
     pub(super) metric_names_as_keys: HashMap<String, bool>,
     pub(super) metric_cursors: &'a HashMap<String, u64>,
     pub(super) listed_with: HashMap<TelemetrySampleSource, Vec<TelemetrySampleSource>>,
@@ -373,17 +419,21 @@ impl<'a> ScanState<'a> {
         source: SourceDefinition,
         owner_id: &str,
     ) -> &mut StoreSample {
-        let key = format!("{}|{}", source.store_kind, owner_id.to_lowercase());
+        let key = store_name(source.store_kind, owner_id);
         if let Some(&idx) = self.store_index.get(&key) {
             return &mut self.stores[idx].1;
         }
-        let sample = StoreSample::new(
+        let mut sample = StoreSample::new(
             owner_id.to_string(),
             source.store_kind,
             source.owner != SampleOwner::Service,
             self.per_owner_limit,
             source.source == TelemetrySampleSource::Metrics,
         );
+        sample.exclusions = self
+            .left_out
+            .exclusions_of(source.store_kind, owner_id)
+            .to_vec();
         let idx = self.stores.len();
         self.stores.push((key.clone(), sample));
         self.store_index.insert(key, idx);
@@ -506,7 +556,7 @@ pub(super) async fn list_owners_for_source(
             .map(|&s| {
                 (
                     s,
-                    excluded_owners_for(s.definition(), state.owners_not_scanned, restricted),
+                    excluded_owners_for(s.definition(), &state.left_out.not_scanned, restricted),
                 )
             })
             .collect();
@@ -540,7 +590,7 @@ pub(super) async fn list_owners_for_source(
         }
     }
 
-    let excluded = excluded_owners_for(source, state.owners_not_scanned, restricted);
+    let excluded = excluded_owners_for(source, &state.left_out.not_scanned, restricted);
     let newest = source.reads_keys_first.then_some(state.per_owner_limit);
     let stmt = build_telemetry_owners_statement(
         state.window,
@@ -588,7 +638,7 @@ pub(super) async fn sample_source(
             continue;
         }
         let lower = owner_id.to_lowercase();
-        if is_owner_not_scanned(state.owners_not_scanned, source.store_kind, &lower) {
+        if is_owner_not_scanned(&state.left_out.not_scanned, source.store_kind, &lower) {
             continue;
         }
         let records = read_count(row.get("records"));
@@ -631,7 +681,10 @@ pub(super) async fn sample_source(
         }
     }
 
-    let caps = TelemetrySampleCaps::for_source(source.source, None);
+    let caps = TelemetrySampleCaps::for_source(
+        source.source,
+        Some(state.setup.limits.max_bytes_per_object),
+    );
     let stmt = build_telemetry_sample_statement(
         state.window,
         source.source,
@@ -759,7 +812,7 @@ pub(super) async fn sample_metrics(
     source: SourceDefinition,
     state: &mut ScanState<'_>,
 ) {
-    let excluded = excluded_owners_for(source, state.owners_not_scanned, &HashSet::new());
+    let excluded = excluded_owners_for(source, &state.left_out.not_scanned, &HashSet::new());
     let owners_stmt = build_telemetry_owners_statement(
         state.window,
         TelemetrySampleSource::Metrics,
@@ -794,7 +847,7 @@ pub(super) async fn sample_metrics(
             continue;
         }
         let lower = owner_id.to_lowercase();
-        if is_owner_not_scanned(state.owners_not_scanned, source.store_kind, &lower) {
+        if is_owner_not_scanned(&state.left_out.not_scanned, source.store_kind, &lower) {
             continue;
         }
         let records = read_count(row.get("records"));
@@ -857,7 +910,10 @@ pub(super) async fn sample_metrics(
         )
         .collect();
 
-    let caps = TelemetrySampleCaps::for_source(TelemetrySampleSource::Metrics, None);
+    let caps = TelemetrySampleCaps::for_source(
+        TelemetrySampleSource::Metrics,
+        Some(state.setup.limits.max_bytes_per_object),
+    );
     let per_metric = TELEMETRY_SCAN_MAX_SERIES_PER_METRIC.min(state.per_owner_limit.max(1));
     let mut read_by_owner: HashMap<String, u64> = HashMap::new();
     let mut metrics_by_owner: HashMap<String, usize> = HashMap::new();
@@ -974,7 +1030,7 @@ pub(super) fn ingest_metric_rows(
             continue;
         }
         let lower = owner_id.to_lowercase();
-        if is_owner_not_scanned(state.owners_not_scanned, source.store_kind, &lower) {
+        if is_owner_not_scanned(&state.left_out.not_scanned, source.store_kind, &lower) {
             continue;
         }
         let mut record_ref = read_sample_record(row);

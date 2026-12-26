@@ -245,7 +245,8 @@ pub async fn read_scrub_place_values(
         return None;
     }
     let plan = plan_occurrence_read(Some(finding.kind), Some(finding.location))?;
-    let caps = TelemetrySampleCaps::for_source(plan.source, None);
+    let caps =
+        TelemetrySampleCaps::for_source(plan.source, Some(setup.limits.max_bytes_per_object));
     let mut cache = ProofRowCache::default();
     let loaded = load_proof_rows(
         &ProofRowLoadRequest {

@@ -2,9 +2,8 @@
 //! knows.
 
 use super::*;
-use crate::data_security::content_scan::setup::ScanSetup;
 use crate::data_security::telemetry::scanner::sampling::{
-    excluded_owners_for, sample_metrics, sample_source, ScanState,
+    excluded_owners_for, sample_metrics, sample_source, store_name, ScanState,
 };
 use axum::http::StatusCode;
 use axum::Router;
@@ -13,8 +12,6 @@ use ou_testkit::ScanWarnings;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use tokio::net::TcpListener;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const FIRST: &str = "00000000-0000-4000-8000-000000000001";
 const SECOND: &str = "00000000-0000-4000-8000-000000000002";
@@ -90,7 +87,7 @@ fn metric(owner_id: &str, name: &str, newest_minute_points: u64) -> Value {
 /// A scan's own part of its state.
 struct Scan {
     setup: ScanSetup,
-    not_scanned: TelemetryOwnersNotScanned,
+    left_out: TelemetryLeftOut,
     cursors: HashMap<String, u64>,
 }
 
@@ -98,7 +95,7 @@ impl Scan {
     fn new() -> Self {
         Self {
             setup: synthetic_test_scan_setup(None),
-            not_scanned: HashMap::new(),
+            left_out: TelemetryLeftOut::default(),
             // Where the last scan stopped in the metrics of the first service.
             cursors: HashMap::from([(FIRST.to_string(), 7)]),
         }
@@ -118,7 +115,7 @@ impl Scan {
             bytes_left,
             stores: Vec::new(),
             store_index: HashMap::new(),
-            owners_not_scanned: &self.not_scanned,
+            left_out: &self.left_out,
             metric_names_as_keys: HashMap::new(),
             metric_cursors: &self.cursors,
             listed_with: HashMap::new(),
@@ -143,7 +140,7 @@ async fn said(state: ScanState<'_>) -> TestResult<Said> {
     let mut said = Said::new();
     for (_, sample) in state.stores {
         let owner = sample.owner_id.clone();
-        let result = finalize_sample(sample, state.setup, &[]).await;
+        let result = finished(sample, state.setup).await;
         said.insert(owner, (keys(&result.warnings)?, result.is_complete));
     }
     Ok(said)
@@ -249,10 +246,65 @@ async fn a_service_with_restricted_conversations_says_so_and_is_never_read() -> 
 
     // Its other spans are not listed at all.
     let excluded = |source: TelemetrySampleSource| {
-        excluded_owners_for(source.definition(), &scan.not_scanned, &restricted)
+        excluded_owners_for(source.definition(), &scan.left_out.not_scanned, &restricted)
     };
     assert_eq!(excluded(TelemetrySampleSource::Traces), [FIRST]);
     assert!(excluded(TelemetrySampleSource::AiConversations).is_empty());
+    Ok(())
+}
+
+/// The Scan Exclusions of a store are its own, and the project's limit is one for every value.
+#[tokio::test]
+async fn a_scan_reads_only_what_the_settings_let_it() -> TestResult {
+    let clickhouse = clickhouse(|sql| {
+        let long = "x".repeat(3_000);
+        let log = |owner_id| {
+            json!({
+                "ownerId": owner_id,
+                "readBody": long,
+                "readAttributes": [["user.email", "ada@example.com"], ["note", long]],
+            })
+        };
+        Some(if lists_owners(sql) {
+            vec![listed("", FIRST), listed("", SECOND)]
+        } else {
+            vec![log(FIRST), log(SECOND)]
+        })
+    })
+    .await?;
+    let mut scan = Scan::new();
+    scan.setup.limits.max_bytes_per_object = 1_024;
+    scan.left_out.exclusions.insert(
+        store_name(kind::TELEMETRY_LOGS, FIRST),
+        vec!["body".to_string(), "user.email".to_string()],
+    );
+    let mut state = scan.state(1_000_000);
+    sample_source(
+        &clickhouse,
+        TelemetrySampleSource::Logs.definition(),
+        &mut state,
+        &HashSet::new(),
+    )
+    .await;
+    let read: Vec<(Vec<&str>, u64)> = state
+        .stores
+        .iter()
+        .map(|(_, sample)| {
+            let mut places: Vec<&str> = sample.location_kinds.keys().map(String::as_str).collect();
+            places.sort_unstable();
+            (places, sample.bytes_read)
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (vec!["attributes.note"], 1_024),
+            (
+                vec!["attributes.note", "attributes.user.email", "body"],
+                1_024 + 15 + 1_024
+            ),
+        ],
+    );
     Ok(())
 }
 
@@ -299,7 +351,7 @@ async fn a_store_with_too_many_attributes_says_how_many_were_read() -> TestResul
             None,
         );
     }
-    let result = finalize_sample(sample, &synthetic_test_scan_setup(None), &[]).await;
+    let result = finished(sample, &synthetic_test_scan_setup(None)).await;
     assert_eq!(keys(&result.warnings)?, ["telemetryTooManyAttributes"]);
     assert!(result.warnings[0].starts_with("More than 500 "));
     Ok(())
@@ -469,7 +521,7 @@ async fn a_deleted_service_or_application_is_said_to_be_gone() -> TestResult {
             until - Duration::hours(1),
             until,
             &synthetic_test_scan_setup(None),
-            &HashMap::new(),
+            &TelemetryLeftOut::default(),
             &HashMap::new(),
         )
         .await;
