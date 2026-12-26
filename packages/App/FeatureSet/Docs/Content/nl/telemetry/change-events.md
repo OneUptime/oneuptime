@@ -39,7 +39,7 @@ Hiervoor hoef je niets te sturen. OneUptime legt ze vast op basis van de telemet
 | Een GitHub-deploy of -release | Een repository die via de GitHub App is gekoppeld, meldt dat een deployment is gelukt, mislukt of gedeactiveerd, of dat een release is gepubliceerd | `github` |
 
 - **De eerste versie die een service rapporteert, is zijn uitgangspunt, geen deploy.** Een service die al maanden draait, wordt niet gedeployd op het moment dat OneUptime zijn telemetrie begint te ontvangen.
-- **Een rollback naar een versie die in de afgelopen 30 dagen is gezien, wordt niet vastgelegd,** omdat die versie niet nieuw is. Een rollback die OneUptime AI uitvoert, wordt als fix vastgelegd.
+- **Teruggaan naar een versie of ReplicaSet die in de afgelopen 30 dagen is gezien, wordt als rollback vastgelegd,** zodra de nieuwere 5 minuten niets heeft gestuurd terwijl de eerdere zich meldt. Een rollback die OneUptime AI uitvoert, wordt als fix vastgelegd.
 - **Boven 6 nieuwe versies of ReplicaSets per uur wordt er niets meer vastgelegd tot het uur voorbij is.** Een "versie" die met elke pod verandert, zoals een build-tijdstempel, zou anders voor elke pod een deploy vastleggen.
 
 Een deploy wordt alleen vastgelegd voor een service die `service.version` rapporteert. Stel die in, samen met de omgeving en de commit, in de resource-attributen van je OpenTelemetry-SDK of -collector:

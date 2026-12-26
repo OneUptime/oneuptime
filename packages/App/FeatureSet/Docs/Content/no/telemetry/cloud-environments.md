@@ -126,7 +126,7 @@ Siden til en app har en **Oversikt** med forespørslene, feilene, latensen, inst
 
 Et tall appen aldri har sendt, vises ikke som 0. Flisene for forespørsler, feilrate og latens for en app som ikke har sendt spor, viser **Ingen spor mottatt**, og flisen **Instanser** for en app som kjører og der telemetrien ikke nevner noen instans, viser **Ikke rapportert**. Til appen sender spor, logger, en instans og en versjon, åpner dens **Oversikt** med en **Oppsettsjekk**: en rad for hver type telemetri, **Mottatt**, **Ikke mottatt** eller **Må settes opp**, og hva som må legges til.
 
-En app som ikke sender noe på 30 dager, fjernes sammen med revisjonene sine, og det samme gjør en revisjon som ingen instans rapporterer på 30 dager, med mindre appen fortsatt kjører den. På en selvdriftet OneUptime setter `CLOUD_APP_RETENTION_DAYS` de 30.
+En app som ikke sender noe på 30 dager, fjernes sammen med revisjonene sine, og det samme gjør en revisjon som ingen instans rapporterer på 30 dager, med mindre appen fortsatt kjører den. Dagene telles tilbake fra miljøets siste telemetri, så et miljø som er blitt stille, beholder appene sine. På en selvdriftet OneUptime setter `CLOUD_APP_RETENTION_DAYS` de 30.
 
 ## Det som ikke er et skymiljø
 
