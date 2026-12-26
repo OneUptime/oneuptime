@@ -14,7 +14,8 @@
 //!    DatabaseServer, CloudResource, or Data Observability DataStore): silences creation when
 //!    every resource named by the monitor's configuration is under an ongoing maintenance window.
 //!    Status timelines still update normally (except OpenStack per-series monitors whose every
-//!    breaching series is under maintenance) and open records still auto-resolve.
+//!    breaching series is under maintenance) and open records still auto-resolve. The monitors of
+//!    reconciliations and data products have rules of their own (`compared_data.rs`).
 //!
 //! Cached per-project for 60 seconds keyed by the shared Valkey generation namespace
 //! `"monitor-maintenance-suppression-generation"` bumped by
@@ -39,6 +40,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod compared_data;
+
+use compared_data::ComparedData;
 
 /// Shared cache generation namespace matching `MonitorMaintenanceSuppression.CACHE_NAMESPACE`
 /// and `ou-workers/src/executors/scheduled_maintenance.rs`.
@@ -186,6 +191,8 @@ pub struct MonitorMaintenanceSuppressionResult {
     pub suppressing_database_server_ids: Vec<String>,
     pub suppressing_cloud_resource_ids: Vec<String>,
     pub suppressing_data_store_ids: Vec<String>,
+    /// Whether that maintenance is over, and what the monitor found was measured during it.
+    pub is_over: bool,
 }
 
 impl MonitorMaintenanceSuppressionResult {
@@ -228,8 +235,13 @@ impl MonitorMaintenanceSuppressionResult {
             }
         }
         let total = self.suppressing_cloud_resource_ids.len() + database_ids.len();
+        let resources = parts.join(" and ");
+        if self.is_over {
+            let verb = if total == 1 { "was" } else { "were" };
+            return format!("what it found was measured while {resources} {verb}");
+        }
         let verb = if total == 1 { "is" } else { "are" };
-        format!("{} this monitor watches {verb}", parts.join(" and "))
+        format!("{resources} this monitor watches {verb}")
     }
 }
 
@@ -762,14 +774,22 @@ impl MaintenanceSuppressionCache {
         let data_filters = collect_metric_filter_attributes(monitor_steps);
         let watches_data = data_filters.contains_key(DATA_STORE_ID_ATTR)
             || data_filters.contains_key(DATA_CHECK_ID_ATTR);
+        let compared = ComparedData::of(monitor_type_str, monitor_steps);
 
-        if !has_series && !names_held_kind && !watches_data {
+        if !has_series && !names_held_kind && !watches_data && compared.is_none() {
             return Ok(result);
         }
 
         let maintained = self
             .get_resources_under_ongoing_maintenance(pool, project_id)
             .await?;
+        if let Some(compared) = compared {
+            if let Some(quiet) = compared.kept_quiet(pool, project_id, &maintained).await? {
+                result.suppressing_data_store_ids = quiet.data_store_ids;
+                result.is_over = quiet.is_over;
+            }
+            return Ok(result);
+        }
         if !maintained.has_any() {
             return Ok(result);
         }
@@ -1005,31 +1025,7 @@ pub async fn load_resources_under_ongoing_maintenance(
 ) -> Result<MaintainedResourceKeys, sqlx::Error> {
     let mut maintained = MaintainedResourceKeys::default();
 
-    let state_rows = sqlx::query(
-        r#"SELECT "_id", "order", "isOngoingState", "isEndedState", "isResolvedState"
-           FROM "ScheduledMaintenanceState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC
-           LIMIT $2"#,
-    )
-    .bind(project_id)
-    .bind(LIMIT_PER_PROJECT)
-    .fetch_all(pool)
-    .await?;
-
-    let parsed_states: Vec<MaintenanceStateRow> = state_rows
-        .into_iter()
-        .filter_map(|row| {
-            Some(MaintenanceStateRow {
-                id: row.try_get("_id").ok()?,
-                order: i64::from(row.try_get::<i16, _>("order").ok().unwrap_or(0)),
-                is_ongoing: row.try_get("isOngoingState").ok().unwrap_or(false),
-                is_ended: row.try_get("isEndedState").ok().unwrap_or(false),
-                is_resolved: row.try_get("isResolvedState").ok().unwrap_or(false),
-            })
-        })
-        .collect();
-    let in_progress_ids = in_progress_state_ids(&parsed_states);
+    let in_progress_ids = read_in_progress_states(pool, project_id).await?;
     if in_progress_ids.is_empty() {
         return Ok(maintained);
     }
@@ -1094,6 +1090,38 @@ pub async fn load_resources_under_ongoing_maintenance(
     }
 
     Ok(maintained)
+}
+
+/// The states of the project's events in which their maintenance is in progress.
+async fn read_in_progress_states(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let state_rows = sqlx::query(
+        r#"SELECT "_id", "order", "isOngoingState", "isEndedState", "isResolvedState"
+           FROM "ScheduledMaintenanceState"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC
+           LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(LIMIT_PER_PROJECT)
+    .fetch_all(pool)
+    .await?;
+
+    let parsed_states: Vec<MaintenanceStateRow> = state_rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(MaintenanceStateRow {
+                id: row.try_get("_id").ok()?,
+                order: i64::from(row.try_get::<i16, _>("order").ok().unwrap_or(0)),
+                is_ongoing: row.try_get("isOngoingState").ok().unwrap_or(false),
+                is_ended: row.try_get("isEndedState").ok().unwrap_or(false),
+                is_resolved: row.try_get("isResolvedState").ok().unwrap_or(false),
+            })
+        })
+        .collect();
+    Ok(in_progress_state_ids(&parsed_states))
 }
 
 async fn populate_maintained_resource_joins(
