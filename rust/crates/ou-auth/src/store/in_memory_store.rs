@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
+use crate::pg_store::READER_PASSWORD_CHANGED;
 
 #[async_trait]
 impl IdentityStore for InMemoryIdentityStore {
@@ -1403,6 +1404,74 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(user)
     }
 
+    async fn keep_private_user_link(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        link: PrivateUserLink,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let mut inner = self.inner.write();
+        let user = inner.private_users.get_mut(user_id);
+        let Some(user) = user.filter(|user| user.kind == kind) else {
+            return Ok(None);
+        };
+        let token = Some(token_hash.to_string());
+        match link {
+            PrivateUserLink::ResetPassword => {
+                user.reset_password_token = token;
+                user.reset_password_expires_at = Some(expires_at);
+            }
+            PrivateUserLink::SignIn if kind == PrivateResourceKind::StatusPage => {
+                user.magic_link_token = token;
+                user.magic_link_expires_at = Some(expires_at);
+            }
+            PrivateUserLink::SignIn => return Ok(None),
+        }
+        Ok(Some(user.clone()))
+    }
+
+    async fn reset_private_user_password(
+        &self,
+        read: &PrivateUserRecord,
+        hash: &str,
+        salt: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let mut guard = self.inner.write();
+        let inner = &mut *guard;
+        if inner.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
+        }
+        let user = inner.private_users.get_mut(&read.id).filter(|user| {
+            user.kind == read.kind
+                && user.reset_password_token.is_some()
+                && user.reset_password_token == read.reset_password_token
+        });
+        let Some(user) = user else {
+            return Ok(None);
+        };
+        user.password_hash = hash.to_string();
+        user.password_salt = Some(salt.to_string());
+        user.reset_password_token = None;
+        user.reset_password_expires_at = None;
+        user.magic_link_token = None;
+        user.magic_link_expires_at = None;
+        let theirs = inner.private_sessions.values_mut().filter(|session| {
+            session.kind == read.kind && session.user_id == read.id && !session.is_revoked
+        });
+        for session in theirs {
+            session.is_revoked = true;
+            let reason = READER_PASSWORD_CHANGED.to_string();
+            inner
+                .private_session_end_reasons
+                .insert(session.id.clone(), reason);
+        }
+        Ok(Some(user.clone()))
+    }
+
     async fn upgrade_private_user_password_hash(
         &self,
         kind: PrivateResourceKind,
@@ -1568,29 +1637,6 @@ impl IdentityStore for InMemoryIdentityStore {
                 .insert(session_id.to_string(), reason.to_string());
         }
         Ok(())
-    }
-
-    async fn revoke_all_private_sessions(
-        &self,
-        kind: PrivateResourceKind,
-        private_user_id: &str,
-        reason: &str,
-    ) -> Result<usize, AuthError> {
-        let mut inner = self.inner.write();
-        let mut revoked_ids = Vec::new();
-        for session in inner.private_sessions.values_mut() {
-            if session.kind == kind && session.user_id == private_user_id && !session.is_revoked {
-                session.is_revoked = true;
-                revoked_ids.push(session.id.clone());
-            }
-        }
-        let count = revoked_ids.len();
-        for id in revoked_ids {
-            inner
-                .private_session_end_reasons
-                .insert(id, reason.to_string());
-        }
-        Ok(count)
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
