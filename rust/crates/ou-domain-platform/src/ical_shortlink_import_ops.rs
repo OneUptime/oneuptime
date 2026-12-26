@@ -670,6 +670,7 @@ pub(super) fn tool_import_settings(
         subscription_plans: state.config.subscription_plans.clone(),
         free_plan_active_monitor_limit: state.config.free_plan_active_monitor_limit,
         blocks_private_addresses: state.config.blocks_private_addresses,
+        pays_as_it_goes: state.watched_table_billing.pays_as_it_goes.clone(),
     }
 }
 

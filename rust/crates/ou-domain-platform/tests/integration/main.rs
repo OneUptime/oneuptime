@@ -161,6 +161,7 @@ mod threat_intel_let_go;
 mod threat_intel_matches;
 mod threat_intel_stamps;
 mod tool_import_one_rotation_pg;
+mod tool_import_payment_method_pg;
 mod tool_import_policy_announcement_pg;
 mod tool_import_status_page_pg;
 mod tool_import_unfinished_pg;

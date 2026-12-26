@@ -874,6 +874,31 @@ async fn read_monitor_room(
     }))
 }
 
+/// Why the project may make no monitor that is checked: such a monitor is
+/// charged for as it is used, and the project has no way to pay. Asked as the
+/// monitor's own create asks, so a payment method added a moment ago counts.
+/// When it cannot be read nothing is refused here: every monitor the import
+/// makes is still held to its own create.
+async fn read_checked_monitor_refusal(
+    settings: &RunSettings,
+    project: Uuid,
+) -> Option<ToolImportNote> {
+    if !settings.billing_enabled {
+        return None;
+    }
+    let pays = settings.pays_as_it_goes.as_ref()?;
+    match pays.can_use_pay_as_you_go_now(project).await {
+        Ok(true) => None,
+        Ok(false) => Some(note(NoteCode::MonitorNeedsPaymentMethod)),
+        Err(error) => {
+            tracing::error!(
+                "Import: could not read whether project {project} has a way to pay: {error}"
+            );
+            None
+        }
+    }
+}
+
 /// `readAccess`: what `props` may create of what `source` brings over, the
 /// teams people may be invited to, and the plan's limits.
 pub async fn read_access(
@@ -914,6 +939,9 @@ pub async fn read_access(
     if kinds.contains(&Kind::Monitor) {
         if let Some(room) = read_monitor_room(pool, settings, project, props).await? {
             access.plan_room_by_kind.insert(Kind::Monitor, room);
+        }
+        if !props.is_root {
+            access.checked_monitor_refusal = read_checked_monitor_refusal(settings, project).await;
         }
     }
     access.invite_refusal = create_refusal(rbac, "TeamMember", project_id, props).or_else(|| {

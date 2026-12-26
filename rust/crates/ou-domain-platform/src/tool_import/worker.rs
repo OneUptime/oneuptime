@@ -4,19 +4,23 @@
 
 use super::catalog::definition;
 use super::http::{CatalogTransport, RealPacer};
-use super::runs::{execute_run, run_id_of, sweep, ExecuteDeps, ExecuteOutcome, RunSettings};
+use super::runs::{
+    execute_run, run_id_of, sweep, ExecuteDeps, ExecuteOutcome, RunSettings, RUN_TOOL_IMPORT_JOB,
+};
 use super::types::ToolImportSource;
+use crate::data_observability::watched_tables::PaysAsItGoes;
 use crate::state::{
     blocks_private_addresses_from_env, free_plan_active_monitor_limit_from_env,
     subscription_plans_from_env,
 };
 use async_trait::async_trait;
-use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
 use std::sync::Arc;
 
-/// The settings a worker's runs read, from the server's environment.
+/// The settings a worker's runs read, from the server's environment; how a
+/// project's way to pay is read comes with the job ([`register_run_job`]).
 pub fn run_settings(deps: &ExecutorDeps) -> RunSettings {
     RunSettings {
         encryption_secret: deps.service.encryption_secret().to_string(),
@@ -28,6 +32,7 @@ pub fn run_settings(deps: &ExecutorDeps) -> RunSettings {
             &deps.env,
             deps.billing_enabled,
         ),
+        pays_as_it_goes: None,
     }
 }
 
@@ -60,13 +65,32 @@ pub fn execute_deps(deps: &ExecutorDeps) -> ExecuteDeps {
 #[derive(Debug)]
 pub struct RunToolImportExecutor {
     deps: ExecutorDeps,
+    pays_as_it_goes: Option<Arc<dyn PaysAsItGoes>>,
 }
 
 impl RunToolImportExecutor {
-    /// The executor over `deps`.
-    pub fn new(deps: ExecutorDeps) -> Self {
-        Self { deps }
+    /// The executor over `deps`, which reads a project's way to pay from
+    /// `pays_as_it_goes`; none where billing is off.
+    pub fn new(deps: ExecutorDeps, pays_as_it_goes: Option<Arc<dyn PaysAsItGoes>>) -> Self {
+        Self {
+            deps,
+            pays_as_it_goes,
+        }
     }
+}
+
+/// Runs imports with a project's way to pay read from `pays_as_it_goes`, as
+/// their previews read it: what a server composes once it knows how that is
+/// read, in place of the job [`crate::register_executors`] registers.
+pub fn register_run_job(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    pays_as_it_goes: Option<Arc<dyn PaysAsItGoes>>,
+) {
+    registry.register_job(
+        RUN_TOOL_IMPORT_JOB,
+        Arc::new(RunToolImportExecutor::new(deps.clone(), pays_as_it_goes)),
+    );
 }
 
 #[async_trait]
@@ -81,7 +105,9 @@ impl DomainJobExecutor for RunToolImportExecutor {
                 "The job names no import run.".to_string(),
             ));
         };
-        let outcome = execute_run(&execute_deps(&self.deps), &run_id)
+        let mut run_deps = execute_deps(&self.deps);
+        run_deps.settings.pays_as_it_goes = self.pays_as_it_goes.clone();
+        let outcome = execute_run(&run_deps, &run_id)
             .await
             .map_err(|error| HandlerError::Failed(error.to_string()))?;
         let summary = match outcome {
@@ -162,7 +188,7 @@ mod tests {
         assert!(!catalog_hosts().is_empty());
 
         let spec = &core_job_catalog()[0];
-        let run_exec = RunToolImportExecutor::new(deps.clone());
+        let run_exec = RunToolImportExecutor::new(deps.clone(), None);
 
         // Missing runId fails with exact message.
         let empty_ctx = WorkerJobContext::new(
