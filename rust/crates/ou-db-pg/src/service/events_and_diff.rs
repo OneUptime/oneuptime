@@ -721,7 +721,8 @@ impl PgService {
 /// itself (root) or a master admin, names its project only by the tenant column, which the
 /// request's project stamps. TypeORM stores a relation over a column it joins on in place of the
 /// column, so the tenant relation (`project: {"_id": ...}`) is refused when it names another
-/// project, and otherwise taken out of the write, on a create and on an update alike.
+/// project, and otherwise taken out of the write, on a create and on an update alike. Words that
+/// are no id name no project: the API reference's examples send `project: "Example project"`.
 pub(super) fn enforce_tenant_relation_matches_scalar(
     table: &PgTableDescriptor,
     data: &mut Map<String, Value>,
@@ -741,7 +742,9 @@ pub(super) fn enforce_tenant_relation_matches_scalar(
     let Some((relation, sent, tenant_id)) = held else {
         return Ok(());
     };
-    if relation_id::read(sent).is_some_and(|id| id != tenant_id) {
+    if relation_id::read(sent)
+        .is_some_and(|id| id != tenant_id && Uuid::try_parse(id.trim()).is_ok())
+    {
         return Err(DbError::BadData(format!(
             "The {} relation does not belong to this project.",
             relation.property_name

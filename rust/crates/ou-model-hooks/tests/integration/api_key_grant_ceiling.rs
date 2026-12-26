@@ -628,20 +628,22 @@ async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
         "API Key Permission with the same permission already exists.",
     );
     // The project written is the request's, whatever the body says.
-    let written: String = sqlx::query_scalar(
-        r#"SELECT "projectId"::text FROM "ApiKeyPermission" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(first.id())
-    .fetch_one(&world.pool)
-    .await?;
-    assert_eq!(written, world.project);
     let elsewhere = give(
         world,
         &owner,
         json!({"permission": "ReadAlert", "apiKeyId": key, "projectId": world.other_project}),
     )
     .await?;
-    assert_ne!(elsewhere.status, StatusCode::OK, "{}", elsewhere.body);
+    assert_eq!(elsewhere.status, StatusCode::OK, "{}", elsewhere.body);
+    for grant in [&first, &elsewhere] {
+        let written: String = sqlx::query_scalar(
+            r#"SELECT "projectId"::text FROM "ApiKeyPermission" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(grant.id())
+        .fetch_one(&world.pool)
+        .await?;
+        assert_eq!(written, world.project);
+    }
     Ok(())
 }
 
