@@ -24,15 +24,19 @@ const ASKED_IN_TEAMS: &str = "Which project is this for?\n\nThis Microsoft 365 o
 
 /// An AI with one answer to everything.
 #[derive(Debug, Clone, Default)]
-struct Oracle(Arc<Mutex<Vec<ChatAiRequest>>>);
+pub(crate) struct Oracle(Arc<Mutex<Vec<ChatAiRequest>>>);
 
 impl Oracle {
+    /// What it was asked.
+    pub(crate) fn requests(&self) -> Vec<ChatAiRequest> {
+        self.0.lock().clone()
+    }
+
     /// The questions it was asked, each with its project.
     fn asked(&self) -> Vec<(Uuid, String)> {
-        let asked = self.0.lock();
-        let asked = asked.iter();
+        let asked = self.requests().into_iter();
         asked
-            .map(|asked| (asked.project_id, asked.question.clone()))
+            .map(|asked| (asked.project_id, asked.question))
             .collect()
     }
 }

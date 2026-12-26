@@ -473,7 +473,7 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.text().contains(CHAT_AI_NOT_AVAILABLE));
 
-    // Events: unhandled event type + unconnected app_mention without chat_ai
+    // Events: unhandled event type + app_mention without chat_ai, answered behind the request
     let r = signed_slack(
         &app_no_ai,
         "/api/slack/events",
@@ -499,13 +499,16 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    assert!(slack_calls
-        .lock()
-        .iter()
-        .any(|(m, body)| m == "chat.postMessage"
-            && body["text"]
-                .as_str()
-                .is_some_and(|t| t.contains("connect your Slack account"))));
+    let told = |words: &str| {
+        let calls = slack_calls.lock();
+        calls.iter().any(|(m, body)| {
+            m == "chat.postEphemeral"
+                && body["user"] == "U_STRANGER"
+                && body["text"].as_str().is_some_and(|t| t.contains(words))
+        })
+    };
+    until(|| told(CHAT_AI_NOT_AVAILABLE)).await;
+    assert!(told(CHAT_AI_NOT_AVAILABLE));
 
     // Reaction added on Alert channel: 1) creates AlertInternalNote, 2) duplicate skips via note_exists, 3) empty text skips
     history_mode.store(1, Ordering::SeqCst);
@@ -729,7 +732,7 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
     .await?;
     assert_eq!(r.status, StatusCode::OK);
 
-    // Events with chat_ai: unconnected app_mention (refusal posted to thread), DM history fail, thread replies fail
+    // Events with chat_ai: unconnected app_mention (asked alone to connect), DM history fail, thread replies fail
     let event_payloads = [
         json!({
             "type": "event_callback",
@@ -773,6 +776,9 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
     }
     assert!(ai_calls.lock().iter().any(|q| q.contains("dm status?")));
     assert!(ai_calls.lock().iter().any(|q| q.contains("thread status?")));
+    let prompt = "Connect your Slack account";
+    until(|| told(prompt)).await;
+    assert!(told(prompt));
 
     Ok(())
 }
