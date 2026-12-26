@@ -13,6 +13,7 @@ import NotWildcard from "../../../Types/BaseDatabase/NotWildcard";
 import Search from "../../../Types/BaseDatabase/Search";
 import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import {
+  SearchQueryValue,
   SearchToken,
   SearchTokenType,
   SearchValueOperator,
@@ -463,6 +464,32 @@ describe("compileAttributeChipValues", () => {
     ]);
   });
 
+  test("the values chosen stay any one of them beside another operator", () => {
+    // Each was a condition of its own, and no row is both a and b.
+    expect(compileAttributeChipValues(["a", ">10", "b"])).toStrictEqual([
+      new Includes(["a", "b"]),
+      new GreaterThan(10),
+    ]);
+    expect(compileAttributeChipValues(["a*", "b", "~c"])).toStrictEqual([
+      new Wildcard(["a*", "b"]),
+      new Search("c"),
+    ]);
+  });
+
+  test("a value in brackets is a condition of its own", () => {
+    expect(compileAttributeChipValues(["(a*)", "(*z)"])).toStrictEqual([
+      new Wildcard(["a*"]),
+      new Wildcard(["*z"]),
+    ]);
+    expect(compileAttributeChipValues(["(a OR b)", "a*", "b*"])).toStrictEqual([
+      new Wildcard(["a*", "b*"]),
+      new Includes(["a", "b"]),
+    ]);
+    expect(compileAttributeChipValues(["(a OR b)"])).toStrictEqual(
+      new Includes(["a", "b"]),
+    );
+  });
+
   test("no values means no filter", () => {
     expect(compileAttributeChipValues([])).toBeUndefined();
     expect(compileAttributeChipValues([""])).toBeUndefined();
@@ -672,6 +699,43 @@ describe("queryValueToChipValues - saved views round-trip", () => {
       queryValueToChipValues([new Wildcard("a*"), new Search("b")]),
     ).toEqual(["a*", "~b"]);
   });
+
+  test.each([
+    [
+      "two patterns",
+      [new Wildcard(["a*"]), new Wildcard(["*z"])],
+      ["(a*)", "(*z)"],
+    ],
+    [
+      "values and a pattern",
+      [new Includes(["a", "b c"]), new Wildcard(["b*"])],
+      ['(a OR "b c")', "(b*)"],
+    ],
+    [
+      "two values",
+      [new EqualTo("web-01"), new EqualTo("web-02")],
+      ["(web-01)", "(web-02)"],
+    ],
+    [
+      "values and a range",
+      [new Includes(["a", "b"]), new GreaterThan(10)],
+      ["a", "b", ">10"],
+    ],
+  ] as Array<[string, Array<SearchQueryValue>, Array<string>]>)(
+    "%s that all have to match come back as chips that all have to",
+    (
+      _name: string,
+      conditions: Array<SearchQueryValue>,
+      chips: Array<string>,
+    ) => {
+      /*
+       * The chips of a saved view were read as "any of these", so the first
+       * chip changed on it widened what it showed.
+       */
+      expect(queryValueToChipValues(conditions)).toEqual(chips);
+      expect(compileAttributeChipValues(chips)).toStrictEqual(conditions);
+    },
+  );
 
   test("a plain value beside a range comes back as the value", () => {
     expect(

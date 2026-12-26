@@ -508,7 +508,7 @@ describe("what the search bar typed reaches every panel", () => {
     );
 
     /*
-     * Order matters: pinned attributes go under the typed ones, then the
+     * Order matters: pinned attributes go beside the typed ones, then the
      * chips are applied over both — a chip the user can see wins its own
      * column, typed values on other keys survive.
      */

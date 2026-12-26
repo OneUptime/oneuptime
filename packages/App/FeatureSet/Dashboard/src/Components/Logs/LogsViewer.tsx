@@ -852,7 +852,6 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     return applyLogsFacetFiltersToQuery(
       withTypedSearch,
       initialUrlState?.facetFilters || new Map(),
-      pinnedAttributes,
     );
   });
   // Render-time mirror, so a list answer can tell whether it is still current.
@@ -1163,13 +1162,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
      * `timeRange` above: chip CHANGES flow through the interaction
      * handlers, not through this effect.
      */
-    setFilterOptions(
-      applyLogsFacetFiltersToQuery(
-        base,
-        appliedFacetFilters,
-        (base as any).attributes,
-      ),
-    );
+    setFilterOptions(applyLogsFacetFiltersToQuery(base, appliedFacetFilters));
     setPage(1);
   }, [scopeKey, pinnedTimeRangeKey]);
 
@@ -2534,17 +2527,13 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           dateRange.endValue,
         );
         setFilterOptions(
-          applyLogsFacetFiltersToQuery(
-            base,
-            appliedFacetFiltersRef.current,
-            logQueryAttributes,
-          ),
+          applyLogsFacetFiltersToQuery(base, appliedFacetFiltersRef.current),
         );
       } else {
         /*
          * The bar's submit spreads a parsed `attributes` object over the
          * query, which would drop the page's pinned attributes from the list
-         * while the locked chips still show them — keep them underneath, then
+         * while the locked chips still show them — keep them beside it, then
          * re-apply the chips on top: a chip the user can see stays true (it
          * wins over a typed value for the same column, as it always has, and
          * applies beside one for the same attribute), and a typed value for
@@ -2556,7 +2545,6 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           applyLogsFacetFiltersToQuery(
             preserveBaseAttributesInTypedFilter(newFilter, logQueryAttributes),
             appliedFacetFiltersRef.current,
-            logQueryAttributes,
           ),
         );
       }
@@ -2695,11 +2683,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
        * interaction path AND the URL-hydration paths above, so a deep link
        * and a hand-applied chip always produce the same list query.
        */
-      return applyLogsFacetFiltersToQuery(
-        withTypedSearch,
-        facets,
-        logQueryAttributes,
-      );
+      return applyLogsFacetFiltersToQuery(withTypedSearch, facets);
     },
     [props, timeRange, logQueryAttributes],
   );

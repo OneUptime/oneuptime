@@ -10,10 +10,12 @@ import {
   SearchQueryValue,
   SearchToken,
   SearchTokenType,
+  joinAttributeConditions,
   parseSearchQuery,
   predicateToQueryValue,
 } from "Common/Types/Telemetry/TelemetrySearchQuery";
 import { DictionaryEntryValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
+import { readOwnValue } from "Common/Utils/LookupTable";
 
 export interface ParsedLogFilterExpression {
   bodyContains?: string | undefined;
@@ -61,6 +63,11 @@ function extractTextFromBodyValue(value: unknown): string {
   return "";
 }
 
+/*
+ * What a widget keeps for one attribute: one filter, or the list of every
+ * filter on it (`@k:>=500 @k:<=599`). The form's value type has no list in
+ * it, so one goes under it, as the form hands it out (joinsRowsOnOneKey).
+ */
 function toDictionaryEntryValue(
   raw: unknown,
 ): DictionaryEntryValue | undefined {
@@ -74,10 +81,35 @@ function toDictionaryEntryValue(
   }
 
   if (Array.isArray(raw) && raw.length > 0) {
-    return toDictionaryEntryValue(raw[0]);
+    return raw as unknown as DictionaryEntryValue;
   }
 
   return undefined;
+}
+
+/**
+ * A widget's attribute filters with others beside them. Two on one attribute
+ * both apply, each a row of its own in the form.
+ */
+export function joinAttributeFilters(
+  filters: Dictionary<DictionaryEntryValue>,
+  others: Dictionary<DictionaryEntryValue>,
+): Dictionary<DictionaryEntryValue> {
+  const joined: Dictionary<DictionaryEntryValue> = { ...filters };
+
+  for (const [key, other] of Object.entries(others)) {
+    const filter: DictionaryEntryValue | undefined = readOwnValue(joined, key);
+
+    joined[key] =
+      filter === undefined
+        ? other
+        : (joinAttributeConditions(
+            filter as SearchQueryValue,
+            other as SearchQueryValue,
+          ) as unknown as DictionaryEntryValue);
+  }
+
+  return joined;
 }
 
 /*
@@ -146,7 +178,7 @@ export function parseTraceFilterExpression(
   });
 
   const nameParts: Array<string> = [];
-  const attributeFilters: Dictionary<DictionaryEntryValue> = {};
+  let attributeFilters: Dictionary<DictionaryEntryValue> = {};
 
   for (const token of tokens) {
     if (token.type === SearchTokenType.FreeText) {
@@ -170,7 +202,9 @@ export function parseTraceFilterExpression(
     const entry: DictionaryEntryValue | undefined =
       toDictionaryEntryValue(compiled);
     if (entry !== undefined) {
-      attributeFilters[token.key] = entry;
+      attributeFilters = joinAttributeFilters(attributeFilters, {
+        [token.key]: entry,
+      });
     }
   }
 

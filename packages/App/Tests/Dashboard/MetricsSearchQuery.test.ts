@@ -324,6 +324,36 @@ describe("mergeMetricsAttributeFilters", () => {
     expect(merged["resource.service.name"]).toBe("api-*");
   });
 
+  test("a filter on the page's own attribute applies beside the page's value", () => {
+    /*
+     * The page's value took its place without a word: the Metrics of web-01
+     * listed every metric of web-01 under a filter for web-02.
+     */
+    const merged: Record<string, MetricsAttributeFilterValue> =
+      mergeMetricsAttributeFilters({
+        parsed: parseMetricsSearch("@resource.host.name:web-02").attributes,
+        chips: [{ facetKey: "attributes.resource.host.name", value: "web-*" }],
+        pinned: { "resource.host.name": "web-01" },
+      });
+
+    expect(merged["resource.host.name"]).toStrictEqual([
+      new EqualTo("web-02"),
+      new Wildcard(["web-*"]),
+      new EqualTo("web-01"),
+    ]);
+  });
+
+  test("the page's own value chosen again is one condition", () => {
+    const merged: Record<string, MetricsAttributeFilterValue> =
+      mergeMetricsAttributeFilters({
+        parsed: parseMetricsSearch("@resource.host.name:web-01").attributes,
+        chips: [],
+        pinned: { "resource.host.name": "web-01" },
+      });
+
+    expect(merged["resource.host.name"]).toBe("web-01");
+  });
+
   test("the typed token survives when another key is chipped", () => {
     const merged: Record<string, MetricsAttributeFilterValue> =
       mergeMetricsAttributeFilters({
