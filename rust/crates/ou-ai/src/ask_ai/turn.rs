@@ -70,7 +70,7 @@ use super::actions::{
     PermissionMode, ToolActions, DENIED_SUMMARY, DENIED_TOLD_MODEL,
 };
 use super::history::{
-    apply_token_budget, replay, replay_shared, sanitize_generated_title,
+    apply_token_budget, first_title, replay, replay_shared, sanitize_generated_title,
     strip_fabricated_citation_markers, ReplayedMessage, MAX_HISTORY_MESSAGES, MAX_HISTORY_TOKENS,
     MAX_SHARED_THREAD_HISTORY_MESSAGES,
 };
@@ -1795,7 +1795,8 @@ async fn finalize_with_error(turn: &Turn, message: &str) {
 }
 
 /// Names the conversation after its first exchange (`generateConversationTitleIfFirstExchange`):
-/// a few words from the provider's fast model; a title that comes back unusable keeps the old.
+/// a few words from the provider's fast model; a title that comes back unusable keeps the old,
+/// and so does a conversation a person renamed by then.
 async fn generate_title(turn: &Turn) -> Result<(), DbError> {
     let request = &turn.request;
     let store = &turn.deps.store;
@@ -1852,7 +1853,7 @@ async fn generate_title(turn: &Turn) -> Result<(), DbError> {
         return Ok(());
     }
     store
-        .set_conversation_title(request.conversation_id, &title)
+        .name_conversation(request.conversation_id, &first_title(&first), &title)
         .await
 }
 

@@ -49,6 +49,8 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type DrafterWithChannels = (Arc<PgService>, PostmortemDrafter, Arc<RecordedChannels>);
+/// A version in a postmortem's history: its name, its kind and its text.
+type PostmortemVersion = (Option<String>, String, Option<String>);
 
 const PROJ: &str = "11111111-1111-4111-8111-111111111111";
 const ADA: &str = "22222222-2222-4222-8222-222222222222";
@@ -92,6 +94,32 @@ struct RecordingLlm {
     reply: Mutex<Option<String>>,
     /// What people do, in SQL, while the model writes its next answer.
     meanwhile: Mutex<Option<(PgPool, String)>>,
+    /// What they do that is not seen before the answer is being saved.
+    as_it_is_saved: Mutex<Option<(PgPool, String)>>,
+}
+
+/// Runs `sql` in a transaction that is committed once another write waits for it.
+async fn commit_once_waited_for(pool: PgPool, sql: String) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *transaction)
+        .await?;
+    tokio::spawn(async move {
+        for _ in 0..1_000 {
+            let is_waited_for: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock')"#,
+            )
+            .fetch_one(&pool)
+            .await?;
+            if is_waited_for {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        transaction.commit().await
+    });
+    Ok(())
 }
 
 impl RecordingLlm {
@@ -130,6 +158,12 @@ impl ProjectLlm for RecordingLlm {
         if let Some((pool, sql)) = meanwhile {
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(&pool)
+                .await
+                .map_err(|error| DbError::BadData(error.to_string()))?;
+        }
+        let as_it_is_saved = self.as_it_is_saved.lock().take();
+        if let Some((pool, sql)) = as_it_is_saved {
+            commit_once_waited_for(pool, sql)
                 .await
                 .map_err(|error| DbError::BadData(error.to_string()))?;
         }
@@ -1181,51 +1215,161 @@ async fn incidents_that_wait_for_a_call_hold_up_no_other_draft() -> TestResult {
 async fn a_draft_is_saved_on_an_incident_that_still_is_resolved_and_without_a_postmortem(
 ) -> TestResult {
     let w = ou_testkit::or_skip!(World::new().await?);
-    let (_, drafter) = w.drafter()?;
-    let closed = Uuid::new_v4();
-    w.run(&format!(
-        r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = '{PROJ}';
-           INSERT INTO "IncidentState" ("_id", "projectId", name, slug, color, "order", version)
-           VALUES ('{closed}', '{PROJ}', 'Closed', 'closed-1', '#64748b', 4, 1);"#
-    ))
-    .await?;
-    let want = |state: String| {
-        let w = &w;
-        async move {
-            w.run(&format!(
-                r#"UPDATE "Incident" SET "currentIncidentStateId" = '{state}', "postmortemNote" = NULL,
-                          "postmortemDraftWaitingSince" = now() WHERE "_id" = '{INC_3}'"#
-            ))
-            .await
-        }
-    };
+    let (_, drafter, channels) = w.drafter_with_channels()?;
+    let closed = w.a_state_after_resolved().await?;
 
-    // Moved on to the project's own state after Resolved, it is resolved as before.
-    want(closed.to_string()).await?;
+    // Moved on to the project's own state after Resolved, before the draft or while the model
+    // writes it, it is resolved as before.
+    w.want_draft(&closed).await?;
     assert_eq!(drafter.write_wanted().await?, 1);
     assert_eq!(w.postmortem_of(INC_3).await?.0, REPLY);
-    assert_eq!(w.llm.taken().len(), 1);
+    w.want_draft(INC_RESOLVED).await?;
+    let moves_on = format!(r#""currentIncidentStateId" = '{closed}'"#);
+    w.meanwhile(&on_incident(&moves_on));
+    assert_eq!(drafter.write_wanted().await?, 1);
+    assert_eq!(w.postmortem_of(INC_3).await?.0, REPLY);
+    assert_eq!((w.llm.taken().len(), channels.take().len()), (2, 2));
 
-    // What a person writes while the model does stays, and no draft is announced.
+    // Opened again by then, or in a project that drafts none any more, it gets none, and nothing
+    // is said of one.
     let announced = w.postmortem_of(INC_3).await?.2.len();
-    for (change, note) in [
-        (
-            r#""postmortemNote" = 'Written by the on-call engineer'"#,
-            "Written by the on-call engineer",
-        ),
-        // As does a postmortem that is on the status page by then, empty as it is.
-        (r#""showPostmortemOnStatusPage" = TRUE"#, ""),
+    for change in [
+        on_incident(&format!(r#""currentIncidentStateId" = '{INC_STATE}'"#)),
+        on_project(r#""enableAutomaticPostmortemDraft" = FALSE"#),
+        on_project(r#""enableAi" = FALSE"#),
     ] {
-        want(INC_RESOLVED.to_string()).await?;
-        let sql = format!(r#"UPDATE "Incident" SET {change} WHERE "_id" = '{INC_3}'"#);
-        *w.llm.meanwhile.lock() = Some((w.pool.clone(), sql));
+        w.want_draft(INC_RESOLVED).await?;
+        w.meanwhile(&change);
         assert_eq!(drafter.write_wanted().await?, 0, "{change}");
         assert_eq!(w.llm.taken().len(), 1, "{change}");
-        let (kept, waits, feed) = w.postmortem_of(INC_3).await?;
-        assert_eq!((kept.as_str(), waits), (note, false), "{change}");
+        let (note, waits, feed) = w.postmortem_of(INC_3).await?;
+        assert_eq!((note.as_str(), waits), ("", false), "{change}");
         assert_eq!(feed.len(), announced, "{change}");
+        assert!(w.versions_of(INC_3).await?.is_empty(), "{change}");
+        assert!(channels.take().is_empty(), "{change}");
     }
     Ok(())
+}
+
+/// A postmortem people wrote, are writing or put on the status page while the model drafted one
+/// stays as it is: the draft is kept beside it, in its version history, and the incident's feed
+/// says so.
+#[tokio::test]
+async fn a_draft_is_kept_beside_the_postmortem_people_worked_on_meanwhile() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let (_, drafter, channels) = w.drafter_with_channels()?;
+    let written = "Written by the on-call engineer";
+    for (change, note) in [
+        (
+            on_incident(&format!(r#""postmortemNote" = '{written}'"#)),
+            written,
+        ),
+        // Empty as it is, it would go on the status page unreviewed.
+        (on_incident(r#""showPostmortemOnStatusPage" = TRUE"#), ""),
+        // Typed into the shared editor, it reaches the incident once its writers pause.
+        (
+            format!(
+                r#"INSERT INTO "IncidentPostmortemDocument" (version, "projectId", "incidentId",
+                          "state", "writtenMarkdown", "isWriteBackPending", "pendingEditBytes",
+                          "pendingEditCount")
+                   VALUES (1, '{PROJ}', '{INC_3}', 'AAA=', '', TRUE, 2, 1)"#
+            ),
+            "",
+        ),
+    ] {
+        w.want_draft(INC_RESOLVED).await?;
+        w.meanwhile(&change);
+        w.beside_what_people_wrote(&drafter, note).await?;
+    }
+
+    // Written in the very moment the draft is saved, it stays too.
+    w.want_draft(INC_RESOLVED).await?;
+    let change = on_incident(&format!(r#""postmortemNote" = '{written}'"#));
+    *w.llm.as_it_is_saved.lock() = Some((w.pool.clone(), change));
+    w.beside_what_people_wrote(&drafter, written).await?;
+
+    // The channels hear of a draft that is the incident's postmortem.
+    assert!(channels.take().is_empty());
+    Ok(())
+}
+
+/// A change of the incident of these tests, in SQL.
+fn on_incident(change: &str) -> String {
+    format!(r#"UPDATE "Incident" SET {change} WHERE "_id" = '{INC_3}'"#)
+}
+
+/// A change of the project, in SQL.
+fn on_project(change: &str) -> String {
+    format!(r#"UPDATE "Project" SET {change} WHERE "_id" = '{PROJ}'"#)
+}
+
+impl World {
+    /// A state of the project's own after Resolved.
+    async fn a_state_after_resolved(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let closed = Uuid::new_v4().to_string();
+        self.run(&format!(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", name, slug, color, "order", version)
+               VALUES ('{closed}', '{PROJ}', 'Closed', 'closed-1', '#64748b', 4, 1);"#
+        ))
+        .await?;
+        Ok(closed)
+    }
+
+    /// An incident in `state` that has no postmortem and waits for its draft, in a project that
+    /// drafts them.
+    async fn want_draft(&self, state: &str) -> TestResult {
+        let project = on_project(r#""enableAi" = TRUE, "enableAutomaticPostmortemDraft" = TRUE"#);
+        let incident = on_incident(&format!(
+            r#""currentIncidentStateId" = '{state}', "postmortemNote" = NULL,
+               "showPostmortemOnStatusPage" = FALSE, "postmortemDraftWaitingSince" = now()"#
+        ));
+        self.run(&format!(
+            r#"{project}; {incident};
+               DELETE FROM "IncidentPostmortemDocument" WHERE "incidentId" = '{INC_3}';
+               DELETE FROM "IncidentPostmortemVersion" WHERE "incidentId" = '{INC_3}';"#
+        ))
+        .await
+    }
+
+    /// Has people do this, in SQL, while the model writes its next answer.
+    fn meanwhile(&self, change: &str) {
+        *self.llm.meanwhile.lock() = Some((self.pool.clone(), change.to_string()));
+    }
+
+    /// The versions the incident's postmortem has in its history.
+    async fn versions_of(&self, incident: &str) -> Result<Vec<PostmortemVersion>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT name, kind, markdown FROM "IncidentPostmortemVersion"
+                WHERE "incidentId"::text = $1 ORDER BY "createdAt""#,
+        )
+        .bind(incident)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Writes the draft that is wanted, beside the postmortem that says `note` by then.
+    async fn beside_what_people_wrote(
+        &self,
+        drafter: &PostmortemDrafter,
+        note: &str,
+    ) -> TestResult {
+        let said_before = self.postmortem_of(INC_3).await?.2.len();
+        assert_eq!(drafter.write_wanted().await?, 1);
+        let (kept, waits, feed) = self.postmortem_of(INC_3).await?;
+        assert_eq!((kept.as_str(), waits), (note, false));
+        assert_eq!(
+            self.versions_of(INC_3).await?,
+            [(
+                Some("Draft by OneUptime AI".to_string()),
+                "Saved".to_string(),
+                Some(REPLY.to_string())
+            )]
+        );
+        assert_eq!(feed.len(), said_before + 1);
+        let said = "Your team wrote or published the postmortem in the meantime, so it stays as it is. The draft is in its **Version History**, as **Draft by OneUptime AI**, for you to read or restore.";
+        assert!(feed.iter().any(|line| line.contains(said)), "{feed:?}");
+        Ok(())
+    }
 }
 
 /// What people said in the incident's Slack channel since it began is in its drafts, for a

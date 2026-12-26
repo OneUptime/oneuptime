@@ -9,6 +9,7 @@ use super::compliance_input::{
     audit_evidence_facts, build_audit_evidence_prompt, AuditEvidencePromptRequirement,
 };
 use super::input::Prompt;
+use super::shared_document::{kept_changing, SharedDocument, MAX_WRITES};
 use super::strict_answer::{read_strict_answer, Shape};
 use crate::caller_guard::caller_holds_any;
 use crate::data_security::audit_evidence::{
@@ -312,41 +313,41 @@ async fn read_context(
     })
 }
 
-async fn write_entry<F>(
+/// Writes the evidence of one framework and period as `change` makes it of the one that is there
+/// by now: a paragraph somebody wrote while a model drafted, or while this is being saved, stays
+/// as they wrote it.
+async fn write_entry(
     desk: &AuditEvidenceDesk<'_>,
     framework: &str,
     period_in_days: i64,
-    change: F,
-) -> Result<FrameworkAuditEvidence, DbError>
-where
-    F: FnOnce(Option<&FrameworkAuditEvidence>) -> Result<FrameworkAuditEvidence, DbError>,
-{
+    change: impl Fn(Option<&FrameworkAuditEvidence>) -> Result<FrameworkAuditEvidence, DbError>,
+) -> Result<FrameworkAuditEvidence, DbError> {
     let setting_id = get_or_create_setting_id(desk.service, desk.pool, desk.project_id).await?;
-    let fresh: Option<Option<Value>> = sqlx::query_scalar(
-        r#"SELECT "auditEvidence" FROM "DataSecuritySetting"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(setting_id)
-    .bind(desk.project_id)
-    .fetch_optional(desk.pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    let mut project: ProjectAuditEvidence = read_project_audit_evidence(fresh.flatten().as_ref());
     let key = audit_evidence_entry_key(framework, period_in_days);
-    let previous = project.entries.get(&key);
-    let next = change(previous)?;
-    project.entries.insert(key, next.clone());
-    let json_val = serde_json::to_value(&project).map_err(|e| DbError::Database(e.to_string()))?;
-    sqlx::query(
-        r#"UPDATE "DataSecuritySetting" SET "auditEvidence" = $2, "updatedAt" = now()
-           WHERE "_id" = $1"#,
-    )
-    .bind(setting_id)
-    .bind(json_val)
-    .execute(desk.pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    Ok(next)
+    for _ in 0..MAX_WRITES {
+        let stored: Option<Option<Value>> = sqlx::query_scalar(
+            r#"SELECT "auditEvidence" FROM "DataSecuritySetting"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(setting_id)
+        .bind(desk.project_id)
+        .fetch_optional(desk.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let was = stored.flatten();
+        let mut project: ProjectAuditEvidence = read_project_audit_evidence(was.as_ref());
+        let next = change(project.entries.get(&key))?;
+        project.entries.insert(key.clone(), next.clone());
+        let document =
+            serde_json::to_value(&project).map_err(|e| DbError::Database(e.to_string()))?;
+        let is_written = SharedDocument::AuditEvidence
+            .write_where_unchanged(desk.pool, setting_id, was.as_ref(), Some(&document))
+            .await?;
+        if is_written {
+            return Ok(next);
+        }
+    }
+    Err(kept_changing())
 }
 
 async fn to_response(
