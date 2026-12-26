@@ -4,7 +4,7 @@
 //! - `hooks/postmortem_hooks.rs` + `hooks/feeds.rs` + `hooks/public_notes.rs` +
 //!   `hooks/paging.rs` + `hooks/records/helpers.rs`: `IncidentPostmortemVersion` (`Saved`,
 //!   `BeforeReplace`, `EditingSession` root vs non-root, `read_live_postmortem_markdown`),
-//!   `IncidentPostmortemActionItem` (`read_monitor_name` empty & real), `read_user_display_name`
+//!   `IncidentPostmortemActionItem` (with and without a monitor), the name of a note's writer
 //!   (name / email-only / missing), `PublicNoteHooks` dropped edit columns, `record_sent_notifications_timing`
 //!   across Alert/IncidentEpisode/AlertEpisode/CustomChannel, and carrying alerts as non-root.
 //! - `custom_channel_actions.rs`: `act` across `Alert`, `IncidentEpisode`, `AlertEpisode`,
@@ -526,7 +526,7 @@ async fn wave8_hooks_oncall_postmortem_public_notes_paging_timing_and_carried_al
 
     // 3. PostmortemVersionHooks: Saved, BeforeReplace, EditingSession (root ok, non-root refused!),
     //    read_live_postmortem_markdown (L147-167), plus ActionItem with & without monitorId (L758-779)
-    //    and InternalNote by named user, email-only user, and missing user (read_user_display_name L305-338)!
+    //    and InternalNote by named user, email-only user, and missing user.
     let Some(pmv_tbl) = find_table("IncidentPostmortemVersion") else {
         return Err("missing IncidentPostmortemVersion".into());
     };

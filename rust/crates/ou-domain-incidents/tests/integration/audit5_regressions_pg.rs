@@ -7,6 +7,7 @@
 //! - #16825: reminder rules put in another order move the next reminder of the open records.
 //! - #16828: an escalation rule changed or moved drops the kept answers to who is on duty.
 //! - #16829: a deleted action item is said in its incident's feed.
+//! - #17325: so is what else is done with one, in words that follow the name of who did it.
 //! - #16835: a postmortem note written outside its editor is said in the incident's feed and
 //!   merged into the postmortem as people are editing it; what the editor writes back is not,
 //!   which only the write's props say.
@@ -33,7 +34,7 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, RecordingNotificationDispatcher,
     UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
 };
-use ou_model_hooks::feed::GRAY_500;
+use ou_model_hooks::feed::{GRAY_500, GREEN_500};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -1254,6 +1255,102 @@ async fn deleted_action_items_are_said_in_their_incidents_feeds_pg() -> TestResu
         feed_entries(&pool, pool_full).await?,
         [entry("Read \\[the guide\\](https://e.test)")]
     );
+    Ok(())
+}
+
+// ============================================================================
+// #17325: what else is done with an action item
+// ============================================================================
+
+/// What is done with an action item is said in the feed of its incident, in a sentence that
+/// follows the name of who did it. The names in it are shown as they were typed.
+#[tokio::test]
+async fn what_is_done_with_an_action_item_is_said_in_its_incidents_feed_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = build_service(&pool, None, None)?;
+    let project_id = seed_project(&pool, "Action Items").await?;
+    let ana = seed_user(&pool, "ana@example.test", "Ana").await?;
+    let ben = seed_user(&pool, "ben@example.test", "Ben _B_ [Ops](https://e.test)").await?;
+    let team = seed_team_and_member(&pool, project_id, "Operations", ben, true).await?;
+    // Only invited so far: the project does not learn the name of their account.
+    let cara = seed_user(&pool, "cara@example.test", "Cara").await?;
+    add_team_member(&pool, project_id, team, cara, false).await?;
+    let props = owner_props(ana, project_id);
+    let incident_id = seed_incident(&pool, project_id, "Checkout is down").await?;
+    let monitor_id: Uuid = sqlx::query_scalar(
+        r#"WITH status AS (
+               INSERT INTO "MonitorStatus"
+                   ("version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+               VALUES (1, $1, 'Operational', 'operational', '#2ab57d', 1, true) RETURNING "_id"
+           )
+           INSERT INTO "Monitor"
+               ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+           SELECT 1, $1, '*API* ![x](https://e.test/x.png)', 'api', 'Manual', "_id" FROM status
+           RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let items = tbl("IncidentPostmortemActionItem")?;
+    let add = async |more: Value| -> TestResult<Uuid> {
+        let mut data = obj(json!({
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "title": "Fix __init__ on *start* ![up](https://e.test/up.png)",
+        }));
+        data.extend(obj(more));
+        id_of(
+            &service
+                .create(items, data, &props, Vec::new())
+                .await?
+                .record,
+        )
+    };
+    add(json!({ "ownerUserId": ben })).await?;
+    let item = add(json!({})).await?;
+    for change in [
+        json!({ "ownerUserId": ben }),
+        json!({ "ownerUserId": cara }),
+        json!({ "ownerUserId": null }),
+        json!({ "monitorId": monitor_id }),
+        json!({ "status": "Done" }),
+        json!({ "status": "WontDo" }),
+        json!({ "status": "Open" }),
+        // Nothing the feed speaks of.
+        json!({ "status": "Open", "monitorId": monitor_id, "description": "Soon" }),
+    ] {
+        let updated = service
+            .update_by(items, UpdateBy::by_id(item, obj(change), props.clone()))
+            .await?;
+        assert_eq!(updated, 1);
+    }
+
+    let title = r"**Fix \_\_init\_\_ on \*start\* !\[up\](https://e.test/up.png)**";
+    let ben = r"**Ben \_B\_ \[Ops\](https://e.test)**";
+    let mut expected = [
+        (format!("📝 Added the action item {title}, owned by {ben}."), GRAY_500),
+        (format!("📝 Added the action item {title}."), GRAY_500),
+        (format!("👤 Gave the action item {title} to {ben}."), GRAY_500),
+        (
+            format!("👤 Gave the action item {title} to **someone who hasn't joined the project yet**."),
+            GRAY_500,
+        ),
+        (format!("👤 Took the owner off the action item {title}."), GRAY_500),
+        (
+            format!(r"📈 Created the monitor **\*API\* !\[x\](https://e.test/x.png)** for the action item {title}."),
+            GRAY_500,
+        ),
+        (format!("✅ Marked the action item {title} done."), GREEN_500),
+        (format!("🚫 Decided not to do the action item {title}."), GRAY_500),
+        (format!("↩️ Reopened the action item {title}."), GRAY_500),
+    ]
+    .map(|(said, color)| (said, Some(ana), color.to_string()));
+    let mut said = feed_entries(&pool, incident_id).await?;
+    expected.sort();
+    said.sort();
+    assert_eq!(said, expected);
     Ok(())
 }
 
