@@ -1,6 +1,5 @@
 //! Live PostgreSQL + ClickHouse integration tests for `#16084`:
 //! verifying real implementations of every replaced toolbox stub (`roll_back_change`,
-//! `get_data_table_freshness`, `get_data_table_lineage`,
 //! `search_docs`/`read_docs`/`find_dashboard_page`, `get_profile_hotspots`/`compare_profiles`/
 //! `get_profile_function`, `search_security_events`/`security_event_summary`/
 //! `security_entity_activity`, `baseline_anomaly`), the write tools of records and code, and
@@ -296,207 +295,6 @@ async fn no_fake_approval_required_fallback_and_docs_tools_use_real_reader_and_c
         opened(&rec_out),
         Some(("Dashboard page: Postmortem".to_string(), None))
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_pg_data_observability_freshness_and_lineage() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let project_id = Uuid::new_v4();
-    let pid = project_id.to_string();
-    let now = Utc::now();
-
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", name, slug, version) VALUES ($1, 'DataObs', $2, 1)"#,
-    )
-    .bind(project_id)
-    .bind(format!("dataobs-{project_id}"))
-    .execute(&pool)
-    .await?;
-
-    // Seed DataStores for the Data Observability assets.
-    let store_eu = Uuid::new_v4();
-    let store_us = Uuid::new_v4();
-    let store_pub = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind, environment, sensitivity, exposure, region, "dataCategories", "isArchived")
-           VALUES ($1, 1, $4, 'prod-eu-customers', 'eu-1', 'Postgres', 'Production', 'Confidential', 'Private', 'eu-west-1', '["Personal"]'::jsonb, FALSE),
-                  ($2, 1, $4, 'prod-us-customers', 'us-1', 'Postgres', 'Production', 'Confidential', 'Private', 'us-east-1', '["Personal"]'::jsonb, FALSE),
-                  ($3, 1, $4, 'public-docs-bucket', 'pub-1', 'S3', 'Production', 'Public', 'Public', 'us-east-1', '["Personal"]'::jsonb, FALSE)"#,
-    )
-    .bind(store_eu)
-    .bind(store_us)
-    .bind(store_pub)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
-    let team_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug) VALUES ($1, 1, $2, 'Data Platform', $3)"#)
-        .bind(team_id)
-        .bind(project_id)
-        .bind(format!("dp-{team_id}"))
-        .execute(&pool)
-        .await?;
-
-    // Seed 3-hop DataAsset lineage: raw.orders (late + open alert) -> stg.orders -> mart.revenue
-    let raw_id = Uuid::new_v4();
-    let stg_id = Uuid::new_v4();
-    let mart_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "assetKey", "assetKind", "schemaName", name, "dataStoreName", "dataStoreKind", "isDropped", "lastChangedAt", "lateAt", "updateIntervalInSeconds", "rowCount")
-           VALUES ($1, 1, $4, $5, 'raw.orders', 'Table', 'raw', 'orders', 'warehouse', 'Postgres', FALSE, $6, $7, 3600, 10000),
-                  ($2, 1, $4, $5, 'stg.orders', 'Table', 'stg', 'orders', 'warehouse', 'Postgres', FALSE, $8, $9, 3600, 9500),
-                  ($3, 1, $4, $5, 'mart.revenue', 'Table', 'mart', 'revenue', 'warehouse', 'Postgres', FALSE, $8, $9, 3600, 500)"#,
-    )
-    .bind(raw_id)
-    .bind(stg_id)
-    .bind(mart_id)
-    .bind(project_id)
-    .bind(store_eu)
-    .bind(now - ChronoDuration::hours(5))
-    .bind(now - ChronoDuration::hours(1))
-    .bind(now - ChronoDuration::minutes(10))
-    .bind(now + ChronoDuration::hours(1))
-    .execute(&pool)
-    .await?;
-
-    let pipeline_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataPipeline" ("_id", version, "projectId", "pipelineKey", "jobName", "jobNamespace", "lastRunState")
-           VALUES ($1, 1, $2, 'dbt-orders', 'dbt_build_orders', 'prod', 'Completed')"#,
-    )
-    .bind(pipeline_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "DataAssetLineage" ("_id", version, "projectId", "edgeKey", "upstreamDataAssetId", "downstreamDataAssetId", "dataPipelineId", "firstSeenAt", "lastSeenAt")
-           VALUES (gen_random_uuid(), 1, $1, 'e1', $2, $3, $5, NOW(), NOW()),
-                  (gen_random_uuid(), 1, $1, 'e2', $3, $4, $5, NOW(), NOW())"#,
-    )
-    .bind(project_id)
-    .bind(raw_id)
-    .bind(stg_id)
-    .bind(mart_id)
-    .bind(pipeline_id)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "DataCheck" ("_id", version, "projectId", "dataAssetId", name, "checkType", "intervalInMinutes", "isEnabled", "isManagedByFile", health, "lastRunStatus")
-           VALUES (gen_random_uuid(), 1, $1, $2, 'Row count > 0', 'RowCount', 60, TRUE, FALSE, 'Healthy', 'Passed')"#,
-    )
-    .bind(project_id)
-    .bind(stg_id)
-    .execute(&pool)
-    .await?;
-
-    // Open DataAlert on raw.orders
-    let alert_state = Uuid::new_v4();
-    let alert_sev = Uuid::new_v4();
-    let alert_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AlertState" ("_id", version, "projectId", name, color, "order", "isCreatedState", "isResolvedState", "isArchived")
-           VALUES ($1, 1, $2, 'Open', '#dc2626', 1, TRUE, FALSE, FALSE)"#,
-    )
-    .bind(alert_state)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "AlertSeverity" ("_id", version, "projectId", name, slug, color, "order", "isArchived")
-           VALUES ($1, 1, $2, 'High', $3, '#dc2626', 1, FALSE)"#,
-    )
-    .bind(alert_sev)
-    .bind(project_id)
-    .bind(format!("asev-{alert_sev}"))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Alert" ("_id", version, "projectId", title, "currentAlertStateId", "alertSeverityId")
-           VALUES ($1, 1, $2, 'raw.orders is late', $3, $4)"#,
-    )
-    .bind(alert_id)
-    .bind(project_id)
-    .bind(alert_state)
-    .bind(alert_sev)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataAlert" ("_id", version, "projectId", "alertId", "dataAssetId")
-           VALUES (gen_random_uuid(), 1, $1, $2, $3)"#,
-    )
-    .bind(project_id)
-    .bind(alert_id)
-    .bind(raw_id)
-    .execute(&pool)
-    .await?;
-
-    let exec = PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, None, false));
-
-    // 1. Freshness checks real late/fresh status, checks, pipelines, and open alerts.
-    let raw_fresh = exec
-        .execute_observability_tool(
-            &pid,
-            "get_data_table_freshness",
-            &args_map(json!({ "table": "raw.orders" })),
-        )
-        .await?;
-    let raw_json: Value = serde_json::from_str(&raw_fresh.text)?;
-    assert_eq!(raw_json["tables"][0]["freshnessStatus"], "late");
-    assert_eq!(raw_json["tables"][0]["openAlertCount"], 1);
-
-    let stg_fresh = exec
-        .execute_observability_tool(
-            &pid,
-            "get_data_table_freshness",
-            &args_map(json!({ "table": "stg.orders" })),
-        )
-        .await?;
-    let stg_json: Value = serde_json::from_str(&stg_fresh.text)?;
-    assert_eq!(stg_json["tables"][0]["freshnessStatus"], "fresh");
-    assert_eq!(
-        stg_json["tables"][0]["checks"].as_array().map(Vec::len),
-        Some(1)
-    );
-    assert_eq!(
-        stg_json["tables"][0]["writingPipelines"][0]["jobName"],
-        "dbt_build_orders"
-    );
-
-    // 2. Lineage traverses multi-hop BFS and puts unhealthy raw.orders first.
-    let lin_full = exec
-        .execute_observability_tool(
-            &pid,
-            "get_data_table_lineage",
-            &args_map(json!({ "table": "mart.revenue", "depth": 3 })),
-        )
-        .await?;
-    let lin_json: Value = serde_json::from_str(&lin_full.text)?;
-    let up = lin_json["lineages"][0]["upstream"]
-        .as_array()
-        .ok_or("upstream array")?;
-    assert_eq!(up.len(), 2);
-    assert_eq!(up[0]["table"], "raw.orders");
-    assert_eq!(up[0]["isUnhealthy"], true);
-    assert_eq!(up[0]["distance"], 2);
-    assert_eq!(up[1]["table"], "stg.orders");
-    assert_eq!(up[1]["distance"], 1);
-
-    let lin_d1 = exec
-        .execute_observability_tool(
-            &pid,
-            "get_data_table_lineage",
-            &args_map(json!({ "table": "mart.revenue", "depth": 1 })),
-        )
-        .await?;
-    let lin_d1_json: Value = serde_json::from_str(&lin_d1.text)?;
-    assert_eq!(lin_d1_json["lineages"][0]["upstreamCount"], 1);
-
     Ok(())
 }
 
@@ -1082,20 +880,11 @@ async fn live_ch_rollback_profiles_security_events_and_baseline_anomaly() -> Tes
     assert_eq!(fields(&summary, "class"), ["Authentication"], "{summary}");
     assert_eq!(fields(&summary, "count"), ["1"], "{summary}");
 
-    let act = exec
-        .execute_observability_tool(
-            &pid,
-            "security_entity_activity",
-            &args_map(json!({ "values": ["alice", "unknown-user"], "hours": 24 })),
-        )
-        .await?;
-    let act_json: Value = serde_json::from_str(&act.text)?;
-    assert_eq!(act_json["count"], 1);
-    assert_eq!(act_json["activity"][0]["value"], "alice");
-    assert_eq!(act_json["activity"][0]["events"], 1);
-    assert_eq!(act_json["activity"][0]["worstSeverity"], "Critical");
-    assert_eq!(act_json["activity"][1]["value"], "unknown-user");
-    assert_eq!(act_json["activity"][1]["events"], 0);
+    let both = json!({ "values": ["alice", "unknown-user"], "hours": 24 });
+    let activity = told(&exec, project_id, "security_entity_activity", both).await?;
+    assert_eq!(fields(&activity, "value"), ["alice", "unknown-user"]);
+    assert_eq!(fields(&activity, "events"), ["1", "0"], "{activity}");
+    assert_eq!(fields(&activity, "worstSeverity"), ["Critical"]);
 
     // --- Verify baseline_anomaly: half a day of points is too little to judge a metric by ---
     crate::shared_reads::install();

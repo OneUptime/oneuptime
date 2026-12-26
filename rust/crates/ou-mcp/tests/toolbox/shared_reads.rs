@@ -36,7 +36,7 @@ pub(crate) struct Server {
     _database: TestPgDatabase,
     pub(crate) pool: PgPool,
     pub(crate) clickhouse: Option<ClickHouseClient>,
-    service: Arc<PgService>,
+    pub(crate) service: Arc<PgService>,
     pub(crate) reads: SharedToolReads,
 }
 

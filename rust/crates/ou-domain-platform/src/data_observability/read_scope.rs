@@ -103,6 +103,22 @@ impl<'a> ReadScope<'a> {
         props: &'a InteractionProps,
         principal: &CallerPrincipal,
     ) -> Result<Self, DbError> {
+        Ok(Self {
+            reads_every_table: principal.reads_every_record_of("DataAsset"),
+            reads_every_check: principal.reads_every_record_of("DataCheck"),
+            reads_every_pipeline: principal.reads_every_record_of("DataPipeline"),
+            ..Self::of_props(service, project_id, props)?
+        })
+    }
+
+    /// The scope of whoever reads with `props`, every read made with them: a person, a workflow's
+    /// run, or a run of OneUptime's own, whose props are those of everyone who may read what it
+    /// writes (`forRootRun`). Refused as [`Self::of`] is.
+    pub fn of_props(
+        service: &PgService,
+        project_id: Uuid,
+        props: &'a InteractionProps,
+    ) -> Result<Self, DbError> {
         let project = query([("projectId", json!(project_id.to_string()))]);
         for name in ["DataAsset", "DataCheck", "DataPipeline"] {
             service.rbac().check_query_permissions(
@@ -115,13 +131,14 @@ impl<'a> ReadScope<'a> {
                 None,
             )?;
         }
+        let reads_everything = props.reads_everything();
         Ok(Self {
             project_id,
             props,
             root: InteractionProps::root(),
-            reads_every_table: principal.reads_every_record_of("DataAsset"),
-            reads_every_check: principal.reads_every_record_of("DataCheck"),
-            reads_every_pipeline: principal.reads_every_record_of("DataPipeline"),
+            reads_every_table: reads_everything,
+            reads_every_check: reads_everything,
+            reads_every_pipeline: reads_everything,
         })
     }
 

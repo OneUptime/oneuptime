@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use ou_ai::read_widgets::ReadWidget;
 use ou_ai::setup_actions::permission_refusal;
 use ou_ai::shared_tool_reads::{
-    not_allowed, product_is_off, refused, SharedRead, SharedToolReader, NOT_READ_HERE,
+    not_allowed, product_is_off, refused, PlatformAnswers, SharedRead, SharedToolReader,
+    NOT_READ_HERE,
 };
 use ou_ai::{ReadDetails, ToolExecutionOutcome};
 use ou_analytics_api::in_process::AnalyticsReads;
@@ -36,6 +37,7 @@ pub struct SharedToolReads {
     telemetry: Option<AnalyticsReads>,
     status_pages: Option<StatusPageAddresses>,
     others: Option<Arc<dyn SharedToolReader>>,
+    platform: Option<Arc<dyn PlatformAnswers>>,
 }
 
 impl SharedToolReads {
@@ -69,6 +71,15 @@ impl SharedToolReads {
     #[must_use]
     pub fn with_reads_of(mut self, others: Arc<dyn SharedToolReader>) -> Self {
         self.others = Some(others);
+        self
+    }
+
+    /// Answers what the platform alone knows through `platform`: whether a data table is fresh,
+    /// what it is built from, and what the threat feeds list. A tool that asks for it reads
+    /// nothing otherwise.
+    #[must_use]
+    pub fn with_platform(mut self, platform: Arc<dyn PlatformAnswers>) -> Self {
+        self.platform = Some(platform);
         self
     }
 
@@ -208,6 +219,7 @@ impl SharedToolReader for SharedToolReads {
             products: self.products.as_ref(),
             dashboard_base_url: None,
             status_pages: self.status_pages.as_ref(),
+            platform: self.platform.as_deref(),
             code_commits: read.code_commits,
             code_readers: None,
         };

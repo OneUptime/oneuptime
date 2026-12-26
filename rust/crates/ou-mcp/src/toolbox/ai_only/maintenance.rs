@@ -2,6 +2,8 @@
 //! (`Common/Server/Utils/AI/Toolbox/ScheduledMaintenanceTools.ts`).
 
 use chrono::Duration;
+use ou_ai::read_widgets::{Column, ReadWidget};
+use ou_ai::setup_actions::words::{text as said, Sentence};
 use serde_json::{json, Value};
 
 use super::super::args::Args;
@@ -11,6 +13,7 @@ use super::super::read::{
     moment_text, object, related, related_names, text, value_of, wire_date, Page, Reader,
 };
 use super::super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::super::shown::{cells_of, cells_with, figure, joined};
 use super::super::ToolOutput;
 
 /// One event, with the monitors it is about.
@@ -59,11 +62,26 @@ async fn one_event(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> 
         .as_ref()
         .and_then(|event| text(event, "scheduledMaintenanceNumber"))
         .map_or_else(|| id.to_owned(), |number| format!("#{number}"));
-    Ok(ToolOutput::of(
-        serialize_rows(&rows, HIDE_ALL),
-        format!("Maintenance event {number}"),
-        CitationTarget::page("ScheduledMaintenanceView").with("scheduledMaintenanceId", id),
-    ))
+    let label = Sentence::of(
+        "Maintenance event {{number}}",
+        vec![("number", said(number))],
+    );
+    let shown = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::text("title", "Title"),
+            Column::text("state", "State"),
+            Column::date("startsAt", "Starts"),
+            Column::date("endsAt", "Ends"),
+            Column::text("affectedMonitors", "Affected monitors"),
+        ];
+        let cells = cells_with(&rows, &columns, |key, value| match key {
+            "affectedMonitors" => joined(value),
+            _ => value.into(),
+        });
+        ReadWidget::table(&label, &columns, cells)
+    });
+    let page = CitationTarget::page("ScheduledMaintenanceView").with("scheduledMaintenanceId", id);
+    Ok(ToolOutput::of(serialize_rows(&rows, HIDE_ALL), label, page).showing(shown))
 }
 
 /// `query_scheduled_maintenance`: the events that are on at some time between `pastDays` ago and
@@ -124,12 +142,30 @@ pub(super) async fn query_scheduled_maintenance(
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
     result.text = page.saying_which_rows(rows.len(), total, &result.text);
-    Ok(ToolOutput::of(
-        result,
-        format!(
-            "Scheduled maintenance, -{past}d/+{upcoming}d ({})",
-            Page::count_words(rows.len(), total)
-        ),
-        CitationTarget::page("ScheduledMaintenanceEvents"),
-    ))
+    let days = vec![("past", figure(past)), ("upcoming", figure(upcoming))];
+    let listed = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::number("scheduledMaintenanceNumber", "#"),
+            Column::text("title", "Title"),
+            Column::text("state", "State"),
+            Column::date("startsAt", "Starts"),
+            Column::date("endsAt", "Ends"),
+        ];
+        let title = Sentence::of(
+            "Scheduled maintenance ({{count}})",
+            vec![("count", figure(rows.len()))],
+        );
+        ReadWidget::table(&title, &columns, cells_of(&rows, &columns)).saying(&Sentence::of(
+            "Windows overlapping the last {{past}}d and next {{upcoming}}d",
+            days.clone(),
+        ))
+    });
+    let mut values = days;
+    values.push(("count", figure(total)));
+    let label = Sentence::of(
+        "Scheduled maintenance, -{{past}}d/+{{upcoming}}d ({{count}} found)",
+        values,
+    );
+    let page = CitationTarget::page("ScheduledMaintenanceEvents");
+    Ok(ToolOutput::of(result, label, page).showing(listed))
 }
