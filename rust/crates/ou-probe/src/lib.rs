@@ -16,6 +16,7 @@ pub mod data_observability;
 pub mod data_security;
 #[cfg(test)]
 mod database_certificate_tests;
+mod device_poll_places;
 pub mod discovery;
 pub mod host;
 pub mod ingress;
