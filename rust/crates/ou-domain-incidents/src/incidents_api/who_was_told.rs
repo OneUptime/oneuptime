@@ -1,10 +1,13 @@
 //! `WhoWasToldAPI` HTTP route handlers.
 
+mod answer;
+mod log_status;
 mod read;
 
 use super::*;
+use answer::{Answer, Told};
 use chrono::SecondsFormat;
-use read::{Readable, Reader, Run, Step};
+use read::Reader;
 
 pub(super) async fn who_was_told_incident(
     State(state): State<Arc<IncidentsDomainState>>,
@@ -91,453 +94,59 @@ pub(super) async fn who_was_told_alert(
     who_was_told_response(&state, &props, &project_id, kind, &alert_id).await
 }
 
-pub(super) const EMAIL_LOG_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::EMAIL_LOG, DatabaseRequestType::Read);
-pub(super) const SMS_LOG_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::SMS_LOG, DatabaseRequestType::Read);
-pub(super) const CALL_LOG_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::CALL_LOG, DatabaseRequestType::Read);
-pub(super) const PUSH_LOG_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::PUSH_NOTIFICATION_LOG,
-    DatabaseRequestType::Read,
-);
-pub(super) const WHATSAPP_LOG_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::WHATS_APP_LOG,
-    DatabaseRequestType::Read,
-);
-pub(super) const TELEGRAM_LOG_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::TELEGRAM_LOG,
-    DatabaseRequestType::Read,
-);
-pub(super) const WEBHOOK_LOG_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::WEBHOOK_LOG, DatabaseRequestType::Read);
-pub(super) const WORKSPACE_LOG_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::WORKSPACE_NOTIFICATION_LOG,
-    DatabaseRequestType::Read,
-);
-pub(super) const ONCALL_EXECUTION_LOG_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::ON_CALL_DUTY_POLICY_EXECUTION_LOG,
-    DatabaseRequestType::Read,
-);
-
-/// Maps a notification entry's channel to `(WhoWasToldLogKind, OnCallPageChannel, Option<WorkspaceType>, TableAccess)`.
-pub(super) fn who_was_told_log_meta(
-    entry: &WhoWasToldEntry,
-) -> (
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    &'static TableAccess,
-) {
-    let ch = entry.channel.trim();
-    match ch.to_ascii_lowercase().as_str() {
-        "email" => ("Email", "Email", None, &EMAIL_LOG_READ),
-        "sms" => ("SMS", "SMS", None, &SMS_LOG_READ),
-        "call" => ("Call", "Call", None, &CALL_LOG_READ),
-        "push" => ("Push", "Push", None, &PUSH_LOG_READ),
-        "whatsapp" => ("WhatsApp", "WhatsApp", None, &WHATSAPP_LOG_READ),
-        "telegram" => ("Telegram", "Telegram", None, &TELEGRAM_LOG_READ),
-        "webhook" => ("Webhook", "Webhook", None, &WEBHOOK_LOG_READ),
-        "slack" => ("Workspace", "Slack", Some("Slack"), &WORKSPACE_LOG_READ),
-        "microsoftteams" | "microsoft teams" => (
-            "Workspace",
-            "MicrosoftTeams",
-            Some("MicrosoftTeams"),
-            &WORKSPACE_LOG_READ,
-        ),
-        "mattermost" => (
-            "Workspace",
-            "Mattermost",
-            Some("Mattermost"),
-            &WORKSPACE_LOG_READ,
-        ),
-        "matrix" => ("Workspace", "Matrix", Some("Matrix"), &WORKSPACE_LOG_READ),
-        _ => ("Workspace", "Slack", Some("Slack"), &WORKSPACE_LOG_READ),
-    }
-}
-
-/// Maps a notification log's raw status string to `OnCallTestPageDeliveryStatus`
-/// (`Delivered`, `Sent`, `Sending`, `Failed`, `NotAnswered`).
-pub(super) fn who_was_told_delivery_status(kind: &str, raw_status: &str) -> &'static str {
-    let lower = raw_status.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "delivered" => "Delivered",
-        "success" | "sent" | "acknowledged" => "Sent",
-        "error" | "failed" | "undelivered" => "Failed",
-        "no-answer" | "no answer" | "busy" | "canceled" | "cancelled" | "notanswered"
-            if kind == "Call" =>
-        {
-            "NotAnswered"
-        }
-        "queued" | "sending" | "calling" | "ringing" | "scheduled" | "pending" | "initiated" => {
-            "Sending"
-        }
-        _ => "Sent",
-    }
-}
-
-pub(super) fn is_delivery_out(delivery_status: &str) -> bool {
-    matches!(delivery_status, "Delivered" | "Sent" | "NotAnswered")
-}
-
-pub(super) fn aggregate_person_status(
-    pages: &[Value],
-    notifications: &[Value],
-    pages_under_way: usize,
-) -> &'static str {
-    if pages
-        .iter()
-        .any(|p| p.get("status").and_then(Value::as_str) == Some("Acknowledged"))
-    {
-        return "Acknowledged";
-    }
-    let any_out = notifications.iter().any(|n| {
-        n.get("status")
-            .and_then(Value::as_str)
-            .is_some_and(is_delivery_out)
-    }) || pages.iter().any(|p| {
-        p.get("status").and_then(Value::as_str) == Some("Paged")
-            && p.get("channels")
-                .and_then(Value::as_array)
-                .is_some_and(|c| !c.is_empty())
-    });
-    if any_out {
-        return "Told";
-    }
-    let any_sending = pages_under_way > 0
-        || notifications
-            .iter()
-            .any(|n| n.get("status").and_then(Value::as_str) == Some("Sending"));
-    if any_sending {
-        return "Sending";
-    }
-    let any_failed = notifications
-        .iter()
-        .any(|n| n.get("status").and_then(Value::as_str) == Some("Failed"))
-        || pages
-            .iter()
-            .any(|p| p.get("status").and_then(Value::as_str) == Some("Failed"));
-    if any_failed {
-        return "Failed";
-    }
-    if !pages.is_empty()
-        && pages
-            .iter()
-            .all(|p| p.get("status").and_then(Value::as_str) == Some("Skipped"))
-    {
-        return "Skipped";
-    }
-    if !pages.is_empty() {
-        "Told"
-    } else {
-        "Sending"
-    }
-}
-
-/// A person, with their pages and notifications as they are read: when each was, and what the
-/// answer says of it.
-#[derive(Default)]
-struct WhoWasToldPersonDraft {
-    user_id: String,
-    name: String,
-    pages: Vec<(String, Value)>,
-    notifications: Vec<(String, Value)>,
-    acknowledged_times: Vec<String>,
-    pages_under_way: usize,
-    failed_count: usize,
-}
-
-impl WhoWasToldPersonDraft {
-    /// The person of `user_id` among `people`, called `name` unless they have a name there.
-    fn of<'a>(people: &'a mut HashMap<String, Self>, user_id: &str, name: &str) -> &'a mut Self {
-        let user_id = user_id.to_lowercase();
-        let person = people.entry(user_id.clone()).or_insert_with(|| Self {
-            user_id,
-            ..Self::default()
-        });
-        if person.name.is_empty() {
-            person.name = name.to_string();
-        }
-        person
-    }
-}
-
-struct WhoWasToldChannelDraft {
-    key: String,
-    channel: String,
-    name: String,
-    workspace_type: Option<String>,
-    notifications: Vec<(String, Value)>,
-    failed_count: usize,
-}
-
-/// Adds each person the runs paged to `people`, with their pages; answers the targets that
-/// reached nobody, in order of time.
-fn group_steps(
-    runs: &[Run],
-    steps: &[Step],
-    people: &mut HashMap<String, WhoWasToldPersonDraft>,
-) -> Vec<Value> {
-    let runs: HashMap<&str, &Run> = runs.iter().map(|run| (run.id.as_str(), run)).collect();
-    let mut not_paged = Vec::new();
-    for step in steps {
-        let run = runs.get(step.run_id.as_str()).copied();
-        let Some(user_id) = &step.user_id else {
-            not_paged.push(step.target(run));
-            continue;
-        };
-        let name = step.user_name.as_deref().unwrap_or_default();
-        let person = WhoWasToldPersonDraft::of(people, user_id, name);
-        if step.is_under_way() {
-            person.pages_under_way += 1;
-        }
-        person
-            .acknowledged_times
-            .extend(step.acknowledged_at.clone());
-        let page = json!(step.page(run));
-        person.pages.push((step.created_at.clone(), page));
-    }
-    not_paged.sort_by(|a, b| a.at.cmp(&b.at));
-    not_paged.iter().map(|target| json!(target)).collect()
-}
-
-fn group_who_was_told_logs(
-    visible_logs: Vec<WhoWasToldEntry>,
-    people_map: &mut HashMap<String, WhoWasToldPersonDraft>,
-    channels_map: &mut HashMap<String, WhoWasToldChannelDraft>,
-) {
-    for entry in visible_logs {
-        let (kind, channel, ws_type, _) = who_was_told_log_meta(&entry);
-        let delivery_status = who_was_told_delivery_status(kind, &entry.status);
-        let is_failed = delivery_status == "Failed";
-        let sent_at = iso_millis(entry.sent_at);
-        let workspace_type = entry
-            .workspace_type
-            .clone()
-            .or_else(|| ws_type.map(str::to_string));
-
-        let mut notif = Map::new();
-        notif.insert("id".to_string(), json!(entry.id));
-        notif.insert("kind".to_string(), json!(kind));
-        notif.insert("channel".to_string(), json!(channel));
-        notif.insert("status".to_string(), json!(delivery_status));
-        notif.insert(
-            "logStatus".to_string(),
-            json!({ "kind": kind, "status": entry.status }),
-        );
-        notif.insert("sentAt".to_string(), json!(sent_at));
-        notif.insert("isOnCallPage".to_string(), json!(entry.is_on_call_page));
-        if matches!(delivery_status, "Failed" | "NotAnswered") {
-            if let Some(ref msg) = entry.status_message {
-                if !msg.trim().is_empty() {
-                    notif.insert("statusMessage".to_string(), json!(msg));
-                }
-            }
-            if let Some(ref code) = entry.error_code {
-                if !code.trim().is_empty() {
-                    notif.insert("errorCode".to_string(), json!(code.trim()));
-                }
-            }
-        }
-        if let Some(ref ws) = workspace_type {
-            notif.insert("workspaceType".to_string(), json!(ws));
-        }
-
-        if let Some(uid) = entry.user_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            let display_name = entry
-                .user_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(entry.recipient_label.trim());
-            let draft = WhoWasToldPersonDraft::of(people_map, uid, display_name);
-            if is_failed {
-                draft.failed_count += 1;
-            }
-            draft.notifications.push((sent_at, Value::Object(notif)));
-        } else {
-            let target_name = if kind == "Workspace" {
-                entry
-                    .channel_name
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| entry.channel_id.as_deref().filter(|s| !s.trim().is_empty()))
-                    .unwrap_or(entry.recipient_label.trim())
-            } else {
-                entry
-                    .address
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(entry.recipient_label.trim())
-            };
-            let key_part = if kind == "Workspace" {
-                entry
-                    .channel_id
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(target_name)
-            } else {
-                target_name
-            };
-            let key = format!("{channel}|{}", key_part.to_lowercase());
-            let draft = channels_map
-                .entry(key.clone())
-                .or_insert_with(|| WhoWasToldChannelDraft {
-                    key,
-                    channel: channel.to_string(),
-                    name: target_name.to_string(),
-                    workspace_type: workspace_type.clone(),
-                    notifications: Vec::new(),
-                    failed_count: 0,
-                });
-            if draft.name.is_empty() && !target_name.is_empty() {
-                draft.name = target_name.to_string();
-            }
-            if is_failed {
-                draft.failed_count += 1;
-            }
-            draft.notifications.push((sent_at, Value::Object(notif)));
-        }
-    }
-}
-
-fn finalize_who_was_told_people_and_channels(
-    people_map: HashMap<String, WhoWasToldPersonDraft>,
-    channels_map: HashMap<String, WhoWasToldChannelDraft>,
-) -> (Vec<Value>, Vec<Value>) {
-    let mut people_with_sort: Vec<(String, String, Value)> = Vec::new();
-    for (_, mut draft) in people_map {
-        draft.pages.sort_by(|a, b| a.0.cmp(&b.0));
-        draft.notifications.sort_by(|a, b| a.0.cmp(&b.0));
-        let (first_at, last_at) = first_and_last(&draft.pages, &draft.notifications);
-        let pages_vals: Vec<Value> = draft.pages.into_iter().map(|(_, v)| v).collect();
-        let notifs_vals: Vec<Value> = draft.notifications.into_iter().map(|(_, v)| v).collect();
-        let status = aggregate_person_status(&pages_vals, &notifs_vals, draft.pages_under_way);
-        let mut obj = Map::new();
-        obj.insert("userId".to_string(), json!(draft.user_id));
-        obj.insert("name".to_string(), json!(draft.name));
-        obj.insert("status".to_string(), json!(status));
-        obj.insert("firstAt".to_string(), json!(first_at));
-        obj.insert("lastAt".to_string(), json!(last_at));
-        if let Some(ack_at) = draft.acknowledged_times.into_iter().min() {
-            obj.insert("acknowledgedAt".to_string(), json!(ack_at));
-        }
-        obj.insert("pages".to_string(), Value::Array(pages_vals));
-        obj.insert("notifications".to_string(), Value::Array(notifs_vals));
-        obj.insert("failedCount".to_string(), json!(draft.failed_count));
-        let tie_key = format!("{}\u{0}{}", draft.name, draft.user_id);
-        people_with_sort.push((first_at, tie_key, Value::Object(obj)));
-    }
-    people_with_sort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let people_out: Vec<Value> = people_with_sort.into_iter().map(|(_, _, v)| v).collect();
-
-    let mut channels_with_sort: Vec<(String, String, Value)> = Vec::new();
-    for (_, mut draft) in channels_map {
-        draft.notifications.sort_by(|a, b| a.0.cmp(&b.0));
-        let (first_at, last_at) = first_and_last(&[], &draft.notifications);
-        let notifs_vals: Vec<Value> = draft.notifications.into_iter().map(|(_, v)| v).collect();
-        let status = aggregate_person_status(&[], &notifs_vals, 0);
-        let mut obj = Map::new();
-        obj.insert("key".to_string(), json!(draft.key));
-        obj.insert("channel".to_string(), json!(draft.channel));
-        obj.insert("name".to_string(), json!(draft.name));
-        if let Some(ws) = draft.workspace_type {
-            obj.insert("workspaceType".to_string(), json!(ws));
-        }
-        obj.insert("status".to_string(), json!(status));
-        obj.insert("firstAt".to_string(), json!(first_at));
-        obj.insert("lastAt".to_string(), json!(last_at));
-        obj.insert("notifications".to_string(), Value::Array(notifs_vals));
-        obj.insert("failedCount".to_string(), json!(draft.failed_count));
-        channels_with_sort.push((first_at, draft.key, Value::Object(obj)));
-    }
-    channels_with_sort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let channels_out: Vec<Value> = channels_with_sort.into_iter().map(|(_, _, v)| v).collect();
-
-    (people_out, channels_out)
-}
-
-/// When the first and the last of these pages and notifications were; empty when there is none.
-fn first_and_last(
-    pages: &[(String, Value)],
-    notifications: &[(String, Value)],
-) -> (String, String) {
-    let times = || pages.iter().chain(notifications).map(|(at, _)| at);
-    let said = |at: Option<&String>| at.cloned().unwrap_or_default();
-    (said(times().min()), said(times().max()))
-}
-
-/// Builds Node's full `WhoWasToldResult` (`packages/Common/Types/Notification/WhoWasTold.ts` &
-/// `WhoWasToldApi.ts`, #14082) from the record's on-call runs, their steps and the notification
-/// logs, of an incident or an alert that whoever asks may read.
-pub(super) async fn who_was_told_response(
+/// Answers who was told about the incident or the alert, which whoever asks may read
+/// (`WhoWasToldService.read`).
+async fn who_was_told_response(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
     kind: TriggeredRecordKind,
     record_id: &str,
 ) -> Result<Response, DomainError> {
-    let entries = state
-        .incidents_store
-        .list_who_was_told(project_id, kind.as_slug(), record_id)
-        .await?;
-    let can_read_restricted =
-        holds_any_permission(props, project_id, &["ProjectOwner", "ProjectAdmin"]);
-
-    let mut hidden_notification_count = 0usize;
-    let mut visible_logs: Vec<WhoWasToldEntry> = Vec::new();
-    for entry in entries {
-        let (_, _, _, table_access) = who_was_told_log_meta(&entry);
-        let table_readable = table_access.is_held(props, project_id);
-        let restricted_blocked = entry.restricted && !can_read_restricted;
-        if !table_readable || restricted_blocked {
-            hidden_notification_count += 1;
-        } else {
-            visible_logs.push(entry);
-        }
-    }
-
-    let about = if kind == TriggeredRecordKind::Alert {
-        "triggeredByAlertId"
+    let is_alert = kind == TriggeredRecordKind::Alert;
+    let (column, run_column) = if is_alert {
+        ("alertId", "triggeredByAlertId")
     } else {
-        "triggeredByIncidentId"
+        ("incidentId", "triggeredByIncidentId")
     };
     // Only a test's stores in memory have no service that reads as somebody.
-    let (mut runs, steps) = match pg_service_for_request(state) {
+    let read = match pg_service_for_request(state) {
         Some(service) => {
             let reader = Reader::new(service, props, project_id);
-            let runs = reader.runs(about, record_id).await?;
-            let steps = reader.steps(&runs.rows).await?;
-            (runs, steps)
+            let runs = async {
+                let runs = reader.runs(run_column, record_id).await?;
+                let steps = reader.steps(&runs.rows).await?;
+                Ok::<_, DomainError>((runs, steps))
+            };
+            let subscribers = async {
+                if is_alert {
+                    return Ok(None);
+                }
+                reader.subscribers(record_id).await.map(Some)
+            };
+            Some(tokio::try_join!(
+                runs,
+                reader.logs(column, record_id),
+                subscribers
+            )?)
         }
-        None => (Readable::default(), Vec::new()),
+        None => None,
     };
-    runs.rows.sort_by(|a, b| a.started_at.cmp(&b.started_at));
-
-    let mut people_map: HashMap<String, WhoWasToldPersonDraft> = HashMap::new();
-    let mut channels_map: HashMap<String, WhoWasToldChannelDraft> = HashMap::new();
-    let not_paged = group_steps(&runs.rows, &steps, &mut people_map);
-    group_who_was_told_logs(visible_logs, &mut people_map, &mut channels_map);
-    let (people_out, channels_out) =
-        finalize_who_was_told_people_and_channels(people_map, channels_map);
-
-    Ok(json_no_cache(&json!({
-        "recordKind": kind.label(),
-        "recordId": record_id,
-        "checkedAt": iso_millis(state.clock.now()),
-        "people": people_out,
-        "channels": channels_out,
-        "notPaged": not_paged,
-        "runs": runs.rows,
-        "hiddenNotificationCount": hidden_notification_count,
-        "hiddenRunCount": runs.hidden,
-        "isTruncated": runs.is_truncated,
-    })))
-}
-
-/// A moment, as Node writes a `Date`.
-fn iso_millis(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+    let ((runs, steps), logs, subscribers) = read.unwrap_or_default();
+    Ok(json_no_cache(&Answer {
+        record_kind: if is_alert { "Alert" } else { "Incident" },
+        record_id,
+        checked_at: state
+            .clock
+            .now()
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+        told: Told::of(&runs.rows, steps, logs.rows),
+        runs: runs.rows,
+        subscribers,
+        hidden_notification_count: logs.hidden,
+        hidden_run_count: runs.hidden,
+        is_truncated: runs.is_truncated || logs.is_truncated,
+    }))
 }
 
 #[cfg(test)]
