@@ -24,9 +24,7 @@ use ou_notifications::public_note_approval::{
     public_note_text_digest, PublicNoteApprovalValue, PublicNoteKind,
 };
 use ou_notifications::workspace_bot_posts::{MessagePlace, PostBlock};
-use ou_notifications::workspace_connection::ProjectAuth;
 use ou_notifications::workspace_message_time;
-use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use uuid::Uuid;
@@ -747,7 +745,7 @@ impl PublicNoteAsks {
         };
         let is_chat = workspace == WorkspaceType::MicrosoftTeams;
         let auth = match &copy.service_url {
-            Some(service_url) if is_chat => through(auth, &copy.channel_id, service_url),
+            Some(service_url) if is_chat => auth.reaching_chat(&copy.channel_id, service_url),
             _ => auth,
         };
         let place = MessagePlace {
@@ -766,32 +764,6 @@ impl PublicNoteAsks {
             tracing::warn!(%project_id, workspace = %copy.workspace_type, is_deleted = refused.is_gone, reason = %refused.reason, "Could not replace an approval message");
         }
     }
-}
-
-/// `auth`, reaching the Microsoft Teams chat `chat_id` through `service_url`, which a copy in it
-/// was sent through.
-fn through(mut auth: ProjectAuth, chat_id: &str, service_url: &str) -> ProjectAuth {
-    let chat = auth
-        .misc_data
-        .as_object_mut()
-        .and_then(|data| {
-            data.entry("availableChats")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-        })
-        .and_then(|chats| {
-            chats
-                .entry(chat_id)
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-        });
-    if let Some(chat) = chat {
-        chat.insert(
-            "serviceUrl".to_string(),
-            Value::String(service_url.to_string()),
-        );
-    }
-    auth
 }
 
 #[cfg(test)]
@@ -1137,33 +1109,6 @@ mod tests {
         assert_eq!(
             by_and_when(Some("Carol"), at).as_str(),
             format!(" by **Carol** at {when}")
-        );
-    }
-
-    #[test]
-    fn a_teams_chat_is_reached_through_the_address_its_message_was_sent_through() {
-        let auth = |misc_data: Value| ProjectAuth {
-            id: None,
-            is_broken: false,
-            workspace_project_id: "tenant".to_string(),
-            auth_token: "token".to_string(),
-            auth_token_expires_at: None,
-            misc_data,
-        };
-        for before in [
-            json!({}),
-            json!({ "availableChats": { "a:1": { "serviceUrl": "https://old.example.com" } } }),
-        ] {
-            let reached = through(auth(before), "a:1", "https://smba.example.com/emea/");
-            assert_eq!(
-                reached.misc_data["availableChats"]["a:1"]["serviceUrl"],
-                json!("https://smba.example.com/emea/")
-            );
-        }
-        // Nothing to write to: left as it is.
-        assert_eq!(
-            through(auth(Value::Null), "a:1", "https://smba.example.com/").misc_data,
-            Value::Null
         );
     }
 }

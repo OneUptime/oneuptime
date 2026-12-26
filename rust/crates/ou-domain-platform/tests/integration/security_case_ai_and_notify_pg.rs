@@ -60,6 +60,7 @@ use ou_notifications::push_support::generate_vapid_key_pair;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -2208,5 +2209,432 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
     assert_eq!(second_json["requireInteraction"], Value::Bool(false));
     assert_eq!(second_json["data"]["type"], "security-case-task-assigned");
 
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// 6. SecurityCases:SendNotification asks each approver in the language of their account
+// ---------------------------------------------------------------------------------------
+
+/// What the chats were sent: the path and the body.
+type Sent = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// Slack, the Bot Framework and its sign-in. Slack keeps a message to `U_ADA` in `D_ADA`.
+async fn start_chats() -> TestResult<(String, Sent)> {
+    let sent = Sent::default();
+    let record = Arc::clone(&sent);
+    let app = Router::new().fallback(move |uri: axum::http::Uri, body: Bytes| {
+        let record = Arc::clone(&record);
+        async move {
+            let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+            let channel = body["channel"].as_str().unwrap_or_default();
+            let answer = json!({
+                "ok": true,
+                "channel": channel.replacen("U_", "D_", 1),
+                "ts": "1734500000.000100",
+                "channels": [{ "id": "C_SECOPS", "name": "secops" }],
+                "id": "activity-1",
+                "access_token": "bot",
+                "expires_in": 3600
+            });
+            record.lock().push((uri.path().to_owned(), body));
+            Json(answer)
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok((base, sent))
+}
+
+/// The one message sent to `path` for the Slack channel `channel`, or for none in Microsoft Teams.
+fn message_to(sent: &Sent, path: &str, channel: Option<&str>) -> TestResult<Value> {
+    let found: Vec<Value> = sent
+        .lock()
+        .iter()
+        .filter(|(at, body)| at == path && body["channel"].as_str() == channel)
+        .map(|(_, body)| body.clone())
+        .collect();
+    match found.as_slice() {
+        [message] => Ok(message.clone()),
+        others => Err(format!("{} messages to {path} {channel:?}", others.len()).into()),
+    }
+}
+
+/// The titles of a Slack message's buttons.
+fn button_titles(message: &Value) -> Vec<String> {
+    message["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|block| block["elements"].as_array().into_iter().flatten())
+        .filter_map(|element| element["text"]["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A member who may approve, reads OneUptime in `language` and is told by email and by a direct
+/// message in Slack (`U_ADA`) and in Microsoft Teams (`chat-ada`).
+async fn seed_approver(
+    pool: &PgPool,
+    project_id: Uuid,
+    team: Uuid,
+    name: &str,
+    language: Option<&str>,
+) -> TestResult<Uuid> {
+    let user = seed_member(
+        pool,
+        project_id,
+        team,
+        name,
+        &format!("{}@example.com", name.to_lowercase()),
+        "UTC",
+        None,
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "User" SET "language" = $2 WHERE "_id" = $1"#)
+        .bind(user)
+        .bind(language)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSlack" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "userId",
+               "slackUserId", "isVerified"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user)
+    .bind(format!("U_{}", name.to_uppercase()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserMicrosoftTeams" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "userId",
+               "microsoftTeamsUserId", "isVerified"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user)
+    .bind(format!("chat-{}", name.to_lowercase()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "userId", "eventType",
+               "alertByEmail", "alertBySMS", "alertByCall", "alertByPush", "alertByWhatsApp",
+               "alertByTelegram", "alertByWebhook", "alertBySlack", "alertByMicrosoftTeams",
+               "alertByMattermost", "alertByCustomChannel"
+           ) VALUES (
+               $1, NOW(), NOW(), 1, $2, $3, $4,
+               TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, FALSE, FALSE
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user)
+    .bind(EVENT_SECURITY_PLAYBOOK_APPROVAL)
+    .execute(pool)
+    .await?;
+    Ok(user)
+}
+
+/// #18113: each approver is asked in the language of their account, and every copy stays in the
+/// language it was sent in once somebody has decided. The email and the channel stay in English.
+#[tokio::test]
+async fn each_approver_is_asked_in_their_own_language_and_their_copy_stays_in_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (base, sent) = start_chats().await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let service = build_hooked_service(&pool)?;
+    let mail = build_mail_service(Arc::clone(&service), Arc::clone(&mailbox));
+    let slack = SlackClient::new(format!("{base}/slack"), false);
+    let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams.sign_in_origin_override = Some(base.clone());
+    let chats = Arc::new(
+        LiveWorkspaceMessaging::new(
+            pool.clone(),
+            Arc::clone(&service),
+            "https://oneuptime.example.com",
+        )
+        .with_approval_signing_key(ApprovalSigningKey::known("approvals-in-many-languages"))
+        .with_slack_client(slack.clone())
+        .with_teams_client(teams.clone())
+        .with_teams_app(TeamsAppCredentials {
+            client_id: Some("bot-1".to_owned()),
+            client_secret: Some("bot-secret".to_owned()),
+            tenant_id: None,
+        }),
+    );
+    let deps = build_deps(
+        &pool,
+        Arc::clone(&service),
+        mail,
+        Arc::clone(&chats) as Arc<dyn WorkspaceMessaging>,
+        EnvSource::from_pairs([
+            ("ENCRYPTION_SECRET", SECRET),
+            ("HOST", "oneuptime.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+        ]),
+    );
+    let notifications = UserNotificationService::new(
+        ChannelDispatcher::from_executor_deps(&deps)
+            .with_slack_client(slack)
+            .with_teams_client(teams),
+    );
+
+    let (project_id, status_new, _closed, _critical, high, _medium) =
+        seed_project(&pool, "Approvals Corp").await?;
+    let team =
+        seed_team_with_permissions(&pool, project_id, "SOC", &[("SecurityAdmin", false)]).await?;
+    seed_approver(&pool, project_id, team, "Ada", Some("de")).await?;
+    let kenji = seed_approver(&pool, project_id, team, "Kenji", Some("ja")).await?;
+    seed_approver(&pool, project_id, team, "Vic", None).await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
+               "workspaceProjectId", "authToken", "miscData"
+           ) VALUES
+             ($1, NOW(), NOW(), 1, $3, 'Slack', 'T_WORKSPACE', 'xoxb-token', '{"botUserId":"U_BOT"}'::jsonb),
+             ($2, NOW(), NOW(), 1, $3, 'MicrosoftTeams', 'tenant-1', 'teams-token', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(json!({ "botId": "bot-1", "serviceUrl": format!("{base}/teams") }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "name", "eventType",
+               "workspaceType", "notificationRule"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, 'Approvals', 'Security Case', 'Slack', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "secops" }))
+    .execute(&pool)
+    .await?;
+
+    let case = insert_case(
+        &pool,
+        project_id,
+        status_new,
+        high,
+        "SEC-50",
+        "Credential stuffing",
+    )
+    .await?;
+    let run_id = Uuid::new_v4();
+    let step = |status: &str, approval: Option<Value>| {
+        json!([{
+            "stepId": "suspend",
+            "action": "Suspend Okta User",
+            "status": status,
+            "approval": approval,
+            "targets": [
+                { "value": "alice@example.com", "reason": "Grouped On", "state": "Proposed" },
+                { "value": "bob@example.com", "reason": "Threat Intel", "state": "Proposed" },
+                { "value": "ceo@example.com", "reason": "Grouped On", "state": "Protected" }
+            ]
+        }])
+    };
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
+               "playbookName", "trigger", "status", "steps", "stepResults", "currentStepIndex"
+           ) VALUES (
+               $1, NOW(), NOW(), 1, $2, $3, 'Contain account takeover', 'Case Opened',
+               'Waiting for Approval', $4, $5, 0
+           )"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(case)
+    .bind(json!([{
+        "id": "suspend", "action": "Suspend Okta User", "requiresApproval": true, "config": {}
+    }]))
+    .bind(step("Waiting for Approval", None))
+    .execute(&pool)
+    .await?;
+
+    let run = run_job_with_notifications(
+        &deps,
+        notifications,
+        &json!({
+            "kind": "ApprovalRequested",
+            "projectId": project_id.to_string(),
+            "securityCaseId": case.to_string(),
+            "runId": run_id.to_string()
+        }),
+    )
+    .await?;
+    assert_eq!(run.notified.len(), 3);
+
+    // Each is asked in their own language: what the step does, to what and why, and the buttons.
+    const POST: &str = "/slack/chat.postMessage";
+    let english = [
+        "Approval needed on",
+        "Suspend the user in Okta",
+        "`alice@example.com`: the case is grouped on it",
+        "`bob@example.com`: known to threat intel",
+        "`ceo@example.com`: on your protected list, so it is never acted on",
+    ];
+    for (channel, notification, says, buttons) in [
+        (
+            "U_ADA",
+            "Genehmigung nötig für SEC-50: Credential stuffing",
+            [
+                "Genehmigung nötig für",
+                "Benutzer in Okta sperren",
+                "`alice@example.com`: der Fall ist danach gruppiert",
+                "`bob@example.com`: Threat Intel bekannt",
+                "`ceo@example.com`: auf Ihrer Liste geschützter Entitäten, daher wird nie darauf eingewirkt",
+            ],
+            ["Genehmigen", "Teilweise genehmigen…", "Ablehnen", "Fall öffnen"],
+        ),
+        (
+            "U_KENJI",
+            "SEC-50 で承認が必要です：Credential stuffing",
+            [
+                "で承認が必要です",
+                "Okta でユーザーを一時停止",
+                "`alice@example.com`：ケースはこの値でグループ化されています",
+                "`bob@example.com`：",
+                "`ceo@example.com`：",
+            ],
+            ["承認", "一部を承認…", "拒否", "ケースを開く"],
+        ),
+        (
+            "U_VIC",
+            "Approval needed on SEC-50: Credential stuffing",
+            english,
+            ["Approve", "Approve Some…", "Reject", "Open Case"],
+        ),
+        (
+            "C_SECOPS",
+            "Approval needed on SEC-50: Credential stuffing",
+            english,
+            ["Approve", "Approve Some…", "Reject", "Open Case"],
+        ),
+    ] {
+        let message = message_to(&sent, POST, Some(channel))?;
+        let text = message["text"].as_str().unwrap_or_default();
+        assert!(text.ends_with(notification), "{text}");
+        assert_eq!(button_titles(&message), buttons);
+        let message = message.to_string();
+        for words in says {
+            assert!(message.contains(words), "{words:?} in {message}");
+        }
+    }
+    let ada_in_teams = "/teams/v3/conversations/chat-ada/activities";
+    let card = message_to(&sent, ada_in_teams, None)?.to_string();
+    for words in [
+        "Genehmigung nötig für",
+        "Benutzer in Okta sperren",
+        "der Fall ist danach gruppiert",
+        "Teilweise genehmigen…",
+    ] {
+        assert!(card.contains(words), "{words:?} in {card}");
+    }
+    let mails = mailbox.take();
+    assert_eq!(mails.len(), 3);
+    for mail in &mails {
+        assert!(
+            mail.html.contains("Suspend the user in Okta"),
+            "{}",
+            mail.to
+        );
+        assert!(
+            !mail.html.contains("Benutzer in Okta sperren"),
+            "{}",
+            mail.to
+        );
+    }
+    let kept: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "channelId", "messageData"->>'language' FROM "WorkspaceLiveMessage"
+           WHERE "projectId" = $1 AND "messageData"->>'directMessageUserId' IS NOT NULL
+           ORDER BY "channelId" COLLATE "C""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    let kept: Vec<(&str, Option<&str>)> = kept
+        .iter()
+        .map(|(channel, language)| (channel.as_str(), language.as_deref()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("D_ADA", Some("de")),
+            ("D_KENJI", Some("ja")),
+            ("D_VIC", Some("en")),
+            ("chat-ada", Some("de")),
+            ("chat-kenji", Some("ja")),
+            ("chat-vic", Some("en")),
+        ]
+    );
+
+    // Kenji approves: every copy says so in the language it was sent in, and asks nobody more.
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun" SET "status" = 'Queued', "stepResults" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .bind(step(
+        "Pending",
+        Some(json!({
+            "decision": "Approved",
+            "decidedByUserId": kenji.to_string(),
+            "decidedAt": "2026-12-18T10:00:00.000Z"
+        })),
+    ))
+    .execute(&pool)
+    .await?;
+    sent.lock().clear();
+    chats
+        .refresh_playbook_approvals(&project_id.to_string(), &run_id.to_string())
+        .await;
+    const UPDATE: &str = "/slack/chat.update";
+    for (channel, notification, action, button) in [
+        (
+            "D_ADA",
+            "Von Kenji um 10:00 UTC genehmigt Läuft jetzt.",
+            "Benutzer in Okta sperren",
+            "Fall öffnen",
+        ),
+        (
+            "D_KENJI",
+            "Kenji が 10:00 UTC に承認 実行中です。",
+            "Okta でユーザーを一時停止",
+            "ケースを開く",
+        ),
+        (
+            "D_VIC",
+            "Approved by Kenji at 10:00 UTC Running now.",
+            "Suspend the user in Okta",
+            "Open Case",
+        ),
+        (
+            "C_SECOPS",
+            "Approved by Kenji at 10:00 UTC Running now.",
+            "Suspend the user in Okta",
+            "Open Case",
+        ),
+    ] {
+        let message = message_to(&sent, UPDATE, Some(channel))?;
+        assert_eq!(message["text"], notification);
+        assert_eq!(button_titles(&message), [button]);
+        assert!(message.to_string().contains(action), "{message}");
+    }
+    for (chat, headline) in [
+        ("ada", "Von Kenji um 10:00 UTC genehmigt Läuft jetzt."),
+        ("kenji", "Kenji が 10:00 UTC に承認 実行中です。"),
+        ("vic", "Approved by Kenji at 10:00 UTC Running now."),
+    ] {
+        let path = format!("/teams/v3/conversations/chat-{chat}/activities/activity-1");
+        assert_eq!(message_to(&sent, &path, None)?["summary"], headline);
+    }
     Ok(())
 }

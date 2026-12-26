@@ -24,11 +24,9 @@ use ou_notifications::playbook_approval::{
     action_of, action_title, acts_on_entities, approve_some_card, approve_some_modal,
     decision_buttons, encode_value, is_approval_action, is_slack_box_ticked, is_teams_box_ticked,
     read_press_value, slack_ticked_fields, target_field, targets_digest, teams_ticked_fields,
-    undo_action_of, word_action_markdown, word_action_text, word_evidence_markdown,
-    word_evidence_text, word_proposed_target_label, word_source_markdown, word_target_markdown,
-    word_target_text, word_undo_markdown, word_undo_text, ApprovalEvidence, ApprovalRound,
-    ApprovalSigningKey, ApprovalSource, ApprovalTargetView, ApproveSomeForm, FormTarget, APPROVE,
-    REJECT, SLACK_TICKED_VALUE, SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
+    undo_action_of, ApprovalEvidence, ApprovalRound, ApprovalSigningKey, ApprovalSource,
+    ApprovalTargetView, ApprovalWords, ApproveSomeForm, FormTarget, APPROVE, REJECT,
+    SLACK_TICKED_VALUE, SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -243,10 +241,13 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
         let _ = undo_action_of(action);
     }
 
-    assert!(word_action_markdown("block_ip_on_waf", Some("Cloudflare")).contains("Cloudflare"));
-    assert!(word_action_markdown("block_ip_on_waf", None).starts_with("**"));
-    assert!(word_action_text("block_ip_on_waf", Some("Cloudflare")).contains("Cloudflare"));
-    assert!(!word_action_text("block_ip_on_waf", None).is_empty());
+    let words = ApprovalWords::in_english();
+    let through = words.action("block_ip_on_waf", Some("Cloudflare"));
+    assert!(through.markdown.contains("Cloudflare"));
+    assert!(through.text.contains("Cloudflare"));
+    let alone = words.action("block_ip_on_waf", None);
+    assert!(alone.markdown.starts_with("**"));
+    assert!(!alone.text.is_empty());
 
     // All ApprovalSource variants.
     for src in [
@@ -279,7 +280,7 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
             trigger: "Manual".into(),
         },
     ] {
-        assert!(!word_source_markdown(&src).is_empty());
+        assert!(!words.source(&src).markdown.is_empty());
     }
 
     // All ApprovalEvidence variants (markdown + plain text).
@@ -295,16 +296,12 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
         ApprovalEvidence::NotOwnAddress(vec!["198.51.100.7".into()]),
         ApprovalEvidence::NoSignedInUser(vec!["198.51.100.7".into()]),
     ];
-    assert_eq!(word_evidence_markdown(&evidence).len(), 5);
-    assert_eq!(word_evidence_text(&evidence).len(), 5);
+    assert_eq!(words.evidence(&evidence).len(), 5);
 
-    assert!(!word_undo_markdown(Some("unblock_ip_on_waf")).is_empty());
-    assert!(!word_undo_markdown(None).is_empty());
-    assert!(!word_undo_text(Some("unblock_ip_on_waf")).is_empty());
-    assert!(!word_undo_text(None).is_empty());
+    assert!(!words.undo(Some("unblock_ip_on_waf")).markdown.is_empty());
+    assert!(!words.undo(None).text.is_empty());
 
     // All ApprovalTargetView states (proposed, acted, skipped, protected, failed, undone).
-    let fmt_time = |dt: chrono::DateTime<Utc>| dt.to_rfc3339();
     for (state, detail, prot, undone) in [
         ("proposed", None, None, None),
         ("acted", Some("blocked 24h"), None, None),
@@ -322,19 +319,26 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
             undone_by_name: undone.map(str::to_string),
             undone_at: undone.map(|_| Utc::now()),
         };
-        assert!(!word_target_text(&view, &fmt_time).is_empty());
-        assert!(!word_target_markdown(&view, &fmt_time).is_empty());
+        let line = words.target(&view);
+        assert!(line.text.contains("198.51.100.7"));
+        assert!(line.markdown.contains("`198.51.100.7`"));
     }
-    assert!(
-        word_proposed_target_label("198.51.100.7", Some("Threat Intel")).contains("threat intel")
-    );
-    assert!(
-        word_proposed_target_label("198.51.100.7", Some("On the Case")).contains("on the case")
-    );
-    assert!(
-        word_proposed_target_label("198.51.100.7", Some("In the Campaign")).contains("campaign")
-    );
-    assert!(word_proposed_target_label("198.51.100.7", None).contains("grouped on it"));
+    for (reason, why) in [
+        ("Threat Intel", "known to threat intel"),
+        ("On the Case", "one of the case's addresses"),
+        (
+            "In the Campaign",
+            "sent the same requests with the same tools as the case's address",
+        ),
+        ("", "the case is grouped on it"),
+    ] {
+        assert_eq!(
+            words
+                .target(&ApprovalTargetView::proposed("198.51.100.7", reason))
+                .text,
+            format!("198.51.100.7: {why}")
+        );
+    }
 
     // Round signing, Approve Some modal & card, ticked checkbox extraction, decision buttons.
     let digest = targets_digest(
@@ -366,6 +370,7 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
 
     let form = ApproveSomeForm {
         round: round.clone(),
+        words,
         action: "**Block IP**".into(),
         targets: vec![
             FormTarget {
@@ -383,9 +388,9 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
     let card = approve_some_card(&form, "test-signing-key-secret");
     assert_eq!(card["type"], "AdaptiveCard");
 
-    let btns_multi = decision_buttons(&round, 2, "test-signing-key-secret");
+    let btns_multi = decision_buttons(&round, 2, "test-signing-key-secret", words);
     assert_eq!(btns_multi.len(), 3);
-    let btns_single = decision_buttons(&round, 1, "test-signing-key-secret");
+    let btns_single = decision_buttons(&round, 1, "test-signing-key-secret", words);
     assert_eq!(btns_single.len(), 2);
 
     let f0 = target_field(0);
@@ -844,10 +849,19 @@ async fn workspace_user_group_manager_full_lifecycle_and_channel_history_and_pla
         step_index: 0,
     };
     let rendered = messaging
-        .render_playbook_approval(&approval)
+        .render_playbook_approval(&approval, &["en", "de"])
         .await
         .ok_or("expected rendered playbook approval")?;
-    assert!(!rendered.dm.slack_blocks.is_empty());
+    let languages: Vec<&str> = rendered
+        .direct_messages
+        .iter()
+        .map(|message| message.language.as_str())
+        .collect();
+    assert_eq!(languages, ["en", "de"]);
+    assert!(rendered
+        .direct_messages
+        .iter()
+        .all(|message| !message.slack_blocks.is_empty()));
     assert_eq!(rendered.email.targets.len(), 2);
 
     let kept = messaging.post_playbook_approval(&approval).await;
@@ -871,7 +885,7 @@ async fn workspace_user_group_manager_full_lifecycle_and_channel_history_and_pla
     messaging
         .refresh_kept_message_blocks(
             &project_id.to_string(),
-            &rendered.dm.message_key,
+            &rendered.direct_messages[0].message_key,
             &[WorkspaceMessageBlocks::Markdown {
                 text: "Updated approval status".into(),
                 workspaces: vec![WorkspaceType::Slack],

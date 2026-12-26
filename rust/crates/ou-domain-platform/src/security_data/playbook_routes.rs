@@ -27,9 +27,8 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::playbook_approval::{
-    acts_on_entities, read_run_approval, undo_action_of, word_action_text, word_evidence_text,
-    word_target_text, word_undo_text, ApprovalEvidence, ApprovalTargetView, Progress, Standing,
-    StoredRun,
+    acts_on_entities, read_run_approval, undo_action_of, ApprovalCase, ApprovalEvidence,
+    ApprovalSource, ApprovalTargetView, ApprovalWords, RunApproval, Standing, StoredRun,
 };
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::{json, Value};
@@ -336,10 +335,6 @@ pub(super) async fn playbook_run_approval_readout(
     })))
 }
 
-fn format_approval_utc(at: DateTime<Utc>) -> String {
-    at.format("%Y-%m-%d %H:%M UTC").to_string()
-}
-
 fn parse_json_array(value: Option<&Value>) -> Vec<Value> {
     match value {
         Some(Value::Array(items)) => items.clone(),
@@ -541,11 +536,29 @@ async fn build_pg_approval_readout(
         None => None,
     };
 
-    let (standing_label, headline, progress) =
-        render_approval_standing(pool, &approval.standing, &case_number, &case_title).await;
-    let source = render_approval_source(pool, project_id, &approval).await;
+    // In English, as the app's own words are, with the day of each time.
+    let words = ApprovalWords::in_english().with_days();
+    let (standing_label, decided_by) = match &approval.standing {
+        Standing::Waiting => ("Waiting", None),
+        Standing::Approved { decided_by, .. } => ("Approved", *decided_by),
+        Standing::Rejected { decided_by, .. } => ("Rejected", *decided_by),
+        Standing::NoLongerWaiting { .. } => ("No Longer Waiting", None),
+    };
+    let decided_by = lookup_person_name(pool, decided_by)
+        .await
+        .unwrap_or_default();
+    let case = ApprovalCase {
+        number: &case_number,
+        title: &case_title,
+        url: "",
+    };
+    let headline = words.headline(&approval.standing, &case, &decided_by).text;
+    let progress = words.progress(&approval.standing).map(|line| line.text);
+    let source = words
+        .source(&approval_source(pool, project_id, &approval).await)
+        .text;
     let (targets, left_alone, evidence) =
-        collect_approval_targets_and_evidence(pool, project_id, &approval).await;
+        collect_approval_targets_and_evidence(pool, project_id, &approval, words).await;
     let acts_on = acts_on_entities(&approval.action);
     let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
 
@@ -556,12 +569,12 @@ async fn build_pg_approval_readout(
         "stepId": approval.round.step_id,
         "standing": standing_label,
         "headline": headline,
-        "action": word_action_text(&approval.action, connection_name.as_deref()),
+        "action": words.action(&approval.action, connection_name.as_deref()).text,
         "targets": targets,
         "leftAlone": left_alone,
         "source": source,
         "evidence": evidence,
-        "undo": word_undo_text(undo_action),
+        "undo": words.undo(undo_action).text,
     });
     if let Some(progress_line) = progress {
         response["progress"] = Value::String(progress_line);
@@ -569,84 +582,14 @@ async fn build_pg_approval_readout(
     Ok(response)
 }
 
-async fn render_approval_standing(
-    pool: &PgPool,
-    standing: &Standing,
-    case_number: &str,
-    case_title: &str,
-) -> (&'static str, String, Option<String>) {
-    match standing {
-        Standing::Waiting => (
-            "Waiting",
-            format!("Approval needed on {case_number}: {case_title}"),
-            None,
-        ),
-        Standing::Approved {
-            decided_by,
-            decided_at,
-            progress,
-        } => {
-            let person = lookup_person_name(pool, *decided_by)
-                .await
-                .unwrap_or_else(|| "Someone".to_string());
-            let when = format_approval_utc(decided_at.unwrap_or_else(Utc::now));
-            let progress_line = match progress {
-                Progress::Done { completed_at } => format!(
-                    "Done at {}.",
-                    format_approval_utc(completed_at.unwrap_or_else(Utc::now))
-                ),
-                Progress::Failed {
-                    completed_at,
-                    error,
-                } => format!(
-                    "Failed at {}: {error}",
-                    format_approval_utc(completed_at.unwrap_or_else(Utc::now))
-                ),
-                Progress::CancelledBeforeRun => {
-                    "The run was cancelled before this step ran.".to_string()
-                }
-                Progress::StoppedBeforeRun => "The run stopped before this step ran.".to_string(),
-                Progress::Running => "Running now.".to_string(),
-            };
-            (
-                "Approved",
-                format!("Approved by {person} at {when}"),
-                Some(progress_line),
-            )
-        }
-        Standing::Rejected {
-            decided_by,
-            decided_at,
-        } => {
-            let person = lookup_person_name(pool, *decided_by)
-                .await
-                .unwrap_or_else(|| "Someone".to_string());
-            let when = format_approval_utc(decided_at.unwrap_or_else(Utc::now));
-            (
-                "Rejected",
-                format!("Rejected by {person} at {when}. Nothing was done."),
-                None,
-            )
-        }
-        Standing::NoLongerWaiting { is_run_cancelled } => (
-            "No Longer Waiting",
-            if *is_run_cancelled {
-                "No longer waiting for approval: the run was cancelled.".to_string()
-            } else {
-                "No longer waiting for approval.".to_string()
-            },
-            None,
-        ),
-    }
-}
-
-async fn render_approval_source(
+/// Who or what asked for the step (`SecurityPlaybookApprovalReader.getSource`).
+async fn approval_source(
     pool: &PgPool,
     project_id: Uuid,
-    approval: &ou_notifications::playbook_approval::RunApproval,
-) -> String {
+    approval: &RunApproval,
+) -> ApprovalSource {
     if approval.trigger == "OneUptime AI" || approval.trigger == "Ai" {
-        return "Asked by OneUptime AI, which is working the case.".to_string();
+        return ApprovalSource::OneUptimeAi;
     }
     if let Some(policy_id) = approval.automatic_response_policy_id {
         let policy_name = sqlx::query_scalar::<_, Option<String>>(
@@ -662,41 +605,31 @@ async fn render_approval_source(
         .flatten()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Automatic Response Policy".to_string());
-        return format!("Asked by the automatic response policy {policy_name}.");
+        return ApprovalSource::AutomaticResponse { policy_name };
     }
-    if let Some(person) = lookup_person_name(pool, approval.started_by).await {
-        if approval.is_one_step_run || approval.playbook_name.trim().is_empty() {
-            return format!("Asked by {person}, on the case.");
-        }
-        return format!(
-            "Asked by {person}, who started playbook {} by hand.",
-            approval.playbook_name
-        );
+    let playbook_name = approval.playbook_name.clone();
+    if let Some(person_name) = lookup_person_name(pool, approval.started_by).await {
+        let is_on_case = approval.is_one_step_run || playbook_name.trim().is_empty();
+        return ApprovalSource::Person {
+            person_name,
+            playbook_name: if is_on_case {
+                String::new()
+            } else {
+                playbook_name
+            },
+        };
     }
-    match approval.trigger.as_str() {
-        "Case Opened" => format!(
-            "Asked by playbook {}, which started when the case opened.",
-            approval.playbook_name
-        ),
-        "Detection Added" => format!(
-            "Asked by playbook {}, which started for a new detection.",
-            approval.playbook_name
-        ),
-        "Triaged as Likely Malicious" => format!(
-            "Asked by playbook {}, which started when OneUptime AI triaged the case as likely malicious.",
-            approval.playbook_name
-        ),
-        _ => format!(
-            "Asked by playbook {}, which was started by hand.",
-            approval.playbook_name
-        ),
+    ApprovalSource::Playbook {
+        playbook_name,
+        trigger: approval.trigger.clone(),
     }
 }
 
 async fn collect_approval_targets_and_evidence(
     pool: &PgPool,
     project_id: Uuid,
-    approval: &ou_notifications::playbook_approval::RunApproval,
+    approval: &RunApproval,
+    words: ApprovalWords,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut targets = Vec::new();
     let mut left_alone = Vec::new();
@@ -746,7 +679,7 @@ async fn collect_approval_targets_and_evidence(
             undone_by_name,
             undone_at,
         };
-        let plain = word_target_text(&view, &format_approval_utc);
+        let plain = words.target(&view).text;
         if is_protected {
             left_alone.push(plain);
         } else {
@@ -802,7 +735,12 @@ async fn collect_approval_targets_and_evidence(
     if acts_on && acts_on_some {
         evidence_items.push(ApprovalEvidence::NotProtected);
     }
-    (targets, left_alone, word_evidence_text(&evidence_items))
+    let evidence = words
+        .evidence(&evidence_items)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    (targets, left_alone, evidence)
 }
 
 /// How many times an undo is written before it gives up on a run that keeps
