@@ -1,5 +1,18 @@
 //! UTF-16 code-unit indexing helpers matching ECMAScript `String` semantics.
 
+use std::cmp::Ordering;
+
+/// Which of two texts comes first by their UTF-16 code units, as JavaScript orders them: as by
+/// their bytes, but for the characters of two units, which come before those from U+E000 on.
+pub fn utf16_cmp(a: &str, b: &str) -> Ordering {
+    match a.bytes().zip(b.bytes()).find(|(a, b)| a != b) {
+        None => a.len().cmp(&b.len()),
+        Some((0xF0.., 0xEE | 0xEF)) => Ordering::Less,
+        Some((0xEE | 0xEF, 0xF0..)) => Ordering::Greater,
+        Some((a, b)) => a.cmp(&b),
+    }
+}
+
 /// Length of `s` in UTF-16 code units (`s.length` in JavaScript).
 pub fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -137,14 +150,11 @@ pub fn utf16_ends_with(haystack: &str, needle: &str, end_unit: usize) -> bool {
     &hay[end - ned.len()..end] == ned.as_slice()
 }
 
-/// Converts a UTF-16 code-unit slice back into UTF-16 code-unit strings
-/// (`Object.keys(s)` / `s[i]` style enumeration).
-pub fn utf16_units_as_strings(s: &str) -> Vec<String> {
-    s.encode_utf16()
-        .map(|u| {
-            char::from_u32(u32::from(u))
-                .unwrap_or('\u{fffd}')
-                .to_string()
-        })
-        .collect()
+/// The UTF-16 code units of `s`, each as a text.
+pub fn utf16_units_as_strings(s: &str) -> impl Iterator<Item = String> + '_ {
+    s.encode_utf16().map(|unit| {
+        char::from_u32(u32::from(unit))
+            .unwrap_or('\u{fffd}')
+            .to_string()
+    })
 }
