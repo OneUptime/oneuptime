@@ -58,6 +58,10 @@ pub enum BillingError {
     /// is written again under another key.
     #[error("{0}")]
     UsageWriteOutcomeUnknown(String),
+    /// A payment whose answer did not come: the provider may or may not have charged the
+    /// customer, and what it did is still found out (a 503). Nobody is told that it failed.
+    #[error("{0}")]
+    PaymentOutcomeUnknown(String),
     /// The provider refused a usage record: it counted nothing under the
     /// record's key, now or before. Node throws the provider's own error, which
     /// does not tell a refused record from what kept it from being written.
@@ -114,9 +118,9 @@ impl BillingError {
             Self::NotEnabled => (400, Some(BILLING_NOT_ENABLED)),
             Self::BadData(message) => (400, Some(message)),
             Self::PaymentRequired(message) => (402, Some(message)),
-            Self::ServiceUnavailable(message) | Self::UsageWriteOutcomeUnknown(message) => {
-                (503, Some(message))
-            }
+            Self::ServiceUnavailable(message)
+            | Self::UsageWriteOutcomeUnknown(message)
+            | Self::PaymentOutcomeUnknown(message) => (503, Some(message)),
             Self::Api(message) => (500, Some(message)),
             Self::SubscriptionStatusCursorMissing { .. }
             | Self::InvalidInput(_)
@@ -179,6 +183,10 @@ impl fmt::Debug for BillingError {
                 .debug_tuple("UsageWriteOutcomeUnknown")
                 .field(message)
                 .finish(),
+            Self::PaymentOutcomeUnknown(message) => f
+                .debug_tuple("PaymentOutcomeUnknown")
+                .field(message)
+                .finish(),
             Self::UsageWriteRefused { status, message } => f
                 .debug_struct("UsageWriteRefused")
                 .field("status", status)
@@ -235,6 +243,10 @@ mod tests {
             (
                 BillingError::UsageWriteOutcomeUnknown(said("Look it up.")),
                 (503, Some("Look it up.")),
+            ),
+            (
+                BillingError::PaymentOutcomeUnknown(said("Not known yet.")),
+                (503, Some("Not known yet.")),
             ),
             (
                 BillingError::Api(said("No secret.")),
@@ -308,6 +320,7 @@ mod tests {
             BillingError::NotEnabled,
             BillingError::BadData("The purchase is not active.".to_string()),
             BillingError::ServiceUnavailable("Try again.".to_string()),
+            BillingError::PaymentOutcomeUnknown("Not known yet.".to_string()),
         ] {
             assert_eq!(error.clone().for_who_asked(), error);
         }
@@ -369,6 +382,11 @@ mod tests {
                 BillingError::UsageWriteOutcomeUnknown("Look it up.".into()),
                 "Look it up.",
                 "UsageWriteOutcomeUnknown(\"Look it up.\")".to_string(),
+            ),
+            (
+                BillingError::PaymentOutcomeUnknown("Not known yet.".into()),
+                "Not known yet.",
+                "PaymentOutcomeUnknown(\"Not known yet.\")".to_string(),
             ),
             (
                 BillingError::UsageWriteRefused {
