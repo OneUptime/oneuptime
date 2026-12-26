@@ -344,41 +344,27 @@ impl ProbeOwners {
     }
 }
 
-/// Tells the owners of `probe` that it is behind on its network devices.
-pub(super) async fn tell_owners_it_is_behind(
-    deps: &ExecutorDeps,
-    probe: &ProbeFlipCandidate,
-    behind: &BehindNews,
-) -> Result<(), sqlx::Error> {
-    let Some(owners) = ProbeOwners::of(deps, probe).await? else {
-        return Ok(());
-    };
-    let service = UserNotificationService::from_executor_deps(deps);
-    for &user_id in &owners.users {
-        let request = owners.notice(deps, probe, Some(behind), user_id).await;
-        if let Err(err) = service.start_user_notification(&request).await {
-            tracing::warn!(
-                probe_id = %probe.id,
-                user_id = %user_id,
-                error = %err,
-                "could not tell an owner of a probe that it is behind"
-            );
-        }
-    }
-    Ok(())
-}
-
 /// What the owners' `OwnerNotificationDelivery` rows call the notice that a probe connected or
 /// disconnected.
 const PROBE_CONNECTION_CHANGED: &str = "ProbeConnectionChanged";
+/// What they call the notice that it is behind on its network devices.
+const PROBE_BEHIND: &str = "ProbeBehind";
 
-/// Starts to tell the owners of `probe` that it connected or disconnected, each of them once for
-/// the change `change_id`.
+/// What the owners of a probe are told of it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ProbeNews<'a> {
+    /// That it connected or disconnected: the change of this id.
+    Connection(Uuid),
+    /// That it is behind on its network devices.
+    Behind(&'a BehindNews),
+}
+
+/// Starts to tell the owners of `probe` this `news`, each of them once.
 pub(super) async fn start_telling_owners_of_probe(
     deps: &ExecutorDeps,
     service: &UserNotificationService,
     probe: &ProbeFlipCandidate,
-    change_id: Uuid,
+    news: ProbeNews<'_>,
 ) -> Vec<BeingTold> {
     let owners = match ProbeOwners::of(deps, probe).await {
         Ok(Some(owners)) => owners,
@@ -387,9 +373,7 @@ pub(super) async fn start_telling_owners_of_probe(
     };
     let owners = &owners;
     stream::iter(owners.users.clone())
-        .map(|user_id| {
-            start_telling_owner_of_probe(deps, service, probe, owners, (change_id, user_id))
-        })
+        .map(|user_id| start_telling_owner_of_probe(deps, service, probe, owners, (news, user_id)))
         .buffer_unordered(OWNERS_TOLD_AT_ONCE)
         .collect()
         .await
@@ -400,15 +384,23 @@ async fn start_telling_owner_of_probe(
     service: &UserNotificationService,
     probe: &ProbeFlipCandidate,
     owners: &ProbeOwners,
-    (change_id, user_id): (Uuid, Uuid),
+    (news, user_id): (ProbeNews<'_>, Uuid),
 ) -> BeingTold {
-    let request = owners.notice(deps, probe, None, user_id).await;
+    let (kind, event_id, occurrence, behind) = match news {
+        ProbeNews::Connection(change_id) => (PROBE_CONNECTION_CHANGED, change_id, 1, None),
+        // No record says that it fell behind: the minute that it did tells one time from another.
+        ProbeNews::Behind(behind) => {
+            let minute = i32::try_from(behind.since.timestamp() / 60).unwrap_or(i32::MAX);
+            (PROBE_BEHIND, probe.id, minute, Some(behind))
+        }
+    };
+    let request = owners.notice(deps, probe, behind, user_id).await;
     let row = DeliveryRowParams {
         project_id: owners.project_id,
-        kind: PROBE_CONNECTION_CHANGED,
+        kind,
         resource_id: probe.id,
-        event_id: change_id,
-        occurrence: 1,
+        event_id,
+        occurrence,
         user_id,
         is_project_owner: !owners.own_the_probe,
         writes_feed: false,
