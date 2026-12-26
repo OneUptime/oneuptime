@@ -362,7 +362,8 @@ pub(super) fn wrong_agent_keys_refusal(refusal: &WrongKeyRefusal) -> AiError {
 /// Authenticates `/api/ai-agent*` callers with constant-time key verification
 /// against `"AIAgent"` (project-scoped legacy agents) and `"Runner"` (project
 /// or global Runners), rejecting shipped default keys and retired global
-/// `"AIAgent"` rows (`CodeFixAgentAuth.ts`, `#14097`).
+/// `"AIAgent"` rows (`CodeFixAgentAuth.ts`, `#14097`). A pair that proves nothing is answered
+/// 400, in the words that agents and Runners write into their logs.
 ///
 /// A client may present only so many different wrong keys for one agent or Runner
 /// (`WrongComponentKeyLimit`, counted with the Runner routes' count): after that, its requests
@@ -397,7 +398,7 @@ pub(super) async fn authenticate_ai_agent(
         ));
     };
     if ou_config::setup::is_shipped_secret_value(Some(&agent_key)) {
-        return Err(AiError::Unauthorized(
+        return Err(AiError::BadData(
             "aiAgentKey is a value the OneUptime repository ships, which is public, so it is refused."
                 .to_string(),
         ));
@@ -435,17 +436,15 @@ pub(super) async fn authenticate_ai_agent(
     }
     if let Some(agent) = right_agent {
         if agent.project_id.is_none() {
-            return Err(AiError::Unauthorized(
-                GLOBAL_AI_AGENT_GONE_MESSAGE.to_string(),
-            ));
+            return Err(AiError::BadData(GLOBAL_AI_AGENT_GONE_MESSAGE.to_string()));
         }
         return Ok(Some(agent));
     }
     if let Some(runner) = right_runner {
         return Ok(Some(runner));
     }
-    Err(AiError::Unauthorized(
-        "Invalid aiAgentId or aiAgentKey.".to_string(),
+    Err(AiError::BadData(
+        "Invalid AI Agent ID or AI Agent Key".to_string(),
     ))
 }
 
