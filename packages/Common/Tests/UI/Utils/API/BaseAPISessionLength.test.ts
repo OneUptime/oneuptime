@@ -64,6 +64,7 @@ const REFRESH_URL: string = URL.fromString(IDENTITY_URL.toString())
 
 const PROJECT_ID: string = "8d8d8d8d-8d8d-48d8-88d8-8d8d8d8d8d8d";
 const USER_ID: string = "9e9e9e9e-9e9e-49e9-89e9-9e9e9e9e9e9e";
+const RECORD_ID: string = "6c6c6c6c-6c6c-46c6-86c6-6c6c6c6c6c6c";
 
 const INCIDENTS_URL: string = `${DASHBOARD_ORIGIN}/api/incident/get-list`;
 
@@ -536,6 +537,34 @@ describe("a session the server ended for its length or its idle timeout", () => 
       INCIDENT_PAGE,
     );
   });
+
+  // What the page behind an old link of an on-call message opens (#18872).
+  test.each([
+    ["incident", `/dashboard/${PROJECT_ID}/incidents/${RECORD_ID}`],
+    ["alert", `/dashboard/${PROJECT_ID}/alerts/${RECORD_ID}`],
+    [
+      "incident episode",
+      `/dashboard/${PROJECT_ID}/incidents/episodes/${RECORD_ID}`,
+    ],
+    ["alert episode", `/dashboard/${PROJECT_ID}/alerts/episodes/${RECORD_ID}`],
+  ])(
+    "somebody signed out who opens the %s an old link was for comes back to it after signing in",
+    async (_kind: string, recordPage: string) => {
+      jest.spyOn(User, "getUserId").mockReturnValue(new ObjectID(""));
+      window.history.replaceState({}, "", recordPage);
+      jest
+        .spyOn(Navigation, "getCurrentRoute")
+        .mockReturnValue(new Route(recordPage));
+      sessionEndsWith(NOT_AUTHENTICATED_BODY);
+
+      await requestIncidents();
+
+      expect(new Set(navigatedRoutes())).toEqual(new Set([LOGIN_ROUTE]));
+      expect(SessionEndReturn.consumeRoute(USER_ID)?.toString()).toBe(
+        recordPage,
+      );
+    },
+  );
 
   test("a signed-out browser opening bare /dashboard does not set a deep-link return cookie", async () => {
     jest.spyOn(User, "getUserId").mockReturnValue(new ObjectID(""));

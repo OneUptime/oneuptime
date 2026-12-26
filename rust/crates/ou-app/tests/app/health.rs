@@ -3,17 +3,21 @@
 use std::time::Duration;
 
 use ou_app::boot::{start, BootPolicy, BootStep};
-use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
+use ou_app::datastores::{clickhouse_client, postgres_options, Datastores, PostgresTlsInfo};
 use ou_app::health::{not_ready_answer, within, Health};
-use ou_config::ClickHouseSettings;
+use ou_config::{ClickHouseSettings, DatastoreConfig, PostgresSettings, PostgresTls};
 use ou_db_pg::migration_lock_wait::LockWaits;
 use ou_db_pg::migration_progress::{
     MigrationProgress, DATA_MIGRATION, MIGRATION_HEARTBEAT_INTERVAL,
 };
+use ou_http_kit::testing::TestCa;
 use ou_runtime::app_metrics::health::DEPENDENCY_CHECK_COUNT;
+use ou_testkit::{CapturedLog, TestPgRole};
+use sqlx::postgres::PgPoolOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
+use crate::datastores::{postgres, postgres_over_tls_for_sans};
 use crate::support::{closed_port, get, unreachable_pool, Services, TestResult, LIMIT};
 
 fn unreachable() -> TestResult<Datastores> {
@@ -122,6 +126,84 @@ async fn datastores_that_do_not_answer_are_reported() -> TestResult {
     assert_eq!(counted("database", "success"), 0.0);
     assert_eq!(counted("global_cache", "success"), 1.0);
     assert_eq!(counted("analytics_database", "failure"), 1.0);
+    Ok(())
+}
+
+/// What `/status/ready` says of a server that asked the PostgreSQL of `settings` twice, and the
+/// lines of the log that say it too.
+async fn told_of(settings: &PostgresSettings) -> TestResult<(String, Vec<String>)> {
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let health = Health::new(&Datastores {
+        // A pool that soon gives up on a connection.
+        postgres: PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(300))
+            .connect_lazy_with(postgres_options(settings)),
+        postgres_tls: PostgresTlsInfo::from_settings(settings),
+        ..unreachable()?
+    });
+    health.check_now().await;
+    health.check_now().await;
+    let open = start(Vec::new(), BootPolicy::default(), "OneUptime".into());
+    let said = health.ready_check(&open)().err().ok_or("it is ready")?;
+    let lines = log.lines().into_iter();
+    let lines = lines.filter(|line| line.contains(&said)).collect();
+    Ok((said, lines))
+}
+
+/// A server that loses PostgreSQL says so on `/status/ready`, and which kind of failure it is.
+/// What PostgreSQL's client said, with names and settings, the log has, once (#18872).
+#[tokio::test]
+async fn a_server_that_loses_postgresql_says_which_kind_of_failure_it_is() -> TestResult {
+    let ca = TestCa::new("Internal PostgreSQL Root")?;
+    let other_ca = TestCa::new("Other PostgreSQL Root")?;
+    let mut refuses = postgres(None);
+    refuses.port = closed_port()?;
+    let mut untrusted = postgres(Some(PostgresTls {
+        ca_pem: Some(other_ca.pem().to_string()),
+        cert_pem: None,
+        key_pem: None,
+        verify: true,
+    }));
+    untrusted.port = postgres_over_tls_for_sans(&ca, &["127.0.0.1"]).await?;
+    for (mut settings, kind, in_the_log) in [
+        (refuses, "connection refused", "Connection refused"),
+        (
+            untrusted,
+            "TLS failed: no CA this server trusts signed its certificate",
+            "TLS verification of PostgreSQL's certificate failed: unable to verify the first certificate",
+        ),
+    ] {
+        settings.host = "127.0.0.1".into();
+        let (said, lines) = told_of(&settings).await?;
+        assert_eq!(said, format!("PostgreSQL is not ready: {kind}"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(in_the_log), "{lines:?}");
+    }
+    Ok(())
+}
+
+/// A password that PostgreSQL refuses is a login that failed: whose it was, the log says.
+#[tokio::test]
+async fn a_password_postgresql_refuses_is_named_without_its_user() -> TestResult {
+    let Some(role) = TestPgRole::create("the-password").await? else {
+        return Ok(());
+    };
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[
+        ("DATABASE_USERNAME", role.name()),
+        ("DATABASE_PASSWORD", "another-password"),
+    ]);
+    let (said, lines) = told_of(&DatastoreConfig::from_env(&env).postgres).await?;
+    assert_eq!(said, "PostgreSQL is not ready: authentication failed");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let refusal = format!(
+        r#"password authentication failed for user "{}""#,
+        role.name()
+    );
+    assert!(lines[0].contains(&refusal), "{lines:?}");
     Ok(())
 }
 

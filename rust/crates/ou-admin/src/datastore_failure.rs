@@ -146,7 +146,10 @@ impl DatastoreFailureKind {
 pub struct DatastoreFailure {
     /// What it was.
     pub kind: DatastoreFailureKind,
-    /// What went wrong, in a few words: "authentication failed".
+    /// What went wrong, in this server's own words alone: for an answer that anybody may read.
+    pub in_short: &'static str,
+    /// What went wrong, in a few words, with what the datastore's client said where those are
+    /// not enough: "authentication failed".
     pub reason: String,
     /// The code it came with, when there is one: WRONGPASS, 28P01, ECONNREFUSED.
     pub code: Option<String>,
@@ -221,6 +224,7 @@ impl DatastoreFailure {
         match found {
             Some(found) => Self {
                 kind: found.kind,
+                in_short: found.reason,
                 reason: match &found.detail {
                     Some(detail) => {
                         format!(
@@ -243,6 +247,7 @@ impl DatastoreFailure {
                 let line = without_sentences(&error);
                 Self {
                     kind,
+                    in_short: kind.reason(),
                     reason: if line.is_empty() {
                         kind.reason().to_string()
                     } else {
@@ -1229,6 +1234,31 @@ mod tests {
         assert_eq!(of("42P01", "relation \"Probe\" does not exist"), None);
     }
 
+    /// In short it says what went wrong and nothing its client said: no host, user or database.
+    #[test]
+    fn in_short_a_failure_holds_only_this_servers_words() {
+        for (message, in_short) in [
+            (
+                "password authentication failed for user \"shop\"",
+                "authentication failed",
+            ),
+            (
+                "database \"shop\" does not exist",
+                "database does not exist",
+            ),
+            ("TLS failed: no key for db.example.com", "TLS failed"),
+            (
+                "db.example.com does not match certificate's altnames: DNS:other.example.com",
+                "TLS failed: its certificate is for another host",
+            ),
+            ("it did not answer in time", "no answer in time"),
+            ("the plan of shop broke", "unexpected error"),
+        ] {
+            let failure = DatastoreFailure::of_message(Datastore::Postgres, message);
+            assert_eq!(failure.in_short, in_short, "{message}");
+        }
+    }
+
     #[test]
     fn one_that_cannot_be_placed_says_its_first_line_and_is_not_waited_for() {
         let failure = DatastoreFailure::of_message(
@@ -1238,6 +1268,7 @@ mod tests {
         assert_eq!(failure.kind, DatastoreFailureKind::Unknown);
         assert!(!failure.is_worth_waiting_for());
         assert!(!failure.error.contains("hunter2"), "{}", failure.error);
+        assert_eq!(failure.in_short, "unexpected error");
         // Its cause holds no ". ", which would end it in the wait line.
         assert!(!failure.reason.contains(". "), "{}", failure.reason);
         assert!(failure
@@ -1274,6 +1305,7 @@ mod tests {
         );
         let pooler = DatastoreFailure {
             kind: DatastoreFailureKind::NoPreparedStatements,
+            in_short: DatastoreFailureKind::NoPreparedStatements.reason(),
             reason: DatastoreFailureKind::NoPreparedStatements
                 .reason()
                 .to_string(),

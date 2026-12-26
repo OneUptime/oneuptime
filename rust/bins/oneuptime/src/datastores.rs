@@ -42,24 +42,24 @@ pub(crate) type Fatal = Option<watch::Sender<Option<String>>>;
 /// The boot step that asks PostgreSQL until it answers. What waiting cannot
 /// help - a failure that cannot be placed, after three more tries, or the end
 /// of the time `DATASTORE_BOOT_WAIT_TIMEOUT_MS` gives - ends the process, as
-/// Node's boot ended, and Docker or Kubernetes starts it again.
+/// Node's boot ended, and Docker or Kubernetes starts it again. `/status/ready`
+/// says meanwhile that it waits for PostgreSQL and why, the log also where it is
+/// and what to check.
 pub(crate) fn postgres_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> BootStep {
     let settings = DatastoreConfig::from_env(env).postgres;
     let target = format!("{}:{}", settings.host, settings.port);
     let limit = Duration::from_millis(settings.connect_timeout_ms.max(1));
-    let name = format!("{} ({target})", Datastore::Postgres.name());
-    let waited_for = name.clone();
+    let name = Datastore::Postgres.name();
     let env = env.clone();
     BootStep::saying(name, move |progress: BootProgress| {
         let (env, target, fatal) = (env.clone(), target.clone(), fatal.clone());
-        let waited_for = waited_for.clone();
         async move {
             let ask = || {
                 // With the password its file holds by now.
                 let settings = DatastoreConfig::from_env(&env).postgres;
                 ask_postgres(postgres_options(&settings), limit)
             };
-            let waits = |cause: &str| progress.waits_for(format!("{waited_for}: {cause}"));
+            let waits = |in_short: &str| progress.waits_for(format!("{name}: {in_short}"));
             let answered = wait
                 .until_it_answers(
                     Datastore::Postgres,
@@ -70,7 +70,7 @@ pub(crate) fn postgres_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) 
                 )
                 .await;
             match answered {
-                Ok(()) => Ok(format!("{waited_for} answers")),
+                Ok(()) => Ok(format!("{name} at {target} answers")),
                 Err(ended) => {
                     let message = ended.into_message();
                     if let Some(fatal) = &fatal {
@@ -338,6 +338,38 @@ mod tests {
         Ok(())
     }
 
+    /// A server that starts says on `/status/ready` what is wrong with a certificate it refuses,
+    /// without the address and the names the log has (#18872).
+    #[tokio::test]
+    async fn a_start_that_refuses_a_certificate_says_what_is_wrong_with_it() -> Result<(), TestError>
+    {
+        let all = cases()?;
+        for (kind, said) in [
+            (
+                "of another CA",
+                "PostgreSQL: TLS failed: no CA this server trusts signed its certificate",
+            ),
+            (
+                "for another name",
+                "PostgreSQL: TLS failed: its certificate is for another host",
+            ),
+        ] {
+            let case = all.iter().find(|case| case.kind == kind).ok_or(kind)?;
+            let server = postgres_over_tls(Speaks::Tls13, &case.certificate, None).await?;
+            let env = checked_against(&case.ca.pem()?, server.port(), server.port());
+            let step = postgres_step(&env, DatastoreWait::from_env(&env), None);
+            let boot = boot::start(vec![step], BootPolicy::default(), "OneUptime".to_string());
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while boot.waiting_for().as_deref() != Some(said) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .map_err(|_| format!("{kind}: {:?}", boot.waiting_for()))?;
+        }
+        Ok(())
+    }
+
     /// Node read a CA in a `TRUSTED CERTIFICATE` block (`openssl x509 -trustout`), this release
     /// does not: an update says so while the old one still runs (#17370).
     #[tokio::test]
@@ -456,7 +488,7 @@ mod tests {
         let boot = boot::start(vec![step], BootPolicy::default(), "OneUptime".to_string());
         let pause = || tokio::time::sleep(Duration::from_millis(20));
         tokio::time::timeout(Duration::from_secs(60), async {
-            while !boot.waiting_for().is_some_and(|why| why.contains(": ")) {
+            while boot.waiting_for().as_deref() != Some("PostgreSQL: authentication failed") {
                 pause().await;
             }
             std::fs::write(&file, "the-second-password")?;

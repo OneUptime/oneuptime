@@ -449,6 +449,7 @@ mod tests {
                 ] {
                     let failure = DatastoreFailure {
                         kind,
+                        in_short: "it failed",
                         reason: "it failed".to_string(),
                         code: None,
                         error: "it failed".to_string(),
