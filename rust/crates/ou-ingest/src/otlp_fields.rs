@@ -5,10 +5,11 @@ use crate::otlp_bridge::kv_str;
 use chrono::NaiveDate;
 use ou_config::js;
 use ou_telemetry::otlp_codec::{
-    log_severity_number_from_text, AnyValue, InstrumentationScope, KeyValue,
+    log_severity_number_from_text, AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord,
+    OtlpLogsRequest, OtlpResource, ResourceLogs, ScopeLogs,
 };
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// How deep a record's fields are read: an object below is kept as its JSON.
 pub(crate) const MAX_FIELD_LEVELS: usize = 8;
@@ -91,6 +92,14 @@ pub(crate) fn stated_unix_nano(value: &Value) -> Option<u64> {
         let unix_nano = u64::try_from(iso_unix_nano(js::trim(value.as_str()?))?).ok()?;
         (unix_nano > 0).then_some(unix_nano)
     })
+}
+
+/// The time that a number of milliseconds since the epoch is, in nanoseconds.
+pub(crate) fn milliseconds_unix_nano(value: &Value) -> Option<u64> {
+    let milliseconds = value.as_f64()? as u64;
+    milliseconds
+        .checked_mul(1_000_000)
+        .filter(|unix_nano| *unix_nano > 0)
 }
 
 /// An ISO 8601 date and time as nanoseconds since the epoch: `2026-11-14T08:00:00.123456789Z`,
@@ -293,9 +302,43 @@ pub(crate) fn drop_repeated(attributes: &mut Vec<KeyValue>) {
     attributes.retain(|attribute| !attribute.key.is_empty() && names.insert(attribute.key.clone()));
 }
 
+/// The resource whose attributes are `names` with an origin's `values`, but for the empty ones.
+pub(crate) fn origin_resource<const N: usize>(
+    names: &[&str; N],
+    values: &[String; N],
+) -> OtlpResource {
+    let values = values.iter().map(String::as_str);
+    OtlpResource {
+        attributes: text_attributes(names.iter().copied().zip(values)).collect(),
+        dropped_attributes_count: 0,
+    }
+}
+
 pub(crate) fn named_scope(name: &str) -> Option<InstrumentationScope> {
     Some(InstrumentationScope {
         name: name.to_string(),
         ..InstrumentationScope::default()
     })
+}
+
+/// Logs by the origin that sent them (its service, its host and so on, "" for what it does not
+/// say), with `names` as the resource attributes an origin's values become.
+pub(crate) fn logs_by_origin<const N: usize>(
+    names: &[&str; N],
+    scope: &str,
+    logs: BTreeMap<[String; N], Vec<OtlpLogRecord>>,
+) -> OtlpLogsRequest {
+    let resource_logs = logs
+        .into_iter()
+        .map(|(origin, log_records)| ResourceLogs {
+            resource: Some(origin_resource(names, &origin)),
+            scope_logs: vec![ScopeLogs {
+                scope: named_scope(scope),
+                log_records,
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        })
+        .collect();
+    OtlpLogsRequest { resource_logs }
 }
