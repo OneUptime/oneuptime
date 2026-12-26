@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -82,6 +82,9 @@ pub(super) fn bare_repo(
 
 /// A OneUptime that answers each path as scripted, the model with the next scripted
 /// reply, and records every request with when it came.
+/// A path OneUptime restarts at, how long that takes, and when it began.
+type Restart = (&'static str, Duration, Option<Instant>);
+
 #[derive(Clone, Default)]
 pub(super) struct Mock {
     answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
@@ -89,6 +92,9 @@ pub(super) struct Mock {
     pub(super) llm: Arc<Mutex<VecDeque<Value>>>,
     calls: Arc<Mutex<Vec<(String, Value, u128)>>>,
     started: Arc<Mutex<Option<Instant>>>,
+    /// It begins with the first request to the path, but for the one that says a task has
+    /// started.
+    restart: Arc<Mutex<Option<Restart>>>,
     /// Whether the Git server of a repository that is not on GitHub is a directory.
     serves_local_repositories: bool,
 }
@@ -152,6 +158,15 @@ async fn mock_handler(State(mock): State<Mock>, req: Request) -> (StatusCode, Js
     mock.calls
         .lock()
         .push((path.clone(), body.clone(), elapsed));
+    if let Some((at, how_long, began)) = mock.restart.lock().as_mut() {
+        if path == *at
+            && body["status"] != "InProgress"
+            && began.get_or_insert_with(Instant::now).elapsed() < *how_long
+        {
+            // What a proxy answers for the server behind it.
+            return (StatusCode::BAD_GATEWAY, Json(Value::Null));
+        }
+    }
     let ok = |value: Value| (StatusCode::OK, Json(value));
     if let Some((status, answer)) = mock.answers.lock().get(&path).cloned() {
         return (
@@ -1969,5 +1984,61 @@ async fn fix_exception_covers_plain_git_branches_existing_pr_open_errors_and_no_
     let outcome5 = run_once(&mock, temp.path()).await?;
     assert_eq!(outcome5.reported_status, "Error", "{}", mock.timeline());
 
+    Ok(())
+}
+
+/// A fix is done, and OneUptime restarts for ten seconds at `path`: the task ends as `Completed`
+/// all the same, with its one pull request.
+async fn a_fix_done_while_oneuptime_restarts_at(path: &'static str) -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let mock = Mock::default();
+    *mock.restart.lock() = Some((path, Duration::from_secs(10), None));
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    // The request whose answer was lost had opened the pull request, so the next one finds it.
+    let pull_request = "https://github.com/acme/app/pull/7";
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({
+            "exception": { "message": "division by zero", "stackTrace": "at src/lib.rs:2" },
+            "repositories": [repository(REPO_A, None)]
+        }),
+    )
+    .answer(
+        "/api/ai-agent-data/open-pull-request",
+        200,
+        json!({ "pullRequestUrl": pull_request, "pullRequestNumber": 7, "isNew": false }),
+    );
+    mock.llm.lock().extend([
+        edit_divide(),
+        json!({ "content": "Fixed divide().", "toolCalls": [] }),
+    ]);
+
+    let outcome = run_once(&mock, temp.path()).await?;
+
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    let answered_late = mock.calls_to(path);
+    assert!(answered_late.len() >= 2, "{}", mock.timeline());
+    let report = final_status(&mock);
+    assert_eq!(report["status"], "Completed", "{report}");
+    assert_eq!(report["pullRequestUrls"], json!([pull_request]), "{report}");
+    assert_eq!(
+        answered_late.last(),
+        answered_late.get(answered_late.len() - 2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_that_is_done_while_oneuptime_restarts_is_not_lost() -> TestResult {
+    tokio::try_join!(
+        a_fix_done_while_oneuptime_restarts_at("/api/ai-agent-data/open-pull-request"),
+        a_fix_done_while_oneuptime_restarts_at("/api/ai-agent-task/update-task-status"),
+    )?;
     Ok(())
 }
