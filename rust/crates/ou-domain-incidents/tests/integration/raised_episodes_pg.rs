@@ -43,7 +43,7 @@ async fn pages_critical_ones(w: &OnCallWorld, episodes: Kind, policy: Uuid) -> T
 }
 
 /// A rule that puts everything into one episode, with what else it says.
-async fn grouping_rule(w: &OnCallWorld, kind: Kind, more: Value) -> TestResult<Uuid> {
+pub(crate) async fn grouping_rule(w: &OnCallWorld, kind: Kind, more: Value) -> TestResult<Uuid> {
     let mut rule = json!({
         "projectId": PROJECT,
         "name": "All together",
@@ -207,7 +207,7 @@ async fn an_episode_opened_again_for_a_more_severe_record_pages_right_away_pg() 
 
 /// How a record comes into an episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
+pub(crate) enum Way {
     ByRule,
     ByHand,
     SeveralByHand,
@@ -268,7 +268,13 @@ async fn a_title_that_counts_starts_the_pages_that_wait_pg() -> TestResult {
 }
 
 /// Adds the records to the episode, each by itself or all at once.
-async fn add(w: &OnCallWorld, kind: Kind, episode: Uuid, records: &[Uuid], way: Way) -> TestResult {
+pub(crate) async fn add(
+    w: &OnCallWorld,
+    kind: Kind,
+    episode: Uuid,
+    records: &[Uuid],
+    way: Way,
+) -> TestResult {
     let (members, record_column) = kind.membership();
     let (_, episode_column, _) = kind.episode().state_timeline();
     if way == Way::ByHand {

@@ -41,6 +41,7 @@ mod failed_starts_pg;
 mod first_code_logs_pg;
 mod first_level_tests_pg;
 mod first_page_at_once_pg;
+mod first_records_told_pg;
 mod first_responders_pg;
 mod gateway_keys_pg;
 mod grouping_by_service_and_resource_pg;
