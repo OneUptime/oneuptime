@@ -393,6 +393,43 @@ async fn a_tab_that_went_on_after_it_was_closed_is_still_recording() -> TestResu
     Ok(())
 }
 
+/// A search ignores upper and lower case in every script, not only from A to Z.
+#[tokio::test]
+async fn a_search_ignores_upper_and_lower_case_in_every_script() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let began = Utc::now() - Duration::minutes(10);
+    for (session_id, header) in [
+        ("s-name", json!({ "identifiedUserLabel": "Ольга Орлова" })),
+        (
+            "s-entry",
+            json!({ "entryUrl": "https://shop.example/Übersicht" }),
+        ),
+        (
+            "s-exit",
+            json!({ "exitUrl": "https://shop.example/Écharpes" }),
+        ),
+        ("s-route", json!({ "routes": ["/Łódź/sklep"] })),
+    ] {
+        record(&clickhouse, session_id, began, header).await?;
+    }
+
+    for (search, found) in [
+        ("ольга", "s-name"),
+        ("ОРЛОВА", "s-name"),
+        ("übersicht", "s-entry"),
+        ("ÉCHARPES", "s-exit"),
+        ("łódź", "s-route"),
+    ] {
+        let asked = json!({ "rumApplicationId": APP_A, "filters": { "search": search } });
+        let sessions = sessions_of((&router, &token), "session-replay/list", asked).await?;
+        assert_eq!(sessions, [found], "{search}");
+    }
+    Ok(())
+}
+
 /// The headers and the bytes of the page that holds `chunks` of `s-played`, sent to a client that
 /// takes the codings `accepts`.
 async fn page_of(
