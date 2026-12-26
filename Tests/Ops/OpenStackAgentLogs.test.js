@@ -400,6 +400,84 @@ describe.each(
   });
 });
 
+/*
+ * The Kubernetes agent has a rule of its own: in the namespaces it reads there are programs too
+ * that write in no format of oslo's, and their lines stay records of their own.
+ */
+describe("the recombine rule of the Kubernetes agent", () => {
+  const rule = /id: openstack-recombine\n[\s\S]*?is_first_entry: '(.*)'\n/.exec(
+    fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../HelmChart/Public/kubernetes-agent/templates/configmap-daemonset.yaml",
+      ),
+      "utf8",
+    ),
+  )[1];
+  const aMatch = /body matches "((?:[^"\\]|\\.)*)"/g;
+  const [atError, withContext, outsideOslo] = Array.from(
+    rule.matchAll(aMatch),
+  ).map((match) => {
+    return new RegExp(match[1].replace(/\\\\/g, "\\"));
+  });
+  // The collector takes the spaces from the end of a line before the rule reads it.
+  const isFirstEntry = (line) => {
+    const body = line.trimEnd();
+
+    return !(
+      (atError.test(body) && !withContext.test(body)) ||
+      outsideOslo.test(body)
+    );
+  };
+
+  test("is read here as the collector reads it", () => {
+    expect(rule.replace(aMatch, "#")).toBe("not ((# and not (#)) or #)");
+  });
+
+  test.each(
+    RECORDED_RELEASES.length > 0 ? RECORDED_RELEASES : ["no recording yet"],
+  )("each error is one record, on what %s's services wrote", (release) => {
+    const lines = recordedLines(release, "files", "oslo-default.jsonl").map(
+      (entry) => {
+        return entry.line;
+      },
+    );
+    const starts = lines.filter(isFirstEntry);
+
+    if (RECORDED_RELEASES.includes(release)) {
+      expect(lines.filter(isPartOfTraceback).length).toBeGreaterThan(5);
+    }
+
+    expect(starts.filter(isPartOfTraceback)).toEqual([]);
+    // A level and a logger's name with nothing after it, an exception's name, its rest.
+    expect(
+      starts.filter((line) => {
+        return /(?:ERROR|TRACE|CRITICAL) \S+\s*$|^\S+\.[A-Z]\w+: |^: /.test(
+          line,
+        );
+      }),
+    ).toEqual([]);
+    expect(
+      lines.filter((line) => {
+        return hasALevelOfItsOwn(line) && !isFirstEntry(line);
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    '192.0.2.10 - - [05/Nov/2026:03:30:16 +0000] "GET /v3 HTTP/1.1" 200 268',
+    "[pid: 79750|app: 0|req: 25/33] 192.0.2.10 () {54 vars in 897 bytes} GET /identity",
+    '{"level":"debug","ts":"2026-11-05T03:30:26.610589Z","msg":"The member is active"}',
+    "2026-11-05  3:30:26 0 [Note] InnoDB: Buffer pool(s) load completed",
+    "2026-11-05 03:30:26.610589+00:00 [info] <0.9.0> Server startup complete",
+    "2026-11-05T03:30:26.610Z|00012|reconnect|INFO|tcp:192.0.2.10:6641: connected",
+    "mysqld: ready for connections.",
+    "ERROR: the database is not there yet",
+  ])("another program's line starts a record: %s", (line) => {
+    expect(isFirstEntry(line)).toBe(true);
+  });
+});
+
 describe("the files profile, reading one file", () => {
   const operators = filesConfig.receivers.filelog.operators;
   const recombine = operators.find((operator) => {
@@ -420,10 +498,9 @@ describe("the files profile, reading one file", () => {
       return operator.type === "regex_parser";
     });
     const pattern = new RegExp(
-      parser.regex.replace("(?P<oslo_time>", "(?<oslo_time>").replace(
-        "(?P<oslo_pid>",
-        "(?<oslo_pid>",
-      ),
+      parser.regex
+        .replace("(?P<oslo_time>", "(?<oslo_time>")
+        .replace("(?P<oslo_pid>", "(?<oslo_pid>"),
     );
     const match = pattern.exec(
       "2026-10-30 10:00:00.123 1234 INFO nova.compute.manager [-] Started",
@@ -538,9 +615,9 @@ describe("the journal profile, which reads OpenStack-Ansible's and DevStack's", 
 
   test("its metrics port cannot collide with the agent's collector", () => {
     expect(unit).toContain("port: 8892");
-    expect(read("systemd/oneuptime-openstack-agent-native.service")).not.toContain(
-      "port: 8892",
-    );
+    expect(
+      read("systemd/oneuptime-openstack-agent-native.service"),
+    ).not.toContain("port: 8892");
   });
 
   test("hands over every field oslo.log's own journal handler writes", () => {
@@ -625,9 +702,9 @@ describe("both profiles send the same record", () => {
   );
 
   test("the compose file and the journal's service both default it", () => {
-    expect(
-      compose.services["oneuptime-openstack-logs"].environment,
-    ).toContain("OPENSTACK_REGION_NAME=${OPENSTACK_REGION_NAME:-RegionOne}");
+    expect(compose.services["oneuptime-openstack-logs"].environment).toContain(
+      "OPENSTACK_REGION_NAME=${OPENSTACK_REGION_NAME:-RegionOne}",
+    );
     expect(read("systemd/oneuptime-openstack-logs-native.service")).toContain(
       "Environment=OPENSTACK_REGION_NAME=RegionOne",
     );
@@ -762,11 +839,13 @@ describe("installing the files profile", () => {
     expect(result.envFile).toContain("OPENSTACK_REGION_NAME='RegionOne'");
     expect(result.envFile).toContain("OPENSTACK_NODE_NAME='compute-01'");
     expect(result.envFile).toContain("OPENSTACK_LOGS_TIMEZONE='UTC'");
+    expect(fs.statSync(path.join(result.installDir, ".env")).mode & 0o777).toBe(
+      0o600,
+    );
     expect(
-      fs.statSync(path.join(result.installDir, ".env")).mode & 0o777,
-    ).toBe(0o600);
-    expect(
-      fs.existsSync(path.join(result.installDir, "otel-collector-logs-files.yaml")),
+      fs.existsSync(
+        path.join(result.installDir, "otel-collector-logs-files.yaml"),
+      ),
     ).toBe(true);
     expect(result.docker).toContain("compose -f docker-compose.logs.yml up -d");
 
@@ -888,7 +967,13 @@ function withRelease(dir) {
   fs.mkdirSync(path.join(dir, "units"));
   fs.mkdirSync(content);
   fs.writeFileSync(path.join(content, "otelcol-contrib"), "#!/bin/sh\n");
-  spawnSync("tar", ["-czf", path.join(dir, "release.tar.gz"), "-C", content, "otelcol-contrib"]);
+  spawnSync("tar", [
+    "-czf",
+    path.join(dir, "release.tar.gz"),
+    "-C",
+    content,
+    "otelcol-contrib",
+  ]);
 
   const sum = crypto
     .createHash("sha256")
@@ -900,7 +985,10 @@ function withRelease(dir) {
     script,
     fs
       .readFileSync(SCRIPT, "utf8")
-      .replace(/^COLLECTOR_SHA256_AMD64=.*$/m, `COLLECTOR_SHA256_AMD64="${sum}"`),
+      .replace(
+        /^COLLECTOR_SHA256_AMD64=.*$/m,
+        `COLLECTOR_SHA256_AMD64="${sum}"`,
+      ),
   );
 
   return script;
@@ -919,18 +1007,18 @@ describe("installing the journal profile", () => {
     expect(result.status).toBe(0);
     expect(result.output).not.toContain(KEY);
     expect(result.envFile).toContain(`ONEUPTIME_INGESTION_KEY="${KEY}"`);
-    expect(
-      fs.statSync(path.join(result.installDir, ".env")).mode & 0o777,
-    ).toBe(0o600);
+    expect(fs.statSync(path.join(result.installDir, ".env")).mode & 0o777).toBe(
+      0o600,
+    );
     expect(result.systemctl).toContain("daemon-reload");
     expect(result.systemctl).toContain("enable oneuptime-openstack-logs");
     expect(result.systemctl).toContain("restart oneuptime-openstack-logs");
     expect(readIfExists(path.join(dir, "env-at-systemctl.txt"))).not.toContain(
       KEY,
     );
-    expect(
-      fs.existsSync(path.join(result.installDir, "otelcol-contrib")),
-    ).toBe(true);
+    expect(fs.existsSync(path.join(result.installDir, "otelcol-contrib"))).toBe(
+      true,
+    );
     expect(
       fs.statSync(path.join(result.installDir, "otelcol-contrib")).mode & 0o111,
     ).not.toBe(0);
@@ -976,9 +1064,9 @@ describe("installing the journal profile", () => {
     expect(result.status).toBe(1);
     expect(result.output).toContain("does not match the sha256");
     expect(result.systemctl).toBe("");
-    expect(
-      fs.existsSync(path.join(result.installDir, "otelcol-contrib")),
-    ).toBe(false);
+    expect(fs.existsSync(path.join(result.installDir, "otelcol-contrib"))).toBe(
+      false,
+    );
   });
 
   test("a re-run finds the journal again, without being told", () => {
