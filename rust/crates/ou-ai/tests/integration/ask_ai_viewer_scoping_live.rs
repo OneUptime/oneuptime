@@ -478,15 +478,12 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
     let mons = label_exec
         .execute_observability_tool(&pid, "query_monitors", &args_map(json!({ "limit": 20 })))
         .await?;
-    let mons_json: Value = serde_json::from_str(&mons.text)?;
-    assert_eq!(mons_json["count"], json!(1), "{}", mons.text);
-    assert_eq!(
-        mons_json["monitors"][0]["id"],
-        json!(readable_monitor.to_string())
-    );
-    assert_eq!(
-        mons_json["monitors"][0]["name"],
-        json!("zz-readable-monitor")
+    // A note on monitors that nothing has checked yet stands between the heading and the list.
+    let listed = format!("\n- id={readable_monitor} | name=zz-readable-monitor | ");
+    assert!(
+        mons.text.starts_with("Monitors (1 found)\n") && mons.text.contains(&listed),
+        "{}",
+        mons.text
     );
 
     // 3. The same questions of a member held back by labels and of a server admin, and what

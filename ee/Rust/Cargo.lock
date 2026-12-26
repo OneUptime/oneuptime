@@ -4531,6 +4531,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-core",
  "ou-http-kit",
  "ou-log-redaction",
  "ou-model-hooks",

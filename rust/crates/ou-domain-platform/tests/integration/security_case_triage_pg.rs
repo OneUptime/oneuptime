@@ -9,6 +9,7 @@ use crate::hooked_platform::HookedPlatform;
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use ou_ai::governance::AI_SECURITY_CASE_TRIAGE_FEATURE;
+use ou_ai::shared_tool_reads::install_shared_tool_reader;
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_platform::security_case_ai_runs::{run_security_case, AiStep, AiStepStarter};
@@ -17,6 +18,7 @@ use ou_domain_platform::security_case_triage::{start_triage, TriageStartResult};
 use ou_domain_platform::security_setup::SETUP_TEST_SOURCE_IP;
 use ou_domain_platform::security_signals::entities::SecurityEntity;
 use ou_domain_platform::testing::security_case_ai_project::{AiProject, Answer, TestResult, MODEL};
+use ou_mcp::SharedToolReads;
 use ou_workers::consumers::ai_investigation::hand_back_ai_run;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -61,8 +63,10 @@ fn looks_then_writes(report: String) -> [Answer; 2] {
     ]
 }
 
-/// A project whose cases OneUptime AI triages, with the hooks of its records.
+/// A project whose cases OneUptime AI triages, with the hooks of its records. It reads the project
+/// with the tools the server's app installs.
 pub(crate) async fn ai_project(pool: &PgPool) -> TestResult<AiProject> {
+    install_shared_tool_reader(Arc::new(SharedToolReads::default()));
     AiProject::over(pool, hooked_service(pool)?, Arc::new(NoEngine)).await
 }
 

@@ -7,14 +7,12 @@
 //! LIMIT-before-RBAC starvation and allowing non-Owner/non-Admin and label-scoped users to
 //! query their own readable incidents, alerts, monitors, and platform resources.
 
-use super::action_tools::{format_db_error, pg_table};
+use super::action_tools::format_db_error;
 use super::*;
-use crate::agentic::ToolExecutionOutcome;
 use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub(super) fn is_rbac_refusal(err: &DbError) -> bool {
@@ -69,14 +67,6 @@ pub(super) fn pg_bool(row: &PgRow, key: &str) -> Option<bool> {
     }
 }
 
-pub(super) fn pg_f64(row: &PgRow, key: &str) -> Option<f64> {
-    match pg_plain(row, key)? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
 pub(super) fn pg_i64(row: &PgRow, key: &str) -> Option<i64> {
     match pg_plain(row, key)? {
         Value::Number(n) => n.as_i64(),
@@ -94,43 +84,6 @@ pub(super) fn pg_timestamp(row: &PgRow, key: &str) -> Option<String> {
 }
 
 impl PgClickHouseToolExecutor {
-    async fn load_named_map(
-        &self,
-        table: &'static str,
-        ids: &[Uuid],
-        flag_col: Option<&'static str>,
-    ) -> Result<HashMap<Uuid, (Option<String>, Option<bool>)>, String> {
-        if ids.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let sql = match flag_col {
-            Some(col) => format!(
-                r#"SELECT "_id", "name", "{col}" AS "flag" FROM "{table}"
-                   WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#
-            ),
-            None => format!(
-                r#"SELECT "_id", "name" FROM "{table}"
-                   WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#
-            ),
-        };
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(self.caller.project_id)
-            .bind(ids)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("{table} metadata lookup failed: {e}"))?;
-        let mut map = HashMap::with_capacity(rows.len());
-        for r in rows {
-            if let Ok(id) = r.try_get::<Uuid, _>("_id") {
-                let name = r.try_get::<Option<String>, _>("name").ok().flatten();
-                let flag =
-                    flag_col.and_then(|_| r.try_get::<Option<bool>, _>("flag").ok().flatten());
-                map.insert(id, (name, flag));
-            }
-        }
-        Ok(map)
-    }
-
     /// Returns the subset of `ids` readable in `table` under `props` via `PgService`.
     pub(super) async fn viewer_filter_readable_ids(
         &self,
@@ -182,217 +135,5 @@ impl PgClickHouseToolExecutor {
             }
         }
         Ok(kept)
-    }
-
-    pub(super) async fn viewer_query_monitors(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = u32::try_from(arg_limit(args, 25, 100)).unwrap_or(25);
-        let id = arg_uuid(args, "monitorId").or_else(|| arg_uuid(args, "id"));
-        let search = arg_str(args, "nameSearch").or_else(|| arg_str(args, "query"));
-        let problems_only = args
-            .get("problemsOnly")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let mut query = Map::new();
-        query.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        if let Some(mon_id) = id {
-            query.insert("_id".to_string(), json!(mon_id.to_string()));
-        }
-        if let Some(text) = search {
-            query.insert(
-                "name".to_string(),
-                json!({ "_type": "Search", "value": text }),
-            );
-        }
-        if problems_only {
-            let non_op_ids: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id" FROM "MonitorStatus"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                     AND COALESCE("isOperationalState", TRUE) = FALSE"#,
-            )
-            .bind(self.caller.project_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("query_monitors status lookup failed: {e}"))?;
-            if non_op_ids.is_empty() {
-                return Ok(json_outcome(json!({ "monitors": [], "count": 0 }), 0));
-            }
-            let vals: Vec<Value> = non_op_ids
-                .into_iter()
-                .map(|u| json!(u.to_string()))
-                .collect();
-            query.insert(
-                "currentMonitorStatusId".to_string(),
-                json!({ "_type": "Includes", "value": vals }),
-            );
-        }
-
-        let table = pg_table("Monitor")?;
-        let select = pg_select_cols(&["_id", "name", "monitorType", "currentMonitorStatusId"]);
-        let sort = pg_sort("name", "ASC");
-        let found = service
-            .find_by(
-                table,
-                query,
-                Some(&select),
-                Some(&sort),
-                0,
-                limit,
-                props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("query_monitors", e))?;
-
-        let status_ids: Vec<Uuid> = found
-            .rows
-            .iter()
-            .filter_map(|r| pg_uuid(r, "currentMonitorStatusId"))
-            .collect();
-        let statuses = self
-            .load_named_map("MonitorStatus", &status_ids, Some("isOperationalState"))
-            .await?;
-
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .map(|r| {
-                let st = pg_uuid(r, "currentMonitorStatusId").and_then(|u| statuses.get(&u));
-                json!({
-                    "id": pg_str(r, "_id").unwrap_or_default(),
-                    "name": pg_str(r, "name"),
-                    "monitorType": pg_str(r, "monitorType"),
-                    "status": st.and_then(|(name, _)| name.clone()),
-                    "isOperational": st.and_then(|(_, op)| *op).unwrap_or(true),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "monitors": items, "count": n }), n))
-    }
-
-    pub(super) async fn viewer_query_probes(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = arg_limit(args, 25, 100);
-        let limit_u32 = u32::try_from(limit).unwrap_or(25);
-        let include_global = args
-            .get("includeGlobalProbes")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-
-        let mut query = Map::new();
-        query.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        // `Probe.isGlobalProbe` is an internal column not readable through the API;
-        // project-scoped probes always have `isGlobalProbe: false`. Try with `probeVersion`
-        // first (probe readers), then fall back to the picker columns without `probeVersion`
-        // (matching Node's `PROBE_READER_SELECT` / `PROBE_PICKER_SELECT`).
-        let reader_select = pg_select_cols(&["_id", "name", "connectionStatus", "probeVersion"]);
-        let picker_select = pg_select_cols(&["_id", "name", "connectionStatus"]);
-        let sort = pg_sort("name", "ASC");
-        let probe_table = pg_table("Probe")?;
-        let found = match service
-            .find_by(
-                probe_table,
-                query.clone(),
-                Some(&reader_select),
-                Some(&sort),
-                0,
-                limit_u32,
-                props,
-                false,
-            )
-            .await
-        {
-            Ok(res) => res,
-            Err(err) if is_rbac_refusal(&err) => service
-                .find_by(
-                    probe_table,
-                    query,
-                    Some(&picker_select),
-                    Some(&sort),
-                    0,
-                    limit_u32,
-                    props,
-                    false,
-                )
-                .await
-                .map_err(|e| format_db_error("query_probes", e))?,
-            Err(err) => return Err(format_db_error("query_probes", err)),
-        };
-
-        let mut seen = HashSet::new();
-        let mut items: Vec<(String, Value)> = Vec::new();
-        for r in &found.rows {
-            let id = pg_str(r, "_id").unwrap_or_default();
-            if seen.insert(id.clone()) {
-                let name = pg_str(r, "name");
-                let sort_key = name.clone().unwrap_or_default();
-                items.push((
-                    sort_key,
-                    json!({
-                        "id": id,
-                        "name": name,
-                        "connectionStatus": pg_str(r, "connectionStatus"),
-                        "probeVersion": pg_str(r, "probeVersion"),
-                        "isGlobalProbe": false,
-                    }),
-                ));
-            }
-        }
-
-        if include_global {
-            let global_rows = sqlx::query(
-                r#"SELECT "_id", "name", "connectionStatus", "probeVersion", "isGlobalProbe"
-                   FROM "Probe"
-                   WHERE "deletedAt" IS NULL AND "isGlobalProbe" = TRUE
-                   ORDER BY "name" ASC
-                   LIMIT $1"#,
-            )
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| format!("query_probes global lookup failed: {e}"))?;
-            for r in &global_rows {
-                let id = r
-                    .try_get::<Uuid, _>("_id")
-                    .map(|u| u.to_string())
-                    .unwrap_or_default();
-                if seen.insert(id.clone()) {
-                    let name = r.try_get::<Option<String>, _>("name").ok().flatten();
-                    let sort_key = name.clone().unwrap_or_default();
-                    items.push((
-                        sort_key,
-                        json!({
-                            "id": id,
-                            "name": name,
-                            "connectionStatus": r.try_get::<Option<String>, _>("connectionStatus").ok().flatten(),
-                            "probeVersion": r.try_get::<Option<String>, _>("probeVersion").ok().flatten(),
-                            "isGlobalProbe": r.try_get::<Option<bool>, _>("isGlobalProbe").ok().flatten(),
-                        }),
-                    ));
-                }
-            }
-        }
-
-        items.sort_by(|a, b| a.0.cmp(&b.0));
-        items.truncate(usize::try_from(limit).unwrap_or(25));
-        let probes: Vec<Value> = items.into_iter().map(|(_, v)| v).collect();
-        let n = probes.len();
-        Ok(json_outcome(json!({ "probes": probes, "count": n }), n))
     }
 }

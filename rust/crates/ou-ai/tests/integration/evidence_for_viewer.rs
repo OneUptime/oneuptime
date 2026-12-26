@@ -263,19 +263,6 @@ fn answer_of(rows: &Value) -> AnyResult<Value> {
     Ok(serde_json::from_str(text)?)
 }
 
-/// The names of the monitors an answer lists.
-fn monitor_names(answer: &Value) -> Vec<String> {
-    answer["monitors"]
-        .as_array()
-        .map(|monitors| {
-            monitors
-                .iter()
-                .filter_map(|monitor| monitor["name"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 #[tokio::test]
 async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -511,21 +498,18 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     };
 
     // The monitors: the owner reads both, Pat the one their label reaches.
-    let (status, rows) = post(&app, &owner, evidence("C1")).await?;
-    assert_eq!(status, StatusCode::OK, "{rows}");
-    assert_eq!(
-        monitor_names(&answer_of(&rows)?),
-        vec!["Billing API", "Checkout API"]
-    );
-    assert_eq!(rows["rowCount"], json!(2));
-    let (status, rows) = post(&app, &pat, evidence("C1")).await?;
-    assert_eq!(status, StatusCode::OK, "{rows}");
-    let answer = answer_of(&rows)?;
-    assert_eq!(monitor_names(&answer), vec!["Checkout API"]);
-    assert_eq!(answer["count"], json!(1));
-    assert_eq!(rows["rowCount"], json!(1));
-    assert_eq!(rows["toolName"], json!("query_monitors"));
-    assert_eq!(rows["isTruncated"], json!(false));
+    for (viewer, names) in [
+        (&owner, &["Billing API", "Checkout API"][..]),
+        (&pat, &["Checkout API"]),
+    ] {
+        let (status, rows) = post(&app, viewer, evidence("C1")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let text = rows["text"].as_str().ok_or("the evidence has no text")?;
+        assert_eq!(fields(text, "name"), names, "{text}");
+        assert_eq!(rows["rowCount"], json!(names.len()));
+        assert_eq!(rows["toolName"], json!("query_monitors"));
+        assert_eq!(rows["isTruncated"], json!(false));
+    }
 
     // The workflows, which are told in words, are read as the viewer too.
     for (viewer, count, reads_billing) in [(&owner, 2, true), (&pat, 1, false)] {
