@@ -156,16 +156,18 @@ const SCRAPE_DURATION_METRIC: &str = "scrape_duration_seconds";
 const SCRAPE_SAMPLES_METRIC: &str = "scrape_samples_scraped";
 
 /// `OPENSTACK_SERVICES_EVERY_CLOUD_RUNS`.
+const CORE_SERVICES: [&str; 6] = [
+    service::IDENTITY,
+    service::COMPUTE,
+    service::PLACEMENT,
+    service::NETWORK,
+    service::VOLUME,
+    service::IMAGE,
+];
+
+/// Whether every cloud runs the service.
 pub fn is_core_service(name: &str) -> bool {
-    matches!(
-        name,
-        service::IDENTITY
-            | service::COMPUTE
-            | service::PLACEMENT
-            | service::NETWORK
-            | service::VOLUME
-            | service::IMAGE
-    )
+    CORE_SERVICES.contains(&name)
 }
 
 /// `isOpenStackOptionalService`: a service a cloud may run or not.

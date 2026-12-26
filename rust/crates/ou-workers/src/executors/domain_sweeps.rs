@@ -20,6 +20,8 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod openstack_left;
+
 const BATCH_LIMIT: i64 = 500;
 const COLLECTOR_DISCONNECT_MINUTES: i64 = 15;
 const RECEIVING_BACKLOG_THRESHOLD_MINUTES: i64 = 2;
@@ -27,6 +29,9 @@ const DEFAULT_INVENTORY_STALE_MINUTES: i64 = 15;
 const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
 const KUBERNETES_REFRESH_INTERVALS_KEPT: i32 = 3;
+/// A year: the longest that an OpenStack service's rows are taken to need for their turn. What
+/// reads the cloud says how long that is, and no value of it may end the run for all clouds.
+const OPENSTACK_LONGEST_REFRESH_CYCLE_MINUTES: f64 = 365.0 * 24.0 * 60.0;
 
 /// Registers executors for the `ou-workers`-owned `Infrastructure` and `Virtualization` sweeps.
 pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
@@ -1039,7 +1044,8 @@ fn openstack_kinds_and_worker_family(
 /// marks silent clouds `'disconnected'`, then for connected clouds removes parts
 /// ONLY when their own OpenStack service's `Api` row is `'up'` and carries a
 /// valid `facts->>'previousVouchedAt'` newer than the part by more than the
-/// service's stale window.
+/// service's stale window, and then what has left the cloud and can say nothing
+/// itself ([`openstack_left`]).
 async fn cleanup_stale_openstack_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1103,8 +1109,8 @@ async fn cleanup_stale_openstack_resources(
                     .ok()
                     .flatten()
                     .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                    .map(|v| v.ceil() as i64)
+                    .filter(|v| *v > 0.0)
+                    .map(|v| v.min(OPENSTACK_LONGEST_REFRESH_CYCLE_MINUTES).ceil() as i64)
                     .unwrap_or(0);
 
                 let (kinds, worker_family) = openstack_kinds_and_worker_family(&service_name);
@@ -1157,6 +1163,14 @@ async fn cleanup_stale_openstack_resources(
                     }
                 }
             }
+            let cloud = openstack_left::Cloud {
+                project: project_id,
+                id: cloud_id,
+            };
+            total_deleted = total_deleted.saturating_add(
+                openstack_left::forget_what_left(&deps.pool, cloud, stale_minutes, deadline)
+                    .await?,
+            );
         }
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;

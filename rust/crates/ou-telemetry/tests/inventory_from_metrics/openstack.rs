@@ -368,13 +368,18 @@ async fn a_service_the_cloud_may_not_run_is_followed_once_it_answered() -> TestR
         (seconds, 2.5, &scrape),
     ];
     h.cloud_at(empty_at, &empty).await?;
+    let nova_at = minutes_ago(7);
+    let nova: [Reading<'_>; 1] = [("openstack_nova_up", 1.0, &[REGION])];
+    h.cloud_at(nova_at, &nova).await?;
     h.cloud_at(minutes_ago(6), &empty).await?;
+    h.cloud_at(minutes_ago(5), &nova).await?;
     let facts = h.part("Api", "RegionOne/orchestration").await?["facts"].clone();
     says(
         &facts,
         &json!({ "collectionSeconds": 2.5, "scrapeFailed": false }),
     );
     assert!(text(&facts, "emptyAnswerSince").starts_with(&second(empty_at)));
+    assert!(text(&facts, "coreAnsweredAt").starts_with(&second(nova_at)));
 
     let failed_at = minutes_ago(5);
     h.cloud_at(failed_at, &[(up, 0.0, &scrape)]).await?;
@@ -390,7 +395,7 @@ async fn a_service_the_cloud_may_not_run_is_followed_once_it_answered() -> TestR
     let facts = h.part("Api", "RegionOne/orchestration").await?["facts"].clone();
     says(
         &facts,
-        &json!({ "emptyAnswerSince": null, "scrapeFailed": false }),
+        &json!({ "emptyAnswerSince": null, "coreAnsweredAt": null, "scrapeFailed": false }),
     );
     Ok(())
 }
