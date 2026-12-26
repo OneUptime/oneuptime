@@ -34,6 +34,7 @@ use crate::account_links::js_trim;
 use crate::AuthError;
 use axum::http::HeaderMap;
 use ou_config::EnvSource;
+use ou_db_pg::DbError;
 use ou_security::subscriber_messages::mailbox_of;
 use ou_security::{
     count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
@@ -198,6 +199,29 @@ pub struct MessageLimitConfig {
 /// in words that name no other project's invitations.
 pub const INVITATION_NOT_NOW_MESSAGE: &str =
     "This invitation cannot be sent right now. Please try again later.";
+
+/// A refusal of the counts, or of the store, as a write that sends an invitation answers it: with
+/// the seconds after which it can be sent, where the refusal has them.
+pub fn write_refusal(error: AuthError) -> DbError {
+    match error {
+        AuthError::Thrown {
+            error,
+            retry_after_seconds,
+        } => match (*error, retry_after_seconds) {
+            (AuthError::TooManyRequests(message), Some(retry_after_secs)) => {
+                DbError::TooManyRequestsWithRetryAfter {
+                    message,
+                    retry_after_secs,
+                }
+            }
+            (error, _) => write_refusal(error),
+        },
+        AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
+        AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
+        AuthError::Internal(message) => DbError::Database(message),
+        other => DbError::BadData(other.to_string()),
+    }
+}
 
 /// What a project that sent an address enough invitations this hour is told
 /// (`TEAM_CONTACT_REFUSALS[Invitation]`).

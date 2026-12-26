@@ -1688,7 +1688,7 @@ async fn a_private_user_the_team_adds_is_mailed_their_resources_invitation() -> 
         .decide(PrivateUserResource::Dashboard, "project-1", DASHBOARD, ADA)
         .await;
     assert!(
-        matches!(&refused, Err(ou_db_pg::DbError::TooManyRequests(message))
+        matches!(&refused, Err(ou_db_pg::DbError::TooManyRequestsWithRetryAfter { message, retry_after_secs: 1..=3600 })
             if message == &format!("Too many invitations were sent to {ADA} in the last hour. Please try again later.")),
         "{refused:?}"
     );

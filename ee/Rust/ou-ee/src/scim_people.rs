@@ -391,7 +391,10 @@ pub(crate) fn write_fail(error: DbError) -> ScimFailure {
     };
     match error {
         DbError::BadData(why) | DbError::NotAuthorized(why) => ScimFailure::bad_request(&why),
-        DbError::TooManyRequests(why) => for_now(StatusCode::TOO_MANY_REQUESTS, why),
+        DbError::TooManyRequests(why)
+        | DbError::TooManyRequestsWithRetryAfter { message: why, .. } => {
+            for_now(StatusCode::TOO_MANY_REQUESTS, why)
+        }
         DbError::ServiceUnavailable(why) => for_now(StatusCode::SERVICE_UNAVAILABLE, why),
         error => {
             tracing::error!(%error, "A SCIM request could not write its change.");
