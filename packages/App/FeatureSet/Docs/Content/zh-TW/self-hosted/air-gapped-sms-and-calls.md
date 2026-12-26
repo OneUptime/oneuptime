@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > 每通電話會占用音訊連接埠範圍中的兩個連接埠，因此預設範圍（10000 到 10200）可同時支援 101 通電話。同時撥打給更多人時，後面的電話最多會等候一分鐘以取得連接埠。之後它會使用任何其他可用的連接埠，而只放行該範圍的防火牆可能會讓通話沒有聲音。若要擴大範圍，請設定 `sipVoiceGateway.rtp.portMin` 和 `sipVoiceGateway.rtp.portMax`，或在 `config.env` 中設定 `SIP_RTP_PORT_MIN` 和 `SIP_RTP_PORT_MAX`。
 
+> [!IMPORTANT]
+> 只有您的 PBX 需要連到音訊連接埠（10000 到 10200）。請在防火牆中只對 PBX 的位址放行這些連接埠；如果 PBX 讓電話機直接傳送聲音（direct media），也請對電話機的位址放行。閘道只接受來自 PBX 為該通話指定之位址的聲音和按鍵。如果中間有位址轉譯（NAT），它會在通話開始時學習一次真實位址。當它捨棄其他內容時，會在記錄中註明，每通電話一次。如果您的 PBX 能夠加密聲音，請在 `config.env` 中設定 `SIP_SRTP_MODE=required`，或設定 `sipVoiceGateway.sip.srtpMode: required`。
+
 ### 安裝離線 Piper 神經語音
 
 容器映像檔內建 **Piper ONNX** 神經 TTS 執行檔（`piper`）與 **eSpeak-NG**，執行期零下載，離線語音通話開箱即用。若要從 eSpeak-NG 切換為自然的多語系神經語音（例如法語 `fr_FR`、德語 `de_DE` 或英語 `en_US`），請將成對的 `.onnx` 與 `.onnx.json` 檔案放入 `/voices`：

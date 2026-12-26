@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > Hvert anrop bruker to porter i lydområdet, så standardområdet (10000 til 10200) holder til 101 samtidige anrop. Når flere personer ringes opp på én gang, venter det neste anropet i opptil ett minutt på en port. Deretter bruker det en hvilken som helst annen ledig port, og en brannmur som bare slipper gjennom området, kan gjøre anropet lydløst. Utvid området med `sipVoiceGateway.rtp.portMin` og `sipVoiceGateway.rtp.portMax`, eller med `SIP_RTP_PORT_MIN` og `SIP_RTP_PORT_MAX` i `config.env`.
 
+> [!IMPORTANT]
+> Bare PBX-en din trenger å nå lydportene (10000 til 10200). La brannmuren slippe dem gjennom bare for adressen til PBX-en, og for adressene til telefonene dine hvis PBX-en lar dem sende lyden direkte (direct media). Gatewayen tar bare imot lyd og taster fra adressen som PBX-en oppgir for et anrop. Bak en adresseoversettelse (NAT) lærer den den virkelige adressen én gang, i begynnelsen av anropet. Når den forkaster noe annet, står det i loggen, én gang per anrop. Hvis PBX-en din kan kryptere lyden, setter du `SIP_SRTP_MODE=required` i `config.env`, eller `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Installer offline nevrale Piper-stemmer
 
 Containerbildet inneholder både den neurale **Piper ONNX**-TTS-binærfilen (`piper`) og **eSpeak-NG** uten nedlastinger under kjøring, slik at taleanrop fungerer offline med én gang. For å bytte fra eSpeak-NG til naturlige flerspråklige neurale stemmer (for eksempel fransk `fr_FR`, tysk `de_DE` eller engelsk `en_US`) legger du parede `.onnx`- og `.onnx.json`-filer i `/voices`:

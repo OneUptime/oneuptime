@@ -50,7 +50,65 @@ pub struct ParsedSdpAnswer {
     pub media_protocol: String,
     pub is_srtp: bool,
     pub crypto_attributes: Vec<SdpCryptoAttribute>,
+    pub direction: SdpDirection,
 }
+
+impl ParsedSdpAnswer {
+    /// Whether it wants its sound encrypted, and none that is not.
+    pub(crate) fn takes_srtp_alone(&self) -> bool {
+        matches!(self.media_protocol.as_str(), "RTP/SAVP" | "RTP/SAVPF")
+    }
+}
+
+/// Which way the sound goes, as the one who describes it wants it (RFC 3264, 5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SdpDirection {
+    #[default]
+    SendRecv,
+    SendOnly,
+    RecvOnly,
+    Inactive,
+}
+
+impl SdpDirection {
+    /// The one an attribute line names.
+    fn of(line: &str) -> Option<Self> {
+        [
+            Self::SendRecv,
+            Self::SendOnly,
+            Self::RecvOnly,
+            Self::Inactive,
+        ]
+        .into_iter()
+        .find(|direction| line.eq_ignore_ascii_case(direction.line()))
+    }
+
+    fn line(self) -> &'static str {
+        match self {
+            Self::SendRecv => "a=sendrecv",
+            Self::SendOnly => "a=sendonly",
+            Self::RecvOnly => "a=recvonly",
+            Self::Inactive => "a=inactive",
+        }
+    }
+
+    /// The same as the other end has it.
+    fn mirrored(self) -> Self {
+        match self {
+            Self::SendOnly => Self::RecvOnly,
+            Self::RecvOnly => Self::SendOnly,
+            both => both,
+        }
+    }
+
+    /// Whether whoever says so takes sound. When not, the call is on hold.
+    pub fn takes_sound(self) -> bool {
+        matches!(self, Self::SendRecv | Self::RecvOnly)
+    }
+}
+
+/// The address of one who takes no sound (RFC 3264, 8.4).
+pub(crate) const NOWHERE: &str = "0.0.0.0";
 
 fn crypto_attribute_of(
     tag: u64,
@@ -203,8 +261,10 @@ pub fn parse_sdp_crypto_line(line: &str) -> Option<SdpCryptoAttribute> {
 pub struct SdpOfferInput {
     pub local_ip: String,
     pub local_rtp_port: u16,
-    /// `o=` session id and version; the current Unix time when unset.
+    /// `o=` session id; the current Unix time when unset.
     pub session_id: Option<String>,
+    /// `o=` session version; the same as the id when unset.
+    pub session_version: Option<u64>,
     /// The telephone-event payload type; 101 when unset.
     pub dtmf_payload_type: Option<u32>,
     pub srtp_mode: SipSrtpMode,
@@ -224,6 +284,10 @@ pub fn build_sdp_offer(input: &SdpOfferInput) -> String {
         .clone()
         .filter(|sid| !sid.is_empty())
         .unwrap_or_else(unix_seconds);
+    let version = match input.session_version {
+        Some(version) => version.to_string(),
+        None => sid.clone(),
+    };
     let dtmf_pt = input.dtmf_payload_type.unwrap_or(101);
     let media_profile = if input.srtp_mode == SipSrtpMode::Required {
         "RTP/SAVP"
@@ -233,7 +297,7 @@ pub fn build_sdp_offer(input: &SdpOfferInput) -> String {
 
     let mut lines = vec![
         "v=0".to_string(),
-        format!("o=oneuptime {sid} {sid} IN IP4 {}", input.local_ip),
+        format!("o=oneuptime {sid} {version} IN IP4 {}", input.local_ip),
         "s=OneUptime Alert Call".to_string(),
         format!("c=IN IP4 {}", input.local_ip),
         "t=0 0".to_string(),
@@ -251,6 +315,65 @@ pub fn build_sdp_offer(input: &SdpOfferInput) -> String {
     }
     lines.push("a=ptime:20".to_string());
     lines.push("a=sendrecv".to_string());
+    lines.push(String::new());
+    lines.join("\r\n")
+}
+
+/// What the answer to a description is built from.
+pub(crate) struct SdpAnswerInput<'a> {
+    pub(crate) local_ip: &'a str,
+    pub(crate) local_rtp_port: u16,
+    pub(crate) session_id: &'a str,
+    pub(crate) session_version: u64,
+    pub(crate) offer: &'a ParsedSdpAnswer,
+    /// Our key, when SRTP was agreed.
+    pub(crate) key: Option<&'a SdpCryptoAttribute>,
+}
+
+/// The SDP answer to the other end's offer (`buildNegotiatedSdpAnswer`): the
+/// codec the offer chose, its telephone-event, and our key.
+pub(crate) fn build_sdp_answer(input: &SdpAnswerInput<'_>) -> String {
+    let SdpAnswerInput {
+        local_ip,
+        local_rtp_port,
+        session_id,
+        session_version,
+        offer,
+        key,
+    } = input;
+    let mut payload_types = vec![offer.codec_payload_type.to_string()];
+    if let Some(te) = offer.telephone_event_payload_type {
+        payload_types.push(te.to_string());
+    }
+    let media_profile = match key {
+        Some(_) if offer.takes_srtp_alone() => offer.media_protocol.as_str(),
+        _ => "RTP/AVP",
+    };
+    let mut lines = vec![
+        "v=0".to_string(),
+        format!("o=oneuptime {session_id} {session_version} IN IP4 {local_ip}"),
+        "s=OneUptime Inbound SIP Gateway".to_string(),
+        format!("c=IN IP4 {local_ip}"),
+        "t=0 0".to_string(),
+        format!(
+            "m=audio {local_rtp_port} {media_profile} {}",
+            payload_types.join(" ")
+        ),
+        if offer.codec == NegotiatedCodec::Pcma {
+            "a=rtpmap:8 PCMA/8000".to_string()
+        } else {
+            "a=rtpmap:0 PCMU/8000".to_string()
+        },
+    ];
+    if let Some(te) = offer.telephone_event_payload_type {
+        lines.push(format!("a=rtpmap:{te} telephone-event/8000"));
+        lines.push(format!("a=fmtp:{te} 0-15"));
+    }
+    if let Some(key) = key {
+        lines.push(format_sdp_crypto_line(key));
+    }
+    lines.push("a=ptime:20".to_string());
+    lines.push(offer.direction.mirrored().line().to_string());
     lines.push(String::new());
     lines.join("\r\n")
 }
@@ -354,7 +477,8 @@ fn match_rtpmap(line: &str) -> Option<(&str, &str)> {
 
 /// Reads an SDP answer, or the offer of an inbound call (`parseSdpAnswer`):
 /// the audio's address and port, the first G.711 codec it lists (PCMU when
-/// it lists neither), its telephone-event payload type, and its SDES keys.
+/// it lists neither), its telephone-event payload type, its SDES keys, and
+/// which way the sound goes.
 pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
     let mut remote_ip = String::new();
     let mut remote_rtp_port: u64 = 0;
@@ -363,11 +487,14 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
     let mut in_audio_section = false;
     let mut telephone_event_pt: Option<u64> = None;
     let mut crypto_attributes = Vec::new();
+    let mut direction = SdpDirection::default();
+    let mut is_before_the_media = true;
 
     for raw_line in sdp.split('\n') {
         let line = ou_config::js::trim(raw_line.strip_suffix('\r').unwrap_or(raw_line));
 
         if line.starts_with("m=") {
+            is_before_the_media = false;
             match match_audio_media(line) {
                 Some((port, proto, formats)) => {
                     in_audio_section = true;
@@ -390,6 +517,11 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
                 remote_ip = js::trim_string(ip);
                 continue;
             }
+        }
+
+        // What the audio's own lines say comes after what is said for the whole.
+        if in_audio_section || is_before_the_media {
+            direction = SdpDirection::of(line).unwrap_or(direction);
         }
 
         if in_audio_section {
@@ -427,6 +559,13 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
         })
         .unwrap_or((NegotiatedCodec::Pcmu, 0));
 
+    if remote_ip == NOWHERE {
+        direction = match direction {
+            SdpDirection::SendRecv | SdpDirection::SendOnly => SdpDirection::SendOnly,
+            SdpDirection::RecvOnly | SdpDirection::Inactive => SdpDirection::Inactive,
+        };
+    }
+
     let is_srtp = media_protocol == "RTP/SAVP"
         || media_protocol == "RTP/SAVPF"
         || !crypto_attributes.is_empty();
@@ -440,6 +579,7 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
         media_protocol,
         is_srtp,
         crypto_attributes,
+        direction,
     })
 }
 
@@ -476,6 +616,31 @@ mod tests {
             match_crypto_line("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:abc!"),
             None
         );
+    }
+
+    #[test]
+    fn a_description_says_which_way_the_sound_goes() -> Result<(), GatewayError> {
+        let says = |whole: &str, address: &str, audio: &str| {
+            parse_sdp_answer(&format!(
+                "v=0\r\nc=IN IP4 {address}\r\n{whole}\r\nm=audio 4000 RTP/AVP 0\r\n{audio}\r\nm=video 0 RTP/AVP 31\r\na=recvonly\r\n"
+            ))
+            .map(|read| read.direction)
+        };
+        assert_eq!(says("", "192.0.2.1", "")?, SdpDirection::SendRecv);
+        assert_eq!(says("a=sendonly", "192.0.2.1", "")?, SdpDirection::SendOnly);
+        assert_eq!(
+            says("a=sendonly", "192.0.2.1", "a=SendRecv")?,
+            SdpDirection::SendRecv
+        );
+        assert_eq!(says("", "192.0.2.1", "a=recvonly")?, SdpDirection::RecvOnly);
+        // How telephones put a call on hold before there were directions.
+        assert_eq!(says("", "0.0.0.0", "a=sendrecv")?, SdpDirection::SendOnly);
+        assert_eq!(says("", "0.0.0.0", "a=inactive")?, SdpDirection::Inactive);
+
+        assert_eq!(SdpDirection::SendOnly.mirrored(), SdpDirection::RecvOnly);
+        assert_eq!(SdpDirection::Inactive.mirrored(), SdpDirection::Inactive);
+        assert!(!SdpDirection::SendOnly.takes_sound() && SdpDirection::RecvOnly.takes_sound());
+        Ok(())
     }
 
     #[test]

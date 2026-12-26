@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > Each call uses two ports of the audio range, so the default range (10000 to 10200) is enough for 101 calls at the same time. When more people are called at once, the next call waits up to a minute for a port. After that it uses any other free port, and a firewall that lets only the range through can keep the call silent. To widen the range, set `sipVoiceGateway.rtp.portMin` and `sipVoiceGateway.rtp.portMax`, or `SIP_RTP_PORT_MIN` and `SIP_RTP_PORT_MAX` in `config.env`.
 
+> [!IMPORTANT]
+> Only your PBX needs to reach the audio ports (10000 to 10200). Let your firewall pass them for its address alone, and for the addresses of your phones if the PBX has them send their sound directly (direct media). The gateway takes sound and keys only from the address the PBX names for a call. Behind an address translation (NAT), it learns the real address once, at the start of the call. When it drops anything else, it says so in its log, once per call. If your PBX can encrypt the sound, set `SIP_SRTP_MODE=required` in `config.env`, or `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Install Offline Piper Neural Voices
 
 The container image bundles both the **Piper ONNX** neural TTS binary (`piper`) and **eSpeak-NG** with zero runtime downloads, so voice calls work offline out of the box. To switch from eSpeak-NG to natural multilingual neural voices (for example French `fr_FR`, German `de_DE`, or English `en_US`), stage paired `.onnx` and `.onnx.json` voice files into `/voices`:

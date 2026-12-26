@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > 每通电话占用音频端口范围中的两个端口，因此默认范围（10000 到 10200）可同时支持 101 通电话。同时呼叫更多人时，后面的电话最多等待一分钟以获得端口。之后它会使用任意其他空闲端口，而只放行该范围的防火墙可能会让通话没有声音。要扩大范围，请设置 `sipVoiceGateway.rtp.portMin` 和 `sipVoiceGateway.rtp.portMax`，或在 `config.env` 中设置 `SIP_RTP_PORT_MIN` 和 `SIP_RTP_PORT_MAX`。
 
+> [!IMPORTANT]
+> 只有您的 PBX 需要访问音频端口（10000 到 10200）。请在防火墙中只对 PBX 的地址放行这些端口；如果 PBX 让电话机直接发送声音（direct media），也请对电话机的地址放行。网关只接受来自 PBX 为该通话指定的地址的声音和按键。如果中间有地址转换（NAT），它会在通话开始时学习一次真实地址。当它丢弃其他内容时，会在日志中记录，每通电话一次。如果您的 PBX 能够加密声音，请在 `config.env` 中设置 `SIP_SRTP_MODE=required`，或设置 `sipVoiceGateway.sip.srtpMode: required`。
+
 ### 安装离线 Piper 神经语音
 
 容器镜像内置了 **Piper ONNX** 神经 TTS 二进制文件（`piper`）和 **eSpeak-NG**，运行时零下载，语音通话开箱即用。如需从 eSpeak-NG 切换为自然的多语言神经语音（例如法语 `fr_FR`、德语 `de_DE` 或英语 `en_US`），请将成对的 `.onnx` 与 `.onnx.json` 文件放入 `/voices`：
