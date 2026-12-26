@@ -11,6 +11,7 @@ use ou_runbook::{
     JobHeartbeatOutcome, RunbookStepType, RunnerConfig, RunnerIngestClient, RunnerJobOrigin,
     RunnerJobResult,
 };
+use ou_runtime::fleet_logs::{CheckInLines, FleetLogs, Line};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -98,7 +99,7 @@ async fn every_call_keeps_the_path_oneuptime_is_served_under() -> TestResult {
     let job_id = Uuid::new_v4();
     for prefix in ["/oneuptime", "/oneuptime/"] {
         let client = RunnerIngestClient::new(&format!("{base}{prefix}"), Uuid::new_v4(), "key")?;
-        client.heartbeat("1.0.0", json!({}), false).await?;
+        client.heartbeat("1.0.0", json!({}), false, None).await?;
         client
             .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
             .await?;
@@ -142,7 +143,7 @@ async fn the_heartbeat_names_the_runner_version_as_node_does() -> TestResult {
     let runner_id = Uuid::new_v4();
     let client = RunnerIngestClient::new(&base, runner_id, "the-key")?;
     client
-        .heartbeat("18.8.0", json!({"hostname": "web-1"}), true)
+        .heartbeat("18.8.0", json!({"hostname": "web-1"}), true, None)
         .await?;
     let body = calls
         .body_of("/runner-ingest/heartbeat")
@@ -156,6 +157,47 @@ async fn the_heartbeat_names_the_runner_version_as_node_does() -> TestResult {
             "hostInfo": {"hostname": "web-1"},
             "takesCodeFixes": true,
         })
+    );
+    Ok(())
+}
+
+/// A OneUptime of any release reads them: those before this one were sent them by Node's Runner.
+#[tokio::test]
+async fn the_heartbeat_has_what_a_global_runner_logged_as_node_sends_it() -> TestResult {
+    let logs: &'static FleetLogs = Box::leak(Box::default());
+    for (level, text, reference) in [
+        ("WARN", "The disk is 91% full", None),
+        ("INFO", "nobody asked", None),
+        ("ERROR", "A step failed", Some("1a2b3c4d".to_string())),
+    ] {
+        logs.hold(Line {
+            at: "2026-12-25T03:12:09.120Z".parse()?,
+            level,
+            text: text.to_string(),
+            reference,
+            sent_by: None,
+        });
+    }
+    let (base, calls) = serve(ok_everything()).await?;
+    let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+    let logged = CheckInLines::of(logs).read("runner-1");
+    client.heartbeat("18.8.0", json!({}), false, logged).await?;
+    let body = calls.body_of("/heartbeat").ok_or("no heartbeat")?;
+    let line = |level: &str, message: &str, reference: Option<&str>| {
+        json!({
+            "time": "2026-12-25T03:12:09.120Z",
+            "level": level,
+            "reference": reference,
+            "message": message,
+            "stack": null,
+        })
+    };
+    assert_eq!(
+        body["recentLogLines"],
+        json!({ "hostname": "runner-1", "lines": [
+            line("WARN", "The disk is 91% full", None),
+            line("ERROR", "A step failed", Some("1a2b3c4d")),
+        ] })
     );
     Ok(())
 }
@@ -214,7 +256,7 @@ async fn unreachable() -> Result<String, Box<dyn std::error::Error>> {
 async fn a_heartbeat_without_a_version_leaves_agent_version_out() -> TestResult {
     let (base, calls) = serve(ok_everything()).await?;
     let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
-    client.heartbeat("", json!({}), false).await?;
+    client.heartbeat("", json!({}), false, None).await?;
     let body = calls.body_of("/heartbeat").ok_or("no heartbeat")?;
     assert!(body.get("agentVersion").is_none(), "{body}");
     Ok(())
@@ -224,7 +266,10 @@ async fn a_heartbeat_without_a_version_leaves_agent_version_out() -> TestResult 
 async fn every_call_to_a_server_that_does_not_answer_fails() -> TestResult {
     let client = RunnerIngestClient::new(&unreachable().await?, Uuid::new_v4(), "key")?
         .with_result_backoff_ms(1, 2);
-    assert!(client.heartbeat("1.0.0", json!({}), false).await.is_err());
+    assert!(client
+        .heartbeat("1.0.0", json!({}), false, None)
+        .await
+        .is_err());
     assert!(client
         .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await
@@ -256,7 +301,10 @@ async fn answers_the_runner_cannot_use_are_errors() -> TestResult {
     }))
     .await?;
     let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
-    assert!(client.heartbeat("1.0.0", json!({}), false).await.is_err());
+    assert!(client
+        .heartbeat("1.0.0", json!({}), false, None)
+        .await
+        .is_err());
     assert!(client.disconnect().await.is_err());
     let claimed = client
         .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])

@@ -29,9 +29,11 @@ pub use valkey_backend::*;
 
 mod failed_sign_ins;
 mod paced_attempts;
+mod sent_lines;
 
 pub use failed_sign_ins::{FailedSignInBound, FailedSignInCount};
 pub use paced_attempts::{AttemptPace, PacedAttempt};
+pub use sent_lines::keep_sent_lines;
 
 use async_trait::async_trait;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};

@@ -17,7 +17,6 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::probe_heartbeat::{
     ProbeHeartbeatStores, ProbeRecentProblemsStore, ProbeReplicaDiagnosticsStore,
-    FLEET_LOG_PROBE_STREAM_KEY, FLEET_LOG_RAISED_PROBE_STREAM_KEY, FLEET_LOG_REPLICAS_KEY,
     FLEET_PROCESSES_KEY, PROBE_PENDING_WORK_REFRESH_INTERVAL_MS, RAISED_LOG_LEVEL_PROBE_KEY,
 };
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
@@ -505,7 +504,7 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
             let normal_entries: Value = vk_check
                 .eval::<fred::types::Value, _, _, _>(
                     XRANGE_TAIL_LUA,
-                    vec![FLEET_LOG_PROBE_STREAM_KEY.to_string()],
+                    vec!["fleet-logs:probe".to_string()],
                     vec!["50".to_string()],
                 )
                 .await
@@ -513,7 +512,7 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
             let raised_entries: Value = vk_check
                 .eval::<fred::types::Value, _, _, _>(
                     XRANGE_TAIL_LUA,
-                    vec![FLEET_LOG_RAISED_PROBE_STREAM_KEY.to_string()],
+                    vec!["fleet-logs-raised:probe".to_string()],
                     vec!["50".to_string()],
                 )
                 .await
@@ -563,7 +562,7 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
     let _: i64 = valkey_client
         .eval(
             HDEL_LUA,
-            vec![FLEET_LOG_REPLICAS_KEY.to_string()],
+            vec!["fleet-logs-replicas".to_string()],
             vec![fleet_field],
         )
         .await?;

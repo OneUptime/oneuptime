@@ -949,7 +949,10 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
     )?
     .with_result_backoff_ms(1, 5);
     assert_eq!(err_client.runner_key(), "rk-err");
-    assert!(err_client.heartbeat("1", json!({}), false).await.is_err());
+    assert!(err_client
+        .heartbeat("1", json!({}), false, None)
+        .await
+        .is_err());
     assert!(err_client
         .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await
