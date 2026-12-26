@@ -1,0 +1,4092 @@
+# The public items of the Rust code that no program uses, each with the reason why it stays.
+# rust/scripts/check_unused_items.py reads this list and says how an entry is written.
+#
+# "leftover" is what was there on 26 December 2026, when the check was made. It is to go, crate by
+# crate, and no new one is added.
+
+ee/Rust/ou-ee/src/admin_health_clickhouse.rs
+  build_tiered_storage_summary - leftover
+  clusters_json - leftover
+  ddl_queue_json - leftover
+  insert_queue_json - leftover
+  keeper_connection_json - leftover
+  project_row - leftover
+  project_rows - leftover
+  replication_queue_json - leftover
+  scrub_disk_path - leftover
+  tiered_storage - leftover
+  unhealthy_replicas_json - leftover
+
+ee/Rust/ou-ee/src/backup_postgres.rs
+  PostgresDatabases::with_maintenance_databases - leftover
+  PostgresDatabases::with_switch_wait - leftover
+
+ee/Rust/ou-ee/src/backup_scheduler.rs
+  BackupScheduler::wait_for_current_run - leftover
+  BackupScheduler::with_heartbeat_interval - leftover
+
+ee/Rust/ou-ee/src/billing.rs
+  StripeBillingProvider::with_retry_scale_ms - leftover
+  sign_stripe_webhook_payload - leftover
+
+ee/Rust/ou-ee/src/billing_hooks/mod.rs
+  BillingHookRuntimeCell::new - leftover
+
+ee/Rust/ou-ee/src/billing_hooks/payment_and_invoice.rs
+  BillingPaymentMethodHooks::reset_subscription_sync_throttle - leftover
+
+ee/Rust/ou-ee/src/cloud_marketplace_apis.rs
+  AwsSellerApi::with_origin - leftover
+  AzureSaasApi::with_origins - leftover
+
+ee/Rust/ou-ee/src/custom_channel_rules.rs
+  ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB - leftover
+
+ee/Rust/ou-ee/src/instance_health.rs
+  REDIS_HEALTH_JOB - leftover
+
+ee/Rust/ou-ee/src/license.rs
+  TrustedLicenseKeyRing::empty - leftover
+  encode_ed25519_spki_pem - leftover
+  gated_feature_for_column - leftover
+  gated_feature_for_table - leftover
+  issue_license_token - leftover
+
+ee/Rust/ou-ee/src/license/provider.rs
+  InMemoryLicenseInputsLoader - leftover
+  LicenseProvider::set_marketplace_snapshot - leftover
+  LicenseServerRateLimiter::from_store - leftover
+  LicenseServerRateLimiter::new - leftover
+
+ee/Rust/ou-ee/src/license_hooks.rs
+  ENTERPRISE_LICENSE_KEY_RANDOM_BYTES - leftover
+  EnterpriseLicenseHooks::kept - leftover
+  EnterpriseLicenseHooks::with_marketing - leftover
+  register_model_hooks - leftover
+
+ee/Rust/ou-ee/src/marketplace.rs
+  CLOUD_MARKETPLACE_JOBS - leftover
+  ResolvedMarketplacePurchase::new - leftover
+  SELF_HOSTED_MARKETPLACE_JOB - leftover
+  SelfHostedMarketplaceConfig::from_env - leftover
+  SelfHostedMarketplaceConfig::gcp_metric_name - leftover
+  SelfHostedMarketplaceConfig::marketplace_name - leftover
+  SelfHostedMarketplaceKind - leftover
+  VercelInstallationRecord - leftover
+  VercelResourceRecord - leftover
+  sign_vercel_webhook_payload - leftover
+
+ee/Rust/ou-ee/src/marketplace_api.rs
+  GoogleCloudMarketplaceApi::with_endpoints - leftover
+
+ee/Rust/ou-ee/src/marketplace_clients/self_hosted_transport.rs
+  HttpSelfHostedUsageTransport::with_api_origin - leftover
+  HttpSelfHostedUsageTransport::with_token_origin - leftover
+
+ee/Rust/ou-ee/src/pg_billing.rs
+  MAX_NOTIFICATION_RECHARGE_USD - leftover
+  MIN_NOTIFICATION_RECHARGE_USD - leftover
+  NOTIFICATION_RECHARGE_LOCK_NAMESPACE - leftover
+  parse_subscription_status - leftover
+
+ee/Rust/ou-ee/src/pg_billing/mailer_and_provider.rs
+  NotificationBillingMailer::from_env - leftover
+
+ee/Rust/ou-ee/src/pg_billing/routes.rs
+  NotificationRechargeRequest - leftover
+  PgNotificationRechargeService - leftover
+
+ee/Rust/ou-ee/src/pg_billing/store_core.rs
+  PgBillingStore::find_promo_code - leftover
+  PgBillingStore::refresh_subscription_status - leftover
+  PromoCodeRecord - leftover
+
+ee/Rust/ou-ee/src/pg_billing/store_metered/mod.rs
+  PgBillingStore::check_subscription_statuses - leftover
+  PgBillingStore::extend_project_trial - leftover
+  PgBillingStore::populate_missing_plan_names - leftover
+  PgBillingStore::process_overdue_subscriptions - leftover
+  PgBillingStore::repair_projects_missing_stripe_customer - leftover
+
+ee/Rust/ou-ee/src/pg_billing/store_metered/report_pass.rs
+  PgBillingStore::report_telemetry_metered_plan_with_provider - leftover
+
+ee/Rust/ou-ee/src/pg_billing/store_metered/telemetry_usage.rs
+  PgBillingStore::report_telemetry_metered_plan - leftover
+
+ee/Rust/ou-ee/src/pg_governance/store_and_export.rs
+  PgGovernanceStore::preview_session_length - leftover
+
+ee/Rust/ou-ee/src/pg_license.rs
+  ACTIVITY_LICENSE_EMAIL_SENT - leftover
+  PgLicenseStore::find_license_by_access_link_hash - leftover
+  PgLicenseStore::set_client_license_key - leftover
+  PgLicenseStore::set_client_license_token - leftover
+
+ee/Rust/ou-ee/src/pg_license/emails.rs
+  PgLicenseStore::mark_email_pending - leftover
+
+ee/Rust/ou-ee/src/pg_marketplace.rs
+  PgMarketplaceStore::record_claim - leftover
+  PgMarketplaceStore::update_project_plan_on_marketplace - leftover
+
+ee/Rust/ou-ee/src/pg_scim.rs
+  PgScimStore::repair_unverified_scim_users - leftover
+
+ee/Rust/ou-ee/src/scim.rs
+  SCIM_CLIENT_SECRET_BYTES - leftover
+  ScimConnectionConfig::verify_bearer_token - leftover
+  ScimConnectionConfig::verify_bearer_token_with_secrets - leftover
+
+ee/Rust/ou-ee/src/server.rs
+  OneUptimeEnterprise::with_license_key_ring - leftover
+  OneUptimeEnterprise::with_vercel_at - leftover
+
+ee/Rust/ou-ee/src/workers.rs
+  EnterpriseJobContext::with_backup_scheduler - leftover
+  EnterpriseJobContext::with_cloud_marketplace_adapters - leftover
+  EnterpriseJobContext::with_self_hosted_transport - leftover
+  EnterpriseJobContext::with_vercel_marketplace_api - leftover
+
+rust/bins/oneuptime-agent/src/main.rs
+  AGENT_SUPPORTED_COLLECTORS - leftover
+  run_agent_cli - leftover
+
+rust/bins/oneuptime-agent/src/service_controllers.rs
+  LaunchdController::with_paths - leftover
+  SystemdController::with_binaries - leftover
+  SystemdController::with_binaries_and_unit_dir - leftover
+
+rust/bins/oneuptime/src/lib.rs
+  build_app_router - leftover
+  serve_with_shutdown - leftover
+  serve_with_shutdown_and_drain - leftover
+
+rust/crates/ou-admin/src/address_check.rs
+  AddressCheckStore::with_key - leftover
+  count_forwarded_for - leftover
+
+rust/crates/ou-admin/src/address_check_findings.rs
+  finding_of - leftover
+
+rust/crates/ou-admin/src/admin_log_level.rs
+  DynamicLogLevelController::with_key_prefix - leftover
+
+rust/crates/ou-admin/src/admin_self_monitoring.rs
+  read_self_monitoring_status - leftover
+
+rust/crates/ou-admin/src/clickhouse_disk_forecast.rs
+  soonest_to_fill - leftover
+
+rust/crates/ou-admin/src/clickhouse_growth.rs
+  forget_clickhouse_disk_partitions - leftover
+
+rust/crates/ou-admin/src/health_findings.rs
+  InstallationHealthReport::is_complete - leftover
+  PgInstallationHealthFindings::with_datastore_versions_read_on - leftover
+  PgInstallationHealthFindings::with_delivery_ledger_prefix - leftover
+  PgInstallationHealthFindings::with_disk_full_write_key - leftover
+  PgInstallationHealthFindings::with_insert_refusals_key - leftover
+  PgInstallationHealthFindings::with_known_migrations - leftover
+  PgInstallationHealthFindings::with_realtime_connections_keys - leftover
+  PgInstallationHealthFindings::with_telemetry_refusals_keys - leftover
+  PgInstallationHealthFindings::with_valkey_readings_key - leftover
+  PgInstallationHealthFindings::with_watching_since - leftover
+
+rust/crates/ou-admin/src/lib.rs
+  AdminState::with_address_check_key - leftover
+  AdminState::with_delivery_ledger_prefix - leftover
+  AdminState::with_network_check_key - leftover
+  AdminState::with_probe_scheduling_cache_key - leftover
+
+rust/crates/ou-admin/src/network_check.rs
+  NetworkCheckStore::with_key - leftover
+
+rust/crates/ou-admin/src/process_registry.rs
+  ProcessRegistry::stalls - leftover
+
+rust/crates/ou-admin/src/realtime_connections.rs
+  RealtimeConnectionCounts::pending_count - leftover
+  RealtimeConnectionCounts::with_flush_every - leftover
+  RealtimeConnectionsKeys::prefixed - leftover
+  realtime_connection_findings - leftover
+
+rust/crates/ou-admin/src/telemetry_refusals.rs
+  TelemetryIngestRefusalsFleet::process_name - leftover
+  TelemetryIngestRefusalsFleet::with_process_name - leftover
+  TelemetryRefusalsKeys::prefixed - leftover
+
+rust/crates/ou-agent/src/cloud_ai/run.rs
+  send_within - leftover
+
+rust/crates/ou-agent/src/config.rs
+  CollectorKind::all - leftover
+  SUPPORTED_COLLECTORS - leftover
+
+rust/crates/ou-agent/src/containers.rs
+  ContainerCollector::with_interval - leftover
+  DockerSwarmCollector::with_interval - leftover
+  ParsedContainerLogLine - leftover
+  SwarmInventoryInput - leftover
+  UnixSocketHttpClient::negotiate_api_version - leftover
+  UnixSocketHttpClient::with_timeout - leftover
+  build_container_otlp_logs - leftover
+  build_swarm_inventory_snapshot - leftover
+  extract_container_id_from_log_path - leftover
+  is_self_container_log - leftover
+  parse_docker_json_log_line - leftover
+  parse_podman_cri_log_line - leftover
+  parse_rfc3339_to_unix_nanos - leftover
+
+rust/crates/ou-agent/src/database_ai.rs
+  DatabaseExecutor::with_connect_timeout_ms - leftover
+  DatabaseExecutor::with_posture_timeouts_ms - leftover
+  DatabaseExecutor::with_settle - leftover
+
+rust/crates/ou-agent/src/database_ai/output.rs
+  OutputColumn::headed - leftover
+
+rust/crates/ou-agent/src/docker_ai.rs
+  DockerProcess::with_proc_root - leftover
+
+rust/crates/ou-agent/src/framework.rs
+  CollectorRegistry::registered_kinds - leftover
+  is_server_address - leftover
+
+rust/crates/ou-agent/src/host.rs
+  parse_proc_mounts - leftover
+
+rust/crates/ou-agent/src/host/collector.rs
+  HostCollector::with_intervals - leftover
+
+rust/crates/ou-agent/src/host/platform_parsers.rs
+  LinuxMetricsReader::clock_ticks_per_sec - leftover
+  LinuxMetricsReader::page_size - leftover
+  LinuxMetricsReader::with_system_params - leftover
+
+rust/crates/ou-agent/src/host_ai.rs
+  HostProcess::with_paths - leftover
+
+rust/crates/ou-agent/src/k8s_ai.rs
+  K8sAiCollector::with_test_overrides - leftover
+
+rust/crates/ou-agent/src/k8s_cost.rs
+  CostEngineClient::detected_path - leftover
+  CostShipper::with_base_retry_delay - leftover
+
+rust/crates/ou-agent/src/k8s_cost/collector.rs
+  K8sCostCollector::with_interval - leftover
+
+rust/crates/ou-agent/src/openstack_ai.rs
+  OPENSTACK_DEFAULT_LIST_LIMIT - leftover
+  OPENSTACK_MAX_INSTANCES_PER_EVACUATION - leftover
+  OPENSTACK_SERVICE_ACTION_MICROVERSION - leftover
+
+rust/crates/ou-agent/src/otlp.rs
+  DroppedCounts - leftover
+  OtlpExporter::dropped_counts - leftover
+  OtlpExporter::enqueue - leftover
+  OtlpExporter::export_logs - leftover
+  OtlpExporter::healthy - leftover
+  OtlpExporter::wal_buffered_bytes - leftover
+
+rust/crates/ou-agent/src/posture.rs
+  PostureProber::with_timeout - leftover
+
+rust/crates/ou-agent/src/proxmox.rs
+  ProxmoxCollector::with_interval - leftover
+
+rust/crates/ou-agent/src/redact.rs
+  redact_url - leftover
+
+rust/crates/ou-agent/src/resource_ai/client_and_proxmox.rs
+  ResourceAiIngestClient::new - leftover
+
+rust/crates/ou-agent/src/resource_ai/executor.rs
+  HostAiCollector::with_config - leftover
+  ResourceAiCollector::with_config - leftover
+  build_posture_summary - leftover
+
+rust/crates/ou-agent/src/severity.rs
+  LogStreamKind::from_str_lossy - leftover
+  severity_text_to_number - leftover
+
+rust/crates/ou-ai-eval/src/benchmark.rs
+  INCONCLUSIVE_WORDS - leftover
+
+rust/crates/ou-ai-eval/src/code_agent.rs
+  CodeAgentBenchmarkTask::solve - leftover
+
+rust/crates/ou-ai-eval/src/model.rs
+  PinnedModelBackend::options - leftover
+
+rust/crates/ou-ai-eval/src/score.rs
+  count_by_key - leftover
+
+rust/crates/ou-ai/src/agentic.rs
+  DEFAULT_AGENTIC_MAX_STEPS - leftover
+  DEFAULT_AGENTIC_MAX_TOOL_CALLS - leftover
+
+rust/crates/ou-ai/src/agentic/schema.rs
+  ExtractedJson - leftover
+  extract_json_from_text - leftover
+
+rust/crates/ou-ai/src/auto_remediation/breakers.rs
+  APPROVED_COMMAND_STEP_ID_PREFIX - leftover
+
+rust/crates/ou-ai/src/auto_remediation/declared_code_change.rs
+  is_lasting_git_ops_kubectl_command - leftover
+
+rust/crates/ou-ai/src/auto_remediation/resource_type.rs
+  AiResourceType::from_policy_type - leftover
+
+rust/crates/ou-ai/src/billing.rs
+  RechargeGuard::release_lock - leftover
+  RechargeGuard::take_lock - leftover
+  RechargeGuard::with_acquire_timeout - leftover
+  RechargeGuard::with_lock_timeout - leftover
+
+rust/crates/ou-ai/src/code_fix/fix_production/check.rs
+  FixProductionCheck::is_data_security_check - leftover
+
+rust/crates/ou-ai/src/code_fix/fix_production/verifier.rs
+  FixProductionVerifier::known_compares - leftover
+
+rust/crates/ou-ai/src/code_fix/lessons/brief.rs
+  assemble_brief - leftover
+
+rust/crates/ou-ai/src/code_fix/pull_request_opener.rs
+  CodeHosts::with_private_addresses_blocked - leftover
+
+rust/crates/ou-ai/src/code_fix/subject_run.rs
+  run_llm_provider_id - leftover
+
+rust/crates/ou-ai/src/code_fix/telemetry_scope.rs
+  TelemetryScope::clear_cache - leftover
+
+rust/crates/ou-ai/src/code_fix/types/transient_ai_failure.rs
+  TransientAIFailure::is_kind - leftover
+  TransientAIFailure::is_transient - leftover
+  TransientAIFailureKind::read - leftover
+
+rust/crates/ou-ai/src/code_task/mod.rs
+  CodeTaskApiState::read_data_security_fix_state - leftover
+  CodeTaskApiState::read_main_branch_trees - leftover
+  CodeTaskApiState::start_data_security_issue_fix - leftover
+
+rust/crates/ou-ai/src/governance.rs
+  AIAgentRunLimits::for_workspace_chat - leftover
+  AIAgentRunLimits::from_project_settings - leftover
+  AIBillingService::deduct_balance_atomic - leftover
+  AIBillingService::manual_recharge - leftover
+  AIBillingService::with_lock_timeout - leftover
+  AgentLoopDetector::describe_stop - leftover
+  AgentLoopDetector::rounds_without_progress - leftover
+  AiDailyUsageCounter::set_limits - leftover
+  AlwaysSucceedCharger - leftover
+  LEGACY_AUTONOMOUS_AI_FEATURES - leftover
+  LlmLogStore::autonomous_tokens_since - leftover
+  LlmLogStore::list_for_project - leftover
+  ProjectBillingState::enabled - leftover
+  ToolMetadataMap - leftover
+  ToolOutputPager::execute_read - leftover
+  ToolOutputPager::has_stored_outputs - leftover
+  frame_memory_reference - leftover
+
+rust/crates/ou-ai/src/insight_scan/llm_tool_loops.rs
+  hash_tool_call_signature - leftover
+
+rust/crates/ou-ai/src/insight_scan/metric_drift.rs
+  evaluate_metric_drift - leftover
+
+rust/crates/ou-ai/src/insight_scan/mod.rs
+  PORTED_INSIGHT_TYPES - leftover
+
+rust/crates/ou-ai/src/insight_scan/scanner.rs
+  InsightScanner::scan_project - leftover
+
+rust/crates/ou-ai/src/insight_scan/store.rs
+  reroute_stranded_insights - leftover
+
+rust/crates/ou-ai/src/insights_api.rs
+  llm_connection_provider_title - leftover
+
+rust/crates/ou-ai/src/investigation.rs
+  release_first_responder_holds_in_pg - leftover
+  resolve_project_llm_provider_config - leftover
+
+rust/crates/ou-ai/src/investigation_recording.rs
+  INVESTIGATION_RECORDING_RETENTION_IN_DAYS - leftover
+  InvestigationRecorder::tool_call_count - leftover
+
+rust/crates/ou-ai/src/llm/adaptation_and_policy.rs
+  StaticDnsLookup - leftover
+  build_llm_ssrf_policy - leftover
+
+rust/crates/ou-ai/src/llm/client.rs
+  LLMClient::adaptations - leftover
+  LLMClient::with_dns - leftover
+  LLMClient::with_max_answer_bytes - leftover
+  LLMClient::with_retry_clock - leftover
+
+rust/crates/ou-ai/src/llm/mod.rs
+  LlmType::default_base_url - leftover
+  MAX_ANTHROPIC_CACHE_BREAKPOINTS - leftover
+
+rust/crates/ou-ai/src/llm/response_parsing.rs
+  describe_provider_http_error - leftover
+  format_answer_too_large_error - leftover
+
+rust/crates/ou-ai/src/llm_connections/chat_spans.rs
+  to_convention_message - leftover
+
+rust/crates/ou-ai/src/notifications.rs
+  PROJECT_AI_CREDITS_SETTINGS_PAGE - leftover
+  RecordingAiNotificationSender - leftover
+
+rust/crates/ou-ai/src/pipelines/domain.rs
+  AiState::has_project_llm - leftover
+  AiState::record_usage_and_log - leftover
+  AiState::register_project - leftover
+  AiState::remediation_handoff_for - leftover
+  AiState::with_dns_lookup - leftover
+  AiState::with_observability_executor - leftover
+  AiState::with_store - leftover
+  AutoMergeDecision - leftover
+  AutoMergeEligibilityGate - leftover
+  ConfidenceSignal::classify - leftover
+  RemediationHandoff::try_settle - leftover
+
+rust/crates/ou-ai/src/policy_gateway/service.rs
+  PolicyGateway::recent_audit_records - leftover
+
+rust/crates/ou-ai/src/production_review/report.rs
+  ProductionReviewPosting::read - leftover
+
+rust/crates/ou-ai/src/production_review/sensitive_report.rs
+  INFRASTRUCTURE_LEAK_CHECK_IDS - leftover
+
+rust/crates/ou-ai/src/production_review/task_context.rs
+  ProductionReviewTaskContext::as_map_mut - leftover
+  ProductionReviewTaskContext::comment_posting - leftover
+  ProductionReviewTaskContext::from_map - leftover
+  ProductionReviewTaskContext::requested_by_login - leftover
+
+rust/crates/ou-ai/src/remediation.rs
+  enqueue_ou_job - leftover
+
+rust/crates/ou-ai/src/service.rs
+  AiService::with_capture_message_content - leftover
+  AiService::with_telemetry_sink - leftover
+
+rust/crates/ou-ai/src/slo_budget.rs
+  is_reliability_or_fix_pull_request - leftover
+
+rust/crates/ou-ai/src/store/pipelines.rs
+  split_repository - leftover
+
+rust/crates/ou-ai/src/telemetry.rs
+  InMemoryGenAiTelemetrySink - leftover
+  RecordedOperationDuration - leftover
+  RecordedTokenUsage - leftover
+
+rust/crates/ou-ai/src/tool_serialize.rs
+  arg_time_range - leftover
+
+rust/crates/ou-ai/src/toolbox/backends.rs
+  HttpClickHouseQueryClient::from_url - leftover
+  ResourceAiAccessTestResult - leftover
+  enqueue_kubectl_job - leftover
+  test_resource_ai_access - leftover
+
+rust/crates/ou-ai/src/toolbox/executor.rs
+  PgClickHouseToolExecutor::with_cloud_live_reader - leftover
+  PgClickHouseToolExecutor::with_docs_tool_reader - leftover
+  PgClickHouseToolExecutor::with_incidents_tool_reader - leftover
+  PgClickHouseToolExecutor::with_public_origin - leftover
+  PgClickHouseToolExecutor::with_record_writer - leftover
+  PgClickHouseToolExecutor::with_timeout - leftover
+  ProjectScopedToolExecutor::has_clickhouse - leftover
+
+rust/crates/ou-ai/src/unified_approval/mod.rs
+  UnservedApprovals - leftover
+
+rust/crates/ou-analytics-api/src/compatible_query_limit.rs
+  CompatibleQueryRateLimit::limit_per_minute - leftover
+
+rust/crates/ou-analytics-api/src/created_row_retention.rs
+  gives_retention_on_create - leftover
+
+rust/crates/ou-analytics-api/src/lib.rs
+  AnalyticsApiState::with_session_replay_daily_byte_limit - leftover
+  AnalyticsApiState::with_source_map_max_bytes - leftover
+  DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE - leftover
+
+rust/crates/ou-analytics-api/src/metric_baseline.rs
+  DEFAULT_WINDOW_DAYS - leftover
+
+rust/crates/ou-analytics-api/src/promql_loki/loki/parser.rs
+  LogPipeline - leftover
+  LogQLExpr - leftover
+  parse_logql - leftover
+
+rust/crates/ou-analytics-api/src/promql_loki/loki/pipeline.rs
+  LogLineFilter - leftover
+  LogPipelineStage - leftover
+
+rust/crates/ou-analytics-api/src/promql_loki/loki/source.rs
+  build_logql_where_sql - leftover
+
+rust/crates/ou-analytics-api/src/promql_loki/mod.rs
+  LOKI_API_PATH - leftover
+  PROMETHEUS_API_PATH - leftover
+
+rust/crates/ou-analytics-api/src/scope.rs
+  CallerContext::project_owner - leftover
+  CallerContext::root - leftover
+
+rust/crates/ou-app/src/approval_inbox.rs
+  approval_inbox_router - leftover
+
+rust/crates/ou-app/src/core_domain.rs
+  router - leftover
+
+rust/crates/ou-app/src/database/mod.rs
+  AppDatabase::new - leftover
+  AppDatabase::with_enterprise - leftover
+  register_model_hooks - leftover
+
+rust/crates/ou-app/src/datastores.rs
+  AppCache::is_valkey - leftover
+  clickhouse_client - leftover
+
+rust/crates/ou-app/src/enterprise.rs
+  EnterpriseRouter::lacks - leftover
+
+rust/crates/ou-app/src/features/mod.rs
+  Routes::mounted_within - leftover
+
+rust/crates/ou-app/src/frontend/env.rs
+  FrontendEnvironment::script - leftover
+
+rust/crates/ou-app/src/health.rs
+  check_postgres - leftover
+
+rust/crates/ou-app/src/identity.rs
+  router - leftover
+
+rust/crates/ou-app/src/licensing/mod.rs
+  EnterpriseLicenseSnapshot::missing - leftover
+  NO_LICENSE_MESSAGE - leftover
+
+rust/crates/ou-app/src/mail.rs
+  mail_service_from_parts - leftover
+
+rust/crates/ou-app/src/own_telemetry.rs
+  OwnTelemetry::send_once - leftover
+  SelfMonitoringDbSource::endpoint - leftover
+
+rust/crates/ou-app/src/realtime.rs
+  router - leftover
+
+rust/crates/ou-app/src/workers.rs
+  start - leftover
+
+rust/crates/ou-auth/src/account_mail.rs
+  InMemoryAccountMailer - leftover
+
+rust/crates/ou-auth/src/attribution.rs
+  UTM_WIRE_TO_PROPERTY - leftover
+  hash_email - leftover
+  normalize_email - leftover
+
+rust/crates/ou-auth/src/crypto_tokens/cookies.rs
+  dashboard_master_password_cookie - leftover
+
+rust/crates/ou-auth/src/crypto_tokens/mod.rs
+  JsonWebToken::sign_project_sso_confirmation_token - leftover
+  PASSWORD_HASH_CURRENT_PREFIX - leftover
+  PasswordHash::legacy_hash_v2 - leftover
+  ProjectSsoConfirmationClaims - leftover
+
+rust/crates/ou-auth/src/crypto_tokens/totp_and_guards.rs
+  CredentialGuard::assert_all_present - leftover
+  CredentialGuard::is_present_value - leftover
+  generate_totp_code - leftover
+  generate_totp_code_with - leftover
+
+rust/crates/ou-auth/src/first_admin.rs
+  SETUP_TOKEN_SETTING - leftover
+  setup_token - leftover
+
+rust/crates/ou-auth/src/invitation_email_window.rs
+  InvitationEmailWindow::renew_for_status_page - leftover
+
+rust/crates/ou-auth/src/invitation_sso_sign_in.rs
+  verify_expiring_invitation_token - leftover
+
+rust/crates/ou-auth/src/oidc/token_exchange.rs
+  SsrfGuardedOidcHttpFetcher::validate_target - leftover
+  complete_oidc_code_exchange - leftover
+
+rust/crates/ou-auth/src/passkeys/mod.rs
+  FailingChallengeStore - leftover
+  InMemoryChallengeStore - leftover
+
+rust/crates/ou-auth/src/reauthentication.rs
+  record_reauthentication_confirmation - leftover
+
+rust/crates/ou-auth/src/saml/single_logout.rs
+  SamlSingleLogout::verify_post_message - leftover
+  SamlSingleLogout::verify_redirect_message - leftover
+  cert_pem_to_raw_b64 - leftover
+
+rust/crates/ou-auth/src/sso_hooks.rs
+  assert_project_sso_requirement_valid - leftover
+
+rust/crates/ou-auth/src/store/in_memory.rs
+  InMemoryIdentityStore - leftover
+
+rust/crates/ou-auth/src/store/mod.rs
+  BACKUP_CODES_UNCOUNTED - leftover
+  SessionTimes - leftover
+  SsoDomainRecord - leftover
+
+rust/crates/ou-auth/src/user_notification_rule_defaults.rs
+  add_default_notification_rules_for_verified_method - leftover
+
+rust/crates/ou-auth/src/xml_dsig.rs
+  XmlElement::text_content - leftover
+  build_enveloped_rsa_sha256_signature_xml - leftover
+
+rust/crates/ou-base-api/src/pg_auth/mod.rs
+  PgAuthResolver::with_clock - leftover
+  PgAuthResolver::with_shared_read_ttl - leftover
+
+rust/crates/ou-base-api/src/router/mod.rs
+  BaseApiConfig - leftover
+  BaseApiRouter::build - leftover
+  BaseApiRouter::build_with_summary - leftover
+
+rust/crates/ou-base-api/src/session_token.rs
+  SessionTokenFields - leftover
+  sign_ordered - leftover
+  sign_session_token - leftover
+
+rust/crates/ou-billing/src/metered.rs
+  MeteredReportAuthorization::live_authorization - leftover
+  MeteredReportAuthorization::telemetry_billing_start_error - leftover
+  MeteredReportAuthorization::telemetry_billing_starts_at - leftover
+
+rust/crates/ou-billing/src/plan.rs
+  PLAN_GATED_TABLE_SWITCH_COLUMN - leftover
+  SubscriptionPlans::is_valid_plan_id - leftover
+  is_plan_gated_table_switch_off - leftover
+  plan_upgrade_required_message - leftover
+
+rust/crates/ou-billing/src/service.rs
+  BillingService::is_test_environment - leftover
+
+rust/crates/ou-blob/src/lib.rs
+  BlobBackendConfig::from_env - leftover
+  BlobStore::backend_name - leftover
+
+rust/crates/ou-cache/src/generations.rs
+  set_pubsub_subscribed - leftover
+  shared_read_ttl - leftover
+
+rust/crates/ou-cache/src/local_backend.rs
+  LocalCacheBackend::run_pending_tasks - leftover
+
+rust/crates/ou-cache/src/renewable_lock.rs
+  RenewableLockGuard::extend_now - leftover
+  RenewableLockGuard::start - leftover
+
+rust/crates/ou-cache/src/valkey_backend.rs
+  ValkeyCacheBackend::connect - leftover
+
+rust/crates/ou-cli/src/client.rs
+  ApiClient::base_url - leftover
+  ApiClient::new - leftover
+  ConnectionSettings::from_process - leftover
+
+rust/crates/ou-cli/src/commander.rs
+  CommandSpec::new - leftover
+  CommandSpec::with - leftover
+
+rust/crates/ou-cli/src/commands/mod.rs
+  LiveStderr::kept - leftover
+  LiveStdout::kept - leftover
+
+rust/crates/ou-cli/src/prompt.rs
+  ScriptedPrompter - leftover
+
+rust/crates/ou-cli/src/resources.rs
+  find_resource - leftover
+
+rust/crates/ou-cli/src/resources/field_flags.rs
+  coerce_field_value - leftover
+  field_flag_options - leftover
+  parse_dynamic_field_flags - leftover
+  person_fields_for - leftover
+  to_kebab_case - leftover
+
+rust/crates/ou-cli/src/spinner.rs
+  Spinner::enabled - leftover
+
+rust/crates/ou-cli/src/telemetry.rs
+  LogFollowDeduper - leftover
+
+rust/crates/ou-code-host/src/allowance.rs
+  MAX_CODE_REPOSITORIES_PER_RULE - leftover
+  RULE_TOO_MANY_CODE_REPOSITORIES_MESSAGE - leftover
+  get_rule_code_repositories_problem - leftover
+  keep_allowed_code_repositories - leftover
+
+rust/crates/ou-code-host/src/ci_status.rs
+  FixPullRequestCiStatus::from_known - leftover
+  FixPullRequestCiStatus::is_verified - leftover
+
+rust/crates/ou-code-host/src/connections.rs
+  is_connection_provider - leftover
+
+rust/crates/ou-code-host/src/connector.rs
+  NO_PUSH_ACCESS_MESSAGE - leftover
+
+rust/crates/ou-code-host/src/github/app.rs
+  GitHubApp::with_api_base - leftover
+
+rust/crates/ou-code-host/src/github/binding.rs
+  INSTALLATION_NOT_BOUND_MESSAGE - leftover
+  assert_installation_bound_to_project - leftover
+
+rust/crates/ou-code-host/src/github/oauth.rs
+  GitHubOAuthClient::mint_app_jwt - leftover
+  GitHubOAuthClient::with_api_base - leftover
+
+rust/crates/ou-code-host/src/hosts/address.rs
+  azure_devops_web_url - leftover
+  host_name - leftover
+
+rust/crates/ou-code-host/src/hosts/api.rs
+  CodeHostApiClient::with_back_off - leftover
+
+rust/crates/ou-code-host/src/hosts/azure_devops.rs
+  AzureDevOpsApi::with_back_off - leftover
+
+rust/crates/ou-code-host/src/hosts/forgejo.rs
+  ForgejoApi::with_back_off - leftover
+
+rust/crates/ou-code-host/src/hosts/gitlab.rs
+  GitLabApi::with_back_off - leftover
+
+rust/crates/ou-code-host/src/hosts/smart_http.rs
+  GitSmartHttp::with_back_off - leftover
+
+rust/crates/ou-code-host/src/minted_tokens.rs
+  MintedTokens::revoke_ended - leftover
+
+rust/crates/ou-codegen/src/crossplane.rs
+  GeneratedCrossplaneProvider::write_to_dir - leftover
+  SemVer - leftover
+  StalePin - leftover
+  UPJET_PIPELINE_STEPS - leftover
+  find_stale_pins - leftover
+  newest_compatible_release - leftover
+  parse_go_mod_requires - leftover
+  render_stale_pins_markdown - leftover
+
+rust/crates/ou-codegen/src/files.rs
+  GeneratedFiles::files - leftover
+  GeneratedFiles::get_text - leftover
+  GeneratedFiles::owned_directories - leftover
+
+rust/crates/ou-codegen/src/openapi.rs
+  category_for_table - leftover
+
+rust/crates/ou-codegen/src/openapi/http.rs
+  OpenApiHttpState::with_concurrency_limits - leftover
+
+rust/crates/ou-codegen/src/terraform.rs
+  GeneratedTerraformProvider::write_to_dir - leftover
+  generated_file_path - leftover
+
+rust/crates/ou-command-redaction/src/database/mod.rs
+  looks_like_sql_statement - leftover
+
+rust/crates/ou-config/src/datastores.rs
+  NODE_QUERY_TIMEOUT_MS - leftover
+
+rust/crates/ou-config/src/js_json.rs
+  JsObject::with_room_for - leftover
+
+rust/crates/ou-config/src/lib.rs
+  AppConfig::needs_docs_reader - leftover
+  AppConfig::needs_notification_hooks - leftover
+  AppConfig::needs_runbook_hooks - leftover
+
+rust/crates/ou-config/src/oldest_key_map.rs
+  OldestKeyMap::oldest_key - leftover
+
+rust/crates/ou-crypto/src/lib.rs
+  generate_inline_image_access_token - leftover
+  hmac_sha256_base64 - leftover
+  verify_password_with_rotation - leftover
+
+rust/crates/ou-data-classifier/src/content_classifier.rs
+  classify_free_text - leftover
+
+rust/crates/ou-data-classifier/src/content_fields.rs
+  holds_sensitive_value - leftover
+
+rust/crates/ou-data-classifier/src/detector.rs
+  DataTypeDetector::confidence_without_context - leftover
+  DataTypeDetector::is_compiled - leftover
+  DataTypeDetector::negative_keywords - leftover
+  DataTypeDetector::value_group - leftover
+
+rust/crates/ou-data-classifier/src/fingerprint.rs
+  FingerprintAccumulator::data_type_count - leftover
+  build_fingerprint - leftover
+  estimate_overlap - leftover
+
+rust/crates/ou-data-classifier/src/ner_model/bert_onnx.rs
+  build_synthetic_test_model_files - leftover
+
+rust/crates/ou-data-classifier/src/ner_model/budget.rs
+  ModelBudget::limit_ms - leftover
+  ModelBudget::spent_ms - leftover
+  ModelBudget::store_limit_ms - leftover
+  ModelStoreBudget::spent_ms - leftover
+
+rust/crates/ou-data-classifier/src/ner_model/onnx_proto.rs
+  encode_f32_tensor - leftover
+  encode_i8_tensor - leftover
+  encode_model - leftover
+  encode_node - leftover
+  encode_u8_tensor - leftover
+  push_bytes_field - leftover
+  push_str_field - leftover
+  push_tag - leftover
+  push_varint - leftover
+
+rust/crates/ou-data-classifier/src/ner_model/recognizer.rs
+  close_name_address_recognizer - leftover
+  is_name_address_model_running - leftover
+  load_name_address_recognizer_unverified - leftover
+
+rust/crates/ou-data-classifier/src/ner_model/scan.rs
+  classify_content_with_model - leftover
+  create_model_scan_context - leftover
+
+rust/crates/ou-data-classifier/src/password_hashes.rs
+  is_password_field_name - leftover
+  is_password_hash - leftover
+
+rust/crates/ou-data-classifier/src/path_pattern.rs
+  is_gzip_name - leftover
+
+rust/crates/ou-data-classifier/src/regexp/mod.rs
+  Regex::is_compiled - leftover
+
+rust/crates/ou-database-agent/src/statements.rs
+  check_custom_sql - leftover
+
+rust/crates/ou-database-agent/src/work.rs
+  DATABASE_AGENT_POLL_INTERVAL_IN_MS - leftover
+
+rust/crates/ou-databases/src/container_classifier.rs
+  CONTAINER_CLASSIFIER_LABEL_KEYS - leftover
+  has_database_workload_labels - leftover
+
+rust/crates/ou-databases/src/engine_readings.rs
+  all_templates - leftover
+
+rust/crates/ou-db-ch/src/change_events.rs
+  append_change_event_to_buffer - leftover
+
+rust/crates/ou-db-ch/src/client.rs
+  ClickHouseClient::reads_elsewhere - leftover
+  TableCompatibilityReport - leftover
+
+rust/crates/ou-db-ch/src/client/deserializer.rs
+  de_i64_from_str_or_num - leftover
+
+rust/crates/ou-db-ch/src/client/wal_flush.rs
+  ClickHouseClient::flush_wal - leftover
+  ClickHouseClient::run_data_migrations - leftover
+  ClickHouseClient::verify_table_columns - leftover
+
+rust/crates/ou-db-ch/src/lib.rs
+  gzip_decompress_bounded - leftover
+
+rust/crates/ou-db-ch/src/query/mod.rs
+  AggregationInterval::is_calendar - leftover
+
+rust/crates/ou-db-ch/src/query/predicates.rs
+  StatementGenerator::to_where_or_branches - leftover
+
+rust/crates/ou-db-ch/src/schema.rs
+  BaselineObject::column_definitions - leftover
+  BaselineObject::skip_indexes - leftover
+  builtin_clickhouse_migrations - leftover
+
+rust/crates/ou-db-ch/src/statement.rs
+  Statement::with_max_hex_len - leftover
+  is_scrub_hash_token - leftover
+
+rust/crates/ou-db-ch/src/wal.rs
+  LocalDiskWal::seal_active_segment - leftover
+  WalConfig::from_env - leftover
+
+rust/crates/ou-db-ch/src/wal_claim.rs
+  WalDirClaim::taken_over_segments - leftover
+
+rust/crates/ou-db-pg/src/baseline.rs
+  PROGRESS_TABLE - leftover
+
+rust/crates/ou-db-pg/src/grant_ceiling.rs
+  api_key_allow_rows - leftover
+  assert_caller_can_take_key - leftover
+
+rust/crates/ou-db-pg/src/hooks.rs
+  PgHookRegistry::tables_with_own_hooks - leftover
+
+rust/crates/ou-db-pg/src/lib.rs
+  PgDataMigration - leftover
+  PgPoolConfig - leftover
+  connect_pool - leftover
+  run_data_migrations - leftover
+  run_data_migrations_with - leftover
+
+rust/crates/ou-db-pg/src/metadata.rs
+  NUMBERED_LIST_TABLES - leftover
+
+rust/crates/ou-db-pg/src/metadata/owners_and_billing.rs
+  BillingPlanGateRegistry::column_count - leftover
+  BillingPlanGateRegistry::register_column - leftover
+  BillingPlanGateRegistry::set_leftover_policy - leftover
+  BillingPlanGateRegistry::table_count - leftover
+
+rust/crates/ou-db-pg/src/milestones.rs
+  ProjectMilestonesRelay::filled - leftover
+
+rust/crates/ou-db-pg/src/project_references.rs
+  project_reference_tables - leftover
+
+rust/crates/ou-db-pg/src/props.rs
+  UserPermission::with_labels - leftover
+  UserPermission::with_team - leftover
+
+rust/crates/ou-db-pg/src/query.rs
+  compile_paged_find - leftover
+  compile_sort - leftover
+
+rust/crates/ou-db-pg/src/query_timeout.rs
+  CancelOnTimeoutPool::with_query_timeout - leftover
+
+rust/crates/ou-db-pg/src/rbac/engine_columns_write.rs
+  RbacEngine::check_query_columns_permission - leftover
+  RbacEngine::check_select_permission - leftover
+  RbacEngine::check_sort_permission - leftover
+
+rust/crates/ou-db-pg/src/rbac/engine_query.rs
+  RbacEngine::column_permissions - leftover
+
+rust/crates/ou-db-pg/src/rbac/mod.rs
+  RbacQueryResult::withholding_of - leftover
+
+rust/crates/ou-db-pg/src/read_audience.rs
+  ReadAudience::is_narrowed - leftover
+
+rust/crates/ou-db-pg/src/read_replica.rs
+  ReadReplicaRouter::marks_are_shared - leftover
+  ReadReplicaRouter::with_window - leftover
+  ReplicaReads::with_query_timeout - leftover
+
+rust/crates/ou-db-pg/src/rehash_on_use.rs
+  RehashOnUse::previous_secret - leftover
+  RehashOnUse::with_clock - leftover
+
+rust/crates/ou-db-pg/src/schema_migrations.rs
+  run_schema_migrations - leftover
+
+rust/crates/ou-db-pg/src/server_products.rs
+  ServerProducts::off_products - leftover
+
+rust/crates/ou-db-pg/src/service/emitters.rs
+  NoopPgHooks - leftover
+  PubSubRealtimeEmitter - leftover
+  can_emit_workflow_for_record - leftover
+
+rust/crates/ou-db-pg/src/service/executor.rs
+  SqlxPgExecutor::timed_pool - leftover
+  SqlxPgExecutor::with_query_timeout - leftover
+
+rust/crates/ou-db-pg/src/service/mod.rs
+  PgService::register_hooks - leftover
+  PgService::replica_router - leftover
+
+rust/crates/ou-db-pg/src/table_permission.rs
+  DECLARED_MODELS - leftover
+
+rust/crates/ou-delivery-ledger/src/dispatch.rs
+  DeliveryDispatch::failure_reason - leftover
+  DeliveryDispatch::is_ended - leftover
+  DeliveryDispatch::set_config - leftover
+
+rust/crates/ou-delivery-ledger/src/ledger.rs
+  installed - leftover
+
+rust/crates/ou-delivery-ledger/src/provider.rs
+  DeliveryProvider::all - leftover
+
+rust/crates/ou-delivery-ledger/src/timing.rs
+  run_as_record_is_created - leftover
+
+rust/crates/ou-domain-core/src/account_emails.rs
+  AccountEmailHooks::with_mail_service - leftover
+
+rust/crates/ou-domain-core/src/cloud_budgets/commitments.rs
+  DEFAULT_COVERAGE_THRESHOLD - leftover
+
+rust/crates/ou-domain-core/src/cloud_budgets/costs.rs
+  add_month_text - leftover
+
+rust/crates/ou-domain-core/src/cloud_costs/azure_pacing.rs
+  forget_pacers - leftover
+
+rust/crates/ou-domain-core/src/cloud_costs/commitment_inventory/aws.rs
+  aws_savings_plans_endpoint - leftover
+
+rust/crates/ou-domain-core/src/cloud_costs/commitments.rs
+  describe_gcp_commitment_failure - leftover
+
+rust/crates/ou-domain-core/src/cloud_parity/mod.rs
+  STREAMS_WITHOUT_A_KEY_MESSAGE - leftover
+
+rust/crates/ou-domain-core/src/cloud_parity/notification_hooks.rs
+  repair_host_credential_profile_flags - leftover
+  repair_project_call_sms_defaults - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.rs
+  all_types - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/azure_metric_reads.rs
+  MetricReader::calls_per_place - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/changes.rs
+  build_entry - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/gcp_catalog.rs
+  all_type_key_metrics - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/gcp_read.rs
+  build_filter - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/lanes.rs
+  ReadEnd::within - leftover
+  run_changes - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/readings.rs
+  write_from_payloads - leftover
+
+rust/crates/ou-domain-core/src/cloud_reads/windows.rs
+  window_length - leftover
+
+rust/crates/ou-domain-core/src/cloud_savings/cloud.rs
+  Endpoints::local - leftover
+
+rust/crates/ou-domain-core/src/cloud_savings/clouds.rs
+  Clouds::local - leftover
+  Clouds::local_as - leftover
+
+rust/crates/ou-domain-core/src/cloud_savings/environment.rs
+  is_non_production_only_by_labels - leftover
+
+rust/crates/ou-domain-core/src/cloud_savings/runner.rs
+  STATUS_ENDED - leftover
+
+rust/crates/ou-domain-core/src/cloud_shared.rs
+  is_older_than - leftover
+  most_common_currency - leftover
+
+rust/crates/ou-domain-core/src/cloud_streams/kafka_protocol.rs
+  KAFKA_ERROR_SASL_AUTHENTICATION_FAILED - leftover
+  KAFKA_ERROR_UNKNOWN_TOPIC_OR_PARTITION - leftover
+
+rust/crates/ou-domain-core/src/cloud_streams/reader.rs
+  reset - leftover
+
+rust/crates/ou-domain-core/src/custom_domain_certificates/domains.rs
+  is_cname_check_due - leftover
+
+rust/crates/ou-domain-core/src/custom_domain_certificates/jobs.rs
+  job_names - leftover
+
+rust/crates/ou-domain-core/src/custom_domain_certificates/orders.rs
+  at_ms - leftover
+
+rust/crates/ou-domain-core/src/custom_domains.rs
+  LiveDnsResolver::with_nameservers - leftover
+  LiveDomainVerifier::with_nameservers - leftover
+
+rust/crates/ou-domain-core/src/files_settings/project_settings.rs
+  GITHUB_CONNECT_NOT_SERVED_MESSAGE - leftover
+
+rust/crates/ou-domain-core/src/github/live_client.rs
+  LiveGitHubClient::mint_app_jwt - leftover
+  LiveGitHubClient::with_api_base - leftover
+
+rust/crates/ou-domain-core/src/guided_setup_run.rs
+  GUIDED_SETUP_RUN_ABANDONED_AFTER_DAYS - leftover
+  GUIDED_SETUP_RUN_ROUTE - leftover
+
+rust/crates/ou-domain-core/src/hooks/mod.rs
+  BUILT_IN_TEAM_DELETE_MESSAGE - leftover
+  BUILT_IN_TEAM_OWNERS_MESSAGE - leftover
+  SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE - leftover
+  SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE - leftover
+  register_delete_and_media_hooks - leftover
+  register_model_hooks - leftover
+  register_model_hooks_with_billing - leftover
+  register_model_hooks_with_billing_and_limits - leftover
+  register_model_hooks_with_permissions - leftover
+  register_model_hooks_with_relays - leftover
+
+rust/crates/ou-domain-core/src/hooks/notification_rule_emails.rs
+  UserNotificationRuleAdminEmailHooks::with_mail_service - leftover
+
+rust/crates/ou-domain-core/src/hooks/project_hooks.rs
+  ProjectHooks::with_billing - leftover
+
+rust/crates/ou-domain-core/src/hooks/team_and_user_hooks.rs
+  TeamHooks - leftover
+  TeamOwnerBuiltInGuardHooks - leftover
+
+rust/crates/ou-domain-core/src/hooks/team_member_hooks.rs
+  TeamMemberHooks::with_billing_enabled - leftover
+
+rust/crates/ou-domain-core/src/infra_jobs/connection_reads/mod.rs
+  DUE_CONNECTION_READS_FALLBACK_INTERVAL_IN_MINUTES - leftover
+  read_single_cloud_connection - leftover
+
+rust/crates/ou-domain-core/src/infra_jobs/controller_device_add.rs
+  AddDevices::with_meraki - leftover
+
+rust/crates/ou-domain-core/src/infra_jobs/xcp_ng_token_expiry.rs
+  XcpNgExpiryTargets - leftover
+  resolve_xcp_ng_token_expiry_targets - leftover
+
+rust/crates/ou-domain-core/src/lib.rs
+  build_api_router - leftover
+
+rust/crates/ou-domain-core/src/live_clients/meraki.rs
+  LiveControllerProber::with_meraki_at - leftover
+
+rust/crates/ou-domain-core/src/live_clients/mod.rs
+  DEFAULT_MERAKI_API_BASE_URL - leftover
+  derive_aws_external_id - leftover
+
+rust/crates/ou-domain-core/src/metric_readers.rs
+  find_metric_readers_in_records - leftover
+
+rust/crates/ou-domain-core/src/monitors_parity/lifecycle.rs
+  apply_template_fields_to_monitor - leftover
+  apply_template_fields_to_monitor_with_provenance - leftover
+  register_monitor_lifecycle_hooks - leftover
+
+rust/crates/ou-domain-core/src/monitors_probes/groups_probes_captures.rs
+  GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION - leftover
+  monitoring_switch_root_cause - leftover
+
+rust/crates/ou-domain-core/src/monitors_probes/mod.rs
+  MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE - leftover
+  MonitorStatusTimelineEngine::compute_uptime_summary - leftover
+  MonitorStatusTimelineEngine::delete_single_timeline_event - leftover
+  MonitorStatusTimelineEngine::delete_timeline_rows - leftover
+  TimelineDeleteResult - leftover
+  UptimeSummary - leftover
+
+rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
+  MonitorPlanCheck::off - leftover
+
+rust/crates/ou-domain-core/src/network_controller/meraki.rs
+  MerakiEndpoint::fixed - leftover
+
+rust/crates/ou-domain-core/src/network_inventory/mod.rs
+  ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE - leftover
+  ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE - leftover
+  DISCOVERY_IMPORT_NOT_SERVED_MESSAGE - leftover
+
+rust/crates/ou-domain-core/src/network_parity/discovery_scan_hooks.rs
+  NetworkDiscoveryScanHooks::with_cache - leftover
+
+rust/crates/ou-domain-core/src/network_parity/hooks.rs
+  register_network_hooks - leftover
+
+rust/crates/ou-domain-core/src/network_parity/mod.rs
+  NormalizedAlertPolicyScope::is_unscoped - leftover
+  NormalizedAlertPolicyScope::matches_device - leftover
+  backfill_missing_site_materialized_paths - leftover
+  matches_network_pattern - leftover
+
+rust/crates/ou-domain-core/src/network_rule_matching.rs
+  is_glob_pattern - leftover
+  is_valid_rule_regex - leftover
+
+rust/crates/ou-domain-core/src/openstack_notice_writer.rs
+  prepare_for_incident - leftover
+
+rust/crates/ou-domain-core/src/openstack_notices.rs
+  is_notice_armed - leftover
+
+rust/crates/ou-domain-core/src/openstack_reach.rs
+  alert_context - leftover
+
+rust/crates/ou-domain-core/src/probe_valkey.rs
+  PROBE_KEY_RESET_PREFIX - leftover
+
+rust/crates/ou-domain-core/src/product_feedback/ask_ai.rs
+  TOOLS_OF_NO_PRODUCT - leftover
+
+rust/crates/ou-domain-core/src/product_feedback/rate_limit.rs
+  RateLimit::max_people - leftover
+
+rust/crates/ou-domain-core/src/product_feedback/rules.rs
+  GiveFeedbackCategory::needs_attention - leftover
+
+rust/crates/ou-domain-core/src/project_defaults/leave_project.rs
+  LeaveProjectReport - leftover
+  leave_project - leftover
+
+rust/crates/ou-domain-core/src/project_defaults/settings_rules.rs
+  LAST_INCOMING_REQUEST_SECRET_MESSAGE - leftover
+
+rust/crates/ou-domain-core/src/reauthentication.rs
+  CacheReauthenticationStore::from_parts - leftover
+
+rust/crates/ou-domain-core/src/retired_cloud_metrics/job.rs
+  MOVE_OFF_RETIRED_CLOUD_METRICS_TIMEOUT_MS - leftover
+
+rust/crates/ou-domain-core/src/shown_image_access.rs
+  record_shown_images - leftover
+
+rust/crates/ou-domain-core/src/state/mod.rs
+  CoreDomainState::empty_object - leftover
+
+rust/crates/ou-domain-core/src/state/records_core.rs
+  VerificationChannelKind::parse_method_type - leftover
+
+rust/crates/ou-domain-core/src/telemetry_ingestion_budget.rs
+  TELEMETRY_INGESTION_BUDGET_ADMIN_PROJECTS_ROUTE - leftover
+
+rust/crates/ou-domain-incidents/src/call_transcripts/providers.rs
+  TranscriptProviders::at - leftover
+
+rust/crates/ou-domain-incidents/src/call_transcripts/schedule.rs
+  first_fetch_at - leftover
+
+rust/crates/ou-domain-incidents/src/escalation/execution/mod.rs
+  EscalationEngine::advance_execution - leftover
+  EscalationEngine::schedule_execution - leftover
+  EscalationEngine::schedule_execution_with_options - leftover
+  EscalationEngine::start_execution - leftover
+  EscalationEngine::start_execution_with_options - leftover
+  EscalationEngine::wake_waiting_execution - leftover
+
+rust/crates/ou-domain-incidents/src/escalation/mod.rs
+  UserOnCallLogRecord::is_of_person_in - leftover
+  page_status_text - leftover
+
+rust/crates/ou-domain-incidents/src/fire_drill.rs
+  assert_may_test_every_policy - leftover
+  has_fire_drill - leftover
+
+rust/crates/ou-domain-incidents/src/grouping/mod.rs
+  DEFAULT_GROUPING_TIME_WINDOW_MINUTES - leftover
+  EpisodeGroupingEngine::build_raw_grouping_key - leftover
+  EpisodeGroupingEngine::evaluate_episode_flapping - leftover
+  EpisodeGroupingEngine::process_record - leftover
+  EpisodeGroupingEngine::rule_matches - leftover
+  EpisodeGroupingEngine::should_auto_resolve_episode - leftover
+  FlappingEvaluation - leftover
+  GroupingRule - leftover
+
+rust/crates/ou-domain-incidents/src/grouping/pg_grouping.rs
+  group_record_in_postgres - leftover
+  group_record_in_postgres_with_options - leftover
+
+rust/crates/ou-domain-incidents/src/live_ai.rs
+  reference_call_summary - leftover
+
+rust/crates/ou-domain-incidents/src/live_notifications.rs
+  LiveNotificationDispatcher::with_calendar_ssrf_policy - leftover
+  LiveNotificationDispatcher::with_webhook_ssrf_policy - leftover
+
+rust/crates/ou-domain-incidents/src/oncall_api/keypad_ladder_holidays.rs
+  mobile_oncall_contract_routes - leftover
+
+rust/crates/ou-domain-incidents/src/paging_feed/effects.rs
+  PagingFeed::recover_waiting_feed_entry - leftover
+
+rust/crates/ou-domain-incidents/src/policy_runs/jobs.rs
+  undelivered_levels - leftover
+
+rust/crates/ou-domain-incidents/src/policy_runs/schedule_roster.rs
+  ScheduleChangeTeller::with_bot_posts - leftover
+
+rust/crates/ou-domain-incidents/src/postmortem.rs
+  create_state_change_feed_items - leftover
+
+rust/crates/ou-domain-incidents/src/record_on_call/mod.rs
+  reevaluate_waiting_runs_on_record_change - leftover
+  schedule_on_call_policies_for_record_at - leftover
+
+rust/crates/ou-domain-incidents/src/schedule_math/mod.rs
+  is_within_working_hours - leftover
+
+rust/crates/ou-domain-incidents/src/schedule_math/resolution.rs
+  ScheduleResolution::distinct_users_in_window - leftover
+
+rust/crates/ou-domain-incidents/src/setup_health/model/chains_and_redaction.rs
+  days_after - leftover
+
+rust/crates/ou-domain-incidents/src/setup_health/model/mod.rs
+  UPLOADED_CERTIFICATE_LAST_WARNING_DAYS - leftover
+
+rust/crates/ou-domain-incidents/src/sla.rs
+  IncidentSlaEngine::find_matching_rule - leftover
+  IncidentSlaEngine::is_note_reminder_due - leftover
+  IncidentSlaEngine::prefilter_ids_due_for_breach_check - leftover
+  IncidentSlaEngine::scan_due_for_note_reminder - leftover
+  IncidentSlaNoteKind - leftover
+
+rust/crates/ou-domain-incidents/src/state/incident_models.rs
+  ProjectRecord::new - leftover
+
+rust/crates/ou-domain-incidents/src/state/incidents_store.rs
+  InMemoryIncidentsStore - leftover
+
+rust/crates/ou-domain-incidents/src/state/mod.rs
+  InMemoryIncidentsBundle - leftover
+  IncidentsDomainState::record_audit_event - leftover
+  IncidentsDomainState::set_cache - leftover
+  get_openable_project_ids - leftover
+
+rust/crates/ou-domain-incidents/src/state/oncall_store.rs
+  InMemoryOnCallStore - leftover
+
+rust/crates/ou-domain-incidents/src/state/providers.rs
+  CODE_TASK_NO_LLM_PROVIDER_MESSAGE - leftover
+  DraftKind::note_type - leftover
+  NO_LLM_PROVIDER_MESSAGE - leftover
+  RecordingNotificationDispatcher::paging_through - leftover
+  RecordingNotificationDispatcher::set_holiday_refresh - leftover
+  RecordingNotificationDispatcher::set_reminder_failure - leftover
+  RecordingNotificationDispatcher::set_user_delayed_only - leftover
+  RecordingNotificationDispatcher::set_user_dispatch_error - leftover
+  RecordingNotificationDispatcher::set_user_undeliverable - leftover
+  ReferenceAiDraftProvider - leftover
+  ReferenceTranscriptProvider::set_response - leftover
+  TRANSCRIPT_NOT_ASKED_MESSAGE - leftover
+  TRANSCRIPT_NOT_ASKED_REASON - leftover
+  UnconfiguredAiDraftProvider - leftover
+  UnconfiguredTranscriptProvider - leftover
+  UndeliveredNotificationDispatcher - leftover
+
+rust/crates/ou-domain-incidents/src/state_timeline.rs
+  AllocatedNumber - leftover
+  NumberPrefixProblem - leftover
+  NumberPrefixUtil::MAX_LENGTH - leftover
+  NumberPrefixUtil::get_problem - leftover
+  NumberPrefixUtil::normalize - leftover
+  NumberPrefixUtil::problem_message - leftover
+  StateMoveList - leftover
+  StateMoveUtil::get_list - leftover
+  StateMoveUtil::get_states_to_move_to - leftover
+  StateMoveUtil::is_move_allowed - leftover
+  StateTimelineEngine::take_next_number - leftover
+  StateTimelineEngine::transition_state - leftover
+  StateTransitionRequest - leftover
+
+rust/crates/ou-domain-incidents/src/twilio.rs
+  InMemoryTwilioAccounts::add_project_account - leftover
+  InMemoryTwilioAccounts::set_server_account - leftover
+  TwilioCallbackRefusalLog::unlogged_count - leftover
+  TwilioStatusCallbackSignatures::unlogged_refusals - leftover
+
+rust/crates/ou-domain-incidents/src/who_is_told/resources.rs
+  RecordResources::resolved - leftover
+
+rust/crates/ou-domain-platform/src/calendar_feed_urls.rs
+  build_google_calendar_url - leftover
+
+rust/crates/ou-domain-platform/src/dashboards_integrations/mod.rs
+  render_public_dashboard_llms_txt - leftover
+  root_public_dashboard_routes - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/bi/connectors.rs
+  BiReadInput::basic - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/bi/power_bi_scan.rs
+  PowerBiScanRead::datasets_in_order - leftover
+  read_power_bi_scan - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/bi/power_query/mod.rs
+  read_power_query - leftover
+  read_power_query_tables - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/bi_refresh_check.rs
+  CHECK_BI_REFRESHES - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/check_rules.rs
+  check_custom_sql - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/collection.rs
+  database_connection_refusal - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/engines/athena.rs
+  AthenaApi::without_sleep - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/engines/http.rs
+  DataCheckRestarts::without_sleep - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/engines/mod.rs
+  BUSY_SHARE_OF_CONNECTIONS - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/engines/snowflake.rs
+  get_public_key_fingerprint - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/lineage/readable.rs
+  Named - leftover
+  NamedReadable - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/pipeline_schedule_check.rs
+  CHECK_PIPELINE_SCHEDULES - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/product_check.rs
+  CHECK_DATA_PRODUCTS - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/reconciliation_compare.rs
+  COMPARE_RECONCILIATIONS - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/storage_paths.rs
+  normalize_watched_paths - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/table_health.rs
+  collect_table_health - leftover
+  is_collected_here - leftover
+
+rust/crates/ou-domain-platform/src/data_observability/trace_job_discovery.rs
+  TRACE_JOB_ATTRIBUTES - leftover
+
+rust/crates/ou-domain-platform/src/data_security/access.rs
+  FoundAccess::whole - leftover
+
+rust/crates/ou-domain-platform/src/data_security/actions/mod.rs
+  DATA_SECURITY_ACTION_READ_TOOL_NAMES - leftover
+  DATA_SECURITY_ACTION_RUN_ROUTE - leftover
+
+rust/crates/ou-domain-platform/src/data_security/actions/words.rs
+  RULE_APPLIES_TO_NEW_STORES - leftover
+
+rust/crates/ou-domain-platform/src/data_security/ai/dossier.rs
+  read_dossier - leftover
+
+rust/crates/ou-domain-platform/src/data_security/ai/executor.rs
+  register_executors - leftover
+
+rust/crates/ou-domain-platform/src/data_security/ai/facts.rs
+  analysis_view - leftover
+
+rust/crates/ou-domain-platform/src/data_security/ai/jobs.rs
+  SCAN_TUNING_DELAY - leftover
+  queue_scan_tuning - leftover
+
+rust/crates/ou-domain-platform/src/data_security/ai/plan.rs
+  read_rule_text - leftover
+
+rust/crates/ou-domain-platform/src/data_security/ai/prompt.rs
+  part_named - leftover
+
+rust/crates/ou-domain-platform/src/data_security/content_scan/model_files.rs
+  server_model_unavailable_warning - leftover
+
+rust/crates/ou-domain-platform/src/data_security/executor.rs
+  DataSecurityExecutor::with_host_guard - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/breach_law_table.rs
+  BREACH_LAWS_CHECKED_ON - leftover
+  BREACH_PLACE_REGION_CHOICES - leftover
+  CARD_BRAND_RULES_CHECKED_ON - leftover
+  CARD_BRAND_RULE_IDS - leftover
+  FOLLOW_UP_LAWS_CHECKED_ON - leftover
+  US_STATE_LAWS_CHECKED_ON - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/breach_laws.rs
+  covered_us_states - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/obligations.rs
+  apply_the_breach_laws - leftover
+  the_covered_places - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/s3_access_logs.rs
+  S3LogReadLimitsInTime::with_deadline_from - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/stored.rs
+  NOTICE_PARTS - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/view.rs
+  count_obligations_that_may_apply - leftover
+
+rust/crates/ou-domain-platform/src/data_security/exposure/window.rs
+  time_of - leftover
+
+rust/crates/ou-domain-platform/src/data_security/finding_verdict.rs
+  read_finding_verdict_record - leftover
+
+rust/crates/ou-domain-platform/src/data_security/issue_resolutions.rs
+  NOT_APPLIED - leftover
+  REGRESSED - leftover
+  SHIPPED - leftover
+
+rust/crates/ou-domain-platform/src/data_security/linked_fixes.rs
+  DataSecurityLinkedFixStarterRelay::new - leftover
+
+rust/crates/ou-domain-platform/src/data_security/record_of_processing.rs
+  AI_DAILY_LIMIT_REACHED - leftover
+  DECLARED - leftover
+  FAILED - leftover
+  NOTHING_HELD - leftover
+  NOTHING_TO_DRAFT - leftover
+  NOT_PERSONAL_DATA - leftover
+  NO_AI_CREDITS - leftover
+  NO_LLM_PROVIDER - leftover
+  empty_value - leftover
+
+rust/crates/ou-domain-platform/src/data_security/rum_session_places.rs
+  RUM_SET_TAGS_CALL - leftover
+
+rust/crates/ou-domain-platform/src/data_security/telemetry/leak_fix.rs
+  plan_rum_application - leftover
+
+rust/crates/ou-domain-platform/src/data_security/telemetry/leak_repositories.rs
+  get_telemetry_leak_stack_trace - leftover
+
+rust/crates/ou-domain-platform/src/data_security/telemetry/occurrences.rs
+  build_occurrence_matcher - leftover
+
+rust/crates/ou-domain-platform/src/data_security/telemetry/scrub_proof/evaluator.rs
+  prove_scrub_rule - leftover
+
+rust/crates/ou-domain-platform/src/data_security/telemetry/scrub_proof/planner.rs
+  plan_proven_scrub_rule - leftover
+
+rust/crates/ou-domain-platform/src/data_security/telemetry_scrub_target.rs
+  RUM_SESSIONS_PREFIX - leftover
+
+rust/crates/ou-domain-platform/src/detection_rule_evaluator/real_time.rs
+  evaluate_real_time - leftover
+
+rust/crates/ou-domain-platform/src/ical_shortlink_import_ops.rs
+  CALENDAR_FEED_TOKEN_LENGTH - leftover
+  TOOL_IMPORT_RUN_LIST_LIMIT - leftover
+  generate_short_id - leftover
+  ics_unfold - leftover
+  new_short_link_record - leftover
+  ops_routes - leftover
+
+rust/crates/ou-domain-platform/src/lib.rs
+  build_router - leftover
+  build_router_without_probes - leftover
+  extract_principal - leftover
+  register_executors - leftover
+
+rust/crates/ou-domain-platform/src/live_data_source/sql_safety_and_net.rs
+  validate_read_only_sql - leftover
+
+rust/crates/ou-domain-platform/src/maintenance_calendar.rs
+  MAINTENANCE_CALENDAR_FILE_NAME - leftover
+
+rust/crates/ou-domain-platform/src/node_rows.rs
+  date_time - leftover
+  timestamp - leftover
+
+rust/crates/ou-domain-platform/src/oauth_state.rs
+  CONNECT_CONNECTED_QUERY_PARAM - leftover
+  CONNECT_START_PAGE_QUERY_PARAM - leftover
+
+rust/crates/ou-domain-platform/src/privacy_erasure.rs
+  MAX_ERASURE_ATTEMPTS - leftover
+  SecurityUserErasureSummary - leftover
+  process_security_user_erasure_requests - leftover
+  requeue_falsely_completed_user_erasure_requests - leftover
+
+rust/crates/ou-domain-platform/src/production_review/js_regex.rs
+  JsPattern::compiles - leftover
+
+rust/crates/ou-domain-platform/src/production_review/sensitive_data/code.rs
+  is_unit - leftover
+  js_lines - leftover
+
+rust/crates/ou-domain-platform/src/public_dashboard/drawn_widgets.rs
+  interpolate_dashboard_promql_variables - leftover
+
+rust/crates/ou-domain-platform/src/public_dashboard_lists/variables.rs
+  resolve_dashboard_variable_selections - leftover
+
+rust/crates/ou-domain-platform/src/public_form/submission.rs
+  create_form_target_and_submission - leftover
+
+rust/crates/ou-domain-platform/src/refused_telemetry.rs
+  RECENT_REFUSED_TELEMETRY_IN_HOURS - leftover
+  clear_refused_telemetry_cache - leftover
+
+rust/crates/ou-domain-platform/src/security_arrivals.rs
+  keep_refused_telemetry - leftover
+
+rust/crates/ou-domain-platform/src/security_blocklist_reconciler/mod.rs
+  ReconcileDeps::with_rows_per_page - leftover
+
+rust/crates/ou-domain-platform/src/security_blocklist_reconciler/types.rs
+  is_valid_address_or_range - leftover
+
+rust/crates/ou-domain-platform/src/security_case_ai_hold.rs
+  AiHoldOutcome::is_alerting - leftover
+  AiHoldPageDecision - leftover
+  decide_ai_hold_page - leftover
+
+rust/crates/ou-domain-platform/src/security_case_connections/connections.rs
+  change_event_attr - leftover
+
+rust/crates/ou-domain-platform/src/security_case_connections/mod.rs
+  SECURITY_CONNECTION_KINDS - leftover
+
+rust/crates/ou-domain-platform/src/security_case_connections/resource_security.rs
+  object_of - leftover
+
+rust/crates/ou-domain-platform/src/security_case_incident_links.rs
+  MAX_LINKED_RESOURCES - leftover
+  case_connection_window - leftover
+
+rust/crates/ou-domain-platform/src/security_case_ingest.rs
+  record_detections - leftover
+
+rust/crates/ou-domain-platform/src/security_case_pull_request_follower.rs
+  ShippedLinkDeploysRelay::new - leftover
+
+rust/crates/ou-domain-platform/src/security_case_step_checks/evidence/aws_iam.rs
+  AWS_CLOUDTRAIL_PROVIDER_TITLE - leftover
+
+rust/crates/ou-domain-platform/src/security_case_step_checks/response_plan/mod.rs
+  SecurityCaseStage::from_name - leftover
+
+rust/crates/ou-domain-platform/src/security_case_step_checks/runner.rs
+  SecurityCaseStepCheckExecutor::runner - leftover
+  SecurityCaseStepCheckRunner::with_checks - leftover
+  SecurityCaseStepCheckRunner::with_evidence_factory - leftover
+
+rust/crates/ou-domain-platform/src/security_case_step_checks/types/evidence.rs
+  RouteFixState - leftover
+  read_route_fix_state_from_pg - leftover
+  route_fix_step_key - leftover
+
+rust/crates/ou-domain-platform/src/security_case_step_checks/types/mod.rs
+  SentenceTemplate::plural - leftover
+  SentenceTemplate::single - leftover
+
+rust/crates/ou-domain-platform/src/security_cloud_waf/types/cloud_armor.rs
+  same_waf_values - leftover
+
+rust/crates/ou-domain-platform/src/security_cloud_waf/types/mod.rs
+  SecurityBlockReason::is_held_back - leftover
+
+rust/crates/ou-domain-platform/src/security_connections/mod.rs
+  SecurityConnections::with_alerts_per_close - leftover
+  SecurityConnections::with_destination_transport - leftover
+
+rust/crates/ou-domain-platform/src/security_connections/pushed.rs
+  forget_pushed_connections - leftover
+
+rust/crates/ou-domain-platform/src/security_data/blocklist_feed.rs
+  render_blocklist_feed - leftover
+  verify_blocklist_secret - leftover
+
+rust/crates/ou-domain-platform/src/security_data/mod.rs
+  BLOCKLIST_FEED_REALM - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/data_asset.rs
+  DATA_ASSET_FEED - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/egress.rs
+  Egress::with_policy - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/security_block.rs
+  UnreadBlockTargets - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/security_case.rs
+  CaseTargetDates - leftover
+  compute_case_targets - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/security_event_destination.rs
+  SecurityEventDestinationHooks::with_egress - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/threat_intel_feed.rs
+  ThreatIntelFeedHooks::with_egress - leftover
+
+rust/crates/ou-domain-platform/src/security_detection.rs
+  SecurityDetectionAndOpsExecutor::with_connector_transport - leftover
+
+rust/crates/ou-domain-platform/src/security_entity_links.rs
+  LinkableResourceKind::from_log_service_type - leftover
+  is_log_of_cloud_resource - leftover
+  match_address - leftover
+  match_host_name - leftover
+  match_resource_id - leftover
+  normalize_cloud_host - leftover
+  read_record_addresses - leftover
+  record_reports_address - leftover
+
+rust/crates/ou-domain-platform/src/security_event_store_once.rs
+  AZURE_RESOURCE_LOG_PRODUCT_NAMES - leftover
+
+rust/crates/ou-domain-platform/src/security_hunts/scheduler.rs
+  RUN_SCHEDULED_HUNTS_JOB - leftover
+
+rust/crates/ou-domain-platform/src/security_hunts/search.rs
+  has_security_event_search - leftover
+
+rust/crates/ou-domain-platform/src/security_own_load_balancers.rs
+  clear_cache - leftover
+
+rust/crates/ou-domain-platform/src/security_playbook_blocklist.rs
+  queue_due_project_blocklists - leftover
+  reconcile_all_project_blocklists - leftover
+  reconcile_project_blocklist - leftover
+
+rust/crates/ou-domain-platform/src/security_protected_addresses/mod.rs
+  AddressProtection::block - leftover
+
+rust/crates/ou-domain-platform/src/security_signals/mod.rs
+  is_erased_indicator_id - leftover
+  rewrite_fingerprint_in - leftover
+
+rust/crates/ou-domain-platform/src/security_trusted_proxies.rs
+  clear_cache - leftover
+
+rust/crates/ou-domain-platform/src/security_user_erasure/erased_tokens.rs
+  clear_cache - leftover
+
+rust/crates/ou-domain-platform/src/security_user_erasure/mod.rs
+  process_open_requests - leftover
+
+rust/crates/ou-domain-platform/src/security_vault_lookups.rs
+  clear_scrub_rule_cache - leftover
+
+rust/crates/ou-domain-platform/src/security_watchlists/url_read.rs
+  READ_LISTS_FROM_URLS_JOB - leftover
+
+rust/crates/ou-domain-platform/src/slo/mod.rs
+  CounterSeriesSample - leftover
+  HistogramBucket - leftover
+  SLO_HISTORY_RETENTION_DAYS - leftover
+  compute_counter_metric_sli - leftover
+  compute_histogram_metric_sli - leftover
+  is_entry_span - leftover
+  is_good_request_span - leftover
+  matches_metric_filter - leftover
+  round_for_display - leftover
+
+rust/crates/ou-domain-platform/src/slo_evaluator/mod.rs
+  evaluate_due_slos - leftover
+  evaluate_single_slo - leftover
+
+rust/crates/ou-domain-platform/src/state/mod.rs
+  HealthCheckCoordinator::get_cached - leftover
+  HealthCheckCoordinator::join_or_start - leftover
+  PlatformConfig::resolve_plan_type - leftover
+  PlatformConfig::set_now - leftover
+  PlatformDomainState::begin_graceful_shutdown - leftover
+  PlatformDomainState::clear_disabled_products - leftover
+  PlatformDomainState::set_product_off - leftover
+  PlatformDomainState::with_bi_transport - leftover
+  PlatformDomainState::with_calendar_feed_cache - leftover
+  PlatformDomainState::with_data_source_executor - leftover
+  PlatformDomainState::with_external_calendar_reader - leftover
+  PlatformDomainState::with_form_rate_limit - leftover
+  PlatformDomainState::with_own_load_balancer_dns - leftover
+  PlatformDomainState::with_public_dashboard_rate_limit - leftover
+  PlatformDomainState::with_receiving_coverage - leftover
+  PlatformDomainState::with_subscriber_notifier - leftover
+  PlatformDomainState::with_workflow_emitter - leftover
+
+rust/crates/ou-domain-platform/src/state/models/status_forms.rs
+  CONTENTS_IN_POSTGRES_ONLY - leftover
+  FormPrivateUserSessionRecord - leftover
+  TopologyInventoryItemRecord - leftover
+  TopologyInventoryRelationshipRecord - leftover
+
+rust/crates/ou-domain-platform/src/status_page_subscribers/notifier.rs
+  LiveSubscriberNotifier::from_env - leftover
+
+rust/crates/ou-domain-platform/src/status_pages_forms/mod.rs
+  render_status_page_llms_txt - leftover
+  render_status_page_rss - leftover
+  request_origin - leftover
+  root_serve_routes - leftover
+  status_page_llms_not_found_response - leftover
+  status_page_llms_txt_response - leftover
+
+rust/crates/ou-domain-platform/src/status_pages_forms/status_pages.rs
+  llms_txt_ok_response - leftover
+
+rust/crates/ou-domain-platform/src/threat_intel/crowdsec_stream.rs
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND - leftover
+
+rust/crates/ou-domain-platform/src/threat_intel/matcher.rs
+  MATCH_THREAT_INTEL_INDICATORS_JOB - leftover
+
+rust/crates/ou-domain-platform/src/threat_intel/poller.rs
+  POLL_THREAT_INTEL_FEEDS_JOB - leftover
+
+rust/crates/ou-domain-platform/src/tool_import/address_transport.rs
+  AddressTransport::with_resolver - leftover
+
+rust/crates/ou-domain-platform/src/tool_import/applier.rs
+  is_same_name - leftover
+
+rust/crates/ou-domain-platform/src/tool_import/http.rs
+  LocalTransport - leftover
+  ToolImportHttpClient::request_count - leftover
+
+rust/crates/ou-domain-platform/src/tool_import/runs.rs
+  TOOL_IMPORT_RUN_TIMEOUT_MS - leftover
+
+rust/crates/ou-domain-platform/src/tool_import/state.rs
+  can_import_anything - leftover
+  note_value - leftover
+
+rust/crates/ou-domain-platform/src/tool_import/types.rs
+  ToolImportNote::value_text - leftover
+
+rust/crates/ou-domain-platform/src/topology/evaluator.rs
+  evaluate_collection_page - leftover
+  evaluate_collection_search - leftover
+  evaluate_entity - leftover
+  evaluate_entity_all_time - leftover
+  evaluate_entity_all_time_connections - leftover
+  evaluate_entity_connections - leftover
+  evaluate_infrastructure - leftover
+  evaluate_service_map - leftover
+  is_entity_active - leftover
+
+rust/crates/ou-domain-platform/src/topology/mod.rs
+  is_placement_relationship_type - leftover
+  nesting_relationship_priority - leftover
+
+rust/crates/ou-domain-platform/src/video_call_oauth/handlers.rs
+  revoke_sign_in_if_unused - leftover
+
+rust/crates/ou-domain-platform/src/video_call_oauth/provider.rs
+  LiveVideoCallOAuthProvider::refresh_tokens - leftover
+  LiveVideoCallOAuthProvider::revoke_tokens - leftover
+
+rust/crates/ou-domain-security/src/executors.rs
+  SecurityResponseExecutor::with_clouds - leftover
+  SecurityResponseExecutor::with_containment_transport - leftover
+  register_executors - leftover
+
+rust/crates/ou-domain-security/src/playbook/engine.rs
+  execute_run - leftover
+  execute_run_with - leftover
+  execute_run_with_policy - leftover
+
+rust/crates/ou-domain-security/src/playbook/escalate.rs
+  EVENT_INCIDENT_DECLARED - leftover
+
+rust/crates/ou-frontend-host/src/acme.rs
+  AcmeOrderExecutor::with_custom_client - leftover
+
+rust/crates/ou-frontend-host/src/api_reference.rs
+  ApiReferenceEngine::render_page_html - leftover
+
+rust/crates/ou-frontend-host/src/api_reference/resource_endpoints.rs
+  ReferenceExample - leftover
+  ReferenceResource::examples - leftover
+
+rust/crates/ou-frontend-host/src/dns01/cloudflare.rs
+  CloudflareDns::with_api - leftover
+
+rust/crates/ou-frontend-host/src/dns01/route53.rs
+  Route53Dns::with_api - leftover
+
+rust/crates/ou-frontend-host/src/docs.rs
+  DocsEngine::with_analytics_sink - leftover
+  match_docs_language_tag - leftover
+  negotiate_docs_language - leftover
+
+rust/crates/ou-frontend-host/src/docs/ai_index.rs
+  DocsAiLanguageIndex::body_count - leftover
+  DocsAiLanguageIndex::entry_count - leftover
+  DocsAiLanguageIndex::page_holds - leftover
+  DocsAiLanguageIndex::section_count - leftover
+  DocsAiLanguageIndex::section_title_holds - leftover
+
+rust/crates/ou-frontend-host/src/docs/ai_reader.rs
+  DocsAiReader::clear_cache - leftover
+  DocsAiReader::is_checking_for_idle - leftover
+  DocsAiReader::pages - leftover
+  DocsAiReader::with_builder - leftover
+  DocsAiReader::with_clock - leftover
+  DocsAiReader::with_placeholders - leftover
+  stem_docs_word - leftover
+  tokenize_for_docs - leftover
+
+rust/crates/ou-frontend-host/src/docs/analytics.rs
+  PostHogDocsAnalyticsSink::capture_url - leftover
+
+rust/crates/ou-frontend-host/src/docs/search.rs
+  is_phrase_of_the_docs - leftover
+  is_question - leftover
+  read_query - leftover
+  snippet_of - leftover
+
+rust/crates/ou-frontend-host/src/docs/search_words.rs
+  DocsVocabulary::new - leftover
+  DocsVocabulary::term_at - leftover
+
+rust/crates/ou-frontend-host/src/feeds.rs
+  escape_xml - leftover
+  unfold_ical - leftover
+
+rust/crates/ou-frontend-host/src/ingress.rs
+  EdgeRateLimiter::applies_to_path - leftover
+  apply_static_asset_headers - leftover
+  static_asset_cache_key - leftover
+
+rust/crates/ou-frontend-host/src/public_pages.rs
+  STATUS_PAGE_BOOTSTRAP_GLOBAL - leftover
+  StatusPageBootstrap::inline_script_tag - leftover
+
+rust/crates/ou-frontend-host/src/spa.rs
+  SpaHostState::handle_request - leftover
+  SpaHostState::handle_request_with_method - leftover
+  SpaHostState::render_env_js - leftover
+  SpaHostState::serve_spa_static_file - leftover
+
+rust/crates/ou-frontend-host/src/spa/branding_and_resolver.rs
+  StaticProductBrandingProvider - leftover
+
+rust/crates/ou-frontend-host/src/spa/env_and_assets.rs
+  BUILD_MANIFEST_FILE_NAME - leftover
+  InMemoryFrontendResolver - leftover
+  TAILWIND_RUNTIME_FILE - leftover
+  UNHASHED_ENTRY_SCRIPT_FILE_NAME - leftover
+  entry_script_src - leftover
+  is_entry_script_file_name - leftover
+
+rust/crates/ou-frontend-host/src/spa/install_scripts.rs
+  InstallScriptHost::from_in_memory - leftover
+
+rust/crates/ou-frontend-host/src/spa/routing.rs
+  STATUS_PAGE_FALLBACK_CSP - leftover
+  is_status_page_fallback_document_path - leftover
+
+rust/crates/ou-frontend-host/src/tls.rs
+  ParsedX509Info::covered_names - leftover
+  ParsedX509Info::issuer_display - leftover
+
+rust/crates/ou-home/src/assets.rs
+  tailwind_stylesheet_file_name - leftover
+
+rust/crates/ou-home/src/blog.rs
+  BlogPostHistory::new - leftover
+  BlogStore::with_git_program - leftover
+
+rust/crates/ou-home/src/catalog.rs
+  HomeCatalog::verify_opentelemetry_guides - leftover
+  OtelVerificationReport - leftover
+
+rust/crates/ou-home/src/redirects.rs
+  is_explicit_redirect_path - leftover
+
+rust/crates/ou-home/src/seo_feeds.rs
+  FeedCache::blog_sitemap_page_count - leftover
+
+rust/crates/ou-home/src/templates.rs
+  TemplateEngine::template_count - leftover
+
+rust/crates/ou-http-kit/src/client.rs
+  PinnedRequest::with_tls_options - leftover
+
+rust/crates/ou-http-kit/src/metrics.rs
+  configure_internal_hosts - leftover
+
+rust/crates/ou-http-kit/src/webhook.rs
+  sign_timestamped_v1 - leftover
+  verify_slack_signature - leftover
+  verify_timestamped_v1 - leftover
+
+rust/crates/ou-i18n/src/lib.rs
+  ServerTranslator::key_count - leftover
+  email_end - leftover
+  email_start - leftover
+
+rust/crates/ou-ingest/src/auth.rs
+  BasicJwtOidcVerifier - leftover
+  CloudStreamConnection::aws - leftover
+  CloudStreamConnection::gcp - leftover
+  InMemoryTelemetryKeyStore::block_project - leftover
+  InMemoryTelemetryKeyStore::cloud_stream_deliveries - leftover
+  InMemoryTelemetryKeyStore::cloud_stream_refusals - leftover
+  InMemoryTelemetryKeyStore::connected_devices - leftover
+  InMemoryTelemetryKeyStore::disallow_telemetry_plan - leftover
+  InMemoryTelemetryKeyStore::refuse_payment - leftover
+  InMemoryTelemetryKeyStore::remove_iot_device - leftover
+  InMemoryTelemetryKeyStore::remove_key - leftover
+  InMemoryTelemetryKeyStore::set_cloud_stream_service - leftover
+  InMemoryTelemetryKeyStore::set_cluster_key - leftover
+  InMemoryTelemetryKeyStore::set_cluster_key_authorization - leftover
+  InMemoryTelemetryKeyStore::set_rate_limiter - leftover
+  InMemoryTelemetryKeyStore::upsert_cloud_stream - leftover
+  InMemoryTelemetryKeyStore::upsert_iot_device - leftover
+  InMemoryTelemetryKeyStore::used_keys - leftover
+  IoTDeviceCredential::new - leftover
+  TelemetryKeyPolicy::browser - leftover
+  check_signal_shed_429 - leftover
+  shed_refusal - leftover
+
+rust/crates/ou-ingest/src/auth/gates_and_buffers.rs
+  MemoryIngestBuffer - leftover
+  MemoryJobEnqueuer - leftover
+  SheddingController::set_shed - leftover
+  SheddingController::with_queue_shedder - leftover
+  TelemetryState::in_memory - leftover
+
+rust/crates/ou-ingest/src/compatible/mod.rs
+  PrometheusWrite - leftover
+  decode_loki_proto - leftover
+  decode_prometheus_write_request - leftover
+
+rust/crates/ou-ingest/src/dsym.rs
+  upload_dsyms - leftover
+  upload_dsyms_async - leftover
+
+rust/crates/ou-ingest/src/host_collector/catalog.rs
+  allowed_component_names - leftover
+
+rust/crates/ou-ingest/src/host_collector/defaults.rs
+  all_default_configs - leftover
+
+rust/crates/ou-ingest/src/host_collector/mod.rs
+  HOST_COLLECTOR_URL_ENV - leftover
+  HOST_COLLECTOR_URL_REFERENCE - leftover
+
+rust/crates/ou-ingest/src/host_collector/opamp.rs
+  RemoteConfigStatusCode::to_wire - leftover
+
+rust/crates/ou-ingest/src/lib.rs
+  build_combined_router - leftover
+
+rust/crates/ou-ingest/src/monitor_ingest.rs
+  MemoryMonitorKeys::register_incoming_monitor - leftover
+  MemoryMonitorKeys::register_server_monitor - leftover
+  MonitorIngestState::in_memory - leftover
+  MonitorIngestState::new - leftover
+  MonitorIngestState::register_incoming_monitor - leftover
+  MonitorIngestState::register_server_monitor - leftover
+  WrongIncomingRequestSecretLimit::NODE_KEY_PREFIX - leftover
+  WrongIncomingRequestSecretLimit::with_count_timeout - leftover
+
+rust/crates/ou-ingest/src/otlp_bridge.rs
+  kv_bool - leftover
+  kv_double - leftover
+  kv_int - leftover
+
+rust/crates/ou-ingest/src/pg_key_store.rs
+  PgTelemetryKeyStore::forget_iot_devices - leftover
+  PgTelemetryKeyStore::forget_project_telemetry_allowed - leftover
+
+rust/crates/ou-ingest/src/probe_heartbeat.rs
+  ProbeReplicaDiagnosticsStore::key_for - leftover
+  ProbeReplicaDiagnosticsStore::read_for_probe - leftover
+
+rust/crates/ou-ingest/src/probe_heartbeat/problems_and_logs.rs
+  ProbeRecentProblemsStore::key_for - leftover
+  ProbeRecentProblemsStore::read_for_probe - leftover
+  SelfMonitoringKeyReader::clear_cache - leftover
+  SelfMonitoringKeyReader::set_override - leftover
+
+rust/crates/ou-ingest/src/probe_ingest/mod.rs
+  ProbeIngestState::in_memory - leftover
+  ProbeIngestState::is_last_alive_throttled - leftover
+  ProbeIngestState::register_probe - leftover
+
+rust/crates/ou-ingest/src/probe_scheduling.rs
+  ProbeSchedulingLimiter::try_acquire - leftover
+
+rust/crates/ou-ingest/src/pushed_alerts.rs
+  PUSHED_CONNECTION_QUERY_PARAM - leftover
+
+rust/crates/ou-ingest/src/replay_artifacts.rs
+  DEFAULT_RECORDER_PUBLIC_DIR - leftover
+
+rust/crates/ou-ingest/src/replay_liveness.rs
+  InMemoryApplicationLiveness - leftover
+
+rust/crates/ou-ingest/src/replay_policy.rs
+  InMemorySessionReplayPolicySource - leftover
+  new_application_view - leftover
+
+rust/crates/ou-ingest/src/replay_valkey.rs
+  InMemoryReplayValkey - leftover
+
+rust/crates/ou-ingest/src/secondary/cloud_streams.rs
+  AzureEventHubsBatchSummary - leftover
+  AzureEventHubsIngestError - leftover
+  AzureEventHubsProcessor - leftover
+
+rust/crates/ou-ingest/src/secondary/fluent_syslog.rs
+  DEFAULT_SYSLOG_TCP_FLUSH_BATCH_ROWS - leftover
+  DEFAULT_SYSLOG_TCP_FLUSH_INTERVAL - leftover
+  DEFAULT_SYSLOG_TCP_IDLE_TIMEOUT - leftover
+  DEFAULT_SYSLOG_TCP_MAX_CONNECTIONS - leftover
+  MAX_SYSLOG_LINE_BYTES - leftover
+  SyslogListener - leftover
+  syslog_to_log_row - leftover
+
+rust/crates/ou-ingest/src/secondary/mqtt.rs
+  MqttBroker::active_connections - leftover
+  MqttBroker::with_connect_timeout - leftover
+  MqttBroker::with_idle_timeout - leftover
+
+rust/crates/ou-ingest/src/secondary_decoders.rs
+  wrap_scope_logs - leftover
+
+rust/crates/ou-ingest/src/secondary_decoders/pyroscope.rs
+  decode_pyroscope_payload_to_otlp - leftover
+
+rust/crates/ou-ingest/src/session_replay/mod.rs
+  SessionReplayState::in_memory - leftover
+
+rust/crates/ou-ingest/src/session_replay/storage.rs
+  SessionReplayChunkStorage::read_chunk_payload - leftover
+  SessionReplayChunkStorage::store_frame - leftover
+  SessionReplayChunkStorage::store_frame_with_policy - leftover
+  SessionReplayChunkStorage::with_max_chunks_per_minute - leftover
+
+rust/crates/ou-ingest/src/source_maps.rs
+  InMemorySourceMapsStore - leftover
+  MAX_FRAMES_TO_RESOLVE - leftover
+  MAX_SNIPPET_LINE_LENGTH - leftover
+  SNIPPET_CONTEXT_LINES - leftover
+  SourceMapState::load_release_bundles - leftover
+  SourceMapState::new - leftover
+
+rust/crates/ou-ingest/src/source_maps/vlq_symbolicator.rs
+  MinifiedStackFrame - leftover
+  OriginalPosition - leftover
+  ResolvedStackFrame - leftover
+  SourceCodeSnippet - leftover
+  SourceMapIndex - leftover
+  clean_source_path - leftover
+  decode_vlq_segment - leftover
+  match_score - leftover
+  parse_stack_trace - leftover
+  resolve_frames - leftover
+  symbolicate_stack_trace - leftover
+
+rust/crates/ou-ingest/src/wire.rs
+  ProtoReader::read_f32 - leftover
+  ProtoReader::read_fixed32 - leftover
+  ProtoReader::read_packed_sint32 - leftover
+  ProtoWriter::write_f64_field - leftover
+  extract_basic_credentials - leftover
+  extract_splunk_token - leftover
+  hmac_sha1_hex - leftover
+  is_valid_uuid - leftover
+  snappy_compress_block - leftover
+  unexplained_error_response - leftover
+
+rust/crates/ou-ingress/src/from_app.rs
+  FromApp::settings - leftover
+
+rust/crates/ou-ingress/src/lib.rs
+  MemoryLog - leftover
+
+rust/crates/ou-intl/src/lib.rs
+  normalize - leftover
+
+rust/crates/ou-jobs/src/lib.rs
+  schema_sql - leftover
+
+rust/crates/ou-js-step-sandbox/src/lib.rs
+  SANDBOX_DIRECTORY - leftover
+
+rust/crates/ou-js-values/src/date.rs
+  DateParts - leftover
+  date_string - leftover
+  from_components - leftover
+  parts - leftover
+  set_date - leftover
+  set_full_year - leftover
+  set_hours - leftover
+  set_milliseconds - leftover
+  set_minutes - leftover
+  set_month - leftover
+  set_seconds - leftover
+  time_string - leftover
+
+rust/crates/ou-js-values/src/utf16.rs
+  byte_to_utf16 - leftover
+  char_string_at - leftover
+  code_point_at - leftover
+  code_unit_at - leftover
+  utf16_cmp - leftover
+  utf16_ends_with - leftover
+  utf16_index_of - leftover
+  utf16_last_index_of - leftover
+  utf16_starts_with - leftover
+  utf16_units_as_strings - leftover
+
+rust/crates/ou-kubernetes/src/cluster_provider.rs
+  get_kubernetes_cluster_provider_label - leftover
+  is_openshift_cluster_provider - leftover
+
+rust/crates/ou-kubernetes/src/compliance/agent_workloads.rs
+  ONEUPTIME_AGENT_OWN_WORKLOAD - leftover
+  OneUptimeAgentComponentWords - leftover
+  get_one_uptime_agent_words - leftover
+  has_one_uptime_agent_reason - leftover
+  one_uptime_agent_component_words - leftover
+
+rust/crates/ou-kubernetes/src/compliance/api_types.rs
+  MAX_COMPLIANCE_TURNED_OFF - leftover
+  get_kubernetes_compliance_route - leftover
+
+rust/crates/ou-kubernetes/src/compliance/catalog.rs
+  CIS_NOT_SCORED - leftover
+  CisNotScoredGroup - leftover
+  CisNotScoredReason - leftover
+  find_kubernetes_compliance_control - leftover
+  get_cis_not_scored_control_count - leftover
+  is_kubernetes_compliance_requirement - leftover
+
+rust/crates/ou-kubernetes/src/compliance/cis_kubernetes_benchmark.rs
+  CIS_KUBERNETES_BENCHMARK_VERSION - leftover
+  is_cis_pod_control - leftover
+
+rust/crates/ou-kubernetes/src/compliance/cluster_compliance_summary.rs
+  COMPLIANCE_SUMMARY_CHANGE_MARK_SQL - leftover
+  SCORED_CLUSTERS_SQL - leftover
+  compliance_summary_change_mark - leftover
+
+rust/crates/ou-kubernetes/src/compliance/framework.rs
+  KUBERNETES_OBJECT_NAME_MAX_LENGTH - leftover
+  is_kubernetes_acceptance_text_in_force - leftover
+  is_kubernetes_compliance_framework - leftover
+  is_kubernetes_object_name - leftover
+
+rust/crates/ou-kubernetes/src/compliance/node_benchmark_catalog.rs
+  NODE_BENCHMARK_FIX_TEMPLATES - leftover
+  find_node_benchmark_control_info - leftover
+  get_named_node_benchmark_checks - leftover
+
+rust/crates/ou-kubernetes/src/compliance/nsa_cisa_hardening.rs
+  NSA_CISA_NOT_SCORED - leftover
+  NSA_CISA_NOT_SCORED_REASON_WORDS - leftover
+  NsaCisaNotScored - leftover
+  NsaCisaNotScoredReason - leftover
+  nsa_cisa_not_scored_reason_words - leftover
+
+rust/crates/ou-kubernetes/src/compliance/pod_security_standards.rs
+  PodSecurityViolation - leftover
+  evaluate_pod_security - leftover
+  meets_pod_security_level - leftover
+
+rust/crates/ou-kubernetes/src/compliance/summary.rs
+  KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES - leftover
+  KubernetesComplianceSummaryFreshness - leftover
+  get_kubernetes_compliance_summary_freshness - leftover
+  get_lowest_kubernetes_compliance_score - leftover
+  read_kubernetes_compliance_summary - leftover
+
+rust/crates/ou-kubernetes/src/health/assess.rs
+  assess_container - leftover
+
+rust/crates/ou-kubernetes/src/health/findings_and_summary.rs
+  ClusterHealth - leftover
+  PodStatusBucket - leftover
+  PodStatusBucketOf - leftover
+  assess_cron_job_with_runs - leftover
+  cluster_health - leftover
+  newest_jobs - leftover
+  pod_status_bucket - leftover
+
+rust/crates/ou-kubernetes/src/health/mod.rs
+  ContainerAssessment - leftover
+  LastTermination - leftover
+
+rust/crates/ou-kubernetes/src/policy_objects.rs
+  KubernetesNetworkPolicySpec::read - leftover
+  KubernetesPolicyRule::read - leftover
+  KubernetesSubject::read - leftover
+  policy_resource_types - leftover
+
+rust/crates/ou-kubernetes/src/storage_health.rs
+  KUBERNETES_IMAGE_FS_DIFFERENCE_SHARE - leftover
+  KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS - leftover
+  is_separate_kubernetes_image_fs - leftover
+
+rust/crates/ou-kubernetes/src/storage_usage.rs
+  format_storage_count - leftover
+  format_storage_used_percent - leftover
+  read_storage_text - leftover
+
+rust/crates/ou-markdown/src/email.rs
+  EmailSize::get_field_size_in_bytes - leftover
+  EmailSize::get_html_size_in_bytes - leftover
+  EmailSize::get_record_link - leftover
+
+rust/crates/ou-markdown/src/escape/mod.rs
+  SafeHtml - leftover
+
+rust/crates/ou-markdown/src/fit.rs
+  MAX_DISCORD_MESSAGE_LENGTH - leftover
+  MICROSOFT_TEAMS_TEXT_MESSAGE_BUDGET_IN_BYTES - leftover
+  MicrosoftTeamsMessageSize::fit_text_to_budget - leftover
+
+rust/crates/ou-markdown/src/guards/chat_media.rs
+  MIN_INTERACTIVE_IMAGE_WIDTH_PX - leftover
+  clamp_markdown_image_width - leftover
+  is_markdown_video_url - leftover
+  resolve_video_mime_type - leftover
+  with_markdown_image_size - leftover
+  with_markdown_video_fragment - leftover
+
+rust/crates/ou-markdown/src/guards/mod.rs
+  is_inline_image_data_uri_prefix - leftover
+
+rust/crates/ou-markdown/src/guards/over_long_text/mod.rs
+  has_over_long_line - leftover
+  hold_back_over_long_lines - leftover
+
+rust/crates/ou-markdown/src/guards/slow_markdown/marked.rs
+  MarkedLineWork - leftover
+  get_marked_line_work - leftover
+  get_marked_link_end - leftover
+
+rust/crates/ou-markdown/src/guards/slow_markdown/mod.rs
+  SLACK_SLOW_MARKDOWN_LIMITS - leftover
+  SlowMarkdownCodeBlock - leftover
+  VIEWER_SLOW_MARKDOWN_LIMITS - leftover
+  get_inline_character_count - leftover
+  get_word_punctuation_work - leftover
+  measure_slow_markdown_code_blocks - leftover
+  measure_slow_markdown_runs - leftover
+
+rust/crates/ou-mcp/src/catalog.rs
+  McpCatalog::ch_mcp_table_count - leftover
+  McpCatalog::pg_mcp_table_count - leftover
+  McpCatalog::tools_not_offered_yet - leftover
+
+rust/crates/ou-mcp/src/data_security_tools.rs
+  DATA_SECURITY_READ_TOOL_NAMES - leftover
+
+rust/crates/ou-mcp/src/data_table_tools.rs
+  is_data_table_tool - leftover
+
+rust/crates/ou-mcp/src/event_broadcaster.rs
+  AGENT_WEBHOOK_DELIVERY_HEADER - leftover
+  AGENT_WEBHOOK_EVENT_HEADER - leftover
+  AGENT_WEBHOOK_SIGNATURE_HEADER - leftover
+  AGENT_WEBHOOK_TIMESTAMP_HEADER - leftover
+  McpEventBroadcaster::origin_instance_id - leftover
+  McpEventBroadcaster::with_dns_resolver - leftover
+  McpEventBroadcaster::with_retry_delays - leftover
+  McpEventBroadcaster::with_webhook_store - leftover
+  McpSseSubscription::subscriber_id - leftover
+  StaticWebhookDnsResolver - leftover
+  verify_agent_webhook_signature - leftover
+
+rust/crates/ou-mcp/src/oauth.rs
+  validate_redirect_uri - leftover
+
+rust/crates/ou-mcp/src/oauth/cimd_and_limits.rs
+  CimdResolver::with_test_transport - leftover
+  McpRateLimiter::new - leftover
+  McpRateLimiter::set_limit_override - leftover
+
+rust/crates/ou-mcp/src/oauth/server_engine.rs
+  McpOAuthServer::verify_delegation_token - leftover
+
+rust/crates/ou-mcp/src/pg_store.rs
+  PgMcpBackend::new - leftover
+
+rust/crates/ou-mcp/src/server.rs
+  HEADER_MCP_SESSION_ID - leftover
+  MAX_MCP_BODY_BYTES - leftover
+  McpState::audit_entries - leftover
+  McpState::publish_closed_loop_event - leftover
+  McpState::sign_webhook_payload - leftover
+  McpState::with_sse_heartbeat_interval - leftover
+
+rust/crates/ou-mcp/src/toolsets.rs
+  CORE_TOOLSET_MAX_BYTES - leftover
+  CORE_TOOLSET_MAX_TOOLS - leftover
+
+rust/crates/ou-message-queues/src/discovery_sql.rs
+  build_messaging_metric_discovery_sql - leftover
+  build_messaging_span_discovery_sql - leftover
+
+rust/crates/ou-message-queues/src/metric_catalog.rs
+  message_queue_metric_id - leftover
+  message_queue_metrics_for_system - leftover
+
+rust/crates/ou-message-queues/src/resolver.rs
+  message_queue_metric_excluded_series_attributes - leftover
+
+rust/crates/ou-message-queues/src/system.rs
+  is_known_messaging_system - leftover
+  messaging_broker_metrics_receivers - leftover
+
+rust/crates/ou-model-hooks/src/activation_milestones.rs
+  ACTIVATION_MILESTONE_HOOK_TABLES - leftover
+
+rust/crates/ou-model-hooks/src/alert_episode_feed.rs
+  AlertEpisodeFeedEventType::ALERT_ADDED - leftover
+  AlertEpisodeFeedEventType::ALERT_REMOVED - leftover
+  AlertEpisodeFeedEventType::CHANNEL_MEMBER_ADDED - leftover
+  AlertEpisodeFeedEventType::EPISODE_CREATED - leftover
+  AlertEpisodeFeedEventType::EPISODE_STATE_CHANGED - leftover
+  AlertEpisodeFeedEventType::LABEL_RULE_EXECUTED - leftover
+  AlertEpisodeFeedEventType::ON_CALL_RULE_EXECUTED - leftover
+  AlertEpisodeFeedEventType::OWNER_NOTIFICATION_SENT - leftover
+  AlertEpisodeFeedEventType::OWNER_RULE_EXECUTED - leftover
+  AlertEpisodeFeedEventType::OWNER_TEAM_ADDED - leftover
+  AlertEpisodeFeedEventType::OWNER_TEAM_REMOVED - leftover
+  AlertEpisodeFeedEventType::OWNER_USER_ADDED - leftover
+  AlertEpisodeFeedEventType::OWNER_USER_REMOVED - leftover
+  AlertEpisodeFeedEventType::PRIVACY_RULE_EXECUTED - leftover
+  AlertEpisodeFeedEventType::PRIVATE_NOTE - leftover
+  AlertEpisodeFeedEventType::ROOT_CAUSE - leftover
+  AlertEpisodeFeedEventType::SEVERITY_CHANGED - leftover
+
+rust/crates/ou-model-hooks/src/alert_feed.rs
+  AlertFeedEventType::ADDED_TO_EPISODE - leftover
+  AlertFeedEventType::ALERT_STATE_CHANGED - leftover
+  AlertFeedEventType::CHANNEL_MEMBER_ADDED - leftover
+  AlertFeedEventType::LABEL_RULE_EXECUTED - leftover
+  AlertFeedEventType::LINKED_TO_INCIDENT - leftover
+  AlertFeedEventType::ON_CALL_NOTIFICATION - leftover
+  AlertFeedEventType::ON_CALL_RULE_EXECUTED - leftover
+  AlertFeedEventType::OWNER_NOTIFICATION_SENT - leftover
+  AlertFeedEventType::OWNER_RULE_EXECUTED - leftover
+  AlertFeedEventType::OWNER_TEAM_ADDED - leftover
+  AlertFeedEventType::OWNER_TEAM_REMOVED - leftover
+  AlertFeedEventType::OWNER_USER_ADDED - leftover
+  AlertFeedEventType::OWNER_USER_REMOVED - leftover
+  AlertFeedEventType::PRIVACY_RULE_EXECUTED - leftover
+  AlertFeedEventType::PRIVATE_NOTE - leftover
+  AlertFeedEventType::PUBLIC_NOTE - leftover
+  AlertFeedEventType::REMEDIATION_NOTES - leftover
+  AlertFeedEventType::REMOVED_FROM_EPISODE - leftover
+  AlertFeedEventType::SUBSCRIBER_NOTIFICATION_SENT - leftover
+  AlertFeedEventType::UNLINKED_FROM_INCIDENT - leftover
+  AlertFeedEventType::VIDEO_CALL_FAILED - leftover
+  AlertFeedEventType::VIDEO_CALL_STARTED - leftover
+
+rust/crates/ou-model-hooks/src/deps.rs
+  ModelHookDeps::with_ai_first_responder_handoff - leftover
+
+rust/crates/ou-model-hooks/src/feed.rs
+  RecordLink - leftover
+
+rust/crates/ou-model-hooks/src/incident_episode_feed.rs
+  IncidentEpisodeFeedEventType::CHANNEL_MEMBER_ADDED - leftover
+  IncidentEpisodeFeedEventType::EPISODE_CREATED - leftover
+  IncidentEpisodeFeedEventType::EPISODE_STATE_CHANGED - leftover
+  IncidentEpisodeFeedEventType::EPISODE_UPDATED - leftover
+  IncidentEpisodeFeedEventType::INCIDENT_ADDED - leftover
+  IncidentEpisodeFeedEventType::INCIDENT_REMOVED - leftover
+  IncidentEpisodeFeedEventType::LABEL_RULE_EXECUTED - leftover
+  IncidentEpisodeFeedEventType::ON_CALL_RULE_EXECUTED - leftover
+  IncidentEpisodeFeedEventType::OWNER_NOTIFICATION_SENT - leftover
+  IncidentEpisodeFeedEventType::OWNER_RULE_EXECUTED - leftover
+  IncidentEpisodeFeedEventType::OWNER_TEAM_ADDED - leftover
+  IncidentEpisodeFeedEventType::OWNER_TEAM_REMOVED - leftover
+  IncidentEpisodeFeedEventType::OWNER_USER_ADDED - leftover
+  IncidentEpisodeFeedEventType::OWNER_USER_REMOVED - leftover
+  IncidentEpisodeFeedEventType::POSTMORTEM_NOTE - leftover
+  IncidentEpisodeFeedEventType::PRIVACY_RULE_EXECUTED - leftover
+  IncidentEpisodeFeedEventType::PRIVATE_NOTE - leftover
+  IncidentEpisodeFeedEventType::PUBLIC_NOTE - leftover
+  IncidentEpisodeFeedEventType::PUBLIC_NOTE_APPROVAL - leftover
+  IncidentEpisodeFeedEventType::REMEDIATION_NOTES - leftover
+  IncidentEpisodeFeedEventType::ROOT_CAUSE - leftover
+  IncidentEpisodeFeedEventType::SEVERITY_CHANGED - leftover
+  IncidentEpisodeFeedEventType::SUBSCRIBER_NOTIFICATION_SENT - leftover
+
+rust/crates/ou-model-hooks/src/incident_feed.rs
+  IncidentFeedEventType::ALERT_LINKED - leftover
+  IncidentFeedEventType::ALERT_UNLINKED - leftover
+  IncidentFeedEventType::CHANNEL_MEMBER_ADDED - leftover
+  IncidentFeedEventType::INCIDENT_MEMBER_ADDED - leftover
+  IncidentFeedEventType::INCIDENT_MEMBER_REMOVED - leftover
+  IncidentFeedEventType::INCIDENT_STATE_CHANGED - leftover
+  IncidentFeedEventType::LABEL_RULE_EXECUTED - leftover
+  IncidentFeedEventType::ON_CALL_NOTIFICATION - leftover
+  IncidentFeedEventType::ON_CALL_RULE_EXECUTED - leftover
+  IncidentFeedEventType::OWNER_NOTIFICATION_SENT - leftover
+  IncidentFeedEventType::OWNER_RULE_EXECUTED - leftover
+  IncidentFeedEventType::OWNER_TEAM_ADDED - leftover
+  IncidentFeedEventType::OWNER_TEAM_REMOVED - leftover
+  IncidentFeedEventType::OWNER_USER_ADDED - leftover
+  IncidentFeedEventType::OWNER_USER_REMOVED - leftover
+  IncidentFeedEventType::PRIVACY_RULE_EXECUTED - leftover
+  IncidentFeedEventType::PRIVATE_NOTE - leftover
+  IncidentFeedEventType::PUBLIC_NOTE - leftover
+  IncidentFeedEventType::PUBLIC_NOTE_APPROVAL - leftover
+  IncidentFeedEventType::REMEDIATION_NOTES - leftover
+  IncidentFeedEventType::SUBSCRIBER_NOTIFICATION_SENT - leftover
+  IncidentFeedEventType::VIDEO_CALL_FAILED - leftover
+  IncidentFeedEventType::VIDEO_CALL_STARTED - leftover
+
+rust/crates/ou-model-hooks/src/openstack_notice_deliveries.rs
+  PENDING - leftover
+
+rust/crates/ou-model-hooks/src/owner_feeds.rs
+  owner_hook_tables - leftover
+
+rust/crates/ou-model-hooks/src/packet_capture.rs
+  GLOBAL_PROBE_REPORT_MESSAGE - leftover
+
+rust/crates/ou-model-hooks/src/probe_pending_work.rs
+  with_feature_pending - leftover
+
+rust/crates/ou-model-hooks/src/record_entries.rs
+  RecordEntry::by_api_key - leftover
+  RecordFeeds::write_and_post - leftover
+
+rust/crates/ou-model-hooks/src/resource_ai_access/hooks.rs
+  resource_tables - leftover
+
+rust/crates/ou-model-hooks/src/resource_defaults/lists_fields_domains.rs
+  NumberedListAppendHooks - leftover
+
+rust/crates/ou-model-hooks/src/resource_defaults/subscriber_notifications.rs
+  SUBSCRIBER_NOTIFICATION_HOOK_TABLES - leftover
+
+rust/crates/ou-model-hooks/src/service_references/service_checks.rs
+  check_update_for_table - leftover
+  has_takeover - leftover
+
+rust/crates/ou-model-hooks/src/wave4_defaults_and_checks.rs
+  MEASUREMENT_TABLES - leftover
+  WAVE4_HOOK_TABLES - leftover
+
+rust/crates/ou-model-hooks/src/webhook_addresses.rs
+  WebhookAddresses::with_dns - leftover
+
+rust/crates/ou-monitor-text/src/evidence_redaction.rs
+  hide_secret_values - leftover
+
+rust/crates/ou-monitor-text/src/json.rs
+  wrapped - leftover
+
+rust/crates/ou-monitor-text/src/record_text/storage_map.rs
+  storage_map - leftover
+
+rust/crates/ou-monitor-text/src/subscription_confirmation.rs
+  find - leftover
+  has_expired - leftover
+
+rust/crates/ou-monitor/src/criteria/mod.rs
+  judge_criteria - leftover
+  judge_filter - leftover
+  judge_step - leftover
+
+rust/crates/ou-monitor/src/criteria/types/mod.rs
+  judge_extended_filter - leftover
+
+rust/crates/ou-monitor/src/criteria_bands.rs
+  are_bands_of_one_another - leftover
+
+rust/crates/ou-monitor/src/edge.rs
+  EdgeKeys::with_signing_values_kept - leftover
+
+rust/crates/ou-monitor/src/evaluation_summary.rs
+  OnCallPageStartMoment::from_cache_value - leftover
+  OnCallPageStartMoment::to_cache_value - leftover
+  OnCallPageTiming::current_page_start - leftover
+  OnCallPageTiming::current_record_start - leftover
+  OnCallPageTiming::remember_page_start_of - leftover
+  OnCallPageTiming::run_in_page_start - leftover
+  OnCallPageTiming::start_page - leftover
+  OnCallPageTiming::take_page_start_of - leftover
+  PAGE_TIMING_CACHE_NAMESPACE - leftover
+  PAGE_TIMING_CACHE_TTL_SECONDS - leftover
+
+rust/crates/ou-monitor/src/evaluator/mod.rs
+  PgMonitorEvaluator::evaluate_telemetry_response - leftover
+  PgMonitorEvaluator::with_heartbeat_state - leftover
+  PgMonitorEvaluator::with_lock_renewer - leftover
+  PgMonitorEvaluator::with_probe_verdict_store - leftover
+  PgMonitorEvaluator::with_receiving_coverage - leftover
+
+rust/crates/ou-monitor/src/history.rs
+  InMemoryMonitorSeriesReader::new - leftover
+
+rust/crates/ou-monitor/src/incoming_jobs.rs
+  CHECK_STAMP_WRITE_EVERY - leftover
+  CheckHeartbeat::with_inline_concurrency - leftover
+  CheckHeartbeat::with_lock_renewer - leftover
+  check_stamp_fence_key - leftover
+
+rust/crates/ou-monitor/src/incoming_request.rs
+  readers_copy - leftover
+
+rust/crates/ou-monitor/src/incoming_request_stores.rs
+  IncomingRequestPendingStore::default_limits - leftover
+  IncomingRequestPendingStore::get_skipped - leftover
+  IncomingRequestReceivedAtStore::is_tracked - leftover
+
+rust/crates/ou-monitor/src/incoming_secrets.rs
+  SecretGate::invalidate_monitor_labels - leftover
+  SecretGate::invalidate_policy - leftover
+  SecretGate::with_signing_values_kept - leftover
+
+rust/crates/ou-monitor/src/incoming_signature.rs
+  sign - leftover
+
+rust/crates/ou-monitor/src/metric_eval.rs
+  unit_conversion_factor - leftover
+
+rust/crates/ou-monitor/src/monitor_keys.rs
+  MonitorKeys::with_protection_check_every - leftover
+
+rust/crates/ou-monitor/src/monitor_log.rs
+  persist_server_monitor_response - leftover
+
+rust/crates/ou-monitor/src/probe_extras.rs
+  PROBE_AUTH_KEY_REVOKED_SENTINEL - leftover
+  PROBE_PENDING_WORK_TTL_SECS - leftover
+  PROBE_SCHEDULING_STALE_AFTER_MS - leftover
+  ProbeAliveResponse - leftover
+  ProbeAuthCache::revoke - leftover
+  ProbeSchedulingMetrics::replica - leftover
+  ProbeSchedulingMetrics::with_clock - leftover
+  ProbeUpdateEffects - leftover
+
+rust/crates/ou-monitor/src/probe_secrets.rs
+  MonitorSecretCache::invalidate_project - leftover
+  SPECIFIC_MONITORS - leftover
+  TEXT - leftover
+
+rust/crates/ou-monitor/src/probe_step_gate.rs
+  ALL - leftover
+  DATA_SECURITY_SCAN - leftover
+  DATA_SECURITY_SEARCH_SCAN - leftover
+  RETRY_ALL_WORK_WHEN_BUSY - leftover
+  RETRY_WHEN_BUSY - leftover
+
+rust/crates/ou-monitor/src/probe_store.rs
+  PgProbeStore::auth_cache - leftover
+  PgProbeStore::claim_monitors - leftover
+  PgProbeStore::secret_cache - leftover
+  PgProbeStore::with_auth_cache - leftover
+  PgProbeStore::with_pending_work_hints - leftover
+
+rust/crates/ou-monitor/src/probe_store/tests_and_scheduling.rs
+  PgProbeStore::claim_monitor_tests - leftover
+
+rust/crates/ou-monitor/src/records/mod.rs
+  MonitorRecordResources::is_series_resolved - leftover
+
+rust/crates/ou-monitor/src/records/store.rs
+  MonitorRecords::open_for_criteria - leftover
+  MonitorRecords::open_for_criteria_with_evidence - leftover
+  MonitorRecords::open_for_criteria_with_fingerprint - leftover
+  MonitorRecords::open_for_criteria_with_series - leftover
+  MonitorRecords::resolve_grouped_recoveries - leftover
+  MonitorRecords::resolve_open - leftover
+  MonitorRecords::resolve_open_per_series - leftover
+  MonitorRecords::would_open_for_criteria - leftover
+
+rust/crates/ou-monitor/src/retry_hints.rs
+  ranges_include - leftover
+
+rust/crates/ou-monitor/src/schedule.rs
+  MonitorProbeSchedules::is_known - leftover
+
+rust/crates/ou-monitor/src/snmp_trap_queue.rs
+  WaitingSnmpTraps::with_names - leftover
+
+rust/crates/ou-monitor/src/snmp_trap_routing.rs
+  lookup_device_tiers_by_probe_and_source - leftover
+
+rust/crates/ou-monitor/src/telemetry_monitor.rs
+  TelemetryMonitorSweepExecutor::with_inline_execution - leftover
+
+rust/crates/ou-monitor/src/telemetry_monitor/silent_servers.rs
+  CheckServerOnlineStatusExecutor::with_heartbeat_state - leftover
+  CheckServerOnlineStatusExecutor::with_page_size - leftover
+  CheckServerOnlineStatusExecutor::with_stale_cutoff_minutes - leftover
+
+rust/crates/ou-network-events/src/event_type.rs
+  NetworkEventType::from_name - leftover
+  by_kind - leftover
+  cleared_problem - leftover
+  kind_of - leftover
+
+rust/crates/ou-network-events/src/syslog/catalog.rs
+  vendors - leftover
+
+rust/crates/ou-notifications/src/aws_sts.rs
+  AwsStsClient::clear_caches - leftover
+  AwsStsClient::get_caller_identity_arn - leftover
+  AwsStsClient::with_override - leftover
+
+rust/crates/ou-notifications/src/email/mod.rs
+  BROADCAST_EMAIL_BATCH_SIZE - leftover
+
+rust/crates/ou-notifications/src/email/smtp.rs
+  build_mime_message - leftover
+  format_mailbox - leftover
+
+rust/crates/ou-notifications/src/email/transports_webhooks.rs
+  BroadcastEmailSummary - leftover
+  send_broadcast_email - leftover
+
+rust/crates/ou-notifications/src/email_address.rs
+  MAX_EMAIL_ADDRESS_LENGTH - leftover
+
+rust/crates/ou-notifications/src/email_log.rs
+  SERVER_EMAIL_LOG_RECIPIENT - leftover
+  without_recipient - leftover
+
+rust/crates/ou-notifications/src/email_senders.rs
+  PrivateUserInvitationEmail - leftover
+  send_private_user_invitation - leftover
+
+rust/crates/ou-notifications/src/email_service.rs
+  AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE - leftover
+
+rust/crates/ou-notifications/src/email_templates.rs
+  is_email_template - leftover
+
+rust/crates/ou-notifications/src/messaging_push/push.rs
+  send_discord_webhook - leftover
+
+rust/crates/ou-notifications/src/messaging_push/webhooks.rs
+  UnifiedPushDeviceKeys - leftover
+
+rust/crates/ou-notifications/src/model_hooks.rs
+  VideoCallConnectionOAuthRevocationHooks::with_endpoints - leftover
+
+rust/crates/ou-notifications/src/playbook_approval.rs
+  ApprovalSigningKey::known - leftover
+
+rust/crates/ou-notifications/src/push_support.rs
+  hash_push_device_token - leftover
+  is_valid_critical_alert_sound - leftover
+
+rust/crates/ou-notifications/src/router/auth.rs
+  as_auth_resolver - leftover
+  has_auth_resolver - leftover
+  master_admin_only_message - leftover
+
+rust/crates/ou-notifications/src/router/call_keypad.rs
+  CacheKeypadReplayGuard::with_atomic - leftover
+  KEYPAD_TOKEN_EXPIRES_IN_SECONDS - leftover
+  sign_on_call_keypad_token - leftover
+
+rust/crates/ou-notifications/src/router/mod.rs
+  NotificationRouterState::with_shared_rate_limit_store_and_prefix - leftover
+  server_notification_router - leftover
+
+rust/crates/ou-notifications/src/router/push_relay.rs
+  RelayRouteRateLimit::has_shared_store - leftover
+  RelayRouteRateLimit::with_rate_limit_store - leftover
+
+rust/crates/ou-notifications/src/rules/mod.rs
+  OnCallRuleClaimSettlement - leftover
+  OnCallRuleClaimStore::claim_keys - leftover
+  OnCallRuleClaimStore::claims_map - leftover
+  OnCallRuleClaimStore::forget_in_flight - leftover
+  OnCallRuleClaimStore::read_in_flight - leftover
+  OnCallRuleClaimStore::release_claim - leftover
+  OnCallRuleClaimStore::seed_claims - leftover
+  OnCallRuleClaimStore::settle_in_flight_claim - leftover
+  OnCallRuleClaimStore::try_claim - leftover
+  PlannedUserDelivery - leftover
+  PushNotificationLevel - leftover
+  RuleError - leftover
+  UserNotificationRule - leftover
+  UserNotificationRuleEngine - leftover
+  UserNotificationTickInput - leftover
+  is_critical_push_notification - leftover
+  take_over_merged_page - leftover
+  validate_membership_and_method_owner - leftover
+  validate_repeat_for_channel - leftover
+
+rust/crates/ou-notifications/src/rules/restrictions_workspace.rs
+  ConditionField - leftover
+  DailyRestrictionWindow - leftover
+  DayOfWeek - leftover
+  FilterMatchMode - leftover
+  PlannedWorkspaceAction - leftover
+  RestrictionTimes - leftover
+  RestrictionTimesJson - leftover
+  RestrictionType - leftover
+  RuleCondition - leftover
+  WeeklyRestrictionWindow - leftover
+  WorkspaceEventContext - leftover
+  WorkspaceEventKind - leftover
+  WorkspaceNotificationRule - leftover
+  WorkspaceNotificationRuleEngine - leftover
+  WorkspaceResourceType - leftover
+  does_condition_match - leftover
+
+rust/crates/ou-notifications/src/slack/client.rs
+  SlackClient::conversations_create - leftover
+  SlackClient::conversations_invite - leftover
+  SlackClient::conversations_list - leftover
+  SlackClient::conversations_set_topic - leftover
+  SlackClient::usergroups_disable - leftover
+  SlackClient::usergroups_enable - leftover
+  SlackClient::usergroups_users_update - leftover
+  SlackClient::users_lookup_by_email - leftover
+  sanitize_slack_channel_name - leftover
+
+rust/crates/ou-notifications/src/smpp_encoding.rs
+  SmppEncodedMessage::encoding_name - leftover
+
+rust/crates/ou-notifications/src/smpp_session.rs
+  active_session_count - leftover
+
+rust/crates/ou-notifications/src/sms_or_call_auto_recharge.rs
+  SmsOrCallAutoRecharge::with_lock_timeouts - leftover
+
+rust/crates/ou-notifications/src/teams/cards.rs
+  build_incoming_webhook_message_card_from_markdown - leftover
+
+rust/crates/ou-notifications/src/teams/client.rs
+  MicrosoftTeamsClient::archive_team_channel - leftover
+  MicrosoftTeamsClient::create_team_channel - leftover
+  MicrosoftTeamsClient::update_proactive_card - leftover
+
+rust/crates/ou-notifications/src/teams/mod.rs
+  MicrosoftTeamsCloud::is_graph_host - leftover
+
+rust/crates/ou-notifications/src/teams_message_markdown.rs
+  to_markdown - leftover
+
+rust/crates/ou-notifications/src/tzif.rs
+  is_known_iana_timezone - leftover
+  to_local_wall_clock - leftover
+  utc_offset_seconds - leftover
+
+rust/crates/ou-notifications/src/video_calls/hooks.rs
+  VideoCallCreateHooks::with_endpoints - leftover
+
+rust/crates/ou-notifications/src/video_calls/token_store.rs
+  UnifiedVideoCallTokenStore::with_lock_timeouts - leftover
+  VideoCallTokenError::is_permanent_refusal - leftover
+
+rust/crates/ou-notifications/src/voice_sms/alternative_signing.rs
+  build_telnyx_texml - leftover
+
+rust/crates/ou-notifications/src/whatsapp_store.rs
+  WhatsAppSentRecord::minimal - leftover
+
+rust/crates/ou-notifications/src/whatsapp_templates.rs
+  extract_whatsapp_placeholders - leftover
+  find_whatsapp_template_by_name - leftover
+  is_whatsapp_authentication_template - leftover
+
+rust/crates/ou-notifications/src/workspace_app_recorder.rs
+  WorkspaceAppHealthRecorder::clear_cache - leftover
+
+rust/crates/ou-notifications/src/workspace_ask_to_connect.rs
+  WorkspaceAskToConnect::with_teams_app_client_id - leftover
+  WorkspaceAskToConnect::with_waits - leftover
+
+rust/crates/ou-notifications/src/workspace_messaging.rs
+  DecryptedWorkspaceAuth::teams_service_url - leftover
+  LiveWorkspaceMessaging::with_topic_settle_time - leftover
+
+rust/crates/ou-notifications/src/workspace_user_groups/engine.rs
+  WorkspaceUserGroupSync::teams_app - leftover
+  WorkspaceUserGroupSync::with_slack - leftover
+  schedule_join_table - leftover
+
+rust/crates/ou-notifications/src/workspace_user_groups/mod.rs
+  WORKSPACE_USER_GROUP_SCHEDULE_TABLE - leftover
+
+rust/crates/ou-openstack/src/alert_context.rs
+  append_alert_context_to_description - leftover
+
+rust/crates/ou-openstack/src/capacity.rs
+  inventory_fact_key - leftover
+
+rust/crates/ou-openstack/src/price_list.rs
+  read_price_list - leftover
+  unpriced_summary - leftover
+
+rust/crates/ou-openstack/src/project_notice.rs
+  holdings_count - leftover
+
+rust/crates/ou-openstack/src/spend.rs
+  RATED_FACT_PREFIX - leftover
+  rated_fact_key - leftover
+  read_rated_by_period - leftover
+  spend_day - leftover
+
+rust/crates/ou-openstack/src/usage.rs
+  USAGE_EVERY_MINUTES - leftover
+  read_usage_quantities - leftover
+
+rust/crates/ou-ops/src/doctor/config_checks.rs
+  config_findings - leftover
+  log_level_findings - leftover
+
+rust/crates/ou-ops/src/doctor/kubernetes/mod.rs
+  main - leftover
+
+rust/crates/ou-ops/src/doctor/mod.rs
+  disk_findings - leftover
+  disk_of - leftover
+  docker_findings - leftover
+
+rust/crates/ou-ops/src/doctor/schedules.rs
+  DOCTOR_SCHEDULE_NAME - leftover
+
+rust/crates/ou-ops/src/doctor/services.rs
+  services_check - leftover
+
+rust/crates/ou-ops/src/encryption_secret.rs
+  ADOPTION_MOST_LISTED - leftover
+
+rust/crates/ou-ops/src/init/mod.rs
+  run - leftover
+
+rust/crates/ou-ops/src/memory_budget.rs
+  is_low_ram_on - leftover
+  out_of_memory_advice - leftover
+
+rust/crates/ou-ops/src/offsite/mod.rs
+  decrypt_config_bytes - leftover
+
+rust/crates/ou-ops/src/preflight_checks/settings_and_dns.rs
+  PREFLIGHT_DOCS_URL - leftover
+  setting_agreement_findings - leftover
+
+rust/crates/ou-ops/src/restore/mod.rs
+  RestoreInterrupt::is_armed - leftover
+  RestoreInterrupt::is_masked - leftover
+  run_with_interrupt - leftover
+
+rust/crates/ou-ops/src/runner.rs
+  Finished::exited - leftover
+
+rust/crates/ou-probe/src/agentless.rs
+  AgentlessCoordinator::wait_for_host_tasks - leftover
+  AgentlessCoordinator::wait_for_openstack_check_tasks - leftover
+  AgentlessCoordinator::wait_for_openstack_tasks - leftover
+  expand_scan_targets - leftover
+  is_valid_probe_connection_variable - leftover
+
+rust/crates/ou-probe/src/agentless/virtualization_and_storage.rs
+  AgentlessCoordinator::running_vmware_vcenter_ids - leftover
+  AgentlessCoordinator::wait_for_storage_array_tasks - leftover
+  AgentlessCoordinator::wait_for_vmware_tasks - leftover
+  AgentlessCoordinator::wait_for_xcp_ng_tasks - leftover
+
+rust/crates/ou-probe/src/batcher.rs
+  ProbeResponseBatcher::batches_delivered - leftover
+  ProbeResponseBatcher::fallback_deliveries - leftover
+
+rust/crates/ou-probe/src/check_slots.rs
+  Reservation::is_ready - leftover
+
+rust/crates/ou-probe/src/client.rs
+  ProbeApiClient::ingest_base_url - leftover
+  ProbeApiClient::oneuptime_base_url - leftover
+  ProbeApiClient::recent_problems - leftover
+  ProbeApiClient::send_offline_status_report - leftover
+  ProbeApiClient::send_snmp_trap_batch - leftover
+  ProbeApiClient::with_gzip_refused_duration - leftover
+  ProbeApiClient::with_slow_request_threshold - leftover
+
+rust/crates/ou-probe/src/daemon.rs
+  ProbeDaemon::agentless - leftover
+  ProbeDaemon::batcher - leftover
+  ProbeDaemon::client - leftover
+  ProbeDaemon::pending_work - leftover
+  ProbeDaemon::poll_and_execute_monitors_once - leftover
+  ProbeDaemon::recent_problems - leftover
+  ProbeDaemon::refresh_pending_work_once - leftover
+  ProbeDaemon::self_telemetry - leftover
+  ProbeDaemon::server_busy - leftover
+  ProbeDaemon::with_executor - leftover
+  ProbeDaemon::with_intervals - leftover
+  ProbeDaemon::with_passive_receivers - leftover
+
+rust/crates/ou-probe/src/daemon/asked_for.rs
+  ProbeDaemon::poll_and_execute_monitor_tests_once - leftover
+  ProbeDaemon::poll_and_execute_network_device_diagnostics_once - leftover
+
+rust/crates/ou-probe/src/daemon/device_polls.rs
+  ProbeDaemon::poll_and_execute_network_devices_once - leftover
+
+rust/crates/ou-probe/src/daemon/runtime.rs
+  export_otlp_metrics_once - leftover
+
+rust/crates/ou-probe/src/data_observability.rs
+  collect_parsed_store - leftover
+
+rust/crates/ou-probe/src/data_security.rs
+  MODEL_NOT_INSTALLED_WARNING - leftover
+
+rust/crates/ou-probe/src/discovery.rs
+  expand_scan_targets_bounded - leftover
+
+rust/crates/ou-probe/src/host/mod.rs
+  HostCollectorRouter::collect - leftover
+  HostCollectorRouter::test - leftover
+
+rust/crates/ou-probe/src/host/types.rs
+  HOST_PROBE_TEST_BATCH_SIZE - leftover
+  HOST_PROBE_WORK_POLL_INTERVAL_IN_SECONDS - leftover
+
+rust/crates/ou-probe/src/monitors/custom_code.rs
+  DEFAULT_MAX_CAPTURED_METRICS - leftover
+  DEFAULT_MAX_LOG_MESSAGES - leftover
+
+rust/crates/ou-probe/src/monitors/dns_domain.rs
+  check_dnssec - leftover
+  evaluate_dnssec - leftover
+
+rust/crates/ou-probe/src/monitors/dns_domain/domain_lookup.rs
+  query_rdap_url - leftover
+
+rust/crates/ou-probe/src/monitors/dns_domain/whois.rs
+  query_whois_with_referrals - leftover
+
+rust/crates/ou-probe/src/monitors/mod.rs
+  MonitorExecutor::check_device_reachability - leftover
+  MonitorExecutor::execute_monitor_json - leftover
+  MonitorExecutor::execute_step - leftover
+  MonitorExecutor::with_ssrf_policy - leftover
+
+rust/crates/ou-probe/src/monitors/network.rs
+  NtpPacket::unix_ms_to_ntp_timestamp - leftover
+
+rust/crates/ou-probe/src/monitors/snmp/codec.rs
+  encode_snmp_v1_trap - leftover
+  encode_snmp_v3_message - leftover
+
+rust/crates/ou-probe/src/monitors/snmp/session.rs
+  poll_snmp_get - leftover
+
+rust/crates/ou-probe/src/monitors/status_page.rs
+  parse_status_page_payload - leftover
+
+rust/crates/ou-probe/src/monitors/synthetic.rs
+  BrowserRunnerClient::run_synthetic_monitor - leftover
+  BrowserRunnerClient::with_retry_delay - leftover
+  MAX_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK - leftover
+
+rust/crates/ou-probe/src/monitors/totp.rs
+  TotpCodeIssuer::fill_now - leftover
+  TotpCodeIssuer::issue - leftover
+  TotpCodeIssuer::issue_with_clock - leftover
+
+rust/crates/ou-probe/src/monitors/website_api.rs
+  HeadRequestRefusals::count_remembered - leftover
+
+rust/crates/ou-probe/src/openstack/client.rs
+  OPENSTACK_FULL_INSTANCE_READ_EVERY_MINUTES - leftover
+  OPENSTACK_NEUTRON_EXTENSIONS_EVERY_MINUTES - leftover
+  OpenStackServiceClient::remove_header - leftover
+  OpenStackServiceRun::is_overloaded - leftover
+  SummaryOnlySendGate - leftover
+
+rust/crates/ou-probe/src/openstack/transport.rs
+  OpenStackHttpResponse::header_values - leftover
+  OpenStackTransportError::is_no_answer - leftover
+  OpenStackTransportError::presented_certificate - leftover
+  judge_openstack_certificate - leftover
+
+rust/crates/ou-probe/src/openstack/types.rs
+  OPENSTACK_CANDIDATE_READS_PER_COLLECTION - leftover
+  OPENSTACK_CANDIDATE_RESULT_LIMIT - leftover
+  OPENSTACK_DHCP_AGENT_READS_PER_ROUND - leftover
+  OPENSTACK_DHCP_AGENT_ROUND_EVERY_MINUTES - leftover
+  OPENSTACK_INSTANCE_ACTION_READS_LEFT_FOR_LATER - leftover
+  OPENSTACK_INSTANCE_ACTION_READS_PER_COLLECTION - leftover
+  OPENSTACK_MAX_ROLLING_TURNS - leftover
+  OPENSTACK_PER_PART_READS_PER_COLLECTION - leftover
+  OPENSTACK_PROBE_TEST_BATCH_SIZE - leftover
+  OPENSTACK_PROJECT_LIMIT_READS_PER_COLLECTION - leftover
+  OPENSTACK_REQUEST_TIMEOUT - leftover
+  OPENSTACK_ROLLING_BYTES_PER_DATAPOINT - leftover
+  OPENSTACK_ROLLING_TARGET_BYTES_PER_COLLECTION - leftover
+  OPENSTACK_SUMMARY_MODE_INSTANCE_LIMIT - leftover
+
+rust/crates/ou-probe/src/openstack/types/helpers.rs
+  get_openstack_janitor_age_in_ms - leftover
+  get_openstack_lifecycle_run_budget_in_ms - leftover
+
+rust/crates/ou-probe/src/outbound_proxy.rs
+  ProbeProxy::for_checks - leftover
+
+rust/crates/ou-probe/src/pending_work.rs
+  ProbePendingWorkGate::refresh_interval_ms - leftover
+
+rust/crates/ou-probe/src/receivers/mod.rs
+  RateLimiter::dropped_total - leftover
+
+rust/crates/ou-probe/src/receivers/netflow.rs
+  NetFlowReceiver::buffered_count - leftover
+  NetFlowReceiver::run_on_socket - leftover
+
+rust/crates/ou-probe/src/receivers/snmp_trap.rs
+  SnmpTrapReceiver::buffered_count - leftover
+  SnmpTrapReceiver::run_on_socket - leftover
+
+rust/crates/ou-probe/src/receivers/syslog.rs
+  SyslogReceiver::buffered_count - leftover
+  SyslogReceiver::run_udp_and_tcp - leftover
+
+rust/crates/ou-probe/src/recent_problems.rs
+  ProbeLogCaptureLayer - leftover
+  ProbeRecentProblemsTracker::tracing_layer - leftover
+
+rust/crates/ou-probe/src/registration.rs
+  LONGEST_REGISTRATION_WAIT - leftover
+
+rust/crates/ou-probe/src/self_telemetry.rs
+  ProbeSelfTelemetry::config - leftover
+  ProbeSelfTelemetry::is_self_monitoring_available - leftover
+
+rust/crates/ou-probe/src/storage_array/mod.rs
+  supported_storage_systems - leftover
+
+rust/crates/ou-probe/src/storage_array/otlp.rs
+  StorageArrayOtlpResource::has_metric - leftover
+
+rust/crates/ou-probe/src/storage_array/types.rs
+  STORAGE_ARRAY_PROBE_TEST_BATCH_SIZE - leftover
+
+rust/crates/ou-probe/src/vmware/mod.rs
+  VMWARE_PROBE_TEST_BATCH_SIZE - leftover
+  VMWARE_PROBE_WORK_POLL_INTERVAL_SECS - leftover
+  VMwareCollector::collect - leftover
+  VMwareCollector::test - leftover
+
+rust/crates/ou-probe/src/vmware/tls.rs
+  VSphereHttpTransport::with_limits - leftover
+  judge_peer_certificate - leftover
+
+rust/crates/ou-probe/src/wire.rs
+  DnsRecordType::from_wire_code - leftover
+  ProbeStatusReport - leftover
+  TaggedDestination::value - leftover
+  decode_uri_component - leftover
+
+rust/crates/ou-probe/src/xcp_ng/http.rs
+  judge_peer_certificate - leftover
+
+rust/crates/ou-probe/src/xcp_ng/mod.rs
+  XCP_NG_PROBE_TEST_BATCH_SIZE - leftover
+  XCP_NG_PROBE_WORK_POLL_INTERVAL_SECS - leftover
+  XcpNgCollector::collect - leftover
+  XcpNgCollector::test - leftover
+
+rust/crates/ou-realtime/src/access.rs
+  AccessChange::split_for_publish - leftover
+  AnalyticsReadScope::nothing - leftover
+  AnalyticsReadScope::project_wide - leftover
+  HandshakeCredentials::sso_token_for - leftover
+  MAX_SESSIONS_PER_MESSAGE - leftover
+  ManualRealtimeClock - leftover
+  RealtimeSessions::ended_count - leftover
+  RealtimeSessions::live_count - leftover
+
+rust/crates/ou-realtime/src/bus.rs
+  ActiveRoomRegistry::active_room_count - leftover
+  ModelEventBatcher::drain_next - leftover
+  RealtimeBus::in_memory - leftover
+  RealtimeBus::is_ha_pubsub - leftover
+  RealtimeBus::peer_in_memory - leftover
+  RealtimeBus::publish_access_change - leftover
+
+rust/crates/ou-realtime/src/collaborative_document/mod.rs
+  COMMENT - leftover
+  is_document_empty - leftover
+
+rust/crates/ou-realtime/src/collaborative_document/ydoc_and_mentions.rs
+  apply_markdown_to_ydoc - leftover
+
+rust/crates/ou-realtime/src/postmortem/awareness_ownership.rs
+  AwarenessOwnershipStore::with_key_prefix - leftover
+  AwarenessOwnershipStore::with_ttl - leftover
+
+rust/crates/ou-realtime/src/postmortem/mod.rs
+  adds_content - leftover
+  empty_note_document - leftover
+  is_same_document_state - leftover
+
+rust/crates/ou-realtime/src/postmortem/pg_store.rs
+  NODE_STATEMENTS - leftover
+
+rust/crates/ou-realtime/src/protocol.rs
+  EnginePacket::decode_polling_batch - leftover
+  SocketPacket::encode_engine_frame - leftover
+
+rust/crates/ou-realtime/src/provider.rs
+  PgRealtimeAuthProvider::with_clock - leftover
+
+rust/crates/ou-realtime/src/rooms.rs
+  ParsedRoom::tenant_id_lower - leftover
+
+rust/crates/ou-realtime/src/server/mod.rs
+  RealtimeServer::bus - leftover
+  RealtimeServer::emit_model_events_batch - leftover
+  RealtimeServer::emit_project_usage_changed - leftover
+  RealtimeServer::master_api_key_invalidation_count - leftover
+  RealtimeServer::sessions - leftover
+  RealtimeServer::with_components - leftover
+  RealtimeServerBuilder::awareness_ownership - leftover
+  RealtimeServerBuilder::postmortem_timings - leftover
+  RealtimeServerBuilder::session_tick - leftover
+  RealtimeServerBuilder::socket_limits - leftover
+  RealtimeServerBuilder::timings - leftover
+
+rust/crates/ou-realtime/src/server/transport.rs
+  RealtimeServer::announce_access_change - leftover
+
+rust/crates/ou-resource-policy/src/cloud_catalog.rs
+  CLOUD_MAX_EVENT_HOURS - leftover
+  CLOUD_MAX_LIMIT_VALUE - leftover
+  CLOUD_MAX_LOG_MINUTES - leftover
+  CLOUD_MAX_ROW_LIMIT - leftover
+  cloud_change_operation_names - leftover
+  cloud_operation_names - leftover
+  is_cloud_dry_run - leftover
+
+rust/crates/ou-resource-policy/src/policy.rs
+  describe_allowlist_problems - leftover
+  has_tool_policy - leftover
+  is_broad_allowlist_pattern - leftover
+  is_read_only - leftover
+
+rust/crates/ou-resource-policy/src/types.rs
+  RESOURCE_AI_PROTECTED_TARGETS_ENV - leftover
+
+rust/crates/ou-resource-policy/src/xcp_ng.rs
+  XCP_NG_TARGET_KINDS - leftover
+
+rust/crates/ou-runbook/src/code_agent/backend_client.rs
+  CodeFixBackendClient::new - leftover
+  CodeFixBackendClient::post_github_review - leftover
+
+rust/crates/ou-runbook/src/code_agent/mod.rs
+  BACKEND_AI_AGENT_ENDPOINTS - leftover
+  MAX_TOOL_OUTPUT_CHARS - leftover
+
+rust/crates/ou-runbook/src/code_agent/runtime/mod.rs
+  InHouseCodeAgent::with_keep_alive_interval - leftover
+  InHouseCodeAgent::with_retry_pause - leftover
+
+rust/crates/ou-runbook/src/code_agent/runtime/workspace_tools.rs
+  WorkspaceToolRuntime::asked_question - leftover
+  WorkspaceToolRuntime::with_command_timeout - leftover
+
+rust/crates/ou-runbook/src/code_agent/sandbox.rs
+  RunnerSandboxDriver::build_container_argv - leftover
+
+rust/crates/ou-runbook/src/code_agent/verification.rs
+  run_build_verification - leftover
+
+rust/crates/ou-runbook/src/code_agent_context.rs
+  tool_result_loop_key - leftover
+
+rust/crates/ou-runbook/src/code_fix_log.rs
+  CodeFixTaskLog::debug - leftover
+  next_line - leftover
+
+rust/crates/ou-runbook/src/engine/backends.rs
+  InMemoryRunbookQueue - leftover
+
+rust/crates/ou-runbook/src/engine/executor.rs
+  RunbookExecutionEngine::enqueue_ai_job - leftover
+  RunbookExecutionEngine::get_runner_status - leftover
+  RunbookExecutionEngine::in_memory - leftover
+  RunbookExecutionEngine::upsert_runbook_variable - leftover
+
+rust/crates/ou-runbook/src/engine/jobs_and_sweeps.rs
+  RunbookExecutionEngine::sweep_requeue_lost_scheduled_runs - leftover
+  RunbookExecutionEngine::sweep_start_scheduled_runs - leftover
+  RunbookExecutionEngine::sweep_timeout_stuck_executions - leftover
+  RunbookExecutionEngine::sweep_update_live_status - leftover
+
+rust/crates/ou-runbook/src/engine/mod.rs
+  RUNNER_ALIVE_WINDOW_MS - leftover
+  SCHEDULED_LOST_WINDOW_MS - leftover
+  SweeperSummary - leftover
+
+rust/crates/ou-runbook/src/engine/pass.rs
+  RunbookExecutionEngine::run_execution - leftover
+
+rust/crates/ou-runbook/src/governance.rs
+  AiCommandKillSwitch::set_global_disabled - leftover
+  AiCommandKillSwitch::set_project_ai_enabled - leftover
+  CLAIM_NEXT_RUNNER_JOB_SQL - leftover
+  CommandPolicy::auto_execution_disqualifier - leftover
+  CommandPolicy::evaluate - leftover
+  CommandPolicy::validate_ai_ssh_command - leftover
+  CommandPolicyResult - leftover
+  CommandPolicyVerdict - leftover
+  HourlyAiQuotaTracker::current_count - leftover
+  RunbookStepType::is_resource_agent_side - leftover
+  RunbookStepType::is_worker_side - leftover
+  RunnerJobStatus::can_transition_to - leftover
+  SecretRedactor::clear_registered - leftover
+  glob_match - leftover
+
+rust/crates/ou-runbook/src/js_step_process/mod.rs
+  ProcessJsStepEvaluator::evaluate_from_environment - leftover
+  ProcessJsStepEvaluator::trusting_this_process - leftover
+  ProcessJsStepEvaluator::with_deadline_grace - leftover
+
+rust/crates/ou-runbook/src/js_step_sandbox.rs
+  SandboxIdentityPool::active_count - leftover
+  SandboxIdentityPool::is_quarantined - leftover
+  StepSandboxPrograms::none - leftover
+
+rust/crates/ou-runbook/src/pg_store/agents_and_secrets.rs
+  PgRunbookStore::upsert_runbook_variable - leftover
+
+rust/crates/ou-runbook/src/pg_store/mod.rs
+  PgRunbookServerState::new - leftover
+  PgRunbookServerState::with_options - leftover
+
+rust/crates/ou-runbook/src/pg_store/runners_and_jobs.rs
+  PgRunbookStore::resolve_step_runner - leftover
+
+rust/crates/ou-runbook/src/runner_runtime/ingest_client.rs
+  RunnerIngestClient::claim_next_job - leftover
+  RunnerIngestClient::new - leftover
+  RunnerIngestClient::with_result_backoff_ms - leftover
+  RunnerOtlpExporter::exports_logs - leftover
+  RunnerOtlpExporter::exports_metrics - leftover
+  RunnerOtlpExporter::exports_traces - leftover
+
+rust/crates/ou-runbook/src/runner_runtime/job_lifecycle.rs
+  run_claimed_job_lifecycle - leftover
+
+rust/crates/ou-runbook/src/runner_runtime/mod.rs
+  KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE - leftover
+  RunnerConfig::validate_for_run - leftover
+
+rust/crates/ou-runbook/src/runner_runtime/runtime_loop.rs
+  RunnerRuntime::metrics - leftover
+  RunnerRuntime::with_code_fix_poll_interval - leftover
+  RunnerRuntime::with_raised_logs - leftover
+  RunnerRuntime::with_workspace_sweep_interval - leftover
+
+rust/crates/ou-runbook/src/runner_runtime/step_executor.rs
+  RunnerJsStepEvaluator::with_step_process - leftover
+  process_trust_roots - leftover
+
+rust/crates/ou-runbook/src/server_api/mod.rs
+  RunbookServerState::add_cloud_ai_agent_key - leftover
+  RunbookServerState::add_telemetry_ingest_key - leftover
+  RunbookServerState::legacy_agents_seen - leftover
+  RunbookServerState::new - leftover
+  RunbookServerState::pg_store - leftover
+  RunbookServerState::upsert_external_mcp_server - leftover
+  RunbookServerState::with_rate_limit_store - leftover
+
+rust/crates/ou-runbook/src/variables.rs
+  RunbookVariableReference::format_placeholder - leftover
+
+rust/crates/ou-runbook/src/worker_executor.rs
+  RunbookJobExecutor::execute_by_id - leftover
+
+rust/crates/ou-runtime/src/app_metrics.rs
+  Metric::recorded_attribute_keys - leftover
+  Metric::sum_of - leftover
+  MetricKind::page_name - leftover
+  REALTIME_CLUSTER_RPC_BUCKETS_IN_MS - leftover
+
+rust/crates/ou-runtime/src/app_metrics/access.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/app_metrics/automation.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/app_metrics/cache.rs
+  ALL - leftover
+  CACHE_RULE_SET_GENERATION_COUNT - leftover
+  NOT_RECORDED - leftover
+  NO_COUNTERPART - leftover
+
+rust/crates/ou-runtime/src/app_metrics/cron.rs
+  ALL - leftover
+
+rust/crates/ou-runtime/src/app_metrics/database.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/app_metrics/health.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/app_metrics/http.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/app_metrics/notification.rs
+  ALL - leftover
+  CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT - leftover
+  NOT_RECORDED - leftover
+  NO_COUNTERPART - leftover
+
+rust/crates/ou-runtime/src/app_metrics/probe.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/app_metrics/process.rs
+  ALL - leftover
+
+rust/crates/ou-runtime/src/app_metrics/realtime.rs
+  ALL - leftover
+  CLUSTER_RPC_DURATION - leftover
+  CLUSTER_RPC_TIMEOUT_COUNT - leftover
+  NOT_RECORDED - leftover
+  NO_COUNTERPART - leftover
+
+rust/crates/ou-runtime/src/app_metrics/telemetry_ingest.rs
+  ALL - leftover
+  BODY_STORE_BYTES - leftover
+  BODY_STORE_OPERATION_COUNT - leftover
+  BODY_STORE_OPERATION_DURATION - leftover
+  FANIN_CAPACITY_WAITERS - leftover
+  NOT_RECORDED - leftover
+  NO_COUNTERPART - leftover
+
+rust/crates/ou-runtime/src/app_metrics/worker.rs
+  ALL - leftover
+  NOT_RECORDED - leftover
+
+rust/crates/ou-runtime/src/ingest_metrics.rs
+  unprefixed - leftover
+
+rust/crates/ou-runtime/src/lib.rs
+  DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT - leftover
+  GracefulShutdownBudget::is_exhausted - leftover
+  RuntimeState::with_live_check - leftover
+  ShutdownController::is_triggered - leftover
+  ShutdownSignal::is_triggered - leftover
+
+rust/crates/ou-runtime/src/log_level.rs
+  LogLevelSwitch::applied - leftover
+
+rust/crates/ou-runtime/src/own_telemetry/collector.rs
+  OwnTelemetryCollector::logs_info_only - leftover
+
+rust/crates/ou-sandbox/src/crypto_host.rs
+  DefaultTotpProvider - leftover
+  generate_totp_code - leftover
+
+rust/crates/ou-sandbox/src/host.rs
+  LogBuffer::bytes_used - leftover
+
+rust/crates/ou-sandbox/src/http_bridge.rs
+  HttpBudgetTracker::active_requests - leftover
+  resolve_effective_request_url - leftover
+
+rust/crates/ou-sandbox/src/lib.rs
+  MIN_MEMORY_LIMIT_BYTES - leftover
+  SandboxOptions::with_adr004_memory_limit - leftover
+  SandboxRunner::engine_name - leftover
+  SandboxRunner::with_driver - leftover
+
+rust/crates/ou-schema-ir/src/lib.rs
+  ChTableDescriptor::materialized_views - leftover
+  PgTableDescriptor::indexes - leftover
+  SchemaSummary - leftover
+  find_ch_table_by_crud_path - leftover
+  find_pg_table_by_crud_path - leftover
+  schema_summary - leftover
+
+rust/crates/ou-security-rules/src/real_time.rs
+  forget_rules - leftover
+
+rust/crates/ou-security/src/auth_middleware.rs
+  AllowAllMcpPolicyCheck - leftover
+  MCP_DELEGATION_HEADER - leftover
+  MCP_DELEGATION_TTL_SECONDS - leftover
+  McpDelegationAuthorization - leftover
+  McpDelegationContext - leftover
+  McpDelegationPolicyCheck - leftover
+  SlackAuthorization::sign_body - leftover
+  SlackAuthorization::with_clock - leftover
+  TelemetryIngestionDisabled - leftover
+  WhatsAppAuthorization - leftover
+
+rust/crates/ou-security/src/connector_normalizers/crowdsec.rs
+  go_time_pattern_compiles - leftover
+
+rust/crates/ou-security/src/connector_normalizers/crowdsec_hub.rs
+  CROWDSEC_HUB_INDEX_COMMIT - leftover
+
+rust/crates/ou-security/src/connector_normalizers/crowdsec_scenarios.rs
+  name_rules_compile - leftover
+
+rust/crates/ou-security/src/connector_normalizers/neuvector.rs
+  threat_patterns_compile - leftover
+
+rust/crates/ou-security/src/http_guards.rs
+  GzipRequestBody::inflate_body - leftover
+  request_body_too_large_message - leftover
+
+rust/crates/ou-security/src/http_guards/policies.rs
+  CLOUD_EVENTS_ALLOWED_ORIGIN_HEADER - leftover
+  CLOUD_EVENTS_ALLOWED_RATE_HEADER - leftover
+  CaptchaVerifier::with_verify_url - leftover
+  CorsConfig::cloud_events_validation_response - leftover
+  MAX_MULTIPART_FIELDS - leftover
+  MAX_MULTIPART_FIELD_BYTES - leftover
+  MAX_MULTIPART_FIELD_NESTING_DEPTH - leftover
+  MAX_MULTIPART_FILES - leftover
+  MAX_MULTIPART_FILE_BYTES - leftover
+  MultipartError - leftover
+  MultipartField - leftover
+  MultipartFile - leftover
+  MultipartFormData - leftover
+  MultipartLimits - leftover
+  ParsedMultipart - leftover
+  RedirectTarget - leftover
+  RedirectTargetError - leftover
+  StatusPageContentSecurityPolicy::handle - leftover
+  StatusPageIndexDocument - leftover
+
+rust/crates/ou-security/src/log_parsers/access_log_format.rs
+  KNOWN_ACCESS_LOG_FORMATS - leftover
+  KnownAccessLogFormat - leftover
+
+rust/crates/ou-security/src/log_parsers/azure_activity.rs
+  is_azure_security_record_category - leftover
+
+rust/crates/ou-security/src/log_parsers/azure_resource.rs
+  AZURE_RESOURCE_LOG_PRODUCT_NAMES - leftover
+  is_azure_resource_log_record - leftover
+
+rust/crates/ou-security/src/log_parsers/client_address_trust.rs
+  NO_TRUSTED_PROXIES - leftover
+
+rust/crates/ou-security/src/log_parsers/google_cloud_audit.rs
+  GOOGLE_CLOUD_AUDIT_PRODUCT_NAME - leftover
+
+rust/crates/ou-security/src/log_parsers/mod.rs
+  ported_security_log_formats - leftover
+
+rust/crates/ou-security/src/log_parsers/openstack_audit.rs
+  OPENSTACK_AUDIT_VENDOR - leftover
+
+rust/crates/ou-security/src/log_parsers/request_outcome.rs
+  read_status_code_number - leftover
+
+rust/crates/ou-security/src/log_parsers/scrubbed.rs
+  is_event_user_erased - leftover
+  read_hashed_event_user - leftover
+
+rust/crates/ou-security/src/log_parsers/web_attack.rs
+  read_client_address - leftover
+
+rust/crates/ou-security/src/rate_limit.rs
+  CacheRateLimitStore::with_clock - leftover
+  InMemoryRateLimitStore::counter_expires_at_ms - leftover
+  ManualClock - leftover
+
+rust/crates/ou-security/src/rate_limit/auth_limiters.rs
+  IdentityRateLimit::bucket_config - leftover
+  McpOAuthRateLimit::resolve_credential_key - leftover
+
+rust/crates/ou-security/src/rate_limit/feed_and_notification_limiters.rs
+  mcp_oauth_rate_limit_middleware - leftover
+
+rust/crates/ou-security/src/sigma/rule.rs
+  parse_rule - leftover
+
+rust/crates/ou-security/src/sigma/rule_set.rs
+  count_meets - leftover
+
+rust/crates/ou-security/src/wrong_key_limit.rs
+  WrongComponentKeyLimit::refusal_response - leftover
+  WrongComponentKeyLimit::with_count_timeout - leftover
+  WrongKeyLimit::seconds_until_window_end - leftover
+
+rust/crates/ou-sip-gateway/src/client.rs
+  SipClient::endpoint - leftover
+
+rust/crates/ou-sip-gateway/src/g711.rs
+  generate_dtmf_tone_pcm16 - leftover
+
+rust/crates/ou-sip-gateway/src/js.rs
+  to_int32 - leftover
+
+rust/crates/ou-sip-gateway/src/lib.rs
+  GatewayError::certificate_code - leftover
+
+rust/crates/ou-sip-gateway/src/registrar.rs
+  SipRegistrar::call_id - leftover
+  SipRegistrar::last_cseq - leftover
+
+rust/crates/ou-sip-gateway/src/rtp.rs
+  Rfc4733Event - leftover
+  RtpHandle - leftover
+  RtpSession::codec - leftover
+  RtpSession::codec_payload_type - leftover
+  RtpSession::configure_srtp - leftover
+  RtpSession::handle - leftover
+  RtpSession::is_srtp_active - leftover
+  RtpSession::local_port - leftover
+  RtpSession::remove_raw_listener - leftover
+  RtpSession::telephone_event_payload_type - leftover
+  encode_rfc4733_event_packet - leftover
+
+rust/crates/ou-sip-gateway/src/sip_message.rs
+  get_sip_header - leftover
+
+rust/crates/ou-sip-gateway/src/srtp.rs
+  SrtpContext::roc - leftover
+  SrtpContext::session_keys - leftover
+  is_supported_srtp_suite - leftover
+
+rust/crates/ou-sip-gateway/src/tts.rs
+  TtsEngine::preference - leftover
+
+rust/crates/ou-sqlx/src/pool.rs
+  PgPool::connect_lazy - leftover
+  PgPool::connect_lazy_with - leftover
+  PgPoolOptions::after_connect - leftover
+  PgPoolOptions::connect_lazy - leftover
+
+rust/crates/ou-sqlx/src/transaction.rs
+  PgTransaction - leftover
+
+rust/crates/ou-telemetry-jobs/src/deleted_projects.rs
+  TelemetryOfDeletedProjects::with_options - leftover
+
+rust/crates/ou-telemetry-jobs/src/measurement_backfill.rs
+  backfill_missing_telemetry_exceptions - leftover
+
+rust/crates/ou-telemetry-jobs/src/telemetry_usage/meter.rs
+  MeterTelemetryUsage::with_clock - leftover
+
+rust/crates/ou-telemetry/src/apple_symbolication.rs
+  clear_cache - leftover
+
+rust/crates/ou-telemetry/src/auth.rs
+  BudgetSignal::from_slug - leftover
+  TelemetryIngestionSwitch::set_disabled - leftover
+
+rust/crates/ou-telemetry/src/auth/stores.rs
+  InMemoryBudgetGate::set_key_signal_limits - leftover
+  InMemoryBudgetGate::set_project_signal_limits - leftover
+  InMemoryBudgetGate::set_project_total_limits - leftover
+  InMemoryKeyStore::insert_outcome - leftover
+  InMemoryKeyStore::insert_policy - leftover
+  InMemoryKeyStore::insert_refused_key - leftover
+  InMemoryQueueShedder::clear_project - leftover
+  InMemoryQueueShedder::set_global_shed - leftover
+  InMemoryQueueShedder::shed_project - leftover
+  InMemoryRpmLimiter::set_unavailable - leftover
+
+rust/crates/ou-telemetry/src/aws_catalog.rs
+  AWS_STREAM_TEMPLATE_VERSION - leftover
+
+rust/crates/ou-telemetry/src/aws_stream_stack.rs
+  is_aws_stream_stack_older - leftover
+
+rust/crates/ou-telemetry/src/billing_admission.rs
+  PgBillingProjectAdmission::project_admission - leftover
+
+rust/crates/ou-telemetry/src/budget_gate.rs
+  PgValkeyBudgetGate::clear_attribution_cache - leftover
+  PgValkeyBudgetGate::clear_instance_cache - leftover
+  PgValkeyBudgetGate::clear_key_cache - leftover
+  PgValkeyBudgetGate::clear_project_cache - leftover
+  PgValkeyBudgetGate::daily_limit_of_project - leftover
+
+rust/crates/ou-telemetry/src/cache_generations.rs
+  CacheGenerations::effective_shared_read_ttl - leftover
+  CacheGenerations::is_pubsub_subscribed - leftover
+  CacheGenerations::listen_for_bumps - leftover
+  CacheGenerations::with_shared_read_ttl - leftover
+  PUBSUB_SHARED_READ_TTL - leftover
+
+rust/crates/ou-telemetry/src/cloud_stream_readings.rs
+  merge_streamed_reading_minute - leftover
+
+rust/crates/ou-telemetry/src/database_engine_readings.rs
+  clear_memo - leftover
+
+rust/crates/ou-telemetry/src/decode_budget.rs
+  TelemetryDecodeByteBudget::max_bytes - leftover
+
+rust/crates/ou-telemetry/src/decompress.rs
+  build_raw_zstd_frame - leftover
+  decompress_payload - leftover
+
+rust/crates/ou-telemetry/src/discovery/cloud_platform.rs
+  provider_label - leftover
+
+rust/crates/ou-telemetry/src/exception/extract.rs
+  extract_exception_from_log - leftover
+
+rust/crates/ou-telemetry/src/exception/mod.rs
+  ResolvedExceptionGroup - leftover
+  resolve_group_fingerprint - leftover
+
+rust/crates/ou-telemetry/src/exception_held.rs
+  HeldExceptionOccurrences::count_of_project - leftover
+
+rust/crates/ou-telemetry/src/exception_store.rs
+  ExceptionGroupLookup::with_reader - leftover
+  held_occurrence_count - leftover
+  resolve_group_fingerprints_in_pg - leftover
+
+rust/crates/ou-telemetry/src/ingestion_keys.rs
+  PgIngestionKeys::forget_keys - leftover
+
+rust/crates/ou-telemetry/src/inventory/heartbeat.rs
+  clear_memo - leftover
+
+rust/crates/ou-telemetry/src/inventory/openstack/instances.rs
+  clear_memory - leftover
+
+rust/crates/ou-telemetry/src/inventory/openstack/large_clouds.rs
+  clear_memory - leftover
+
+rust/crates/ou-telemetry/src/inventory/proxmox_native.rs
+  clear_roster_cache - leftover
+
+rust/crates/ou-telemetry/src/inventory/snapshot_throttle.rs
+  SnapshotThrottle::window_ms - leftover
+
+rust/crates/ou-telemetry/src/key_rate_limit.rs
+  ValkeyRpmLimiter::consume_at - leftover
+  ValkeyRpmLimiter::with_jitter - leftover
+  key_rate_retry_after_seconds - leftover
+
+rust/crates/ou-telemetry/src/key_refusals.rs
+  KeyRefusalRecorder::pending_count - leftover
+
+rust/crates/ou-telemetry/src/metric_catalog.rs
+  clear_fence_memo - leftover
+
+rust/crates/ou-telemetry/src/metric_rows.rs
+  METRIC_TABLE - leftover
+  insert_metric_rows - leftover
+
+rust/crates/ou-telemetry/src/named_logs.rs
+  NamedLogProcessing::flush_vaults - leftover
+
+rust/crates/ou-telemetry/src/otlp_codec/mod.rs
+  ProtoWriter - leftover
+
+rust/crates/ou-telemetry/src/otlp_codec/proto.rs
+  encode_logs_protobuf - leftover
+  encode_metrics_protobuf - leftover
+  encode_profiles_protobuf - leftover
+  encode_traces_protobuf - leftover
+
+rust/crates/ou-telemetry/src/otlp_grpc.rs
+  spawn_otlp_grpc_server - leftover
+
+rust/crates/ou-telemetry/src/otlp_http.rs
+  InMemoryPipelineConfigProvider - leftover
+
+rust/crates/ou-telemetry/src/pipelines/grok.rs
+  compile_grok_pattern - leftover
+
+rust/crates/ou-telemetry/src/pipelines/log_trace_pipelines.rs
+  LogPipelineService::process_log - leftover
+  TracePipelineService::process_span - leftover
+  normalize_target_prefix - leftover
+
+rust/crates/ou-telemetry/src/pipelines/mod.rs
+  CONFIG_INVALIDATE_CHANNEL_PREFIX - leftover
+  LogDropFilterService::should_drop_log - leftover
+  PipelineRuleCache - leftover
+  TraceDropFilterService::should_drop_span - leftover
+  evaluate_filter - leftover
+
+rust/crates/ou-telemetry/src/pipelines/scrub_rules.rs
+  InMemoryScrubRuleStore - leftover
+
+rust/crates/ou-telemetry/src/production.rs
+  ProductionOtlpRuntime::spawn_grpc_server - leftover
+
+rust/crates/ou-telemetry/src/scrub_built_in_patterns.rs
+  every_pattern_compiles - leftover
+
+rust/crates/ou-telemetry/src/security_vault.rs
+  clear_vault_caches - leftover
+  forget_erased_tokens - leftover
+
+rust/crates/ou-telemetry/src/service_resolution/resolver.rs
+  TelemetryServiceResolver::primary_entity - leftover
+
+rust/crates/ou-telemetry/src/span_repair.rs
+  build_session_trace_state_member - leftover
+
+rust/crates/ou-telemetry/src/special_logs.rs
+  trim_kubernetes_object_any_value - leftover
+
+rust/crates/ou-telemetry/src/telemetry_config.rs
+  TelemetryConfigVersions::has_pending_resend - leftover
+  TelemetryConfigVersions::with_resend_after - leftover
+
+rust/crates/ou-telemetry/src/ttl_cache.rs
+  ManualClock - leftover
+
+rust/crates/ou-telemetry/src/valkey_gates.rs
+  QueueShedderSettings::from_env - leftover
+  TelemetryInsertBackpressure::reset_throttle - leftover
+  ValkeyQueueShedder::with_wal_writer - leftover
+  rpm_rate_key - leftover
+
+rust/crates/ou-telemetry/src/wal_writer.rs
+  WalBatchWriter::backpressure - leftover
+  WalBatchWriter::enqueue_raw_lines - leftover
+  WalBatchWriter::enqueue_row - leftover
+  WalBatchWriter::enqueue_rows - leftover
+
+rust/crates/ou-telemetry/src/wall_clock.rs
+  ManualWallClock - leftover
+
+rust/crates/ou-tz/src/lib.rs
+  TzOffset::tz - leftover
+  tzdb_version - leftover
+
+rust/crates/ou-wire/src/codec.rs
+  parse_wire_json - leftover
+
+rust/crates/ou-wire/src/object_type.rs
+  ObjectType::is_in_serializable_dictionary - leftover
+
+rust/crates/ou-wire/src/pagination.rs
+  LIMIT_INFINITY - leftover
+
+rust/crates/ou-wire/src/sanitize.rs
+  nest_json - leftover
+
+rust/crates/ou-workers/src/bullmq_cutover/node_workers.rs
+  NodeWorkers::waited_for - leftover
+
+rust/crates/ou-workers/src/catalog.rs
+  CORE_JOB_COUNT - leftover
+  DomainExecutorRegistry::all_ported - leftover
+  DomainExecutorRegistry::job_overrides - leftover
+  ENTERPRISE_SCHEDULED_JOB_COUNT - leftover
+  ExecutionLogEntry - leftover
+  InMemoryDomainExecutor - leftover
+  all_jobs - leftover
+  find_job_spec - leftover
+  jobs_in_domain - leftover
+
+rust/crates/ou-workers/src/consumers/ai_investigation.rs
+  has_active_subject_lane_run - leftover
+
+rust/crates/ou-workers/src/consumers/mod.rs
+  CONSUMER_QUEUES - leftover
+
+rust/crates/ou-workers/src/consumers/probe_ingest_queues/helpers.rs
+  count_pcap_packets - leftover
+
+rust/crates/ou-workers/src/cron.rs
+  BasicCronRegistry::job_names - leftover
+  BasicCronRegistry::run_now - leftover
+  BasicCronRegistry::trigger_scheduled_tick - leftover
+  CacheServerAlertsCheckStore::with_key - leftover
+  CronExpression::is_six_field - leftover
+  EVERY_DAY - leftover
+  EVERY_FIFTEEN_MINUTE - leftover
+  EVERY_FIVE_MINUTE - leftover
+  EVERY_FIVE_SECONDS - leftover
+  EVERY_MONDAY_MORNING - leftover
+  EVERY_TEN_SECONDS - leftover
+  EVERY_THIRTY_MINUTES - leftover
+  EVERY_THIRTY_SECONDS - leftover
+  EVERY_THREE_HOURS - leftover
+  EVERY_TWO_MINUTES - leftover
+  EVERY_WEEK - leftover
+  FnJobHandler - leftover
+  HandlerError::caused_by - leftover
+  HandlerError::failed_because - leftover
+  InMemoryServerAlertsCheckStore - leftover
+  JobDictionary::handler_count - leftover
+  ScheduledJobRegistry - leftover
+  WorkerJobContext::with_attempt - leftover
+  WorkerJobContext::with_shutdown - leftover
+
+rust/crates/ou-workers/src/execution.rs
+  BootCoordinator::run_boot - leftover
+  InMemoryCronLeaseStore - leftover
+  InMemoryProcessRegistry - leftover
+  InMemoryRunRecorder - leftover
+  NoopBootMigrationHooks - leftover
+  SCHEDULE_CLAIM_REFRESH_MS - leftover
+  STARTUP_MIGRATION_ADVISORY_LOCK_ID - leftover
+
+rust/crates/ou-workers/src/executors/instance_capacity/mod.rs
+  CapacityCheckKind::default_remediation - leftover
+
+rust/crates/ou-workers/src/executors/instance_capacity/readers.rs
+  evaluate_valkey_memory_reading - leftover
+  parse_byte_quantity - leftover
+
+rust/crates/ou-workers/src/executors/on_call.rs
+  REPLACED_BY_DOMAIN_INCIDENTS - leftover
+
+rust/crates/ou-workers/src/executors/owner_notifications.rs
+  OwnerDeliveryOutcome::delivered_id - leftover
+  is_supported_owner_job - leftover
+
+rust/crates/ou-workers/src/executors/server_alert_destinations/delivery.rs
+  DestinationPoster::with_retry_delays - leftover
+  ServerAlertDestinationSender::with_chat_hosts_unchecked - leftover
+  ServerAlertDestinationSender::with_endpoints - leftover
+  ServerAlertDestinationSender::with_poster - leftover
+
+rust/crates/ou-workers/src/executors/server_alert_subjects/signals.rs
+  SubjectSignals::of_sending - leftover
+
+rust/crates/ou-workers/src/executors/server_alert_test.rs
+  LiveServerAlertTests::with_destination_sender - leftover
+
+rust/crates/ou-workers/src/executors/support.rs
+  ExecutorDeps::with_blob_store - leftover
+
+rust/crates/ou-workers/src/not_ported.rs
+  NotPortedJob::issue_url - leftover
+  not_run - leftover
+  partial - leftover
+
+rust/crates/ou-workers/src/owner_dispatch.rs
+  AllProductsEnabledGate - leftover
+  DISPATCHED_OWNER_NOTIFICATION_JOB_COUNT - leftover
+  EXPLICIT_RUN_CRON_OWNER_JOB_COUNT - leftover
+  InMemoryOwnerProbeRunner - leftover
+  InMemoryProductGate - leftover
+  OwnerNotificationDispatcher::with_default_jobs - leftover
+  RESOURCE_OWNERS_ADDED_JOB_COUNT - leftover
+
+rust/crates/ou-workers/src/owner_words.rs
+  feed_reminder - leftover
+  push_scheduled_maintenance - leftover
+
+rust/crates/ou-workers/src/process_registry.rs
+  queue_worker_row - leftover
+
+rust/crates/ou-workers/src/queue_backends.rs
+  InMemoryJobRow - leftover
+  InMemoryJobStatus - leftover
+  InMemoryQueueBackend - leftover
+
+rust/crates/ou-workers/src/queues.rs
+  CLICKHOUSE_INSERT_QUEUES - leftover
+  CRITICAL_WORKER_QUEUES - leftover
+  WORKER_QUEUES_ALL_BUT_CRITICAL - leftover
+  metric_job_name - leftover
+  read_critical_worker_queues - leftover
+  split_delayed_and_scheduled_counts - leftover
+
+rust/crates/ou-workers/src/receiving_coverage.rs
+  ReceivingCoverage::clear_cache - leftover
+  ReceivingCoverage::without_cache - leftover
+  get_latest_overlapping_end - leftover
+  overlaps_gaps - leftover
+  record_ingest_loss_period - leftover
+  record_receiving_heartbeat_at - leftover
+
+rust/crates/ou-workers/src/run_history.rs
+  describe_run_error_with_limit - leftover
+
+rust/crates/ou-workers/src/runtime.rs
+  NamedJobRequest - leftover
+  WorkerRuntime::basic_cron - leftover
+  WorkerRuntime::boot - leftover
+  WorkerRuntime::boot_coordinator - leftover
+  WorkerRuntime::claim_job - leftover
+  WorkerRuntime::default_in_memory_executors - leftover
+  WorkerRuntime::enqueue_named_job - leftover
+  WorkerRuntime::in_memory - leftover
+  WorkerRuntime::lease_store - leftover
+  WorkerRuntime::metrics_router - leftover
+  WorkerRuntime::owner_dispatcher - leftover
+  WorkerRuntime::process_claimed_job - leftover
+  WorkerRuntime::process_next_job - leftover
+  WorkerRuntime::process_next_raw_job - leftover
+  WorkerRuntime::process_registry - leftover
+  WorkerRuntime::queue_backend - leftover
+  WorkerRuntime::with_clock - leftover
+
+rust/crates/ou-workers/src/self_heartbeat.rs
+  read_self_heartbeat_attempt - leftover
+
+rust/crates/ou-workers/src/user_notifications/mod.rs
+  ChannelDispatcher::with_host_resolver - leftover
+  ChannelDispatcher::with_web_push_allowlist_enforced - leftover
+  DEFAULT_EXPO_RECEIPTS_URL - leftover
+  DEFAULT_EXPO_SEND_URL - leftover
+
+rust/crates/ou-workers/src/user_notifications/service.rs
+  UserNotificationService::send_user_notification - leftover
+
+rust/crates/ou-workflow/src/api/mod.rs
+  WorkflowState::reconciled_schedule - leftover
+  WorkflowState::register_member_token - leftover
+
+rust/crates/ou-workflow/src/builder/catalog.rs
+  title_order - leftover
+
+rust/crates/ou-workflow/src/builder/draft.rs
+  is_json_text_setting - leftover
+
+rust/crates/ou-workflow/src/live_integration.rs
+  LiveIntegrationBackend::with_chat_first_wait - leftover
+  LiveIntegrationBackend::with_dns_lookup - leftover
+  LiveIntegrationBackend::with_enforce_provider_hosts - leftover
+  LiveIntegrationBackend::with_gateway_client - leftover
+  LiveIntegrationBackend::with_mail_transport - leftover
+  LiveIntegrationBackend::with_pg_workspace_auth - leftover
+  LiveIntegrationBackend::with_teams_app_credentials - leftover
+  LiveIntegrationBackend::with_twilio_client - leftover
+  LiveIntegrationBackend::with_webhook_retry_delays - leftover
+  LiveIntegrationBackend::with_workspace_auth_loader - leftover
+
+rust/crates/ou-workflow/src/principal.rs
+  RunPrincipal::run_as_audit - leftover
+
+rust/crates/ou-workflow/src/record_events.rs
+  PgWorkflowTriggerEmitter::start_runs - leftover
+
+rust/crates/ou-workflow/src/run_queue.rs
+  WorkflowQuotaCache::ttl - leftover
+
+rust/crates/ou-workflow/src/template.rs
+  TemplateEngine::deep_find - leftover
+  TemplateEngine::render_string - leftover
+  TemplateEngine::runs_into_nothing - leftover
