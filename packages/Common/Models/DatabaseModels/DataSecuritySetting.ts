@@ -25,7 +25,7 @@ import EnableAuditLog from "../../Types/Database/EnableAuditLog";
  * A project's Data Security switches and limits, one row per project,
  * created with sensible defaults the first time Data Security runs: what it
  * scans, how much a scan may read, whether masked samples are kept, and what
- * happens when a Critical issue opens.
+ * a Critical issue starts.
  */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -226,7 +226,7 @@ export default class DataSecuritySetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Open Security Cases",
     description:
-      "Open a security case, grouped by store, when a Critical issue opens.",
+      "Open a security case, grouped by store, when an issue opens as Critical or becomes Critical.",
     defaultValue: true,
     isDefaultValueColumn: true,
   })
@@ -239,7 +239,7 @@ export default class DataSecuritySetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Raise Alerts",
     description:
-      "Raise an alert, which pages whoever is on call, when a Critical issue opens.",
+      "Raise an alert, which pages whoever is on call, when an issue opens as Critical or becomes Critical.",
     defaultValue: false,
     isDefaultValueColumn: true,
   })
@@ -279,7 +279,7 @@ export default class DataSecuritySetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Declare Incidents",
     description:
-      "Declare an incident, which runs your incident process, when a Critical issue opens.",
+      "Declare an incident, which runs your incident process, when an issue opens as Critical or becomes Critical.",
     defaultValue: false,
     isDefaultValueColumn: true,
   })

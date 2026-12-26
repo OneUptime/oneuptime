@@ -286,10 +286,10 @@ Die Einstellungen der Datensicherheit gibt es einmal pro Projekt, im Abschnitt *
 | **Namen und Anschriften finden** | An | Durchsucht Freitext mit einem kleinen Modell im Scanner nach Namen und Anschriften von Personen. Das Modell ist nicht OneUptime AI, und der Text verlässt den Scanner nie. Siehe [Namen und Anschriften in Freitext](/docs/data-security/data-types#namen-und-anschriften-in-freitext). |
 | **Namen und Anschriften in der Telemetrie finden** | Aus | Der stündliche Telemetrie-Scan liest Log-Bodys, Ausnahmenachrichten und KI-Unterhaltungen ebenfalls mit dem Modell, bis zu einer Minute pro Stunde. Nur solange die Einstellung darüber eingeschaltet ist. |
 | **Maskierte Stichproben behalten** | An | Behält bis zu drei maskierte Stichproben bei jedem Fund. Aus behält nur Zählungen. |
-| **Sicherheitsfälle eröffnen** | An | Eröffnet einen Sicherheitsfall, gruppiert nach Datenspeicher, wenn sich ein kritisches Problem öffnet. |
-| **Warnungen auslösen** | Aus | Löst eine Warnung aus, die alarmiert, wer gerade Bereitschaft hat, wenn sich ein kritisches Problem öffnet. |
+| **Sicherheitsfälle eröffnen** | An | Eröffnet einen Sicherheitsfall, gruppiert nach Datenspeicher, wenn sich ein Problem als kritisch öffnet oder kritisch wird. |
+| **Warnungen auslösen** | Aus | Löst eine Warnung aus, die alarmiert, wer gerade Bereitschaft hat, wenn sich ein Problem als kritisch öffnet oder kritisch wird. |
 | **Warnungsschweregrad** | Leer | Der Schweregrad dieser Warnungen. Leer ist der höchste des Projekts. |
-| **Vorfälle melden** | Aus | Meldet einen Vorfall, der Ihren Vorfallsprozess durchläuft, wenn sich ein kritisches Problem öffnet. |
+| **Vorfälle melden** | Aus | Meldet einen Vorfall, der Ihren Vorfallsprozess durchläuft, wenn sich ein Problem als kritisch öffnet oder kritisch wird. |
 | **Vorfallsschweregrad** | Leer | Der Schweregrad dieser Vorfälle. Leer ist der höchste des Projekts. |
 | **Eigentümer benachrichtigen** | An | Schickt den Eigentümern eines Datenspeichers eine E-Mail, wenn sich an ihm ein Problem öffnet. |
 | **Objekte pro Scan** | 2.000 | Höchstzahl der Objekte, die ein Scan eines Buckets liest, von 10 bis 50.000. |

@@ -5,7 +5,7 @@ A Segurança de dados não tem um sistema de acionamento nem uma fila de seguran
 :::cards
 - [Security Operations](#security-operations): Um caso de segurança para cada repositório com um problema Crítico.
 - [Foi uma violação de dados?](#foi-uma-violação-de-dados): Cada exposição Crítica avaliada: por quanto tempo, quem podia lê-la, de quem eram os dados e as leis sobre violações de dados que podem se aplicar.
-- [Alertas e plantão](#alertas-e-plantão): Acione quem estiver de plantão quando um problema Crítico abrir.
+- [Alertas e plantão](#alertas-e-plantão): Acione quem estiver de plantão quando um problema abrir como Crítico ou se tornar Crítico.
 - [Incidentes](#incidentes): Declare um incidente para uma violação que o seu processo de incidentes deve tratar.
 - [Proprietários](#proprietários): Analise um problema, abra um pull request que o corrija, ou pergunte ao Pergunte à IA sobre seus dados e deixe que ele aja, com a sua aprovação.
 - [OneUptime AI](#oneuptime-ai): Explique um problema, abra um pull request que o corrige, ou pergunte sobre os seus dados no Pergunte à IA.
@@ -14,9 +14,10 @@ A Segurança de dados não tem um sistema de acionamento nem uma fila de seguran
 
 ## Como funciona
 
-```mermaid title="O que vem depois de um problema novo"
+```mermaid title="O que vem depois de um problema"
 flowchart TB
     issue["Um problema<br/>abre,<br/>ou abre de novo"] --> critical{"Ele é Crítico?"}
+    worse["Um problema<br/>aberto se torna<br/>Crítico"] --> critical
     critical -->|"Sim"| soc["Um caso de<br/>segurança<br/>sobre o<br/>repositório"]
     critical -->|"Sim, com<br/>alertas ativados"| alert["Um alerta<br/>que aciona<br/>quem estiver<br/>de plantão"]
     critical -->|"Sim, com incidentes<br/>ativados"| incident["Um incidente<br/>que o seu<br/>processo conduz"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Fluxos de<br/>trabalho que<br/>observam<br/>problemas"]
 ```
 
-Cada um deles roda quando uma avaliação abre um problema, ou o abre de novo, e nenhum espera que os outros repositórios do projeto sejam verificados. O que um problema inicia é gravado junto com o problema: se bem nesse momento o banco de dados não responder ou o servidor reiniciar, o OneUptime tenta de novo por quinze minutos. O caso, o alerta, o incidente e o e-mail vêm uma vez a cada vez que o problema abre, e não uma segunda vez porque alguém resolveu ou excluiu um deles nesse meio-tempo. O alerta de um problema que fecha é resolvido da mesma forma. O que cada um fez, e o que não pôde ser feito, é gravado na **Linha do tempo** do problema, e a página do problema tem links para o caso, o alerta e o incidente que ele originou.
+Cada um deles roda quando uma avaliação abre um problema, ou o abre de novo, e nenhum espera que os outros repositórios do projeto sejam verificados. Um problema aberto que se torna Crítico, como o de um bucket público em que uma varredura encontra depois números de cartão, inicia nesse momento o caso, o alerta e o incidente dele. O que um problema inicia é gravado junto com o problema: se bem nesse momento o banco de dados não responder ou o servidor reiniciar, o OneUptime tenta de novo por quinze minutos. O caso, o alerta, o incidente e o e-mail vêm uma vez a cada vez que o problema abre, e não uma segunda vez porque alguém resolveu ou excluiu um deles nesse meio-tempo, nem porque o problema ficou menos grave por um tempo. O alerta de um problema que fecha é resolvido da mesma forma. O que cada um fez, e o que não pôde ser feito, é gravado na **Linha do tempo** do problema, e a página do problema tem links para o caso, o alerta e o incidente que ele originou.
 
 | Configuração | Padrão | O que faz |
 | --- | --- | --- |

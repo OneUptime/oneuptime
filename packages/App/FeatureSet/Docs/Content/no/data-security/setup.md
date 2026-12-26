@@ -286,10 +286,10 @@ Innstillingene for Datasikkerhet er ett sett per prosjekt, i seksjonen **Innstil
 | **Finn navn og gateadresser** | På | Leser fritekst etter personnavn og gateadresser med en liten modell inne i skanneren. Det er ikke OneUptime AI, og teksten forlater aldri skanneren. Se [Navn og gateadresser i fritekst](/docs/data-security/data-types#navn-og-gateadresser-i-fritekst). |
 | **Finn navn og gateadresser i telemetri** | Av | Telemetriskanningen hver time leser også loggtekster, unntaksmeldinger og AI-samtaler med modellen, opptil ett minutt i timen. Bare mens innstillingen over er på. |
 | **Behold maskerte prøver** | På | Beholder opptil tre maskerte prøver med hvert funn. Av beholder bare tellinger. |
-| **Åpne sikkerhetssaker** | På | Åpner en sikkerhetssak, gruppert etter datalager, når et kritisk problem åpnes. |
-| **Opprett varsler** | Av | Oppretter et varsel, som tilkaller den som har vakt, når et kritisk problem åpnes. |
+| **Åpne sikkerhetssaker** | På | Åpner en sikkerhetssak, gruppert etter datalager, når et problem åpnes som kritisk eller blir kritisk. |
+| **Opprett varsler** | Av | Oppretter et varsel, som tilkaller den som har vakt, når et problem åpnes som kritisk eller blir kritisk. |
 | **Varselsalvor** | Tom | Alvorlighetsgraden til disse varslene. Tom betyr prosjektets mest alvorlige. |
-| **Erklær hendelser** | Av | Erklærer en hendelse, som hendelsesprosessen din håndterer, når et kritisk problem åpnes. |
+| **Erklær hendelser** | Av | Erklærer en hendelse, som hendelsesprosessen din håndterer, når et problem åpnes som kritisk eller blir kritisk. |
 | **Hendelsesalvor** | Tom | Alvorlighetsgraden til disse hendelsene. Tom betyr prosjektets mest alvorlige. |
 | **Varsle eiere** | På | Sender e-post til eierne av et datalager når et problem åpnes på det. |
 | **Objekter per skanning** | 2 000 | Det høyeste antallet objekter én skanning av en bucket leser, fra 10 til 50 000. |

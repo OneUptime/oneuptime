@@ -285,7 +285,7 @@ The list holds the findings the check counts: those at least Medium sure that a 
 **Data Security → Settings → Checks** lists every check by group, with what it looks for and the severity a failure gets for each sensitivity. Each check can be tuned for the project, and each change saves at once:
 
 - **Its switch** turns the check off, when it does not fit how you work. Its open and accepted issues are resolved, and say that the check no longer runs.
-- **Its severity** is **By sensitivity** as it ships, or one severity that every failure of the check gets, whatever its store holds.
+- **Its severity** is **By sensitivity** as it ships, or one severity that every failure of the check gets, whatever its store holds. It counts for the check's open issues too, and one that becomes Critical by it starts its case and its alert then (see [Data Security Integrations](/docs/data-security/integrations)).
 
 To silence a check on one store only, accept the risk on that store's issue, or mark the issue as not an issue. For a finding that is wrong rather than a problem that does not matter, mark the finding as not sensitive instead (see [Sensitive Data Types](/docs/data-security/data-types#not-sensitive-and-never-sensitive)).
 

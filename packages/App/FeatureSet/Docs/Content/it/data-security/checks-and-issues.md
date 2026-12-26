@@ -285,7 +285,7 @@ L'elenco contiene i risultati che il controllo conta: quelli almeno mediamente s
 **Sicurezza dei dati → Impostazioni → Controlli** elenca ogni controllo per gruppo, con ciò che cerca e la gravità che riceve un fallimento per ogni sensibilità. Ogni controllo si può regolare per il progetto, e ogni modifica si salva subito:
 
 - **Il suo interruttore** disattiva il controllo, quando non si adatta al tuo modo di lavorare. I suoi problemi aperti e accettati vengono risolti, e indicano che il controllo non viene più eseguito.
-- **La sua gravità** è **Per sensibilità** come impostazione iniziale, oppure un'unica gravità che riceve ogni fallimento del controllo, qualunque cosa contenga il suo archivio.
+- **La sua gravità** è **Per sensibilità** come impostazione iniziale, oppure un'unica gravità che riceve ogni fallimento del controllo, qualunque cosa contenga il suo archivio. Vale anche per i problemi aperti del controllo, e uno che per questo diventa Critico avvia allora il suo caso e il suo avviso (vedi [Integrazioni di Sicurezza dei dati](/docs/data-security/integrations)).
 
 Per silenziare un controllo su un solo archivio, accetta il rischio sul problema di quell'archivio, oppure contrassegna il problema con Non è un problema. Per un risultato sbagliato, anziché un problema che non conta, contrassegna invece il risultato come non sensibile (vedi [Tipi di dati sensibili](/docs/data-security/data-types#non-sensibile-e-mai-sensibile)).
 

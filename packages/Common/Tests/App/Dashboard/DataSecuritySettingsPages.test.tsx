@@ -631,6 +631,16 @@ describe("Checks", () => {
     }
   });
 
+  test("the page says that its changes count for open issues too", async () => {
+    await renderPage("checks", <DataSecurityChecks {...PAGE_PROPS} />);
+
+    expect(
+      await screen.findByTestId(`${DATA_SECURITY_CHECKS_TEST_ID}-open-issues`),
+    ).toHaveTextContent(
+      "Changes here also count for issues that are open. Turning a check off resolves its issues. An issue that becomes Critical opens a security case, an alert or an incident, as your settings say.",
+    );
+  });
+
   test("turning a check off makes its row; turning it back on removes it", async () => {
     await renderPage("checks", <DataSecurityChecks {...PAGE_PROPS} />);
     await screen.findByTestId(DATA_SECURITY_CHECKS_TEST_ID);

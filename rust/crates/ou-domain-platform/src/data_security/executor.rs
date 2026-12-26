@@ -393,7 +393,7 @@ impl DataSecurityExecutor {
         Ok(done(
             through,
             format!(
-                "Store {}: {through} of {} issues that opened have what they start elsewhere",
+                "Store {}: {through} of {} issues that opened or became worse have what they start elsewhere",
                 opened.data_store_id,
                 opened.issue_ids.len()
             ),

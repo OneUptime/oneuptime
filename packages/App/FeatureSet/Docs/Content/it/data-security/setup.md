@@ -286,10 +286,10 @@ Le impostazioni di Sicurezza dei dati sono un unico insieme per progetto, nella 
 | **Individua nomi e indirizzi stradali** | Attivo | Cerca nel testo libero nomi di persone e indirizzi stradali con un piccolo modello all'interno dello scanner. Non è OneUptime AI, e il testo non lascia mai lo scanner. Vedi [Nomi e indirizzi stradali nel testo libero](/docs/data-security/data-types#nomi-e-indirizzi-stradali-nel-testo-libero). |
 | **Individua nomi e indirizzi stradali nella telemetria** | Disattivato | La scansione oraria della telemetria legge con il modello anche i corpi dei log, i messaggi di eccezione e le conversazioni IA, fino a un minuto ogni ora. Solo finché l'impostazione precedente è attiva. |
 | **Conserva campioni mascherati** | Attivo | Conserva fino a tre campioni mascherati con ogni risultato. Se è disattivata, conserva solo i conteggi. |
-| **Apri casi di sicurezza** | Attivo | Apre un caso di sicurezza, raggruppato per archivio, quando si apre un problema Critico. |
-| **Genera avvisi** | Disattivato | Genera un avviso, che chiama chi è di reperibilità, quando si apre un problema Critico. |
+| **Apri casi di sicurezza** | Attivo | Apre un caso di sicurezza, raggruppato per archivio, quando un problema si apre come Critico o lo diventa. |
+| **Genera avvisi** | Disattivato | Genera un avviso, che chiama chi è di reperibilità, quando un problema si apre come Critico o lo diventa. |
 | **Gravità avviso** | Vuoto | La gravità di quegli avvisi. Se è vuota, è la più grave del progetto. |
-| **Dichiara incidenti** | Disattivato | Dichiara un incidente, preso in carico dal tuo processo di gestione degli incidenti, quando si apre un problema Critico. |
+| **Dichiara incidenti** | Disattivato | Dichiara un incidente, preso in carico dal tuo processo di gestione degli incidenti, quando un problema si apre come Critico o lo diventa. |
 | **Gravità incidente** | Vuoto | La gravità di quegli incidenti. Se è vuota, è la più grave del progetto. |
 | **Notifica ai proprietari** | Attivo | Invia un'email ai proprietari di un archivio quando si apre un problema su di esso. |
 | **Oggetti per scansione** | 2.000 | Il numero massimo di oggetti che legge una scansione di un bucket, da 10 a 50.000. |

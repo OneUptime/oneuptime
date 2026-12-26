@@ -285,7 +285,7 @@ Listen indeholder de fund, kontrollen tæller: dem, der er mindst middel sikre, 
 **Datasikkerhed → Indstillinger → Tjek** viser alle kontroller efter gruppe med det, de leder efter, og den alvorlighed, en fejl får for hver følsomhed. Hver kontrol kan tilpasses for projektet, og hver ændring gemmes med det samme:
 
 - **Dens kontakt** slår kontrollen fra, når den ikke passer til den måde, du arbejder på. Dens åbne og accepterede problemer løses og siger, at kontrollen ikke længere kører.
-- **Dens alvorlighed** er **Efter følsomhed** fra start eller én alvorlighed, som hver fejl i kontrollen får, uanset hvad dens datalager indeholder.
+- **Dens alvorlighed** er **Efter følsomhed** fra start eller én alvorlighed, som hver fejl i kontrollen får, uanset hvad dens datalager indeholder. Den gælder også for kontrollens åbne problemer, og et, der bliver kritisk af den, starter sin sag og sin advarsel på det tidspunkt (se [Datasikkerhedsintegrationer](/docs/data-security/integrations)).
 
 For kun at gøre en kontrol tavs på ét datalager accepterer du risikoen på det datalagers problem eller markerer problemet som ikke et problem. For et fund, der er forkert, snarere end et problem, der ikke betyder noget, markerer du i stedet fundet som ikke følsomt (se [Følsomme datatyper](/docs/data-security/data-types#ikke-følsom-og-aldrig-følsom)).
 

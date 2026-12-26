@@ -286,10 +286,10 @@ As configurações da Segurança de dados são um único conjunto por projeto, n
 | **Encontrar nomes e endereços** | Ativado | Lê texto livre em busca de nomes de pessoas e endereços com um pequeno modelo dentro do scanner. Não é o OneUptime AI, e o texto nunca sai do scanner. Veja [Nomes e endereços em texto livre](/docs/data-security/data-types#nomes-e-endereços-em-texto-livre). |
 | **Encontrar nomes e endereços na telemetria** | Desativado | A varredura de telemetria de hora em hora também lê corpos de logs, mensagens de exceção e conversas de IA com o modelo, até um minuto por hora. Só enquanto a configuração acima estiver ativada. |
 | **Manter amostras mascaradas** | Ativado | Guarda até três amostras mascaradas com cada descoberta. Desativada, guarda só contagens. |
-| **Abrir casos de segurança** | Ativado | Abre um caso de segurança, agrupado por repositório, quando um problema Crítico abre. |
-| **Gerar alertas** | Desativado | Gera um alerta, que aciona quem estiver de plantão, quando um problema Crítico abre. |
+| **Abrir casos de segurança** | Ativado | Abre um caso de segurança, agrupado por repositório, quando um problema abre como Crítico ou se torna Crítico. |
+| **Gerar alertas** | Desativado | Gera um alerta, que aciona quem estiver de plantão, quando um problema abre como Crítico ou se torna Crítico. |
 | **Severidade do alerta** | Vazio | A severidade desses alertas. Vazio é a mais grave do projeto. |
-| **Declarar incidentes** | Desativado | Declara um incidente, que o seu processo de incidentes conduz, quando um problema Crítico abre. |
+| **Declarar incidentes** | Desativado | Declara um incidente, que o seu processo de incidentes conduz, quando um problema abre como Crítico ou se torna Crítico. |
 | **Severidade do incidente** | Vazio | A severidade desses incidentes. Vazio é a mais grave do projeto. |
 | **Notificar proprietários** | Ativado | Envia e-mail aos proprietários de um repositório quando um problema abre nele. |
 | **Objetos por varredura** | 2.000 | O máximo de objetos que uma varredura de um bucket lê, de 10 a 50.000. |

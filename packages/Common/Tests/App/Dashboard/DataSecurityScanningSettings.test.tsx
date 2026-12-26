@@ -592,7 +592,7 @@ describe("Data Security > Settings > Scan Settings", () => {
     expect(
       screen.getByTestId("data-security-declare-incidents-row"),
     ).toHaveTextContent(
-      "Declare an incident, which runs your incident process - on-call, status pages and a postmortem - when a Critical issue opens.",
+      "Declare an incident, which runs your incident process - on-call, status pages and a postmortem - when an issue opens as Critical or becomes Critical.",
     );
     expect(screen.queryByTestId("data-security-incident-severity")).toBeNull();
 
