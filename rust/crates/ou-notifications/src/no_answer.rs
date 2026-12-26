@@ -70,7 +70,7 @@ fn certificate_words(refusal: &CertificateRefusal) -> String {
 
 impl WhyNoAnswer {
     /// Why the request that failed with `error` got no answer.
-    pub(crate) fn of(error: &reqwest::Error) -> Self {
+    pub fn of(error: &reqwest::Error) -> Self {
         if error.is_builder() {
             return Self::NotARequest;
         }
