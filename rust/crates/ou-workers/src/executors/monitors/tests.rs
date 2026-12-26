@@ -1098,31 +1098,29 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await?;
     assert!(!try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
 
-    // 4. try_point_auto_import_rule: missing rule, already pointing, monitors still left on old tpl, 0 monitors left -> repointed, cleared template -> None+msg.
-    let (p_miss, msg_miss) =
-        try_point_auto_import_rule(&deps, &root_actor, pid, Uuid::new_v4(), tpl_b).await;
-    assert!(p_miss.is_none() && msg_miss.is_some());
+    // 4. point_auto_import_rule: missing rule, already pointing, 0 monitors left -> repointed, cleared template.
+    let point = |rule, template| point_auto_import_rule(&deps, &root_actor, pid, rule, template);
+    let refused = |reason: &str| RuleMove::Refused(reason.to_string());
     assert_eq!(
-        try_point_auto_import_rule(&deps, &root_actor, pid, rule_id, tpl_a).await,
-        (Some(true), None)
+        point(Uuid::new_v4(), tpl_b).await?,
+        refused("The rule was deleted while its monitors moved, so no rule was pointed at the template.")
     );
+    assert_eq!(point(rule_id, tpl_a).await?, RuleMove::Pointed);
     // Re-point rule_id from tpl_a -> tpl_b when 0 auto-provisioned monitors remain on tpl_a!
-    assert_eq!(
-        try_point_auto_import_rule(&deps, &root_actor, pid, rule_id, tpl_b).await,
-        (Some(true), None)
-    );
+    assert_eq!(point(rule_id, tpl_b).await?, RuleMove::Pointed);
     // Now tpl_a has no monitors, policies, or rules -> delete succeeds!
     assert!(try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
-    // Clear rule's monitorTemplateId -> returns (None, Some(...)).
+    // Clear rule's monitorTemplateId -> the rule is left as it is.
     sqlx::query(
         r#"UPDATE "NetworkDeviceAutoImportRule" SET "monitorTemplateId" = NULL WHERE "_id" = $1"#,
     )
     .bind(rule_id)
     .execute(&pool)
     .await?;
-    let (p_clr, msg_clr) =
-        try_point_auto_import_rule(&deps, &root_actor, pid, rule_id, tpl_b).await;
-    assert!(p_clr.is_none() && msg_clr.is_some());
+    assert_eq!(
+        point(rule_id, tpl_b).await?,
+        refused("The rule's monitor template was cleared while its monitors moved, so it was left as it is.")
+    );
 
     // 5. execute_single_template_change with expired deadline leaves status Running for sweep resume.
     let dl_change = Uuid::new_v4();

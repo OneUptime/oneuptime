@@ -6,6 +6,7 @@ mod criteria_not_judged;
 mod no_probe_can_check;
 mod owner_notices;
 mod probe_status;
+mod rule_move;
 mod template_change_auth;
 mod template_change_requests;
 mod template_sync;
@@ -43,6 +44,7 @@ use ou_jobs::PgJobQueue;
 use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
 };
+use rule_move::{point_auto_import_rule, RuleMove};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -481,8 +483,7 @@ async fn persist_template_change_progress(
             resolved_incidents,
             resolved_alerts,
             is_template_deleted: false,
-            is_auto_import_rule_pointed: None,
-            auto_import_rule_error: None,
+            rule_move: None,
             error_message: None,
             mark_completed: status != "Running",
         },
@@ -541,8 +542,7 @@ impl ClaimedTemplateChange {
                 resolved_incidents: self.resolved_incidents,
                 resolved_alerts: self.resolved_alerts,
                 is_template_deleted: false,
-                is_auto_import_rule_pointed: None,
-                auto_import_rule_error: None,
+                rule_move: None,
                 error_message: Some(error_message),
                 mark_completed: true,
             },
@@ -843,8 +843,7 @@ async fn run_claimed_template_change(
     }
 
     let mut is_template_deleted = false;
-    let mut is_auto_import_rule_pointed: Option<bool> = None;
-    let mut auto_import_rule_error: Option<String> = None;
+    let mut rule_move: Option<RuleMove> = None;
 
     if run.delete_template_when_done && run.kind == "unlink" {
         if let Some(tid) = run.template_id {
@@ -855,10 +854,19 @@ async fn run_claimed_template_change(
 
     if let (Some(rule_id), Some(tid)) = (run.auto_import_rule_id, run.template_id) {
         if run.kind == "link" {
-            let (pointed, err_msg) =
-                try_point_auto_import_rule(deps, &actor, run.project_id, rule_id, tid).await;
-            is_auto_import_rule_pointed = pointed;
-            auto_import_rule_error = err_msg;
+            // Kept first: when the rule cannot be read, the change goes on from here later.
+            persist_template_change_progress(
+                &deps.pool,
+                change_id,
+                "Running",
+                &run.target_ids,
+                &run.lines,
+                run.resolved_incidents,
+                run.resolved_alerts,
+            )
+            .await?;
+            rule_move =
+                Some(point_auto_import_rule(deps, &actor, run.project_id, rule_id, tid).await?);
         }
     }
 
@@ -887,8 +895,7 @@ async fn run_claimed_template_change(
             resolved_incidents: run.resolved_incidents,
             resolved_alerts: run.resolved_alerts,
             is_template_deleted,
-            is_auto_import_rule_pointed,
-            auto_import_rule_error: auto_import_rule_error.as_deref(),
+            rule_move: rule_move.as_ref(),
             error_message: None,
             mark_completed: true,
         },
@@ -1400,107 +1407,20 @@ async fn try_delete_unlinked_template(
         .is_ok_and(|deleted| deleted > 0)
 }
 
-async fn try_point_auto_import_rule(
-    deps: &ExecutorDeps,
-    actor: &TemplateChangeActor,
-    project_id: Uuid,
-    rule_id: Uuid,
-    target_template_id: Uuid,
-) -> (Option<bool>, Option<String>) {
-    let pool = &deps.pool;
-    let current_tpl: Option<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "monitorTemplateId"
-           FROM "NetworkDeviceAutoImportRule"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(rule_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let Some(current_tpl) = current_tpl else {
-        return (
-            None,
-            Some(
-                "The rule was deleted while its monitors moved, so no rule was pointed at the template."
-                    .to_string(),
-            ),
-        );
-    };
-    if current_tpl == Some(target_template_id) {
-        return (Some(true), None);
-    }
-    let Some(old_tpl_id) = current_tpl else {
-        return (
-            None,
-            Some(
-                "The rule's monitor template was cleared while its monitors moved, so it was left as it is."
-                    .to_string(),
-            ),
-        );
-    };
-
-    let left: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Monitor"
-           WHERE "projectId" = $1
-             AND "monitorTemplateId" = $2
-             AND "autoProvisionedNetworkDeviceId" IS NOT NULL
-             AND "networkAlertPolicyId" IS NULL
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(old_tpl_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(1);
-
-    if left > 0 {
-        return (Some(false), None);
-    }
-
-    let Some(rule_table) = find_table("NetworkDeviceAutoImportRule") else {
-        return (
-            Some(false),
-            Some("NetworkDeviceAutoImportRule table missing from schema.".to_string()),
-        );
-    };
-    let mut patch = Map::new();
-    patch.insert(
-        "monitorTemplateId".to_string(),
-        Value::String(target_template_id.to_string()),
-    );
-    match deps
-        .service
-        .update_one_by_id(rule_table, rule_id, patch, None, actor.props())
-        .await
-    {
-        Ok(0) => (
-            Some(false),
-            Some("You do not have permission to update this auto import rule.".to_string()),
-        ),
-        Ok(_) => (Some(true), None),
-        Err(err) => (Some(false), Some(err.to_string())),
-    }
+struct TemplateChangePersistState<'a> {
+    change_id: Uuid,
+    status: &'a str,
+    target_ids: &'a [String],
+    lines: &'a [Value],
+    resolved_incidents: u64,
+    resolved_alerts: u64,
+    is_template_deleted: bool,
+    rule_move: Option<&'a RuleMove>,
+    error_message: Option<&'a str>,
+    mark_completed: bool,
 }
 
-pub(super) struct TemplateChangePersistState<'a> {
-    pub(super) change_id: Uuid,
-    pub(super) status: &'a str,
-    pub(super) target_ids: &'a [String],
-    pub(super) lines: &'a [Value],
-    pub(super) resolved_incidents: u64,
-    pub(super) resolved_alerts: u64,
-    pub(super) is_template_deleted: bool,
-    pub(super) is_auto_import_rule_pointed: Option<bool>,
-    pub(super) auto_import_rule_error: Option<&'a str>,
-    pub(super) error_message: Option<&'a str>,
-    pub(super) mark_completed: bool,
-}
-
-pub(super) async fn persist_template_change_state(
+async fn persist_template_change_state(
     pool: &PgPool,
     state: &TemplateChangePersistState<'_>,
 ) -> Result<(), HandlerError> {
@@ -1512,8 +1432,7 @@ pub(super) async fn persist_template_change_state(
         resolved_incidents,
         resolved_alerts,
         is_template_deleted,
-        is_auto_import_rule_pointed,
-        auto_import_rule_error,
+        rule_move,
         error_message,
         mark_completed,
     } = *state;
@@ -1551,15 +1470,7 @@ pub(super) async fn persist_template_change_state(
         "isTemplateDeleted".to_string(),
         Value::Bool(is_template_deleted),
     );
-    if let Some(pointed) = is_auto_import_rule_pointed {
-        results_obj.insert("isAutoImportRulePointed".to_string(), Value::Bool(pointed));
-    }
-    if let Some(err) = auto_import_rule_error {
-        results_obj.insert(
-            "autoImportRuleError".to_string(),
-            Value::String(err.to_string()),
-        );
-    }
+    results_obj.extend(rule_move.map(RuleMove::as_result));
 
     sqlx::query(
         r#"UPDATE "MonitorTemplateChange"
