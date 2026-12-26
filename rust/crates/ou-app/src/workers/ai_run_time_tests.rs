@@ -1,6 +1,7 @@
 //! How long an investigation may take on the workers' queue (#18239): as long as its own time
 //! limit says, whatever the queue's lock says; and one that is cut off says no longer that it is
-//! alive, so that it is found and tried again.
+//! alive, so that it is found and tried again. When the server shuts down, one that is at work is
+//! handed back, and one that has ended is brought through its last steps (#18003).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,10 +21,14 @@ use ou_domain_platform::security_case_ai_runs::CaseRunServices;
 use ou_domain_security::playbook::run_hooks::EngineOneStepRunStarter;
 use ou_workers::consumers::ai_investigation::RUN_AI_INVESTIGATION_JOB_NAME;
 use ou_workers::queues::QueueName;
-use ou_workers::{ExecutorDeps, JobProcessOutcome, NamedJobRequest, WorkerConfig, WorkerRuntime};
+use ou_workers::{
+    DriverSettings, ExecutorDeps, JobProcessOutcome, NamedJobRequest, WorkerConfig, WorkerError,
+    WorkerRunReport, WorkerRuntime,
+};
 use serde_json::{json, Map};
 use sqlx::PgPool;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::register_live_ai_investigation_consumer;
@@ -48,6 +53,9 @@ struct Model {
     takes: Option<Duration>,
     reads: bool,
     asked: Notify,
+    /// Told that it is asked to sum its report up, where it waits with that until it is let go.
+    asked_to_sum_up: Option<Notify>,
+    let_go: Notify,
 }
 
 impl Model {
@@ -56,6 +64,8 @@ impl Model {
             takes,
             reads,
             asked: Notify::new(),
+            asked_to_sum_up: None,
+            let_go: Notify::new(),
         })
     }
 }
@@ -69,7 +79,13 @@ impl ProjectLlm for Model {
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         let mut tool_calls = None;
         let content = match request.feature.as_str() {
-            AI_INVESTIGATION_TLDR_FEATURE => "The pool is exhausted.",
+            AI_INVESTIGATION_TLDR_FEATURE => {
+                if let Some(asked) = &self.asked_to_sum_up {
+                    asked.notify_one();
+                    self.let_go.notified().await;
+                }
+                "The pool is exhausted."
+            }
             AI_CONFIDENCE_CLASSIFICATION_FEATURE => "NO_CODE_FIX",
             _ => {
                 self.asked.notify_one();
@@ -231,6 +247,16 @@ impl Queued {
         ))
     }
 
+    /// Works its queues as the server does, until `shutdown` begins.
+    fn serve(&self, shutdown: &Arc<Notify>) -> JoinHandle<Result<WorkerRunReport, WorkerError>> {
+        let shutdown = Arc::clone(shutdown);
+        tokio::spawn(
+            Arc::clone(&self.worker).run(DriverSettings::default(), async move {
+                shutdown.notified().await;
+            }),
+        )
+    }
+
     /// The report under the incident.
     async fn report(&self) -> TestResult<String> {
         let report: Option<String> = sqlx::query_scalar(
@@ -250,6 +276,29 @@ impl Queued {
                 .fetch_one(&self.pool)
                 .await?,
         )
+    }
+
+    /// Lets the rules that fix the incident wait for the investigation, as those of a new one do.
+    async fn has_its_rules_wait(&self) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationDecision" (version, "projectId", "incidentId", stage, entries)
+               SELECT 1, "projectId", "_id", 'WaitingForInvestigation', '[]'::jsonb
+                 FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(self.incident)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Where the rules that fix the incident stand.
+    async fn rules(&self) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT stage FROM "AutoRemediationDecision" WHERE "incidentId" = $1"#,
+        )
+        .bind(self.incident)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// As if nothing had been heard of the run for longer than a run may be silent.
@@ -349,5 +398,69 @@ async fn an_investigation_that_is_cut_off_is_found_and_tried_again() -> TestResu
     assert!(!queued.is_heard_of().await?);
     assert_eq!(settle_stale_runs(&queued.pool).await?, 1);
     assert_eq!(queued.status().await?, "Queued");
+    Ok(())
+}
+
+/// The run is completed, and its report is being checked, when the server begins to shut down: no
+/// other server takes it up, so this one posts the report, and asks the rules that waited for it.
+#[tokio::test]
+async fn an_analysis_that_is_done_is_posted_while_the_server_shuts_down() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let model = Arc::new(Model {
+        takes: Some(Duration::ZERO),
+        reads: false,
+        asked: Notify::new(),
+        asked_to_sum_up: Some(Notify::new()),
+        let_go: Notify::new(),
+    });
+    let queued = Queued::new(pool, &model, AIAgentRunLimits::default()).await?;
+    queued.has_its_rules_wait().await?;
+    let shutdown = Arc::new(Notify::new());
+    let server = queued.serve(&shutdown);
+    if let Some(asked) = &model.asked_to_sum_up {
+        asked.notified().await;
+    }
+    assert_eq!(queued.status().await?, "Completed");
+    assert!(queued.report().await.is_err());
+
+    shutdown.notify_one();
+    let mut has_begun = queued.worker.shutdown_begun();
+    has_begun.wait_for(|has_begun| *has_begun).await?;
+    // Long enough for the run to be found over, and not handed back.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(queued.rules().await?, ["WaitingForInvestigation"]);
+    model.let_go.notify_one();
+
+    let worked = server.await??;
+    assert!(worked.unfinished.is_empty(), "{:?}", worked.unfinished);
+    assert_eq!(queued.status().await?, "Completed");
+    assert!(queued.report().await?.contains(FOUND));
+    assert_eq!(queued.rules().await?, ["Evaluated"]);
+    Ok(())
+}
+
+/// One that is still at work then is handed back at once, for another server to begin it anew: the
+/// shutdown does not wait for a model that never answers.
+#[tokio::test]
+async fn a_run_that_is_at_work_is_handed_back_as_the_server_shuts_down() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let model = Model::new(None, false);
+    let queued = Queued::new(pool, &model, AIAgentRunLimits::default()).await?;
+    let shutdown = Arc::new(Notify::new());
+    let server = queued.serve(&shutdown);
+    model.asked.notified().await;
+
+    shutdown.notify_one();
+    let worked = server.await??;
+    assert!(worked.unfinished.is_empty(), "{:?}", worked.unfinished);
+    let (status, handed_back): (String, Option<i32>) =
+        sqlx::query_as(r#"SELECT status, "handedBackCount" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(queued.run)
+            .fetch_one(&queued.pool)
+            .await?;
+    assert_eq!((status.as_str(), handed_back), ("Queued", Some(1)));
+    assert!(queued.report().await.is_err());
     Ok(())
 }
