@@ -75,8 +75,44 @@ fn opt_non_empty_str(body: &Map<String, Value>, key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn opt_datetime(body: &Map<String, Value>, key: &str) -> Option<DateTime<Utc>> {
-    body.get(key).and_then(|v| parse_datetime_value(v).ok())
+/// The time a request names under `key`. One that cannot be read is refused: an answer about
+/// another time than was meant looks like any other.
+fn opt_datetime(
+    body: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<DateTime<Utc>>, AnalyticsApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+        Some(time) => parse_datetime_value(time)
+            .map(Some)
+            .map_err(|_| AnalyticsApiError::BadData(format!("{key} is not a valid date"))),
+    }
+}
+
+/// The times a request names under `keys`: where one is left out, it is refused with `required`.
+fn required_times<const N: usize>(
+    body: &Map<String, Value>,
+    keys: [&str; N],
+    required: &str,
+) -> Result<[DateTime<Utc>; N], AnalyticsApiError> {
+    let mut times = [DateTime::<Utc>::UNIX_EPOCH; N];
+    for (time, key) in times.iter_mut().zip(keys) {
+        *time = opt_datetime(body, key)?
+            .ok_or_else(|| AnalyticsApiError::BadData(required.to_owned()))?;
+    }
+    Ok(times)
+}
+
+/// Refuses a request that names no profile, no trace and no time to read the samples of.
+fn assert_samples_are_named(body: &Map<String, Value>) -> Result<(), AnalyticsApiError> {
+    let is_of = |column: &str| opt_non_empty_str(body, column).is_some();
+    if is_of("profileId") || is_of("traceId") || opt_datetime(body, "startTime")?.is_some() {
+        return Ok(());
+    }
+    Err(AnalyticsApiError::BadData(
+        "Either profileId, startTime, or traceId must be provided".to_owned(),
+    ))
 }
 
 /// A window's start and end, where they are given.
@@ -111,11 +147,11 @@ fn asked_window<'a>(
     project_id: &'a str,
     scope: &TelemetryReadScope,
     body: &Map<String, Value>,
-) -> ProfileWindow<'a> {
+) -> Result<ProfileWindow<'a>, AnalyticsApiError> {
     let named = ["profileId", "traceId"].map(|column| (column, opt_non_empty_str(body, column)));
     let (mut start, mut end) = (
-        opt_datetime(body, "startTime"),
-        opt_datetime(body, "endTime"),
+        opt_datetime(body, "startTime")?,
+        opt_datetime(body, "endTime")?,
     );
     if named.iter().all(|(_, id)| id.is_none()) {
         let last = end.unwrap_or_else(Utc::now);
@@ -137,7 +173,7 @@ fn asked_window<'a>(
             .samples
             .push_text_array_param(&span_ids, ParamOptions::plain());
     }
-    window
+    Ok(window)
 }
 
 /// A window's functions and what all its samples hold.
@@ -193,8 +229,9 @@ pub async fn profiles_flamegraph(
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
+    assert_samples_are_named(&body)?;
     let mut tree = CallTree::<Time>::new();
-    let window = asked_window(&st, &project_id, &scope, &body)
+    let window = asked_window(&st, &project_id, &scope, &body)?
         .read(|stack| {
             tree.add_stack(stack.frames().rev(), |time, ends_here| {
                 time.add(stack.value, ends_here);
@@ -248,7 +285,7 @@ pub(crate) async fn function_list_of(
         .unwrap_or(100)
         .clamp(1, max_limit.max(1)) as usize;
 
-    let window = asked_window(st, project_id, scope, &body);
+    let window = asked_window(st, project_id, scope, &body)?;
     let (functions, window) = ProfileFunctions::read(&window).await?;
     let functions = functions.first(limit, sort);
     Ok(Value::Object(functions_json(&functions, window)))
@@ -273,19 +310,20 @@ pub async fn profiles_service_hot_spots(
     let requested = extract_opt_string_vec(&body, "serviceIds").unwrap_or_default();
     let mut unique_services = Vec::new();
     for s in requested {
-        if !unique_services.contains(&s) {
-            unique_services.push(s);
+        if unique_services.contains(&s) {
+            continue;
         }
-    }
-    if unique_services.len() > MAX_HOT_SPOT_SERVICES {
-        return Err(AnalyticsApiError::BadData(format!(
-            "serviceIds cannot exceed {MAX_HOT_SPOT_SERVICES} services"
-        )));
+        if unique_services.len() == MAX_HOT_SPOT_SERVICES {
+            return Err(AnalyticsApiError::BadData(format!(
+                "serviceIds cannot exceed {MAX_HOT_SPOT_SERVICES} services"
+            )));
+        }
+        unique_services.push(s);
     }
 
     let now = Utc::now();
-    let end = opt_datetime(&body, "endTime").unwrap_or(now);
-    let start = opt_datetime(&body, "startTime").unwrap_or_else(|| end - ChronoDuration::hours(1));
+    let end = opt_datetime(&body, "endTime")?.unwrap_or(now);
+    let start = opt_datetime(&body, "startTime")?.unwrap_or_else(|| end - ChronoDuration::hours(1));
     let reads: Vec<_> = unique_services
         .iter()
         .map(|service_id| {
@@ -335,8 +373,8 @@ pub async fn profiles_service_activity(
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let now = Utc::now();
-    let end = opt_datetime(&body, "endTime").unwrap_or(now);
-    let start = opt_datetime(&body, "startTime").unwrap_or_else(|| end - ChronoDuration::hours(1));
+    let end = opt_datetime(&body, "endTime")?.unwrap_or(now);
+    let start = opt_datetime(&body, "startTime")?.unwrap_or_else(|| end - ChronoDuration::hours(1));
     let profile_types = extract_profile_types(&body);
     let requested = extract_opt_string_vec(&body, "serviceIds");
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
@@ -399,19 +437,16 @@ pub async fn profiles_diff_flamegraph(
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
-    let now = Utc::now();
-    let baseline_end = opt_datetime(&body, "baselineEndTime")
-        .or_else(|| opt_datetime(&body, "endTime"))
-        .unwrap_or_else(|| now - ChronoDuration::hours(1));
-    let baseline_start = opt_datetime(&body, "baselineStartTime")
-        .or_else(|| opt_datetime(&body, "startTime"))
-        .unwrap_or_else(|| baseline_end - ChronoDuration::hours(1));
-    let comparison_end = opt_datetime(&body, "comparisonEndTime")
-        .or_else(|| opt_datetime(&body, "endTime"))
-        .unwrap_or(now);
-    let comparison_start = opt_datetime(&body, "comparisonStartTime")
-        .or_else(|| opt_datetime(&body, "startTime"))
-        .unwrap_or_else(|| comparison_end - ChronoDuration::hours(1));
+    let [baseline_start, baseline_end, comparison_start, comparison_end] = required_times(
+        &body,
+        [
+            "baselineStartTime",
+            "baselineEndTime",
+            "comparisonStartTime",
+            "comparisonEndTime",
+        ],
+        "baselineStartTime, baselineEndTime, comparisonStartTime, and comparisonEndTime are all required",
+    )?;
 
     let services = asked_services(&scope, &body);
     let window =
@@ -490,12 +525,13 @@ pub(crate) async fn function_focus_of(
             "functionName is required".to_owned(),
         ));
     }
+    assert_samples_are_named(&body)?;
 
     let mut callers = CallTree::<Time>::new();
     let mut callees = CallTree::<Time>::new();
     // Its file, its line and its type in the heaviest stack through it.
     let mut found: Option<(String, u32, String)> = None;
-    let (window, totals) = asked_window(st, project_id, scope, &body)
+    let (window, totals) = asked_window(st, project_id, scope, &body)?
         .read_function(&function, |stack| {
             // The call nearest the root: what the function called from there, itself again
             // included, is below it, and each stack is counted once.
@@ -555,15 +591,14 @@ pub async fn profiles_breakdown(
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
-    let now = Utc::now();
-    let end = opt_datetime(&body, "endTime").unwrap_or(now);
-    let start = opt_datetime(&body, "startTime").unwrap_or_else(|| end - ChronoDuration::hours(1));
+    let required = "startTime, endTime, and breakdownBy are all required";
+    let [start, end] = required_times(&body, ["startTime", "endTime"], required)?;
     let breakdown_by = body
         .get("breakdownBy")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("service");
+        .ok_or_else(|| AnalyticsApiError::BadData(required.to_owned()))?;
     let limit = body
         .get("limit")
         .and_then(Value::as_u64)
@@ -678,19 +713,16 @@ pub async fn profiles_function_comparison(
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
-    let now = Utc::now();
-    let before_end = opt_datetime(&body, "beforeEndTime")
-        .or_else(|| opt_datetime(&body, "baselineEndTime"))
-        .unwrap_or_else(|| now - ChronoDuration::hours(1));
-    let before_start = opt_datetime(&body, "beforeStartTime")
-        .or_else(|| opt_datetime(&body, "baselineStartTime"))
-        .unwrap_or_else(|| before_end - ChronoDuration::hours(1));
-    let after_end = opt_datetime(&body, "afterEndTime")
-        .or_else(|| opt_datetime(&body, "comparisonEndTime"))
-        .unwrap_or(now);
-    let after_start = opt_datetime(&body, "afterStartTime")
-        .or_else(|| opt_datetime(&body, "comparisonStartTime"))
-        .unwrap_or_else(|| after_end - ChronoDuration::hours(1));
+    let [before_start, before_end, after_start, after_end] = required_times(
+        &body,
+        [
+            "beforeStartTime",
+            "beforeEndTime",
+            "afterStartTime",
+            "afterEndTime",
+        ],
+        "beforeStartTime, beforeEndTime, afterStartTime and afterEndTime are all required",
+    )?;
 
     let limit = body
         .get("limit")
@@ -779,8 +811,8 @@ pub(crate) async fn profile_types_of(
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let now = Utc::now();
-    let end = opt_datetime(&body, "endTime").unwrap_or(now);
-    let start = opt_datetime(&body, "startTime").unwrap_or_else(|| end - ChronoDuration::hours(1));
+    let end = opt_datetime(&body, "endTime")?.unwrap_or(now);
+    let start = opt_datetime(&body, "startTime")?.unwrap_or_else(|| end - ChronoDuration::hours(1));
     let requested = extract_opt_string_vec(&body, "serviceIds");
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
@@ -1196,8 +1228,8 @@ pub async fn profiles_trace_presence(
 
     let service_filter = scope.to_service_filter(None, None);
     let span_ids = extract_opt_string_vec(&body, "spanIds").unwrap_or_default();
-    let start = opt_datetime(&body, "startTime");
-    let end = opt_datetime(&body, "endTime");
+    let start = opt_datetime(&body, "startTime")?;
+    let end = opt_datetime(&body, "endTime")?;
 
     // Node's primary contract takes singular `traceId` -> `{ sampleCount: number }`.
     let trace_id = opt_non_empty_str(&body, "traceId");

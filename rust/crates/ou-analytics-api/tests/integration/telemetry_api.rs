@@ -332,10 +332,18 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
             "/telemetry/profiles/function-focus",
             json!({"functionName": "handleRequest", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
-        ("/telemetry/profiles/breakdown", window.clone()),
+        (
+            "/telemetry/profiles/breakdown",
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "breakdownBy": "service"}),
+        ),
         (
             "/telemetry/profiles/function-comparison",
-            json!({"functionName": "handleRequest", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({
+                "beforeStartTime": "2026-05-01T08:00:00Z",
+                "beforeEndTime": "2026-05-01T09:00:00Z",
+                "afterStartTime": "2026-05-01T10:00:00Z",
+                "afterEndTime": "2026-05-01T11:00:00Z"
+            }),
         ),
         ("/telemetry/profiles/profile-types", window.clone()),
         ("/telemetry/profiles/monitor-preview", window.clone()),
@@ -3704,15 +3712,15 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/profiles/breakdown",
-            json!({ "startTime": start, "endTime": end, "groupBy": "service" }),
+            json!({ "startTime": start, "endTime": end, "breakdownBy": "service" }),
         ),
         (
             "/telemetry/profiles/function-comparison",
             json!({
-                "baselineStartTime": start,
-                "baselineEndTime": end,
-                "comparisonStartTime": start,
-                "comparisonEndTime": end
+                "beforeStartTime": start,
+                "beforeEndTime": end,
+                "afterStartTime": start,
+                "afterEndTime": end
             }),
         ),
         (
@@ -3891,7 +3899,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         assert_eq!(st, StatusCode::OK, "pa people filter={flt}: {b}");
     }
 
-    // Profiles: breakdownBy=profileType, diff-flamegraph without baselineEndTime,
+    // Profiles: breakdownBy=profileType, diff-flamegraph of one type,
     // function-comparison with new & gone functions, service-hot-spots with empty functions
     mock.set_responder(|req| {
         if let Some(answer) = profile_window(req, &["fn_a@a.rs:1"], 80) {
@@ -3915,7 +3923,13 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/profiles/diff-flamegraph",
-            json!({ "endTime": end, "profileType": "cpu" }),
+            json!({
+                "baselineStartTime": start,
+                "baselineEndTime": end,
+                "comparisonStartTime": start,
+                "comparisonEndTime": end,
+                "profileType": "cpu"
+            }),
         ),
         (
             "/telemetry/profiles/service-hot-spots",
