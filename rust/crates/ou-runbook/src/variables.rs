@@ -11,6 +11,7 @@ use crate::kubectl_policy::js_trim;
 use crate::ssh_step::SshHostKey;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
+use ou_config::placeholders::placeholders;
 use ou_config::{TextRoom, MAX_FILLED_MB};
 use ou_http_kit::encode_uri_component;
 use ou_http_kit::tls::is_certificate_pem;
@@ -376,69 +377,11 @@ pub fn read_runbook_variable_reference(inner: &str) -> Option<RunbookVariableRef
     })
 }
 
-fn is_line_terminator(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PlaceholderSpan<'a> {
-    start: usize,
-    end: usize,
-    inner: &'a str,
-}
-
-/// Linear-time scanner matching `/{{(.*?)}}/g` on single lines (Node's `findTemplatePlaceholders`).
-fn find_template_placeholders(text: &str, limit: usize) -> Vec<PlaceholderSpan<'_>> {
-    if limit == 0 || !text.contains("{{") {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-
-    while i + 1 < len && found.len() < limit {
-        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
-            let content_start = i + 2;
-            let mut j = content_start;
-            let mut closed_at = None;
-            while j < len {
-                let Some(ch) = text[j..].chars().next() else {
-                    break;
-                };
-                if is_line_terminator(ch) {
-                    break;
-                }
-                if bytes[j] == b'}' && j + 1 < len && bytes[j + 1] == b'}' {
-                    closed_at = Some(j);
-                    break;
-                }
-                j += ch.len_utf8();
-            }
-            if let Some(close_start) = closed_at {
-                found.push(PlaceholderSpan {
-                    start: i,
-                    end: close_start + 2,
-                    inner: &text[content_start..close_start],
-                });
-                i = close_start + 2;
-                continue;
-            }
-            // No closing `}}` on this line: skip past the opening `{{` and continue.
-            i = j;
-            continue;
-        }
-        let step = text[i..].chars().next().map_or(1, char::len_utf8);
-        i += step;
-    }
-    found
-}
-
 /// Finds all unique runbook variable references in `text` in order of first appearance.
 pub fn find_runbook_variable_references(text: &str) -> Vec<RunbookVariableReference> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for span in find_template_placeholders(text, usize::MAX) {
+    for span in placeholders(text) {
         if let Some(reference) = read_runbook_variable_reference(span.inner) {
             if seen.insert(reference.key()) {
                 out.push(reference);
@@ -468,15 +411,11 @@ pub fn parse_single_runbook_variable_reference(text: &str) -> Option<RunbookVari
     if trimmed.is_empty() {
         return None;
     }
-    let spans = find_template_placeholders(trimmed, 2);
-    if spans.len() != 1 {
+    let only = placeholders(trimmed).next()?;
+    if only.text != trimmed {
         return None;
     }
-    let span = spans[0];
-    if span.start != 0 || span.end != trimmed.len() {
-        return None;
-    }
-    read_runbook_variable_reference(span.inner)
+    read_runbook_variable_reference(only.inner)
 }
 
 /// Replaces recognized runbook variable references in one pass (values containing `{{...}}` are
@@ -488,13 +427,9 @@ where
     if !text.contains("{{") {
         return text.to_string();
     }
-    let spans = find_template_placeholders(text, usize::MAX);
-    if spans.is_empty() {
-        return text.to_string();
-    }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    for span in spans {
+    for span in placeholders(text) {
         out.push_str(&text[cursor..span.start]);
         if let Some(reference) = read_runbook_variable_reference(span.inner) {
             if let Some(val) = get_value(&reference) {
@@ -836,7 +771,7 @@ impl RunbookVariableResolution {
         let room = TextRoom::of_megabytes(MAX_FILLED_MB);
         let mut named = texts
             .iter()
-            .flat_map(|text| find_template_placeholders(text, usize::MAX))
+            .flat_map(|text| placeholders(text))
             .filter_map(|placeholder| read_runbook_variable_reference(placeholder.inner))
             .filter_map(|reference| self.variables.get(&reference.key()));
         let too_long = named.find_map(|variable| room.take(variable.value.len()).err())?;
