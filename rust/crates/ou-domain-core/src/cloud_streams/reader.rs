@@ -43,6 +43,7 @@ use super::event_hubs::{
     EventHubsRead, EventHubsStream, KafkaConnector,
 };
 use super::stream_summary::{note_delivery, note_read, note_refusal, note_standing};
+use crate::cloud_reads::streamed::OwnReads;
 use crate::cloud_savings::cloud::ConnectionSettings;
 use crate::cloud_savings::clouds::Clouds;
 use async_trait::async_trait;
@@ -861,6 +862,7 @@ async fn try_read_azure(
         .map_err(store_failure)?
         .unwrap_or_default();
     let pull_state: Option<Value> = row.try_get("pullState").map_err(store_failure)?;
+    let summary: Option<Value> = row.try_get("streamSummary").map_err(store_failure)?;
     let delivery = Delivery {
         deps,
         project_id,
@@ -872,6 +874,7 @@ async fn try_read_azure(
                 .await
                 .map_err(store_failure)?,
             definitions: read_definitions(pull_state.as_ref()),
+            own_reads: OwnReads::of(summary.as_ref()),
         },
         sightings: Mutex::new(Vec::new()),
         lost: Mutex::new(BTreeMap::new()),
@@ -915,7 +918,6 @@ async fn try_read_azure(
             .await
             .map_err(store_failure)?;
     }
-    let summary: Option<Value> = row.try_get("streamSummary").map_err(store_failure)?;
     let before: CloudStreamSummary = summary
         .and_then(|summary| serde_json::from_value(summary).ok())
         .unwrap_or_default();
@@ -1312,6 +1314,7 @@ mod tests {
                 connection_id: conn_az.to_string(),
                 resources: r1,
                 definitions: defs,
+                own_reads: OwnReads::default(),
             },
             sightings: Mutex::new(Vec::new()),
             lost: Mutex::new(BTreeMap::new()),

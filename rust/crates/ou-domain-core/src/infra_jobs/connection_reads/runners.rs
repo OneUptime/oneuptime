@@ -258,10 +258,10 @@ pub(super) async fn run_aws_read(
     // What a stream delivered lately is the stream's to write (`CloudStreamedMetrics`): the
     // read leaves out the datapoints an AWS metric stream or Azure connection's event hubs write
     // in its place, and keeps them for the resources' readings below.
-    let streamed_keys = if streams {
-        streamed_metric_keys(stream_summary.as_ref(), now)
+    let streamed = if streams {
+        StreamedMetrics::of(stream_summary.as_ref(), now)
     } else {
-        HashSet::new()
+        StreamedMetrics::default()
     };
     let mut points_left_to_streams: usize = 0;
     // A queue or topic a collector delivered lately is the collector's (`CloudCollectorQueues`):
@@ -274,7 +274,7 @@ pub(super) async fn run_aws_read(
     }
     let mut points_left_to_collectors: usize = 0;
     for payload in &read.payloads {
-        let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys, &aws_coverage);
+        let (to_write, left_out) = without_streamed_metrics(payload, &streamed, &aws_coverage);
         points_left_to_streams += left_out;
         let Some(to_write) = to_write else {
             continue;
