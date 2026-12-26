@@ -1,5 +1,6 @@
-//! Data Security's buttons as Ask AI presses them: what the card of each change says, what is
-//! refused before anybody is asked, and what is done once somebody approved it.
+//! Data Security as Ask AI reads it ([`reads`]), and its buttons as Ask AI presses them: what the
+//! card of each change says, what is refused before anybody is asked, and what is done once
+//! somebody approved it.
 
 use crate::common::TestResult;
 use crate::support::Platform;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod findings_and_issues;
+mod reads;
 mod rules_and_proposals;
 mod stores;
 

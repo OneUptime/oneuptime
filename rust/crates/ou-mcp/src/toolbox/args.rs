@@ -1,6 +1,8 @@
 //! A tool's arguments as Node's `ToolArgs` reads them: an agent writes them, so each is checked,
 //! given its default and held to its bounds (`Common/Server/Utils/AI/Toolbox/ToolTypes.ts`).
 
+use std::ops::Deref;
+
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_sandbox::js::date as js_date;
 use ou_sandbox::js::value::string_to_number;
@@ -44,6 +46,15 @@ pub(crate) struct Args<'a> {
     values: &'a Map<String, Value>,
     /// When the tool is called: what "now" is for it.
     now: DateTime<Utc>,
+}
+
+/// The arguments themselves, for what is asked of any tool alike.
+impl Deref for Args<'_> {
+    type Target = Map<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        self.values
+    }
 }
 
 impl<'a> Args<'a> {

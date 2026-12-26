@@ -351,20 +351,16 @@ static HOLDINGS: &[Holding] = &[
         &[],
     ),
     rows_of(&["query_ai_insights"], &[Reads::Table("AIInsight")], &[]),
-    rows_of(
-        &["query_data_stores"],
-        &[Reads::Table("DataStore")],
-        &[Records::List("rows", "DataStore")],
-    ),
+    rows_of(&["query_data_stores"], &[Reads::Table("DataStore")], &[]),
     rows_of(
         &["query_data_security_issues"],
         &[Reads::Table("DataSecurityIssue")],
-        &[Records::List("rows", "DataSecurityIssue")],
+        &[],
     ),
     rows_of(
         &["query_data_store_access"],
         &[Reads::Table("DataStoreAccess")],
-        &[Records::List("rows", "DataStoreAccess")],
+        &[],
     ),
     rows_of(
         &["query_data_security_proposals"],
@@ -472,12 +468,12 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_security_cases"],
         &[Reads::Table("SecurityCase")],
-        &[Records::List("rows", "SecurityCase")],
+        &[],
     ),
     rows_of(
         &["query_security_playbooks"],
         &[Reads::Table("SecurityPlaybook")],
-        &[Records::List("rows", "SecurityPlaybook")],
+        &[],
     ),
     shared_telemetry(
         &["recent_changes"],

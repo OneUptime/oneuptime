@@ -18,6 +18,8 @@ use crate::common::{self, send, send_json, TestResult};
 use async_trait::async_trait;
 use axum::http::{header, Method, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ou_ai::shared_tool_reads::{install_shared_tool_reader, SharedRead, SharedToolReader};
+use ou_ai::ToolExecutionOutcome;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::server_products::{ProductKey, ServerProductOffReason};
@@ -50,6 +52,26 @@ struct RecordingAuditEmitter {
 impl AuditEmitter for RecordingAuditEmitter {
     async fn emit_audit(&self, event: AuditEvent) {
         self.events.lock().push(event);
+    }
+}
+
+/// The reads of security cases, which the server's app installs: here for one person alone.
+#[derive(Debug)]
+struct ReadsFor(String);
+
+#[async_trait]
+impl SharedToolReader for ReadsFor {
+    async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
+        if read.props.user_id.as_ref() != Some(&self.0) {
+            return Err("Read as somebody else.".to_string());
+        }
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: "Security cases (open) - 2 found".to_string(),
+            row_count: Some(2),
+            error_message: None,
+            details: None,
+        })
     }
 }
 
@@ -449,6 +471,7 @@ async fn p1_16397_ai_triage_evidence_and_response_contracts_and_label_rbac() -> 
     let uid_str = user_id.to_string();
     let other_uid_str = other_user.to_string();
     let owner_hdrs = common::member_headers(&uid_str, &pid_str, "ProjectOwner");
+    install_shared_tool_reader(Arc::new(ReadsFor(uid_str.clone())));
     let label_b_hdrs = label_scoped_headers(
         &other_uid_str,
         &pid_str,
@@ -530,7 +553,8 @@ async fn p1_16397_ai_triage_evidence_and_response_contracts_and_label_rbac() -> 
     let rerun_json = rerun_ok.json()?;
     assert_eq!(rerun_json["citationId"], "C1");
     assert_eq!(rerun_json["toolName"], "query_security_cases");
-    assert!(rerun_json["text"].as_str().is_some());
+    assert_eq!(rerun_json["text"], "Security cases (open) - 2 found");
+    assert_eq!(rerun_json["rowCount"], 2);
     assert!(rerun_json["executedAt"].as_str().is_some());
 
     // 3. POST /ai-response returns full SecurityCaseAiResponseView shape
