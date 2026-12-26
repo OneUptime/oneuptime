@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Il caso dice cosa<br/>è stato bloccato, dove<br/>e con che rapidità"]
 ```
 
-Un criterio agisce su un rilevamento appena viene registrato sul suo caso, pochi secondi dopo che la regola scatta. Il suo blocco va nella tua [Blocklist](/docs/telemetry/security-cases#blocklist) come fa il passaggio di playbook **Blocca l'indirizzo**, con il nome del criterio come autore: le destinazioni che applicano la tua Blocklist lo mantengono, compare nella cronologia del caso e nel log di audit, e scade da solo. Non richiede l'approvazione di nessuno: chi ha attivato il criterio ne ha approvato i blocchi.
+Un criterio agisce su un rilevamento appena viene registrato sul suo caso, pochi secondi dopo che la regola scatta. Il suo blocco va nella tua [Blocklist](/docs/telemetry/security-cases#blocklist) come fa il passaggio di playbook **Blocca l'indirizzo**, con il nome del criterio come autore: le destinazioni che applicano la tua Blocklist lo mantengono, compare nella cronologia del caso e nel log di audit, e scade da solo. Non richiede l'approvazione di nessuno: chi ha attivato il criterio ne ha approvato i blocchi. Una decisione che non si può prendere in quel momento, perché il database non risponde o il server si riavvia, viene ritentata per circa 40 minuti. Se ancora non si può prendere, il caso lo dice, e sull'indirizzo decide una persona.
 
 ## Prima di iniziare
 
@@ -100,7 +100,7 @@ Un criterio tuo parte disattivato, fa una settimana di periodo di prova come uno
 ## Risoluzione dei problemi
 
 :::details Un criterio è attivo, ma non ha bloccato un indirizzo
-Guarda la cronologia del caso: un criterio che ha lasciato stare un indirizzo dice perché, per esempio perché un utente con accesso effettuato lo aveva usato. Controlla che una destinazione applichi la tua Blocklist, e che le regole del criterio mostrino **Tempo reale** sulla sua scheda.
+Guarda la cronologia del caso: un criterio che ha lasciato stare un indirizzo dice perché, per esempio perché un utente con accesso effettuato lo aveva usato. Controlla che una destinazione applichi la tua Blocklist, e che le regole del criterio mostrino **Tempo reale** sulla sua scheda. Se la cronologia dice che OneUptime non è riuscito a leggere ciò che serve alla decisione, blocca tu l'indirizzo dal caso.
 :::
 
 :::details La pagina dice che i blocchi automatici dell'ora sono esauriti

@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Le dossier dit ce qui<br/>a été bloqué, où,<br/>et à quelle vitesse"]
 ```
 
-Une politique agit sur une détection dès qu'elle est enregistrée sur son dossier, quelques secondes après le déclenchement de la règle. Son blocage va sur votre [liste de blocage](/docs/telemetry/security-cases#liste-de-blocage) comme le fait l'étape de playbook **Bloquer l'adresse**, avec le nom de la politique comme auteur : les destinations qui appliquent votre liste de blocage le tiennent, il apparaît dans la chronologie du dossier et dans le journal d'audit, et il expire de lui-même. Il ne demande l'approbation de personne : la personne qui a activé la politique a approuvé ses blocages.
+Une politique agit sur une détection dès qu'elle est enregistrée sur son dossier, quelques secondes après le déclenchement de la règle. Son blocage va sur votre [liste de blocage](/docs/telemetry/security-cases#liste-de-blocage) comme le fait l'étape de playbook **Bloquer l'adresse**, avec le nom de la politique comme auteur : les destinations qui appliquent votre liste de blocage le tiennent, il apparaît dans la chronologie du dossier et dans le journal d'audit, et il expire de lui-même. Il ne demande l'approbation de personne : la personne qui a activé la politique a approuvé ses blocages. Une décision qui ne peut pas être prise à ce moment-là, parce que la base de données ne répond pas ou que le serveur redémarre, est retentée pendant environ 40 minutes. Si elle ne peut toujours pas être prise, le dossier le dit, et une personne décide du sort de l'adresse.
 
 ## Avant de commencer
 
@@ -100,7 +100,7 @@ Une politique à vous démarre désactivée, passe une semaine en période d'ess
 ## Dépannage
 
 :::details Une politique est activée, mais elle n'a pas bloqué une adresse
-Regardez la chronologie du dossier : une politique qui a épargné une adresse dit pourquoi, par exemple parce qu'un utilisateur connecté l'a utilisée. Vérifiez qu'une destination applique votre liste de blocage, et que les règles de la politique indiquent **Temps réel** sur sa carte.
+Regardez la chronologie du dossier : une politique qui a épargné une adresse dit pourquoi, par exemple parce qu'un utilisateur connecté l'a utilisée. Vérifiez qu'une destination applique votre liste de blocage, et que les règles de la politique indiquent **Temps réel** sur sa carte. Si la chronologie dit que OneUptime n'a pas pu lire ce dont la décision a besoin, bloquez vous-même l'adresse depuis le dossier.
 :::
 
 :::details La page dit que les blocages automatiques de l'heure sont épuisés

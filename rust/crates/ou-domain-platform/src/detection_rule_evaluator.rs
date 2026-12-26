@@ -53,7 +53,6 @@ use crate::security_project_turns::{give_turns, Turn};
 use crate::sigma_clickhouse::{compile, field_expression};
 use crate::sigma_correlations::Correlation;
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use ou_ai::ProjectLlm;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Statement};
 use ou_security::sigma::rule_set::describe_timespan;
@@ -630,7 +629,6 @@ impl RuleDefinition {
 pub(super) struct RunContext<'a> {
     pub(super) deps: &'a ExecutorDeps,
     pub(super) clickhouse: &'a ClickHouseClient,
-    pub(super) project_llm: Option<&'a dyn ProjectLlm>,
     pub(super) encryption_secret: String,
     pub(super) deadline: Instant,
     /// When its job has to come to an end.
@@ -743,7 +741,6 @@ pub async fn evaluate_rule_for_setup_test(
     let context = RunContext {
         deps,
         clickhouse,
-        project_llm: None,
         encryption_secret: deps.service.encryption_secret().to_string(),
         deadline,
         ends_at: deadline,
@@ -792,25 +789,10 @@ pub async fn evaluate_rule_for_setup_test(
 ///
 /// # Errors
 ///
-/// When the projects with due rules cannot be read, or ClickHouse is not reachable.
-pub async fn evaluate_due_detection_rules(
-    deps: &ExecutorDeps,
-    now: DateTime<Utc>,
-    budget: StdDuration,
-) -> Result<DetectionEvalSummary, String> {
-    evaluate_due_detection_rules_with_ai(deps, None, now, budget).await
-}
-
-/// Evaluates the due scheduled rules of every project, using `project_llm` to gate automatic
-/// OneUptime AI triage on newly opened cases.
-///
-/// # Errors
-///
 /// When the projects with due rules cannot be read, or how far what arrived is stored, or
 /// ClickHouse is not reachable.
-pub async fn evaluate_due_detection_rules_with_ai(
+pub async fn evaluate_due_detection_rules(
     deps: &ExecutorDeps,
-    project_llm: Option<&dyn ProjectLlm>,
     now: DateTime<Utc>,
     budget: StdDuration,
 ) -> Result<DetectionEvalSummary, String> {
@@ -847,7 +829,6 @@ pub async fn evaluate_due_detection_rules_with_ai(
                 let context = RunContext {
                     deps,
                     clickhouse,
-                    project_llm,
                     encryption_secret: deps.service.encryption_secret().to_string(),
                     deadline: until.into_std(),
                     ends_at: (started + budget).into_std(),

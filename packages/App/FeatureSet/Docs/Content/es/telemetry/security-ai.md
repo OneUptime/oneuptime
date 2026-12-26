@@ -94,6 +94,8 @@ Abre **Productos → Eventos de seguridad → IA → Ajustes** y activa **Clasif
 
 Los proyectos nuevos empiezan con la opción activada; un proyecto creado antes la mantiene desactivada hasta que alguien la activa. Un caso abierto a mano, y el caso del ataque de prueba de **Enviar un ataque de prueba**, se clasifican cuando alguien hace clic en **Clasificar con IA**.
 
+Una clasificación que no puede empezar al abrirse el caso, porque la base de datos no responde o el servidor se reinicia, empieza en unos 40 minutos como máximo. Si aun así no puede, la **Cronología** del caso lo dice, y **Clasificar con IA** la inicia.
+
 ## Gestionar un caso de principio a fin
 
 En la misma página, activa **Gestionar los casos de principio a fin**: así OneUptime AI se hace cargo de cada caso que su clasificación lee como Probablemente malicioso y lo gestiona, dentro de lo que permitas en **Qué puede hacer OneUptime AI en un caso**. Los proyectos nuevos empiezan con la opción activada; un proyecto creado antes la mantiene desactivada hasta que alguien la activa. Propietario del proyecto y Administrador del proyecto pueden cambiarla.
@@ -183,6 +185,8 @@ OneUptime AI nunca se retira en silencio. Deriva el caso a personas, y dice por 
 - no puede determinar qué hacer a continuación, o todo lo que queda en el caso le toca hacerlo a una persona.
 
 Las personas del caso se enteran enseguida o, cuando nadie está en él, las personas a las que se avisa de los casos de su prioridad: **OneUptime AI derivó un caso de seguridad a personas**, en **Ajustes de usuario → Ajustes de notificaciones**. Una regla de notificación del espacio de trabajo para casos de seguridad lo publica en su canal de Slack o Microsoft Teams en **Casos derivados a personas por OneUptime AI**. **Tomar el control** pasa el caso sin avisar a nadie, ya que la persona que lo pulsó se queda con él.
+
+Si OneUptime AI no puede hacerse cargo de un caso después de su clasificación, porque la base de datos no responde durante mucho tiempo, la **Cronología** del caso también lo dice: revisa tú el caso, o inícialo con **Responder con IA**.
 
 **Responder con IA** pide a OneUptime AI que vuelva a gestionar el caso, desde donde está.
 

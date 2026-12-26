@@ -9,6 +9,7 @@
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -25,6 +26,7 @@ use ou_domain_platform::security_automatic_response::recorder::{
 };
 use ou_domain_platform::security_case_ingest::{record_detections, SecurityDetectionSignal};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::testing::refused_writes::{refuse_inserts, PASSES};
 use ou_domain_security::playbook::engine::RUN_PLAYBOOK_JOB;
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -411,8 +413,18 @@ impl World {
             .collect())
     }
 
-    /// Runs `job` with `payload` as the server's registry resolves it.
+    /// Runs `job` with `payload` as the server's registry resolves it, as its only try.
     async fn run(&self, job: &str, payload: Value) -> Result<JobExecutionResult, HandlerError> {
+        self.run_as(job, payload, (1, 1)).await
+    }
+
+    /// Runs `job` with `payload` as the try `attempt` of `attempts`.
+    async fn run_as(
+        &self,
+        job: &str,
+        payload: Value,
+        (attempt, attempts): (i32, i32),
+    ) -> Result<JobExecutionResult, HandlerError> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
         ou_domain_platform::register_executors(&mut registry, &self.deps);
@@ -420,7 +432,8 @@ impl World {
         let spec = find_job_spec(job, false)
             .ok_or_else(|| HandlerError::Failed(format!("{job} is in the catalog")))?;
         assert!(registry.runs(spec), "{job} runs on the server");
-        let ctx = WorkerJobContext::new(job, spec.queue, payload, JobDeadline::none());
+        let ctx = WorkerJobContext::new(job, spec.queue, payload, JobDeadline::none())
+            .with_attempt(attempt, attempts);
         registry.resolve(spec).execute(spec, &ctx).await
     }
 
@@ -431,6 +444,19 @@ impl World {
         detection: Uuid,
         address: &str,
     ) -> TestResult<JobExecutionResult> {
+        Ok(self
+            .try_to_decide(policy, detection, address, (1, 1))
+            .await?)
+    }
+
+    /// [`Self::decide`] as the try `attempt` of `attempts`.
+    async fn try_to_decide(
+        &self,
+        policy: Uuid,
+        detection: Uuid,
+        address: &str,
+        attempt_of: (i32, i32),
+    ) -> Result<JobExecutionResult, HandlerError> {
         let job = DecideJob {
             project_id: self.project,
             policy_id: policy,
@@ -438,12 +464,17 @@ impl World {
             security_detection_id: detection,
             address: address.to_string(),
         };
-        Ok(self
-            .run(
-                DECIDE_JOB,
-                json!({ "jobName": DECIDE_JOB, "data": job.to_json() }),
-            )
-            .await?)
+        let payload = json!({ "jobName": DECIDE_JOB, "data": job.to_json() });
+        self.run_as(DECIDE_JOB, payload, attempt_of).await
+    }
+
+    /// Gives the table `from` the name `to`: what reads it fails until it has its own again.
+    async fn rename(&self, from: &str, to: &str) -> TestResult {
+        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// What `policy` recorded, the oldest first.
@@ -1098,6 +1129,132 @@ async fn a_recorded_detection_is_screened_and_its_decision_queued() -> TestResul
             .fetch_one(&w.pool)
             .await?;
     assert_eq!(detection, job.security_case_id);
+    Ok(())
+}
+
+/// A decision that waits for another one of its project, or that cannot read or write what it
+/// needs, is made by a later try: one block and one record of it, however many tries it takes.
+#[tokio::test]
+async fn a_decision_that_cannot_be_made_now_is_made_by_a_later_try_once() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "On").await?;
+    let detection = w
+        .detection(ATTACKER, &["T1110"], kept_from(ATTACKER))
+        .await?;
+
+    // Another decision of the project is being made.
+    let locks = Semaphore::from_backend(None);
+    let lock = LockRequest::new("SecurityAutomaticResponse", w.project.to_string());
+    let held = locks.lock(lock).await?;
+    let waits = w.try_to_decide(policy, detection, ATTACKER, (1, 10)).await;
+    assert!(
+        matches!(waits, Err(HandlerError::NotItsTurn { .. })),
+        "{waits:?}"
+    );
+    locks.release(&held).await?;
+
+    // The blocklist cannot be read.
+    w.rename("SecurityBlock", "Away").await?;
+    let failed = w.try_to_decide(policy, detection, ATTACKER, (1, 10)).await;
+    assert!(matches!(failed, Err(HandlerError::Failed(_))), "{failed:?}");
+    w.rename("Away", "SecurityBlock").await?;
+
+    // The database takes neither the block's run nor, at the next try, its record.
+    for table in ["SecurityPlaybookRun", "SecurityAutomaticResponseAction"] {
+        refuse_inserts(&w.pool, table, "", 1, PASSES).await?;
+        let failed = w.try_to_decide(policy, detection, ATTACKER, (2, 10)).await;
+        assert!(
+            matches!(failed, Err(HandlerError::Failed(_))),
+            "{table}: {failed:?}"
+        );
+    }
+    assert!(w.actions(policy).await?.is_empty());
+    assert!(w.runs().await?.is_empty(), "a block without its record");
+    assert!(w.lines().await?.is_empty());
+
+    for attempt in [3, 4] {
+        w.try_to_decide(policy, detection, ATTACKER, (attempt, 10))
+            .await?;
+    }
+    let actions = w.actions(policy).await?;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].outcome, "Blocked");
+    let runs = w.runs().await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(actions[0].run, Some(runs[0].0));
+
+    // A person closed the case before the next decision was made: it is not made any more.
+    let late = w
+        .detection("198.51.100.77", &["T1110"], kept_from("198.51.100.77"))
+        .await?;
+    sqlx::query(r#"UPDATE "SecurityCase" SET "closedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(w.case)
+        .execute(&w.pool)
+        .await?;
+    w.try_to_decide(policy, late, "198.51.100.77", (1, 10))
+        .await?;
+    assert_eq!(w.actions(policy).await?.len(), 1);
+    Ok(())
+}
+
+/// Known-bad addresses are what a policy is for, and whether the project's threat intel lists one
+/// cannot be read: it is asked again, and the address is left to a person after that, as the case
+/// says.
+#[tokio::test]
+async fn an_address_whose_threat_intel_cannot_be_read_is_left_to_a_person() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("KnownBadAddresses", "On").await?;
+    let detection = w.detection(ATTACKER, &[], kept_from(ATTACKER)).await?;
+    w.ch.execute("RENAME TABLE ThreatIntelIndicatorItemV1 TO Away")
+        .await?;
+    let failed = w.try_to_decide(policy, detection, ATTACKER, (1, 10)).await;
+    assert!(matches!(failed, Err(HandlerError::Failed(_))), "{failed:?}");
+    assert!(w.actions(policy).await?.is_empty());
+
+    w.try_to_decide(policy, detection, ATTACKER, (5, 10))
+        .await?;
+    let actions = w.actions(policy).await?;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].outcome, "SparedCannotTell");
+    let lines = w.lines().await?;
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].contains("cannot tell whether it lists"),
+        "{}",
+        lines[0]
+    );
+    assert!(w.runs().await?.is_empty());
+    Ok(())
+}
+
+/// A decision that could not be made by its last try is said on the case, which a person takes from
+/// there.
+#[tokio::test]
+async fn a_decision_that_is_never_made_is_said_on_its_case() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "On").await?;
+    let detection = w
+        .detection(ATTACKER, &["T1110"], kept_from(ATTACKER))
+        .await?;
+    w.rename("SecurityBlock", "Away").await?;
+    let failed = w.try_to_decide(policy, detection, ATTACKER, (10, 10)).await;
+    assert!(matches!(failed, Err(HandlerError::Failed(_))), "{failed:?}");
+    assert!(w.actions(policy).await?.is_empty());
+    let lines = w.lines().await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(
+            "🛡️ The Password Guessing policy left `35.205.11.131` alone. OneUptime tried several times"
+        ),
+        "{}",
+        lines[0]
+    );
     Ok(())
 }
 

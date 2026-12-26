@@ -94,6 +94,8 @@ Begivenheder, advarsler og værdier for entiteter kommer udefra, og en angriber 
 
 Nye projekter starter med den slået til; et projekt, der blev oprettet før, har den slået fra, indtil nogen slår den til. En sag, der er åbnet i hånden, og sagen fra testangrebet i **Send et testangreb** bliver vurderet, når nogen klikker på **Vurder med AI**.
 
+En vurdering, der ikke kan starte, når sagen åbnes, fordi databasen ikke svarer, eller serveren genstarter, starter inden for omkring 40 minutter. Kan den stadig ikke det, siger sagens **Tidslinje** det, og **Vurder med AI** starter den.
+
 ## Arbejd med en sag fra start til slut
 
 Slå **Arbejd med sager fra start til slut** til på samme side: så overtager OneUptime AI hver sag, som dens vurdering læser som Sandsynligvis ondsindet, og arbejder med den inden for det, du tillader under **Hvad OneUptime AI må gøre på en sag**. Nye projekter starter med den slået til; et projekt, der blev oprettet før, har den slået fra, indtil nogen slår den til. Projektejer og Projektadministrator kan ændre den.
@@ -183,6 +185,8 @@ OneUptime AI trækker sig aldrig stille tilbage. Den overdrager sagen til person
 - den ikke kan afgøre, hvad den skal gøre nu, eller alt, hvad der er tilbage på sagen, skal gøres af en person.
 
 Personerne på sagen hører om det med det samme, eller, når ingen er på sagen, de personer, der får besked om sager med dens prioritet: **OneUptime AI overdrog en sikkerhedssag til personer** under **Brugerindstillinger → Notifikationsindstillinger**. En notifikationsregel for arbejdsområdet for sikkerhedssager slår det op i sin Slack- eller Microsoft Teams-kanal under **Overdraget til personer af OneUptime AI**. **Overtag** overdrager sagen uden at give nogen besked, da den person, der trykkede på den, har sagen.
+
+Kan OneUptime AI ikke gå i gang med en sag efter vurderingen, fordi databasen ikke svarer i lang tid, siger sagens **Tidslinje** også det: se selv på sagen, eller start den med **Reagér med AI**.
 
 **Reagér med AI** beder OneUptime AI om at arbejde med sagen igen fra der, hvor sagen står.
 

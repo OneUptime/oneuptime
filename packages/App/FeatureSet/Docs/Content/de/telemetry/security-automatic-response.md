@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Der Fall sagt, was<br/>gesperrt wurde, wo<br/>und wie schnell"]
 ```
 
-Eine Richtlinie reagiert auf eine Erkennung, sobald sie in ihrem Fall erfasst wird, wenige Sekunden nachdem die Regel auslöst. Ihre Sperre kommt auf Ihre [Sperrliste](/docs/telemetry/security-cases#sperrliste), so wie der Playbook-Schritt **Adresse sperren**, mit dem Namen der Richtlinie als Urheber: Die Ziele, die Ihre Sperrliste durchsetzen, halten sie, sie erscheint in der Zeitachse des Falls und im Audit-Log, und sie läuft von selbst ab. Sie braucht keine Genehmigung: Wer die Richtlinie eingeschaltet hat, hat ihre Sperren genehmigt.
+Eine Richtlinie reagiert auf eine Erkennung, sobald sie in ihrem Fall erfasst wird, wenige Sekunden nachdem die Regel auslöst. Ihre Sperre kommt auf Ihre [Sperrliste](/docs/telemetry/security-cases#sperrliste), so wie der Playbook-Schritt **Adresse sperren**, mit dem Namen der Richtlinie als Urheber: Die Ziele, die Ihre Sperrliste durchsetzen, halten sie, sie erscheint in der Zeitachse des Falls und im Audit-Log, und sie läuft von selbst ab. Sie braucht keine Genehmigung: Wer die Richtlinie eingeschaltet hat, hat ihre Sperren genehmigt. Eine Entscheidung, die in dem Moment nicht getroffen werden kann, weil die Datenbank nicht antwortet oder der Server neu startet, wird etwa 40 Minuten lang erneut versucht. Gelingt sie auch dann nicht, sagt es der Fall, und ein Mensch entscheidet über die Adresse.
 
 ## Bevor Sie beginnen
 
@@ -100,7 +100,7 @@ Eine eigene Richtlinie startet aus, läuft eine Woche im Testlauf wie eine vorge
 ## Fehlerbehebung
 
 :::details Eine Richtlinie ist an, hat eine Adresse aber nicht gesperrt
-Sehen Sie sich die Zeitachse des Falls an: Eine Richtlinie, die eine Adresse in Ruhe gelassen hat, sagt warum, etwa weil ein angemeldeter Benutzer sie verwendet hat. Prüfen Sie, dass ein Ziel Ihre Sperrliste durchsetzt und dass die Regeln der Richtlinie auf ihrer Karte **Echtzeit** zeigen.
+Sehen Sie sich die Zeitachse des Falls an: Eine Richtlinie, die eine Adresse in Ruhe gelassen hat, sagt warum, etwa weil ein angemeldeter Benutzer sie verwendet hat. Prüfen Sie, dass ein Ziel Ihre Sperrliste durchsetzt und dass die Regeln der Richtlinie auf ihrer Karte **Echtzeit** zeigen. Sagt die Zeitachse, dass OneUptime nicht lesen konnte, was die Entscheidung braucht, sperren Sie die Adresse selbst aus dem Fall heraus.
 :::
 
 :::details Die Seite sagt, die automatischen Sperren der Stunde sind aufgebraucht

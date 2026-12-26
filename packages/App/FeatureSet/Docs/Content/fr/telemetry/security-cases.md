@@ -358,6 +358,8 @@ Tout playbook activé peut aussi être lancé à la main, avec **Exécuter le pl
 
 Un playbook désactivé ne s'exécute ni de lui-même ni à la main.
 
+OneUptime garde avec le dossier ce que celui-ci doit lancer. Si la base de données ne répond pas ou si le serveur redémarre à ce moment-là, il réessaie pendant environ 40 minutes, et chaque playbook ne se lance malgré tout qu'une fois. Un playbook qui n'a pas pu être lancé est nommé dans la **Chronologie** du dossier : lancez-le avec **Exécuter le playbook**.
+
 ### Étapes
 
 | Catégorie | Étape | Ce qu'elle fait |
@@ -578,7 +580,7 @@ L'étape dit pourquoi, juste à côté. Le plus souvent, votre application n'env
 :::
 
 :::details Un playbook ne s'est pas exécuté
-Vérifiez qu'il est activé, que son réglage **Déclencheur** convient (avec Dossier ouvert, il ne s'exécute qu'une fois, à l'ouverture d'un dossier), et que le dossier remplit ses conditions **Pour les dossiers d'au moins**, **Seulement pour les détections de** et **Seulement pour ces règles de détection**. Un dossier ouvert à la main n'a pas de détection, donc un playbook limité à une source ou à des règles ne s'exécute pas dessus.
+Regardez d'abord la **Chronologie** du dossier : un playbook que OneUptime n'a pas pu lancer y est nommé, et vous le lancez avec **Exécuter le playbook**. Vérifiez qu'il est activé, que son réglage **Déclencheur** convient (avec Dossier ouvert, il ne s'exécute qu'une fois, à l'ouverture d'un dossier), et que le dossier remplit ses conditions **Pour les dossiers d'au moins**, **Seulement pour les détections de** et **Seulement pour ces règles de détection**. Un dossier ouvert à la main n'a pas de détection, donc un playbook limité à une source ou à des règles ne s'exécute pas dessus.
 :::
 
 :::details Une étape de confinement a échoué

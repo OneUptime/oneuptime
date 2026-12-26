@@ -94,6 +94,8 @@ Abra **Produtos → Eventos de segurança → IA → Configurações** e ligue *
 
 Os projetos novos começam com a opção ligada; um projeto criado antes a mantém desligada até que alguém a ligue. Um caso aberto à mão, e o caso do ataque de teste de **Enviar um ataque de teste**, são classificados quando alguém clica em **Classificar com IA**.
 
+Uma classificação que não pode começar quando o caso abre, porque o banco de dados não responde ou o servidor reinicia, começa em até cerca de 40 minutos. Se ainda assim não puder, a **Linha do tempo** do caso diz isso, e **Classificar com IA** a inicia.
+
 ## Trabalhar um caso de ponta a ponta
 
 Na mesma página, ligue **Trabalhar os casos de ponta a ponta**: a partir daí, o OneUptime AI assume cada caso que a classificação dele lê como Provavelmente malicioso e trabalha nele, dentro do que você permite em **O que o OneUptime AI pode fazer em um caso**. Os projetos novos começam com a opção ligada; um projeto criado antes a mantém desligada até que alguém a ligue. Proprietário do projeto e Administrador do projeto podem alterá-la.
@@ -183,6 +185,8 @@ O OneUptime AI nunca se retira em silêncio. Ele entrega o caso às pessoas, diz
 - ele não consegue determinar o que fazer em seguida, ou tudo o que resta no caso cabe a uma pessoa.
 
 As pessoas no caso ficam sabendo na hora, ou, quando ninguém está no caso, as pessoas avisadas sobre os casos na prioridade dele: **O OneUptime AI entregou um caso de segurança às pessoas**, em **Configurações do usuário → Configurações de notificação**. Uma regra de notificação do espaço de trabalho para casos de segurança publica o aviso no canal do Slack ou do Microsoft Teams dela, em **Entregue às pessoas pelo OneUptime AI**. **Assumir** passa o caso adiante sem avisar ninguém, já que a pessoa que clicou fica com ele.
+
+Se o OneUptime AI não conseguir assumir um caso depois da classificação, porque o banco de dados fica muito tempo sem responder, a **Linha do tempo** do caso também diz isso: veja você mesmo o caso, ou inicie-o com **Responder com IA**.
 
 **Responder com IA** pede ao OneUptime AI que trabalhe no caso de novo, a partir de onde o caso está.
 

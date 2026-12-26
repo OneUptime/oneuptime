@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["El caso dice qué<br/>se bloqueó, dónde<br/>y qué tan rápido"]
 ```
 
-Una política actúa sobre una detección en cuanto se registra en su caso, unos segundos después de que la regla se dispare. Su bloqueo va a tu [lista de bloqueo](/docs/telemetry/security-cases#lista-de-bloqueo) igual que el paso de playbook **Bloquear la dirección**, con el nombre de la política como autor: los destinos que aplican tu lista de bloqueo lo mantienen, aparece en la cronología del caso y en el registro de auditoría, y caduca solo. No necesita la aprobación de nadie: quien activó la política aprobó sus bloqueos.
+Una política actúa sobre una detección en cuanto se registra en su caso, unos segundos después de que la regla se dispare. Su bloqueo va a tu [lista de bloqueo](/docs/telemetry/security-cases#lista-de-bloqueo) igual que el paso de playbook **Bloquear la dirección**, con el nombre de la política como autor: los destinos que aplican tu lista de bloqueo lo mantienen, aparece en la cronología del caso y en el registro de auditoría, y caduca solo. No necesita la aprobación de nadie: quien activó la política aprobó sus bloqueos. Una decisión que no se puede tomar en ese momento, porque la base de datos no responde o el servidor se reinicia, se vuelve a intentar durante unos 40 minutos. Si aun así no se puede tomar, el caso lo dice y una persona decide sobre la dirección.
 
 ## Antes de empezar
 
@@ -100,7 +100,7 @@ Una política propia empieza desactivada, pasa una semana en periodo de prueba c
 ## Solución de problemas
 
 :::details Una política está activada, pero no bloqueó una dirección
-Mira la cronología del caso: una política que dejó en paz una dirección dice por qué, por ejemplo porque un usuario con sesión iniciada la había usado. Comprueba que un destino aplica tu lista de bloqueo, y que las reglas de la política dicen **Tiempo real** en su tarjeta.
+Mira la cronología del caso: una política que dejó en paz una dirección dice por qué, por ejemplo porque un usuario con sesión iniciada la había usado. Comprueba que un destino aplica tu lista de bloqueo, y que las reglas de la política dicen **Tiempo real** en su tarjeta. Si la cronología dice que OneUptime no pudo leer lo que la decisión necesita, bloquea tú la dirección desde el caso.
 :::
 
 :::details La página dice que se agotaron los bloqueos automáticos de la hora

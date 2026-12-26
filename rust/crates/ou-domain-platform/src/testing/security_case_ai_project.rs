@@ -4,9 +4,10 @@
 
 use crate::security_case_ai_runs::{run_security_case, AiStepStarter, CaseRunServices};
 use crate::security_case_ingest::{
-    record_detections_with_ai, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
+    record_detections, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
 use crate::security_signals::entities::SecurityEntity;
+use crate::testing::follow_ups::run_follow_ups;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::security_case_runs::SecurityCaseRun;
@@ -304,15 +305,15 @@ impl AiProject {
         }
     }
 
-    /// Records `signal` as a detection, and gives back the case it is on.
+    /// Records `signal` as a detection, has what it starts done, and gives back the case it is on.
     ///
     /// # Errors
     ///
     /// When the database refuses it, or it is not there.
     pub async fn detect(&self, signal: SecurityDetectionSignal) -> TestResult<Uuid> {
         let fingerprint = signal.fingerprint.clone();
-        let model: &dyn ProjectLlm = self.model.as_ref();
-        record_detections_with_ai(&self.services.deps, Some(model), vec![signal]).await;
+        record_detections(&self.services.deps, vec![signal]).await;
+        self.follow_up().await?;
         Ok(sqlx::query_scalar(
             r#"SELECT "securityCaseId" FROM "SecurityDetection"
                WHERE "projectId" = $1 AND "fingerprint" = $2"#,
@@ -321,6 +322,16 @@ impl AiProject {
         .bind(fingerprint)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// Has the jobs done that a detection, a case or a triage left in the queue.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it, or one of them could not do its work.
+    pub async fn follow_up(&self) -> TestResult<usize> {
+        let model = Arc::<ScriptedModel>::clone(&self.model);
+        run_follow_ups(&self.services.deps, Some(model)).await
     }
 
     /// A playbook of the project that starts on `trigger` and works `steps`.
@@ -400,7 +411,7 @@ impl AiProject {
         Ok(run.ok_or("the run is no security case's")?)
     }
 
-    /// Works the queued run of `run_type` about `case`.
+    /// Works the queued run of `run_type` about `case`, and has done what follows from it.
     ///
     /// # Errors
     ///
@@ -408,6 +419,7 @@ impl AiProject {
     pub async fn work(&self, case: Uuid, run_type: &str) -> TestResult {
         let run = self.claim(case, run_type).await?;
         run_security_case(&self.services, run).await;
+        self.follow_up().await?;
         Ok(())
     }
 
