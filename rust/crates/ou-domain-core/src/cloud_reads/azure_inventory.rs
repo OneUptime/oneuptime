@@ -1185,6 +1185,8 @@ pub fn keep_resources_without_metrics(
 /// What an Azure listing is read with.
 pub(crate) struct Arm<'a> {
     clouds: &'a Clouds,
+    /// The connection is in Azure Government.
+    us_government: bool,
     management: String,
     token: String,
     secret: String,
@@ -1215,10 +1217,11 @@ impl<'a> Arm<'a> {
         settings: &ConnectionSettings,
         budget: &'a ReadBudget,
     ) -> Result<Arm<'a>, CloudError> {
-        let us_government = settings.config_text("cloud").eq_ignore_ascii_case("usgov");
+        let us_government = settings.is_azure_government()?;
         let token = sign_in(clouds, settings, us_government).await?;
         Ok(Arm {
             clouds,
+            us_government,
             management: clouds.endpoints.azure_management(us_government),
             token,
             secret: settings.secret_text("clientSecret"),
@@ -1285,14 +1288,17 @@ impl<'a> Arm<'a> {
         &self,
         settings: &ConnectionSettings,
     ) -> crate::cloud_costs::azure_pacing::Management {
-        let us_government = settings.config_text("cloud") == "usgov";
         crate::cloud_costs::azure_pacing::Management {
             base: self.management.clone(),
             token: self.token.clone(),
             secret: self.secret.clone(),
             tenant_key: format!(
                 "{}|{}",
-                if us_government { "usgov" } else { "public" },
+                if self.us_government {
+                    "usgov"
+                } else {
+                    "public"
+                },
                 settings.config_text("tenantId").trim().to_lowercase()
             ),
         }
@@ -1493,15 +1499,7 @@ async fn list_inventory(
     state: &mut Map<String, Value>,
     budget: &ReadBudget,
 ) -> Result<InventoryResult, CloudError> {
-    let us_government = settings.config_text("cloud").eq_ignore_ascii_case("usgov");
-    let token = sign_in(clouds, settings, us_government).await?;
-    let arm = Arm {
-        clouds,
-        management: clouds.endpoints.azure_management(us_government),
-        token,
-        secret: settings.secret_text("clientSecret"),
-        budget,
-    };
+    let arm = Arm::signed_in(clouds, settings, budget).await?;
 
     // The subscriptions to read: the ones the connection names, or every enabled one. Resource
     // Graph leaves out what the app may not read without a word, so those that the connection
@@ -1981,6 +1979,16 @@ mod tests {
             .map_err(|e| e.message)?;
         assert!(!arm.management().is_empty());
         let _cm = arm.cost_management(&settings_auto);
+        let elsewhere = Arm::signed_in(
+            &clouds,
+            &make_settings(json!({"tenantId": sub1, "clientId": sub2, "cloud": "china"})),
+            &budget,
+        )
+        .await;
+        assert_eq!(
+            elsewhere.err().map(|error| error.message).as_deref(),
+            Some("Cloud must be \"public\" or \"usgov\"; received \"china\".")
+        );
         assert_eq!(
             arm.subscriptions(&settings_auto)
                 .await

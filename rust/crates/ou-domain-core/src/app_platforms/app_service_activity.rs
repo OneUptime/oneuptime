@@ -335,17 +335,9 @@ async fn read_connection(
 /// tenant, its app and its secret, each refused in Node's words - and whether its cloud is
 /// Azure US Government.
 fn read_app(settings: &ConnectionSettings) -> Result<bool, DomainError> {
-    let named = settings.config_text("cloud");
-    let cloud = if named.is_empty() {
-        "public".to_string()
-    } else {
-        named.to_lowercase()
-    };
-    if cloud != "public" && cloud != "usgov" {
-        return Err(DomainError::BadData(format!(
-            "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
-        )));
-    }
+    let us_government = settings
+        .is_azure_government()
+        .map_err(|error| DomainError::BadData(error.message))?;
     let tenant = settings.config_text("tenantId");
     if tenant.is_empty() || tenant.len() > 253 || !is_tenant(&tenant) {
         return Err(DomainError::BadData(
@@ -363,7 +355,7 @@ fn read_app(settings: &ConnectionSettings) -> Result<bool, DomainError> {
             "Client secret is required.".to_string(),
         ));
     }
-    Ok(cloud == "usgov")
+    Ok(us_government)
 }
 
 /// The calls one read of a site may make (Node's `CloudReadBudget`), shared by its parts.

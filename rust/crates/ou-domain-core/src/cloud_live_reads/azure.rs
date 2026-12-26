@@ -411,7 +411,7 @@ pub async fn read(
         target,
         budget,
         at,
-        us_government: settings.config_text("cloud").trim().to_lowercase() == "usgov",
+        us_government: settings.is_azure_government()?,
         tokens: Vec::new(),
         notes: Vec::new(),
     };
