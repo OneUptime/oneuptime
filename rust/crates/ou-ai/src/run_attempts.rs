@@ -153,7 +153,7 @@ static FAILURE_WORDS: LazyLock<Vec<(FailureKind, Regex)>> = LazyLock::new(|| {
         ),
         (
             FailureKind::ProviderUnavailable,
-            r"(?i)rate[ _]limit|too many requests|overloaded|service unavailable|bad gateway|internal server error|server_error|could not be reached|refused the connection|closed the connection|could not be resolved|secure connection to the LLM provider|ECONNREFUSED|ECONNRESET|socket hang up",
+            r"(?i)rate[ _]limit|too many requests|overloaded|service unavailable|bad gateway|internal server error|server_error|the server had an error|could not be reached|refused the connection|closed the connection|could not be resolved|secure connection to the LLM provider|ECONNREFUSED|ECONNRESET|socket hang up",
         ),
     ]
     .into_iter()
@@ -420,6 +420,23 @@ mod tests {
                 FailureKind::ProviderUnavailable,
             ),
             ("Incorrect API key provided.", FailureKind::ProviderRejected),
+            // What a run keeps of a refusal: the provider's first line, or its status.
+            (
+                "OpenAI API error: The server had an error while processing your request. Sorry about that!",
+                FailureKind::ProviderUnavailable,
+            ),
+            (
+                "OpenAI API error: The model gpt-9 does not exist or you do not have access to it.",
+                FailureKind::ProviderRejected,
+            ),
+            (
+                "The LLM provider answered HTTP 502 Bad Gateway. Review the provider under Project Settings → AI → LLM Providers, then try again.",
+                FailureKind::ProviderUnavailable,
+            ),
+            (
+                "The LLM provider answered HTTP 504 Gateway Timeout. Review the provider under Project Settings → AI → LLM Providers, then try again.",
+                FailureKind::ProviderTimeout,
+            ),
             (
                 "The prompt is too long for this model.",
                 FailureKind::ContextWindow,

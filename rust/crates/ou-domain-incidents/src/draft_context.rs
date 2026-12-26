@@ -15,6 +15,10 @@
 //! an incident's postmortem and notes and to an episode's postmortem, for a reader of its
 //! internal notes (`getWorkspaceMessagesForIncident`).
 //!
+//! A runbook's AI step is told of the record its run is linked to from the same data, without
+//! its internal notes and channels: everyone who may open the runbook's runs reads what it
+//! writes ([`DraftContextReader::for_everyone`]).
+//!
 //! The prompts these feed are [`crate::draft_prompts`].
 
 use crate::draft_prompts::{
@@ -33,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// How many notes of each kind a draft reads (and state changes: `LIMIT 100` in
-/// `RecordTables::timeline_sql`).
+/// `RecordTables::timeline_sql`): of a longer record the newest, told oldest first.
 const CONTEXT_ROW_LIMIT: u32 = 100;
 /// How many of an episode's incidents its postmortem reads.
 const EPISODE_MEMBER_LIMIT: i64 = 50;
@@ -50,8 +54,8 @@ fn db(err: sqlx::Error) -> DomainError {
 struct RecordTables {
     /// The column naming the record in the tables of its parts: `"incidentId"`.
     key: &'static str,
-    /// Its state changes, oldest first, with the state's name and who changed it (`$1` the
-    /// record): OneUptime's own read.
+    /// Its newest state changes, newest first, with the state's name and who changed it (`$1`
+    /// the record): OneUptime's own read.
     timeline_sql: &'static str,
     /// Its internal notes: `"IncidentInternalNote"`.
     internal_notes: &'static str,
@@ -69,7 +73,7 @@ const INCIDENT: RecordTables = RecordTables {
                      LEFT JOIN "User" u
                        ON u."_id" = t."createdByUserId" AND u."deletedAt" IS NULL
                      WHERE t."incidentId" = $1 AND t."deletedAt" IS NULL
-                     ORDER BY t."startsAt" ASC, t."_id" ASC
+                     ORDER BY t."startsAt" DESC, t."_id" DESC
                      LIMIT 100"#,
     internal_notes: "IncidentInternalNote",
     public_notes: Some("IncidentPublicNote"),
@@ -85,7 +89,7 @@ const ALERT: RecordTables = RecordTables {
                      LEFT JOIN "User" u
                        ON u."_id" = t."createdByUserId" AND u."deletedAt" IS NULL
                      WHERE t."alertId" = $1 AND t."deletedAt" IS NULL
-                     ORDER BY t."startsAt" ASC, t."_id" ASC
+                     ORDER BY t."startsAt" DESC, t."_id" DESC
                      LIMIT 100"#,
     internal_notes: "AlertInternalNote",
     public_notes: None,
@@ -101,7 +105,7 @@ const INCIDENT_EPISODE: RecordTables = RecordTables {
                      LEFT JOIN "User" u
                        ON u."_id" = t."createdByUserId" AND u."deletedAt" IS NULL
                      WHERE t."incidentEpisodeId" = $1 AND t."deletedAt" IS NULL
-                     ORDER BY t."startsAt" ASC, t."_id" ASC
+                     ORDER BY t."startsAt" DESC, t."_id" DESC
                      LIMIT 100"#,
     internal_notes: "IncidentEpisodeInternalNote",
     public_notes: None,
@@ -118,7 +122,7 @@ const SCHEDULED_MAINTENANCE: RecordTables = RecordTables {
                      LEFT JOIN "User" u
                        ON u."_id" = t."createdByUserId" AND u."deletedAt" IS NULL
                      WHERE t."scheduledMaintenanceId" = $1 AND t."deletedAt" IS NULL
-                     ORDER BY t."startsAt" ASC, t."_id" ASC
+                     ORDER BY t."startsAt" DESC, t."_id" DESC
                      LIMIT 100"#,
     internal_notes: "ScheduledMaintenanceInternalNote",
     public_notes: Some("ScheduledMaintenancePublicNote"),
@@ -130,7 +134,8 @@ pub struct DraftContextReader<'a> {
     pool: &'a PgPool,
     service: &'a PgService,
     reader: &'a InteractionProps,
-    channels: &'a LiveWorkspaceMessaging,
+    /// `None` where neither its channels nor its internal notes are read.
+    channels: Option<&'a LiveWorkspaceMessaging>,
 }
 
 impl std::fmt::Debug for DraftContextReader<'_> {
@@ -153,20 +158,36 @@ impl<'a> DraftContextReader<'a> {
             pool,
             service,
             reader,
-            channels,
+            channels: Some(channels),
+        }
+    }
+
+    /// A reader of what a record tells everyone who may see it: neither its internal notes nor
+    /// what was said in its channels.
+    pub fn for_everyone(
+        pool: &'a PgPool,
+        service: &'a PgService,
+        reader: &'a InteractionProps,
+    ) -> Self {
+        Self {
+            pool,
+            service,
+            reader,
+            channels: None,
         }
     }
 
     /// What was said in the channels of a record (`postUpdatesToWorkspaceChannels`) since it
     /// began.
     async fn channel_messages(&self, record: &sqlx::postgres::PgRow) -> Vec<DraftChannelMessage> {
-        let (Ok(project_id), Ok(Some(channels))) = (
+        let (Some(messaging), Ok(project_id), Ok(Some(channels))) = (
+            self.channels,
             record.try_get::<Uuid, _>("projectId"),
             record.try_get::<Option<Value>, _>("postUpdatesToWorkspaceChannels"),
         ) else {
             return Vec::new();
         };
-        self.channels
+        messaging
             .channel_messages(
                 &project_id.to_string(),
                 &channels,
@@ -462,7 +483,7 @@ impl<'a> DraftContextReader<'a> {
             .map_err(db)
     }
 
-    /// The record's state changes, oldest first: OneUptime's own read.
+    /// The record's newest state changes, oldest first: OneUptime's own read.
     async fn state_timeline(
         &self,
         tables: &RecordTables,
@@ -475,6 +496,7 @@ impl<'a> DraftContextReader<'a> {
             .map_err(db)?;
         Ok(rows
             .iter()
+            .rev()
             .map(|row| DraftStateChange {
                 starts_at: time(row, "startsAt"),
                 state_name: text(row, "state_name"),
@@ -488,8 +510,9 @@ impl<'a> DraftContextReader<'a> {
     }
 
     /// The record's internal notes, in the order they belong in - a message saved from a chat
-    /// when it was written there - or its published public notes, oldest first: as the reader
-    /// may read them (`readContextRows`). `None` when they may read none of that kind.
+    /// when it was written there - or its published public notes, oldest first: the newest of
+    /// them, as the reader may read them (`readContextRows`). `None` when they may read none of
+    /// that kind.
     async fn notes(
         &self,
         tables: &RecordTables,
@@ -501,6 +524,8 @@ impl<'a> DraftContextReader<'a> {
                 Some(table_name) => table_name,
                 None => return Ok(None),
             }
+        } else if self.channels.is_none() {
+            return Ok(None);
         } else {
             tables.internal_notes
         };
@@ -521,10 +546,10 @@ impl<'a> DraftContextReader<'a> {
             // What subscribers were told: a note waiting for approval, or rejected, was told
             // to nobody, and must not reappear in a note drafted from this.
             query.insert("isPublished".to_string(), json!(true));
-            sort.insert("createdAt".to_string(), json!("ASC"));
+            sort.insert("createdAt".to_string(), json!("DESC"));
         } else {
             select.insert("savedFromChatMessage".to_string(), json!(true));
-            sort.insert("postedAt".to_string(), json!("ASC"));
+            sort.insert("postedAt".to_string(), json!("DESC"));
         }
         let found = self
             .service
@@ -540,7 +565,7 @@ impl<'a> DraftContextReader<'a> {
             )
             .await;
         match found {
-            Ok(found) => Ok(Some(found.rows.iter().map(note_of).collect())),
+            Ok(found) => Ok(Some(found.rows.iter().rev().map(note_of).collect())),
             // One who may not read this kind of note gets a draft written without it.
             Err(DbError::NotAuthorized(_)) => Ok(None),
             Err(err) => Err(DomainError::from(err)),

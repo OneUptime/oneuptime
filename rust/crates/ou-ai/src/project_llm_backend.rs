@@ -193,9 +193,12 @@ impl LlmCompletionBackend for ProjectLlmBackend {
         &self,
         request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError> {
+        let mut log_request = self.context.log_request(request);
+        // A run keeps why it failed, and everyone who may open it reads that.
+        log_request.is_error_kept = true;
         let answer = self
             .llm
-            .execute_with_logging(self.context.log_request(request))
+            .execute_with_logging(log_request)
             .await
             .map_err(llm_error_of)?;
         if let Some(provider_name) = answer
@@ -325,7 +328,7 @@ mod tests {
         assert_eq!(sent.max_tokens, Some(512));
         assert_eq!(sent.temperature, Some(0.3));
         assert_eq!(sent.tools.as_ref().map(Vec::len), Some(1));
-        assert!(!sent.store_error_details);
+        assert!(!sent.store_error_details && sent.is_error_kept);
         assert!(!sent.store_content_previews);
         Ok(())
     }

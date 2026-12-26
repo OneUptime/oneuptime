@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_telemetry::exception::sha256_hex;
@@ -26,6 +27,7 @@ use crate::llm::{
     js_substring, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
     LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LlmError, LlmType, StopReason,
 };
+use crate::llm_connections::error::redact;
 use crate::llm_provider_choice::{
     decide_llm_provider, LlmProviderCandidate, LlmProviderFallbackReason, LlmProviderOptions,
     RuleLlmProviderChoice,
@@ -81,6 +83,10 @@ pub const LLM_LOG_PREVIEW_NOT_KEPT: &str =
 /// What an AI Log holds in place of a provider's error it may not show
 /// (`LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS`).
 pub const LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS: &str = "The LLM provider request failed. Review the provider under Project Settings → AI → LLM Providers, then try again.";
+
+/// What a person does about a provider that failed.
+const REVIEW_THE_PROVIDER: &str =
+    "Review the provider under Project Settings → AI → LLM Providers, then try again.";
 
 pub use crate::llm::CONTEXT_WINDOW_OVERFLOW_ERROR;
 
@@ -142,6 +148,9 @@ pub struct AiLogRequest {
     /// The provider's words may be kept and passed on (`storeErrorDetails !== false`): when
     /// not, a failure is said in OneUptime's words only.
     pub store_error_details: bool,
+    /// The caller keeps the error where others read it, as a run keeps why it failed: it is told
+    /// what the AI Log says of a failure, never the provider's whole answer.
+    pub is_error_kept: bool,
     /// The AI Log may keep the start of the prompt and the answer
     /// (`storeContentPreviews !== false`): not for what only some of the project may read.
     pub store_content_previews: bool,
@@ -180,6 +189,7 @@ impl AiLogRequest {
             request_retries: None,
             protect_request_parameters: false,
             store_error_details: true,
+            is_error_kept: false,
             store_content_previews: true,
             keep_embedded_data: false,
             use_fast_model: false,
@@ -429,6 +439,11 @@ impl CallFailure {
     /// (`APIException`).
     fn into_db_error(self) -> DbError {
         let message = self.message();
+        self.into_db_error_saying(message)
+    }
+
+    /// The same, in the words of `message`; what a store failed with stays as it is.
+    fn into_db_error_saying(self, message: String) -> DbError {
         match self {
             Self::Db(error) => error,
             Self::Llm(
@@ -445,39 +460,67 @@ impl CallFailure {
 /// A failed call's error as its AI Log keeps it (`LLMService.formatProviderErrorForLog`),
 /// which every member of the project can read: OneUptime's own static errors (a blocked
 /// address, an answer too large, a context window overflowed), and a provider's first line
-/// when it quotes nothing and echoes no request field ("model not found"); `fallback` for
-/// everything else.
-pub fn format_provider_error_for_log(failure: &CallFailure, fallback: &str) -> String {
+/// when it quotes nothing but the model it was asked for, `model_name`, and echoes no request
+/// field ("model not found"). Where a provider's words cannot be kept, as a web page's, what
+/// OneUptime makes of its refusal, else the status it answered with, in the words by which a run
+/// is tried again or not (`run_attempts`). `fallback` for everything else.
+pub fn format_provider_error_for_log(
+    failure: &CallFailure,
+    model_name: Option<&str>,
+    fallback: &str,
+) -> String {
+    let safe_line = |text: &str| extract_safe_first_line(&unquoted(text, model_name));
     match failure {
         CallFailure::Llm(LlmError::SsrfBlocked(_) | LlmError::AnswerTooLarge { .. }) => {
             failure.message()
         }
         CallFailure::Llm(LlmError::ProviderHttp {
+            status,
             message,
             provider_message,
             hint,
-            ..
-        }) => match extract_safe_first_line(provider_message) {
-            Some(line) => {
-                let prefix = provider_error_prefix(message);
-                let hint_part = hint
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|h| !h.is_empty())
-                    .map(|h| format!("{h} "))
-                    .unwrap_or_default();
-                format!("{prefix}{hint_part}{line}")
+        }) => {
+            let prefix = provider_error_prefix(message);
+            let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
+            match (hint, safe_line(provider_message)) {
+                (Some(hint), Some(line)) => format!("{prefix}{hint} {line}"),
+                (None, Some(line)) => format!("{prefix}{line}"),
+                (Some(hint), None) => format!("{prefix}{hint}"),
+                (None, None) => {
+                    let status = status_words(*status);
+                    format!("The LLM provider answered HTTP {status}. {REVIEW_THE_PROVIDER}")
+                }
             }
-            None => fallback.to_string(),
-        },
+        }
         _ => {
             let raw = failure.message();
             if raw.contains(CONTEXT_WINDOW_OVERFLOW_ERROR) {
                 return raw;
             }
-            extract_safe_first_line(&raw).unwrap_or_else(|| fallback.to_string())
+            safe_line(&raw).unwrap_or_else(|| fallback.to_string())
         }
     }
+}
+
+/// "502 Bad Gateway", or the number alone of a status that has no name.
+fn status_words(status: u16) -> String {
+    StatusCode::from_u16(status)
+        .ok()
+        .and_then(|known| known.canonical_reason())
+        .map_or_else(|| status.to_string(), |reason| format!("{status} {reason}"))
+}
+
+/// `text` with `model_name` out of the quotes a provider names it in ("The model `gpt-9` does not
+/// exist"): it is the provider's setting, and nothing of what the model was sent.
+fn unquoted(text: &str, model_name: Option<&str>) -> String {
+    let Some(name) = model_name.filter(|name| !name.is_empty()) else {
+        return text.to_string();
+    };
+    ['`', '"', '\'']
+        .into_iter()
+        .fold(text.to_string(), |text, quote| {
+            text.replace(&format!("{quote}{name}{quote}"), name)
+        })
 }
 
 /// The `"<provider> API error: "` an error's message begins with, if it does
@@ -1574,9 +1617,15 @@ impl ProjectLlm for AiService {
             Ok(answer) => return Ok(answer),
             Err(failure) => failure,
         };
-        // Only a safe first line of the provider's words is kept: every member reads AI Logs.
+        // Only a safe first line of the provider's words is kept, without the provider's key:
+        // every member reads AI Logs.
         let error_message = if request.store_error_details {
-            format_provider_error_for_log(&failure, LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS)
+            let said = format_provider_error_for_log(
+                &failure,
+                model_name_for_error.as_deref(),
+                LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS,
+            );
+            redact(&said, provider.api_key.as_slice())
         } else {
             LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS.to_string()
         };
@@ -1593,10 +1642,12 @@ impl ProjectLlm for AiService {
             None,
         ));
         self.logs.create_log(log).await?;
-        Err(if request.store_error_details {
-            failure.into_db_error()
-        } else {
+        Err(if !request.store_error_details {
             DbError::BadData(error_message)
+        } else if request.is_error_kept {
+            failure.into_db_error_saying(error_message)
+        } else {
+            failure.into_db_error()
         })
     }
 }

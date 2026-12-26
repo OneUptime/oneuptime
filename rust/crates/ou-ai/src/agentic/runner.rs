@@ -379,6 +379,9 @@ pub struct AgenticStepRunRequest {
     pub request_retries: Option<u32>,
     /// Whether the request's parameters are sent as given, never adapted.
     pub protect_request_parameters: bool,
+    /// Whether the provider's words are kept when a model call fails (default `true`): not for a
+    /// prompt that holds what only some of the project may read, which a provider may quote.
+    pub store_error_details: bool,
     /// Opt-in bounded 22-tool read-only observability toolbox.
     pub enable_observability_toolbox: bool,
     /// Optional subset whitelist within the 22 observability tools.
@@ -455,6 +458,7 @@ impl AgenticStepRunRequest {
             request_timeout_in_ms: None,
             request_retries: None,
             protect_request_parameters: false,
+            store_error_details: true,
             enable_observability_toolbox: false,
             allowed_toolbox_tool_names: None,
             exclude_toolbox_tool_names: None,
@@ -1045,7 +1049,7 @@ impl StepRun<'_> {
                 .filter(|timeout| *timeout > 0),
             request_retries: request.request_retries,
             protect_request_parameters: request.protect_request_parameters,
-            include_provider_error_details: false,
+            include_provider_error_details: request.store_error_details,
             prompt_cache_key: None,
             llm_provider_config: request.llm_provider_config.clone(),
         };
