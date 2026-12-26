@@ -49,10 +49,10 @@ async fn data_alert(platform: &Platform, metric: &str) -> TestResult<Made> {
             ),
             &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName",
-                                            "name", "assetKind", "lastChangedAt", "updateIntervalInSeconds",
+                                            "name", "assetKind", "lastCollectedAt", "lastChangedAt", "updateIntervalInSeconds",
                                             "lateAt", "rowCountChangeTolerancePercent")
                    VALUES ('{asset}', 1, '{{project}}', '{store}', 'public.orders', 'public', 'orders', 'Table',
-                           '2026-12-17T05:00:00Z', 3600, '2026-12-17T07:00:00Z', 70)"#
+                           '2026-12-17T06:00:00Z', '2026-12-17T05:00:00Z', 3600, '2026-12-17T07:00:00Z', 70)"#
             ),
             &format!(
                 r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")

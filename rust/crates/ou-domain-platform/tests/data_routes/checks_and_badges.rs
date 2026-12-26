@@ -960,9 +960,10 @@ async fn store_settings_lineage_map_table_answer_attention_and_circuit_breaker_c
             ),
             &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey",
-                                            "schemaName", "name", "assetKind", "lastChangedAt", "updateIntervalInSeconds")
-                   VALUES ('{tbl_a}', 1, '{{project}}', '{pg_id}', 'public.orders_a', 'public', 'orders_a', 'Table', now(), 3600),
-                          ('{tbl_b}', 1, '{{project}}', '{pg_b_id}', 'public.orders_b', 'public', 'orders_b', 'Table', now(), 3600)"#
+                                            "schemaName", "name", "assetKind", "lastCollectedAt", "lastChangedAt",
+                                            "updateIntervalInSeconds")
+                   VALUES ('{tbl_a}', 1, '{{project}}', '{pg_id}', 'public.orders_a', 'public', 'orders_a', 'Table', now(), now(), 3600),
+                          ('{tbl_b}', 1, '{{project}}', '{pg_b_id}', 'public.orders_b', 'public', 'orders_b', 'Table', now(), now(), 3600)"#
             ),
             &format!(
                 r#"INSERT INTO "DataAssetLabel" ("dataAssetId", "labelId")

@@ -26,6 +26,7 @@ use super::kinds::{
 };
 use super::reconciler::Reconciler;
 use super::row_changes::{changed_columns, is_seen_since};
+use crate::data_observability::watched_tables::stop_judging_tables;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_database_agent::js::{js_string_to_number, utf16_prefix};
 use ou_db_pg::{find_table, InteractionProps, PgService};
@@ -467,6 +468,9 @@ impl Discovery<'_> {
         });
         for store in gone {
             // Its issues go with it, so it has none open, and no risk.
+            // Nobody reads its tables any more, so nobody knows when they change either.
+            let mut archiving = self.pool.begin().await?;
+            stop_judging_tables(&mut *archiving, &[store.id]).await?;
             sqlx::query(
                 r#"UPDATE "DataStore"
                    SET "isArchived" = true, "openIssueCount" = 0, "highestIssueSeverity" = NULL,
@@ -474,8 +478,9 @@ impl Discovery<'_> {
                    WHERE "_id" = $1"#,
             )
             .bind(store.id)
-            .execute(self.pool)
+            .execute(&mut *archiving)
             .await?;
+            archiving.commit().await?;
             archived += 1;
             // Its timeline says why it left the everyday lists.
             self.say(

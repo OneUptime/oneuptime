@@ -153,6 +153,10 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
                "checkId", "title", "severity", "status")
            SELECT 1, "projectId", "_id", 'k', 'no-owner', 'Nobody owns this sensitive store',
                   'Medium', 'Open' FROM "DataStore" WHERE "name" = 'orders'"#,
+        r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "assetKey", "name",
+               "lastCollectedAt", "lateAt")
+           SELECT 1, "projectId", "_id", 'public.orders', 'orders', now(), now()
+           FROM "DataStore" WHERE "name" = 'orders'"#,
     ])
     .await?;
     h.take_jobs().await?;
@@ -170,6 +174,12 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
                   FROM "DataStore" store JOIN "DataSecurityIssue" issue ON issue."dataStoreId" = store."_id""#)
             .await?,
         vec![json!({ "isArchived": true, "status": "Resolved", "resolution": "StoreArchived" })]
+    );
+    // Nobody reads its tables any more, so none of them is called late.
+    assert_eq!(
+        h.read(r#"SELECT "lastCollectedAt", "lateAt" FROM "DataAsset""#)
+            .await?,
+        vec![json!({ "lastCollectedAt": null, "lateAt": null })]
     );
     let feed = h.read(FEED).await?;
     let last = feed.last().ok_or("no feed")?;

@@ -333,6 +333,47 @@ async fn a_probes_store_is_due_at_once_and_its_probe_told() -> TestResult {
 }
 
 #[tokio::test]
+async fn the_tables_of_a_store_that_is_archived_or_stopped_are_not_judged() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    for (change, by, is_judged) in [
+        (json!({ "isArchived": true }), oneuptime(), false),
+        (json!({ "isTableHealthEnabled": false }), admin(), false),
+        (
+            json!({ "isTableHealthEnabled": true, "isArchived": false }),
+            oneuptime(),
+            true,
+        ),
+        (
+            json!({ "description": "Orders of the shop" }),
+            admin(),
+            true,
+        ),
+    ] {
+        let store = h.create("DataStore", added("Orders"), &admin()).await?;
+        let table = new_id();
+        h.exec(
+            r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "name", "lastCollectedAt", "lateAt")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'public.orders', 'orders', now(), now())"#,
+            &[&table, PROJECT, &store],
+        )
+        .await?;
+        h.update("DataStore", &store, change.clone(), &by).await?;
+        let table = h.row("DataAsset", &table).await?;
+        assert_eq!(
+            (
+                table["lastCollectedAt"].is_null(),
+                table["lateAt"].is_null()
+            ),
+            (!is_judged, !is_judged),
+            "{change}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_deleted_stores_alerts_end_with_it_and_only_who_may_deletes() -> TestResult {
     let Some(h) = Harness::start().await? else {
         return Ok(());

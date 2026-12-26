@@ -23709,6 +23709,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "Его данные покидают страны людей, о которых они: {{transfers}}.",
   "Its data stays in its people's countries.": "Его данные остаются в странах людей, о которых они.",
   "Its database failover takes five minutes; don't page for it.": "Переключение его базы данных занимает пять минут; не вызывать из-за этого.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "Её база данных не отслеживается или не читалась с тех пор, как снова отслеживается, поэтому OneUptime не может сказать, свежая ли таблица.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "Его дискам выделено {{percent}} его размера: по мере роста они могут его заполнить.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "Тонко выделенные диски превышают его размер: по мере роста они могут его заполнить, хотя он ещё не заполнен.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "Движок и конечные точки, где OneUptime ее обнаружил, и метрики движка.",

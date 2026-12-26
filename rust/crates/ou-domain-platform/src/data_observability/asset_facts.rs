@@ -367,19 +367,40 @@ pub enum Freshness {
     Late,
     /// Its rhythm is not known yet.
     Unknown,
+    /// Its database is not watched, or has not read it since it is watched again: nobody knows
+    /// when it changed last.
+    NotWatched,
     /// A view: its freshness is its sources'.
     NotApplicable,
 }
 
-/// `getDataAssetFreshness`: how late a table is, in whole seconds.
+impl Freshness {
+    /// The word of the API and of the pages for it (`DataAssetFreshness`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "Fresh",
+            Self::Late => "Late",
+            Self::Unknown => "Unknown",
+            Self::NotWatched => "Not Watched",
+            Self::NotApplicable => "Not Applicable",
+        }
+    }
+}
+
+/// `getDataAssetFreshness`: how late a table is, in whole seconds. Only a table that its database
+/// has read since it is watched is judged (`stop_judging_tables` forgets the last read).
 pub fn data_asset_freshness(
     kind: &str,
+    last_collected_at: Option<DateTime<Utc>>,
     last_changed_at: Option<DateTime<Utc>>,
     update_interval_in_seconds: Option<i64>,
     now: DateTime<Utc>,
 ) -> (Freshness, i64) {
     if !kind.is_empty() && !does_kind_hold_rows(kind) {
         return (Freshness::NotApplicable, 0);
+    }
+    if last_collected_at.is_none() {
+        return (Freshness::NotWatched, 0);
     }
     let Some(late_at) = data_asset_late_at(kind, last_changed_at, update_interval_in_seconds)
     else {
@@ -598,15 +619,14 @@ mod tests {
             Some(changed + Duration::seconds(960))
         );
         assert_eq!(data_asset_late_at("View", Some(changed), Some(60)), None);
-        assert_eq!(
-            data_asset_freshness(
-                "Table",
-                Some(changed),
-                Some(3600),
-                changed + Duration::hours(3)
-            ),
-            (Freshness::Late, 3600)
-        );
+        let now = changed + Duration::hours(3);
+        let freshness = |kind, collected_at| {
+            data_asset_freshness(kind, collected_at, Some(changed), Some(3600), now)
+        };
+        assert_eq!(freshness("Table", Some(now)), (Freshness::Late, 3600));
+        // Nobody reads it: when it changed last is not known.
+        assert_eq!(freshness("Table", None), (Freshness::NotWatched, 0));
+        assert_eq!(freshness("View", None), (Freshness::NotApplicable, 0));
         assert_eq!(apply_row_count_tolerance(4.0, Some(5)), 0.0);
         assert_eq!(apply_row_count_tolerance(-6.0, Some(5)), -6.0);
         Ok(())

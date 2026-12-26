@@ -23709,6 +23709,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "داده‌هایش از کشورهای افرادش بیرون می‌رود: {{transfers}}.",
   "Its data stays in its people's countries.": "داده‌هایش در کشورهای افرادش می‌ماند.",
   "Its database failover takes five minutes; don't page for it.": "جابه‌جایی پایگاه داده‌اش پنج دقیقه طول می‌کشد؛ برای آن کسی را فرا نخوانید.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "پایگاه دادهٔ آن پایش نمی‌شود، یا از وقتی دوباره پایش می‌شود خوانده نشده است؛ بنابراین OneUptime نمی‌تواند بگوید جدول تازه است یا نه.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "{{percent}} از اندازه آن به دیسک‌هایش تخصیص یافته است: با بزرگ شدن، می‌توانند آن را پر کنند.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "دیسک‌هایش با تخصیص نازک فراتر از اندازه آن تخصیص یافته‌اند: با بزرگ شدن می‌توانند آن را پر کنند، هرچند هنوز پر نیست.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "موتور و نقاط پایانی آن، جایی که OneUptime آن را یافت، و متریک‌های موتور آن.",

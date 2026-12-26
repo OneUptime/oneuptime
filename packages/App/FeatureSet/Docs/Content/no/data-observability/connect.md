@@ -191,7 +191,7 @@ Hver database har en side **Innstillinger**: velg **Innstillinger** på raden de
 
 - **Rediger detaljer** gir den nytt navn. Datasikkerhet viser samme navn.
 - **Endre tilkobling** gir den en ny bruker, en annen sonde eller en Database Agent. En lagret tilkoblingsstreng vises aldri igjen: la feltet stå tomt for å beholde den. Flytter du en database til en Database Agent, slettes den lagrede tilkoblingsstrengen, med mindre Datasikkerhet tar stikkprøver av databasens innhold med den.
-- **Stopp overvåking**, på **Oversikt** for den, slutter å lese den en stund og beholder tabellene og historikken deres. **Overvåk igjen** starter igjen.
+- **Stopp overvåking**, på **Oversikt** for den, slutter å lese den en stund og beholder tabellene og historikken deres. **Overvåk igjen** starter igjen. Til den er lest igjen, viser tabellene **Ikke overvåket** i stedet for hvor ferske de er: ingen av dem kalles sen, og et dataprodukt bedømmes etter de andre tabellene sine.
 - **Fjern fra Dataobserverbarhet** slutter å lese den og glemmer tabellene, sjekkene deres og historikken deres. Datasikkerhet beholder databasen, tilkoblingen og det skanningene fant, og den tilbys igjen under **Databaser du kan koble til**.
 - **Slett database** sletter den fra OneUptime, sammen med det Dataobserverbarhet og Datasikkerhet har lagret om den. Bekreftelsen viser først hva som forsvinner.
 
