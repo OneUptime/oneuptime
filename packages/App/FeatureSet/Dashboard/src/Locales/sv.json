@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Det gick inte att spara din handling: åtgärden avfärdades inte – den hade redan startat; se dess kommandon nedan",
   "Could not save your decision": "Det gick inte att spara ditt beslut",
   "Could not save your verdict": "Ditt omdöme kunde inte sparas",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Kunde inte spara {{count}} av den här skanningens fynd; nästa skanning letar efter dem igen.",
   "Could not scan recent exceptions": "Kunde inte skanna senaste undantag",
   "Could not search large collections.": "Det gick inte att söka i stora samlingar.",
   "Could not search resources.": "Det gick inte att söka bland resurserna.",

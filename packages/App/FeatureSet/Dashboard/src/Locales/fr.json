@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Impossible d'enregistrer votre action : le correctif n'a pas été ignoré — il avait déjà démarré ; voyez ses commandes ci-dessous",
   "Could not save your decision": "Impossible d'enregistrer votre décision",
   "Could not save your verdict": "Impossible d'enregistrer votre verdict",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Impossible d'enregistrer {{count}} des détections de cette analyse ; la prochaine analyse les recherchera à nouveau.",
   "Could not scan recent exceptions": "Impossible d'analyser les exceptions récentes",
   "Could not search large collections.": "Impossible de rechercher dans les grandes collections.",
   "Could not search resources.": "Impossible de rechercher les ressources.",

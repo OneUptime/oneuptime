@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "작업을 저장하지 못했습니다. 수정이 무시되지 않았습니다. 이미 시작되었으니 아래에서 명령을 확인하세요",
   "Could not save your decision": "결정을 저장할 수 없습니다",
   "Could not save your verdict": "판단을 저장할 수 없습니다",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "이번 스캔의 발견 사항 중 {{count}}개를 저장하지 못했습니다. 다음 스캔에서 다시 찾습니다.",
   "Could not scan recent exceptions": "최근 예외를 검색할 수 없음",
   "Could not search large collections.": "대규모 컬렉션을 검색하지 못했습니다.",
   "Could not search resources.": "리소스를 검색하지 못했습니다.",

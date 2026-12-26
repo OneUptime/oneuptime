@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Handlingen din kunne ikke lagres: rettingen ble ikke avvist – den hadde allerede startet; se kommandoene nedenfor",
   "Could not save your decision": "Beslutningen din kunne ikke lagres",
   "Could not save your verdict": "Vurderingen din kunne ikke lagres",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Kunne ikke lagre {{count}} av funnene i denne skanningen; neste skanning leter etter dem på nytt.",
   "Could not scan recent exceptions": "Kunne ikke skanne nylige unntak",
   "Could not search large collections.": "Kunne ikke søke i store samlinger.",
   "Could not search resources.": "Kunne ikke søke i ressursene.",

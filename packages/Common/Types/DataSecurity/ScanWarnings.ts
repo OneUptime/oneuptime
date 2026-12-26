@@ -180,7 +180,8 @@ export type ScanWarningKey =
   | "telemetryCouldNotClassify"
   | "telemetryApplicationGone"
   | "telemetryServiceGone"
-  | "telemetryTooManyAttributes";
+  | "telemetryTooManyAttributes"
+  | "findingsNotSaved";
 
 /*
  * Every warning a content or telemetry scan writes, and the model's. The
@@ -570,6 +571,13 @@ export const SCAN_WARNINGS: Readonly<
       "More than {{max}} different attributes: the ones after them were not read.",
     ),
     values: { max: COUNT },
+  },
+  // Any of these scans, once it wrote down what it found.
+  findingsNotSaved: {
+    english: translationKey(
+      "Could not save {{count}} of this scan's findings; the next scan looks for them again.",
+    ),
+    values: { count: COUNT },
   },
 };
 

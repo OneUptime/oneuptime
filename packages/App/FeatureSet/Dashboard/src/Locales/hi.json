@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "आपकी कार्रवाई सहेजी नहीं जा सकी: सुधार खारिज नहीं हुआ — यह पहले ही शुरू हो चुका था; इसके कमांड नीचे देखें",
   "Could not save your decision": "आपका निर्णय सहेजा नहीं जा सका",
   "Could not save your verdict": "आपका निर्णय सहेजा नहीं जा सका",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "इस स्कैन के {{count}} निष्कर्ष सहेजे नहीं जा सके; अगला स्कैन उन्हें फिर से खोजेगा।",
   "Could not scan recent exceptions": "हाल के अपवाद स्कैन नहीं हो सके",
   "Could not search large collections.": "बड़े संग्रहों में खोज नहीं हो सकी।",
   "Could not search resources.": "संसाधन खोजे नहीं जा सके।",

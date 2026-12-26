@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "تعذّر حفظ إجرائك: لم يُرفض الإصلاح — فقد بدأ بالفعل؛ راجع أوامره أدناه",
   "Could not save your decision": "تعذّر حفظ قرارك",
   "Could not save your verdict": "تعذّر حفظ حكمك",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "تعذّر حفظ بعض نتائج هذا الفحص (عددها: {{count}})؛ يبحث عنها الفحص التالي من جديد.",
   "Could not scan recent exceptions": "تعذّر فحص الاستثناءات الأخيرة",
   "Could not search large collections.": "تعذّر البحث في المجموعات الكبيرة.",
   "Could not search resources.": "تعذّر البحث في الموارد.",

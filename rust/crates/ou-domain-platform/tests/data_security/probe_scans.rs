@@ -4,6 +4,7 @@
 
 use crate::support::{texts, Harness, TestResult};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_db_pg::testing::Outage;
 use ou_domain_platform::data_security::content_scan::probe_scan::record_probe_scan;
 use ou_domain_platform::data_security::content_scan::runner::ScanOutcome;
 use ou_domain_platform::data_security::data_type_proposal::{
@@ -354,6 +355,54 @@ async fn a_scan_stopped_at_its_limits_says_so_and_goes_on_there_next_time() -> T
             "plaintextPasswordFields": ["public.users.password"],
         })
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finding_that_could_not_be_saved_is_looked_for_again_by_the_next_scan() -> TestResult {
+    let Some(office) = Office::open().await? else {
+        return Ok(());
+    };
+    let store = office.store("PostgreSQL").await?;
+    let mut read = cards_and_emails();
+    read["plaintextPasswordFields"] = json!(["public.users.password"]);
+    read["nextState"] = json!({ "model": { "resumeAt": "public.customers" } });
+
+    let outage = Outage::of_writes(&office.h.pool, &["DataStoreFinding"]).await?;
+    let outcome = office.report(store, "result", read.clone()).await?;
+    outage.end(&office.h.pool).await?;
+    assert!(
+        matches!(outcome, ScanOutcome::Read { findings: 0, .. }),
+        "{outcome:?}"
+    );
+    let record = office.record(store).await?;
+    assert_eq!(record["contentScanStatus"], "Partly succeeded");
+    // The next scan starts where this one did.
+    assert_eq!(
+        record["contentScanState"],
+        json!({ "plaintextPasswordFields": ["public.users.password"] })
+    );
+    let scans = office
+        .h
+        .read(r#"SELECT "warnings" FROM "DataSecurityScan""#)
+        .await?;
+    let warnings: Vec<String> = serde_json::from_value(scans[0]["warnings"].clone())?;
+    assert_eq!(
+        warnings,
+        ["Could not save 2 of this scan's findings; the next scan looks for them again."]
+    );
+    // The store's page knows the sentence, and says it in the reader's language.
+    let known = ou_testkit::ScanWarnings::read()?;
+    assert!(known.unknown(&warnings).is_empty());
+
+    assert_eq!(office.report(store, "result", read).await?, FOUND);
+    let record = office.record(store).await?;
+    assert_eq!(record["contentScanStatus"], "Succeeded");
+    assert_eq!(
+        record["contentScanState"]["model"]["resumeAt"],
+        "public.customers"
+    );
+    assert_eq!(office.h.read(FINDINGS).await?.len(), 2);
     Ok(())
 }
 
