@@ -9,6 +9,7 @@ use crate::ai_agent::session::AgentIdentity;
 use crate::config::AgentRuntimeConfig;
 use crate::framework::build_http_client;
 use crate::health::HealthState;
+use crate::otlp::OtlpExporter;
 use crate::test_support::{joined, serve_https, LogCapture};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -498,57 +499,6 @@ fn prepare_guard_enforces_all_seven_boundary_checks_and_credentials() {
     assert_eq!(summary.get("allowWrites"), Some(&Value::Bool(false)));
 }
 
-#[test]
-fn proxmox_guest_power_task_selection_ha_attribution_and_otlp_gauge_work(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let resources = vec![
-        json!({"type": "qemu", "vmid": 101, "node": "pve1", "status": "stopped", "template": 0}),
-        json!({"type": "qemu", "vmid": 102, "node": "pve1", "status": "running", "template": 0}),
-        json!({"type": "lxc", "vmid": 200, "node": "pve2", "status": "stopped", "template": 1}),
-        json!({"type": "lxc", "vmid": 201, "node": "pve2", "status": "stopped", "template": 0}),
-    ];
-    let stopped = parse_stopped_proxmox_guests(&resources);
-    assert_eq!(stopped.len(), 2);
-    assert_eq!(stopped[0].id, "qemu/101");
-    assert_eq!(stopped[1].id, "lxc/201");
-
-    // HA attribution: local qmstop by root@pam matched with hastop within 600s
-    let tasks = parse_proxmox_task_entries(
-        &[
-            json!({"type": "qmstop", "user": "root@pam", "status": "OK", "node": "pve1", "starttime": 1_700_000_050, "endtime": 1_700_000_060}),
-            json!({"type": "hastop", "user": "alice@pve", "status": "OK", "node": "pve1", "starttime": 1_700_000_000, "endtime": 1_700_000_010}),
-        ],
-        "pve1",
-    );
-    let selected = select_proxmox_guest_power_task(&tasks);
-    let s = selected
-        .as_ref()
-        .ok_or("a finished stop task is selected")?;
-    assert_eq!(s.task_type, "hastop");
-    assert_eq!(s.user, "alice@pve");
-    assert_eq!(s.at, 1_700_000_060);
-    assert_eq!(get_proxmox_guest_stop_cause(Some(s)), "ha_stop");
-    assert_eq!(get_proxmox_guest_stop_cause(None), "unknown");
-
-    let req = build_guest_task_metrics(
-        "pve-prod",
-        &[(stopped[0].clone(), selected), (stopped[1].clone(), None)],
-        Utc::now(),
-    );
-    let scope = &req["resourceMetrics"][0]["scopeMetrics"][0];
-    assert_eq!(scope["scope"]["name"], "oneuptime-proxmox-guest-tasks");
-    assert_eq!(scope["metrics"][0]["name"], "pve_guest_last_power_task");
-    assert_eq!(scope["metrics"][0]["unit"], "s");
-    let pts = scope["metrics"][0]["gauge"]["dataPoints"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    assert_eq!(pts.len(), 2);
-    assert_eq!(pts[0]["asDouble"].as_f64(), Some(1_700_000_060.0));
-    assert_eq!(pts[1]["asDouble"].as_f64(), Some(0.0));
-    Ok(())
-}
-
 #[derive(Debug)]
 struct FakeDataObsRunner;
 
@@ -576,11 +526,10 @@ struct MockResourceState {
     results: Vec<Value>,
     data_obs_results: Vec<Value>,
     data_obs_missing: bool,
-    otlp_metrics: Vec<Value>,
 }
 
 #[tokio::test]
-async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_to_end(
+async fn resource_ai_client_job_execution_and_data_obs_work_end_to_end(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(Mutex::new(MockResourceState::default()));
 
@@ -675,39 +624,6 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
                 },
             ),
         )
-        .route(
-            "/api2/json/cluster/status",
-            get(|| async {
-                Json(json!({
-                    "data": [{"type": "cluster", "quorate": 1}]
-                }))
-            }),
-        )
-        .route(
-            "/api2/json/cluster/resources",
-            get(|| async {
-                Json(json!({
-                    "data": [{"type": "qemu", "vmid": 101, "node": "pve1", "status": "stopped", "template": 0}]
-                }))
-            }),
-        )
-        .route(
-            "/api2/json/nodes/pve1/tasks",
-            get(|| async {
-                Json(json!({
-                    "data": [{"type": "qmstop", "user": "admin@pve", "status": "OK", "node": "pve1", "starttime": 100, "endtime": 110}]
-                }))
-            }),
-        )
-        .route(
-            "/otlp/v1/metrics",
-            post(
-                |State(st): State<Arc<Mutex<MockResourceState>>>, body: Bytes| async move {
-                    st.lock().otlp_metrics.push(gunzip_json(&body));
-                    StatusCode::OK
-                },
-            ),
-        )
         .with_state(Arc::clone(&state));
 
     let base = serve(app).await?;
@@ -761,22 +677,6 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
     let missing = run_data_observability_round(&client, "agent-1", &FakeDataObsRunner).await;
     assert!(matches!(missing, Ok((0, Some(d))) if d == DATA_OBS_API_MISSING_BACKOFF));
 
-    // Proxmox guest power task poller round
-    let pve_cfg = ProxmoxClientConfig {
-        candidates: vec![base.clone()],
-        token_id: Some("root@pam!t".to_string()),
-        token_secret: Some("secret".to_string()),
-        verify_tls: false,
-        timeout: Duration::from_secs(5),
-    };
-    let pve_client = ProxmoxClient::new(pve_cfg)?;
-    let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
-        base.clone(),
-        "test-key",
-    ))?;
-    let count = poll_proxmox_guest_power_tasks_once(&pve_client, "pve-test", &exporter).await?;
-    assert_eq!(count, 1);
-
     let snap = state.lock();
     assert!(snap.registered);
     assert!(snap.heartbeats >= 1);
@@ -792,12 +692,11 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
         assert_eq!(result["errorMessage"], json!(refused), "{result}");
     }
     assert_eq!(snap.data_obs_results.len(), 1);
-    assert_eq!(snap.otlp_metrics.len(), 1);
     Ok(())
 }
 
 #[test]
-fn resource_ai_policy_tokenizer_guard_and_proxmox_helpers_exhaustive() {
+fn resource_ai_policy_tokenizer_and_guard_exhaustive() {
     // Tiers & origins
     assert_eq!(ResourceCommandTier::Denied.rank(), None);
     assert_eq!(
@@ -1121,46 +1020,6 @@ fn resource_ai_policy_tokenizer_guard_and_proxmox_helpers_exhaustive() {
     let (uncapped, not_trunc) = cap_output_bytes("ok", 100);
     assert!(!not_trunc);
     assert_eq!(uncapped, "ok");
-
-    // Proxmox guest stop cause & parsing edge cases
-    let parsed_g = parse_stopped_proxmox_guests(&[
-        json!({"type": "node", "node": "pve1"}),
-        json!({"type": "qemu", "status": "stopped", "node": "", "vmid": 1}),
-        json!({"type": "qemu", "status": "stopped", "node": "pve1", "vmid": "105"}),
-        json!({"type": "qemu", "status": "stopped", "node": "pve1"}),
-    ]);
-    assert_eq!(parsed_g.len(), 1);
-    assert_eq!(parsed_g[0].vmid, "105");
-    assert!(select_proxmox_guest_power_task(&[]).is_none());
-    let manual = SelectedGuestPowerTask {
-        task_type: "qmstop".into(),
-        user: "admin@pve".into(),
-        status: "OK".into(),
-        node: "pve1".into(),
-        at: 100,
-    };
-    assert_eq!(get_proxmox_guest_stop_cause(Some(&manual)), "manual_stop");
-    let start = SelectedGuestPowerTask {
-        task_type: "qmstart".into(),
-        ..manual.clone()
-    };
-    assert_eq!(
-        get_proxmox_guest_stop_cause(Some(&start)),
-        "crashed_or_exited_after_start"
-    );
-    let restore = SelectedGuestPowerTask {
-        task_type: "qmrestore".into(),
-        ..manual.clone()
-    };
-    assert_eq!(
-        get_proxmox_guest_stop_cause(Some(&restore)),
-        "restored_stopped"
-    );
-    let other = SelectedGuestPowerTask {
-        task_type: "vzdump".into(),
-        ..manual
-    };
-    assert_eq!(get_proxmox_guest_stop_cause(Some(&other)), "unknown");
 }
 
 #[tokio::test]
@@ -2855,151 +2714,6 @@ fn guard_refuses_a_credential_nested_inside_the_payload() -> Result<(), String> 
     Ok(())
 }
 
-#[test]
-fn power_task_types_cover_stop_start_and_restore_tasks_only() {
-    for task_type in [
-        "qmstop",
-        "hastop",
-        "qmstart",
-        "vzreboot",
-        "qmrestore",
-        "vzrestore",
-    ] {
-        assert!(is_proxmox_power_task_type(task_type), "{task_type}");
-    }
-    assert!(!is_proxmox_power_task_type("vzdump"));
-}
-
-#[test]
-fn resources_without_a_type_are_not_stopped_guests() {
-    let guests = parse_stopped_proxmox_guests(&[
-        json!({"vmid": 100, "node": "pve1", "status": "stopped"}),
-        json!({"type": "lxc", "vmid": 101, "node": "pve1", "status": "stopped"}),
-    ]);
-    assert_eq!(guests.len(), 1);
-    assert_eq!(guests[0].id, "lxc/101");
-}
-
-#[test]
-fn local_root_stop_without_an_ha_request_is_reported_as_is() -> Result<(), String> {
-    let tasks = parse_proxmox_task_entries(
-        &[
-            json!({"type": "qmstop", "user": "root@pam", "status": "OK", "node": "pve1", "starttime": 5_000, "endtime": 5_010}),
-            // An HA stop far outside the attribution window.
-            json!({"type": "hastop", "user": "alice@pve", "status": "OK", "node": "pve1", "starttime": 1_000, "endtime": 1_010}),
-        ],
-        "pve1",
-    );
-    let selected = select_proxmox_guest_power_task(&tasks).ok_or("a stop task is selected")?;
-    assert_eq!(selected.task_type, "qmstop");
-    assert_eq!(selected.user, "root@pam");
-    assert_eq!(selected.at, 5_010);
-    Ok(())
-}
-
-/// A Proxmox client for `candidates`, without an API token.
-fn pve_client(candidates: Vec<String>) -> Result<ProxmoxClient, AgentError> {
-    ProxmoxClient::new(ProxmoxClientConfig {
-        candidates,
-        token_id: None,
-        token_secret: None,
-        verify_tls: false,
-        timeout: Duration::from_secs(5),
-    })
-}
-
-#[derive(Default)]
-struct FakePve {
-    task_queries: usize,
-    otlp_metrics: Vec<Value>,
-}
-
-/// A Proxmox API (version probe, `resources` as the VM list, failing task
-/// queries) plus an OTLP metrics sink.
-async fn start_fake_pve(
-    resources: Value,
-) -> Result<(String, Arc<Mutex<FakePve>>), Box<dyn std::error::Error>> {
-    let state = Arc::new(Mutex::new(FakePve::default()));
-    let app = Router::new()
-        .route(
-            "/api2/json/version",
-            get(|| async { Json(json!({"data": {"version": "8.2"}})) }),
-        )
-        .route(
-            "/api2/json/cluster/resources",
-            get(move || async move { Json(json!({ "data": resources })) }),
-        )
-        .route(
-            "/api2/json/nodes/pve1/tasks",
-            get(|State(st): State<Arc<Mutex<FakePve>>>| async move {
-                st.lock().task_queries += 1;
-                StatusCode::INTERNAL_SERVER_ERROR
-            }),
-        )
-        .route(
-            "/otlp/v1/metrics",
-            post(
-                |State(st): State<Arc<Mutex<FakePve>>>, body: Bytes| async move {
-                    st.lock().otlp_metrics.push(gunzip_json(&body));
-                    StatusCode::OK
-                },
-            ),
-        )
-        .with_state(Arc::clone(&state));
-    Ok((serve(app).await?, state))
-}
-
-#[tokio::test]
-async fn guest_poll_without_pve_hosts_reports_nothing() -> Result<(), Box<dyn std::error::Error>> {
-    let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
-        "http://127.0.0.1:1",
-        "k",
-    ))?;
-    let count =
-        poll_proxmox_guest_power_tasks_once(&pve_client(Vec::new())?, "c", &exporter).await?;
-    assert_eq!(count, 0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn guest_poll_without_stopped_guests_exports_nothing(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (base, state) = start_fake_pve(json!([
-        {"type": "qemu", "vmid": 100, "node": "pve1", "status": "running", "template": 0}
-    ]))
-    .await?;
-    let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(base.clone(), "k"))?;
-    let count =
-        poll_proxmox_guest_power_tasks_once(&pve_client(vec![base])?, "c", &exporter).await?;
-    assert_eq!(count, 0);
-    let seen = state.lock();
-    assert_eq!(seen.task_queries, 0);
-    assert!(seen.otlp_metrics.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn guest_whose_task_query_fails_is_reported_without_a_power_task(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (base, state) = start_fake_pve(json!([
-        {"type": "qemu", "vmid": 100, "node": "pve1", "status": "stopped", "template": 0}
-    ]))
-    .await?;
-    let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(base.clone(), "k"))?;
-    let count =
-        poll_proxmox_guest_power_tasks_once(&pve_client(vec![base])?, "c", &exporter).await?;
-    assert_eq!(count, 1);
-    let seen = state.lock();
-    assert_eq!(seen.task_queries, 1);
-    let point = &seen.otlp_metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
-        ["gauge"]["dataPoints"][0];
-    assert_eq!(point["asDouble"].as_f64(), Some(0.0));
-    assert_eq!(point["attributes"][1]["value"]["stringValue"], "guest");
-    assert_eq!(point["attributes"][5]["key"], "pve.task.type");
-    assert_eq!(point["attributes"][5]["value"]["stringValue"], "");
-    Ok(())
-}
-
 #[tokio::test]
 async fn malformed_data_observability_work_items_are_skipped(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -3335,8 +3049,9 @@ async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::err
     let mut cfg = loop_config(&base);
     cfg.proxmox_guest_tasks_enabled = true;
     let ctx = loop_ctx(EnvSource::from_pairs([
-        ("PVE_HOST", base.as_str()),
-        ("PVE_VERIFY_SSL", "false"),
+        ("PVE_HOST", "127.0.0.1:1"),
+        ("PVE_API_TOKEN_ID", "monitoring@pve!oneuptime"),
+        ("PVE_API_TOKEN_SECRET", "secret"),
     ]))?;
     let collector = ResourceAiCollector::with_config(cfg);
     let (tx, rx) = watch::channel(false);
@@ -3345,8 +3060,8 @@ async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::err
     // refused job and the failed claim are handled.
     wait_until(|| {
         let seen = state.lock();
-        let polled = !seen.other_requests.is_empty();
-        seen.heartbeat_agent_ids.len() >= 2 && seen.claims >= 3 && polled
+        let is_refused = !seen.other_requests.is_empty();
+        seen.heartbeat_agent_ids.len() >= 2 && seen.claims >= 3 && is_refused
     })
     .await?;
     tx.send(true)?;
@@ -3356,7 +3071,7 @@ async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::err
     for expected in [
         "Connected to OneUptime as this host's AI agent.",
         "Heartbeat failed: OneUptime answered HTTP 500",
-        "proxmox guest power task poll failed",
+        "Could not read the guests' task log: no node's Proxmox VE API answered: ",
         "OneUptime refused this job's result",
         "Could not ask OneUptime for work: OneUptime answered HTTP 500",
         "Could not sign off from OneUptime; the agent shows offline once its heartbeats stop.",
@@ -3368,16 +3083,15 @@ async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::err
     assert_eq!(seen.heartbeat_agent_ids[0], "agent-1");
     assert!(seen
         .other_requests
-        .contains(&"/api2/json/cluster/resources".to_string()));
-    assert!(seen
-        .other_requests
         .contains(&"/resource-ai-agent-ingest/job/j-loop/result".to_string()));
     assert_eq!(seen.disconnects, 1);
     Ok(())
 }
 
 #[tokio::test]
-async fn proxmox_poller_stays_off_without_pve_hosts() -> Result<(), Box<dyn std::error::Error>> {
+async fn without_a_proxmox_host_no_task_log_is_read_and_the_log_says_so(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = LogCapture::start()?;
     let (base, state) = start_loop_fake(false).await?;
     let mut cfg = loop_config(&base);
     cfg.proxmox_guest_tasks_enabled = true;
@@ -3392,34 +3106,63 @@ async fn proxmox_poller_stays_off_without_pve_hosts() -> Result<(), Box<dyn std:
     tx.send(true)?;
     joined(run).await??;
     assert_eq!(state.lock().other_requests, Vec::<String>::new());
+    let text = logs.text()?;
+    let said = "Not reading the guests' task log: PVE_HOST is not set.";
+    assert_eq!(text.matches(said).count(), 1, "{text}");
     Ok(())
 }
 
+/// The task log is read beside the loop: also while OneUptime does not register the agent.
 #[tokio::test]
-async fn loop_exports_guest_power_task_gauges_named_after_the_resource(
+async fn the_guests_task_log_is_read_whether_the_agent_is_registered_or_not(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (ingest, _) = start_loop_fake(false).await?;
-    let (pve, pve_state) = start_fake_pve(json!([
-        {"type": "qemu", "vmid": 100, "node": "pve1", "status": "stopped", "template": 0}
-    ]))
-    .await?;
+    let stopped = json!([{"type": "qemu", "vmid": 100, "node": "pve1", "status": "stopped"}]);
+    let stop = json!([
+        {"type": "qmstop", "user": "alice@pve", "status": "OK", "node": "pve1",
+         "starttime": 1_700_000_000, "endtime": 1_700_000_002}
+    ]);
+    let answer = |data: Value| get(move || async move { Json(json!({ "data": data })) });
+    let api = Router::new()
+        .route("/api2/json/cluster/resources", answer(stopped))
+        .route("/api2/json/nodes/pve1/tasks", answer(stop));
+    let (port, _) = serve_https(api).await?;
+    let sent: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = Arc::clone(&sent);
+    let take = move |body: Bytes| async move {
+        sink.lock().push(gunzip_json(&body));
+        StatusCode::OK
+    };
+    // OneUptime takes the readings and refuses whatever else the agent asks for.
+    let ingest = Router::new()
+        .route("/otlp/v1/metrics", post(take))
+        .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+    let ingest = serve(ingest).await?;
+
     let mut cfg = loop_config(&ingest);
     cfg.proxmox_guest_tasks_enabled = true;
-    let mut ctx = loop_ctx(EnvSource::from_pairs([("PVE_HOST", pve.as_str())]))?;
-    ctx.otlp = Arc::new(OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
-        pve.clone(),
-        "k",
-    ))?);
+    let host = format!("127.0.0.1:{port}");
+    let mut ctx = loop_ctx(EnvSource::from_pairs([
+        ("PVE_HOST", host.as_str()),
+        ("PVE_API_TOKEN_ID", "monitoring@pve!oneuptime"),
+        ("PVE_API_TOKEN_SECRET", "secret"),
+    ]))?;
+    let settings = crate::otlp::OtlpExporterConfig::new(ingest, "k");
+    ctx.otlp = Arc::new(OtlpExporter::new(settings)?);
     let (tx, rx) = watch::channel(false);
     let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, ctx, rx));
-    wait_until(|| !pve_state.lock().otlp_metrics.is_empty()).await?;
+    wait_until(|| !sent.lock().is_empty()).await?;
     tx.send(true)?;
     joined(run).await??;
-    let seen = pve_state.lock();
+    let sent = sent.lock();
+    let of_cluster = &sent[0]["resourceMetrics"][0];
     // Without PROXMOX_CLUSTER_NAME the gauges carry the resource identifier.
-    let cluster = &seen.otlp_metrics[0]["resourceMetrics"][0]["resource"]["attributes"][0];
+    let cluster = &of_cluster["resource"]["attributes"][0];
     assert_eq!(cluster["key"], "proxmox.cluster.name");
     assert_eq!(cluster["value"]["stringValue"], "host-1");
+    let metric = &of_cluster["scopeMetrics"][0]["metrics"][0];
+    assert_eq!(metric["name"], "pve_guest_last_power_task");
+    let ended = metric["gauge"]["dataPoints"][0]["asDouble"].as_f64();
+    assert_eq!(ended, Some(1_700_000_002.0));
     Ok(())
 }
 
@@ -3832,7 +3575,7 @@ async fn an_agent_that_is_refused_says_why_and_what_to_do() -> Result<(), Box<dy
 }
 
 #[tokio::test]
-async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_robin(
+async fn issue_14471_resource_agent_key_posture_proxmox_and_xo_env_vars(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 1. Node env var precedence: ONEUPTIME_AI_AGENT_RESOURCE_TYPE, _RESOURCE_NAME, _KEY,
     // per-type names, intervals, claim wait capped at 25s, Proxmox guest tasks on by default.
@@ -3866,37 +3609,7 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
     );
     assert_eq!(ceph_cfg.resource_identifier, "ceph-east");
 
-    // 2. Round-robin guest selection covers >100 stopped guests across rounds.
-    let guests: Vec<StoppedProxmoxGuest> = (1..=120)
-        .map(|i| StoppedProxmoxGuest {
-            id: format!("qemu/{i}"),
-            guest_type: "qemu".to_string(),
-            vmid: i.to_string(),
-            node: "pve1".to_string(),
-        })
-        .collect();
-    let mut cursor = 0usize;
-    let r1 = select_round_robin_guests(&guests, &mut cursor, 100);
-    assert_eq!(r1.len(), 100);
-    assert_eq!(r1[0].vmid, "1");
-    assert_eq!(cursor, 100);
-    let r2 = select_round_robin_guests(&guests, &mut cursor, 100);
-    assert_eq!(r2.len(), 100);
-    assert_eq!(r2[0].vmid, "101");
-    assert_eq!(r2[19].vmid, "120");
-    assert_eq!(r2[20].vmid, "1");
-
-    // pve.task.node is "" when task is None
-    let metric_val = build_guest_task_metrics("pve-c", &[(guests[0].clone(), None)], Utc::now());
-    let dp = &metric_val["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["gauge"]
-        ["dataPoints"][0];
-    let task_node = dp["attributes"]
-        .as_array()
-        .and_then(|a| a.iter().find(|kv| kv["key"] == "pve.task.node"))
-        .and_then(|kv| kv["value"]["stringValue"].as_str());
-    assert_eq!(task_node, Some(""));
-
-    // 3. Server wire contract: register returns agentKey -> sent on heartbeat, claim,
+    // 2. Server wire contract: register returns agentKey -> sent on heartbeat, claim,
     // job heartbeat, result (with `output` & `errorMessage`), and disconnect!
     let seen_bodies: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let sb = Arc::clone(&seen_bodies);
@@ -3947,7 +3660,7 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
         |(ep, b)| ep == "register" && b["posture"]["resourceIdentifier"] == "pve-prod-cluster"
     ));
 
-    // 4. Native Proxmox VE REST API executor works without `pvesh` binary!
+    // 3. Native Proxmox VE REST API executor works without `pvesh` binary!
     let pve_api = Router::new().route(
         "/api2/json/nodes",
         get(|| async { Json(json!({"data": [{"node": "pve1", "status": "online"}]})) }),
@@ -3975,7 +3688,7 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
     assert!(pve_res.success, "{pve_res:?}");
     assert!(pve_res.stdout.contains("pve1"));
 
-    // 5. Xen Orchestra: what Node's agent never read (it reads XO_ADDRESS and its tokens) is
+    // 4. Xen Orchestra: what Node's agent never read (it reads XO_ADDRESS and its tokens) is
     // no address, so the command is refused and no request made.
     let xo_env = EnvSource::from_pairs([
         ("ONEUPTIME_AI_XO_URL", base.as_str()),

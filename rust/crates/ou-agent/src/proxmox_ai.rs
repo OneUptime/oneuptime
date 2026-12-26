@@ -16,11 +16,13 @@
 //! what happened, so that a change which may have been carried out is never forgotten.
 
 mod connection;
+mod guest_tasks;
 mod posture;
 mod render;
 mod run;
 mod words;
 
+pub(crate) use guest_tasks::GuestTaskReporter;
 pub(crate) use posture::probe_posture;
 
 use crate::resource_ai::{
