@@ -360,6 +360,17 @@ fn describe_grouping_rule(rule: &Value) -> String {
     )
 }
 
+/// Whether an alert leaves everybody it would tell to its episode (`isWhoIsToldLeftToEpisode`):
+/// its grouping rule notifies on the episode instead, from the first alert on.
+fn is_left_to_episode(rule: &Value) -> bool {
+    let waits = rule
+        .get("episode")
+        .and_then(|episode| episode.get("recordsToOpen"))
+        .and_then(Value::as_f64)
+        .is_some_and(|count| count > 1.0);
+    flag(rule, "notifiesOnEpisodeOnly") && !waits
+}
+
 /// The episode a grouping rule opens and whom it pages (`describeEpisode`, #12124).
 fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     let Some(episode) = rule.get("episode").filter(|episode| episode.is_object()) else {
@@ -379,6 +390,11 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     };
     let rules = list(episode, "rules");
     let mut lines = vec![format!("{indent}- the episode it opens{when}:")];
+    if flag(rule, "notifiesOnEpisodeOnly") && !is_left_to_episode(rule) {
+        lines.push(format!(
+            "{indent}    - notifies instead of its alerts: once it is open, no alert in it pages through its own policies, emails its owners or posts in chat"
+        ));
+    }
     lines.push(if rules.is_empty() {
         format!("{indent}    - no episode on-call rule matches")
     } else {
@@ -503,10 +519,16 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
         title => format!(" titled \"{title}\""),
     };
     let owners = event.get("owners").unwrap_or(&Value::Null);
-    let mut lines = vec![format!(
-        "{indent}  - opens {opens} ({severity}){title}; emails {}",
-        describe_owners(owners)
-    )];
+    let grouping_rule = event.get("groupingRule").filter(|rule| rule.is_object());
+    let is_left = grouping_rule.is_some_and(is_left_to_episode);
+    let mut lines = vec![if is_left {
+        format!("{indent}  - opens {opens} ({severity}){title}; emails nobody, posts nothing in chat and runs none of its own on-call policies, as its grouping rule notifies on the episode instead of each alert (below)")
+    } else {
+        format!(
+            "{indent}  - opens {opens} ({severity}){title}; emails {}",
+            describe_owners(owners)
+        )
+    }];
     let not_reached = list(owners, "notReached");
     if !not_reached.is_empty() {
         lines.push(format!(
@@ -548,18 +570,20 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
         ));
     }
     let rules = list(event, "rules");
-    lines.push(if rules.is_empty() {
-        format!("{indent}    - no on-call rule matches")
-    } else {
-        format!(
-            "{indent}    - on-call rules that match: {}",
-            rules
-                .iter()
-                .map(describe_on_call_rule)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    });
+    if !is_left {
+        lines.push(if rules.is_empty() {
+            format!("{indent}    - no on-call rule matches")
+        } else {
+            format!(
+                "{indent}    - on-call rules that match: {}",
+                rules
+                    .iter()
+                    .map(describe_on_call_rule)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        });
+    }
     // An alert on-call rule with an Alert Owner condition matches on who owns the alert (#9407).
     for owner_match in list(event, "ownerMatches") {
         let rule_id = text(owner_match, "ruleId");
@@ -580,8 +604,7 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
         ));
     }
     let policies = list(event, "policies");
-    let grouping_rule = event.get("groupingRule").filter(|rule| rule.is_object());
-    if policies.is_empty() {
+    if policies.is_empty() && !is_left {
         let episode_pages = grouping_rule
             .and_then(|rule| rule.get("episode"))
             .is_some_and(|episode| !list(episode, "policies").is_empty());
@@ -1073,5 +1096,111 @@ mod tests {
         );
         assert!(out.contains("a grouping rule the person may not read (groups into an episode)"));
         assert!(out.contains("pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it"));
+    }
+
+    /// What an alert that a grouping rule groups is told as: `rule` over a rule that pages the
+    /// policy "Operations" for its episodes.
+    fn told_of_a_grouped_alert(event: Value, rule: Value) -> String {
+        let mut alert = json!({
+            "kind": "Alert",
+            "title": "Shop is slow",
+            "severityName": "Critical",
+            "owners": { "source": "Named", "userNames": [], "teamNames": [] },
+            "rules": [],
+            "policies": [],
+            "groupingRule": {
+                "id": "g1",
+                "name": "Alerts together",
+                "kind": "Alert",
+                "episodePolicies": [{ "id": "p2", "name": "Operations" }],
+                "episode": {
+                    "rules": [],
+                    "policies": [{
+                        "id": "p2",
+                        "name": "Operations",
+                        "ruleIds": [],
+                        "levelCount": 1,
+                        "people": [{ "userId": "u1", "name": "Ana Lopez", "channels": ["SMS"], "isReachable": true }],
+                        "notPaged": []
+                    }]
+                }
+            }
+        });
+        for (into, values) in [("", event), ("/groupingRule", rule)] {
+            if let Some(into) = alert.pointer_mut(into).and_then(Value::as_object_mut) {
+                into.extend(values.as_object().cloned().unwrap_or_default());
+            }
+        }
+        describe_event(&alert, "").join("\n")
+    }
+
+    #[test]
+    fn an_alert_left_to_its_episode_is_told_by_whom_the_episode_pages() {
+        assert_eq!(
+            told_of_a_grouped_alert(json!({}), json!({ "notifiesOnEpisodeOnly": true })),
+            [
+                "  - opens an alert (Critical) titled \"Shop is slow\"; emails nobody, posts nothing in chat and runs none of its own on-call policies, as its grouping rule notifies on the episode instead of each alert (below)",
+                "    - matched by grouping rule: \"Alerts together\" (groups into an episode and routes to on-call policies: \"Operations\")",
+                "    - the episode it opens:",
+                "        - no episode on-call rule matches",
+                "        - pages on-call policy \"Operations\" (1 escalation level), named by the grouping rule, whose first level pages: Ana Lopez: by SMS",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            told_of_a_grouped_alert(
+                json!({}),
+                json!({
+                    "notifiesOnEpisodeOnly": true,
+                    "episodePolicies": [],
+                    "episode": { "rules": [], "policies": [] }
+                })
+            ),
+            [
+                "  - opens an alert (Critical) titled \"Shop is slow\"; emails nobody, posts nothing in chat and runs none of its own on-call policies, as its grouping rule notifies on the episode instead of each alert (below)",
+                "    - matched by grouping rule: \"Alerts together\" (groups into an episode)",
+                "    - the episode it opens:",
+                "        - no episode on-call rule matches",
+                "        - pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn alerts_that_wait_for_their_episode_are_told_by_whom_they_page_until_it_opens() {
+        let own = json!({ "policies": [{
+            "id": "p1",
+            "name": "Default",
+            "isNamedByCriteria": true,
+            "ruleIds": [],
+            "levelCount": 1,
+            "people": [{ "userId": "u2", "name": "Ben Ito", "channels": ["Email"], "isReachable": true }],
+            "notPaged": []
+        }] });
+        let silent = json!({ "recordsToOpen": 3, "rules": [], "policies": [] });
+        let told = told_of_a_grouped_alert(
+            own.clone(),
+            json!({ "notifiesOnEpisodeOnly": true, "episodePolicies": [], "episode": silent }),
+        );
+        assert_eq!(
+            told,
+            [
+                "  - opens an alert (Critical) titled \"Shop is slow\"; emails its owners",
+                "    - no on-call rule matches",
+                "    - pages on-call policy \"Default\" (1 escalation level), named by the criteria, whose first level pages: Ben Ito: by email",
+                "    - matched by grouping rule: \"Alerts together\" (groups into an episode)",
+                "    - the episode it opens once 3 matching alerts of its group are ongoing (until then, each pages only through its own policies):",
+                "        - notifies instead of its alerts: once it is open, no alert in it pages through its own policies, emails its owners or posts in chat",
+                "        - no episode on-call rule matches",
+                "        - pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it",
+            ]
+            .join("\n")
+        );
+        // A rule that leaves each alert its own notifications says nothing of them.
+        let each =
+            told_of_a_grouped_alert(own, json!({ "episodePolicies": [], "episode": silent }));
+        assert!(!each.contains("notifies instead"), "{each}");
+        assert!(each.contains("pages on-call policy \"Default\""), "{each}");
     }
 }

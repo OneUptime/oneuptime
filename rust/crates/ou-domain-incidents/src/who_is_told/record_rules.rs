@@ -156,6 +156,9 @@ pub struct RecordRule {
     /// How many ongoing records that match a grouping rule it waits for before it opens an
     /// episode; one or less is no wait.
     pub records_to_open_episode: i64,
+    /// Whether an alert grouping rule notifies on its episodes instead of each alert in them
+    /// (`suppressAlertNotifications`).
+    pub notifies_on_episode_only: bool,
     /// An alert incident rule's incident severity.
     pub incident_severity_id: Option<String>,
     /// How many minutes an alert incident rule waits for the alert to be resolved; none, and it
@@ -241,7 +244,8 @@ pub async fn read_enabled_rules(
         RuleEngine::Owner => r#", "notifyOwners""#,
         RuleEngine::Grouping if kind == RecordKind::Alert => {
             r#", "monitorType", "episodeTitleTemplate", "episodeDescriptionTemplate",
-               CASE WHEN "enableMinimumAlertCount" THEN "minimumAlertCount" END AS "waitsFor""#
+               CASE WHEN "enableMinimumAlertCount" THEN "minimumAlertCount" END AS "waitsFor",
+               "suppressAlertNotifications""#
         }
         RuleEngine::Grouping => {
             r#", "episodeTitleTemplate", "episodeDescriptionTemplate",
@@ -379,6 +383,9 @@ pub async fn read_enabled_rules(
                 episode_description_template: text(row, "episodeDescriptionTemplate"),
                 episode_label_ids: of(&episode_labels),
                 records_to_open_episode: waits_for(row, RuleEngine::Grouping),
+                notifies_on_episode_only: row
+                    .try_get::<Option<bool>, _>("suppressAlertNotifications")
+                    .is_ok_and(|is_on| is_on == Some(true)),
                 incident_severity_id: text(row, "incidentSeverityId"),
                 declare_after_in_minutes: waits_for(row, RuleEngine::AlertIncident),
                 id,

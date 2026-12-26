@@ -292,6 +292,7 @@ export enum SetupHealthFix {
   CreateMonitor = "CreateMonitor",
   IncidentOnCallRules = "IncidentOnCallRules",
   AlertOnCallRules = "AlertOnCallRules",
+  AlertGroupingRules = "AlertGroupingRules",
   // No on-call policy yet: the on-call guided setup makes the first (#7369).
   OnCallGuidedSetup = "OnCallGuidedSetup",
   OnCallPolicy = "OnCallPolicy",
@@ -450,6 +451,12 @@ export enum SetupHealthEventKind {
   Alert = "alert",
 }
 
+/*
+ * The subject of a monitor whose alerts page nobody once they are in an
+ * episode (#18921), beside that of the alerts it opens outside one.
+ */
+const SETUP_HEALTH_EPISODE_SUBJECT: string = "alert_episode";
+
 export interface SetupHealthFinding {
   /*
    * What makes the finding itself: its check, its subject and its record.
@@ -514,6 +521,7 @@ export interface SetupHealthFinding {
 export const SETUP_HEALTH_WORDS: Readonly<{
   monitorTellsNobody: string;
   monitorPagesNobody: Readonly<Record<SetupHealthEventKind, string>>;
+  monitorEpisodePagesNobody: string;
   monitorAlertsPageNobody: string;
   policyHasNoEscalationRules: string;
   policyReachesNobody: string;
@@ -581,6 +589,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "Nobody is paged when {{monitor}} goes down: no on-call rule matches its alerts.",
     ),
   },
+  monitorEpisodePagesNobody: translationKey(
+    "Nobody is paged for the alerts of {{monitor}} once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+  ),
   monitorAlertsPageNobody: translationKey(
     "Nobody is paged for the alerts of {{monitor}}: only incidents have on-call rules.",
   ),
@@ -1712,6 +1723,16 @@ function getBreakFinding(data: {
         values: data.values,
       });
     }
+    case WhoIsToldBreakKind.EpisodePagesNobody:
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.MonitorPagesNobody,
+        level: SetupHealthLevel.WorthFixing,
+        record: data.monitor,
+        subject: SETUP_HEALTH_EPISODE_SUBJECT,
+        fix: SetupHealthFix.AlertGroupingRules,
+        words: SETUP_HEALTH_WORDS.monitorEpisodePagesNobody,
+        values: data.values,
+      });
     case WhoIsToldBreakKind.OnlyIncidentsHaveRules:
       return makeSetupHealthFinding({
         check: SetupHealthCheck.MonitorAlertsPageNobody,

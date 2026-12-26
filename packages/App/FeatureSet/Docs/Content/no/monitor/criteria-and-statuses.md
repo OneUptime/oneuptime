@@ -188,7 +188,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første eskaleringsregelen når akkurat nå og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | Statussidene som viser den, hver med monitorgruppen siden viser monitoren gjennom. |
 | **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams, Mattermost og Matrix som sender meldinger ved statusendringer, hendelser eller varsler. |
-| **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som grupperer den i en episode, og hvem episoden tilkaller: episodevaktreglene som samsvarer med den, episodeetikettreglene der etikettene får dem til å samsvare, og hver policy den tilkaller gjennom, med hvem policyen når akkurat nå. En regel som først åpner episoden når flere samsvarende hendelser eller varsler pågår, sier hvor mange. |
+| **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som grupperer den i en episode, og hvem episoden tilkaller: episodevaktreglene som samsvarer med den, episodeetikettreglene der etikettene får dem til å samsvare, og hver policy den tilkaller gjennom, med hvem policyen når akkurat nå. En regel som først åpner episoden når flere samsvarende hendelser eller varsler pågår, sier hvor mange. Når **Varsle på episoden i stedet for hvert varsel** er slått på i en varselgrupperingsregel, sier raden også at varslene i episoden ikke selv tilkaller noen, sender e-post til eiere eller legger noe ut i chatten. |
 | **Hendelsesregel** | For et varsel: hendelsesregelen for varsler som oppretter en hendelse fra det, straks eller når varselet har vært åpent en stund, og den hendelsen, beskrevet som enhver hendelse. |
 | **Arbeidsflyter** | Aktiverte arbeidsflyter som utløses når denne monitoren oppdaterer status eller åpner en offentlig hendelse eller et varsel. |
 | **Avhengigheter** | Overordnede monitorer denne monitoren avhenger av, med merknad når en for øyeblikket undertrykker varsler. |
@@ -201,6 +201,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | Ingen kriterier endrer statusen eller åpner en hendelse eller et varsel. | **Åpne kriterier** |
 | Ingen tilkalles: ingen vaktregel samsvarer, eller prosjektet har ingen vaktpolicy ennå. | **Sett opp tilkalling** |
 | Monitoren åpner varsler, og bare hendelser har vaktregler. | **Sett opp tilkalling** |
+| En varselgrupperingsregel varsler på episoden i stedet for hvert varsel, og ingen vaktpolicy kjøres for episoden. | **Åpne grupperingsregler** |
 | En vaktpolicy har ingen eskaleringsregler. | **Åpne vaktpolicy** |
 | En vaktpolicy når ingen akkurat nå. | **Åpne vaktpolicy** |
 | En vaktpolicy når ingen akkurat nå på et senere eskaleringsnivå. | **Åpne vaktpolicy** |

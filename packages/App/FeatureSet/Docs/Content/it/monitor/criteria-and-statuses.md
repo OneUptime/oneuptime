@@ -188,7 +188,7 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiunge in questo momento la sua prima regola di escalation e con quale mezzo, e chi non raggiunge, e perché. |
 | **Pagine di stato** | Le pagine di stato che lo mostrano, ciascuna con il gruppo di monitor attraverso cui mostra il monitor. |
 | **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams, Mattermost e Matrix corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
-| **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti che lo raggruppa in un episodio, e chi avvisa quell'episodio: le regole di reperibilità degli episodi che vi corrispondono, le regole etichette degli episodi le cui etichette le fanno corrispondere, e ogni policy con cui avvisa, con le persone che raggiunge in questo momento. Una regola che apre l'episodio solo quando sono in corso più incidenti o avvisi corrispondenti indica quanti. |
+| **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti che lo raggruppa in un episodio, e chi avvisa quell'episodio: le regole di reperibilità degli episodi che vi corrispondono, le regole etichette degli episodi le cui etichette le fanno corrispondere, e ogni policy con cui avvisa, con le persone che raggiunge in questo momento. Una regola che apre l'episodio solo quando sono in corso più incidenti o avvisi corrispondenti indica quanti. Se in una regola di raggruppamento di avvisi è attivo **Notifica sull'episodio invece di ogni avviso**, la riga dice anche che gli avvisi dell'episodio non avvisano nessuno da soli, non inviano e-mail ai proprietari e non pubblicano nulla nella chat. |
 | **Regola di incidente** | Per un avviso: la regola di incidente degli avvisi che ne dichiara un incidente, subito o quando l'avviso è rimasto aperto, e quell'incidente, descritto come ogni incidente. |
 | **Flussi di lavoro** | Flussi di lavoro attivi attivati quando questo monitor aggiorna il suo stato o apre un incidente o un avviso pubblico. |
 | **Dipendenze** | Monitor a monte da cui dipende questo monitor, segnalando quando uno sta attualmente sopprimendo gli avvisi. |
@@ -201,6 +201,7 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | Nessun criterio cambia lo stato o apre un incidente o un avviso. | **Apri criteri** |
 | Nessuno viene avvisato: nessuna regola di reperibilità corrisponde, o il progetto non ha ancora una policy di reperibilità. | **Configura gli avvisi di reperibilità** |
 | Il monitor apre avvisi, e solo gli incidenti hanno regole di reperibilità. | **Configura gli avvisi di reperibilità** |
+| Una regola di raggruppamento di avvisi notifica sull'episodio invece di ogni avviso, e per l'episodio non viene eseguita nessuna policy di reperibilità. | **Apri regole di raggruppamento** |
 | Una policy di reperibilità non ha regole di escalation. | **Apri policy di reperibilità** |
 | Una policy di reperibilità non raggiunge nessuno in questo momento. | **Apri policy di reperibilità** |
 | Una policy di reperibilità non raggiunge nessuno in questo momento in un livello di escalation successivo. | **Apri policy di reperibilità** |

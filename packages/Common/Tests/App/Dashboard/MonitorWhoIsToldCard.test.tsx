@@ -588,6 +588,16 @@ describe("a break, in the reader's words, with where to fix it", () => {
     expect(BREAK_SENTENCES.nobodyPagedNoPolicy).toBe(
       "Nobody is paged: this project has no on-call policy yet.",
     );
+    // Their grouping rule notifies on the episode instead (#18921).
+    expect(
+      brk({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+        recordKind: OnCallTestPageRecordKind.Alert,
+      }),
+    ).toBe(
+      "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    );
     expect(
       brk({
         kind: WhoIsToldBreakKind.PolicyHasNoLevels,
@@ -722,6 +732,17 @@ describe("a break, in the reader's words, with where to fix it", () => {
         RouteMap[PageMap.ALERTS_SETTINGS_ON_CALL_RULES] as Route,
       ).toString(),
     );
+    expect(
+      link({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+      }),
+    ).toEqual({
+      text: "Open Grouping Rules",
+      route: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.ALERTS_SETTINGS_GROUPING_RULES] as Route,
+      ),
+    });
     expect(
       link({
         kind: WhoIsToldBreakKind.PolicyHasNoLevels,
@@ -2783,6 +2804,168 @@ describe("what the record's own rules make of it", () => {
         // The count kept on the line of the word it counts.
         `OneUptime opens an alert (High). It emails the Project Owners (Owner One). If it's still open after 30${NO_BREAK_SPACE}minutes, alert incident rule Database alerts declares an incident (Critical) from it. It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.`,
       );
+    });
+
+    /*
+     * A RULE THAT NOTIFIES ON THE EPISODE INSTEAD OF EACH ALERT (#18921). An
+     * alert in its episode pages nobody, emails no owners and posts nothing
+     * in chat itself: from the first alert, or once the rule has waited for
+     * enough of them.
+     */
+    describe("of a rule that notifies on the episode instead of each alert (#18921)", () => {
+      const INSTEAD: string =
+        "The alert itself pages nobody, emails no owners and posts nothing in chat: its grouping rule notifies on the episode instead.";
+      const FROM_THEN_ON: string =
+        "From then on, alerts in it no longer page, email owners or post in chat themselves.";
+      const WAITS_FOR_THREE: string =
+        "The episode opens only once 3 matching alerts are ongoing.";
+      const PAGES_NOBODY: WhoIsToldEpisode = episode({
+        rules: [],
+        policies: [],
+      });
+
+      function quietAlert(
+        rule: Partial<WhoIsToldGroupingRule> = {},
+      ): WhoIsToldEvent {
+        return groupedAlert({ notifiesOnEpisodeOnly: true, ...rule });
+      }
+
+      test("the first words say that the alert tells nobody itself, then whom the episode pages", () => {
+        expect(summaryOf(quietAlert())).toBe(
+          `OneUptime opens an alert (Warning). ${INSTEAD} It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.`,
+        );
+      });
+
+      test("the chain leaves out whom the alert would email and which on-call rules match it, and says why at the grouping rule", async () => {
+        renderWith(result([offline({ events: [quietAlert()] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(INSTEAD);
+        expect(chain).not.toHaveTextContent("Owner One");
+        expect(
+          within(chain).queryByTestId("who-is-told-rules"),
+        ).not.toBeInTheDocument();
+        expect(
+          within(chain).getByTestId("who-is-told-episode-pages-instead"),
+        ).toHaveTextContent("None of its own: its episode pages");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-policies"),
+        ).toHaveTextContent("Checkout on-call");
+        expect(screen.getByTestId("who-is-told-no-breaks")).toBeInTheDocument();
+      });
+
+      test("when its episode pages nobody, nobody is paged, and the break opens the grouping rules", async () => {
+        const silent: WhoIsToldEvent = quietAlert({ episode: PAGES_NOBODY });
+
+        expect(summaryOf(silent)).toBe(
+          `OneUptime opens an alert (Warning). ${INSTEAD} Nobody is paged.`,
+        );
+
+        renderWith(result([offline({ events: [silent] })]));
+
+        const brk: HTMLElement = await screen.findByTestId("who-is-told-break");
+
+        expect(brk).toHaveAttribute(
+          "data-kind",
+          WhoIsToldBreakKind.EpisodePagesNobody,
+        );
+        expect(brk).toHaveTextContent(BREAK_SENTENCES.episodePagesNobody);
+        expect(within(brk).getByTestId("who-is-told-fix")).toHaveTextContent(
+          "Open Grouping Rules",
+        );
+
+        const chain: HTMLElement = await openChain();
+
+        expect(chain).toHaveTextContent("None: nobody is paged");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(INSTEAD);
+      });
+
+      test("a rule that waits for more alerts leaves each its own until the episode opens", async () => {
+        const waiting: WhoIsToldEvent = {
+          ...quietAlert({ episode: episode({ recordsToOpen: 3 }) }),
+          rules: [{ id: "r", name: "Every alert" }],
+          policies: [policy({ people: [BEN_ITO] })],
+        };
+
+        expect(summaryOf(waiting)).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). It pages Ben Ito through Primary. It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call. ${WAITS_FOR_THREE} ${FROM_THEN_ON}`,
+        );
+
+        renderWith(result([offline({ events: [waiting] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(chain).toHaveTextContent("Owner One");
+        expect(
+          within(chain).getByTestId("who-is-told-rules"),
+        ).toHaveTextContent("Every alert");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(WAITS_FOR_THREE);
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(FROM_THEN_ON);
+      });
+
+      test("such a rule whose episode pages nobody says so in a break, and in the chain from when", async () => {
+        const waiting: WhoIsToldEvent = {
+          ...quietAlert({ episode: { ...PAGES_NOBODY, recordsToOpen: 3 } }),
+          policies: [policy()],
+        };
+
+        renderWith(result([offline({ events: [waiting] })]));
+
+        expect(await screen.findByTestId("who-is-told-break")).toHaveAttribute(
+          "data-kind",
+          WhoIsToldBreakKind.EpisodePagesNobody,
+        );
+
+        const chain: HTMLElement = await openChain();
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(WAITS_FOR_THREE);
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(FROM_THEN_ON);
+      });
+
+      test("the incident an alert incident rule declares from it still pages", () => {
+        expect(
+          summaryOf({
+            ...quietAlert({ episode: PAGES_NOBODY }),
+            declares: {
+              rule: {
+                id: "68102222-0000-4000-8000-0000000000b1",
+                name: "Database alerts",
+              },
+              waitInMinutes: 30,
+              incident: event(),
+            },
+          }),
+        ).toBe(
+          `OneUptime opens an alert (Warning). ${INSTEAD} If it's still open after 30${NO_BREAK_SPACE}minutes, alert incident rule Database alerts declares an incident (Critical) from it. It pages Ana Lopez through Primary.`,
+        );
+      });
+
+      test("a rule that leaves each alert its own notifications says nothing of it", async () => {
+        renderWith(result([offline({ events: [groupedAlert()] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(chain).toHaveTextContent("Owner One");
+        expect(
+          within(chain).getByTestId("who-is-told-rules"),
+        ).toBeInTheDocument();
+        expect(
+          within(chain).queryByTestId("who-is-told-episode-notifies-instead"),
+        ).not.toBeInTheDocument();
+      });
     });
   });
 

@@ -513,6 +513,12 @@ pub struct Episode {
 pub struct GroupingRule {
     /// Its id.
     pub id: String,
+    /// How many ongoing records it waits for before it opens an episode; one or less is no wait.
+    pub records_to_open: i64,
+    /// Whether it notifies on its episodes instead of each alert in them ("Notify on episode
+    /// instead of each alert"): an alert in one runs none of its own policies, emails none of its
+    /// owners and posts nothing in chat.
+    pub notifies_on_episode_only: bool,
     /// The episode it opens.
     pub episode: Option<Episode>,
 }
@@ -575,6 +581,26 @@ impl Event {
     /// Every policy it runs: its own, then its episode's (`getWhoIsToldPagedPolicies`).
     pub fn paged_policies(&self) -> impl Iterator<Item = &Policy> {
         self.policies.iter().chain(self.episode_policies().iter())
+    }
+
+    /// Whether it leaves everybody it would tell to its episode (`isWhoIsToldLeftToEpisode`): its
+    /// grouping rule notifies on the episode instead, and opens one with the first alert. A rule
+    /// that waits for more alerts lets each of them notify for itself until they are enough.
+    pub(crate) fn is_left_to_episode(&self) -> bool {
+        self.grouping_rule
+            .as_ref()
+            .is_some_and(|rule| rule.notifies_on_episode_only && rule.records_to_open <= 1)
+    }
+
+    /// Whether nobody is paged for it once it is in an episode
+    /// (`isWhoIsToldSilentInItsEpisode`): its grouping rule notifies on the episode instead, and
+    /// no policy runs for the episode.
+    fn is_silent_in_its_episode(&self) -> bool {
+        self.episode_policies().is_empty()
+            && self
+                .grouping_rule
+                .as_ref()
+                .is_some_and(|rule| rule.notifies_on_episode_only)
     }
 }
 
@@ -662,6 +688,9 @@ text_enum! {
         NobodyPaged => "NobodyPaged",
         /// An alert runs no policy, while incidents have on-call rules.
         OnlyIncidentsHaveRules => "OnlyIncidentsHaveRules",
+        /// A grouping rule notifies on the episode instead of each alert, and the episode runs no
+        /// policy.
+        EpisodePagesNobody => "EpisodePagesNobody",
         /// A policy has no escalation levels.
         PolicyHasNoLevels => "PolicyHasNoLevels",
         /// A policy's first level reaches nobody right now.
@@ -687,6 +716,7 @@ text_enum! {
         MonitorCriteria => "MonitorCriteria",
         IncidentOnCallRules => "IncidentOnCallRules",
         AlertOnCallRules => "AlertOnCallRules",
+        AlertGroupingRules => "AlertGroupingRules",
         OnCallGuidedSetup => "OnCallGuidedSetup",
         OnCallPolicy => "OnCallPolicy",
         OnCallReadiness => "OnCallReadiness",
@@ -830,6 +860,7 @@ pub fn break_message(brk: &Break) -> String {
             }
         }
         BreakKind::OnlyIncidentsHaveRules => "Nobody is paged for this monitor's alerts: only incidents have on-call rules. Add an on-call rule for alerts, or have the criteria open an incident.".to_string(),
+        BreakKind::EpisodePagesNobody => "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes.".to_string(),
         BreakKind::PolicyHasNoLevels => format!("{policy} has no escalation rules, so it pages nobody. Add people, a team or a schedule to it."),
         BreakKind::PolicyReachesNobody => format!("{policy} reaches nobody right now: its first escalation rule has nobody on call. Add people to it, or put someone on its schedule."),
         BreakKind::PolicyLaterLevelReachesNobody => format!(
@@ -950,7 +981,9 @@ fn chain_events<'a>(criteria: &'a [Criteria], skip: &dyn Fn(&Event) -> bool) -> 
 
 /// Every break in a monitor's chain, each once, in the order a reader meets them
 /// (`getWhoIsToldBreaks`): what the criteria do, then each policy and its people, then the
-/// project's and the server's channels. `is_hidden` leaves out a private record that is not the
+/// project's and the server's channels. Alerts whose grouping rule notifies on their episode
+/// instead are a break when no policy runs for the episode, whatever their own policies are:
+/// nobody is paged for one that is in it. `is_hidden` leaves out a private record that is not the
 /// reader's to see: nothing it would page is their break.
 pub fn get_breaks(
     criteria: &[Criteria],
@@ -989,6 +1022,11 @@ pub fn get_breaks(
             declares.incident.paged_policies().next().is_some() && !is_hidden(&declares.incident)
         });
         let policies: Vec<&Policy> = event.paged_policies().collect();
+        let silent_in_its_episode = || {
+            let mut brk = Break::new(BreakKind::EpisodePagesNobody, BreakFix::AlertGroupingRules);
+            brk.record_kind = Some(event.kind);
+            brk
+        };
         if policies.is_empty() {
             let is_declared_incident = events.iter().any(|other| {
                 other
@@ -1001,6 +1039,10 @@ pub fn get_breaks(
             }
             let fix = if !facts.project_has_on_call_policies {
                 BreakFix::OnCallGuidedSetup
+            } else if event.is_left_to_episode() {
+                // No on-call rule for alerts would page anybody for it.
+                add(silent_in_its_episode());
+                continue;
             } else if event.kind == RecordKind::Alert
                 && facts.project_has_incident_on_call_rules
                 && !facts.project_has_alert_on_call_rules
@@ -1021,6 +1063,10 @@ pub fn get_breaks(
             brk.record_kind = Some(event.kind);
             add(brk);
             continue;
+        }
+        // Its own policies page it only until it is in an episode.
+        if event.is_silent_in_its_episode() && !declared_incident_pages {
+            add(silent_in_its_episode());
         }
         for policy in policies {
             if policy.level_count == 0 {
@@ -1914,21 +1960,126 @@ mod tests {
         assert_eq!(breaks[0].record_kind, Some(RecordKind::Alert));
     }
 
-    #[test]
-    fn an_episode_s_policies_page_too() {
-        let grouped = Event {
+    /// An alert with policies of its own, whose grouping rule opens an episode that pages
+    /// `episode_policies`.
+    fn grouped(own: Vec<Policy>, rule: GroupingRule, episode_policies: Vec<Policy>) -> Event {
+        Event {
             grouping_rule: Some(GroupingRule {
                 id: "group".to_string(),
                 episode: Some(Episode {
-                    policies: vec![policy()],
+                    policies: episode_policies,
                 }),
+                ..rule
             }),
-            ..event(RecordKind::Alert, Vec::new())
-        };
+            ..event(RecordKind::Alert, own)
+        }
+    }
+
+    /// A rule that notifies on its episode instead of each alert, once `records_to_open` of them
+    /// are ongoing.
+    fn on_its_episode(records_to_open: i64) -> GroupingRule {
+        GroupingRule {
+            records_to_open,
+            notifies_on_episode_only: true,
+            ..GroupingRule::default()
+        }
+    }
+
+    #[test]
+    fn an_episode_s_policies_page_too() {
+        let grouped = grouped(Vec::new(), GroupingRule::default(), vec![policy()]);
         assert_eq!(
             breaks_of(&[criteria(vec![grouped])], &channels()),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn an_alert_is_left_to_an_episode_that_opens_with_it_and_notifies_instead() {
+        let is_left = |rule: GroupingRule| grouped(vec![policy()], rule, Vec::new());
+        assert!(is_left(on_its_episode(0)).is_left_to_episode());
+        assert!(is_left(on_its_episode(1)).is_left_to_episode());
+        assert!(!is_left(on_its_episode(2)).is_left_to_episode());
+        assert!(!is_left(GroupingRule::default()).is_left_to_episode());
+        assert!(!event(RecordKind::Alert, vec![policy()]).is_left_to_episode());
+    }
+
+    #[test]
+    fn alerts_whose_episode_notifies_instead_and_pages_nobody_are_a_break() {
+        let breaks = |event: Event, facts: ProjectFacts| {
+            get_breaks(&[criteria(vec![event])], &channels(), &facts, &|_| false)
+        };
+        let every = || facts(true, true, true);
+        // The episode pages somebody.
+        let paged = grouped(Vec::new(), on_its_episode(0), vec![policy()]);
+        assert_eq!(breaks(paged, every()), Vec::new());
+
+        // It opens with the first alert: no on-call rule for alerts would help.
+        for facts in [every(), facts(true, false, true)] {
+            let silent = grouped(Vec::new(), on_its_episode(1), Vec::new());
+            let found = breaks(silent, facts);
+            assert_eq!(kinds(&found), vec![BreakKind::EpisodePagesNobody]);
+            assert_eq!(
+                (found[0].fix, found[0].record_kind),
+                (BreakFix::AlertGroupingRules, Some(RecordKind::Alert))
+            );
+            assert_eq!(
+                found[0].message,
+                "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes."
+            );
+        }
+        // Without any on-call policy in the project, the policy is what is missing.
+        let silent = grouped(Vec::new(), on_its_episode(1), Vec::new());
+        let found = breaks(silent, facts(true, true, false));
+        assert_eq!(
+            (found.len(), found[0].kind, found[0].fix),
+            (1, BreakKind::NobodyPaged, BreakFix::OnCallGuidedSetup)
+        );
+
+        // It opens with the third: the first two page by their own policy, which is judged too.
+        let waits = grouped(vec![policy()], on_its_episode(3), Vec::new());
+        assert_eq!(
+            kinds(&breaks(waits, every())),
+            vec![BreakKind::EpisodePagesNobody]
+        );
+        let no_levels = Policy {
+            level_count: 0,
+            people: Vec::new(),
+            ..policy()
+        };
+        let waits = grouped(vec![no_levels], on_its_episode(3), Vec::new());
+        assert_eq!(
+            kinds(&breaks(waits, every())),
+            vec![BreakKind::EpisodePagesNobody, BreakKind::PolicyHasNoLevels]
+        );
+        // With no policy of their own either, nobody is paged at all.
+        let waits = grouped(Vec::new(), on_its_episode(3), Vec::new());
+        assert_eq!(kinds(&breaks(waits, every())), vec![BreakKind::NobodyPaged]);
+        // A rule that leaves each alert its own notifications breaks nothing.
+        let each = grouped(vec![policy()], GroupingRule::default(), Vec::new());
+        assert_eq!(breaks(each, every()), Vec::new());
+    }
+
+    #[test]
+    fn alerts_that_become_an_incident_that_pages_somebody_need_no_page_of_their_episode() {
+        for (records_to_open, own) in [(1, Vec::new()), (3, vec![policy()])] {
+            let declares = |policies: Vec<Policy>| Event {
+                declares: Some(Declaration {
+                    rule: Rule {
+                        id: "declare".to_string(),
+                        name: "Declare".to_string(),
+                    },
+                    incident: Box::new(event(RecordKind::Incident, policies)),
+                }),
+                ..grouped(own.clone(), on_its_episode(records_to_open), Vec::new())
+            };
+            let breaks = |event: Event| breaks_of(&[criteria(vec![event])], &channels());
+            assert_eq!(breaks(declares(vec![policy()])), Vec::new());
+            assert_eq!(
+                kinds(&breaks(declares(Vec::new()))),
+                vec![BreakKind::EpisodePagesNobody]
+            );
+        }
     }
 
     #[test]

@@ -188,7 +188,7 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | **Vagtpolitik** | Hver politik, som de regler kører: hvem dens første eskaleringsregel når lige nu og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | De statussider, der viser den, hver med den monitorgruppe, siden viser monitoren gennem. |
 | **Chatkanaler** | Matchende Slack-, Microsoft Teams-, Mattermost- og Matrix-notifikationsregler, der sender ved statusændringer, hændelser eller advarsler. |
-| **Grupperingsregel** | Den advarsels- eller hændelsesgrupperingsregel, der grupperer den i en episode, og hvem episoden tilkalder: de episodevagtregler, der matcher den, de episodeetiketregler, hvis etiketter får dem til at matche, og hver politik, den tilkalder gennem, med hvem politikken når lige nu. En regel, der først åbner episoden, når flere matchende hændelser eller advarsler er igangværende, siger hvor mange. |
+| **Grupperingsregel** | Den advarsels- eller hændelsesgrupperingsregel, der grupperer den i en episode, og hvem episoden tilkalder: de episodevagtregler, der matcher den, de episodeetiketregler, hvis etiketter får dem til at matche, og hver politik, den tilkalder gennem, med hvem politikken når lige nu. En regel, der først åbner episoden, når flere matchende hændelser eller advarsler er igangværende, siger hvor mange. Når **Giv besked om episoden i stedet for hver advarsel** er slået til i en advarselsgrupperingsregel, siger rækken også, at advarslerne i episoden ikke selv tilkalder nogen, sender e-mail til ejere eller skriver i chatten. |
 | **Hændelsesregel** | For en advarsel: den hændelsesregel for advarsler, der opretter en hændelse ud fra den, straks eller når advarslen er forblevet åben, og den hændelse, beskrevet som enhver hændelse. |
 | **Arbejdsgange** | Aktiverede arbejdsgange, der udløses, når denne monitor opdaterer sin status eller åbner en offentlig hændelse eller advarsel. |
 | **Afhængigheder** | Overordnede monitorer, som denne monitor afhænger af, med angivelse af, når en i øjeblikket undertrykker advarsler. |
@@ -201,6 +201,7 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | Ingen kriterier ændrer status eller åbner en hændelse eller advarsel. | **Åbn kriterier** |
 | Ingen tilkaldes: ingen vagtregel matcher, eller projektet har endnu ingen vagtpolitik. | **Opsæt tilkald** |
 | Monitoren åbner advarsler, og kun hændelser har vagtregler. | **Opsæt tilkald** |
+| En advarselsgrupperingsregel giver besked om episoden i stedet for hver advarsel, og ingen vagtpolitik kører for episoden. | **Åbn grupperingsregler** |
 | En vagtpolitik har ingen eskaleringsregler. | **Åbn vagtpolitik** |
 | En vagtpolitik når ingen lige nu. | **Åbn vagtpolitik** |
 | En vagtpolitik når ingen lige nu på et senere eskaleringsniveau. | **Åbn vagtpolitik** |

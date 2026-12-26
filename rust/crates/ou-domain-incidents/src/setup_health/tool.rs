@@ -21,6 +21,7 @@ pub fn fix_page(fix: Fix) -> &'static str {
         Fix::CreateMonitor => "Monitors > Create Monitor",
         Fix::IncidentOnCallRules => "Incidents > Rules > On-Call Rules",
         Fix::AlertOnCallRules => "Alerts > Rules > On-Call Rules",
+        Fix::AlertGroupingRules => "Alerts > Rules > Grouping Rules",
         // No menu has the guided setup: the finding's own Set Up Paging opens it.
         Fix::OnCallGuidedSetup => "the on-call guided setup, which the finding's Set Up Paging button on Setup Health opens: it makes the project's first on-call policy with the rules that page it for every new incident and alert",
         Fix::OnCallPolicy => "the on-call policy's Escalation Rules page",

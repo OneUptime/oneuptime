@@ -112,6 +112,10 @@ const DOCUMENTED: Readonly<
     row: "The monitor opens alerts, and only incidents have on-call rules.",
     fixes: [WhoIsToldFix.AlertOnCallRules],
   },
+  [WhoIsToldBreakKind.EpisodePagesNobody]: {
+    row: "An alert grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    fixes: [WhoIsToldFix.AlertGroupingRules],
+  },
   [WhoIsToldBreakKind.PolicyHasNoLevels]: {
     row: "An on-call policy has no escalation rules.",
     fixes: [WhoIsToldFix.OnCallPolicy],
