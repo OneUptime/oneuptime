@@ -553,6 +553,86 @@ async fn an_edit_an_archive_and_a_restore_are_each_told_and_a_heartbeat_is_not()
     Ok(())
 }
 
+/// A settings page sends every field it shows, changed or not (#18004).
+#[tokio::test]
+async fn a_save_that_changes_nothing_is_not_told_and_another_names_only_what_it_changed(
+) -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let service = service(&pool)?;
+    let [one, two] = [Uuid::new_v4(), Uuid::new_v4()];
+    for (id, name) in [(one, "one"), (two, "two")] {
+        let columns = r#"_id, version, "projectId", name, slug, color"#;
+        let values = format!("'{id}', 1, '{PROJECT}', '{name}', '{name}', '#000000'");
+        let sql = format!(r#"INSERT INTO "Label" ({columns}) VALUES ({values})"#);
+        execute(&pool, &sql).await?;
+    }
+    let labels = |ids: &[Uuid]| -> Value { ids.iter().map(|id| json!({ "_id": id })).collect() };
+    let host = json!({
+        "hostIdentifier": "web-1", "description": "The web tier", "labels": labels(&[one, two]),
+    });
+    let host = resource_data("Host", "web-1", &row(host))?;
+    let host = add(&service, "Host", host, &bo()).await?;
+    let another = json!({"hostIdentifier": "web-2", "description": "Serves the shop"});
+    let another = resource_data("Host", "web-2", &row(another))?;
+    let another = add(&service, "Host", another, &bo()).await?;
+
+    let fields = |fields: &str| vec![("HostUpdated", format!("**Updated fields**: {fields}"))];
+    let line = |event: &'static str| vec![(event, String::new())];
+    let mut told = 1;
+    for (saved, new) in [
+        (
+            json!({
+                "name": "web-1", "description": "The web tier", "labels": labels(&[two, one]),
+                "isArchived": false, "retainTelemetryDataForDays": null,
+            }),
+            Vec::new(),
+        ),
+        (
+            json!({"name": "web-1", "description": "", "labels": labels(&[one, two])}),
+            fields("`description`"),
+        ),
+        (json!({"description": null}), Vec::new()),
+        (
+            json!({"name": "web-1", "labels": labels(&[two])}),
+            fields("`labels`"),
+        ),
+        (json!({"isArchived": true}), line("HostArchived")),
+        (json!({"isArchived": true, "name": "web-1"}), Vec::new()),
+        (
+            json!({"isArchived": true, "name": "web-one"}),
+            fields("`name`"),
+        ),
+        (json!({"isArchived": false}), line("HostRestored")),
+    ] {
+        change(&service, "Host", &host, saved.clone(), &bo()).await?;
+        let lines = lines(&pool, "Host", &host).await?;
+        let found: Vec<(&str, String)> = lines[told..]
+            .iter()
+            .map(|line| {
+                (
+                    line.event_type.as_str(),
+                    line.more.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(found, new, "{saved}");
+        told = lines.len();
+    }
+
+    // One save of both is told of the one it changed.
+    let both = row(json!({"_id": {"_type": "Includes", "value": [host, another]}}));
+    let saved = row(json!({"description": "Serves the shop"}));
+    let updated = service
+        .update_by(table("Host")?, UpdateBy::new(both, saved, bo()))
+        .await?;
+    assert_eq!(updated, 2);
+    assert_eq!(lines(&pool, "Host", &host).await?.len(), told + 1);
+    assert_eq!(lines(&pool, "Host", &another).await?.len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_database_nobody_adds_says_what_found_it() -> TestResult {
     let Some((_database, pool)) = database().await? else {

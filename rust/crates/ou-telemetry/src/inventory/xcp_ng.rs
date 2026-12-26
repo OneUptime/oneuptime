@@ -18,6 +18,7 @@ use crate::pipelines::trim_js;
 use crate::server_cache::server_cache;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_kubernetes::js_builtins::math_round;
+use ou_model_hooks::resource_feeds::write_updated_line_in;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
@@ -760,7 +761,8 @@ pub async fn unused_name(
 }
 
 /// `XcpNgPoolService.recordReportedNames`: what Xen Orchestra calls the pool, and the
-/// pool's own name following it. Looked at once ten minutes while the names stay.
+/// pool's own name following it, which its Feed then says. Looked at once ten minutes while the
+/// names stay.
 async fn record_reported_names(
     pool: &PgPool,
     pool_id: &str,
@@ -822,6 +824,9 @@ async fn record_reported_names(
         .bind(xen_orchestra)
         .execute(pool)
         .await?;
+        if name.is_some() {
+            write_updated_line_in(pool, "XcpNgPool", pool_id, &["name"]).await;
+        }
     }
     // Best effort: without it the names are read again within the minute.
     let _ = cache

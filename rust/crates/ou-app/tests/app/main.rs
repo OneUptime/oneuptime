@@ -24,6 +24,7 @@ mod datastores;
 mod edition;
 mod enterprise;
 mod exact_numbers;
+mod feed_event_types;
 mod files;
 mod form_files;
 mod frontend;
