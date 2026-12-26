@@ -598,10 +598,10 @@ Los límites dentro de los que se ejecuta un monitor sintético (cuántos a la v
 | `PROBE_HOST_IP_ADDRESSES` | ninguno | Las direcciones IP del host, separadas por comas, para una sonda sin red del host: se enumeran junto a las de la sonda cada vez que se comunica. Vea [Ejecutar la sonda](#ejecutar-la-sonda). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Número máximo de resultados de comprobación que la sonda agrupa en una solicitud por lotes a OneUptime, de 1 a 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Espera máxima en milisegundos antes de que la sonda envíe un lote parcial de resultados, de 0 a 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Número máximo de resultados sin enviar almacenados en memoria mientras OneUptime está ocupado, de 1 a 50000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Número máximo de resultados sin enviar almacenados en memoria mientras OneUptime está ocupado, de 1 a 50000. En conjunto ocupan como máximo 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Número máximo de resultados de sondeo de dispositivos de red que la sonda agrupa en una solicitud por lotes a OneUptime, de 1 a 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Espera máxima en milisegundos antes de que la sonda envíe un lote parcial de resultados de dispositivos de red, de 0 a 10000. |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de red sin enviar almacenados en memoria mientras OneUptime está ocupado, de 1 a 20000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de red sin enviar almacenados en memoria mientras OneUptime está ocupado, de 1 a 20000. En conjunto ocupan como máximo 256 MB. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Establézcala en `false` para no enviar con sus comunicaciones ninguna de las advertencias y errores que registra la sonda, ni las veces que no pudo llegar a OneUptime, ni sus ajustes de arranque: se quedan en su propio registro. Vea [Qué envía una sonda cuando se comunica](#qué-envía-una-sonda-cuando-se-comunica). |
 
 Para las sondas que ejecuta un OneUptime autoalojado, `PROBE_SEND_RECENT_LOGS` es `GLOBAL_PROBE_1_SEND_RECENT_LOGS` en `config.env` con Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` para la sonda con el nombre de `GLOBAL_PROBE_2_NAME`), o `probes.<name>.sendRecentLogs` en los valores del chart de Helm.

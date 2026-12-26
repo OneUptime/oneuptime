@@ -515,9 +515,7 @@ fn map_ssrf_validation_error(
                 "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
             ),
         ),
-        Refusal::Unreachable | Refusal::Unresolved => {
-            ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string())
-        }
+        _ => ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string()),
     };
     AttemptFailure {
         phase: RequestFailedPhase::TargetResolution,
@@ -699,13 +697,23 @@ pub(crate) async fn read_bounded_bytes(
     {
         return Err(too_large());
     }
+    let no_memory = |_| {
+        let words = "The probe had no memory left to read the answer.";
+        AttemptFailure {
+            refusal: Some(Refusal::NoMemory),
+            ..answered_badly("NO_MEMORY_LEFT", words, words.to_string())
+        }
+    };
     let mut body = Vec::new();
     loop {
         match resp.chunk().await {
             Ok(Some(chunk)) if body.len().saturating_add(chunk.len()) > max_bytes => {
                 return Err(too_large());
             }
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(Some(chunk)) => {
+                body.extend_from_slice(&chunk);
+                answers_memory::hold(body.len(), max_bytes).map_err(no_memory)?;
+            }
             Ok(None) => break,
             Err(error) => match classify_body_error(&error) {
                 Some(failure) => return Err(failure),

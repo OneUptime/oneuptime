@@ -37,6 +37,7 @@ use crate::interface_addresses::{
     for_check_in as combine_interface_addresses, list_local_interface_addresses,
     PROBE_INTERFACE_ADDRESSES_FIELD,
 };
+use crate::monitors::answers_memory;
 use crate::monitors::check_budget::{self, CheckLimit};
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
@@ -1262,7 +1263,8 @@ async fn run_monitor_check(
     let limit = CheckLimit::starting_now(time_given);
     async {
         let steps = exec.execute_monitor_within(Some(limit), monitor, probe_id);
-        let results = probe_egress::run_scheduled(check_budget::run(budget, steps)).await;
+        let steps = answers_memory::counted(check_budget::run(budget, steps));
+        let results = probe_egress::run_scheduled(steps).await;
         // They wait in one queue from now on, so that none is lost when this stops waiting.
         let delivery = join_all(results.into_iter().map(|result| async {
             let label = format!("monitor {}", result.monitor_id.as_str());
