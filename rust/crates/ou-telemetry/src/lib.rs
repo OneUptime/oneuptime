@@ -28,6 +28,7 @@ pub mod database_engine_readings;
 pub mod database_servers;
 pub mod database_workloads;
 pub mod decode_budget;
+pub mod decode_share;
 pub mod decompress;
 pub mod discovery;
 pub mod drop_filter_drops;
@@ -132,11 +133,9 @@ pub use correlation::{
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 pub use decode_budget::{
-    estimate_initial_decode_bytes, telemetry_decode_max_inflight_bytes, DecodeByteLease,
-    TelemetryDecodeBudgetTimeoutError, TelemetryDecodeByteBudget,
-    DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES, DEFAULT_DECODE_BUDGET_TIMEOUT,
-    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, PROTOBUF_DECODED_BYTES_PER_BODY_BYTE,
-    TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
+    telemetry_decode_max_inflight_bytes, DecodeByteLease, TelemetryDecodeBudgetTimeoutError,
+    TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,

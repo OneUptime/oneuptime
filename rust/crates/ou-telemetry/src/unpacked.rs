@@ -6,6 +6,8 @@
 //! request comes to more than it was sent as. That is counted first, and a request that comes to
 //! more than the limit is refused with a clear reason.
 
+use crate::decode_budget::TelemetryDecodeBudgetTimeoutError;
+use crate::decode_share::take_of_share;
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric,
     OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
@@ -35,11 +37,18 @@ const NUMBER_BYTES: usize = 8;
 const JSON_PART_BYTES: usize = 256;
 const JSON_VALUE_BYTES: usize = 64;
 
+/// How much is counted at a time towards the share of a request.
+const COUNTED_AT_ONCE: usize = 64 * 1024;
+
 /// A request that comes to more than is accepted at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("This request comes to more than {megabytes} MB once its records are unpacked, more than is accepted at once. Send fewer records in a request: lower the client's batch size.")]
-pub struct UnpackedTooLarge {
-    megabytes: usize,
+pub enum UnpackedTooLarge {
+    /// More than any request may.
+    #[error("This request comes to more than {megabytes} MB once its records are unpacked, more than is accepted at once. Send fewer records in a request: lower the client's batch size.")]
+    Always { megabytes: usize },
+    /// More than there is room for beside the requests that are being read.
+    #[error(transparent)]
+    Now(#[from] TelemetryDecodeBudgetTimeoutError),
 }
 
 /// How long nothing more is logged about a project whose request was refused.
@@ -70,6 +79,8 @@ fn is_news(logged: &mut HashMap<String, Instant>, project_id: &str, now: Instant
 pub struct Unpacked {
     bytes: usize,
     limit: usize,
+    /// How much of it was counted towards the request's share, `None` where that is not done.
+    of_share: Option<usize>,
 }
 
 impl Default for Unpacked {
@@ -77,6 +88,7 @@ impl Default for Unpacked {
         Self {
             bytes: 0,
             limit: MAX_UNPACKED_BYTES,
+            of_share: Some(0),
         }
     }
 }
@@ -85,8 +97,8 @@ impl Unpacked {
     /// The records of a request as they are decoded.
     pub fn decoded() -> Self {
         Self {
-            bytes: 0,
             limit: MAX_DECODED_BYTES,
+            ..Self::default()
         }
     }
 
@@ -95,6 +107,7 @@ impl Unpacked {
         Self {
             bytes: 0,
             limit: max_log_bytes.max(MAX_UNPACKED_BYTES),
+            of_share: None,
         }
     }
 
@@ -108,7 +121,7 @@ impl Unpacked {
     fn with(&self, bytes: usize) -> Result<usize, UnpackedTooLarge> {
         let bytes = self.bytes.saturating_add(bytes);
         if bytes > self.limit {
-            return Err(UnpackedTooLarge {
+            return Err(UnpackedTooLarge::Always {
                 megabytes: self.limit / (1024 * 1024),
             });
         }
@@ -118,7 +131,28 @@ impl Unpacked {
     /// Counts `bytes`.
     pub fn add(&mut self, bytes: usize) -> Result<(), UnpackedTooLarge> {
         self.bytes = self.with(bytes)?;
+        let of_share = self.of_share.unwrap_or(self.bytes);
+        let more = self.bytes - of_share;
+        if more >= COUNTED_AT_ONCE {
+            self.of_share = Some(self.bytes);
+            if !take_of_share(more) {
+                return Err(TelemetryDecodeBudgetTimeoutError.into());
+            }
+        }
         Ok(())
+    }
+
+    /// Counts what `part` has counted, which is not counted towards the request's share again.
+    pub fn add_part(&mut self, part: &Self) -> Result<(), UnpackedTooLarge> {
+        let of_share = part.of_share.unwrap_or(0);
+        self.bytes = self.with(of_share)?;
+        self.of_share = self.of_share.map(|before| before + of_share);
+        self.add(part.bytes - of_share)
+    }
+
+    /// What has been counted.
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// Counts `records`, each of which has a copy of `shared` bytes.
@@ -163,6 +197,8 @@ pub(crate) fn may_be_read_as_json(text: &str) -> bool {
     let mut read = Unpacked {
         bytes: 0,
         limit: MAX_JSON_IN_A_RECORD_BYTES,
+        // It is let go before the next text is read.
+        of_share: None,
     };
     read.json(text.as_bytes()).is_ok()
 }
@@ -679,10 +715,10 @@ mod tests {
         for (log, megabytes) in [(0, 256), (512, 512), (1024, 1024)] {
             let mut rows = Unpacked::rows(log * MB);
             rows.add(megabytes * MB)?;
-            assert_eq!(rows.add(1), Err(UnpackedTooLarge { megabytes }));
+            assert_eq!(rows.add(1), Err(UnpackedTooLarge::Always { megabytes }));
             // The rows of one record are made at once, whatever the log takes.
             let refused = Unpacked::rows(log * MB).record(256 * MB + 1);
-            assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }));
+            assert_eq!(refused, Err(UnpackedTooLarge::Always { megabytes: 256 }));
         }
         Ok(())
     }
@@ -706,7 +742,11 @@ mod tests {
         Unpacked::default().json(many("{}", 1_000_000).as_bytes())?;
         for (value, count) in [("{}", 1_100_000), ("0", 4_300_000)] {
             let refused = Unpacked::default().json(many(value, count).as_bytes());
-            assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }), "{value}");
+            assert_eq!(
+                refused,
+                Err(UnpackedTooLarge::Always { megabytes: 256 }),
+                "{value}"
+            );
         }
         Ok(())
     }
@@ -727,7 +767,7 @@ mod tests {
         unpacked.lines("a\n\r\n  \nb")?;
         assert_eq!(unpacked.bytes, 2 * RECORD_BYTES);
         let refused = Unpacked::default().lines(&"a\n".repeat(300_000));
-        assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }));
+        assert_eq!(refused, Err(UnpackedTooLarge::Always { megabytes: 256 }));
         Ok(())
     }
 }
