@@ -16,7 +16,7 @@ use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{Method, StatusCode};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{
     apply_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
@@ -370,7 +370,7 @@ async fn wave3e_hook_filled_not_null_models_succeed_via_pg_service_create() -> T
 }
 
 /// The rows of the security events in `body`, as the ingest stores them.
-fn sent_as_rows(project_id: Uuid, body: &Value) -> Vec<Value> {
+fn sent_as_rows(project_id: Uuid, body: &Value, arrived_at: DateTime<Utc>) -> Vec<Value> {
     let service = TelemetryServiceMetadata {
         service_id: Uuid::new_v4(),
         entity_type: "OpenTelemetry",
@@ -382,7 +382,7 @@ fn sent_as_rows(project_id: Uuid, body: &Value) -> Vec<Value> {
         .events
         .iter()
         .filter_map(|event| normalize(event, None))
-        .map(|event| build_security_event_row(&event, project_id, &service, Utc::now()))
+        .map(|event| build_security_event_row(&event, project_id, &service, arrived_at))
         .collect()
 }
 
@@ -430,7 +430,7 @@ async fn wave3e_clickhouse_event_normalizer_sigma_eval_and_entity_risk_decay() -
         "CEF:0|PaloAlto|PAN-OS|10.1|1001|Threat Detected|8|src=198.51.100.46 suser=carol msg=CEF brute force",
         "LEEF:2.0|IBM|QRadar|7.5|LoginFail||src=198.51.100.47\tusrName=dave\tsev=7\tmsg=LEEF auth fail",
     ]);
-    let rows = sent_as_rows(project_id, &samples);
+    let rows = sent_as_rows(project_id, &samples, now);
     assert_eq!(rows.len(), 4);
     let mut ndjson = String::new();
     for row in &rows {
@@ -590,7 +590,8 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
         "src_ip": "198.51.100.99",
         "status": "Failure"
     });
-    insert_security_event_rows(&ch, &sent_as_rows(project_id, &event)).await?;
+    let arrived_at = Utc::now() - Duration::minutes(1);
+    insert_security_event_rows(&ch, &sent_as_rows(project_id, &event, arrived_at)).await?;
 
     // 2. Threat Intel Feed poll + CIDR matching
     let feed_id = Uuid::new_v4();
@@ -621,7 +622,8 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
             indicator_name: "",
             confidence: 90,
             labels: &[],
-            valid_from: written_at,
+            // From before the events that the check looks at came.
+            valid_from: written_at - Duration::hours(1),
             valid_until: written_at + Duration::days(2),
             revoked: false,
             version: u64::try_from(written_at.timestamp_millis())?,

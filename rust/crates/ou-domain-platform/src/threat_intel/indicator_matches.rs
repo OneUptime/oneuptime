@@ -1,6 +1,7 @@
 //! The matcher's reads (Node's `ThreatIntelIndicatorService.findIndicatorMatches`,
-//! `findWindowObservables`, `findOwnValueMatches`, `findRangeMatches`): the security events of a
-//! window whose observables carry one of a feed's active indicators, a group per indicator.
+//! `findWindowObservables`, `findOwnValueMatches`, `findRangeMatches`): the security events that
+//! arrived in a window whose observables carry one of a feed's active indicators, a group per
+//! indicator.
 //!
 //! - What the window's events name is read first (#12239). They name nothing: nothing of the feed
 //!   is read. Otherwise those values, and the ranges their addresses are in, are looked up among
@@ -27,6 +28,8 @@ use super::range_sql::{
     stored_range_family_sql, stored_range_length_sql, RANGE_OBSERVABLE_PARAMETER,
     RANGE_PREFIX_PARAMETER,
 };
+use crate::detection_reads::DetectionArrival;
+use crate::detection_rule_evaluator::{arrival_event_time_bounds, run_arrival, ArrivalRange};
 use crate::security_data_hooks::network_address_block::canonical_address;
 use crate::security_kept_matches::Failure;
 use crate::security_threat_intel_lookup::{
@@ -195,18 +198,33 @@ fn push_active_identities(
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
 }
 
+/// The events of a window: those that arrived after its first moment, up to and including its
+/// last, no more than a day after they happened.
+pub(super) fn arrived_in((after, until): (DateTime<Utc>, DateTime<Utc>)) -> DetectionArrival {
+    let range = ArrivalRange {
+        arrived_after: after,
+        arrived_until: until,
+    };
+    let (happened_after, happened_before) = arrival_event_time_bounds(&range);
+    run_arrival(&range, happened_after, happened_before)
+}
+
 /// The window's events, findings left out.
 fn push_window(
     statement: &mut Statement,
     project_id: Uuid,
-    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    window: (DateTime<Utc>, DateTime<Utc>),
 ) {
+    let arrival = arrived_in(window);
+    let (start, end) = (arrival.candidate_start, arrival.candidate_end);
     statement.push_sql(" WHERE e.projectId = ");
     statement.push_param(ChParamType::String, project_id.to_string());
     statement.push_sql(" AND e.time >= ");
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
     statement.push_sql(" AND e.time < ");
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
+    statement.push_sql(" AND ");
+    statement.append(&arrival.is_candidate());
     statement.push_sql(&format!(" AND e.classUid != {DETECTION_FINDING_CLASS_UID}"));
 }
 
