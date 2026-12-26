@@ -7,6 +7,7 @@ use super::entities::{
     ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
 };
 use super::matched_events::{build_matched_event, MatchedEvents};
+use super::name_to_keep;
 use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
 use crate::security_entity_risk::recorder::RiskFinding;
 use crate::security_entity_risk::score::{entity_risk_key, risk_points_for_severity, Observation};
@@ -171,7 +172,8 @@ pub fn imported_alert_signal(
         .cloned()
         .unwrap_or_else(|| format!("{} alert", source.product_name));
     let group_value = imported_alert_group_value(event);
-    let fingerprint = format!("connection:{}:{}", source.connection_id, event.event_uid);
+    let alert = format!("connection:{}:{}", source.connection_id, event.event_uid);
+    let fingerprint = name_to_keep(alert);
     SecurityDetectionSignal {
         project_id: source.project_id,
         source: SOURCE_CONNECTED_PRODUCT.to_string(),

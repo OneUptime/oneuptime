@@ -10,10 +10,15 @@
 //! A line holds [`MOST_IN_LINE`] threats. Once it is full, the least severe open no case. What a
 //! source's page reads says how many wait, since when, and how many found no place
 //! ([`WAITING_FOR_CASE_KEY`]).
+//!
+//! A threat is in the line before its event is stored (#18795): no later run brings the threat of
+//! a stored event again, so whatever stops the server after that, the job opens the case. A line
+//! that cannot be written fails the run, which then stores nothing of what it could not hand on,
+//! and the next one brings it again. A threat that comes twice in this way is recorded once, by
+//! the name of its firing ([`SecurityDetectionSignal::firing_key`]).
 
-use crate::security_case_ingest::{
-    record_detections, record_kept_detections, SecurityDetectionSignal,
-};
+use crate::security_case_ingest::{record_kept_detections, SecurityDetectionSignal};
+use crate::security_connections::crowdsec_own_address;
 use crate::security_project_turns::{give_turns, Turn};
 use crate::security_signals::imported_alerts::{case_minimum_severity, severity_rank};
 use crate::security_user_erasure::unnaming::{
@@ -55,6 +60,9 @@ pub(crate) const LONGEST_RUN: Duration = Duration::from_secs(30);
 const RECORDED_AT_ONCE: usize = 50;
 /// How often a threat that cannot be recorded is tried.
 const MOST_TRIES: i32 = 10;
+/// What a ban of one of the project's own addresses has in the line for a severity: it goes before
+/// every threat, and opens its case whatever Open Cases From says.
+const OWN_ADDRESS_BAN: i32 = 100;
 /// The sources whose lines are worked off at the same time.
 const SOURCES_AT_ONCE: usize = 4;
 /// The time the job leaves of its own, to end in.
@@ -117,6 +125,9 @@ pub(crate) struct ThreatLine<'a> {
     /// The threats that found no place in the line.
     left_out: usize,
     cases_opened: u64,
+    /// The bans of own addresses that opened a case, which the project's security owners have to
+    /// be told of. They stay in the line until then.
+    to_tell: Vec<SecurityDetectionSignal>,
 }
 
 impl<'a> ThreatLine<'a> {
@@ -128,33 +139,59 @@ impl<'a> ThreatLine<'a> {
             brought: 0,
             left_out: 0,
             cases_opened: 0,
+            to_tell: Vec::new(),
         }
     }
 
-    /// Puts `threats` in the line. If they cannot be kept there, the most severe of them open
-    /// their cases at once.
-    pub(crate) async fn add(&mut self, mut threats: Vec<SecurityDetectionSignal>) {
+    /// Puts `threats` in the line, before their events are stored.
+    ///
+    /// # Errors
+    ///
+    /// When the line cannot be written. Nobody keeps the threats then: the run must not store
+    /// their events, so that they come again.
+    pub(crate) async fn add(
+        &mut self,
+        threats: Vec<SecurityDetectionSignal>,
+    ) -> Result<(), String> {
+        let ranked = threats
+            .into_iter()
+            .map(|threat| (severity_rank(&threat.severity), threat));
+        self.put(ranked.collect()).await
+    }
+
+    /// Puts bans of the project's own addresses in the line, before their events are stored. Each
+    /// that opens a case is told to the project's security owners.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add`].
+    pub(crate) async fn add_own_address_bans(
+        &mut self,
+        bans: Vec<SecurityDetectionSignal>,
+    ) -> Result<(), String> {
+        let ranked = bans.into_iter().map(|ban| (OWN_ADDRESS_BAN, ban));
+        self.put(ranked.collect()).await
+    }
+
+    async fn put(
+        &mut self,
+        mut threats: Vec<(i32, SecurityDetectionSignal)>,
+    ) -> Result<(), String> {
         if threats.is_empty() {
-            return;
+            return Ok(());
         }
         // Those of one severity stay in the order they came in.
-        threats.sort_by_key(|threat| Reverse(severity_rank(&threat.severity)));
+        threats.sort_by_key(|(severity, _)| Reverse(*severity));
         let (project_id, source_id) = (self.project_id, self.source.id());
-        match put_in_line(&self.deps.pool, project_id, source_id, &threats).await {
-            Ok(left_out) => {
-                if left_out > 0 {
-                    tracing::warn!(%project_id, %source_id, "SecurityCases: {left_out} threats open no case, since {MOST_IN_LINE} that are no less severe wait to open theirs");
-                }
-                self.brought += threats.len();
-                self.left_out += left_out;
-            }
-            Err(error) => {
-                let lost = threats.len().saturating_sub(CASES_PER_RUN);
-                tracing::error!(%project_id, %source_id, "SecurityCases: the threats cannot wait for their cases, and {lost} open none: {error}");
-                threats.truncate(CASES_PER_RUN);
-                self.cases_opened += record_detections(self.deps, threats).await.cases_opened;
-            }
+        let left_out = put_in_line(&self.deps.pool, project_id, source_id, &threats)
+            .await
+            .map_err(|error| format!("The alerts could not be put in line for their security cases, so they were not stored: {error}"))?;
+        if left_out > 0 {
+            tracing::warn!(%project_id, %source_id, "SecurityCases: {left_out} threats open no case, since {MOST_IN_LINE} that are no less severe wait to open theirs");
         }
+        self.brought += threats.len();
+        self.left_out += left_out;
+        Ok(())
     }
 
     /// Opens the cases of the most severe in the line, one for each threat the run brought and
@@ -184,40 +221,63 @@ impl<'a> ThreatLine<'a> {
                 break;
             }
         }
+        // Once the others have their cases: a mail server may take its time.
+        for ban in std::mem::take(&mut self.to_tell) {
+            crowdsec_own_address::tell_owners(self.deps, project_id, &ban).await;
+            if let Err(error) = take_off(&self.deps.pool, source_id, &[ban.fingerprint], &[]).await
+            {
+                tracing::warn!(%project_id, %source_id, "SecurityCases: the owners are told of a ban again, since it could not be taken off the line: {error}");
+            }
+        }
         let left_out = std::mem::take(&mut self.left_out);
         if let Err(error) = tell_page(&self.deps.pool, self.source, left_out).await {
             tracing::warn!(%project_id, %source_id, "SecurityCases: the page of the source could not be told how many threats wait: {error}");
         }
     }
 
-    /// Records the `most` most severe that no other run has taken, and takes them off the line.
-    /// Returns how many they were.
+    /// Records the `most` most severe that no other run has taken, and takes them off the line: a
+    /// ban of one of the project's own addresses before all others, and alone. Returns how many
+    /// they were.
     async fn record_next(&mut self, most: usize) -> Result<usize, String> {
         let (pool, source_id) = (&self.deps.pool, self.source.id());
-        let taken = take(pool, source_id, most)
-            .await
-            .map_err(|error| format!("The line could not be read: {error}"))?;
+        let unread = |error: sqlx::Error| format!("The line could not be read: {error}");
+        let mut taken = take(pool, source_id, true, 1).await.map_err(unread)?;
+        let is_ban = !taken.is_empty();
+        if !is_ban {
+            taken = take(pool, source_id, false, most).await.map_err(unread)?;
+        }
         if taken.is_empty() {
             return Ok(0);
         }
+        let was_taken = taken.iter().any(|one| one.was_taken);
         let mut threats: Vec<SecurityDetectionSignal> = Vec::with_capacity(taken.len());
         let mut not_recorded: Vec<String> = Vec::new();
-        for (fingerprint, signal) in &taken {
-            match serde_json::from_str(signal) {
-                Ok(threat) => threats.push(threat),
+        for one in &taken {
+            match serde_json::from_str(&one.signal) {
+                Ok(threat) => threats.push(SecurityDetectionSignal {
+                    // A run that stopped may have recorded it, or did not come to store its event.
+                    is_brought_again: true,
+                    ..threat
+                }),
                 Err(error) => {
+                    let fingerprint = &one.fingerprint;
                     tracing::error!(%source_id, fingerprint, "SecurityCases: a threat that waits could not be read: {error}");
                     not_recorded.push(fingerprint.clone());
                 }
             }
         }
-        let taken: Vec<String> = taken
-            .into_iter()
-            .map(|(fingerprint, _)| fingerprint)
-            .collect();
+        let taken: Vec<String> = taken.into_iter().map(|one| one.fingerprint).collect();
+        let ban = threats.first().filter(|_| is_ban).cloned();
         match record_kept_detections(self.deps, self.project_id, threats).await {
             Ok((recorded, failed)) => {
                 self.cases_opened += recorded.cases_opened;
+                // A run that took a ban before may have opened its case, and told nobody.
+                let is_owed = recorded.cases_opened > 0
+                    || (was_taken && recorded.detections_already_taken > 0);
+                if let Some(ban) = ban.filter(|_| is_owed) {
+                    self.to_tell.push(ban);
+                    return Ok(1);
+                }
                 not_recorded.extend(failed);
                 take_off(pool, source_id, &taken, &not_recorded)
                     .await
@@ -225,7 +285,7 @@ impl<'a> ThreatLine<'a> {
                 Ok(taken.len())
             }
             Err(error) => {
-                give_back(pool, source_id, &taken)
+                give_back(pool, source_id, &taken, was_taken)
                     .await
                     .map_err(|problem| {
                         format!("{error} They are taken again in a few minutes: {problem}")
@@ -242,28 +302,25 @@ async fn put_in_line(
     pool: &PgPool,
     project_id: Uuid,
     source_id: Uuid,
-    threats: &[SecurityDetectionSignal],
-) -> Result<usize, String> {
-    let db = |error: sqlx::Error| format!("The line could not be written: {error}");
+    threats: &[(i32, SecurityDetectionSignal)],
+) -> Result<usize, sqlx::Error> {
     let (waiting, least_severe): (i64, Option<i32>) = sqlx::query_as(
         r#"SELECT COUNT(*), MIN("severity") FROM "ou_threats_waiting" WHERE "source_id" = $1"#,
     )
     .bind(source_id)
     .fetch_one(pool)
-    .await
-    .map_err(db)?;
+    .await?;
     let places = usize::try_from(MOST_IN_LINE - waiting).unwrap_or(0);
     let (mut fingerprints, mut severities, mut signals) = (Vec::new(), Vec::new(), Vec::new());
-    for (index, threat) in threats.iter().enumerate() {
-        let severity = severity_rank(&threat.severity);
+    for (index, (severity, threat)) in threats.iter().enumerate() {
         // In a full line, a threat takes the place of a less severe one.
-        if index >= places && least_severe.is_none_or(|least| severity <= least) {
+        if index >= places && least_severe.is_none_or(|least| *severity <= least) {
             break;
         }
         let mut signal = json!(threat);
         take_out_nul(&mut signal);
         fingerprints.push(threat.fingerprint.replace('\0', ""));
-        severities.push(severity);
+        severities.push(*severity);
         signals.push(signal.to_string());
     }
     let left_out = threats.len() - signals.len();
@@ -286,8 +343,7 @@ async fn put_in_line(
     .bind(severities)
     .bind(signals)
     .execute(pool)
-    .await
-    .map_err(db)?;
+    .await?;
     if !is_over {
         return Ok(left_out);
     }
@@ -299,8 +355,7 @@ async fn put_in_line(
     .bind(source_id)
     .bind(MOST_IN_LINE)
     .execute(pool)
-    .await
-    .map_err(db)?;
+    .await?;
     Ok(left_out + usize::try_from(over.rows_affected()).unwrap_or(usize::MAX))
 }
 
@@ -315,32 +370,50 @@ fn take_out_nul(value: &mut Value) {
     }
 }
 
-/// Takes the `most` most severe of a line, the first that came in first, for this run: each with
-/// its fingerprint. What a run took and did not record is another's to take after five minutes.
+/// A threat that a run took from a line.
+struct Taken {
+    fingerprint: String,
+    signal: String,
+    /// Whether a run took it before, and did not come to its end.
+    was_taken: bool,
+}
+
+/// Takes the `most` most severe of a line, the first that came in first, for this run: of the bans
+/// of own addresses, or of the threats. What a run took and did not record is another's to take
+/// after five minutes.
 async fn take(
     pool: &PgPool,
     source_id: Uuid,
+    own_address_bans: bool,
     most: usize,
-) -> Result<Vec<(String, String)>, sqlx::Error> {
-    let mut taken: Vec<(i32, i64, String, String)> = sqlx::query_as(
+) -> Result<Vec<Taken>, sqlx::Error> {
+    let mut taken: Vec<(i32, i64, String, String, bool)> = sqlx::query_as(
         r#"UPDATE "ou_threats_waiting" threat SET "taken_at" = now()
-           FROM (SELECT "source_id", "fingerprint" FROM "ou_threats_waiting"
-                 WHERE "source_id" = $1
+           FROM (SELECT "source_id", "fingerprint", "taken_at" IS NOT NULL AS "was_taken"
+                 FROM "ou_threats_waiting"
+                 WHERE "source_id" = $1 AND ("severity" >= $3) = $4
                    AND ("taken_at" IS NULL OR "taken_at" < now() - INTERVAL '5 minutes')
                  ORDER BY "severity" DESC, "place" LIMIT $2
                  FOR UPDATE SKIP LOCKED) next
            WHERE threat."source_id" = next."source_id"
              AND threat."fingerprint" = next."fingerprint"
-           RETURNING threat."severity", threat."place", threat."fingerprint", threat."signal""#,
+           RETURNING threat."severity", threat."place", threat."fingerprint", threat."signal",
+                     next."was_taken""#,
     )
     .bind(source_id)
     .bind(i64::try_from(most).unwrap_or(i64::MAX))
+    .bind(OWN_ADDRESS_BAN)
+    .bind(own_address_bans)
     .fetch_all(pool)
     .await?;
-    taken.sort_by_key(|(severity, place, _, _)| (Reverse(*severity), *place));
+    taken.sort_by_key(|(severity, place, ..)| (Reverse(*severity), *place));
     Ok(taken
         .into_iter()
-        .map(|(_, _, fingerprint, signal)| (fingerprint, signal))
+        .map(|(_, _, fingerprint, signal, was_taken)| Taken {
+            fingerprint,
+            signal,
+            was_taken,
+        })
         .collect())
 }
 
@@ -388,14 +461,21 @@ async fn take_off(
     Ok(())
 }
 
-/// Leaves `taken` to the next run.
-async fn give_back(pool: &PgPool, source_id: Uuid, taken: &[String]) -> Result<(), sqlx::Error> {
+/// Leaves `taken` to the next run, and with them whether a run took them before (`was_taken`).
+async fn give_back(
+    pool: &PgPool,
+    source_id: Uuid,
+    taken: &[String],
+    was_taken: bool,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
-        r#"UPDATE "ou_threats_waiting" SET "taken_at" = NULL
+        r#"UPDATE "ou_threats_waiting"
+           SET "taken_at" = CASE WHEN $3 THEN now() - INTERVAL '5 minutes' END
            WHERE "source_id" = $1 AND "fingerprint" = ANY($2)"#,
     )
     .bind(source_id)
     .bind(taken)
+    .bind(was_taken)
     .execute(pool)
     .await?;
     Ok(())
@@ -510,18 +590,18 @@ async fn open_waiting_cases(
     .fetch_optional(&deps.pool)
     .await
     .map_err(|error| format!("The source could not be read: {error}"))?;
-    let minimum = source
-        .as_ref()
-        .and_then(|(_, _, _, minimum)| case_minimum_severity(minimum.as_deref()));
+    // While Open Cases From is off, only a ban of an own address opens a case.
+    let least = source.as_ref().map_or(i32::MAX, |(_, _, _, minimum)| {
+        case_minimum_severity(minimum.as_deref()).map_or(OWN_ADDRESS_BAN, OcsfSeverity::id)
+    });
     // Those that open no case any more: their source is gone, its Open Cases From is higher now or
     // off, or it was turned off for a week.
     let dropped = sqlx::query(
         r#"DELETE FROM "ou_threats_waiting" WHERE "source_id" = $1
-             AND ($2::integer IS NULL OR "severity" < $2
-                  OR "arrived_at" < now() - INTERVAL '7 days')"#,
+             AND ("severity" < $2 OR "arrived_at" < now() - INTERVAL '7 days')"#,
     )
     .bind(source_id)
-    .bind(minimum.map(OcsfSeverity::id))
+    .bind(least)
     .execute(&deps.pool)
     .await
     .map_err(|error| format!("The line could not be written: {error}"))?

@@ -10,7 +10,7 @@
 //! - checked against the project's real-time detection rules;
 //! - and opening cases: each of the product's own detections at or above the connection's Open
 //!   Cases From opens one, or joins the open case about the same host, user or address
-//!   ([`record_alerts`]) - not a person's decision, a test, or OneUptime's own ban coming back,
+//!   ([`super::cases`]) - not a person's decision, a test, or OneUptime's own ban coming back,
 //!   which are no detection of the product's.
 //!
 //! - and a vulnerability or compliance finding (a NeuVector CVE scan report) adds to the risk of
@@ -19,12 +19,15 @@
 //!   is stamped on its finding before storing, opens a High-severity case regardless of the
 //!   connection's Open Cases From, and emails the project's security owners.
 //!
+//! An alert is stored only once it is in line for its case. What cannot be taken is told to the
+//! product, which sends it again.
+//!
 //! A connection that is not enabled keeps its alerts as events, and opens no case from them.
 
-use super::cases::{record_alerts, record_risk};
+use super::cases;
 use super::connection::Connection;
-use super::crowdsec_own_address::record_own_address_bans;
-use super::poller::store_new_events;
+use super::crowdsec_own_address::signals_of_bans;
+use super::poller::{insert_at_once, new_events_of, NewEvents};
 use super::SecurityConnections;
 use ou_security::connector_normalizers::{crowdsec, neuvector};
 use ou_security::event_normalizer::SecurityEventFormat;
@@ -162,8 +165,8 @@ impl SecurityConnections {
     ///
     /// # Errors
     ///
-    /// When the connection cannot be read or the events cannot be stored: the sender sends them
-    /// again. What is stored already is never undone by what follows.
+    /// When the connection cannot be read, or the events cannot be stored or put in line for their
+    /// cases: the sender sends them again. What is stored already is never undone by what follows.
     pub async fn receive_pushed_alerts(
         &self,
         project_id: Uuid,
@@ -199,47 +202,54 @@ impl SecurityConnections {
             .clickhouse
             .as_ref()
             .ok_or_else(|| "The analytics database is not reachable.".to_string())?;
-        let stored = store_new_events(self, &connection, definition, clickhouse, unique)
+        let NewEvents {
+            fresh,
+            rows,
+            own_address_bans,
+        } = new_events_of(self, &connection, definition, clickhouse, unique)
             .await
             .map_err(|error| error.message())?;
-        result.duplicates = result.received - stored.fresh.len();
-        if stored.fresh.is_empty() {
+        result.duplicates = result.received - fresh.len();
+        if fresh.is_empty() {
             return Ok(result);
         }
-
-        // Judged by the project's real-time rules a few seconds from now, once they can be read.
-        real_time::screen(&self.deps.pool, project_id, &stored.rows).await;
-
-        // First, so the own-address case opens under its own title, whatever the connection's
-        // Open Cases From: everyone behind the address is cut off.
-        result.own_address_bans = stored.own_address_bans.len();
-        if !stored.own_address_bans.is_empty() && connection.is_enabled {
-            record_own_address_bans(
-                self,
-                project_id,
-                &connection,
-                &stored.own_address_bans,
-                &stored.rows,
-            )
-            .await;
-        }
-
-        let (detections, detection_rows): (Vec<NormalizedEvent>, Vec<Value>) = stored
-            .fresh
+        let (detections, detection_rows): (Vec<NormalizedEvent>, Vec<Value>) = fresh
             .iter()
-            .zip(&stored.rows)
+            .zip(&rows)
             .filter(|(event, _)| is_detection_of(provider, event))
             .map(|(event, row)| (event.clone(), row.clone()))
             .unzip();
         result.detections = detections.len();
-        if !detections.is_empty() && connection.is_enabled {
-            record_alerts(self, &connection, definition, &detections, &detection_rows).await;
+        result.own_address_bans = own_address_bans.len();
+
+        let mut line = cases::line_of(self, &connection);
+        if connection.is_enabled {
+            // A ban of an own address opens its case whatever the connection's Open Cases From, and
+            // before the alert it came with, so under its own title: everyone behind the address is
+            // cut off.
+            let bans = signals_of_bans(&connection, &own_address_bans, &rows);
+            line.add_own_address_bans(bans).await?;
+            cases::put_in_line(
+                &mut line,
+                &connection,
+                definition,
+                &detections,
+                &detection_rows,
+            )
+            .await?;
+        }
+        insert_at_once(clickhouse, &rows).await?;
+
+        // Judged by the project's real-time rules a few seconds from now, once they can be read.
+        real_time::screen(&self.deps.pool, project_id, &rows).await;
+
+        if connection.is_enabled {
+            cases::open_cases(self, &mut line, &connection, definition, &detections).await;
         }
         // Vulnerability and compliance findings (a NeuVector CVE scan report) open no case of their
         // own, but add to the risk of what they are about, so CVE risk combines with runtime
         // detections (`RISK_ONLY_FINDING_CLASS_UIDS`).
-        let risk_only: Vec<NormalizedEvent> = stored
-            .fresh
+        let risk_only: Vec<NormalizedEvent> = fresh
             .iter()
             .filter(|event| {
                 [2002, 2003].contains(&event.class_uid) && !is_detection_of(provider, event)
@@ -247,7 +257,7 @@ impl SecurityConnections {
             .cloned()
             .collect();
         if !risk_only.is_empty() && connection.is_enabled {
-            record_risk(self, &connection, definition, &risk_only).await;
+            cases::record_risk(self, &connection, definition, &risk_only).await;
         }
 
         // When the last of them arrived; the alerts are kept whether or not it can be noted.
@@ -261,7 +271,7 @@ impl SecurityConnections {
         {
             tracing::warn!(connection_id = %connection.id, error = %error, "PushedConnectionAlerts: could not note when the connection last received an alert");
         }
-        result.rows = stored.rows;
+        result.rows = rows;
         Ok(result)
     }
 }
