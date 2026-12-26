@@ -42,7 +42,7 @@ const NAMESPACE: &str = "monitor-step-without-answer";
 const OF_DEVICE_KEPT_FOR: Duration = Duration::from_secs(2 * 86_400);
 /// The namespace, in the cache, of the network devices that answered a connection made in place
 /// of a ping.
-const DEVICES_THAT_ANSWERED: &str = "network-device-answers-connection";
+pub(super) const DEVICES_THAT_ANSWERED: &str = "network-device-answers-connection";
 /// How long that is kept after the last poll it holds for.
 const ANSWER_KEPT_FOR: Duration = Duration::from_secs(86_400);
 /// How a probe begins to say that it could not send a ping (`ProbeFailureCause.PingIcmpNotUsable`).

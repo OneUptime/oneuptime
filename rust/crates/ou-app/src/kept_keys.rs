@@ -33,6 +33,7 @@ use ou_ingest::secondary_stores::{FIREHOSE_DEDUP_KEY_PREFIX, PUBSUB_DEDUP_KEY_PR
 use ou_ingest::session_replay::SESSION_START_KEY_PREFIX;
 use ou_mcp::AGENT_WEBHOOK_STORE_NAMESPACE;
 use ou_model_hooks::resource_defaults::PROBE_KEY_RESET_CACHE_NAMESPACE;
+use ou_monitor::evaluator::LEFT_FOR_NEXT_CHECK;
 use ou_monitor::evaluator::REPLY_MEMORY_NAMESPACE;
 use ou_monitor::incoming_signature::SEEN_NAMESPACE;
 use ou_monitor::network_device_stale::REPORTED_SILENCE_NAMESPACE;
@@ -101,6 +102,9 @@ pub fn copied_keys_start() -> impl Iterator<Item = &'static str> {
         // When probes and Runners were last looked at: a server that was down for longer gives
         // them time to report before it calls them offline, and no more than once in ten minutes.
         .chain([PROBE_GRACE_NAMESPACE, RUNNER_DOWNTIME_GRACE_NAMESPACE])
+        // What a check of a monitor leaves the next one: without it a monitor comes back while
+        // what its status is from is still down (#18722).
+        .chain(LEFT_FOR_NEXT_CHECK)
         // What was sent today, or this month, of a budget, and who was told so.
         .chain([
             BUDGET_DAY_KEY_PREFIX,
