@@ -211,7 +211,7 @@ impl<'a> Server<'a> {
 }
 
 /// A cluster whose AI agent is connected, where OneUptime AI's fixes are approved first.
-async fn cluster(world: &World) -> TestResult<Uuid> {
+pub(crate) async fn cluster(world: &World) -> TestResult<Uuid> {
     Ok(sqlx::query_scalar(
         r#"WITH cluster AS (
                INSERT INTO "KubernetesCluster" (version, "projectId", name, slug,
@@ -897,7 +897,11 @@ async fn a_fix_is_approved_in_the_inbox_only_by_who_may_run_its_runbook() -> Tes
 }
 
 /// `member` as the approval inbox and the chats know them: with `permissions` in the project.
-fn props_of(world: &World, member: &Member, permissions: Vec<UserPermission>) -> InteractionProps {
+pub(crate) fn props_of(
+    world: &World,
+    member: &Member,
+    permissions: Vec<UserPermission>,
+) -> InteractionProps {
     let project = world.project_id.to_string();
     let mut props = InteractionProps::for_user(member.id.to_string(), Some(project.clone()));
     props.user_tenant_access_permission.insert(
@@ -1000,9 +1004,11 @@ async fn an_approved_runbook_that_does_not_start_leaves_its_fix_waiting() -> Tes
             .bind(is_on)
             .execute(&world.pool)
     };
+    let feeds = world.feeds();
     let approve = || {
         approve_and_execute_suggestion_pg(
             &world.pool,
+            &feeds,
             world.project_id,
             fix,
             Approver::NotSignedIn(None),
@@ -1429,9 +1435,11 @@ async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_server
     .bind(&plan)
     .fetch_one(&world.pool)
     .await?;
+    let feeds = world.feeds();
     let approve = || {
         approve_and_execute_suggestion_pg(
             &world.pool,
+            &feeds,
             world.project_id,
             fix,
             Approver::NotSignedIn(None),

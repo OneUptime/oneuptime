@@ -349,6 +349,7 @@ async fn openstack_propose_fix_records_ai_run_and_can_be_approved_and_executed()
 
     let approved = approve_and_execute_suggestion_pg(
         &world.pool,
+        &world.feeds(),
         world.project_id,
         suggestion_id,
         Approver::NotSignedIn(Some(approver_id)),

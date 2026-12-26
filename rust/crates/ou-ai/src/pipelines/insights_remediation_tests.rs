@@ -1351,7 +1351,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // dismiss on AutoExecuted suggestion -> 400 ("Only 'Suggested' or 'Planning'...")!
+    // dismiss on AutoExecuted suggestion -> 400 ("Only suggested or planning ...")!
     let (st, _, _) = post_json(
         &app,
         "/api/auto-remediation/dismiss",

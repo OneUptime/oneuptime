@@ -60,7 +60,8 @@
 //!   (`RemediationRoundName`).
 //! - [`suggestion`]: the fix's row, and the writes that settle it once
 //!   (`AutoRemediationSuggestionService`).
-//! - [`feed`]: what is said of it on the incident's or alert's feed, and in its channels.
+//! - [`feed`]: what is said of it on the incident's or alert's feed, and in its channels;
+//!   [`decision_entries`]: what is said once a person approved or dismissed it.
 
 use std::sync::Arc;
 
@@ -127,6 +128,7 @@ pub mod command_plan;
 pub mod command_policy;
 pub mod command_rollback;
 pub mod command_tools;
+pub(crate) mod decision_entries;
 pub mod declared_code_change;
 pub mod execution_runner;
 pub mod feed;
