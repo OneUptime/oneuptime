@@ -31,6 +31,9 @@ use sqlx::{PgPool, Row};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::cluster_behind_a_runner::{cluster_with_a_runner, sent_to};
+use crate::commands_of_a_run::{play_agents, prints, PODS};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Failure = Box<dyn std::error::Error>;
 
@@ -908,5 +911,45 @@ async fn a_responder_approves_an_action_and_it_runs_as_them() -> TestResult {
         answer["contentInMarkdown"],
         json!("status.example.com is monitored now.")
     );
+    Ok(())
+}
+
+/// The Kubernetes agent of the cluster is of an older chart, which put a Runner in it and no
+/// Kubernetes AI agent (#18365).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_responder_asks_about_a_cluster_that_has_only_a_runner_in_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, Vec::new(), None, true).await?;
+    let (prod, runner) = cluster_with_a_runner(&f.pool, f.project).await?;
+    play_agents(&f.pool, &[("%", prints(PODS))]).await?;
+    let pods = json!({
+        "clusterId": prod, "command": "kubectl get pods -n shop", "rationale": "Which restart"
+    });
+    let call: &'static str = format!("{CALL}run_kubectl {pods}").leak();
+    let script = [Some(call), Some("checkout restarts.")];
+    f.llm.answers.lock().extend(script);
+    f.ask(f.priya, "Which pods restart?").await?;
+    let view = f.settled(f.priya).await?;
+    assert_eq!(
+        view["messages"][1]["contentInMarkdown"],
+        json!("checkout restarts."),
+        "{view}"
+    );
+
+    let mut asked = f.llm.seen.lock().clone();
+    asked.retain(|call| call.feature == INVESTIGATION_THREAD_FEATURE);
+    let offered: Vec<&str> = asked[0]
+        .tools
+        .iter()
+        .flatten()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    for tool in ["list_command_targets", "run_kubectl"] {
+        assert!(offered.contains(&tool), "{offered:?}");
+    }
+    assert!(!offered.contains(&"run_infrastructure_command"));
+    let told = asked[1].messages.last().map(|message| &message.content);
+    assert!(told.is_some_and(|told| told.contains(PODS)), "{told:?}");
+    assert_eq!(sent_to(&f.pool).await?, [(Some(runner), None)]);
     Ok(())
 }
