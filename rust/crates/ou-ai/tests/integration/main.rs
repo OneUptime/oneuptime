@@ -42,6 +42,7 @@ mod github_run_outcomes;
 mod governance;
 mod import_query;
 mod inbox_and_ratings_pg;
+mod insight_code_owners;
 mod insight_scan;
 mod insight_scan_14466_live;
 mod insight_scan_place;
