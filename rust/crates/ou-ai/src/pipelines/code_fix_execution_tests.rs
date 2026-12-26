@@ -910,7 +910,7 @@ async fn covers_repo_token_open_record_pr_github_review_llm_and_telemetry_routes
     // 8. Additional execution paths: missing/non-UUID codeRepositoryId on mint-repository-token,
     //    GitLab repository token minting & live PR opening (both failure and success + PullRequestOpened callback),
     //    and context-window fallback to provider.model_name!
-    let (st, _, _) = post_agent(
+    let (st, refused, _) = post_agent(
         &app,
         "/api/ai-agent-data/get-repository-token",
         json!({ "taskId": run_id, "codeRepositoryId": Uuid::new_v4() }),
@@ -918,7 +918,8 @@ async fn covers_repo_token_open_record_pr_github_review_llm_and_telemetry_routes
         Some(agent_key),
     )
     .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], json!("Code repository not found"));
 
     // Non-UUID repo id on in-memory store -> 400 (GitHub app not configured on non-PG path).
     store.seed_code_repository(CodeFixRepositoryRecord {

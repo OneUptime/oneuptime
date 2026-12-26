@@ -62,40 +62,39 @@ pub(super) fn serialize_repository_for_agent(
     })
 }
 
+/// The answer to a worker that names a run it may not act for, whichever way it may not: the
+/// run is missing, another worker's or another project's, unclaimed, or no longer worked at
+/// (`AIAgentDataAPI.ts`). So no answer says which runs there are.
+fn task_not_found() -> AiError {
+    AiError::BadData("Task not found".to_string())
+}
+
+/// Loads the run `task_id`, when `agent` may act for it.
 pub(super) async fn load_authorized_run(
     state: &AiState,
     agent: Option<&AiAgentRecord>,
     task_id: &str,
     access: CodeFixRunAccess,
 ) -> Result<AiRunRecord, AiError> {
-    let run = state
+    state
         .pipeline_store
         .get_run(task_id)
         .await?
-        .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
-    authorize_agent_run(agent, &run, access)?;
-    Ok(run)
+        .filter(|run| authorize_agent_run(agent, run, access).is_ok())
+        .ok_or_else(task_not_found)
 }
 
-/// Loads a `CodeFix` run and authorizes `agent` on it, answering missing, wrong-type,
-/// cross-tenant, unclaimed, or inactive runs with the identical generic `"Task not found"`
-/// error so probing keys cannot distinguish existence across tenants (`AIAgentDataAPI.ts`).
+/// [`load_authorized_run`] of a `CodeFix` run: a run of another type is refused alike.
 pub(super) async fn load_code_fix_run_opaque(
     state: &AiState,
     agent: Option<&AiAgentRecord>,
     task_id: &str,
     access: CodeFixRunAccess,
 ) -> Result<AiRunRecord, AiError> {
-    let deny = || AiError::BadData("Task not found".to_string());
-    let run = state
-        .pipeline_store
-        .get_run(task_id)
-        .await?
-        .ok_or_else(deny)?;
+    let run = load_authorized_run(state, agent, task_id, access).await?;
     if !run.run_type.eq_ignore_ascii_case("CodeFix") {
-        return Err(deny());
+        return Err(task_not_found());
     }
-    authorize_agent_run(agent, &run, access).map_err(|_| deny())?;
     Ok(run)
 }
 
@@ -388,15 +387,8 @@ pub(super) async fn code_fix_update_status(
             VALID_STATUSES.join(", ")
         )));
     }
-    // Said the same for another project's run as for none, so a key that probes cannot tell
-    // them apart.
-    let not_found = || AiError::BadData("Task not found".to_string());
-    let run = state
-        .pipeline_store
-        .get_run(task_id)
-        .await?
-        .ok_or_else(not_found)?;
-    authorize_agent_run(agent.as_ref(), &run, CodeFixRunAccess::Report).map_err(|_| not_found())?;
+    let run =
+        load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Report).await?;
 
     let answer = |message: &str| {
         json!({

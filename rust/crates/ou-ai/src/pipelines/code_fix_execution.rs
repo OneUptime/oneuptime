@@ -87,17 +87,21 @@ pub(super) async fn code_fix_get_repository_token(
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let code_repository_id = opt_str(&body, "codeRepositoryId")
         .ok_or_else(|| AiError::BadData("codeRepositoryId is required".to_string()))?;
-    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    // Without a run of the worker's own the repository reads as missing, as it does when it is
+    // another project's.
+    let not_found = || AiError::BadData("Code repository not found".to_string());
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .filter(|run| authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Work).is_ok())
+        .ok_or_else(not_found)?;
     let repo = state
         .pipeline_store
         .get_code_repository(code_repository_id)
         .await?
         .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id))
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Code repository '{code_repository_id}' not found in this project."
-            ))
-        })?;
+        .ok_or_else(not_found)?;
     // Only the worker the repository picks works in it, whatever handed it the run: the
     // token is the only way into the repository.
     ensure_worker_works_in_repository(&state, agent.as_ref(), &repo.id).await?;
@@ -346,8 +350,8 @@ pub(super) async fn code_fix_open_pr(
         .get_run(task_id)
         .await?
         .filter(|run| run.run_type == "CodeFix")
+        .filter(|run| authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Work).is_ok())
         .ok_or_else(|| AiError::BadData(TASK_NOT_FOUND_MESSAGE.to_string()))?;
-    authorize_agent_run(agent.as_ref(), &run, CodeFixRunAccess::Work)?;
 
     let task_type = CodeFixTaskType::from_database_value(run.code_fix_task_type.as_deref());
     if !task_type.opens_new_pull_request() {
@@ -524,14 +528,9 @@ pub(super) async fn code_fix_record_pr(
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let fields = ReportedPullRequest::read(&body)?;
     // The run gives the project the pull request is recorded in, and is the one the worker
-    // must hold: a refusal answers as a missing run does, so a key cannot tell another
-    // project's run from none.
-    let run = state
-        .pipeline_store
-        .get_run(task_id)
-        .await?
-        .filter(|run| authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report).is_ok())
-        .ok_or_else(|| AiError::BadData("Task not found".to_string()))?;
+    // must hold.
+    let run =
+        load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Report).await?;
     let ai_agent_id = match agent.as_ref() {
         Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
         None => opt_str(&body, "aiAgentId").map(ToString::to_string),
