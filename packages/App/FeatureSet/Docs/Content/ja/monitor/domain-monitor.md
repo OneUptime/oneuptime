@@ -39,7 +39,7 @@ flowchart TB
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS、ポート 443 | 各 TLD の RDAP サーバーの場所を示す IANA の RDAP ブートストラップレジストリ。一度取得され、24 時間キャッシュされます。 |
 | レジストリの RDAP サーバー | HTTPS、ポート 443 | RDAP の照会。 |
-| WHOIS サーバー | TCP ポート 43 | WHOIS の照会。 |
+| `whois.iana.org` とレジストリの WHOIS サーバー | TCP ポート 43 | WHOIS の照会。どのサーバーが TLD について答えるかは IANA が示します。 |
 
 RDAP のリクエストは、プローブの `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` の設定に従います。WHOIS は生のソケットで動き、これらには従いません。プローブが `data.iana.org` に到達できない場合、**自動** は WHOIS にフォールバックし、5 分後に再び IANA を試します。
 
@@ -96,7 +96,7 @@ RDAP のリクエストは、プローブの `HTTP_PROXY_URL` / `HTTPS_PROXY_URL
 
 **RDAP**（[RFC 9083](https://www.rfc-editor.org/rfc/rfc9083)）は、ICANN が義務付けた WHOIS の後継です。各 TLD の権威サーバーは [IANA のブートストラップレジストリ](https://www.rfc-editor.org/rfc/rfc9224) から見つけるため、レジストリが移転しても正しいままです。すべての gTLD が RDAP サーバーを公開しています。TLD の RDAP サーバーがドメインは登録されていないと答えた場合、**自動** はそれを答えとして受け取り、WHOIS には問い合わせません。
 
-**WHOIS** には同等の検出の仕組みがありません。クライアントは TLD から WHOIS ホストへの固定の対応表を同梱しており、その対応表は古くなります。Identity Digital のすべての TLD（`.digital`、`.email`、`.life`、`.today`、`.zone` ほか約 290 個）は、今も廃止されたホストに対応付けられたままで、そのホストはどの問い合わせにもレコードの代わりに `TLD is not supported.` という文字列そのものを返します。RDAP サービスをまったく公開していない多くの ccTLD（`.io`、`.co`、`.de`、`.ch`、`.jp` など）では、WHOIS が唯一の選択肢です。
+**WHOIS** サーバーは IANA を通じて見つけます。プローブは、どのサーバーが TLD について答えるかを `whois.iana.org` に尋ね、次にそのサーバーに尋ねます。WHOIS サーバーを停止したレジストリには、そこにサーバーがありません。`.app`、`.dev`、`.uk` と、Identity Digital のすべての TLD（`.digital`、`.email`、`.life`、`.today`、`.zone` ほか約 290 個）は、RDAP でしか読み取れません。逆に、RDAP サービスをまったく公開していない多くの ccTLD（`.io`、`.co`、`.de`、`.eu`、`.jp` など）では、WHOIS が唯一の選択肢です。
 
 ## 監視条件
 
@@ -163,11 +163,15 @@ OneUptime がこの警告を追加する前に作成されたモニターには�
 ## トラブルシューティング
 
 :::details WHOIS サーバーが「answered without any registration data」となる
-TLD の WHOIS ホストが廃止されている、プローブにレート制限をかけている、または一時的に故障しています。Identity Digital の TLD にいまも対応付けられているホストのような廃止されたホストは、毎回 `TLD is not supported.` と答えます。**照会方法** が **WHOIS** のままで失敗が続く場合は、**自動** に切り替えて、RDAP サービスがある TLD ではプローブがそれを読むようにします。
+レジストリの WHOIS サーバーがプローブを拒否している、問い合わせの頻度を制限している、または一時的に故障しています。**照会方法** が **WHOIS** のままで失敗が続く場合は、**自動** に切り替えて、RDAP サービスがある TLD ではプローブがそれを読むようにします。
 :::
 
 :::details チェックが「No RDAP service is published」で失敗する
 モニターが **RDAP** を使っていて、TLD が RDAP サービスを公開していません。多くの ccTLD がそうです。**照会方法** を、WHOIS にフォールバックする **自動** に切り替えます。
+:::
+
+:::details チェックが「No WHOIS server is published」で失敗する
+レジストリに WHOIS サーバーがないか、停止されています。**照会方法** が **WHOIS** の場合は、**自動** に切り替えて、プローブが TLD の RDAP サービスを読むようにします。すでに **自動** の場合、その TLD は `.gr` のようにどちらも公開しておらず、その登録は監視できません。
 :::
 
 :::details ドメインが未登録と報告される

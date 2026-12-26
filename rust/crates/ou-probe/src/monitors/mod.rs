@@ -2590,7 +2590,8 @@ mod tests {
         ca: &crate::test_support::TestCa,
         trusted_ca_file: Option<&str>,
     ) -> Result<Vec<(&'static str, Option<bool>)>, crate::test_support::BoxError> {
-        let (addr, server) = crate::test_support::serve_https(ca, "{}").await?;
+        let answer = r#"{"ldhName":"example.com"}"#;
+        let (addr, server) = crate::test_support::serve_https(ca, answer).await?;
         let env: Vec<(&str, &str)> = trusted_ca_file
             .map(|file| ("NODE_EXTRA_CA_CERTS", file))
             .into_iter()
@@ -2692,7 +2693,8 @@ mod tests {
         let file = dir.path().join("trusted.pem");
         std::fs::write(&file, ca.pem())?;
         let file = file.display().to_string();
-        let (server, task) = crate::test_support::serve_https(&ca, "{}").await?;
+        let answer = r#"{"ldhName":"example.com"}"#;
+        let (server, task) = crate::test_support::serve_https(&ca, answer).await?;
         let proxy = FakeProxy::start(server, ProxyAnswer::Opens, None).await?;
         let port = server.port();
         let exec = executor_with(&[
@@ -3307,14 +3309,17 @@ mod tests {
             json!({ "domainName": "missing.org", "lookupMethod": "RDAP" }),
         )
         .await?;
+        let not_registered = format!(
+            "The registry's RDAP service reports that this domain is not registered (HTTP 404 from http://{addr}/domain/missing.org)."
+        );
         assert_eq!(missing.is_online, Some(false));
-        assert_eq!(missing.failure_cause, "RDAP returned HTTP 404 Not Found");
+        assert_eq!(missing.failure_cause, not_registered);
         assert_eq!(missing.is_timeout, Some(false));
         assert_eq!(missing.total_attempts, Some(1));
         let domain = missing.domain_response.ok_or("missing domain response")?;
         assert!(!domain.is_online);
         assert_eq!(domain.domain_name, "missing.org");
-        assert_eq!(domain.failure_cause, "RDAP returned HTTP 404 Not Found");
+        assert_eq!(domain.failure_cause, not_registered);
         assert_eq!(domain.lookup_method, Some(DomainLookupMethod::Rdap));
         Ok(())
     }
@@ -3345,7 +3350,7 @@ mod tests {
         let (registry, visits) =
             counted_registry(http::StatusCode::SERVICE_UNAVAILABLE, Duration::ZERO).await?;
         let exec = executor()?
-            .with_rdap_base_url(registry)
+            .with_rdap_base_url(&registry)
             .with_whois_server(None);
         let started = std::time::Instant::now();
         let res = run_step(
@@ -3359,7 +3364,7 @@ mod tests {
         assert_eq!(res.is_online, Some(false));
         assert_eq!(
             res.failure_cause,
-            "RDAP returned HTTP 503 Service Unavailable"
+            format!("RDAP server returned HTTP 503 for {registry}example.com.")
         );
         assert_eq!(res.total_attempts, Some(2));
         let attempts = res.probe_attempts.ok_or("missing attempts")?;

@@ -1,0 +1,1346 @@
+# What WHOIS servers answered on 25 December 2026, for the tests in
+# `src/monitors/dns_domain/whois/recorded_tests.rs`.
+#
+# `iana` is what whois.iana.org says of an ending, `registered` what a registry says of a domain
+# that somebody holds, `free` what it says of one that nobody holds, and `facts` what has to be
+# read of the answer before it. The names, addresses, e-mail addresses and phone numbers of
+# contacts were replaced by invented ones. Long terms of use were cut off, and of an ending that
+# only has a `free` answer here, all that says nothing.
+@@@ free qx7rk2-nobody-owns-this.ae
+No Data Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ae reports that this domain is not registered (answer: No Data Found).
+@@@ free qx7rk2-nobody-owns-this.am
+No match
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.am reports that this domain is not registered (answer: No match).
+@@@ free qx7rk2-nobody-owns-this.ar
+El dominio no se encuentra registrado en NIC Argentina
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ar reports that this domain is not registered (answer: El dominio no se encuentra registrado en NIC Argentina).
+@@@ registered google.at
+% Copyright (c)2026 by NIC.AT (1)
+%
+% Restricted rights.
+%
+% Except  for  agreed Internet  operational  purposes, no  part  of this
+% information  may  be reproduced,  stored  in  a  retrieval  system, or
+% transmitted, in  any  form  or by  any means,  electronic, mechanical,
+% recording, or otherwise, without prior  permission of NIC.AT on behalf
+% of itself and/or the copyright  holders.  Any use of this  material to
+% target advertising  or similar activities is explicitly  forbidden and
+% can be prosecuted.
+%
+% It is furthermore strictly forbidden to use the Whois-Database in such
+% a  way  that  jeopardizes or  could jeopardize  the  stability  of the
+% technical  systems of  NIC.AT  under any circumstances. In particular,
+% this includes  any misuse  of the  Whois-Database and  any  use of the
+% Whois-Database which disturbs its operation.
+%
+% Should the  user violate  these points,  NIC.AT reserves  the right to
+% deactivate  the  Whois-Database   entirely  or  partly  for  the user.
+% Moreover,  the  user  shall be  held liable  for  any  and all  damage
+% arising from a violation of these points.
+
+domain:            google.at
+registrar:         MarkMonitor Inc. ( https://nic.at/registrar/434 )
+registrant:        Example Registrant
+tech-c:            EXAMPLE-1
+tech-c:            EXAMPLE-1
+nserver:           ns1.google.com
+nserver:           ns2.google.com
+nserver:           ns3.google.com
+nserver:           ns4.google.com
+changed:           20241113 19:36:02
+registered:        20001204 00:00:00
+source:            AT-DOM
+
+personname:        Example Registrant
+organization:      Example Organization
+street address:    1 Example Street
+postal code:       00000
+state or province:
+city:              Example City
+country:           US
+phone:             +1.5555550100
+e-mail:            hostmaster@example.com
+nic-hdl:           EXAMPLE-1
+changed:           20180302 18:52:05
+source:            AT-DOM
+
+personname:        Example Registrant
+organization:      Example Organization
+street address:    1 Example Street
+postal code:       00000
+state or province:
+city:              Example City
+country:           US
+phone:             +1.5555550100
+e-mail:            hostmaster@example.com
+nic-hdl:           EXAMPLE-1
+changed:           20110111 00:08:30
+source:            AT-DOM
+
+personname:        Example Registrant
+organization:      Example Organization
+street address:    1 Example Street
+postal code:       00000
+state or province:
+city:              Example City
+country:           US
+phone:             +1.5555550100
+e-mail:            hostmaster@example.com
+nic-hdl:           EXAMPLE-1
+changed:           20180302 18:52:06
+source:            AT-DOM
+@@@ facts
+registrar: MarkMonitor Inc. ( https://nic.at/registrar/434 )
+created: 2000-12-04T00:00:00Z
+updated: 2024-11-13T19:36:02Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+@@@ free qx7rk2-nobody-owns-this.at
+% Copyright (c)2026 by NIC.AT (1)
+%
+% Restricted rights.
+%
+% Except  for  agreed Internet  operational  purposes, no  part  of this
+% information  may  be reproduced,  stored  in  a  retrieval  system, or
+% transmitted, in  any  form  or by  any means,  electronic, mechanical,
+% recording, or otherwise, without prior  permission of NIC.AT on behalf
+% of itself and/or the copyright  holders.  Any use of this  material to
+% target advertising  or similar activities is explicitly  forbidden and
+% can be prosecuted.
+%
+% It is furthermore strictly forbidden to use the Whois-Database in such
+% a  way  that  jeopardizes or  could jeopardize  the  stability  of the
+% technical  systems of  NIC.AT  under any circumstances. In particular,
+% this includes  any misuse  of the  Whois-Database and  any  use of the
+% Whois-Database which disturbs its operation.
+%
+% Should the  user violate  these points,  NIC.AT reserves  the right to
+% deactivate  the  Whois-Database   entirely  or  partly  for  the user.
+% Moreover,  the  user  shall be  held liable  for  any  and all  damage
+% arising from a violation of these points.
+
+% nothing found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.at reports that this domain is not registered (answer: nothing found).
+@@@ free qx7rk2-nobody-owns-this.aw
+qx7rk2-nobody-owns-this.aw is free
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.aw reports that this domain is not registered (answer: qx7rk2-nobody-owns-this.aw is free).
+@@@ free qx7rk2-nobody-owns-this.ax
+Domain not found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ax reports that this domain is not registered (answer: Domain not found).
+@@@ free qx7rk2-nobody-owns-this.be
+Domain:	qx7rk2-nobody-owns-this.be
+Status:	AVAILABLE
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.be reports that this domain is not registered (status: AVAILABLE).
+@@@ free qx7rk2-nobody-owns-this.bf
+Domain Name: qx7rk2-nobody-owns-this.bf
+Domain Status: No Object Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.bf reports that this domain is not registered (status: noObjectFound).
+@@@ free qx7rk2-nobody-owns-this.bg
+DOMAIN NAME: qx7rk2-nobody-owns-this.bg (qx7rk2-nobody-owns-this.bg)
+registration status: available
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.bg reports that this domain is not registered (status: available).
+@@@ free qx7rk2-nobody-owns-this.bw
+Domain Name: qx7rk2-nobody-owns-this.bw
+Domain Status: Prohibited String - Domain Cannot Be Registered
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.bw reports that this domain is not registered (status: prohibitedString).
+@@@ free qx7rk2-nobody-owns-this.by
+object does not exist
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.by reports that this domain is not registered (answer: object does not exist).
+@@@ free qx7rk2-nobody-owns-this.cat
+The queried object does not exist: no matching objects found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.cat reports that this domain is not registered (answer: The queried object does not exist: no matching objects found).
+@@@ registered google.ch
+Requests of this client are not permitted. Please use https://www.nic.ch/whois/ for queries.
+@@@ facts
+The WHOIS server for google.ch answered without any registration data. The TLD's WHOIS service may be unavailable, rate limiting, or no longer supported - try the RDAP or Auto lookup method.
+@@@ free qx7rk2-nobody-owns-this.ci
+Domain Name: qx7rk2-nobody-owns-this.ci
+The queried object does not exist: No Object Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ci reports that this domain is not registered (answer: The queried object does not exist: No Object Found).
+@@@ free qx7rk2-nobody-owns-this.cl
+qx7rk2-nobody-owns-this.cl: no entries found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.cl reports that this domain is not registered (answer: qx7rk2-nobody-owns-this.cl: no entries found).
+@@@ free qx7rk2-nobody-owns-this.cn
+No matching record.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.cn reports that this domain is not registered (answer: No matching record).
+@@@ registered google.co
+Domain Name: GOOGLE.CO
+Registry Domain ID: D157997-CNIC
+Registrar WHOIS Server: whois.markmonitor.com
+Registrar URL: http://www.markmonitor.com
+Updated Date: 2026-01-28T10:37:02.0Z
+Creation Date: 2010-02-25T01:04:59.0Z
+Registry Expiry Date: 2027-02-24T23:59:59.0Z
+Registrar: MarkMonitor, Inc.
+Registrar IANA ID: 292
+Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+Domain Status: clientUpdateProhibited https://icann.org/epp#clientUpdateProhibited
+Domain Status: clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited
+Registrant Email: hostmaster@example.com
+Admin Email: hostmaster@example.com
+Tech Email: hostmaster@example.com
+Name Server: NS1.GOOGLE.COM
+Name Server: NS3.GOOGLE.COM
+Name Server: NS2.GOOGLE.COM
+Name Server: NS4.GOOGLE.COM
+DNSSEC: unsigned
+Billing Email: hostmaster@example.com
+Registrar Abuse Contact Email: hostmaster@example.com
+Registrar Abuse Contact Phone: +1.5555550100
+URL of the ICANN Whois Inaccuracy Complaint Form: https://www.icann.org/wicf/
+>>> Last update of WHOIS database: 2026-12-25T02:54:19.0Z <<<
+
+For more information on Whois status codes, please visit https://icann.org/epp
+
+The registration data available in this service is limited. Additional
+data may be available at https://lookup.icann.org
+
+The Whois and RDAP services are provided by CentralNic, and contain
+information pertaining to Internet domain names registered by
+our customers. By using this service you are agreeing (1) not to use any
+information presented here for any purpose other than determining
+ownership of domain names, (2) not to store or reproduce this data in
+any way, (3) not to use any high-volume, automated, electronic processes
+to obtain data from this service. Abuse of this service is monitored and
+actions in contravention of these terms will result in being permanently
+blacklisted. All data is (c) CentralNic Ltd (https://www.centralnicregistry.com)
+
+Access to the Whois and RDAP services is rate limited.
+@@@ facts
+registrar: MarkMonitor, Inc.
+page: http://www.markmonitor.com
+created: 2010-02-25T01:04:59Z
+updated: 2026-01-28T10:37:02Z
+expires: 2027-02-24T23:59:59Z
+name servers: ns1.google.com, ns3.google.com, ns2.google.com, ns4.google.com
+status: clientTransferProhibited, clientUpdateProhibited, clientDeleteProhibited
+dnssec: unsigned
+@@@ free qx7rk2-nobody-owns-this.co
+The queried object does not exist: DOMAIN NOT FOUND
+
+>>> Last update of WHOIS database: 2026-12-25T02:54:55.0Z <<<
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.co reports that this domain is not registered (answer: The queried object does not exist: DOMAIN NOT FOUND).
+@@@ registered google.com
+   Domain Name: GOOGLE.COM
+   Registry Domain ID: 2138514_DOMAIN_COM-VRSN
+   Registrar WHOIS Server: whois.markmonitor.com
+   Registrar URL: http://www.markmonitor.com
+   Updated Date: 2019-09-09T15:39:04Z
+   Creation Date: 1997-09-15T04:00:00Z
+   Registry Expiry Date: 2028-09-14T04:00:00Z
+   Registrar: MarkMonitor Inc.
+   Registrar IANA ID: 292
+   Registrar Abuse Contact Email: hostmaster@example.com
+   Registrar Abuse Contact Phone: +1.5555550100
+   Domain Status: clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited
+   Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+   Domain Status: clientUpdateProhibited https://icann.org/epp#clientUpdateProhibited
+   Domain Status: serverDeleteProhibited https://icann.org/epp#serverDeleteProhibited
+   Domain Status: serverTransferProhibited https://icann.org/epp#serverTransferProhibited
+   Domain Status: serverUpdateProhibited https://icann.org/epp#serverUpdateProhibited
+   Name Server: NS1.GOOGLE.COM
+   Name Server: NS2.GOOGLE.COM
+   Name Server: NS3.GOOGLE.COM
+   Name Server: NS4.GOOGLE.COM
+   DNSSEC: unsigned
+   URL of the ICANN Whois Inaccuracy Complaint Form: https://www.icann.org/wicf/
+>>> Last update of whois database: 2026-12-25T03:19:24Z <<<
+
+For more information on Whois status codes, please visit https://icann.org/epp
+
+NOTICE: The expiration date displayed in this record is the date the
+registrar's sponsorship of the domain name registration in the registry is
+currently set to expire. This date does not necessarily reflect the expiration
+date of the domain name registrant's agreement with the sponsoring
+registrar.  Users may consult the sponsoring registrar's Whois database to
+view the registrar's reported date of expiration for this registration.
+@@@ facts
+registrar: MarkMonitor Inc.
+page: http://www.markmonitor.com
+created: 1997-09-15T04:00:00Z
+updated: 2019-09-09T15:39:04Z
+expires: 2028-09-14T04:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: clientDeleteProhibited, clientTransferProhibited, clientUpdateProhibited, serverDeleteProhibited, serverTransferProhibited, serverUpdateProhibited
+dnssec: unsigned
+@@@ free qx7rk2-nobody-owns-this.com
+No match for domain "QX7RK2-NOBODY-OWNS-THIS.COM".
+>>> Last update of whois database: 2026-12-25T03:19:24Z <<<
+
+NOTICE: The expiration date displayed in this record is the date the
+registrar's sponsorship of the domain name registration in the registry is
+currently set to expire. This date does not necessarily reflect the expiration
+date of the domain name registrant's agreement with the sponsoring
+registrar.  Users may consult the sponsoring registrar's Whois database to
+view the registrar's reported date of expiration for this registration.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.com reports that this domain is not registered (answer: No match for domain "QX7RK2-NOBODY-OWNS-THIS.COM").
+@@@ free qx7rk2-nobody-owns-this.cz
+%ERROR:101: no entries found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.cz reports that this domain is not registered (answer: ERROR:101: no entries found).
+@@@ registered google.de
+% Restricted rights.
+%
+% Terms and Conditions of Use
+%
+% The above data may only be used within the scope of technical or
+% administrative necessities of Internet operation or to remedy legal
+% problems.
+% The use for other purposes, in particular for advertising, is not permitted.
+%
+% The DENIC whois service on port 43 doesn't disclose any information concerning
+% the domain holder, general request and abuse contact.
+% This information can be obtained through use of our web-based whois service
+% available at the DENIC website:
+% https://webwhois.denic.de/?lang=en
+%
+%
+
+Domain: google.de
+Nserver: ns1.google.com
+Nserver: ns2.google.com
+Nserver: ns3.google.com
+Nserver: ns4.google.com
+Status: connect
+Changed: 2018-03-12T21:44:25+01:00
+@@@ facts
+updated: 2018-03-12T20:44:25Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: connect
+@@@ free qx7rk2-nobody-owns-this.de
+Domain: qx7rk2-nobody-owns-this.de
+Status: free
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.de reports that this domain is not registered (status: free).
+@@@ free qx7rk2-nobody-owns-this.dk
+No entries found for the selected source.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.dk reports that this domain is not registered (answer: No entries found for the selected source).
+@@@ free qx7rk2-nobody-owns-this.dm
+Domain Name: qx7rk2-nobody-owns-this.dm
+>>> This name is not available for registration:
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.dm reports that this domain is not registered (answer: This name is not available for registration).
+@@@ free qx7rk2-nobody-owns-this.dz
+% No match for domain 'QX7RK2-NOBODY-OWNS-THIS.DZ'.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.dz reports that this domain is not registered (answer: No match for domain 'QX7RK2-NOBODY-OWNS-THIS.DZ').
+@@@ free qx7rk2-nobody-owns-this.edu
+Domain Name: qx7rk2-nobody-owns-this.edu
+The domain name you requested was not found in our database.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.edu reports that this domain is not registered (answer: The domain name you requested was not found in our database).
+@@@ free qx7rk2-nobody-owns-this.ee
+Domain not found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ee reports that this domain is not registered (answer: Domain not found).
+@@@ registered google.eu
+% The WHOIS service offered by EURid and the access to the records
+% in the EURid WHOIS database are provided for information purposes
+% only. It allows persons to check whether a specific domain name
+% is still available or not and to obtain information related to
+% the registration records of existing domain names.
+%
+% EURid cannot, under any circumstances, be held liable in case the
+% stored information would prove to be wrong, incomplete or not
+% accurate in any sense.
+%
+% By submitting a query, you agree not to use the information made
+% available to:
+%
+% - allow, enable or otherwise support the transmission of unsolicited,
+%   commercial advertising or other solicitations whether via email or
+%   otherwise;
+% - target advertising in any possible way;
+% - cause nuisance in any possible way by sending messages to registrants,
+%   whether by automated, electronic processes capable of enabling
+%   high volumes or by other possible means.
+%
+% Without prejudice to the above, it is explicitly forbidden to extract,
+% copy and/or use or re-utilise in any form and by any means
+% (electronically or not) the whole or a quantitatively or qualitatively
+% substantial part of the contents of the WHOIS database without prior
+% and explicit permission by EURid, nor in any attempt hereof, to apply
+% automated, electronic processes to EURid (or its systems).
+%
+% You agree that any reproduction and/or transmission of data for
+% commercial purposes will always be considered as the extraction of a
+% substantial part of the content of the WHOIS database.
+%
+% By submitting the query, you agree to abide by this policy and accept
+% that EURid can take measures to limit the use of its WHOIS services
+% to protect the privacy of its registrants or the integrity
+% of the database.
+%
+% The EURid WHOIS service on port 43 (textual WHOIS) never discloses
+% any information concerning the registrant.
+% Registrant and on-site contact information can be obtained through use of the
+% web-based WHOIS service available from the EURid website www.eurid.eu
+%
+% WHOIS google.eu
+Domain: google.eu
+Script: LATIN
+
+Registrant:
+        NOT DISCLOSED!
+        Visit www.eurid.eu for the web-based WHOIS.
+
+On-site(s):
+        NOT DISCLOSED!
+        Visit www.eurid.eu for the web-based WHOIS.
+
+Registrar:
+        Name: Markmonitor Inc.
+        Website: https://www.markmonitor.com/
+
+Name servers:
+        ns4.google.com
+        ns1.google.com
+        ns2.google.com
+        ns3.google.com
+
+Please visit www.eurid.eu for more info.
+@@@ facts
+registrar: Markmonitor Inc.
+page: https://www.markmonitor.com/
+name servers: ns4.google.com, ns1.google.com, ns2.google.com, ns3.google.com
+@@@ free qx7rk2-nobody-owns-this.eu
+% The WHOIS service offered by EURid and the access to the records
+% in the EURid WHOIS database are provided for information purposes
+% only. It allows persons to check whether a specific domain name
+% is still available or not and to obtain information related to
+% the registration records of existing domain names.
+%
+% EURid cannot, under any circumstances, be held liable in case the
+% stored information would prove to be wrong, incomplete or not
+% accurate in any sense.
+%
+% By submitting a query, you agree not to use the information made
+% available to:
+%
+% - allow, enable or otherwise support the transmission of unsolicited,
+%   commercial advertising or other solicitations whether via email or
+%   otherwise;
+% - target advertising in any possible way;
+% - cause nuisance in any possible way by sending messages to registrants,
+%   whether by automated, electronic processes capable of enabling
+%   high volumes or by other possible means.
+%
+% Without prejudice to the above, it is explicitly forbidden to extract,
+% copy and/or use or re-utilise in any form and by any means
+% (electronically or not) the whole or a quantitatively or qualitatively
+% substantial part of the contents of the WHOIS database without prior
+% and explicit permission by EURid, nor in any attempt hereof, to apply
+% automated, electronic processes to EURid (or its systems).
+%
+% You agree that any reproduction and/or transmission of data for
+% commercial purposes will always be considered as the extraction of a
+% substantial part of the content of the WHOIS database.
+%
+% By submitting the query, you agree to abide by this policy and accept
+% that EURid can take measures to limit the use of its WHOIS services
+% to protect the privacy of its registrants or the integrity
+% of the database.
+%
+% The EURid WHOIS service on port 43 (textual WHOIS) never discloses
+% any information concerning the registrant.
+% Registrant and on-site contact information can be obtained through use of the
+% web-based WHOIS service available from the EURid website www.eurid.eu
+%
+% WHOIS qx7rk2-nobody-owns-this.eu
+Domain: qx7rk2-nobody-owns-this.eu
+Script: LATIN
+Status: AVAILABLE
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.eu reports that this domain is not registered (status: AVAILABLE).
+@@@ free qx7rk2-nobody-owns-this.fr
+%% NOT FOUND
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.fr reports that this domain is not registered (answer: NOT FOUND).
+@@@ free qx7rk2-nobody-owns-this.ge
+No match for "QX7RK2-NOBODY-OWNS-THIS.GE".
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ge reports that this domain is not registered (answer: No match for "QX7RK2-NOBODY-OWNS-THIS.GE").
+@@@ registered google.gg
+Domain:
+     google.gg
+
+Domain Status:
+     Active
+     Delete Prohibited by Registrar
+     Update Prohibited by Registrar
+     Transfer Prohibited by Registrar
+
+Registrant:
+     Example Organization
+
+Registrar:
+     MarkMonitor Inc. (http://www.markmonitor.com)
+
+Relevant dates:
+     Registered on 30th April 2003 at 00:00:00.000
+     Registry fee due on 30th April each year
+
+Registration status:
+     Registered until cancelled
+
+Name servers:
+     ns1.google.com
+     ns2.google.com
+     ns3.google.com
+     ns4.google.com
+
+WHOIS lookup made on Fri, 25 Dec 2026 at 2:58:28 GMT
+
+This WHOIS information is provided for free by CIDR, operator of
+the backend registry for domain names ending in GG and JE.
+
+Copyright (c) and database right Island Networks 1996 - 2026.
+
+You may not access this WHOIS server or use any data from it except
+as permitted by our Terms and Conditions which are published
+at http://www.channelisles.net/legal/whoisterms
+
+They include restrictions and prohibitions on
+
+- using or re-using the data for advertising;
+- using or re-using the service for commercial purposes without a licence;
+- repackaging, recompilation, redistribution or reuse;
+- obscuring, removing or hiding any or all of this notice;
+- exceeding query rate or volume limits.
+
+The data is provided on an 'as-is' basis and may lag behind the
+register. Access may be withdrawn or restricted at any time.
+@@@ facts
+registrar: MarkMonitor Inc. (http://www.markmonitor.com)
+created: 2003-04-30T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: Active, deleteProhibitedByRegistrar, updateProhibitedByRegistrar, transferProhibitedByRegistrar
+@@@ free qx7rk2-nobody-owns-this.gg
+NOT FOUND
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.gg reports that this domain is not registered (answer: NOT FOUND).
+@@@ iana gr
+% IANA WHOIS server
+% for more information on IANA, visit http://www.iana.org
+% This query returned 1 object
+
+refer:
+
+domain:       GR
+
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+
+contact:      administrative
+name:         Example Registrant
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+fax-no:       +1.5555550100
+e-mail:       hostmaster@example.com
+
+contact:      technical
+name:         Example Registrant
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+e-mail:       hostmaster@example.com
+
+nserver:      ESTIA.ICS.FORTH.GR 139.91.191.3 2001:648:2c30:0:0:0:191:3
+nserver:      GR-A.ICS.FORTH.GR 194.0.25.48 2001:678:20:0:0:0:0:48
+nserver:      GR-AT.ICS.FORTH.GR 78.104.145.227
+nserver:      GR-D.ICS.FORTH.GR 194.0.11.102 2001:678:e:102:0:0:0:53
+nserver:      GR-M.ICS.FORTH.GR 194.0.4.10 2001:678:7:0:0:0:4:10
+nserver:      GRDNS.ICS.FORTH.GR 139.91.1.1
+ds-rdata:     51282 13 2 4b1cf09bc800f2fa7165c5ca25ffe05688b4ea86cf25dcab1101da9fe5b330bb
+
+whois:
+
+status:       ACTIVE
+remarks:      Registration information: http://www.gr
+
+created:      1989-02-19
+changed:      2026-10-16
+source:       IANA
+@@@ free qx7rk2-nobody-owns-this.hk
+The domain has not been registered.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.hk reports that this domain is not registered (answer: The domain has not been registered).
+@@@ free qx7rk2-nobody-owns-this.hr
+%ERROR: No entries found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.hr reports that this domain is not registered (answer: ERROR: No entries found).
+@@@ registered google.hu
+% Whois server 4.1 serving the hu ccTLD
+
+domain:         google.hu
+record created: 2000-03-03
+Tovabbi adatokert ld.:
+https://www.domain.hu/domain-kereses/
+For further data see:
+https://www.domain.hu/domain-search/
+@@@ facts
+created: 2000-03-03T00:00:00Z
+@@@ free qx7rk2-nobody-owns-this.hu
+% Whois server 4.1 serving the hu ccTLD
+
+Nincs talalat / No match
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.hu reports that this domain is not registered (answer: Nincs talalat / No match).
+@@@ free qx7rk2-nobody-owns-this.ie
+Not found: qx7rk2-nobody-owns-this.ie
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ie reports that this domain is not registered (answer: Not found: qx7rk2-nobody-owns-this.ie).
+@@@ free qx7rk2-nobody-owns-this.im
+Domain Name:	qx7rk2-nobody-owns-this.im
+The domain qx7rk2-nobody-owns-this.im was not found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.im reports that this domain is not registered (answer: The domain qx7rk2-nobody-owns-this.im was not found).
+@@@ free qx7rk2-nobody-owns-this.in
+>>> Domain qx7rk2-nobody-owns-this.in is available for registration
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.in reports that this domain is not registered (answer: Domain qx7rk2-nobody-owns-this.in is available for registration).
+@@@ registered who.int
+% IANA WHOIS server
+% for more information on IANA, visit http://www.iana.org
+% This query returned 1 object
+
+domain:       WHO.INT
+
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+
+contact:      administrative
+name:         Example Registrant
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+fax-no:       +1.5555550100
+e-mail:       hostmaster@example.com
+
+contact:      technical
+name:         Example Registrant
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+fax-no:       +1.5555550100
+e-mail:       hostmaster@example.com
+
+nserver:      EXT-DNS-2.CERN.CH 192.91.245.85
+nserver:      NS1.WPRO.WHO.INT 123.176.64.11
+nserver:      WHQDNS1.WHO.INT 158.232.12.5
+nserver:      WHQDNS2.WHO.INT 158.232.12.6
+nserver:      WHQDNS3.WHO.INT 211.24.11.120
+
+created:      1998-06-05
+changed:      2020-12-10
+source:       IANA
+@@@ facts
+created: 1998-06-05T00:00:00Z
+updated: 2020-12-10T00:00:00Z
+name servers: ext-dns-2.cern.ch, ns1.wpro.who.int, whqdns1.who.int, whqdns2.who.int, whqdns3.who.int
+@@@ free qx7rk2-nobody-owns-this.int
+% IANA WHOIS server
+% for more information on IANA, visit http://www.iana.org
+% This query returned 0 objects.
+%
+% You queried for qx7rk2-nobody-owns-this.int but this server does not have
+% any data for qx7rk2-nobody-owns-this.int.
+%
+% If you need further information please check the web site
+% or use -h for help
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.int reports that this domain is not registered (answer: This query returned 0 objects).
+@@@ iana io
+% IANA WHOIS server
+% for more information on IANA, visit http://www.iana.org
+% This query returned 1 object
+
+refer:        whois.nic.io
+
+domain:       IO
+
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+
+contact:      administrative
+name:         Example Registrant
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+e-mail:       hostmaster@example.com
+
+contact:      technical
+name:         Example Registrant
+organisation: Example Organization
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+fax-no:       +1.5555550100
+e-mail:       hostmaster@example.com
+
+nserver:      A0.NIC.IO 2a01:8840:9e:0:0:0:0:17 65.22.160.17
+nserver:      A2.NIC.IO 2a01:8840:a1:0:0:0:0:17 65.22.163.17
+nserver:      B0.NIC.IO 2a01:8840:9f:0:0:0:0:17 65.22.161.17
+nserver:      C0.NIC.IO 2a01:8840:a0:0:0:0:0:17 65.22.162.17
+ds-rdata:     38690 8 2 cbbd98baebcb9d11549eac108a886477bcda920203171af252fa392244aa3a1b
+
+whois:        whois.nic.io
+
+status:       ACTIVE
+remarks:      Registration information: http://www.nic.io/
+
+created:      1997-09-16
+changed:      2026-11-03
+source:       IANA
+@@@ registered google.io
+This domain is protected by the Registry Lock service. If you are the registrant and wish to take action on this lock, please contact your registrar.
+
+Domain Name: google.io
+Registry Domain ID: REDACTED
+Registrar WHOIS Server: whois.markmonitor.com
+Registrar URL: http://www.markmonitor.com
+Updated Date: 2026-09-03T10:48:03Z
+Creation Date: 2002-10-01T01:00:00Z
+Registry Expiry Date: 2027-09-30T01:00:00Z
+Registrar: MarkMonitor Inc.
+Registrar IANA ID: 292
+Registrar Abuse Contact Email: hostmaster@example.com
+Registrar Abuse Contact Phone: +1.5555550100
+Domain Status: clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited
+Domain Status: serverDeleteProhibited https://icann.org/epp#serverDeleteProhibited
+Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+Domain Status: serverTransferProhibited https://icann.org/epp#serverTransferProhibited
+Domain Status: clientUpdateProhibited https://icann.org/epp#clientUpdateProhibited
+Domain Status: serverUpdateProhibited https://icann.org/epp#serverUpdateProhibited
+Registry Registrant ID: EXAMPLE-1
+Registrant Name: Example Registrant
+Registrant Organization: Example Organization
+Registrant Street: 1 Example Street
+Registrant City: Example City
+Registrant State/Province: Example State
+Registrant Postal Code: 00000
+Registrant Country: US
+Registrant Phone: +1.5555550100
+Registrant Phone Ext: +1.5555550100
+Registrant Fax: +1.5555550100
+Registrant Fax Ext: +1.5555550100
+Registrant Email: hostmaster@example.com
+Registry Admin ID: EXAMPLE-1
+Admin Name: Example Registrant
+Admin Organization: Example Organization
+Admin Street: 1 Example Street
+Admin City: Example City
+Admin State/Province: Example State
+Admin Postal Code: 00000
+Admin Country: US
+Admin Phone: +1.5555550100
+Admin Phone Ext: +1.5555550100
+Admin Fax: +1.5555550100
+Admin Fax Ext: +1.5555550100
+Admin Email: hostmaster@example.com
+Registry Tech ID: EXAMPLE-1
+Tech Name: Example Registrant
+Tech Organization: Example Organization
+Tech Street: 1 Example Street
+Tech City: Example City
+Tech State/Province: Example State
+Tech Postal Code: 00000
+Tech Country: US
+Tech Phone: +1.5555550100
+Tech Phone Ext: +1.5555550100
+Tech Fax: +1.5555550100
+Tech Fax Ext: +1.5555550100
+Tech Email: hostmaster@example.com
+Name Server: ns1.google.com
+Name Server: ns4.google.com
+Name Server: ns3.google.com
+Name Server: ns2.google.com
+DNSSEC: unsigned
+Registrant Additional Email: hostmaster@example.com
+Admin Additional Email: hostmaster@example.com
+Tech Additional Email: hostmaster@example.com
+URL of the ICANN Whois Inaccuracy Complaint Form: https://icann.org/wicf/
+>>> Last update of WHOIS database: 2026-12-25T02:58:54Z <<<
+@@@ facts
+registrar: MarkMonitor Inc.
+page: http://www.markmonitor.com
+created: 2002-10-01T01:00:00Z
+updated: 2026-09-03T10:48:03Z
+expires: 2027-09-30T01:00:00Z
+name servers: ns1.google.com, ns4.google.com, ns3.google.com, ns2.google.com
+status: clientDeleteProhibited, serverDeleteProhibited, clientTransferProhibited, serverTransferProhibited, clientUpdateProhibited, serverUpdateProhibited
+dnssec: unsigned
+@@@ free qx7rk2-nobody-owns-this.io
+Domain not found.
+>>> Last update of WHOIS database: 2026-12-25T02:58:58Z <<<
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.io reports that this domain is not registered (answer: Domain not found).
+@@@ free qx7rk2-nobody-owns-this.ir
+%ERROR:101: no entries found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ir reports that this domain is not registered (answer: ERROR:101: no entries found).
+@@@ free qx7rk2-nobody-owns-this.is
+% No entries found for query "qx7rk2-nobody-owns-this.is".
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.is reports that this domain is not registered (answer: No entries found for query "qx7rk2-nobody-owns-this.is").
+@@@ registered google.it
+*********************************************************************
+* Please note that the following result could be a subgroup of      *
+* the data contained in the database.                               *
+*                                                                   *
+* Additional information can be visualized at:                      *
+* http://web-whois.nic.it                                           *
+*********************************************************************
+
+Domain:             google.it
+Status:             ok
+Signed:             no
+Created:            1999-12-10 00:00:00
+Last Update:        2026-06-09 23:13:34
+Expire Date:        2027-04-21
+
+Registrant
+  Organization:     Example Organization
+  Address:          1 Example Street
+                    1 Example Street
+  Created:          2018-03-02 19:04:02
+  Last Update:      2018-03-02 19:04:02
+
+Registrar
+  Organization:     MarkMonitor International Limited
+  Name:             MARKMONITOR-REG
+  Web:              https://www.markmonitor.com/
+  DNSSEC:           no
+
+Nameservers
+  ns1.google.com
+  ns2.google.com
+  ns3.google.com
+  ns4.google.com
+@@@ facts
+registrar: MarkMonitor International Limited
+page: https://www.markmonitor.com/
+created: 1999-12-10T00:00:00Z
+updated: 2026-06-09T23:13:34Z
+expires: 2027-04-21T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: ok
+dnssec: no
+@@@ free qx7rk2-nobody-owns-this.it
+Domain:             qx7rk2-nobody-owns-this.it
+Status:             AVAILABLE
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.it reports that this domain is not registered (status: AVAILABLE).
+@@@ registered google.jp
+[ JPRS database provides information on network administration. Its use is    ]
+[ restricted to network administration purposes. For further information,     ]
+[ use 'whois -h whois.jprs.jp help'. To suppress Japanese output, add'/e'     ]
+[ at the end of command, e.g. 'whois -h whois.jprs.jp xxx/e'.                 ]
+Domain Information:
+[Domain Name]                   GOOGLE.JP
+
+[Registrant]                    Example Registrant
+
+[Name Server]                   ns1.google.com
+[Name Server]                   ns2.google.com
+[Name Server]                   ns3.google.com
+[Name Server]                   ns4.google.com
+[Signing Key]
+
+[Created on]                    2005/05/30
+[Expires on]                    2027/05/31
+[Status]                        Active
+[Lock Status]                   DomainTransferLocked
+[Lock Status]                   AgentChangeLocked
+[Last Updated]                  2026/06/01 01:05:03 (JST)
+
+Contact Information:
+Example Organization
+1 Example Street
+@@@ facts
+created: 2005-05-30T00:00:00Z
+updated: 2026-05-31T16:05:03Z
+expires: 2027-05-31T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: Active, DomainTransferLocked, AgentChangeLocked
+@@@ free qx7rk2-nobody-owns-this.jp
+[ JPRS database provides information on network administration. Its use is    ]
+[ restricted to network administration purposes. For further information,     ]
+[ use 'whois -h whois.jprs.jp help'. To suppress Japanese output, add'/e'     ]
+[ at the end of command, e.g. 'whois -h whois.jprs.jp xxx/e'.                 ]
+No match!!
+
+With JPRS WHOIS, you can query the following domain name information
+sponsored by JPRS.
+    - All of registered JP domain name
+    - gTLD domain name of which sponsoring registrar is JPRS
+Detail: https://jprs.jp/about/dom-search/jprs-whois/ (only in Japanese)
+
+For IP address information, please refer to the following WHOIS servers:
+    - JPNIC WHOIS (whois.nic.ad.jp)
+    - APNIC WHOIS (whois.apnic.net)
+    - ARIN WHOIS (whois.arin.net)
+    - RIPE WHOIS (whois.ripe.net)
+    - LACNIC WHOIS (whois.lacnic.net)
+    - AfriNIC WHOIS (whois.afrinic.net)
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.jp reports that this domain is not registered (answer: No match).
+@@@ free qx7rk2-nobody-owns-this.kr
+query : qx7rk2-nobody-owns-this.kr
+상기 도메인이름은 등록되어 있지 않습니다.
+상기 도메인이름의 사용을 원하실 경우 도메인이름 등록대행자를 통해
+등록 신청하시기 바랍니다.
+The requested domain was not found in the Registry or Registrar’s WHOIS Server.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.kr reports that this domain is not registered (answer: The requested domain was not found in the Registry or Registrar’s WHOIS Server).
+@@@ free qx7rk2-nobody-owns-this.kz
+Whois Server for the .kz and .xn--80ao21a top level domains.
+This server is maintained by the KazNIC, the ccTLD manager for the Republic of Kazakhstan.
+*** Nothing found for this query.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.kz reports that this domain is not registered (answer: Nothing found for this query).
+@@@ free qx7rk2-nobody-owns-this.la
+The queried object does not exist: DOMAIN NOT FOUND
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.la reports that this domain is not registered (answer: The queried object does not exist: DOMAIN NOT FOUND).
+@@@ free qx7rk2-nobody-owns-this.ls
+No record found for 'qx7rk2-nobody-owns-this.ls'.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ls reports that this domain is not registered (answer: No record found for 'qx7rk2-nobody-owns-this.ls').
+@@@ free qx7rk2-nobody-owns-this.lt
+Domain:			qx7rk2-nobody-owns-this.lt
+Status:			available
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.lt reports that this domain is not registered (status: available).
+@@@ free qx7rk2-nobody-owns-this.lu
+% No such domain
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.lu reports that this domain is not registered (answer: No such domain).
+@@@ free qx7rk2-nobody-owns-this.lv
+[Domain]
+Domain: qx7rk2-nobody-owns-this.lv
+Status: free
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.lv reports that this domain is not registered (status: free).
+@@@ free qx7rk2-nobody-owns-this.mc
+>>
+>> Welcome to the NIC Monaco Whois server.
+>>
+>> Complete date format : YYYY-MM-DDThh:mm:ssZ
+>>
+>> You are not allowed to duplicate these information without
+>> authorization of NIC Monaco.
+>> See https://www.nic.mc for informations about .mc domains.
+>> Please contact hostmaster@example.com for any question.
+>>
+>>
+>> No data found for domain : qx7rk2-nobody-owns-this.mc
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.mc reports that this domain is not registered (answer: No data found for domain : qx7rk2-nobody-owns-this.mc).
+@@@ free qx7rk2-nobody-owns-this.md
+No entries found [ No match for ]
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.md reports that this domain is not registered (answer: No entries found [ No match for ]).
+@@@ free qx7rk2-nobody-owns-this.mk
+%ERROR:101: no entries found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.mk reports that this domain is not registered (answer: ERROR:101: no entries found).
+@@@ free qx7rk2-nobody-owns-this.mo
+No match for qx7rk2-nobody-owns-this.mo
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.mo reports that this domain is not registered (answer: No match for qx7rk2-nobody-owns-this.mo).
+@@@ free qx7rk2-nobody-owns-this.mx
+No_Se_Encontro_El_Objeto/Object_Not_Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.mx reports that this domain is not registered (answer: No_Se_Encontro_El_Objeto/Object_Not_Found).
+@@@ free qx7rk2-nobody-owns-this.my
+>>> Domain qx7rk2-nobody-owns-this.my is available for registration
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.my reports that this domain is not registered (answer: Domain qx7rk2-nobody-owns-this.my is available for registration).
+@@@ free qx7rk2-nobody-owns-this.net
+No match for domain "QX7RK2-NOBODY-OWNS-THIS.NET".
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.net reports that this domain is not registered (answer: No match for domain "QX7RK2-NOBODY-OWNS-THIS.NET").
+@@@ free qx7rk2-nobody-owns-this.no
+% No match
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.no reports that this domain is not registered (answer: No match).
+@@@ free qx7rk2-nobody-owns-this.nu
+domain "qx7rk2-nobody-owns-this.nu" not found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.nu reports that this domain is not registered (answer: domain "qx7rk2-nobody-owns-this.nu" not found).
+@@@ free qx7rk2-nobody-owns-this.nz
+Not found: qx7rk2-nobody-owns-this.nz
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.nz reports that this domain is not registered (answer: Not found: qx7rk2-nobody-owns-this.nz).
+@@@ free qx7rk2-nobody-owns-this.om
+No Data Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.om reports that this domain is not registered (answer: No Data Found).
+@@@ free qx7rk2-nobody-owns-this.org
+Domain not found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.org reports that this domain is not registered (answer: Domain not found).
+@@@ free qx7rk2-nobody-owns-this.pe
+Domain Name: qx7rk2-nobody-owns-this.pe
+Domain Status: No Object Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.pe reports that this domain is not registered (status: noObjectFound).
+@@@ free qx7rk2-nobody-owns-this.pk
+    Domain: qx7rk2-nobody-owns-this.pk
+    Status: Not Registered, and may be available if valid
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.pk reports that this domain is not registered (status: notRegistered, andMayBeAvailableIfValid).
+@@@ free qx7rk2-nobody-owns-this.pl
+No information available about domain name qx7rk2-nobody-owns-this.pl in the Registry NASK database.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.pl reports that this domain is not registered (answer: No information available about domain name qx7rk2-nobody-owns-this.pl in the Registry NASK database).
+@@@ free qx7rk2-nobody-owns-this.qa
+No Data Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.qa reports that this domain is not registered (answer: No Data Found).
+@@@ free qx7rk2-nobody-owns-this.ro
+% No entries found for the selected source(s).
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ro reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ free qx7rk2-nobody-owns-this.rs
+%ERROR:103: Domain is not registered
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.rs reports that this domain is not registered (answer: ERROR:103: Domain is not registered).
+@@@ registered google.ru
+% TCI Whois Service. Terms of use:
+% https://tcinet.ru/documents/whois_ru_rf.pdf (in Russian)
+% https://tcinet.ru/documents/whois_su.pdf (in Russian)
+
+domain:        GOOGLE.RU
+nserver:       ns1.google.com.
+nserver:       ns2.google.com.
+nserver:       ns3.google.com.
+nserver:       ns4.google.com.
+state:         REGISTERED, DELEGATED, VERIFIED
+org:
+taxpayer-id:
+registrar:     RU-CENTER-RU
+admin-contact: EXAMPLE-1
+created:       2004-03-03T21:00:00Z
+paid-till:     2027-03-04T21:00:00Z
+free-date:     2027-04-05
+source:        TCI
+
+Last updated on 2026-12-25T02:58:01Z
+@@@ facts
+registrar: RU-CENTER-RU
+created: 2004-03-03T21:00:00Z
+expires: 2027-03-04T21:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: REGISTERED, DELEGATED, VERIFIED
+@@@ free qx7rk2-nobody-owns-this.ru
+% TCI Whois Service. Terms of use:
+% https://tcinet.ru/documents/whois_ru_rf.pdf (in Russian)
+% https://tcinet.ru/documents/whois_su.pdf (in Russian)
+
+No entries found for the selected source(s).
+
+Last updated on 2026-12-25T02:58:01Z
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ru reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ free qx7rk2-nobody-owns-this.sa
+No Match for domain: qx7rk2-nobody-owns-this.sa
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.sa reports that this domain is not registered (answer: No Match for domain: qx7rk2-nobody-owns-this.sa).
+@@@ registered google.se
+# Copyright (c) 1997- The Swedish Internet Foundation.
+# All rights reserved.
+# The information obtained through searches, or otherwise, is protected
+# by the Swedish Copyright Act (1960:729) and international conventions.
+# It is also subject to database protection according to the Swedish
+# Copyright Act.
+# Any use of this material to target advertising or
+# similar activities is forbidden and will be prosecuted.
+# If any of the information below is transferred to a third
+# party, it must be done in its entirety. This server must
+# not be used as a backend for a search engine.
+# Result of search for registered domain names under
+# the .se top level domain.
+# This whois printout is printed with UTF-8 encoding.
+#
+state:            active
+domain:           google.se
+holder:           EXAMPLE-1
+created:          2003-08-27
+modified:         2026-09-18
+expires:          2027-10-20
+transferred:      2009-03-06
+nserver:          ns1.google.com
+nserver:          ns2.google.com
+nserver:          ns3.google.com
+nserver:          ns4.google.com
+dnssec:           unsigned delegation
+registry-lock:    locked
+status:           serverUpdateProhibited
+status:           serverDeleteProhibited
+status:           serverTransferProhibited
+registrar:        MarkMonitor Inc
+@@@ facts
+registrar: MarkMonitor Inc
+created: 2003-08-27T00:00:00Z
+updated: 2026-09-18T00:00:00Z
+expires: 2027-10-20T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: active, serverUpdateProhibited, serverDeleteProhibited, serverTransferProhibited
+dnssec: unsigned delegation
+@@@ free qx7rk2-nobody-owns-this.se
+# Copyright (c) 1997- The Swedish Internet Foundation.
+# All rights reserved.
+# The information obtained through searches, or otherwise, is protected
+# by the Swedish Copyright Act (1960:729) and international conventions.
+# It is also subject to database protection according to the Swedish
+# Copyright Act.
+# Any use of this material to target advertising or
+# similar activities is forbidden and will be prosecuted.
+# If any of the information below is transferred to a third
+# party, it must be done in its entirety. This server must
+# not be used as a backend for a search engine.
+# Result of search for registered domain names under
+# the .se top level domain.
+# This whois printout is printed with UTF-8 encoding.
+#
+domain "qx7rk2-nobody-owns-this.se" not found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.se reports that this domain is not registered (answer: domain "qx7rk2-nobody-owns-this.se" not found).
+@@@ free qx7rk2-nobody-owns-this.sg
+Not found: qx7rk2-nobody-owns-this.sg
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.sg reports that this domain is not registered (answer: Not found: qx7rk2-nobody-owns-this.sg).
+@@@ free qx7rk2-nobody-owns-this.si
+% No entries found for the selected source(s).
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.si reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ free qx7rk2-nobody-owns-this.sk
+Domain not found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.sk reports that this domain is not registered (answer: Domain not found).
+@@@ free qx7rk2-nobody-owns-this.sm
+No entries found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.sm reports that this domain is not registered (answer: No entries found).
+@@@ free qx7rk2-nobody-owns-this.st
+No entries found for domain qx7rk2-nobody-owns-this.st
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.st reports that this domain is not registered (answer: No entries found for domain qx7rk2-nobody-owns-this.st).
+@@@ free qx7rk2-nobody-owns-this.su
+No entries found for the selected source(s).
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.su reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ free qx7rk2-nobody-owns-this.th
+Whois Server Version 2.1.7
+% No match found.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.th reports that this domain is not registered (answer: No match found).
+@@@ free qx7rk2-nobody-owns-this.tm
+Domain qx7rk2-nobody-owns-this.tm is available for purchase
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.tm reports that this domain is not registered (answer: Domain qx7rk2-nobody-owns-this.tm is available for purchase).
+@@@ free qx7rk2-nobody-owns-this.tn
+NIC Whois server for cTLDs : .tn , .تونس
+All rights reserved
+Copyright "Tunisian Internet Agency - https://whois.ati.tn
+Supported ccTLDs : .tn , .تونس
+Sectorial domains : .com.tn,.ens.tn,.fin.tn,.gov.tn,.ind.tn,.intl.tn,.nat.tn,.net.tn,.org.tn,.info.tn,.perso.tn,.tourism.tn,.mincom.tn
+NO OBJECT FOUND!
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.tn reports that this domain is not registered (answer: NO OBJECT FOUND).
+@@@ free qx7rk2-nobody-owns-this.tr
+No match found for qx7rk2-nobody-owns-this.tr
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.tr reports that this domain is not registered (answer: No match found for qx7rk2-nobody-owns-this.tr).
+@@@ free qx7rk2-nobody-owns-this.tz
+%ERROR:101: no entries found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.tz reports that this domain is not registered (answer: ERROR:101: no entries found).
+@@@ free qx7rk2-nobody-owns-this.ua
+% No entries found for qx7rk2-nobody-owns-this.ua
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ua reports that this domain is not registered (answer: No entries found for qx7rk2-nobody-owns-this.ua).
+@@@ registered google.us
+Domain Name: google.us
+Registry Domain ID: D775573-US
+Registrar WHOIS Server: whois.markmonitor.com
+Registrar URL: www.markmonitor.com
+Updated Date: 2026-03-22T11:00:47Z
+Creation Date: 2002-04-19T23:16:01Z
+Registry Expiry Date: 2027-04-18T23:59:59Z
+Registrar: MarkMonitor, Inc.
+Registrar IANA ID: 292
+Registrar Abuse Contact Email: hostmaster@example.com
+Registrar Abuse Contact Phone: +1.5555550100
+Domain Status: clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited
+Domain Status: clientUpdateProhibited https://icann.org/epp#clientUpdateProhibited
+Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+Domain Status: serverUpdateProhibited https://icann.org/epp#serverUpdateProhibited
+Domain Status: serverDeleteProhibited https://icann.org/epp#serverDeleteProhibited
+Domain Status: serverTransferProhibited https://icann.org/epp#serverTransferProhibited
+Registry Registrant ID: EXAMPLE-1
+Registrant Name: Example Registrant
+Registrant Organization: Example Organization
+Registrant Street: 1 Example Street
+Registrant Street:
+Registrant Street:
+Registrant City: Example City
+Registrant State/Province: Example State
+Registrant Postal Code: 00000
+Registrant Country: US
+Registrant Phone: +1.5555550100
+Registrant Phone Ext:
+Registrant Fax: +1.5555550100
+Registrant Fax Ext:
+Registrant Email: hostmaster@example.com
+Registrant Application Purpose: Example Registrant
+Registrant Nexus Category: Example Registrant
+Registry Admin ID: EXAMPLE-1
+Admin Name: Example Registrant
+Admin Organization: Example Organization
+Admin Street: 1 Example Street
+Admin Street:
+Admin Street:
+Admin City: Example City
+Admin State/Province: Example State
+Admin Postal Code: 00000
+Admin Country: US
+Admin Phone: +1.5555550100
+Admin Phone Ext:
+Admin Fax: +1.5555550100
+Admin Fax Ext:
+Admin Email: hostmaster@example.com
+Admin Application Purpose: P1
+Admin Nexus Category: C21
+Registry Tech ID: EXAMPLE-1
+Tech Name: Example Registrant
+Tech Organization: Example Organization
+Tech Street: 1 Example Street
+Tech Street:
+Tech Street:
+Tech City: Example City
+Tech State/Province: Example State
+Tech Postal Code: 00000
+Tech Country: US
+Tech Phone: +1.5555550100
+Tech Phone Ext:
+Tech Fax: +1.5555550100
+Tech Fax Ext:
+Tech Email: hostmaster@example.com
+Tech Application Purpose: P1
+Tech Nexus Category: C21
+Name Server: ns1.google.com
+Name Server: ns2.google.com
+Name Server: ns3.google.com
+Name Server: ns4.google.com
+DNSSEC: unsigned
+URL of the ICANN Whois Inaccuracy Complaint Form: https://www.icann.org/wicf/
+>>> Last update of WHOIS database: 2026-12-25T02:59:27Z <<<
+
+For more information on Whois status codes, please visit https://icann.org/epp
+
+.US WHOIS Complaint Tool - http://www.whoiscomplaints.us
+Advanced WHOIS Instructions - http://whois.us/help.html
+
+Registry Services, LLC, the Registry Administrator for .US, has collected this information for the WHOIS database through a .US-Accredited Registrar. This information is provided to you for informational purposes only and is designed to assist persons in determining contents of a domain name registration record in the registry database.
+
+Registry Services, LLC makes this information available to you "as is" and does not guarantee its accuracy. By submitting a WHOIS query, you agree that you will use this data only for lawful purposes and that, under no circumstances will you use this data:
+
+(1) to allow, enable, or otherwise support the transmission of mass unsolicited, commercial advertising or solicitations via direct mail, electronic mail, or by telephone;
+(2) in contravention of any applicable data and privacy protection laws; or
+(3) to enable high volume, automated, electronic processes that apply to the registry (or its systems).
+@@@ facts
+registrar: MarkMonitor, Inc.
+page: www.markmonitor.com
+created: 2002-04-19T23:16:01Z
+updated: 2026-03-22T11:00:47Z
+expires: 2027-04-18T23:59:59Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: clientDeleteProhibited, clientUpdateProhibited, clientTransferProhibited, serverUpdateProhibited, serverDeleteProhibited, serverTransferProhibited
+dnssec: unsigned
+@@@ free qx7rk2-nobody-owns-this.us
+No Data Found
+URL of the ICANN Whois Inaccuracy Complaint Form: https://www.icann.org/wicf/
+>>> Last update of WHOIS database: 2026-12-25T02:59:31Z <<<
+
+For more information on Whois status codes, please visit https://icann.org/epp
+
+.US WHOIS Complaint Tool - http://www.whoiscomplaints.us
+Advanced WHOIS Instructions - http://whois.us/help.html
+
+Registry Services, LLC, the Registry Administrator for .US, has collected this information for the WHOIS database through a .US-Accredited Registrar. This information is provided to you for informational purposes only and is designed to assist persons in determining contents of a domain name registration record in the registry database.
+
+Registry Services, LLC makes this information available to you "as is" and does not guarantee its accuracy. By submitting a WHOIS query, you agree that you will use this data only for lawful purposes and that, under no circumstances will you use this data:
+
+(1) to allow, enable, or otherwise support the transmission of mass unsolicited, commercial advertising or solicitations via direct mail, electronic mail, or by telephone;
+(2) in contravention of any applicable data and privacy protection laws; or
+(3) to enable high volume, automated, electronic processes that apply to the registry (or its systems).
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.us reports that this domain is not registered (answer: No Data Found).
+@@@ free qx7rk2-nobody-owns-this.uz
+Sorry, but domain: "qx7rk2-nobody-owns-this.uz", not found in database
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.uz reports that this domain is not registered (answer: Sorry, but domain: "qx7rk2-nobody-owns-this.uz", not found in database).
+@@@ free qx7rk2-nobody-owns-this.ve
+%ERROR:101: no entries found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ve reports that this domain is not registered (answer: ERROR:101: no entries found).
+@@@ free qx7rk2-nobody-owns-this.vu
+No Data Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.vu reports that this domain is not registered (answer: No Data Found).
+@@@ free qx7rk2-nobody-owns-this.ws
+The queried object does not exist: qx7rk2-nobody-owns-this.ws.
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.ws reports that this domain is not registered (answer: The queried object does not exist: qx7rk2-nobody-owns-this.ws).
+@@@ free qx7rk2-nobody-owns-this.xn--kprw13d
+No Found
+@@@ facts
+The WHOIS server for qx7rk2-nobody-owns-this.xn--kprw13d reports that this domain is not registered (answer: No Found).
