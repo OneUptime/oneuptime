@@ -3,6 +3,7 @@
 
 use super::retries::FailedTries;
 use super::*;
+use crate::escalation::minutes_waited;
 use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 
 /// The title of a test page: it is about no record.
@@ -352,8 +353,7 @@ async fn run_due_rules(
     executed_keys: &mut HashSet<String>,
     report: &mut UserOnCallPendingReport,
 ) -> Result<(), sqlx::Error> {
-    let minutes_since_start =
-        u32::try_from((ctx.now - ctx.created_at).num_minutes().max(0)).unwrap_or(0);
+    let minutes_since_start = minutes_waited(ctx.created_at, ctx.now);
     let mut is_all_executed = true;
     let mut dispatched_any = false;
     let mut failed = None;
@@ -376,7 +376,7 @@ async fn run_due_rules(
             &rule_id_str,
             notify_after,
             repeat_every,
-            i64::from(minutes_since_start),
+            minutes_since_start,
             false,
         ) else {
             continue;
