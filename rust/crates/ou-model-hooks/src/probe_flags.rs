@@ -213,11 +213,12 @@ pub async fn put_monitor_flags_right(
     let mut put_right = 0_u64;
     let mut after: Option<Uuid> = None;
     loop {
-        // Those marked, and those with a probe that does not answer: no other can be wrong.
+        // Those marked, and those with a probe that does not answer. Of the others only one
+        // without a probe can be wrong, which the workers look for and tell its owners of.
         let monitors: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT m."_id" AS "monitorId"
                FROM "Monitor" m
-               WHERE m."isAllProbesDisconnectedFromThisMonitor"
+               WHERE (m."isAllProbesDisconnectedFromThisMonitor" OR m."isNoProbeEnabledOnThisMonitor")
                  AND m."deletedAt" IS NULL
                  AND ($1::uuid IS NULL OR m."_id" > $1)
                UNION

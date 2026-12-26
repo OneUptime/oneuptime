@@ -34,32 +34,44 @@ pub(super) const EVENT_PROBE_STATUS_OF_MONITORS_CHANGED: &str =
 const MONITORS_OF_PROBE_CHANGED: &str = "ProbeMonitorsConnectionChanged";
 
 /// How many monitors the email lists before it says how many more there are.
-const MOST_MONITORS_LISTED: usize = 25;
+pub(super) const MOST_MONITORS_LISTED: usize = 25;
 
 /// A monitor the probe took down, or brought back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AffectedMonitor {
-    id: Uuid,
-    name: String,
-    link: String,
+pub(super) struct AffectedMonitor {
+    pub(super) id: Uuid,
+    pub(super) name: String,
+    pub(super) link: String,
 }
 
 /// A project's monitors that the probe took down, or brought back.
 #[derive(Debug, Clone, Default)]
-struct ProjectMonitors {
-    name: String,
+pub(super) struct ProjectMonitors {
+    pub(super) name: String,
     /// Sorted by name.
     monitors: Vec<AffectedMonitor>,
 }
 
 /// Somebody who is told, and of which monitors.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Recipient {
-    user_id: Uuid,
-    monitors: Vec<AffectedMonitor>,
+pub(super) struct Recipient {
+    pub(super) user_id: Uuid,
+    pub(super) monitors: Vec<AffectedMonitor>,
     /// Why they are told, in the email template's words: `MonitorOwner`, `ProjectOwner`, or
     /// `Mixed`.
-    ownership: &'static str,
+    pub(super) ownership: &'static str,
+}
+
+/// What a message about several monitors is noted under for each person it goes to, so that nobody
+/// gets it twice.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct NotedAs {
+    /// What the owners' `OwnerNotificationDelivery` rows call the message.
+    pub(super) kind: &'static str,
+    /// The record it is about.
+    pub(super) resource_id: Uuid,
+    /// What happened, which each person is told of once in each project.
+    pub(super) change_id: Uuid,
 }
 
 /// Those of `monitor_ids` of which it is so by now that nothing checks them, where `probe` is
@@ -104,18 +116,16 @@ pub(super) async fn start_telling_owners_of_monitors(
         Ok(read) => read,
         Err(error) => return vec![Err(error)],
     };
+    let noted_as = NotedAs {
+        kind: MONITORS_OF_PROBE_CHANGED,
+        resource_id: probe.id,
+        change_id,
+    };
     let mut being_told = Vec::new();
     for (project_id, project) in projects {
         match messages_for_project(deps, probe, project_id, &project, &owners).await {
             Ok(messages) => {
-                let started: Vec<BeingTold> = stream::iter(messages)
-                    .map(|message| {
-                        start_telling_of_monitors(deps, service, probe, change_id, message)
-                    })
-                    .buffer_unordered(OWNERS_TOLD_AT_ONCE)
-                    .collect()
-                    .await;
-                being_told.extend(started);
+                being_told.extend(start_telling_each(deps, service, noted_as, messages).await);
             }
             Err(error) => being_told.push(Err(error)),
         }
@@ -123,20 +133,32 @@ pub(super) async fn start_telling_owners_of_monitors(
     being_told
 }
 
-/// Starts to send one person their message, unless they had it. `is_project_owner`: they are told
-/// as an owner of the project alone.
+/// Starts to send each person their message, unless they had it. Beside a message stands whether
+/// they are told as an owner of the project alone.
+pub(super) async fn start_telling_each(
+    deps: &ExecutorDeps,
+    service: &UserNotificationService,
+    noted_as: NotedAs,
+    messages: Vec<(SendUserNotificationRequest, bool)>,
+) -> Vec<BeingTold> {
+    stream::iter(messages)
+        .map(|message| start_telling_of_monitors(deps, service, noted_as, message))
+        .buffer_unordered(OWNERS_TOLD_AT_ONCE)
+        .collect()
+        .await
+}
+
 async fn start_telling_of_monitors(
     deps: &ExecutorDeps,
     service: &UserNotificationService,
-    probe: &ProbeFlipCandidate,
-    change_id: Uuid,
+    noted_as: NotedAs,
     (message, is_project_owner): (SendUserNotificationRequest, bool),
 ) -> BeingTold {
     let row = DeliveryRowParams {
         project_id: message.project_id,
-        kind: MONITORS_OF_PROBE_CHANGED,
-        resource_id: probe.id,
-        event_id: change_id,
+        kind: noted_as.kind,
+        resource_id: noted_as.resource_id,
+        event_id: noted_as.change_id,
         occurrence: 1,
         user_id: message.user_id,
         is_project_owner,
@@ -146,7 +168,8 @@ async fn start_telling_of_monitors(
     Ok(start_telling_owner(&deps.pool, service, &row, &message).await)
 }
 
-async fn read_projects(
+/// The projects of `monitor_ids`, each with those of them that are its own.
+pub(super) async fn read_projects(
     deps: &ExecutorDeps,
     monitor_ids: &[Uuid],
 ) -> Result<BTreeMap<Uuid, ProjectMonitors>, sqlx::Error> {
@@ -185,7 +208,7 @@ fn name_or(name: Option<String>, fallback: &str) -> String {
 
 /// The owners of each of `monitor_ids` that has some: its owner users and the members of its
 /// owner teams, as long as they are in the project.
-async fn owners_of_monitors(
+pub(super) async fn owners_of_monitors(
     pool: &PgPool,
     monitor_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Uuid>>, sqlx::Error> {
@@ -256,6 +279,25 @@ fn recipients(
     recipients
 }
 
+/// Who is told of which of a project's monitors, given the `owners` of those that have some.
+pub(super) async fn recipients_in(
+    pool: &PgPool,
+    project_id: Uuid,
+    project: &ProjectMonitors,
+    owners: &HashMap<Uuid, Vec<Uuid>>,
+) -> Result<Vec<Recipient>, sqlx::Error> {
+    let is_one_without_owners = project
+        .monitors
+        .iter()
+        .any(|monitor| !owners.contains_key(&monitor.id));
+    let project_owners = if is_one_without_owners {
+        resolve_project_owner_user_ids(pool, project_id).await?
+    } else {
+        Vec::new()
+    };
+    Ok(recipients(&project.monitors, owners, &project_owners))
+}
+
 /// What the people of a project are told, and whether each is told as an owner of the project
 /// alone.
 async fn messages_for_project(
@@ -265,15 +307,7 @@ async fn messages_for_project(
     project: &ProjectMonitors,
     owners: &HashMap<Uuid, Vec<Uuid>>,
 ) -> Result<Vec<(SendUserNotificationRequest, bool)>, sqlx::Error> {
-    let is_one_without_owners = project
-        .monitors
-        .iter()
-        .any(|monitor| !owners.contains_key(&monitor.id));
-    let project_owners = if is_one_without_owners {
-        resolve_project_owner_user_ids(&deps.pool, project_id).await?
-    } else {
-        Vec::new()
-    };
+    let recipients = recipients_in(&deps.pool, project_id, project, owners).await?;
     let base_url = deps.public_base_url();
     // The pages ignore `probeId`: it keeps the links of two probes apart where the emails'
     // rollup folds those of one link into one row.
@@ -286,8 +320,7 @@ async fn messages_for_project(
         },
         probe.id,
     );
-    let messages = recipients(&project.monitors, owners, &project_owners).into_iter();
-    let messages = messages.map(|recipient| {
+    let messages = recipients.into_iter().map(|recipient| {
         let is_project_owner = recipient.ownership == "ProjectOwner";
         let message = message(probe, project_id, &project.name, &list_link, recipient);
         (message, is_project_owner)
@@ -295,7 +328,7 @@ async fn messages_for_project(
     Ok(messages.collect())
 }
 
-fn count_label(count: usize) -> String {
+pub(super) fn count_label(count: usize) -> String {
     if count == 1 {
         "1 monitor".to_string()
     } else {
@@ -304,7 +337,7 @@ fn count_label(count: usize) -> String {
 }
 
 /// The monitors in the place of WhatsApp's one name: "Checkout API and 19 other monitors".
-fn names_for_whatsapp(monitors: &[AffectedMonitor]) -> String {
+pub(super) fn names_for_whatsapp(monitors: &[AffectedMonitor]) -> String {
     match monitors {
         [] => String::new(),
         [only] => only.name.clone(),
