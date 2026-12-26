@@ -5,7 +5,7 @@
 //! other means, and a private one - as `GET /v1/pages` and the lists under
 //! each page answer them.
 
-use super::fixture_api::{answer_with, json, json_status, response, FixtureAnswer, FixtureApi};
+use super::fixture_api::{answer_with, json, response, FixtureAnswer, FixtureApi};
 use serde_json::{json as value, Value};
 use std::sync::Arc;
 
@@ -195,7 +195,7 @@ pub fn statuspage_api() -> Arc<FixtureApi> {
         )
         .route(
             &format!("{internal_page}/component-groups"),
-            vec![json_status(statuspage_error("Not found"), 404)],
+            vec![json(value!([]))],
         )
         .route(
             &format!("{internal_page}/subscribers"),

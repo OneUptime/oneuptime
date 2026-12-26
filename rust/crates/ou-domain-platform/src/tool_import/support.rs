@@ -389,6 +389,11 @@ pub fn is_list_not_available(error: &ReadError) -> bool {
     matches!(error, ReadError::Http(http) if matches!(http.kind, HttpErrorKind::Forbidden | HttpErrorKind::NotFound) || http.status == Some(402))
 }
 
+/// The note that the key cannot read a list: a kind's, or another one of the tool's.
+pub fn could_not_read(list: &str) -> ToolImportNote {
+    note_with(NoteCode::CouldNotRead, [("kind", NoteValue::from(list))])
+}
+
 /// `readOptionalList`: a list the key may not read is a `CouldNotRead` note,
 /// not a failed read.
 pub fn optional_list<T>(
@@ -399,10 +404,7 @@ pub fn optional_list<T>(
     match read {
         Ok(records) => Ok(records),
         Err(error) if is_list_not_available(&error) => {
-            notes.push(note_with(
-                NoteCode::CouldNotRead,
-                [("kind", NoteValue::from(kind.as_str()))],
-            ));
+            notes.push(could_not_read(kind.as_str()));
             Ok(Vec::new())
         }
         Err(error) => Err(error),

@@ -11,6 +11,7 @@ import {
   TOOL_IMPORT_KIND_DESCRIPTIONS,
   TOOL_IMPORT_KIND_TERMS,
   TOOL_IMPORT_KIND_TITLES,
+  TOOL_IMPORT_LIST_TERMS,
   TOOL_IMPORT_MONITOR_TYPE_LABELS,
   TOOL_IMPORT_NEW_PARTS_LABEL,
   TOOL_IMPORT_NOTE_TEMPLATES,
@@ -35,6 +36,7 @@ import {
 import {
   makeToolImportNote,
   ToolImportNoteCode,
+  ToolImportOtherList,
 } from "Common/Types/ToolImport/ToolImportNote";
 import {
   ToolImportAction,
@@ -335,6 +337,7 @@ describe("every sentence is a key the locales have", () => {
     ...valuesOf(TOOL_IMPORT_NOTE_TEMPLATES),
     ...valuesOf(TOOL_IMPORT_KIND_TITLES),
     ...valuesOf(TOOL_IMPORT_KIND_TERMS),
+    ...valuesOf(TOOL_IMPORT_LIST_TERMS),
     ...valuesOf(TOOL_IMPORT_KIND_DESCRIPTIONS),
     ...valuesOf(TOOL_IMPORT_ACTION_LABELS),
     TOOL_IMPORT_UNFINISHED_LABEL,
@@ -538,6 +541,25 @@ describe("a note reads as a sentence", () => {
         "Opsgenie",
       ),
     ).toBe("The API key cannot read on-call schedules, so none are shown.");
+  });
+
+  test("a list that is no kind of its own is named too when the key cannot read it", () => {
+    const sentences: Array<string> = Object.values(ToolImportOtherList).map(
+      (list: ToolImportOtherList): string => {
+        return describeToolImportNote(
+          makeToolImportNote(ToolImportNoteCode.CouldNotRead, { kind: list }),
+          ENGLISH,
+          "StatusCake",
+        );
+      },
+    );
+
+    expect(sentences).toEqual([
+      "The API key cannot read SSL checks, so none are shown.",
+      "The API key cannot read heartbeat checks, so none are shown.",
+      "The API key cannot read maintenance windows, so none are shown.",
+      "The API key cannot read component groups, so none are shown.",
+    ]);
   });
 
   test("a date is written the reader's way, and a number too", () => {
