@@ -262,11 +262,31 @@ function syncCargoManifest(file, version, checkOnly) {
 }
 
 /*
+ * The crates a workspace builds in place of a registry's: the names in its
+ * [patch.crates-io]. Each has the version of the crate it stands in for, or
+ * cargo would not take it.
+ */
+function patchedCratesOf(manifest) {
+  const names = new Set();
+  let section = "";
+  for (const line of fs.readFileSync(manifest, "utf8").split(/\r?\n/)) {
+    const header = line.match(TOML_SECTION);
+    if (header) {
+      section = header[1];
+      continue;
+    }
+    const name = line.match(/^\s*([A-Za-z0-9_-]+)\s*=/);
+    if (section === "patch.crates-io" && name) names.add(name[1]);
+  }
+  return names;
+}
+
+/*
  * A Cargo.lock's local crates - a [[package]] with no `source`, built from
  * this repository by path - at `version`. A crate from a registry or git
- * always names its source, and is never touched.
+ * always names its source, and is never touched, nor is one in `patched`.
  */
-function syncCargoLockfile(file, version, checkOnly) {
+function syncCargoLockfile(file, version, checkOnly, patched) {
   let raw;
   try {
     raw = fs.readFileSync(file, "utf8");
@@ -281,6 +301,8 @@ function syncCargoLockfile(file, version, checkOnly) {
   for (let index = 1; index < blocks.length; index++) {
     const block = blocks[index];
     if (/^source\s*=/m.test(block)) continue;
+    const name = block.match(/^name\s*=\s*"([^"]*)"/m);
+    if (name && patched.has(name[1])) continue;
     const match = block.match(/^(version\s*=\s*")([^"]*)(")/m);
     if (!match) continue;
     local++;
@@ -306,7 +328,8 @@ function syncRustWorkspaces(version, checkOnly) {
   const results = [];
   for (const workspace of RUST_WORKSPACES) {
     const dir = path.join(REPO_ROOT, workspace);
-    if (!fs.existsSync(path.join(dir, "Cargo.toml"))) continue;
+    const root = path.join(dir, "Cargo.toml");
+    if (!fs.existsSync(root)) continue;
     for (const manifest of cargoManifestsOf(dir, 0, [])) {
       results.push({
         file: manifest,
@@ -317,7 +340,12 @@ function syncRustWorkspaces(version, checkOnly) {
     if (fs.existsSync(lockfile)) {
       results.push({
         file: lockfile,
-        result: syncCargoLockfile(lockfile, version, checkOnly),
+        result: syncCargoLockfile(
+          lockfile,
+          version,
+          checkOnly,
+          patchedCratesOf(root),
+        ),
       });
     }
   }

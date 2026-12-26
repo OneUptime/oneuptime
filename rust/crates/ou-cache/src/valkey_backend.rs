@@ -11,15 +11,13 @@ use fred::socket2::TcpKeepalive;
 use fred::types::config::{Server, TlsConnector};
 use fred::types::scan::Scanner;
 use futures::TryStreamExt;
-use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
     count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
 };
 use ou_runtime::faults::essential;
+use ou_tls::{Connector, Identity, Options, Roots, TlsError};
 use paced_attempts::{millis, read_answer, START_PACED_ATTEMPT_LUA};
 use percent_encoding::percent_decode_str;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
@@ -1030,18 +1028,16 @@ pub(crate) fn client_builder(
     builder
 }
 
-/// The client configuration for `url`. fred gives a TLS URL a connector made with
-/// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
-/// providers (ring comes with reqwest) when none was installed: a TLS URL is read with
-/// its plaintext scheme instead, and connects through a client on aws-lc-rs named
-/// outright, made from `tls`.
+/// The client configuration for `url`. fred would give a TLS URL a connector that knows
+/// nothing of `tls`: such a URL is read with its plaintext scheme instead, and connects
+/// with one made from `tls`.
 pub(crate) fn valkey_config(url: &str, tls: &ValkeyTls) -> Result<Config, CacheError> {
     let Some(plaintext_url) = without_tls_scheme(url) else {
         return parse_plaintext_valkey_config(url);
     };
     let mut config = parse_plaintext_valkey_config(&plaintext_url)?;
     name_ipv6_servers_by_address(&mut config.server);
-    config.tls = Some(TlsConnector::from(tls_client_config(tls)?).into());
+    config.tls = Some(tls_connector(tls)?.into());
     Ok(config)
 }
 
@@ -1138,8 +1134,8 @@ pub(crate) fn parse_sentinel_node_param(value: &str) -> Result<Server, CacheErro
 }
 
 /// fred names a TLS server by its host, which keeps an IPv6 literal's brackets
-/// (`[fd00::5]`) and so is neither a DNS name nor an address to rustls: such a server is
-/// named by its address alone (`fd00::5`), the name Node checks its certificate against.
+/// (`[fd00::5]`): such a server is named by its address alone (`fd00::5`), the name Node
+/// checks its certificate against.
 pub(crate) fn name_ipv6_servers_by_address(servers: &mut ServerConfig) {
     let servers = match servers {
         ServerConfig::Centralized { server } => std::slice::from_mut(server),
@@ -1170,71 +1166,64 @@ pub(crate) fn without_tls_scheme(url: &str) -> Option<String> {
     Some(format!("{plaintext}://{rest}"))
 }
 
-/// A TLS client on aws-lc-rs, the workspace's provider, trusting and presenting what
-/// `tls` holds. OpenSSL, under Node, presents a client certificate only with its key.
-pub(crate) fn tls_client_config(
-    tls: &ValkeyTls,
-) -> Result<rustls::ClientConfig, fred::error::Error> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(trusted_roots(tls.ca.as_deref())?);
-    match (tls.cert.as_deref(), tls.key.as_deref()) {
-        (Some(cert), Some(key)) => {
-            Ok(config.with_client_auth_cert(client_certificates(cert)?, client_key(key)?)?)
-        }
-        _ => Ok(config.with_no_client_auth()),
-    }
+/// The connector of a TLS connection that trusts and presents what `tls` holds.
+fn tls_connector(tls: &ValkeyTls) -> Result<TlsConnector, fred::error::Error> {
+    let options = Options {
+        identity: client_identity(tls)?,
+        ..Options::default()
+    };
+    let connector = Connector::new(&trusted_roots(tls.ca.as_deref())?, options)
+        .map_err(unusable_client_certificate)?;
+    Ok(native_tls::TlsConnector::from(connector).into())
 }
 
 /// The certificates `ca` holds when it is set, else this process's roots (the web
 /// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names), as Node's `tls.connect`
 /// trusts them without a `ca`.
-pub(crate) fn trusted_roots(
-    ca: Option<&str>,
-) -> Result<Arc<rustls::RootCertStore>, fred::error::Error> {
+pub(crate) fn trusted_roots(ca: Option<&str>) -> Result<Roots, fred::error::Error> {
     let Some(pem) = ca else {
-        return Ok(TrustRoots::of_process().store());
+        return Ok(Roots::of_process());
     };
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add_parsable_certificates(pem_certificates(pem));
+    let roots = Roots::of_pem(pem.as_bytes());
     if roots.is_empty() {
         return Err(tls_setting_error("VALKEY_TLS_CA holds no PEM certificate"));
     }
-    Ok(Arc::new(roots))
+    Ok(roots)
 }
 
-/// The client certificate chain in `pem`, leaf first.
-pub(crate) fn client_certificates(
-    pem: &str,
-) -> Result<Vec<CertificateDer<'static>>, fred::error::Error> {
-    let chain = pem_certificates(pem);
-    if chain.is_empty() {
+/// The client certificate chain and its key. Without both, OpenSSL, under Node, presents
+/// neither.
+pub(crate) fn client_identity(tls: &ValkeyTls) -> Result<Option<Identity>, fred::error::Error> {
+    let (Some(cert), Some(key)) = (&tls.cert, &tls.key) else {
+        return Ok(None);
+    };
+    if Roots::of_pem(cert.as_bytes()).is_empty() {
         return Err(tls_setting_error(
             "VALKEY_TLS_CERT holds no PEM certificate",
         ));
     }
-    Ok(chain)
+    if !key.contains("PRIVATE KEY-----") {
+        return Err(tls_setting_error("VALKEY_TLS_KEY holds no PEM private key"));
+    }
+    Identity::from_pem(cert.as_bytes(), key.as_bytes(), None)
+        .map(Some)
+        .map_err(unusable_client_certificate)
 }
 
-/// The first private key in `pem` (PKCS #8, PKCS #1 or SEC 1, as OpenSSL reads them).
-pub(crate) fn client_key(pem: &str) -> Result<PrivateKeyDer<'static>, fred::error::Error> {
-    PrivateKeyDer::from_pem_slice(pem.as_bytes())
-        .map_err(|_| tls_setting_error("VALKEY_TLS_KEY holds no PEM private key"))
-}
-
-/// The certificates in `pem`: sections of other kinds are skipped, as OpenSSL skips them
-/// for Node, and reading stops at a section that does not decode.
-pub(crate) fn pem_certificates(pem: &str) -> Vec<CertificateDer<'static>> {
-    CertificateDer::pem_slice_iter(pem.as_bytes())
-        .map_while(Result::ok)
-        .collect()
+fn unusable_client_certificate(error: TlsError) -> fred::error::Error {
+    let reason = match error {
+        TlsError::Setup(reason) => reason,
+        other => other.to_string(),
+    };
+    tls_setting_error(format!(
+        "VALKEY_TLS_CERT and VALKEY_TLS_KEY cannot be used: {reason}"
+    ))
 }
 
 /// An error naming a TLS setting that cannot be used, by its VALKEY_ name (which stands
 /// for its deprecated REDIS_ one too).
-pub(crate) fn tls_setting_error(details: &'static str) -> fred::error::Error {
-    fred::error::Error::new(ErrorKind::Tls, details)
+fn tls_setting_error(details: impl Into<String>) -> fred::error::Error {
+    fred::error::Error::new(ErrorKind::Tls, details.into())
 }
 
 #[async_trait]

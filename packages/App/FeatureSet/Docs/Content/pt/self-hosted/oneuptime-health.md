@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 Defina `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, coloque em `DATABASE_SSL_CA` a CA que assinou o certificado do PostgreSQL, a menos que tenha sido uma CA pública, e execute `npm start`. Quando o certificado não passa, o OneUptime não se conecta, e o log do app diz por quê:
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 Veja o que o app recebe dos seus values:
@@ -454,7 +454,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 Defina `externalPostgres.ssl.verify: true`, com a CA que assinou o certificado do PostgreSQL em `externalPostgres.ssl.ca`, a menos que tenha sido uma CA pública, e execute `helm upgrade`. Quando o certificado não passa, o OneUptime não se conecta, e o app e o Job de migração registram por quê:
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 

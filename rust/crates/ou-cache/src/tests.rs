@@ -7,6 +7,7 @@ use super::valkey_backend::*;
 use super::*;
 use async_trait::async_trait;
 use fred::prelude::*;
+use ou_tls::Roots;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -23,13 +24,11 @@ fn certificate(name: &str) -> Result<(String, String), rcgen::Error> {
 
 #[test]
 fn a_ca_replaces_the_web_pki_roots_rather_than_adding_to_them() -> TestResult {
-    assert_eq!(
-        trusted_roots(None)?.len(),
-        webpki_roots::TLS_SERVER_ROOTS.len()
-    );
+    let count = |ca: Option<&str>| trusted_roots(ca).map(|roots| roots.der().len());
+    assert_eq!(count(None)?, Roots::public().der().len());
     let (first, _) = certificate("first.ca.test")?;
     let (second, _) = certificate("second.ca.test")?;
-    assert_eq!(trusted_roots(Some(&format!("{first}{second}")))?.len(), 2);
+    assert_eq!(count(Some(&format!("{first}{second}")))?, 2);
     Ok(())
 }
 
@@ -37,11 +36,7 @@ fn a_ca_replaces_the_web_pki_roots_rather_than_adding_to_them() -> TestResult {
 fn a_client_certificate_is_presented_with_its_key_whether_or_not_a_ca_is_set() -> TestResult {
     let (ca, _) = certificate("ca.test")?;
     let (cert, key) = certificate("client.test")?;
-    let presents = |tls: ValkeyTls| -> Result<bool, fred::error::Error> {
-        Ok(tls_client_config(&tls)?
-            .client_auth_cert_resolver
-            .has_certs())
-    };
+    let presents = |tls: ValkeyTls| client_identity(&tls).map(|identity| identity.is_some());
     assert!(presents(ValkeyTls {
         ca: None,
         cert: Some(cert.clone()),
