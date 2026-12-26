@@ -1,6 +1,13 @@
 use super::*;
-use crate::chat_tries::{self, may_be_taken_later, Tries};
-use ou_runtime::job_places::WaitsOutside;
+use crate::tries::{Tries, WayOut};
+
+/// The methods of Slack's Web API that would make a second message, or channel, when they are
+/// called twice.
+const MAKES_SOMETHING_NEW: [&str; 3] = [
+    "chat.postMessage",
+    "chat.postEphemeral",
+    "conversations.create",
+];
 
 // ============================================================================
 // 2. Host Pinning: Incoming Webhooks & Upload URLs
@@ -229,7 +236,7 @@ pub struct SlackClient {
     /// How many uploads are remembered; past it the oldest is forgotten
     /// (default 1,000).
     pub max_cached_uploads: usize,
-    /// Maximum retries on HTTP 429 (`Retry-After`), 408/425/5xx, or transient transport errors.
+    /// How many times a request is sent again that Slack could not take ([`WayOut::ChatRequest`]).
     pub retry_max_attempts: usize,
     /// Base delay for exponential backoff when no `Retry-After` header is present.
     pub retry_base_delay: Duration,
@@ -253,14 +260,15 @@ impl SlackClient {
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
+        let tries = WayOut::ChatRequest.tries();
         Self {
             api_base_url: api_base_url.into(),
             enforce_slack_hosts,
             upload_cache_ttl: UPLOAD_CACHE_TTL,
             max_cached_uploads: MAX_CACHED_UPLOADS,
-            retry_max_attempts: chat_tries::RETRIES,
-            retry_base_delay: chat_tries::FIRST_WAIT,
-            retry_max_delay: chat_tries::LONGEST_WAIT,
+            retry_max_attempts: tries.most as usize - 1,
+            retry_base_delay: tries.first_wait,
+            retry_max_delay: tries.longest_wait,
             client,
             upload_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -422,12 +430,13 @@ impl SlackClient {
 
         // Step 2: POST raw bytes to pinned upload_url (no redirects!)
         let upload_res = self
-            .client
-            .post(upload_url)
-            .header(http::header::CONTENT_TYPE, "application/octet-stream")
-            .body(raw_bytes)
-            .send()
-            .outside()
+            .tries(WayOut::ChatRequest)
+            .response(|| {
+                self.client
+                    .post(upload_url)
+                    .header(http::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(raw_bytes.clone())
+            })
             .await;
         match upload_res {
             Ok(r) if r.status().is_success() => {}
@@ -472,19 +481,25 @@ impl SlackClient {
         }
     }
 
-    /// Whether a request Slack could not take is sent again, once it has waited as long as Slack
-    /// asks, else longer each time.
-    async fn waits_for_next_try(
-        &self,
-        attempt: &mut usize,
-        headers: Option<&reqwest::header::HeaderMap>,
-    ) -> bool {
-        let tries = Tries {
-            retries: self.retry_max_attempts,
+    /// When a request that goes out this `way` is sent again.
+    pub(crate) fn tries(&self, way: WayOut) -> Tries {
+        Tries {
+            most: u32::try_from(self.retry_max_attempts)
+                .unwrap_or(u32::MAX)
+                .saturating_add(1),
             first_wait: self.retry_base_delay,
             longest_wait: self.retry_max_delay,
-        };
-        tries.waits_for_next(attempt, headers).await
+            ..way.tries()
+        }
+    }
+
+    /// When a call of the Web API's `method` is sent again.
+    fn tries_of(&self, method: &str) -> Tries {
+        self.tries(if MAKES_SOMETHING_NEW.contains(&method) {
+            WayOut::ChatPost
+        } else {
+            WayOut::ChatRequest
+        })
     }
 
     pub(super) async fn post_form_api(
@@ -493,46 +508,25 @@ impl SlackClient {
         auth_token: &str,
         form: &[(&str, String)],
     ) -> Result<Value, String> {
-        let mut attempt = 0usize;
-        loop {
-            let resp = match self
-                .client
-                .post(url)
-                .bearer_auth(auth_token)
-                .form(form)
-                .send()
-                .outside()
-                .await
-            {
-                Ok(resp) => resp,
-                Err(err) => {
-                    if self.waits_for_next_try(&mut attempt, None).await {
-                        continue;
-                    }
-                    return Err(err.to_string());
-                }
-            };
-            let status = resp.status();
-            if !status.is_success() {
-                if may_be_taken_later(status)
-                    && self
-                        .waits_for_next_try(&mut attempt, Some(resp.headers()))
-                        .await
-                {
-                    continue;
-                }
-                return Err(format!("HTTP {}", status.as_u16()));
-            }
-            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-            if body.get("ok").and_then(Value::as_bool) != Some(true) {
-                return Err(body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown_error")
-                    .to_owned());
-            }
-            return Ok(body);
+        let method = url.rsplit('/').next().unwrap_or_default();
+        let resp = self
+            .tries_of(method)
+            .response(|| self.client.post(url).bearer_auth(auth_token).form(form))
+            .await
+            .map_err(|err| err.to_string())?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {}", status.as_u16()));
         }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        if body.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown_error")
+                .to_owned());
+        }
+        Ok(body)
     }
 
     /// One JSON Web API call: its answer, or its refusal.
@@ -543,58 +537,36 @@ impl SlackClient {
         payload: &Value,
     ) -> Result<Value, SlackError> {
         let url = format!("{}/{}", self.api_base_url.trim_end_matches('/'), method);
-        let mut attempt = 0usize;
-        loop {
-            let resp = match self
-                .client
-                .post(&url)
-                .bearer_auth(auth_token)
-                .json(payload)
-                .send()
-                .outside()
-                .await
-            {
-                Ok(resp) => resp,
-                Err(err) => {
-                    if self.waits_for_next_try(&mut attempt, None).await {
-                        continue;
-                    }
-                    return Err(SlackError::Transport(err.to_string()));
-                }
-            };
-            let status = resp.status();
-            // A non-2xx answer is its HTTP status whatever its body (an HTML page
-            // from a proxy included), as Node reads an `HTTPErrorResponse`.
-            if !status.is_success() {
-                if may_be_taken_later(status)
-                    && self
-                        .waits_for_next_try(&mut attempt, Some(resp.headers()))
-                        .await
-                {
-                    continue;
-                }
-                return Err(SlackError::Api {
-                    code: format!("HTTP {}", status.as_u16()),
-                    message: resp.text().await.unwrap_or_default(),
-                });
-            }
-            let body: Value = resp
-                .json()
-                .await
-                .map_err(|e| SlackError::Transport(e.to_string()))?;
-            if body.get("ok").and_then(Value::as_bool) != Some(true) {
-                let code = body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown_error")
-                    .to_owned();
-                return Err(SlackError::Api {
-                    code: code.clone(),
-                    message: code,
-                });
-            }
-            return Ok(body);
+        let resp = self
+            .tries_of(method)
+            .response(|| self.client.post(&url).bearer_auth(auth_token).json(payload))
+            .await
+            .map_err(|err| SlackError::Transport(err.to_string()))?;
+        let status = resp.status();
+        // A non-2xx answer is its HTTP status whatever its body (an HTML page
+        // from a proxy included), as Node reads an `HTTPErrorResponse`.
+        if !status.is_success() {
+            return Err(SlackError::Api {
+                code: format!("HTTP {}", status.as_u16()),
+                message: resp.text().await.unwrap_or_default(),
+            });
         }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| SlackError::Transport(e.to_string()))?;
+        if body.get("ok").and_then(Value::as_bool) != Some(true) {
+            let code = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown_error")
+                .to_owned();
+            return Err(SlackError::Api {
+                code: code.clone(),
+                message: code,
+            });
+        }
+        Ok(body)
     }
 
     /// Posts a Block Kit message via `chat.postMessage` (link previews off, the
@@ -805,43 +777,22 @@ impl SlackClient {
             Some(b) => json!({ "text": text, "blocks": b }),
             None => json!({ "blocks": incoming_webhook_sections(text) }),
         };
-        let mut attempt = 0usize;
-        loop {
-            let resp = match self
-                .client
-                .post(webhook_url)
-                .json(&payload)
-                .send()
-                .outside()
-                .await
-            {
-                Ok(resp) => resp,
-                Err(err) => {
-                    if self.waits_for_next_try(&mut attempt, None).await {
-                        continue;
-                    }
-                    // Its address is its password.
-                    return Err(SlackError::Transport(err.without_url().to_string()));
-                }
-            };
-            let status = resp.status();
-            if !status.is_success() {
-                if may_be_taken_later(status)
-                    && self
-                        .waits_for_next_try(&mut attempt, Some(resp.headers()))
-                        .await
-                {
-                    continue;
-                }
-                let code = status.as_u16();
-                let body = resp.text().await.unwrap_or_default();
-                return Err(SlackError::Api {
-                    code: format!("HTTP {code}"),
-                    message: body,
-                });
-            }
-            return Ok(());
+        let resp = self
+            .tries(WayOut::ChatPost)
+            .response(|| self.client.post(webhook_url).json(&payload))
+            .await
+            // Its address is its password.
+            .map_err(|err| SlackError::Transport(err.without_url().to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let code = status.as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(SlackError::Api {
+                code: format!("HTTP {code}"),
+                message: body,
+            });
         }
+        Ok(())
     }
 
     /// Creates a Slack channel via `conversations.create`.
@@ -1493,11 +1444,8 @@ impl SlackClient {
             }
         }
         let resp = self
-            .client
-            .post(response_url)
-            .json(payload)
-            .send()
-            .outside()
+            .tries(WayOut::ChatPost)
+            .response(|| self.client.post(response_url).json(payload))
             .await
             .map_err(|e| SlackError::Transport(e.to_string()))?;
         if !resp.status().is_success() {
@@ -1609,7 +1557,8 @@ mod slack_client_unit_tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = SlackClient::new(format!("{base}/api"), false);
+        let mut client = SlackClient::new(format!("{base}/api"), false);
+        client.retry_base_delay = Duration::ZERO;
         assert_eq!(client.auth_test("xoxb").await?["team_id"], "T1");
 
         // chat_post with is_broadcast: true and thread_not_found retry via chat_post_thread_text

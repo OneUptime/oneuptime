@@ -31,6 +31,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use tokio::net::TcpListener;
 
 mod blocked_project;
+mod chat_servers_away;
 mod chat_titles;
 mod failed_pages;
 mod secret_messages;
