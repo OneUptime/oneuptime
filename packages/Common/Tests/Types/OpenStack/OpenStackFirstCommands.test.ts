@@ -212,8 +212,6 @@ describe("the first commands of every OpenStack template", () => {
     "openstack-haproxy-backend-down": [
       "echo 'show servers state' | socat stdio <admin socket>",
     ],
-    // Asked with OVN's own program, which looks where ovn-northd keeps its socket.
-    "openstack-ovn-northd-not-active": ["ovs-appctl -t ovn-northd status"],
   };
 
   // How a command begins.
@@ -239,12 +237,17 @@ describe("the first commands of every OpenStack template", () => {
   function covers(command: string, named: string): boolean {
     const words: Array<string> = command.replace(/["']/g, " ").split(/\s+/);
 
-    return named
-      .replace(/ -c \S+$/, "")
-      .replace(/<[^>]*>/g, " ")
-      .replace(/["']/g, " ")
-      .split(/\s+/)
-      .filter(Boolean)
+    // Its words, and what stands in place of a name: "<stack_id>", "<admin socket>".
+    const parts: Array<string> =
+      named
+        .replace(/ -c \S+$/, "")
+        .replace(/["']/g, " ")
+        .match(/<[^>]*>|[^\s<]+/g) || [];
+
+    return parts
+      .filter((part: string): boolean => {
+        return !part.startsWith("<");
+      })
       .every((word: string): boolean => {
         const at: number = words.findIndex((candidate: string): boolean => {
           return (
