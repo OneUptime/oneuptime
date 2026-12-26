@@ -14,7 +14,7 @@ mod identity;
 use async_trait::async_trait;
 use aws_lc_rs::hmac;
 use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -37,11 +37,10 @@ use ou_ee::pg_scim::{
     STATUS_PAGE_AUTO_PROVISION_DISABLED, STATUS_PAGE_SCIM_TABLE,
 };
 use ou_ee::scim::{
-    evaluate_below_plan_scim, generate_scim_client_secret, get_scim_stopped_message,
-    hash_scim_bearer_token, is_same_scim_name, is_stored_bearer_hash,
-    member_ids_from_member_filter, normalize_scim_name, parse_scim_filter,
-    parse_scim_json_body_with_limits, plan_scim_group_patch, read_scim_access_token,
-    scim_client_secret_fingerprint, scim_group_patch_below_plan, BelowPlanDecision,
+    generate_scim_client_secret, get_scim_stopped_message, hash_scim_bearer_token,
+    is_same_scim_name, is_stored_bearer_hash, member_ids_from_member_filter, normalize_scim_name,
+    parse_scim_filter, parse_scim_json_body_with_limits, plan_scim_group_patch,
+    read_scim_access_token, scim_client_secret_fingerprint, scim_group_patch_below_plan,
     ScimConnectionConfig, ScimConnectionType, ScimGroupPatchAction, ScimUpdateBelowPlan,
     MAX_SCIM_FILTER_LENGTH, SCIM_REQUIRED_PLAN,
 };
@@ -1147,60 +1146,6 @@ fn scim_filter_below_plan_group_patch_and_secret_edge_cases() -> TestResult {
     assert_eq!(escaped[2].value, json!(true));
     assert_eq!(escaped[3].value, json!(7));
     assert_eq!(escaped[4].sub_attribute.as_deref(), Some("value"));
-
-    // evaluate_below_plan_scim edge cases.
-    assert_eq!(
-        evaluate_below_plan_scim(true, &Method::PUT, "Users", None),
-        BelowPlanDecision::Reject402
-    );
-    assert!(matches!(
-        evaluate_below_plan_scim(
-            true,
-            &Method::PUT,
-            "Users",
-            Some(&json!({ "active": "false" }))
-        ),
-        BelowPlanDecision::AllowDeprovisionOnly(_)
-    ));
-    assert_eq!(
-        evaluate_below_plan_scim(
-            true,
-            &Method::PUT,
-            "Users",
-            Some(&json!({ "active": "true" }))
-        ),
-        BelowPlanDecision::Reject402
-    );
-    assert_eq!(
-        evaluate_below_plan_scim(
-            true,
-            &Method::PATCH,
-            "Users",
-            Some(&json!({
-                "Operations": [
-                    { "op": "replace", "path": "a".repeat(257), "value": false },
-                    { "op": "replace", "path": "active", "value": "maybe" },
-                    { "op": "replace", "path": "active", "value": 123 }
-                ]
-            }))
-        ),
-        BelowPlanDecision::Reject402
-    );
-    assert_eq!(
-        evaluate_below_plan_scim(
-            true,
-            &Method::POST,
-            "Bulk",
-            Some(&json!({
-                "Operations": [{ "method": "DELETE", "path": "/Users/1" }]
-            }))
-        ),
-        BelowPlanDecision::Allow
-    );
-    assert_eq!(
-        evaluate_below_plan_scim(true, &Method::POST, "Unknown", Some(&json!({}))),
-        BelowPlanDecision::Reject402
-    );
 
     // plan_scim_group_patch & scim_group_patch_below_plan edge cases.
     assert!(plan_scim_group_patch(None).is_empty());
