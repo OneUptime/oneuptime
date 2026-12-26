@@ -3,6 +3,7 @@
 //! implementations.
 
 use super::{dt, empty_target, prev_check, MockEvidence};
+use crate::security_case_context::matches::{SecurityCaseMatchesJson, SecurityCaseMatchesSource};
 use crate::security_case_step_checks::checks::{
     decide_account_changes, decide_credentials, decide_mfa, get_case_accounts, AccountMfaInput,
     FixAccountChangesStepCheck, FixCredentialsStepCheck, FixMfaStepCheck,
@@ -1102,5 +1103,36 @@ async fn account_fix_step_checks_execute_via_mock_evidence() -> Result<(), &'sta
         .await
         .ok_or("expected empty changes result")?;
     assert_eq!(ac_empty.state, SecurityCaseStepCheckState::CannotTell);
+    Ok(())
+}
+
+/// A case that was read in part may lack a change that still stands: its check says nothing.
+#[tokio::test]
+async fn account_changes_are_not_judged_by_a_case_that_was_read_in_part() -> Result<(), &'static str>
+{
+    let opened = dt(2026, 4, 10, 10, 0, 0)?;
+    let mut case = make_case(opened, Vec::new());
+    let target = empty_target(RESPONSE_STEP_KINDS.fix_account_changes, "");
+    for failed_sources in [Vec::new(), vec![SecurityCaseMatchesSource::Events]] {
+        let is_whole = failed_sources.is_empty();
+        case.matches = Some(SecurityCaseMatchesJson {
+            detections: Vec::new(),
+            detection_count: 1,
+            unreadable_sources: Vec::new(),
+            failed_sources,
+            unvouched_addresses: None,
+        });
+        let checked = FixAccountChangesStepCheck
+            .check(&StepCheckContext {
+                security_case: &case,
+                target: &target,
+                now: opened + Duration::minutes(30),
+                evidence: &MockEvidence::default(),
+            })
+            .await
+            .ok_or("no check")?;
+        let is_unread = checked.evidence.data.get("readFailed") == Some(&json!(true));
+        assert_eq!(is_unread, !is_whole);
+    }
     Ok(())
 }

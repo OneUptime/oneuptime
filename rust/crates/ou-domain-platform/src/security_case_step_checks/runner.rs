@@ -3,6 +3,7 @@
 //! `SecurityCaseResponseNudge.ts`).
 
 use crate::security_case_ai_response::nudge_ai_look_now;
+use crate::security_case_context::matches::SecurityCaseMatchesJson;
 use crate::security_case_notifications::{is_setup_test_grouping_key, step_regressed_job};
 use crate::security_case_step_checks::case_plan::{CaseRecord, PlanFacts, StepCheckRow};
 use crate::security_case_step_checks::checks::{get_step_check, get_step_checks};
@@ -55,6 +56,8 @@ pub const SECURITY_CASE_STEP_CHECK_MAX_BATCHES: usize = 10;
 pub const SECURITY_CASE_STEP_CHECK_LEASE_MINUTES: i64 = 5;
 /// Idle recheck cadence when a case has no checkable steps (`SECURITY_CASE_STEP_CHECK_IDLE_MINUTES`).
 pub const SECURITY_CASE_STEP_CHECK_IDLE_MINUTES: i64 = 30;
+/// When a case is read again whose detections, rules or events were not all read.
+const UNREAD_CASE_RECHECK_MINUTES: i64 = 10;
 /// Sweep time budget in milliseconds (`SECURITY_CASE_STEP_CHECK_RUN_BUDGET_MS`).
 pub const SECURITY_CASE_STEP_CHECK_RUN_BUDGET_MS: u128 = 3 * 60 * 1000;
 
@@ -362,6 +365,9 @@ impl SecurityCaseStepCheckRunner {
             check_rows: rows,
             input: mut plan_input,
         } = facts?;
+        let is_plan_whole = matches
+            .as_ref()
+            .is_some_and(SecurityCaseMatchesJson::is_whole);
         plan_input.matches = matches.clone();
         let plan = build_response_plan(&plan_input);
         let step_case = StepCheckCase {
@@ -477,12 +483,19 @@ impl SecurityCaseStepCheckRunner {
             }
         }
 
+        // A plan made from a part of the case may lack a step that is still open: the case stays
+        // as it is, and is read again soon.
+        if !is_plan_whole {
+            next_check_ats.push(now + Duration::minutes(UNREAD_CASE_RECHECK_MINUTES));
+        }
+
         // Auto-Contained when every containment step is verified by OneUptime's own check.
         let mut checked_input = plan_input;
         checked_input.checks = settled_by_key.into_values().collect();
         let checked_plan = build_response_plan(&checked_input);
 
-        if checked_plan.is_containment_verified
+        if is_plan_whole
+            && checked_plan.is_containment_verified
             && stage < SecurityCaseStage::Contained
             && is_marking_contained_on(pool, project_id).await?
         {
