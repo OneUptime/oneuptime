@@ -1,6 +1,14 @@
 //! What the answers to several requests may hold in memory together.
 
+use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Counts the memory that the bodies of answers take while they are read.
+pub trait BodyMemory: Debug + Send + Sync {
+    /// Whether `bytes` more of a body may be held. May wait until they may.
+    fn hold(&self, bytes: usize) -> bool;
+}
 
 /// How many bytes the bodies of several answers may still bring together (Node's
 /// `HTTPResponseBodyBudget`). Each piece of a body is taken from it as it arrives, unpacked, and
@@ -8,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Debug)]
 pub struct BodyBudget {
     left: AtomicUsize,
+    memory: Option<Arc<dyn BodyMemory>>,
 }
 
 impl BodyBudget {
@@ -15,7 +24,14 @@ impl BodyBudget {
     pub fn new(max_bytes: usize) -> Self {
         Self {
             left: AtomicUsize::new(max_bytes),
+            memory: None,
         }
+    }
+
+    /// Has `memory` asked for each piece of a body too.
+    pub fn held_in(mut self, memory: Arc<dyn BodyMemory>) -> Self {
+        self.memory = Some(memory);
+        self
     }
 
     /// What is left of it.
@@ -23,13 +39,15 @@ impl BodyBudget {
         self.left.load(Ordering::SeqCst)
     }
 
-    /// Takes `bytes` if as many are left, and says whether they were.
+    /// Takes `bytes` if as many are left and may be held, and says whether that was so.
     pub fn take(&self, bytes: usize) -> bool {
-        self.left
+        let is_left = self
+            .left
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(bytes)
             })
-            .is_ok()
+            .is_ok();
+        is_left && self.memory.as_ref().is_none_or(|memory| memory.hold(bytes))
     }
 
     /// Takes `bytes`, or what is left.
@@ -38,5 +56,34 @@ impl BodyBudget {
             .update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.saturating_sub(bytes)
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Room for a hundred bytes.
+    #[derive(Debug, Default)]
+    struct Hundred(AtomicUsize);
+
+    impl BodyMemory for Hundred {
+        fn hold(&self, bytes: usize) -> bool {
+            self.0.fetch_add(bytes, Ordering::SeqCst) + bytes <= 100
+        }
+    }
+
+    #[test]
+    fn a_piece_is_taken_only_if_it_may_be_held() {
+        let budget = BodyBudget::new(1_000).held_in(Arc::new(Hundred::default()));
+        assert!(budget.take(100));
+        assert!(!budget.take(1));
+        // More than is left is not asked for.
+        let memory = Arc::new(Hundred::default());
+        let budget = BodyBudget::new(10).held_in(Arc::clone(&memory) as Arc<dyn BodyMemory>);
+        assert!(!budget.take(11));
+        assert_eq!(memory.0.load(Ordering::SeqCst), 0);
+        assert!(budget.take(10));
+        assert_eq!(budget.left(), 0);
     }
 }

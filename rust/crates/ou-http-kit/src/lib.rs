@@ -24,7 +24,7 @@ pub mod webhook;
 mod webhook_allowlist;
 
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
-pub use body_budget::BodyBudget;
+pub use body_budget::{BodyBudget, BodyMemory};
 pub use client::{
     backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, read_answer, send_pinned_request,
