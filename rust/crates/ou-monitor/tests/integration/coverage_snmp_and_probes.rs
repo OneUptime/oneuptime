@@ -427,6 +427,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         "pr1",
         &json!({ "probeCapabilities": [] }),
         ItemForProbeKind::MonitorTest,
+        None,
         now,
     );
     assert!(gated.items.is_empty());
