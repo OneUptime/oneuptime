@@ -674,6 +674,47 @@ async fn who_would_be_told_matches_send_decisions_for_parts_and_maintenance() ->
     Ok(())
 }
 
+/// A notice is turned on from its preview, which shows what a notice says. An inventory that
+/// cannot be read is said to be so there, not taken for a project that is gone.
+#[tokio::test]
+async fn a_preview_shows_the_words_that_a_notice_sends() -> Res<()> {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let cloud = Cloud::new(&pool).await?;
+    let notice = cloud.notice(json!({ "email": "ops@billing.test" })).await?;
+    let preview_route = format!("preview/{notice}");
+    let (status, preview) = cloud.post(&preview_route, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["projectName"], "Billing Team");
+    assert_eq!(preview["instanceCount"], 1);
+    assert_eq!(
+        preview["example"]["subject"],
+        "OpenStack notice for Billing Team: incident on a compute host"
+    );
+    let words = preview["example"]["markdown"].as_str().unwrap_or_default();
+    for said in [
+        "**A compute host has an incident.**",
+        "This affects project `Billing Team`: 1 instance.",
+        "Started at ",
+        "You will be told again when it is resolved.",
+        "You are told because whoever runs this cloud set this address",
+    ] {
+        assert!(words.contains(said), "{said} in {words}");
+    }
+
+    sqlx::query(r#"ALTER TABLE "OpenStackResource" RENAME TO "OpenStackResourceElsewhere""#)
+        .execute(&pool)
+        .await?;
+    let seen = json!({ "previewToken": preview["previewToken"] });
+    for (route, body) in [
+        (format!("turn-on/{notice}"), seen),
+        (preview_route, json!({})),
+    ] {
+        let (status, answer) = cloud.post(&route, body).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}: {answer}");
+    }
+    Ok(())
+}
+
 /// The page of a disabled host says that it is planned while an event in progress is on the host,
 /// on its zone or on the whole of its cloud, whatever the event is called, and to everybody who
 /// may read the cloud.
