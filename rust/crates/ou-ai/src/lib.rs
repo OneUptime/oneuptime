@@ -19,6 +19,8 @@
 //!   MCP tool and AI Insights alike.
 //! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
 //!   the background jobs: a fix its run left undone is settled, saying why.
+//! - `activity_insights`: what OneUptime AI did about the incidents and alerts of a month, read
+//!   as the insights of every AI Insights page (Node's `AiActivityInsightsBuilder`).
 //! - `adaptive_autonomy`: how much OneUptime AI may do without asking, as its record earns it: a
 //!   rule whose fixes stopped helping asks again, and a detector people keep dismissing is held
 //!   to a higher bar (Node's `AdaptiveAutonomyEvaluator`).
@@ -48,6 +50,7 @@
 // The future of a conversation holds everything a tool may do, deeper than rustc looks unasked.
 #![recursion_limit = "256"]
 
+pub mod activity_insights;
 pub mod adaptive_autonomy;
 pub(crate) mod agent_command;
 pub mod agentic;

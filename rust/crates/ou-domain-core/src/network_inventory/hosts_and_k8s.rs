@@ -965,6 +965,7 @@ mod coverage_push_tests {
             body.clone(),
         )
         .await?;
+        let ins_pg = serde_json::to_value(&ins_pg)?;
         assert!(ins_pg.get("windowInDays").is_some());
         assert!(ins_pg.get("totals").is_some());
         assert!(ins_pg.get("insights").is_some());

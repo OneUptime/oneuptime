@@ -3662,6 +3662,7 @@ dependencies = [
  "hex",
  "http",
  "ou-admin",
+ "ou-ai",
  "ou-analytics-api",
  "ou-auth",
  "ou-base-api",
