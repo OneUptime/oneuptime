@@ -25,6 +25,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::ReadCondition;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -1017,6 +1018,10 @@ impl PlatformStore for TwinStore {
             Some(store) => store.delete_short_link(short_id).await,
             None => self.memory.delete_short_link(short_id).await,
         }
+    }
+
+    fn topology_for(&self, read: ReadCondition) -> Option<Arc<dyn PlatformStore>> {
+        self.postgres.as_ref()?.topology_for(read)
     }
 
     async fn topology_service_map(

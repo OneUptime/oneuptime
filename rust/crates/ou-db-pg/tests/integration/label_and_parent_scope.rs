@@ -36,6 +36,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::{find_pg_table, permission_display_title, PgTableDescriptor};
 use serde_json::{json, Map, Value};
+use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1414,6 +1415,46 @@ async fn parts_and_labelled_records_are_held_to_nodes_label_and_parent_rules_on_
     let audit = Arc::new(RecordingAuditEmitter::default());
     let service = service(Arc::new(SqlxPgExecutor::new(pool, None)), &audit);
     scenario(&service, &audit).await
+}
+
+/// A statement that reads the table itself finds, held to a caller's read, what the list finds.
+#[tokio::test]
+async fn a_statement_held_to_a_read_finds_what_the_list_finds() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), &audit);
+    seed(&service).await?;
+    seed_parts_of_other_records(&service).await?;
+    let items = table("InventoryItem")?;
+    let read = "ReadTelemetryService";
+    for (held, found) in [
+        (vec![on_payments(read)], [PAYMENTS_ITEM, PLAIN_ITEM]),
+        (
+            vec![grant(read), blocked_on_payments(read)],
+            [SEARCH_ITEM, PLAIN_ITEM],
+        ),
+    ] {
+        let condition = service.read_condition(items, &reader(held))?;
+        let condition = condition.ok_or("they read every item")?;
+        // Between parameters of the statement's own.
+        let mut statement: QueryBuilder<Postgres> = QueryBuilder::new(
+            r#"SELECT i."_id"::text FROM "InventoryItem" i WHERE i."entityType" = "#,
+        );
+        statement.push_bind("service").push(" AND ");
+        condition.push(&mut statement, "i")?;
+        statement.push(r#" ORDER BY i."_id" LIMIT "#);
+        statement.push_bind(10_i64);
+        let ids: Vec<String> = statement.build_query_scalar().fetch_all(&pool).await?;
+        assert_eq!(ids, found);
+    }
+    let everything = reader(vec![grant(read)]);
+    assert!(service.read_condition(items, &everything)?.is_none());
+    let refused = service.read_condition(items, &reader(reading()));
+    assert!(
+        matches!(refused, Err(DbError::NotAuthorized(_))),
+        "{refused:?}"
+    );
+    Ok(())
 }
 
 /// More records than one read takes are all found.

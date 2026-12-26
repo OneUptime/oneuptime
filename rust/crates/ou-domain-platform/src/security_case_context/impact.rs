@@ -26,7 +26,7 @@ use crate::security_event_scope::push_event_filter;
 use crate::security_signals::entities::{SecurityEntity, ENTITY_IP_ADDRESS};
 use crate::state::PlatformStore;
 use crate::telemetry_reads::service_filter_of;
-use crate::topology::{TopologyEntityRequest, TopologyEntityTarget};
+use crate::topology::{store_for_reader, TopologyEntityRequest, TopologyEntityTarget};
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::{
@@ -1016,6 +1016,10 @@ async fn read_dependencies(
         let etype = col_str(&row, "entityType");
         items_by_id.insert(id, (key, (!etype.is_empty()).then_some(etype)));
     }
+
+    // Their neighbours are items too, and named where the caller reads them.
+    let theirs = store_for_reader(store, service, props)?;
+    let store = theirs.as_deref().unwrap_or(store);
 
     let raw_start = now - Duration::days(SECURITY_CASE_IMPACT_DEPENDENCY_WINDOW_IN_DAYS);
     let range_start = raw_start

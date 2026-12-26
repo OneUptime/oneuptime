@@ -83,6 +83,7 @@ pub use executor::{
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use in_memory::InMemoryPgExecutor;
+pub use reach::ReadCondition;
 pub use round_writes::RecordChange;
 pub use slug_and_errors::{
     compute_move_in_list, parse_list_changes, ListChange, ListChanges, MoveInListResult, MovedRow,

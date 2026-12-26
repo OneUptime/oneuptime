@@ -21,10 +21,13 @@ pub use routes::*;
 
 use crate::caller_guard::{CallerGuard, Check};
 use crate::dashboards_integrations::{INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ};
+use crate::state::PlatformStore;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 // ============================================================================
 // Wire Contract Constants & Limits (`TopologyApi.ts` / `TopologyRequest.ts`)
@@ -103,6 +106,27 @@ pub(super) static TOPOLOGY_ITEMS_AUTH: CallerGuard = CallerGuard::thrown(&[
     Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
     Check::Reads(&INVENTORY_ITEM_READ),
 ]);
+
+/// The store whose Topology a caller is answered with: `None` for `store` itself, with every item
+/// of the project's inventory, for who reads them all; else one that has the items they read.
+/// Refused when they may read none.
+pub(crate) fn store_for_reader(
+    store: &dyn PlatformStore,
+    service: &PgService,
+    props: &InteractionProps,
+) -> Result<Option<Arc<dyn PlatformStore>>, DbError> {
+    let items = find_table("InventoryItem")
+        .ok_or_else(|| DbError::Database("Unknown table: InventoryItem".to_string()))?;
+    let Some(read) = service.read_condition(items, props)? else {
+        return Ok(None);
+    };
+    match store.topology_for(read) {
+        Some(theirs) => Ok(Some(theirs)),
+        None => Err(DbError::Database(
+            "This store has no Topology of some of the inventory's items.".to_string(),
+        )),
+    }
+}
 
 // ============================================================================
 // Type Rules (`Common/Types/Topology/TopologyTypeRules.ts`)
