@@ -28,9 +28,6 @@ use crate::data_observability::engines::databricks::read_databricks_connection;
 use crate::data_observability::engines::http::DataCheckRestarts;
 use crate::data_observability::engines::mongodb::read_mongo_uri;
 use crate::data_observability::engines::oracle::read_oracle_connection;
-use crate::data_observability::engines::snowflake::{
-    get_snowflake_host, read_snowflake_connection,
-};
 use crate::data_observability::engines::sql_server::parse_sql_server_connection_string;
 use crate::data_observability::engines::{
     open_engine_catalog, CatalogSession, RawColumn, RawTable, UnwatchedTable,
@@ -41,6 +38,7 @@ use crate::data_observability::skipped_tables::SkippedTables;
 use crate::data_observability::spend_ingest::CollectedJobSpend;
 use chrono::{DateTime, Utc};
 use ou_data_source_reader::dataverse::{get_dataverse_organization, read_dataverse_connection};
+use ou_data_source_reader::snowflake::{get_snowflake_host, read_snowflake_connection};
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
 };

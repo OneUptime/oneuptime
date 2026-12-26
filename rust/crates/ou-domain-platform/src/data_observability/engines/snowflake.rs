@@ -31,6 +31,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::Method;
+use ou_data_source_reader::snowflake::{
+    get_snowflake_host, read_snowflake_connection, SnowflakeConnection,
+};
 use ou_database_agent::rows::Row;
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
 use rustls_pki_types::pem::PemObject;
@@ -49,196 +52,6 @@ const POLL_WAIT_IN_MS: u64 = 500;
 const MAX_PARTITIONS: usize = 50;
 const TOKEN_LIFETIME_IN_SECONDS: i64 = 59 * 60;
 const SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS: u64 = 6 * 60 * 60;
-
-/// Parsed Snowflake connection (`SnowflakeConnection`).
-#[derive(Clone, PartialEq, Eq)]
-pub struct SnowflakeConnection {
-    pub account: String,
-    pub user: String,
-    pub private_key: String,
-    pub database: String,
-    pub warehouse: Option<String>,
-    pub role: Option<String>,
-}
-
-impl std::fmt::Debug for SnowflakeConnection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SnowflakeConnection")
-            .field("account", &self.account)
-            .field("user", &self.user)
-            .field("database", &self.database)
-            .field("warehouse", &self.warehouse)
-            .field("role", &self.role)
-            .finish_non_exhaustive()
-    }
-}
-
-fn is_valid_account(account: &str) -> bool {
-    let bytes = account.as_bytes();
-    (2..=251).contains(&bytes.len())
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-fn is_valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255 && !name.chars().any(|c| c.is_whitespace() || c == '"')
-}
-
-/// Normalizes a single-line pasted PEM back into 64-character PEM lines (`normalizePem`).
-pub fn normalize_pem(value: &str) -> String {
-    let Some(begin_pos) = value.find("-----BEGIN ") else {
-        return value.to_string();
-    };
-    let after_begin = &value[begin_pos + 11..];
-    let Some(label_end) = after_begin.find("-----") else {
-        return value.to_string();
-    };
-    let label = &after_begin[..label_end];
-    if !label.bytes().all(|b| b.is_ascii_uppercase() || b == b' ') {
-        return value.to_string();
-    }
-    let body_start = &after_begin[label_end + 5..];
-    let end_marker = format!("-----END {label}-----");
-    let Some(end_pos) = body_start.find(&end_marker) else {
-        return value.to_string();
-    };
-    let body: String = body_start[..end_pos]
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let mut lines = Vec::new();
-    let bytes = body.as_bytes();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let end = (offset + 64).min(bytes.len());
-        lines.push(&body[offset..end]);
-        offset = end;
-    }
-    format!(
-        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-        lines.join("\n")
-    )
-}
-
-fn percent_decode(text: &str) -> String {
-    percent_encoding::percent_decode_str(text)
-        .decode_utf8_lossy()
-        .into_owned()
-}
-
-fn from_url(value: &str) -> Option<Map<String, Value>> {
-    let url = url::Url::parse(value).ok()?;
-    let encoded_key = url
-        .query_pairs()
-        .find_map(|(k, v)| (k == "private_key").then(|| v.into_owned()))
-        .unwrap_or_default();
-    let decoded_key = if encoded_key.is_empty() {
-        String::new()
-    } else {
-        STANDARD
-            .decode(encoded_key.trim())
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default()
-    };
-    let mut map = Map::new();
-    map.insert(
-        "account".to_string(),
-        Value::String(url.host_str().unwrap_or_default().to_string()),
-    );
-    map.insert(
-        "user".to_string(),
-        Value::String(percent_decode(url.username())),
-    );
-    map.insert("privateKey".to_string(), Value::String(decoded_key));
-    map.insert(
-        "database".to_string(),
-        Value::String(percent_decode(url.path().trim_start_matches('/'))),
-    );
-    for (param, key) in [("warehouse", "warehouse"), ("role", "role")] {
-        let val = url
-            .query_pairs()
-            .find_map(|(k, v)| (k == param).then(|| v.into_owned()))
-            .unwrap_or_default();
-        map.insert(key.to_string(), Value::String(val));
-    }
-    Some(map)
-}
-
-/// Parses a Snowflake connection string (JSON or `snowflake://`) (`readSnowflakeConnection`).
-pub fn read_snowflake_connection(value: &str) -> Result<SnowflakeConnection, String> {
-    let text = value.trim();
-    let raw: Map<String, Value> = if text.starts_with('{') {
-        serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default()
-    } else if text.to_ascii_lowercase().starts_with("snowflake://") {
-        from_url(text).unwrap_or_default()
-    } else {
-        Map::new()
-    };
-    let read_str = |key: &str| {
-        raw.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let mut account = read_str("account");
-    let lower = account.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        account = account[8..].to_string();
-    } else if lower.starts_with("http://") {
-        account = account[7..].to_string();
-    }
-    if let Some(pos) = account.to_ascii_lowercase().find(".snowflakecomputing.com") {
-        account.truncate(pos);
-    }
-    let user = read_str("user");
-    let private_key_raw = {
-        let camel = read_str("privateKey");
-        if camel.is_empty() {
-            read_str("private_key")
-        } else {
-            camel
-        }
-    };
-    let private_key = normalize_pem(&private_key_raw);
-    let database = read_str("database");
-    let warehouse = Some(read_str("warehouse")).filter(|s| !s.is_empty());
-    let role = Some(read_str("role")).filter(|s| !s.is_empty());
-
-    if !is_valid_account(&account) {
-        return Err("The Snowflake connection needs the account identifier, such as myorg-myaccount or xy12345.us-east-1.".to_string());
-    }
-    for (name, part) in [("user", &user), ("database", &database)] {
-        if !is_valid_name(part) {
-            return Err(format!("The Snowflake connection needs its {name}."));
-        }
-    }
-    if !private_key.contains("PRIVATE KEY") {
-        return Err(
-            "The Snowflake connection needs the user's private key, an unencrypted PKCS#8 PEM."
-                .to_string(),
-        );
-    }
-    Ok(SnowflakeConnection {
-        account,
-        user,
-        private_key,
-        database,
-        warehouse,
-        role,
-    })
-}
-
-/// The account's SQL API host (`getSnowflakeHost`).
-pub fn get_snowflake_host(account: &str) -> String {
-    format!("{}.snowflakecomputing.com", account.to_ascii_lowercase())
-}
 
 /// Account identifier as JWT names it (`getTokenAccount`): upper-case, region suffix stripped.
 pub fn get_token_account(account: &str) -> String {
@@ -1404,9 +1217,9 @@ mod tests {
         let key_pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa gen")?;
         let pkcs8 = key_pair.as_der().map_err(|_| "pkcs8")?;
         let b64 = STANDARD.encode(pkcs8.as_ref());
-        Ok(normalize_pem(&format!(
+        Ok(format!(
             "-----BEGIN PRIVATE KEY----- {b64} -----END PRIVATE KEY-----"
-        )))
+        ))
     }
 
     #[test]
@@ -1455,21 +1268,6 @@ mod tests {
         assert_eq!(snowflake_identifier("my orders"), "\"my orders\"");
     }
 
-    #[test]
-    fn debug_redacts_private_key() {
-        let conn = SnowflakeConnection {
-            account: "xy12345.us-east-1".to_string(),
-            user: "reader".to_string(),
-            private_key: "SUPER_SECRET_PEM_KEY_SENTINEL".to_string(),
-            database: "ANALYTICS".to_string(),
-            warehouse: Some("COMPUTE_WH".to_string()),
-            role: Some("READER".to_string()),
-        };
-        let rendered = format!("{conn:?}");
-        assert!(rendered.contains("xy12345.us-east-1"));
-        assert!(!rendered.contains("SUPER_SECRET_PEM_KEY_SENTINEL"));
-    }
-
     #[tokio::test]
     async fn covers_snowflake_url_parsing_polling_partitions_errors_and_helpers(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1484,19 +1282,6 @@ mod tests {
         assert_eq!(from_u.warehouse.as_deref(), Some("WH1"));
         assert_eq!(from_u.role.as_deref(), Some("RO"));
 
-        // Validation & PEM normalization edge cases.
-        assert_eq!(normalize_pem("not a pem"), "not a pem");
-        assert_eq!(normalize_pem("-----BEGIN bad-----"), "-----BEGIN bad-----");
-        assert_eq!(
-            normalize_pem("-----BEGIN PRIVATE KEY-----no-end"),
-            "-----BEGIN PRIVATE KEY-----no-end"
-        );
-        assert!(read_snowflake_connection("plain").is_err());
-        assert!(read_snowflake_connection(r#"{"account":"https://a.snowflakecomputing.com","user":"","database":"D","privateKey":"PRIVATE KEY"}"#).is_err());
-        assert!(read_snowflake_connection(
-            r#"{"account":"http://acct","user":"u","database":"D","privateKey":"none"}"#
-        )
-        .is_err());
         assert!(parse_rsa_key("invalid pem").is_err());
 
         // Classify, describe, table kind, column types, object parts, spend query without attribution.

@@ -213,7 +213,7 @@ pub(crate) fn token_client_credentials(
             "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
         ));
     }
-    let decoded = String::from_utf8_lossy(&node_base64_decode(encoded)).into_owned();
+    let decoded = String::from_utf8_lossy(&js::base64_bytes(encoded)).into_owned();
     let (client_id, client_secret) = decoded
         .split_once(':')
         .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)))
@@ -225,30 +225,6 @@ pub(crate) fn token_client_credentials(
         ));
     }
     Ok((client_id, client_secret, true))
-}
-
-/// `Buffer.from(text, "base64")`: Node reads both base64 alphabets, skips every
-/// other character, stops at the first `=` and drops the bits left over.
-pub(super) fn node_base64_decode(text: &str) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(text.len() * 3 / 4);
-    let (mut bits, mut held) = (0u32, 0u32);
-    for c in text.bytes().take_while(|&c| c != b'=') {
-        let sextet = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => continue,
-        };
-        bits = (bits << 6 | u32::from(sextet)) & 0xFFFF;
-        held += 6;
-        if held >= 8 {
-            held -= 8;
-            decoded.push((bits >> held).to_le_bytes()[0]);
-        }
-    }
-    decoded
 }
 
 /// `decodeURIComponent(value.replace(/\+/g, " "))`, or `None` where it throws:
