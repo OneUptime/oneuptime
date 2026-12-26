@@ -44,7 +44,8 @@ use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeatur
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// The output of a step that failed.
@@ -372,10 +373,11 @@ impl<'a> WorkflowRunState<'a> {
             now,
             started_instant,
         } = params;
-        let timeout_ms = req
-            .timeout_ms
-            .unwrap_or(engine.config.workflow_timeout_ms)
-            .max(1);
+        // The run's job ends soon after what the server lets a run take: a request may ask for
+        // less time, never for more.
+        let longest_ms = engine.config.workflow_timeout_ms;
+        let asked_ms = req.timeout_ms.unwrap_or(longest_ms);
+        let timeout_ms = asked_ms.min(longest_ms).max(1);
         let deadline = started_instant + Duration::from_millis(timeout_ms);
         // A run that goes on after its wait goes on with its log, its steps and what it had
         // found; one that starts has a log of its own, whatever its row said until now.
@@ -824,7 +826,7 @@ impl<'a> WorkflowRunState<'a> {
             self.withhold_global,
             self.engine.oauth_refresher.as_ref(),
             self.now,
-            self.deadline,
+            self.deadline.into_std(),
         )
         .await?;
         if !refreshed.new_secrets.is_empty() {
@@ -1046,7 +1048,7 @@ impl<'a> WorkflowRunState<'a> {
             logs: step_logs,
             memory: &self.memory,
         };
-        let component_started = Instant::now();
+        let component_started = std::time::Instant::now();
         let ran = self
             .engine
             .registry

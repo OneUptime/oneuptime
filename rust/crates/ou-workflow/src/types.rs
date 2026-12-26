@@ -64,6 +64,9 @@ fn redact_debug_map(map: &Map<String, Value>) -> Map<String, Value> {
 
 /// Default maximum workflow execution timeout (`120_000 ms` = 2 minutes).
 pub const DEFAULT_WORKFLOW_TIMEOUT_MS: u64 = 120_000;
+/// The longest that a server lets a workflow run (a year). A setting that says more means no limit,
+/// and the time by which a run is over must still be a date.
+pub(crate) const LONGEST_WORKFLOW_TIMEOUT_MS: u64 = 365 * 24 * 60 * 60 * 1000;
 /// Default maximum script step timeout (`5_000 ms`).
 pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 5_000;
 /// Maximum nested sub-workflow call chain depth (`WorkflowRun`).
@@ -690,7 +693,8 @@ pub struct ExecuteWorkflowRequest {
     pub started_by_user_id: Option<String>,
     /// Optional Run-As of caller workflow (for non-escalation check on sub-workflows).
     pub caller_run_as: Option<WorkflowRunAs>,
-    /// Optional custom wall-clock timeout override in milliseconds.
+    /// How long the run may take in milliseconds, when that is less than the server lets runs
+    /// take (`WORKFLOW_TIMEOUT_IN_MS`).
     pub timeout_ms: Option<u64>,
     /// Whether a step fails on a `{{...}}` reference in its settings that resolves to nothing,
     /// rather than only warning about it (`failOnUnresolvedReferences`): asked by a person

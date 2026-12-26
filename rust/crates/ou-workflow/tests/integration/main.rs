@@ -16,6 +16,7 @@ mod record_files_pg;
 mod refused_steps;
 mod resume_state;
 mod run_log_and_trace;
+mod run_time_limit;
 mod runs_cut_off;
 mod scheduled_runs;
 mod send_email_step;
