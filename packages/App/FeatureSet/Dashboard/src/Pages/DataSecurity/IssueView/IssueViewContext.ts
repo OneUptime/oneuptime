@@ -82,6 +82,8 @@ export const DATA_SECURITY_ISSUE_VIEW_SELECT: Select<DataSecurityIssue> = {
     _id: true,
     name: true,
     kind: true,
+    // Its name in its cloud, for the fix's commands.
+    providerResourceId: true,
     region: true,
     environment: true,
     sensitivity: true,
