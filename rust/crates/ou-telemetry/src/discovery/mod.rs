@@ -70,9 +70,9 @@ impl Batch {
 pub enum Heartbeat {
     /// The resource reports: seen now, its collector connected.
     Resource,
-    /// Only its agent was heard. An agent that cannot read the cluster's API keeps sending
-    /// its own metrics, so the cluster is seen when its inventory is read, not here
-    /// (#7439).
+    /// Only its agent was heard, or its AI agent registered. An agent that cannot read the
+    /// cluster's API keeps sending its own metrics, so the cluster is seen when its inventory
+    /// is read, not here (#7439).
     Agent,
     /// Nothing: what a probe checked from outside, or what the AI agent read from a log,
     /// does not say that the collector still runs.

@@ -281,7 +281,7 @@ async fn an_ai_commands_output_is_stored_with_its_credentials_masked_whatever_it
         &router,
         "resource-ai-agent-ingest",
         &token,
-        json!({ "resourceType": "DatabaseServer", "resourceIdentifier": "postgres://db-1:5432/app" }),
+        json!({ "resourceType": "DatabaseServer", "resourceIdentifier": "postgresql|db-1.example.com" }),
     )
     .await?;
     let database_job = held_job(

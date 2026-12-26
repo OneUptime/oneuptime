@@ -4,6 +4,7 @@
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
 mod agent_ai_settings;
+mod agent_identity;
 mod agent_posture;
 pub mod ai_output;
 mod cloud_account_agent;
