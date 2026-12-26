@@ -28,8 +28,8 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const TASK_ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
-const REPO_A: &str = "6f1e9a3c-0b7e-4c51-9a55-3f0d2a8b4c11";
+pub(super) const TASK_ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+pub(super) const REPO_A: &str = "6f1e9a3c-0b7e-4c51-9a55-3f0d2a8b4c11";
 const REPO_B: &str = "9b2d4e6f-1a3c-4e5f-8a7b-2c4d6e8f0a12";
 
 fn git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
@@ -41,7 +41,7 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> 
 }
 
 /// A bare repository on `main` holding `src/lib.rs`, and a second branch when asked.
-fn bare_repo(
+pub(super) fn bare_repo(
     root: &Path,
     name: &str,
     extra_branch: Option<(&str, &str, &str)>,
@@ -83,10 +83,10 @@ fn bare_repo(
 /// A OneUptime that answers each path as scripted, the model with the next scripted
 /// reply, and records every request with when it came.
 #[derive(Clone, Default)]
-struct Mock {
+pub(super) struct Mock {
     answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
-    repo_urls: Arc<Mutex<HashMap<String, String>>>,
-    llm: Arc<Mutex<VecDeque<Value>>>,
+    pub(super) repo_urls: Arc<Mutex<HashMap<String, String>>>,
+    pub(super) llm: Arc<Mutex<VecDeque<Value>>>,
     calls: Arc<Mutex<Vec<(String, Value, u128)>>>,
     started: Arc<Mutex<Option<Instant>>>,
     /// Whether the Git server of a repository that is not on GitHub is a directory.
@@ -94,12 +94,12 @@ struct Mock {
 }
 
 impl Mock {
-    fn answer(&self, path: &str, status: u16, body: Value) -> &Self {
+    pub(super) fn answer(&self, path: &str, status: u16, body: Value) -> &Self {
         self.answers.lock().insert(path.to_string(), (status, body));
         self
     }
 
-    fn calls_to(&self, path: &str) -> Vec<Value> {
+    pub(super) fn calls_to(&self, path: &str) -> Vec<Value> {
         self.calls
             .lock()
             .iter()
@@ -108,14 +108,14 @@ impl Mock {
             .collect()
     }
 
-    fn log_lines(&self) -> Vec<String> {
+    pub(super) fn log_lines(&self) -> Vec<String> {
         self.calls_to("/api/ai-agent-task-log/create-log")
             .iter()
             .filter_map(|body| body["message"].as_str().map(ToOwned::to_owned))
             .collect()
     }
 
-    fn timeline(&self) -> String {
+    pub(super) fn timeline(&self) -> String {
         self.calls
             .lock()
             .iter()
@@ -211,7 +211,7 @@ async fn serve(mock: &Mock) -> Result<String, Box<dyn std::error::Error>> {
     Ok(base_url)
 }
 
-async fn run_once(
+pub(super) async fn run_once(
     mock: &Mock,
     temp: &Path,
 ) -> Result<CodeFixPollOutcome, Box<dyn std::error::Error>> {
@@ -241,7 +241,7 @@ async fn run_once(
         .ok_or("no task was claimed")?)
 }
 
-fn pending(mock: &Mock, task_type: &str) {
+pub(super) fn pending(mock: &Mock, task_type: &str) {
     mock.answer(
         "/api/ai-agent-task/get-pending-task",
         200,
@@ -249,7 +249,7 @@ fn pending(mock: &Mock, task_type: &str) {
     );
 }
 
-fn repository(id: &str, test_command: Option<&str>) -> Value {
+pub(super) fn repository(id: &str, test_command: Option<&str>) -> Value {
     json!({
         "id": id,
         "organizationName": "acme",
@@ -259,7 +259,7 @@ fn repository(id: &str, test_command: Option<&str>) -> Value {
     })
 }
 
-fn edit_divide() -> Value {
+pub(super) fn edit_divide() -> Value {
     json!({
         "content": "Guarding the divisor.",
         "toolCalls": [{
@@ -274,7 +274,7 @@ fn edit_divide() -> Value {
     })
 }
 
-fn final_status(mock: &Mock) -> Value {
+pub(super) fn final_status(mock: &Mock) -> Value {
     mock.calls_to("/api/ai-agent-task/update-task-status")
         .last()
         .cloned()

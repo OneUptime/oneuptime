@@ -52,15 +52,6 @@ impl CodeAgentServer for Server {
             }))
     }
 
-    async fn run_telemetry_tool(
-        &self,
-        _: &str,
-        _: &str,
-        _: Value,
-    ) -> Result<String, CodeAgentError> {
-        Err(CodeAgentError::BackendError("no telemetry".to_string()))
-    }
-
     async fn open_pull_request(
         &self,
         _: &OpenPullRequestRequest,
@@ -287,14 +278,14 @@ fn the_tools_carry_nodes_descriptions_and_parameters() {
     // run_command only where commands run, ask_question only where questions are allowed.
     let offered =
         |defs: Vec<LlmToolDefinition>| defs.into_iter().map(|d| d.name).collect::<Vec<_>>();
-    let without = offered(code_agent_tool_definitions(None, false));
+    let without = offered(code_agent_tool_definitions(None, None, false));
     assert!(!without
         .iter()
         .any(|n| n == "run_command" || n == "ask_question"));
-    let with = offered(code_agent_tool_definitions(Some(600), true));
+    let with = offered(code_agent_tool_definitions(Some(600), None, true));
     assert_eq!(&with[11..], ["run_command", "ask_question"]);
     // OpenAI refuses the whole task for one list that does not say what is in it.
-    for tool in code_agent_tool_definitions(Some(600), true) {
+    for tool in code_agent_tool_definitions(Some(600), None, true) {
         let refused = lists_without_items(&tool.parameters);
         assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
     }

@@ -1449,17 +1449,6 @@ impl CodeAgentServer for CodeAgentBenchmarkServer {
         })
     }
 
-    async fn run_telemetry_tool(
-        &self,
-        _task_id: &str,
-        _tool_name: &str,
-        _arguments: Value,
-    ) -> Result<String, CodeAgentError> {
-        Err(CodeAgentError::BackendError(
-            "The benchmark offers no production telemetry.".to_string(),
-        ))
-    }
-
     async fn open_pull_request(
         &self,
         _req: &OpenPullRequestRequest,
