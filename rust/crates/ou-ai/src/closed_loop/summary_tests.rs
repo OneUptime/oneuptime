@@ -688,3 +688,64 @@ async fn covers_read_summary_degraded_sources_and_update_autonomy_lifecycle() ->
 
     Ok(())
 }
+
+/// One of 151 SLOs stops deployments, the last by name: the overview says so. One that is turned
+/// off or archived stops none.
+#[tokio::test]
+async fn an_slo_that_stops_deployments_is_told_however_many_there_are() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "closed-loop-test".to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+           VALUES ($1, 1, 'Acme', $2, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug",
+               "targetPercentage", "isEnabled", "isArchived", "deploymentsAllowed")
+           SELECT gen_random_uuid(), 1, $1, slo."name", $1::text || slo."name", 99.9,
+               slo."isEnabled", slo."isArchived", slo."deploymentsAllowed"
+           FROM (
+               SELECT 'A' || n AS "name", TRUE AS "isEnabled", FALSE AS "isArchived",
+                   TRUE AS "deploymentsAllowed"
+               FROM generate_series(1, 150) n
+               UNION ALL VALUES
+                   ('Off', FALSE, FALSE, FALSE),
+                   ('Put away', TRUE, TRUE, FALSE),
+                   ('Zero budget', TRUE, FALSE, FALSE)
+           ) slo"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let state = build_closed_loop(pool, service, cache, false);
+    let summary = state
+        .read_summary(
+            &owner_caller(project_id, Uuid::new_v4(), false),
+            SummaryRequest {
+                window_days: Some(30),
+                code_repository_id: None,
+            },
+            Utc::now(),
+        )
+        .await?;
+    let told = &summary["advancedSettings"];
+    assert_eq!(told["evaluatedSloCount"], json!(151));
+    assert_eq!(told["frozenSloCount"], json!(1));
+    assert_eq!(told["sloDeploymentsAllowed"], json!(false));
+    assert_eq!(summary["degradedSources"], json!([]));
+    Ok(())
+}

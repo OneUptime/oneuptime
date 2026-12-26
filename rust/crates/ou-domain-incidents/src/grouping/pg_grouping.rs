@@ -632,7 +632,7 @@ fn resolved_state_ids(states: &[StateDefinition]) -> Vec<Uuid> {
 /// The episodes of the rule and the record's group it may go in: the open one that took a record
 /// last (`findMatchingActiveEpisode`), and the one resolved last within the reopen window
 /// (`findRecentlyResolvedEpisode`). Every record on a service has the same key, so for one of
-/// these it is the first that holds a record on a connected service.
+/// these it is the first of all of them that holds a record on a connected service.
 async fn find_candidate_episode_ids(
     pool: &PgPool,
     meta: PgEpisodeMeta,
@@ -653,25 +653,29 @@ async fn find_candidate_episode_ids(
     if query.reopen_cutoff.is_some() {
         searches.push((is_resolved, resolved_at, query.reopen_cutoff));
     }
-    let limit = if query.connected_services.is_empty() {
-        1
-    } else {
-        MAX_EPISODES_COMPARED
-    };
+    let connected_services: Vec<Uuid> = query.connected_services.iter().copied().collect();
+    let holds_a_connected_record = holds_a_record_on(meta, "$6::uuid[]");
 
     let mut candidates = Vec::with_capacity(searches.len());
     for (condition, moment, cutoff) in searches {
-        let found: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id"
-               FROM "{ep_table}"
-               WHERE "projectId" = $1
-                 AND "{rule_col}" = $2
-                 AND "groupingKey" = ANY($3::text[])
-                 AND "deletedAt" IS NULL
-                 AND {condition}
-                 AND ($5::timestamptz IS NULL OR {moment} >= $5)
-               ORDER BY {moment} DESC, "createdAt" DESC
-               LIMIT $6"#,
+        // The inner select puts the episodes in order, so that the search through their records
+        // ends with the first that holds one on a connected service.
+        let found: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT episode."_id"
+               FROM (
+                   SELECT "_id", {moment} AS "moment", "createdAt"
+                   FROM "{ep_table}"
+                   WHERE "projectId" = $1
+                     AND "{rule_col}" = $2
+                     AND "groupingKey" = ANY($3::text[])
+                     AND "deletedAt" IS NULL
+                     AND {condition}
+                     AND ($5::timestamptz IS NULL OR {moment} >= $5)
+                   ORDER BY {moment} DESC, "createdAt" DESC
+               ) episode
+               WHERE cardinality($6::uuid[]) = 0 OR {holds_a_connected_record}
+               ORDER BY episode."moment" DESC, episode."createdAt" DESC
+               LIMIT 1"#,
             ep_table = meta.ep_table,
             rule_col = meta.ep_rule_col,
         )))
@@ -680,22 +684,11 @@ async fn find_candidate_episode_ids(
         .bind(query.match_keys)
         .bind(&resolved_state_ids)
         .bind(cutoff)
-        .bind(limit)
-        .fetch_all(pool)
+        .bind(&connected_services)
+        .fetch_optional(pool)
         .await
         .map_err(pg_err("grouping"))?;
-        candidates.extend(if query.connected_services.is_empty() {
-            found.first().copied()
-        } else {
-            find_connected_episode(
-                pool,
-                meta,
-                query.project_id,
-                &found,
-                query.connected_services,
-            )
-            .await?
-        });
+        candidates.extend(found);
     }
     Ok(candidates)
 }
