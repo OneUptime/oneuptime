@@ -90,7 +90,7 @@ Sophos 报告为 active 的隧道只说明其安全关联已建立。要证明�
 
 ### Trap
 
-每条 Sophos 通知都是同一个 Trap `sfosNotification`（`1.3.6.1.4.1.2604.5.1.8.1.1`），事件以文本形式放在 `sfosTrapMessage`（`1.3.6.1.4.1.2604.5.1.8.1.2`）中。要对某一类事件发出警报，请把 **收到的 SNMP Trap（Trap OID）** 等于 `1.3.6.1.4.1.2604.5.1.8.1.1` 与针对该 varbind 的 **SNMP Trap Varbind 值** 组合起来，例如包含 `IPSec`。把防火墙的 Trap 目标设为 SNMP v2c：探测器的 Trap 接收器接收 v1 和 v2c Trap。
+每条 Sophos 通知都是同一个 Trap `sfosNotification`（`1.3.6.1.4.1.2604.5.1.8.1.1`），事件以文本形式放在 `sfosTrapMessage`（`1.3.6.1.4.1.2604.5.1.8.1.2`）中。要对某一类事件发出警报，请把 **收到的 SNMP Trap（Trap OID）** 等于 `1.3.6.1.4.1.2604.5.1.8.1.1` 与针对该 varbind 的 **SNMP Trap Varbind 值** 组合起来，例如包含 `IPSec`。把防火墙的 Trap 目标设为 SNMP v2c，或设为 SNMPv3 并使用 OneUptime 轮询该防火墙所用的用户：探测器的 Trap 接收器接收 v1、v2c 和 v3 Trap。
 
 ## Extreme Networks (EXOS / Switch Engine 和 Fabric Engine / VOSS)
 

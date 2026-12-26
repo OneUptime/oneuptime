@@ -82,7 +82,7 @@ Setzen Sie die ID des Dienstes in `telemetryServiceIds`, oder lassen Sie die Lis
 | `telemetryServiceIds` | Profile von einem dieser Telemetrie-Dienste. | Leer: jeder Dienst |
 | `entityKeys` | Profile von einem dieser Hosts, Pods, Container und anderer Infrastruktur-Entitäten. | Leer: jede Entität |
 | `attributes` | Profile, deren Attribute diese Werte haben. | Leer: keine Bedingung |
-| `lastXSecondsOfProfiles` | Profile, die innerhalb dieser Anzahl Sekunden vor der Auswertung begonnen haben. | Keiner: immer setzen, sonst wird jedes gespeicherte Profil gezählt und die Anzahl fällt nie auf 0 |
+| `lastXSecondsOfProfiles` | Profile, die innerhalb dieser Anzahl Sekunden vor der Auswertung begonnen haben. | `300`: die letzten fünf Minuten |
 
 Alle Filter, die Sie setzen, müssen passen, damit ein Profil gelesen wird. Im Formular setzt **Funktion** den Wert `functionName`, **Was analysiert werden soll** setzt `profileTypes` (**Jede Profilart** lässt es leer), **Profile überwachen für (Zeit)** setzt `lastXSecondsOfProfiles`, und **Nach Dienst filtern** und **Nach Infrastruktur-Entität filtern** setzen `telemetryServiceIds` und `entityKeys`.
 

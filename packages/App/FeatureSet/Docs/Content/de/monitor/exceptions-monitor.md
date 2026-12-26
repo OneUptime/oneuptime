@@ -155,7 +155,7 @@ Ein in „Monitor erstellen“ angelegter Ausnahmen-Monitor beginnt mit der Rege
 | **Eine behobene Ausnahme kommt zurück** | **Zurückgekommene Ausnahmen**: **Mehr als** `0` in **Letzte 10 Minuten** | Erstellt eine Warnung, die sich selbst behebt |
 | **Ausnahmen steigen sprunghaft** | **Ungewöhnlich hoch** in **Letzte 15 Minuten** | Erstellt eine Warnung, die sich selbst behebt |
 
-Ein über die API oder Terraform ohne Kriterien angelegter Ausnahmen-Monitor beginnt mit diesen Kriterien:
+Ein über die API oder Terraform angelegter Ausnahmen-Monitor hat nur die Kriterien, die Sie ihm geben. Ohne Kriterien wird er nie ausgewertet und bleibt in dem Status, in dem er begonnen hat. Diese beiden sind ein Anfang:
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |

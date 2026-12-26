@@ -22,7 +22,7 @@ flowchart TB
     result -->|"No, o un error"| nomatch["El filtro no coincide"]
 ```
 
-Como los marcadores se sustituyen como texto, `{{responseBody.item}}` se convierte en el valor sin procesar. Una cadena tiene que ir entre comillas para ser una cadena de JavaScript; un número o un booleano no — consulte [Reglas de comillas](#reglas-de-comillas). Las expresiones se ejecutan en el servidor de OneUptime, en un entorno aislado.
+Un marcador representa su valor. Entre comillas pasa a formar parte de la cadena; sin comillas es el valor mismo, como un número o un booleano — consulte [Reglas de comillas](#reglas-de-comillas). Las expresiones se ejecutan en el servidor de OneUptime, en un entorno aislado.
 
 ## Añadir un filtro Expresión de JavaScript
 
@@ -82,7 +82,7 @@ Las expresiones JavaScript se ofrecen para los monitores de tipo Sitio web, API,
 
 ### Monitores de correos entrantes
 
-El filtro se ofrece, pero no tiene campos de correo vinculados: una expresión no puede leer el asunto, el remitente, el cuerpo ni el destinatario. Use en su lugar los tipos de filtro de correo — consulte [Monitor de correos entrantes](/docs/monitor/incoming-email-monitor#tipos-de-filtro-disponibles).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` y `emailHeaders` contienen el correo. La mayoría de las comprobaciones no necesitan una expresión: use los tipos de filtro de correo — consulte [Monitor de correos entrantes](/docs/monitor/incoming-email-monitor#tipos-de-filtro-disponibles).
 
 ## Ejemplos
 
@@ -131,7 +131,7 @@ Para un monitor de salud de la base de datos, lea una métrica escribiendo el no
 
 ## Reglas de comillas
 
-`{{var}}` se sustituye por el valor, como texto. Para comparar una cadena, póngala entre comillas, como en `"{{responseBody.item}}" === "hello"`; para comparar un número, déjelo sin comillas, como en `{{responseStatusCode}} === 200`.
+`{{var}}` se sustituye por el valor. Para comparar una cadena, póngala entre comillas, como en `"{{responseBody.item}}" === "hello"`; para comparar un número, déjelo sin comillas, como en `{{responseStatusCode}} === 200`.
 
 | Tipo de valor | Cómo escribirlo | Ejemplo |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Para un monitor de salud de la base de datos, lea una métrica escribiendo el no
 Tres cosas a vigilar:
 
 - **Un marcador entre comillas por sí solo siempre es verdadero.** `"{{responseBody.healthy}}"` es la cadena no vacía `"false"` cuando el campo es `false`. Compárelo: `"{{responseBody.healthy}}" === "true"`, o déjelo sin comillas: `{{responseBody.healthy}} === true`.
-- **Los valores no se escapan.** Un valor que contiene una comilla doble o un salto de línea termina la cadena antes de tiempo, y la expresión falla. Para buscar texto en una página HTML, use en su lugar el filtro **Cuerpo de la respuesta**.
+- **Los valores se escapan.** Una comilla doble o un salto de línea en un valor no termina la cadena antes de tiempo, así que `"{{responseBody}}".includes("Sign in")` encuentra texto en una página HTML entera. Sin una expresión, el filtro **Cuerpo de la respuesta** hace lo mismo.
 - **Una ruta que no existe se queda como está.** Si la comprobación no tiene ese campo, `{{responseBody.item}}` se queda tal cual en la expresión, lo que suele ser un error de sintaxis — así que el filtro no coincide.
 
 ## Límites
@@ -153,7 +153,7 @@ Una expresión tiene 5 segundos para ejecutarse. Una que tarda más, o que lanza
 ## Solución de problemas
 
 :::details La expresión nunca coincide
-Revise primero las comillas: un marcador de cadena sin comillas se convierte en una palabra suelta, lo que es un error de sintaxis, y un error nunca coincide. Después, compruebe que la ruta existe en el resultado de la comprobación — un marcador de una ruta que no existe no se rellena.
+Revise primero la ruta: un marcador de una ruta que no existe en el resultado de la comprobación no se rellena, lo que suele ser un error de sintaxis, y un error nunca coincide. Después, revise las comillas: entre comillas un número es una cadena, así que `"{{responseStatusCode}}" === 200` nunca coincide.
 :::
 
 :::details La expresión siempre coincide

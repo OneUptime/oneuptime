@@ -82,7 +82,7 @@ Sæt tjenestens ID i `telemetryServiceIds`, eller lad listen være tom for at l�
 | `telemetryServiceIds` | Profiler fra en af disse telemetritjenester. | Tom: alle tjenester |
 | `entityKeys` | Profiler fra en af disse værter, pods, containere og andre infrastrukturenheder. | Tom: alle enheder |
 | `attributes` | Profiler, hvis attributter har disse værdier. | Tom: ingen betingelse |
-| `lastXSecondsOfProfiles` | Profiler, der startede inden for dette antal sekunder før evalueringen. | Ingen: angiv den altid, ellers tælles hver gemt profil, og antallet falder aldrig til 0 |
+| `lastXSecondsOfProfiles` | Profiler, der startede inden for dette antal sekunder før evalueringen. | `300`: de seneste fem minutter |
 
 Alle de filtre, du angiver, skal matche, for at en profil bliver læst. I formularen sætter **Funktion** `functionName`, **Hvad der skal analyseres** sætter `profileTypes` (**Alle slags profiler** lader den være tom), **Overvåg profiler for (tid)** sætter `lastXSecondsOfProfiles`, og **Filtrer efter tjeneste** og **Filtrér efter infrastrukturenhed** sætter `telemetryServiceIds` og `entityKeys`.
 

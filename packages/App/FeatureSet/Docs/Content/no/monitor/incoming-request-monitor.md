@@ -89,7 +89,7 @@ Send **GET**- eller **POST**-forespørsler til denne URL-en. HEAD godtas og beha
 
 ### Send en forespørselstekst
 
-Hvis du vil bruke felt inne i forespørselsteksten — `{{requestBody.status}}` i en hendelsestittel, en JSON-sti i gruppering av hendelser eller et kriterium med et JavaScript-uttrykk — sender du `Content-Type: application/json`. Det er formatet denne dokumentasjonen går ut fra overalt. Teksten må være et JSON-objekt eller en JSON-matrise: ugyldig JSON, eller en enkeltstående verdi som `"error"`, avvises med en `500`.
+Hvis du vil bruke felt inne i forespørselsteksten — `{{requestBody.status}}` i en hendelsestittel, en JSON-sti i gruppering av hendelser eller et kriterium med et JavaScript-uttrykk — sender du `Content-Type: application/json`. Det er formatet denne dokumentasjonen går ut fra overalt. Teksten må være et JSON-objekt eller en JSON-matrise: ugyldig JSON, eller en enkeltstående verdi som `"error"`, avvises med en `400`.
 
 | Innholdstype | Hva kriterier og maler ser |
 | --- | --- |
@@ -558,7 +558,7 @@ Headernavn og -verdier sammenlignes i sin helhet. Oppgi hele verdien, som `appli
 Klikk på **Bekreft abonnement** i kortet **Monitor-sammendrag** på monitorens **Oversikt**. Har det kommet nyere forespørsler, åpner du **Overvåkingslogger** og klikker på **Vis sammendrag** på raden til bekreftelsen. Med **Behold forespørselsinnhold** slått av beholder monitoren ingen forespørselstekst, og dermed heller ingen lenke: slå det på i monitorens **Innstillinger**, så vises den siste forespørselen igjen med lenken sin.
 :::
 
-:::details Avsenderen får en 500
+:::details Avsenderen får en 400
 Forespørselen sier `Content-Type: application/json`, men teksten er ikke et JSON-objekt eller en JSON-matrise. Send gyldig JSON, eller en annen innholdstype.
 :::
 

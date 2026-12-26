@@ -119,7 +119,7 @@ Kriteriene til en loggmonitor har én **Filtertype**: **Antall logger**, antalle
 | **Unormalt lav** | under det området |
 | **Avvikende** | utenfor det området, i hvilken som helst retning |
 
-Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. OneUptime gjør antallet om til en rate per minutt og sammenligner den med vinduer av samme lengde rundt samme tidspunkt i tidligere uker, så langt tilbake som **Grunnlinjevindu** rekker; det som skjer nå, er aldri del av sammenligningen. Grunnlinjen dekker bare monitorens tjenester og alvorlighetsgrader: tekst- og attributtfiltrene inngår ikke. Minutter uten logger teller også, så en tjeneste som ofte er stille, regnes ikke som uvanlig lav fordi den er stille. Et vindu regnes bare som uvanlig høyt mot vinduene som hadde logger, og bare med minst 20, 10 eller 5 logger ved følsomheten Lav, Middels eller Høy, så verken en jobbs vanlige utbrudd eller de første linjene fra en stille tjeneste utløser det. Inntil monitorens tjenester har to ukers historikk, lærer kriteriet fortsatt og utløses ikke.
+Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. OneUptime gjør antallet om til en rate per minutt og sammenligner den med vinduer av samme lengde rundt samme tidspunkt i tidligere uker, så langt tilbake som **Grunnlinjevindu** rekker; det som skjer nå, er aldri del av sammenligningen. Grunnlinjen teller med alle monitorens filtre, også tekst- og attributtfiltrene. En monitor med et av dem trenger de lagrede loggene for mer enn to uker: der de oppbevares kortere, fortsetter kriteriet å lære og utløses aldri. Minutter uten logger teller også, så en tjeneste som ofte er stille, regnes ikke som uvanlig lav fordi den er stille. Et vindu regnes bare som uvanlig høyt mot vinduene som hadde logger, og bare med minst 20, 10 eller 5 logger ved følsomheten Lav, Middels eller Høy, så verken en jobbs vanlige utbrudd eller de første linjene fra en stille tjeneste utløser det. Inntil monitorens tjenester har to ukers historikk, lærer kriteriet fortsatt og utløses ikke.
 
 En loggmonitor som er opprettet i Opprett monitor, starter med regelen for det du valgte under **Hva skal denne monitoren fortelle deg om?**:
 
@@ -129,7 +129,7 @@ En loggmonitor som er opprettet i Opprett monitor, starter med regelen for det d
 | **En melding dukker opp** | **Mer enn** `0` i **Siste 5 minutter** | Oppretter et varsel, som løser seg selv |
 | **Logger uteblir** | **Nøyaktig** `0` i **Siste 10 minutter** | Erklærer en hendelse, som løser seg selv |
 
-En loggmonitor som er opprettet via API-et eller Terraform uten kriterier, starter med disse kriteriene:
+En loggmonitor som er opprettet via API-et eller Terraform, har bare kriteriene du gir den. Uten kriterier blir den aldri vurdert og blir stående i statusen den startet i. Disse to er en begynnelse:
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ Kriteriene sjekkes fra topp til bunn, og det første treffet avgjør. Et bredt k
 :::
 
 :::details Et avvikskriterium utløses aldri
-Det lærer fortsatt: monitorens tjenester har ikke to ukers historikk ennå. På en monitor med **Grupper etter attributter** samsvarer avviksvilkår aldri; bruk en terskel der.
+Det lærer fortsatt: monitorens tjenester har ikke to ukers historikk ennå, eller monitoren filtrerer på tekst eller attributt, og loggene oppbevares ikke i mer enn to uker. På en monitor med **Grupper etter attributter** samsvarer avviksvilkår aldri; bruk en terskel der.
 :::
 
 :::details Gruppevarsler kommer uten gruppeverdi

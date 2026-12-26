@@ -202,7 +202,7 @@ Un monitor che non ha mai ricevuto un'email conta la propria ora di creazione co
 | --------------------- | ------------------------------------- |
 | **Risulta vero** | L'espressione restituisce un valore vero |
 
-L'espressione viene eseguita in una sandbox senza campi email collegati, quindi non può leggere oggetto, mittente, corpo o destinatario del messaggio che ha avviato il controllo. Usate i tipi di filtro **Oggetto dell'email**, **Indirizzo del mittente dell'email**, **Corpo dell'email** ed **Indirizzo del destinatario dell'email** per confrontare il contenuto dell'email.
+L'espressione può leggere l'email che ha avviato il controllo: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` ed `{{emailHeaders}}` vengono compilati. Per confrontarne uno solo, i tipi di filtro **Oggetto dell'email**, **Indirizzo del mittente dell'email**, **Corpo dell'email** ed **Indirizzo del destinatario dell'email** non hanno bisogno di un'espressione.
 
 ## Configurazioni di esempio
 

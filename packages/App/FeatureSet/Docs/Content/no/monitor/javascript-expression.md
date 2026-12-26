@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Nei, eller en feil"| nomatch["Filteret samsvarer ikke"]
 ```
 
-Fordi plassholderne erstattes som tekst, blir `{{responseBody.item}}` til den rå verdien. En streng må stå i anførselstegn for å være en JavaScript-streng; et tall eller en boolsk verdi skal ikke det — se [Regler for anførselstegn](#regler-for-anførselstegn). Uttrykk kjører på OneUptime-serveren, i en isolert sandkasse.
+En plassholder står for verdien sin. I anførselstegn blir den en del av strengen; uten anførselstegn er den selve verdien, for eksempel et tall eller en boolsk verdi — se [Regler for anførselstegn](#regler-for-anførselstegn). Uttrykk kjører på OneUptime-serveren, i en isolert sandkasse.
 
 ## Legg til et filter av typen JavaScript-uttrykk
 
@@ -82,7 +82,7 @@ JavaScript-uttrykk tilbys for monitorer av typen Website, API, Innkommende fores
 
 ### Monitorer for innkommende e-post
 
-Filteret tilbys, men ingen e-postfelt er knyttet til det: et uttrykk kan ikke lese emnet, avsenderen, brødteksten eller mottakeren. Bruk e-postfiltertypene i stedet — se [Innkommende e-post-monitor](/docs/monitor/incoming-email-monitor#tilgjengelige-filtertyper).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` og `emailHeaders` inneholder e-posten. De fleste sjekker trenger ikke noe uttrykk: bruk e-postfiltertypene — se [Innkommende e-post-monitor](/docs/monitor/incoming-email-monitor#tilgjengelige-filtertyper).
 
 ## Eksempler
 
@@ -131,7 +131,7 @@ For en monitor for databasehelse leser du én måling ved å skrive serienavnet 
 
 ## Regler for anførselstegn
 
-`{{var}}` erstattes med verdien, som tekst. For å sammenligne en streng setter du den i anførselstegn, som i `"{{responseBody.item}}" === "hello"`; for å sammenligne et tall lar du det stå uten, som i `{{responseStatusCode}} === 200`.
+`{{var}}` erstattes med verdien. For å sammenligne en streng setter du den i anførselstegn, som i `"{{responseBody.item}}" === "hello"`; for å sammenligne et tall lar du det stå uten, som i `{{responseStatusCode}} === 200`.
 
 | Verditype | Skriv den | Eksempel |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ For en monitor for databasehelse leser du én måling ved å skrive serienavnet 
 Tre ting å passe på:
 
 - **En plassholder i anførselstegn er alene alltid sann.** `"{{responseBody.healthy}}"` er den ikke-tomme strengen `"false"` når feltet er `false`. Sammenlign den: `"{{responseBody.healthy}}" === "true"`, eller la den stå uten anførselstegn: `{{responseBody.healthy}} === true`.
-- **Verdier escapes ikke.** En verdi som inneholder et dobbelt anførselstegn eller et linjeskift, avslutter strengen for tidlig, og uttrykket feiler. For å se etter tekst på en HTML-side bruker du filteret **Svartekst** i stedet.
+- **Verdier escapes.** Et dobbelt anførselstegn eller et linjeskift i en verdi avslutter ikke strengen for tidlig, så `"{{responseBody}}".includes("Sign in")` finner tekst på en hel HTML-side. Uten et uttrykk gjør filteret **Svartekst** det samme.
 - **En sti som mangler, blir stående som den er skrevet.** Hvis sjekken ikke har et slikt felt, blir `{{responseBody.item}}` stående i uttrykket som det er, noe som som regel er en syntaksfeil — så filteret samsvarer ikke.
 
 ## Begrensninger
@@ -153,7 +153,7 @@ Et uttrykk har 5 sekunder på seg til å kjøre. Et uttrykk som tar lenger tid, 
 ## Feilsøking
 
 :::details Uttrykket samsvarer aldri
-Sjekk anførselstegnene først: en strengplassholder uten anførselstegn blir et løst ord, noe som er en syntaksfeil, og en feil samsvarer aldri. Sjekk deretter at stien finnes i resultatet av sjekken — en plassholder for en sti som ikke finnes, fylles ikke inn.
+Sjekk stien først: en plassholder for en sti som ikke finnes i resultatet av sjekken, fylles ikke inn, noe som vanligvis er en syntaksfeil, og en feil samsvarer aldri. Sjekk deretter anførselstegnene: i anførselstegn er et tall en streng, så `"{{responseStatusCode}}" === 200` samsvarer aldri.
 :::
 
 :::details Uttrykket samsvarer alltid
