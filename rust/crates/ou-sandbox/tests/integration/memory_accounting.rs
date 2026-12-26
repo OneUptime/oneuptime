@@ -224,104 +224,47 @@ async fn backtrack_regex_large_quantifier_does_not_overflow_stack() {
     assert_eq!(lazy.script_error, None, "{lazy:?}");
     assert_eq!(lazy.return_value, json!(true));
 
-    // Non-atomic quantified group hits the hard recursion depth guard cleanly
-    // instead of overflowing the native stack.
-    let deep_group = run("return /(?=a)(?:a)+/.test('a'.repeat(50000));").await;
-    assert!(
-        deep_group
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("recursion limit exceeded")),
-        "expected recursion limit error, got {deep_group:?}"
-    );
+    // What is still to be tried is on a list of its own, so a group may repeat as often too.
+    let deep_group = run("return /(?=a)(?:a)+/.exec('a'.repeat(50000))[0].length;").await;
+    assert_eq!(deep_group.script_error, None, "{deep_group:?}");
+    assert_eq!(deep_group.return_value, json!(50_000));
 }
 
 #[tokio::test]
 async fn backtrack_regex_catastrophic_redos_aborts_fast_with_error() {
     // Previously `BacktrackRegex::match_at` reset `matcher.steps = 0` on every start
     // position `pos`, multiplying MAX_BACKTRACK_STEPS by input length and silently
-    // returning `false` (`#16104`).
-    let started = std::time::Instant::now();
-    let res = SandboxRunner::new()
-        .run_code(
-            "return /(?=a)(a+)+c/.test('a'.repeat(50000));",
-            SandboxOptions {
-                script_timeout_ms: 20_000,
-                ..SandboxOptions::default()
-            },
-        )
-        .await;
-    let elapsed = started.elapsed();
-    assert!(
-        res.script_error.as_deref().is_some_and(|e| {
-            e.contains("step limit exceeded")
-                || e.contains("recursion limit exceeded")
-                || e.contains("timed out")
-        }),
-        "expected catastrophic regex to fail loudly (not silent false): {res:?}"
-    );
-    assert!(
-        elapsed.as_secs() < 10,
-        "catastrophic regex took {:?} (expected <10s): {res:?}",
-        elapsed
-    );
-
-    // Negative lookahead must propagate budget errors rather than treating budget
-    // exhaustion as a non-match (which would falsely invert `(?!...)` to true).
-    let neg_lookahead = SandboxRunner::new()
-        .run_code(
-            "return /(?!(a+)+c)/.test('a'.repeat(30) + '!');",
-            SandboxOptions {
-                script_timeout_ms: 20_000,
-                ..SandboxOptions::default()
-            },
-        )
-        .await;
-    assert!(
-        neg_lookahead.script_error.is_some(),
-        "negative lookahead must propagate step limit error instead of returning true: {neg_lookahead:?}"
-    );
-
-    // Quadratic backtracking and chained medium ReDoS chunks must also abort fast.
-    for expr in [
-        "return /(?=a)a.*c/.test('a'.repeat(50000));",
-        "return /(?=a)(a+)+c/.test(('a'.repeat(16) + '!').repeat(50));",
+    // returning `false` (`#16104`). Now the script's time ends it, as in Node.
+    let options = SandboxOptions {
+        script_timeout_ms: 1_000,
+        ..SandboxOptions::default()
+    };
+    for code in [
+        "return /(?=a)(a+)+c/.test('a'.repeat(50000));",
+        // Negative lookahead must propagate budget errors rather than treating budget
+        // exhaustion as a non-match (which would falsely invert `(?!...)` to true).
+        "return /(?!(a+)+c)/.test('a'.repeat(50) + '!');",
     ] {
-        let started_q = std::time::Instant::now();
-        let quad = SandboxRunner::new()
-            .run_code(
-                expr,
-                SandboxOptions {
-                    script_timeout_ms: 20_000,
-                    ..SandboxOptions::default()
-                },
-            )
-            .await;
-        assert!(
-            quad.script_error
-                .as_deref()
-                .is_some_and(|e| e.contains("step limit exceeded") || e.contains("timed out")),
-            "expected step limit error for {expr}, got {quad:?}"
+        let started = std::time::Instant::now();
+        let res = SandboxRunner::new().run_code(code, options.clone()).await;
+        assert_eq!(
+            res.script_error.as_deref(),
+            Some("Script execution timed out."),
+            "{code}"
         );
-        assert!(
-            started_q.elapsed().as_secs() < 10,
-            "pathological regex {expr} took {:?}",
-            started_q.elapsed()
-        );
+        let elapsed = started.elapsed();
+        assert!(elapsed.as_secs() < 10, "{code} took {elapsed:?}");
     }
 
-    // Respects tight wall-clock script timeout during backtracking too.
-    let timed = SandboxRunner::new()
-        .run_code(
-            "return /(?=a)(a+)+c/.test('a'.repeat(40));",
-            SandboxOptions {
-                script_timeout_ms: 50,
-                fuel_limit: u64::MAX,
-                ..SandboxOptions::default()
-            },
-        )
-        .await;
-    assert!(timed.script_error.is_some(), "{timed:?}");
+    // Quadratic backtracking and chained medium ReDoS chunks come to their end, with an answer.
+    for code in [
+        "return /(?=a)a.*c/.test('a'.repeat(1000));",
+        "return /(?=a)(a+)+c/.test(('a'.repeat(10) + '!').repeat(50));",
+    ] {
+        let quad = run(code).await;
+        assert_eq!(quad.script_error, None, "{code}");
+        assert_eq!(quad.return_value, json!(false), "{code}");
+    }
 }
 
 #[tokio::test]
@@ -376,8 +319,7 @@ async fn regexp_linear_scan_on_large_inputs_finds_trailing_matches() {
         );
     }
 
-    // 3. Single-char quantified backtrack pattern over 600k chars runs linearly without tripping
-    //    the backtracking step limit.
+    // 3. Single-char quantified backtrack pattern over 600k chars runs linearly.
     let ok = run("return /(?=a)a+/.test('a'.repeat(600000));").await;
     assert_eq!(ok.script_error, None, "{ok:?}");
     assert_eq!(ok.return_value, json!(true));

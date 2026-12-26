@@ -118,7 +118,7 @@ async fn regexp_translation_backtracking_and_replacement_templates() {
             ["(", ""],
             ["[abc", ""],
             ["(?=a)\\", ""],
-            ["(?=a)\\k<>", ""],
+            ["(?<b>a)\\k<>", ""],
             ["(?=a)\\01", "u"],
             ["*", ""],
             ["a", "gg"],

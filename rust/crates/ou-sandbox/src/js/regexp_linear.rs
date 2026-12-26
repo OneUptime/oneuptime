@@ -1,10 +1,10 @@
 //! A pattern with look-aheads and look-behinds, run in time that grows with the text alone.
 //!
-//! The backtracking engine reads a text again from every position a match could start at, and
-//! gives up after so many steps: `(?=.*\d)[a-z\d]{8,}` stops it on a text of a few hundred
-//! characters. What reads people's telemetry with their own patterns may not give up on an
-//! ordinary text, so the pattern is run here as Node's `LinearRegExp` ran it, every way through
-//! it at once:
+//! Trying one way through a pattern after the other, as a script's expressions are, can take a
+//! time that grows many times faster than the text: `(?=.*\d)[a-z\d]{8,}` reads it again from
+//! every position a match could start at. What reads people's telemetry with their own patterns
+//! has no time for that, so the pattern is run here as Node's `LinearRegExp` ran it, every way
+//! through it at once:
 //!
 //! - Where a look-around holds is worked out for the whole text first, in one reading each; a
 //!   look-ahead's body is read backwards, from the text's end.
@@ -97,13 +97,37 @@ struct Program {
 
 /// The characters a match can start with: the ASCII ones, and whether others can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct First {
+pub(super) struct First {
     ascii: u128,
     others: bool,
 }
 
 impl First {
-    fn holds(self, c: char) -> bool {
+    /// Those that `atom` reads too.
+    pub(super) fn add(&mut self, atom: &Atom) {
+        self.ascii |= atom.ascii;
+        self.others |= atom.others != Others::No;
+    }
+
+    pub(super) fn add_character(&mut self, c: char) {
+        if c.is_ascii() {
+            self.ascii |= 1 << u32::from(c);
+        } else {
+            self.others = true;
+        }
+    }
+
+    pub(super) fn join(&mut self, other: Self) {
+        self.ascii |= other.ascii;
+        self.others |= other.others;
+    }
+
+    /// Whether `atom` reads some of them too, as far as is easily said.
+    pub(super) fn shares(self, atom: &Atom) -> bool {
+        self.ascii & atom.ascii != 0 || (self.others && atom.others != Others::No)
+    }
+
+    pub(super) fn holds(self, c: char) -> bool {
         if c.is_ascii() {
             is_in(self.ascii, c)
         } else {
@@ -118,7 +142,7 @@ fn is_in(ascii: u128, c: char) -> bool {
 
 /// What a part of a pattern that reads one character matches.
 #[derive(Debug, Clone, PartialEq)]
-struct Atom {
+pub(super) struct Atom {
     ascii: u128,
     others: Others,
 }
@@ -133,10 +157,16 @@ enum Others {
 }
 
 impl Atom {
-    fn of(node: &Node, flags: Flags, unicode: bool) -> Self {
-        let ascii = (0..128u8)
-            .filter(|byte| node.reads(char::from(*byte), flags, unicode))
-            .fold(0, |set, byte| set | (1 << byte));
+    pub(super) fn of(node: &Node, flags: Flags, unicode: bool) -> Self {
+        let ascii = match node {
+            Node::Literal(c) if c.is_ascii() && flags.ignore_case => {
+                (1 << u32::from(c.to_ascii_lowercase())) | (1 << u32::from(c.to_ascii_uppercase()))
+            }
+            Node::Literal(c) if c.is_ascii() => 1 << u32::from(*c),
+            _ => (0..128u8)
+                .filter(|byte| node.reads(char::from(*byte), flags, unicode))
+                .fold(0, |set, byte| set | (1 << byte)),
+        };
         let some = || Others::Of(node.clone(), flags, unicode);
         let others = match node {
             Node::CharClass(class) => match class.has_others_than_ascii() {
@@ -152,7 +182,7 @@ impl Atom {
         Self { ascii, others }
     }
 
-    fn reads(&self, c: char) -> bool {
+    pub(super) fn reads(&self, c: char) -> bool {
         if c.is_ascii() {
             return is_in(self.ascii, c);
         }
@@ -161,6 +191,46 @@ impl Atom {
             Others::All => true,
             Others::Of(node, flags, unicode) => node.reads(c, *flags, *unicode),
         }
+    }
+
+    /// Reads up to `most` characters it matches from `place` on, `backwards` or not: where the last
+    /// one ends, and how many they are.
+    pub(super) fn read_many(
+        &self,
+        text: &str,
+        place: usize,
+        most: usize,
+        backwards: bool,
+    ) -> (usize, usize) {
+        let bytes = text.as_bytes();
+        let (low, high) = (self.ascii as u64, (self.ascii >> 64) as u64);
+        let is_read = |byte: u8| {
+            let word = if byte < 64 { low } else { high };
+            (word >> (byte % 64)) & 1 == 1
+        };
+        let (mut at, mut count) = (place, 0);
+        while count < most {
+            let byte = match backwards {
+                true => at.checked_sub(1).and_then(|before| bytes.get(before)),
+                false => bytes.get(at),
+            };
+            let length = match byte {
+                Some(byte) if byte.is_ascii() => usize::from(is_read(*byte)),
+                _ => {
+                    let beside = match backwards {
+                        true => char_before(text, at),
+                        false => char_after(text, at),
+                    };
+                    beside.filter(|c| self.reads(*c)).map_or(0, char::len_utf8)
+                }
+            };
+            if length == 0 {
+                break;
+            }
+            at = if backwards { at - length } else { at + length };
+            count += 1;
+        }
+        (at, count)
     }
 
     /// The characters it matches, and perhaps more of those outside ASCII.
@@ -1104,10 +1174,7 @@ impl Program {
             }
             match self.steps[step] {
                 Step::Match => return None,
-                Step::Read(atom) => {
-                    first.ascii |= atoms[atom].ascii;
-                    first.others |= atoms[atom].others != Others::No;
-                }
+                Step::Read(atom) => first.add(&atoms[atom]),
                 Step::Jump(to) => left.push(to),
                 Step::Split(one, other) => left.extend([one, other]),
                 _ => left.push(step + 1),
@@ -1154,7 +1221,7 @@ pub(super) fn assertion_holds(
     }
 }
 
-fn can_match_nothing(node: &Node) -> bool {
+pub(super) fn can_match_nothing(node: &Node) -> bool {
     match node {
         Node::Literal(_) | Node::Dot | Node::CharClass(_) => false,
         Node::Seq(nodes) => nodes.iter().all(can_match_nothing),
@@ -1182,20 +1249,50 @@ pub(super) fn repeats_nothing(node: &Node) -> bool {
     }
 }
 
-/// Whether a group is in a part repeated more than once: JavaScript forgets at each repetition what
-/// the group captured in the one before.
+/// Whether a repetition can leave out a group that the one before it captured: JavaScript forgets
+/// what the group captured then, and `regex-automata` keeps it.
 pub(super) fn repeats_a_group(node: &Node) -> bool {
     match node {
-        Node::Repeat {
-            body,
-            max,
-            capture_start,
-            capture_end,
-            ..
-        } => (capture_start <= capture_end && *max != Some(1)) || repeats_a_group(body),
+        Node::Repeat { body, max, .. } => {
+            (*max != Some(1) && can_leave_out_a_group(body)) || repeats_a_group(body)
+        }
         Node::Seq(nodes) | Node::Alt(nodes) => nodes.iter().any(repeats_a_group),
         Node::Group { body, .. } | Node::Modified { body, .. } | Node::Lookaround { body, .. } => {
             repeats_a_group(body)
+        }
+        Node::Empty
+        | Node::Literal(_)
+        | Node::Dot
+        | Node::CharClass(_)
+        | Node::Anchor(_)
+        | Node::Backref(_) => false,
+    }
+}
+
+/// Whether a way through this part goes past one of its groups.
+pub(super) fn can_leave_out_a_group(node: &Node) -> bool {
+    match node {
+        Node::Alt(branches) => branches.iter().any(has_a_group),
+        Node::Repeat { body, min: 0, .. } | Node::Lookaround { body, .. } => has_a_group(body),
+        Node::Seq(nodes) => nodes.iter().any(can_leave_out_a_group),
+        Node::Group { body, .. } | Node::Modified { body, .. } | Node::Repeat { body, .. } => {
+            can_leave_out_a_group(body)
+        }
+        Node::Empty
+        | Node::Literal(_)
+        | Node::Dot
+        | Node::CharClass(_)
+        | Node::Anchor(_)
+        | Node::Backref(_) => false,
+    }
+}
+
+fn has_a_group(node: &Node) -> bool {
+    match node {
+        Node::Group { index, body } => index.is_some() || has_a_group(body),
+        Node::Seq(nodes) | Node::Alt(nodes) => nodes.iter().any(has_a_group),
+        Node::Repeat { body, .. } | Node::Modified { body, .. } | Node::Lookaround { body, .. } => {
+            has_a_group(body)
         }
         Node::Empty
         | Node::Literal(_)

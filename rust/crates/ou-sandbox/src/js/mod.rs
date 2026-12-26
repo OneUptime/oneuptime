@@ -16,6 +16,7 @@ pub mod regexp_backtrack;
 mod regexp_case;
 mod regexp_class;
 mod regexp_linear;
+mod regexp_tries;
 mod regexp_visits;
 mod regexp_walk;
 pub mod source;
