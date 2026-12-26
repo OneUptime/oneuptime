@@ -787,3 +787,89 @@ async fn propose_telemetry_fixes_creates_code_fix_proposal_for_leaking_service()
     );
     Ok(())
 }
+
+/// A server that stops while it makes a change leaves the change's proposal as approved. An hour on
+/// it is ended, and the timelines of its issue and its store say, once, that nobody knows whether
+/// the change was made.
+#[tokio::test]
+async fn a_change_that_nobody_works_on_any_more_is_ended_after_an_hour() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let (store, issue) = (Uuid::new_v4(), Uuid::new_v4());
+    h.run(&[
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "sensitivity", "cloudTags", "isArchived")
+               VALUES ('{store}', 1, '{{project}}', 'Example Store', 'example-store',
+                   'AWS S3 Bucket', 'aws', 'Restricted', '{{}}'::jsonb, false)"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId",
+                   "issueKey", "checkId", "title", "severity", "status")
+               VALUES ('{issue}', 1, '{{project}}', '{store}', 'i1', 'no-owner',
+                   'Nobody owns this sensitive store', 'High', 'Open')"#
+        ),
+    ])
+    .await?;
+    for (title, status, approved_at) in [
+        ("Left", "Approved", "now() - interval '61 minutes'"),
+        ("Under way", "Approved", "now() - interval '50 minutes'"),
+        ("Waiting", "Proposed", "NULL"),
+    ] {
+        h.run(&[&format!(
+            r#"INSERT INTO "DataSecurityAiProposal" ("_id", "version", "projectId", "kind", "work",
+                   "safety", "status", "title", "changeMarkdown", "plan", "planKey",
+                   "planFingerprint", "riskScore", "autonomy", "dataStoreId",
+                   "dataSecurityIssueId", "approvedAt")
+               VALUES ('{}', 1, '{{project}}', 'SetStoreOwners', 'Judge', 'ChangesWhoIsTold',
+                   '{status}', '{title}', 'Adds Example Team.', '{{}}'::jsonb, 'owners:{title}',
+                   '0000000000000000', 50, 'Suggest', '{store}', '{issue}', {approved_at})"#,
+            Uuid::new_v4()
+        )])
+        .await?;
+    }
+
+    let llm: Arc<dyn ProjectLlm> = ScriptedModel::with_answers(&[]);
+    for _ in 0..2 {
+        let job = "DataSecurity:DecideDataTypes";
+        h.ai_job(job, json!({}), Arc::clone(&llm)).await?;
+    }
+    let proposals = h
+        .read(
+            r#"SELECT "title", "status", "failedAt" IS NOT NULL AS "isEnded", "failureMessage"
+               FROM "DataSecurityAiProposal" WHERE "projectId" = '{project}' ORDER BY "title""#,
+        )
+        .await?;
+    let why = "It is not known whether this change was made: the server stopped while it was being made, or could not save what came of it. Check whether it is in place before you make it yourself.";
+    assert_eq!(
+        proposals,
+        [
+            json!({ "title": "Left", "status": "Failed", "isEnded": true, "failureMessage": why }),
+            json!({ "title": "Under way", "status": "Approved", "isEnded": false, "failureMessage": null }),
+            json!({ "title": "Waiting", "status": "Proposed", "isEnded": false, "failureMessage": null }),
+        ]
+    );
+    for (feed, event) in [
+        ("DataSecurityIssueFeed", "dataSecurityIssueFeedEventType"),
+        ("DataStoreFeed", "dataStoreFeedEventType"),
+    ] {
+        let lines = h
+            .read(&format!(
+                r#"SELECT "{event}" AS "event", "feedInfoInMarkdown" AS "says",
+                          "moreInformationInMarkdown" AS "change"
+                   FROM "{feed}" WHERE "projectId" = '{{project}}'"#
+            ))
+            .await?;
+        assert_eq!(
+            lines,
+            [json!({
+                "event": "AiChangeFailed",
+                "says": "It is not known whether OneUptime AI's change **Left** was made: the server stopped while it was being made, or could not save what came of it. Check whether it is in place before you make it yourself.",
+                "change": "Adds Example Team.",
+            })],
+            "{feed}"
+        );
+    }
+    Ok(())
+}

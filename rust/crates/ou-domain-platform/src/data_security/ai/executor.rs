@@ -15,6 +15,8 @@
 //!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
 //!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
 //!   are proposed, the owner rules they share (`DataSecurity:ProposeOwnerRules`).
+//! - Every hour, the end of each change that was started and never said what came of it, and the
+//!   data types that are being checked (`DataSecurity:DecideDataTypes`).
 //!
 //! While Data Security is switched off on the server, its schedule queues nothing.
 
@@ -37,6 +39,7 @@ use super::owners::run::run as propose_store_owners;
 use super::record_draft::run_record_drafts_for_project;
 use super::scan_tuning::propose_scan_tuning_for_project;
 use super::telemetry_fixes::propose_telemetry_fixes_for_project;
+use super::unfinished::end_unfinished_changes;
 use crate::data_security::data_type_proving::list_proving_project_ids;
 use crate::data_security::exposure::assessment::{Desk, DraftOutcome};
 use crate::data_security::exposure::run::{run as assess_exposure, RunOutcome};
@@ -323,13 +326,20 @@ impl DataSecurityAiExecutor {
         if self.is_data_security_off().await {
             return Ok(done(0, "Data Security is off".into()));
         }
+        let failed = |error: sqlx::Error| HandlerError::Failed(error.to_string());
+        let mut ended = 0usize;
         let projects = match name {
-            DECIDE_DATA_TYPES_SCHEDULE => list_proving_project_ids(&self.deps.pool)
-                .await
-                .map_err(|error| HandlerError::Failed(error.to_string()))?,
+            DECIDE_DATA_TYPES_SCHEDULE => {
+                ended = end_unfinished_changes(&self.deps, Utc::now())
+                    .await
+                    .map_err(failed)?;
+                list_proving_project_ids(&self.deps.pool)
+                    .await
+                    .map_err(failed)?
+            }
             _ => automatic_ai_projects(&self.deps.pool)
                 .await
-                .map_err(|error| HandlerError::Failed(error.to_string()))?,
+                .map_err(failed)?,
         };
         let mut queued = 0usize;
         for project_id in projects {
@@ -355,9 +365,9 @@ impl DataSecurityAiExecutor {
             DRAFT_RECORDS_SCHEDULE => {
                 format!("Queued OneUptime AI's record drafts for {queued} projects")
             }
-            _ => format!("Queued custom data type decisions for {queued} projects"),
+            _ => format!("Queued custom data type decisions for {queued} projects, and ended {ended} changes nobody works on any more"),
         };
-        Ok(done(count(queued), summary))
+        Ok(done(count(queued + ended), summary))
     }
 
     async fn execute_project_and_store_job(

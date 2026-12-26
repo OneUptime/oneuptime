@@ -8,6 +8,7 @@
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use axum::http::StatusCode;
+use ou_domain_platform::testing::refused_writes::{refuse_updates, PASSES};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -241,6 +242,31 @@ async fn the_owners_a_person_picks_instead_are_the_ones_added() -> TestResult {
         kept["result"]["approvedOwners"][0]["name"],
         json!("Second Example Team")
     );
+    Ok(())
+}
+
+/// The change is made by then, or could not be, and nothing else knows which.
+#[tokio::test]
+async fn what_came_of_an_approved_change_is_said_once_the_database_takes_it() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let member = platform.member("SecurityMember").await?;
+    let example = team(&platform, "Example Team").await?;
+    let bucket = store(&platform, "Example Store", "{}").await?;
+    for (plan, answers, says, owners) in [
+        // It does not say whose store it is for.
+        (json!({}), StatusCode::BAD_REQUEST, "Failed", 0),
+        (owners_plan(bucket, example), StatusCode::OK, "Applied", 1),
+    ] {
+        let id = proposal(&platform, "SetStoreOwners", &plan, Some(bucket), None).await?;
+        let about = format!(r#""status": "{says}""#);
+        refuse_updates(&platform.pool, "DataSecurityAiProposal", &about, 2, PASSES).await?;
+        let (status, answer) = press(&platform, &member, id, "approve", json!({})).await?;
+        assert_eq!(status, answers, "{answer}");
+        assert_eq!(status_of(&platform, id).await?["status"], json!(says));
+        assert_eq!(team_owners(&platform, bucket).await?.len(), owners);
+    }
     Ok(())
 }
 
