@@ -1283,7 +1283,12 @@ async fn run_args(
     enterprise: Enterprise,
 ) -> Result<String, String> {
     let (args, legacy_npm_migrate) = normalize_legacy_npm_migrate_args(args);
-    let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        // Its help or its version, which somebody asked for, is an answer and no error.
+        Err(asked) if !asked.use_stderr() => return Ok(asked.to_string()),
+        Err(wrong) => return Err(wrong.to_string()),
+    };
     if cli.command.as_ref().is_some_and(ops::is_ops_command) {
         return Err(ops::refused());
     }
