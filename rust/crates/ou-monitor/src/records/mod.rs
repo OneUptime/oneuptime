@@ -582,6 +582,9 @@ pub struct MonitorRecordResources<'a> {
     /// Pre-resolved resources of breaching series in this evaluation, keyed by canonical
     /// series labels (`SeriesResourcesOfEvaluation.resolved`, #15517).
     series_resolved: Mutex<HashMap<String, ResolvedResources>>,
+    /// The exceptions that the texts of the records being opened can place
+    /// ([`NamedExceptions`]). Only an Exceptions monitor has some.
+    exceptions: Mutex<Vec<Json>>,
 }
 
 impl<'a> MonitorRecordResources<'a> {
@@ -591,6 +594,15 @@ impl<'a> MonitorRecordResources<'a> {
             monitor_steps,
             ..Self::default()
         }
+    }
+
+    /// Has the records that are opened next say these exceptions.
+    pub(crate) fn name_exceptions(&self, exceptions: Vec<Json>) {
+        *self.exceptions.lock() = exceptions;
+    }
+
+    fn exceptions(&self) -> Vec<Json> {
+        self.exceptions.lock().clone()
     }
 
     /// The monitor's steps, as the evaluation read them.
@@ -879,6 +891,9 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
             .collect(),
     })
 }
+
+mod named_exceptions;
+pub(crate) use named_exceptions::NamedExceptions;
 
 mod cloud_parents;
 mod data_alerts;

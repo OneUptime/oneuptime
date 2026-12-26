@@ -18,15 +18,15 @@ type TestResult = Result<(), TestError>;
 
 /// The state of an exception. One that is not new was first seen a week ago.
 #[derive(Debug, Clone, Copy, Default)]
-struct State {
-    is_resolved: bool,
-    is_archived: bool,
-    is_new: bool,
-    is_back: bool,
+pub(super) struct State {
+    pub(super) is_resolved: bool,
+    pub(super) is_archived: bool,
+    pub(super) is_new: bool,
+    pub(super) is_back: bool,
 }
 
 /// Keeps an exception of a service, by its fingerprint.
-async fn keep(
+pub(super) async fn keep(
     project: &Project,
     (service, fingerprint): (Uuid, &str),
     state: State,
