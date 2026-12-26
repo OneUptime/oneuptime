@@ -646,6 +646,13 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
             GREEN.to_string()
         )
     );
+    // The workflows that wait for the run hear that it ended, once.
+    let told = w.told.updated("OnCallDutyPolicyExecutionLog");
+    let ended: Vec<&str> = (told.iter())
+        .filter(|(_, columns)| columns["status"] == "Execution Completed")
+        .map(|(ended, _)| ended.as_str())
+        .collect();
+    assert_eq!(ended, [run.as_str()]);
     // Her acknowledged email still names the channel the page went out by.
     assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
     Ok(())
