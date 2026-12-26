@@ -76,16 +76,6 @@ impl PgOnCallStore {
             .next())
     }
 
-    pub(super) async fn list_execution_logs_impl(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExecutionLogRecord>, DomainError> {
-        let Some(id) = uuid_of(project_id) else {
-            return Ok(Vec::new());
-        };
-        self.execution_logs(r#"e."projectId" = $1"#, id).await
-    }
-
     /// Writes the run as Node keeps it: the record it was started for (a test page stands in
     /// for an incident: `testPageRecordKind`), its repeats counted from one
     /// (`onCallPolicyExecutionRepeatCount`), when a run held for working hours starts
@@ -519,14 +509,15 @@ impl PgOnCallStore {
             .next())
     }
 
-    pub(super) async fn list_user_on_call_logs_impl(
+    pub(super) async fn list_pages_of_run_impl(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
-        let Some(id) = uuid_of(project_id) else {
+        let Some(id) = uuid_of(execution_log_id) else {
             return Ok(Vec::new());
         };
-        self.user_logs(r#"u."projectId" = $1"#, &[id]).await
+        self.user_logs(r#"u."onCallDutyPolicyExecutionLogId" = $1"#, &[id])
+            .await
     }
 
     /// The person's pages in the run, and - a test page has no record - about its record.
@@ -657,14 +648,15 @@ impl PgOnCallStore {
             .next())
     }
 
-    pub(super) async fn list_user_on_call_log_timelines_impl(
+    pub(super) async fn list_notifications_of_run_impl(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<UserOnCallLogTimelineRecord>, DomainError> {
-        let Some(id) = uuid_of(project_id) else {
+        let Some(id) = uuid_of(execution_log_id) else {
             return Ok(Vec::new());
         };
-        self.user_log_timelines(r#"t."projectId" = $1"#, id).await
+        self.user_log_timelines(r#"t."onCallDutyPolicyExecutionLogId" = $1"#, id)
+            .await
     }
 
     /// Writes one notification of a page, naming what its page names (the run, the run's

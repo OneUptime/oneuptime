@@ -491,10 +491,10 @@ async fn issue_14415_signed_acknowledge_and_pass_on_links_work_end_to_end() -> T
     let item = h
         .state
         .oncall_store
-        .list_user_on_call_log_timelines(PROJ_A)
+        .list_notifications_of_run(&run.id)
         .await?
         .into_iter()
-        .find(|t| t.execution_log_id == run.id && t.user_id == ALICE_ID)
+        .find(|t| t.user_id == ALICE_ID)
         .ok_or("missing timeline item")?;
     let token = sign_page_link_token(SECRET, &item.id, t0()).ok_or("signing failed")?;
 

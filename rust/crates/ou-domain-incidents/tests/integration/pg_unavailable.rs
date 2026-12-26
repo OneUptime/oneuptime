@@ -155,16 +155,12 @@ async fn an_id_that_is_no_uuid_finds_nothing_without_asking_the_database() -> Te
     assert!(oncall.get_default_paging_ladder(bad).await?.is_empty());
     assert!(oncall.get_holiday_calendar(bad).await?.is_none());
     assert!(oncall.get_execution_log(bad).await?.is_none());
-    assert!(oncall.list_execution_logs(bad).await?.is_empty());
     assert!(!oncall.claim_escalation_advance(bad, None, now).await?);
     assert!(!oncall.give_back_escalation_advance(bad, now, None).await?);
     assert!(oncall.list_execution_log_timelines(bad).await?.is_empty());
     assert!(oncall.get_user_on_call_log(bad).await?.is_none());
-    assert!(oncall.list_user_on_call_logs(bad).await?.is_empty());
+    assert!(oncall.list_pages_of_run(bad).await?.is_empty());
     assert!(oncall.get_user_on_call_log_timeline(bad).await?.is_none());
-    assert!(oncall
-        .list_user_on_call_log_timelines(bad)
-        .await?
-        .is_empty());
+    assert!(oncall.list_notifications_of_run(bad).await?.is_empty());
     Ok(())
 }
