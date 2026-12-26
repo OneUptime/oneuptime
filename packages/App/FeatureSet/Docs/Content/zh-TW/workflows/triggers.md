@@ -55,6 +55,8 @@
 
 工作流程關閉時不會排定任何執行。使用 **變數** 的排程會讀取一個工作流程變數或全域變數，例如 `{{local.variables.schedule}}`。在變數中儲存新值後，無需儲存工作流程，排程會立即改變。如果它無法成為有效的 cron 運算式，工作流程會保留原來的排程，執行清單中會出現一列 **未排程** 並說明原因。刪除變數不會改變排程。
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 要不等排程就測試工作流程，在 **建構器** 中點選 **執行工作流程**：它會立即啟動一次執行。
 
 ## Webhook

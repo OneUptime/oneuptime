@@ -55,6 +55,8 @@ Gli orari sono in UTC, quindi converti dal tuo fuso orario quando scegli l'ora. 
 
 Finché il flusso di lavoro è disattivato non viene pianificato nulla. Una pianificazione **Variabile** legge una variabile del flusso di lavoro o globale, come `{{local.variables.schedule}}`. Un nuovo valore salvato nella variabile cambia subito la pianificazione, senza salvare il flusso di lavoro. Se non risulta un'espressione cron valida, il flusso di lavoro mantiene la pianificazione che aveva, e una riga **Non pianificata** nel suo elenco delle esecuzioni spiega perché. Una variabile eliminata lascia la pianificazione com'è.
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 Per provare il flusso di lavoro senza aspettare la pianificazione, fai clic su **Esegui flusso di lavoro** nel **Costruttore**: avvia subito un'esecuzione.
 
 ## Webhook
