@@ -16,11 +16,16 @@ use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::command_plan::CommandPlan;
 use ou_ai::auto_remediation::openstack_workflow_fix::PgOpenStackFixProposer;
 use ou_db_pg::workspace_messaging::WorkspaceMessageBlocks;
+use ou_db_pg::UserPermission;
 use ou_resource_policy::openstack::{
     build_openstack_change_reach, render_openstack_change_reach, OpenStackChangeReachInput,
     OpenStackReachInstance, OpenStackReachKind,
 };
-use ou_workflow::{OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer};
+use ou_workflow::principal::{RunAsGrant, RunAsKind};
+use ou_workflow::{
+    OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer, RunPrincipal,
+    WorkflowError, WorkflowRunAs,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -154,6 +159,214 @@ async fn seed_openstack_cloud(world: &World, name: &str, mode: &str) -> TestResu
     Ok((cloud_id, agent_id))
 }
 
+/// A run, with the default permissions, of a workflow of the project: a project admin's.
+fn run_by_default(world: &World) -> RunPrincipal {
+    RunPrincipal {
+        project_id: world.project_id.to_string(),
+        workflow_id: Uuid::new_v4().to_string(),
+        ..RunPrincipal::default()
+    }
+}
+
+/// A run of a workflow that runs as a custom role with `permissions` alone.
+fn run_as_a_role(world: &World, permissions: &[&str]) -> RunPrincipal {
+    let role = Uuid::new_v4().to_string();
+    let name = Some("Cloud operators".to_owned());
+    let permissions: Vec<UserPermission> = permissions
+        .iter()
+        .map(|permission| UserPermission::allow(*permission))
+        .collect();
+    RunPrincipal {
+        run_as: WorkflowRunAs::CustomRole {
+            role_id: role.clone(),
+            role_name: name.clone(),
+            permissions: permissions.clone(),
+        },
+        grant: Some(RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some(role),
+            custom_role_name: name,
+            role_permissions: permissions,
+            ..RunAsGrant::default()
+        }),
+        ..run_by_default(world)
+    }
+}
+
+/// How many AI runs and how many fixes the project has.
+async fn written(world: &World) -> TestResult<(i64, i64)> {
+    Ok(sqlx::query_as(
+        r#"SELECT (SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1),
+                  (SELECT COUNT(*) FROM "AutoRemediationSuggestion" WHERE "projectId" = $1)"#,
+    )
+    .bind(world.project_id)
+    .fetch_one(&world.pool)
+    .await?)
+}
+
+const DRAIN: &str =
+    "openstack compute service set --disable --disable-reason \"failing health checks\" compute-01 nova-compute";
+
+/// Asks for [`DRAIN`] on `cloud`.
+fn drain(world: &World, cloud: Uuid, subject: Subject) -> OpenStackFixProposalRequest {
+    let (alert_id, incident_id) = match subject {
+        Subject::Alert(id) => (Some(id), None),
+        Subject::Incident(id) => (None, Some(id)),
+    };
+    OpenStackFixProposalRequest {
+        project_id: world.project_id,
+        workflow_name: "Drain unhealthy hypervisor".to_owned(),
+        alert_id,
+        incident_id,
+        cloud_id: Some(cloud),
+        command: DRAIN.to_owned(),
+        reason: String::new(),
+    }
+}
+
+/// A workflow proposes a fix as what it runs as: a role that has no say in fixes, or that may not
+/// read alerts or OpenStack clouds, proposes none, nor does one whose giver was not checked. The
+/// role that may do just this much proposes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_proposes_a_fix_as_what_it_runs_as() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let (cloud, agent) = seed_openstack_cloud(&world, "prod-os", "RequireApproval").await?;
+    let _agent =
+        FakeOpenStackAgent::spawn(world.pool.clone(), world.project_id, agent, String::new());
+    let proposer = PgOpenStackFixProposer::new(world.services.clone());
+    let request = || drain(&world, cloud, Subject::Alert(world.alert_id));
+
+    for (permissions, why) in [
+        (
+            ["ReadAlert", "ReadOpenStackCloud"].as_slice(),
+            "You do not have permission to propose this fix. Proposing a fix needs the same permission as approving one: starting runbook executions in this project.",
+        ),
+        (
+            &["RunbookMember", "ReadOpenStackCloud"],
+            "You do not have permission to read",
+        ),
+        (
+            &["RunbookMember", "ReadAlert"],
+            "You do not have permission to read",
+        ),
+    ] {
+        let role = run_as_a_role(&world, permissions);
+        match proposer.propose(request(), &role).await {
+            Err(WorkflowError::NotAuthorized(said)) => {
+                assert!(said.starts_with(why), "{permissions:?}: {said}");
+            }
+            other => return Err(format!("{permissions:?} was not refused: {other:?}").into()),
+        }
+    }
+    let unchecked = RunPrincipal {
+        grant: None,
+        ..run_as_a_role(&world, &["RunbookMember"])
+    };
+    let elsewhere = RunPrincipal {
+        project_id: Uuid::new_v4().to_string(),
+        ..run_by_default(&world)
+    };
+    for run in [unchecked, elsewhere] {
+        let answer = proposer.propose(request(), &run).await;
+        assert!(
+            matches!(answer, Err(WorkflowError::StepRefused(_))),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(written(&world).await?, (0, 0), "nothing is written");
+
+    let operators = run_as_a_role(
+        &world,
+        &["CreateRunbookExecution", "ReadAlert", "ReadOpenStackCloud"],
+    );
+    let answer = proposer.propose(request(), &operators).await?;
+    assert!(
+        matches!(answer, OpenStackFixProposalOutcome::Proposed { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(written(&world).await?, (1, 1));
+    Ok(())
+}
+
+/// No workflow finds a private incident or alert, whatever it runs as: a fix for one is answered
+/// exactly as one for a record that is not there, and a fix that waits on one is not spoken of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_record_is_not_there_for_a_workflows_fix() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let (cloud, agent) = seed_openstack_cloud(&world, "prod-os", "RequireApproval").await?;
+    let _agent =
+        FakeOpenStackAgent::spawn(world.pool.clone(), world.project_id, agent, String::new());
+    let proposer = PgOpenStackFixProposer::new(world.services.clone());
+    let by_default = run_by_default(&world);
+    let as_the_owner = RunPrincipal {
+        run_as: WorkflowRunAs::ProjectOwner,
+        grant: Some(RunAsGrant {
+            run_as: RunAsKind::ProjectOwner,
+            ..RunAsGrant::default()
+        }),
+        ..run_by_default(&world)
+    };
+    let incident = Subject::Incident(world.incident_id);
+    let on_the_incident = proposer
+        .propose(drain(&world, cloud, incident), &by_default)
+        .await?;
+    assert!(
+        matches!(
+            on_the_incident,
+            OpenStackFixProposalOutcome::Proposed { .. }
+        ),
+        "{on_the_incident:?}"
+    );
+    let on_the_alert = |id| drain(&world, cloud, Subject::Alert(id));
+
+    sqlx::raw_sql(
+        r#"UPDATE "Alert" SET "isPrivate" = TRUE; UPDATE "Incident" SET "isPrivate" = TRUE;"#,
+    )
+    .execute(&world.pool)
+    .await?;
+    for run in [&by_default, &as_the_owner] {
+        let unknown = Uuid::new_v4();
+        for (private, not_there, said) in [
+            (
+                drain(&world, cloud, incident),
+                drain(&world, cloud, Subject::Incident(unknown)),
+                "There is no such incident in this project.",
+            ),
+            (
+                on_the_alert(world.alert_id),
+                on_the_alert(unknown),
+                "There is no such alert in this project.",
+            ),
+        ] {
+            let refused = OpenStackFixProposalOutcome::Refused(said.to_owned());
+            assert_eq!(proposer.propose(private, run).await?, refused);
+            assert_eq!(proposer.propose(not_there, run).await?, refused);
+        }
+    }
+    assert_eq!(written(&world).await?, (1, 1), "nothing more is written");
+
+    // The change that waits on the incident is proposed for the alert, which anyone sees.
+    sqlx::query(r#"UPDATE "Alert" SET "isPrivate" = FALSE"#)
+        .execute(&world.pool)
+        .await?;
+    for already_waiting in [false, true] {
+        match proposer
+            .propose(on_the_alert(world.alert_id), &by_default)
+            .await?
+        {
+            OpenStackFixProposalOutcome::Proposed {
+                was_already_waiting,
+                ..
+            } => assert_eq!(was_already_waiting, already_waiting),
+            other => return Err(format!("the fix was not proposed: {other:?}").into()),
+        }
+    }
+    assert_eq!(written(&world).await?, (2, 2));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openstack_propose_fix_records_ai_run_and_can_be_approved_and_executed() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
@@ -183,7 +396,9 @@ async fn openstack_propose_fix_records_ai_run_and_can_be_approved_and_executed()
         reason: "Compute node failing health checks".to_owned(),
     };
 
-    let outcome = proposer.propose(request.clone()).await?;
+    let outcome = proposer
+        .propose(request.clone(), &run_by_default(&world))
+        .await?;
     let (suggestion_id_str, tier_name, was_already_waiting) = match outcome {
         OpenStackFixProposalOutcome::Proposed {
             suggestion_id,
@@ -315,7 +530,7 @@ async fn openstack_propose_fix_records_ai_run_and_can_be_approved_and_executed()
     );
 
     // Deduplication: calling propose again returns already-waiting without creating another AIRun.
-    let dup = proposer.propose(request).await?;
+    let dup = proposer.propose(request, &run_by_default(&world)).await?;
     match dup {
         OpenStackFixProposalOutcome::Proposed {
             suggestion_id: dup_id,
@@ -426,13 +641,13 @@ async fn a_workflow_proposes_an_evacuation_only_with_the_instances_it_touches() 
     // The agent could not read them all: whoever approved it would not know what they approve.
     let half = agent(two_instances(false));
     assert_eq!(
-        proposer.propose(request.clone()).await?,
+        proposer.propose(request.clone(), &run_by_default(&world)).await?,
         OpenStackFixProposalOutcome::Refused("An evacuation always asks a person, who is told which instances it touches and whose they are, and the OpenStack AI agent could not read them all: Nova did not answer for one of them. Nothing was proposed.".to_owned())
     );
     drop(half);
     let _all = agent(two_instances(true));
     let OpenStackFixProposalOutcome::Proposed { suggestion_id, .. } =
-        proposer.propose(request).await?
+        proposer.propose(request, &run_by_default(&world)).await?
     else {
         return Err("the evacuation was not proposed".into());
     };

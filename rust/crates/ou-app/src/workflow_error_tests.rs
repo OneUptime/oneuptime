@@ -1,7 +1,7 @@
 //! Error-path and edge-case tests for `workflow.rs` backends (`PgWorkflowOnCallPageBackend`,
 //! `PgWorkflowRunbookBackend`, `McpWorkflowRunsOnTheQueue`).
 
-use super::test_support::{run_by_default, TestResult, PROJECT, WORKFLOW};
+use super::test_support::{run_by_default, run_in, TestResult, PROJECT, WORKFLOW};
 use super::{McpWorkflowRunsOnTheQueue, PgWorkflowOnCallPageBackend, PgWorkflowRunbookBackend};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::escalation::EscalationEngine;
@@ -73,7 +73,7 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
         PageTargetKind::OnCallPolicies,
     ] {
         let page = pager
-            .page_with_principal(
+            .page(
                 OnCallPageRequest {
                     project_id: PROJECT.to_string(),
                     workflow_id: WORKFLOW.to_string(),
@@ -88,7 +88,7 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
                     unreadable_targets: Vec::new(),
                     page_as: OnCallPageAs::Responders,
                 },
-                Some(&run_by_default()),
+                &run_by_default(),
             )
             .await;
         assert!(
@@ -104,14 +104,17 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
     // 3. PgWorkflowRunbookBackend dead-pool lookup error
     let rb = PgWorkflowRunbookBackend::new(dead_pool.clone(), Arc::clone(&dead_service));
     assert!(matches!(
-        rb.start_runbook(RunbookStartRequest {
-            project_id: proj.to_string(),
-            runbook_id: Uuid::new_v4().to_string(),
-            workflow_id: uid.clone(),
-            inputs: None,
-            incident_id: None,
-            alert_id: None,
-        })
+        rb.start_runbook(
+            RunbookStartRequest {
+                project_id: proj.to_string(),
+                runbook_id: Uuid::new_v4().to_string(),
+                workflow_id: uid.clone(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            },
+            &run_in(proj)
+        )
         .await,
         Err(WorkflowError::Internal(_))
     ));
@@ -184,14 +187,17 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
         .await?;
         let live_rb = PgWorkflowRunbookBackend::new(live_pool.clone(), Arc::clone(&live_svc));
         let not_queued = live_rb
-            .start_runbook(RunbookStartRequest {
-                project_id: live_proj.to_string(),
-                runbook_id: rb_id.to_string(),
-                workflow_id: Uuid::new_v4().to_string(),
-                inputs: None,
-                incident_id: Some(live_inc.to_string()),
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: live_proj.to_string(),
+                    runbook_id: rb_id.to_string(),
+                    workflow_id: Uuid::new_v4().to_string(),
+                    inputs: None,
+                    incident_id: Some(live_inc.to_string()),
+                    alert_id: None,
+                },
+                &run_in(live_proj),
+            )
             .await?;
         let why =
             "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
@@ -219,14 +225,17 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
             .execute(&live_pool)
             .await?;
         let ins_err = live_rb
-            .start_runbook(RunbookStartRequest {
-                project_id: live_proj.to_string(),
-                runbook_id: rb_id.to_string(),
-                workflow_id: Uuid::new_v4().to_string(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: live_proj.to_string(),
+                    runbook_id: rb_id.to_string(),
+                    workflow_id: Uuid::new_v4().to_string(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run_in(live_proj),
+            )
             .await;
         sqlx::query(r#"ALTER TABLE "RunbookExecution_tmp_wf" RENAME TO "RunbookExecution""#)
             .execute(&live_pool)

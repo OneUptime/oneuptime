@@ -214,7 +214,7 @@ Som standard kører en arbejdsgang med tilladelserne ovenfor, og de fleste arbej
 
 - Standard: tilladelserne ovenfor.
 - Projektejer: det, en **Projektejer** må i dette projekt, herunder at ændre, hvem der er med i et team, og hvad et team må. Kun en Projektejer kan vælge det.
-- En brugerdefineret rolle: præcis det, en af projektets brugerdefinerede roller tillader. Kun en, der kunne give et team den rolle, kan vælge den.
+- En brugerdefineret rolle: præcis det, en af projektets brugerdefinerede roller tillader. Kun en, der kunne give et team den rolle, kan vælge den. Et **Kør runbook**-trin starter da kun de runbooks, den rolle må køre, og et **Foreslå en OpenStack-rettelse**-trin kræver det samme som at godkende en rettelse: tilladelse til at starte runbook-kørsler i projektet.
 
 Uanset hvad arbejdsgangen kører som, læser et trin aldrig indstillinger, der indeholder loginoplysninger, ser aldrig private hændelser, advarsler eller episoder og ændrer aldrig API-nøgler, single sign-on eller SCIM-indstillinger. Når det giver et team en tilladelse eller en rolle, kan det kun give det, det selv har, og mangler det noget, nævner kørslens log tilladelsen.
 

@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_workflow::{OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer};
+use ou_workflow::{
+    OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer, RunPrincipal,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -40,6 +42,11 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     assert!(format!("{proposer:?}").contains("PgOpenStackFixProposer"));
 
     let project_id = Uuid::new_v4();
+    let run = RunPrincipal {
+        project_id: project_id.to_string(),
+        workflow_id: Uuid::new_v4().to_string(),
+        ..RunPrincipal::default()
+    };
     let alert_state = Uuid::new_v4();
     let alert_sev = Uuid::new_v4();
     let alert_id = Uuid::new_v4();
@@ -112,47 +119,47 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
 
     // 1. Empty command refused
     assert!(matches!(
-        proposer.propose(base_req(project_id, Some(alert_id), "   ")).await?,
+        proposer.propose(base_req(project_id, Some(alert_id), "   "), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("no command")
     ));
 
     // 2. Neither or both alert & incident refused
     assert!(matches!(
-        proposer.propose(base_req(project_id, None, safe_write_cmd)).await?,
+        proposer.propose(base_req(project_id, None, safe_write_cmd), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("not both")
     ));
     let mut both = base_req(project_id, Some(alert_id), safe_write_cmd);
     both.incident_id = Some(incident_id);
     assert!(matches!(
-        proposer.propose(both).await?,
+        proposer.propose(both, &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("not both")
     ));
 
     // 3. Denied command & Read command refused
     assert!(matches!(
-        proposer.propose(base_req(project_id, Some(alert_id), "rm -rf /")).await?,
+        proposer.propose(base_req(project_id, Some(alert_id), "rm -rf /"), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("can't propose")
     ));
     assert!(matches!(
-        proposer.propose(base_req(project_id, Some(alert_id), "openstack server list")).await?,
+        proposer.propose(base_req(project_id, Some(alert_id), "openstack server list"), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("only reads")
     ));
 
     // 4. Non-existent alert / incident refused
     assert!(matches!(
-        proposer.propose(base_req(project_id, Some(Uuid::new_v4()), safe_write_cmd)).await?,
+        proposer.propose(base_req(project_id, Some(Uuid::new_v4()), safe_write_cmd), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("no such alert")
     ));
     let mut missing_inc = base_req(project_id, None, safe_write_cmd);
     missing_inc.incident_id = Some(Uuid::new_v4());
     assert!(matches!(
-        proposer.propose(missing_inc).await?,
+        proposer.propose(missing_inc, &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("no such incident")
     ));
 
     // 5. Alert with no linked cloud & no explicit cloud_id refused
     assert!(matches!(
-        proposer.propose(base_req(project_id, Some(alert_id), safe_write_cmd)).await?,
+        proposer.propose(base_req(project_id, Some(alert_id), safe_write_cmd), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("not linked to an OpenStack cloud")
     ));
 
@@ -160,7 +167,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     let mut missing_cloud = base_req(project_id, Some(alert_id), safe_write_cmd);
     missing_cloud.cloud_id = Some(Uuid::new_v4());
     assert!(matches!(
-        proposer.propose(missing_cloud).await?,
+        proposer.propose(missing_cloud, &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("not in this project")
     ));
 
@@ -193,7 +200,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
 
     // 7. Multiple linked clouds without explicit cloud_id refused
     assert!(matches!(
-        proposer.propose(base_req(project_id, Some(alert_id), safe_write_cmd)).await?,
+        proposer.propose(base_req(project_id, Some(alert_id), safe_write_cmd), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("2 OpenStack clouds")
     ));
 
@@ -201,7 +208,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     let mut wrong_cloud = base_req(project_id, Some(alert_id), safe_write_cmd);
     wrong_cloud.cloud_id = Some(Uuid::new_v4());
     assert!(matches!(
-        proposer.propose(wrong_cloud).await?,
+        proposer.propose(wrong_cloud, &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("not one this record is linked to")
     ));
 
@@ -209,7 +216,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     let mut disabled_cloud_req = base_req(project_id, Some(alert_id), safe_write_cmd);
     disabled_cloud_req.cloud_id = Some(cloud2);
     assert!(matches!(
-        proposer.propose(disabled_cloud_req).await?,
+        proposer.propose(disabled_cloud_req, &run).await?,
         OpenStackFixProposalOutcome::Refused(_)
     ));
 
@@ -221,7 +228,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     let mut req_c1 = base_req(project_id, Some(alert_id), safe_write_cmd);
     req_c1.cloud_id = Some(cloud1);
     assert!(matches!(
-        proposer.propose(req_c1.clone()).await?,
+        proposer.propose(req_c1.clone(), &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("AI was disabled")
     ));
     sqlx::query(r#"UPDATE "Project" SET "enableAi" = TRUE WHERE "_id" = $1"#)
@@ -252,7 +259,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     .execute(&pool)
     .await?;
     assert!(matches!(
-        proposer.propose(req_c1.clone()).await?,
+        proposer.propose(req_c1.clone(), &run).await?,
         OpenStackFixProposalOutcome::Refused(_)
     ));
 
@@ -284,7 +291,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     inc_req.cloud_id = Some(cloud1);
     inc_req.workflow_name = "   ".to_string();
     inc_req.reason = String::new();
-    let created = proposer.propose(inc_req.clone()).await?;
+    let created = proposer.propose(inc_req.clone(), &run).await?;
     responder.abort();
     let OpenStackFixProposalOutcome::Proposed {
         suggestion_id,
@@ -298,7 +305,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     assert_eq!(tname, "Safe");
 
     // Duplicate waiting proposal returns same suggestion_id with was_already_waiting = true
-    let dup = proposer.propose(inc_req).await?;
+    let dup = proposer.propose(inc_req, &run).await?;
     assert_eq!(
         dup,
         OpenStackFixProposalOutcome::Proposed {
@@ -330,7 +337,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     );
     brake_req.cloud_id = Some(cloud1);
     assert!(matches!(
-        proposer.propose(brake_req).await?,
+        proposer.propose(brake_req, &run).await?,
         OpenStackFixProposalOutcome::Refused(msg) if msg.contains("in the last hour")
     ));
 
