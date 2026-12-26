@@ -45,6 +45,7 @@ pub(super) use crate::hooks::read_cloud_streams_again;
 pub(super) use crate::infra_jobs::connection_reads::{
     configured_read_interval_minutes, CLOUD_DUE_READS,
 };
+pub(super) use crate::network_parity::SiteTreeTurn;
 pub(super) use crate::shown_image_access::{
     build_pg_service, enrich_props_for_project, extract_row_uuid, is_access_refusal,
 };
@@ -164,13 +165,17 @@ impl NetworkInventoryStore for PgCoreStore {
         if ids.is_empty() {
             return Ok(0);
         }
-        let res = sqlx::query(SOFT_DELETE_EMPTY_SITES)
+        let project = id_of(project_id);
+        // A site that is just being put below one of them keeps that one.
+        let turn = SiteTreeTurn::wait_for(self.pool(), project.into_iter().collect()).await?;
+        let deleted = sqlx::query(SOFT_DELETE_EMPTY_SITES)
             .bind(&ids)
-            .bind(id_of(project_id))
+            .bind(project)
             .execute(self.pool())
-            .await
-            .map_err(failed)?;
-        Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
+            .await;
+        turn.end().await;
+        let deleted = deleted.map_err(failed)?.rows_affected();
+        Ok(usize::try_from(deleted).unwrap_or(0))
     }
 
     async fn get_host_cloud_machine(

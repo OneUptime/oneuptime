@@ -34,6 +34,7 @@ mod discovery_scan_hooks;
 mod hooks;
 mod site_hooks;
 mod site_probe;
+mod site_tree_turn;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,7 @@ pub use discovery_scan_hooks::{
 };
 pub use hooks::*;
 pub use site_hooks::NetworkSiteHooks;
+pub(crate) use site_tree_turn::SiteTreeTurn;
 
 /// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).
 pub const MAX_NETWORK_SITE_DEPTH: i32 = 12;

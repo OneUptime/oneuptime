@@ -6,8 +6,12 @@
 //! - prevents marking a site type `isUnitLevel = true` while it has child types or sites with
 //!   child sites;
 //! - assigns next sibling `order` on create when omitted.
+//!
+//! What is checked against the types and sites as they stand waits for its turn
+//! ([`SiteTreeTurn`]), which the hooks after the write end.
 
 use super::*;
+use crate::network_parity::SiteTreeTurn;
 use ou_wire::LIMIT_MAX;
 
 const PARENT_TYPE_KEYS: &[&str] = &["parentNetworkSiteTypeId", "parentNetworkSiteType"];
@@ -457,6 +461,7 @@ pub(super) async fn on_before_create(
         )?)
         .ok_or_else(|| DbError::BadData("Project ID is required.".to_string()))?;
 
+    let turn = SiteTreeTurn::of_create(ctx, &create_by).await?;
     let self_id = create_by.data.get("_id").and_then(relation_id::read);
     if let Some(ref parent_id) = parent_id {
         assert_parent_is_valid(ctx, self_id.as_deref(), parent_id, &project_id, None).await?;
@@ -469,7 +474,10 @@ pub(super) async fn on_before_create(
             .insert("order".to_string(), Value::Number(order.into()));
     }
 
-    Ok(OnCreate::new(create_by))
+    Ok(OnCreate::with_carry_forward(
+        create_by,
+        CarryForward::new(turn),
+    ))
 }
 
 /// Validates hierarchy cycles, site-tree inversion, `isUnitLevel`, and project immutability on
@@ -509,6 +517,11 @@ pub(super) async fn on_before_update(
         None
     };
 
+    let turn = if is_parent_written || is_becoming_unit_level {
+        SiteTreeTurn::of_update(ctx, &mut update_by).await?
+    } else {
+        SiteTreeTurn::default()
+    };
     let select = Map::from_iter([
         ("_id".to_string(), Value::Bool(true)),
         ("projectId".to_string(), Value::Bool(true)),
@@ -597,5 +610,8 @@ pub(super) async fn on_before_update(
         }
     }
 
-    Ok(OnUpdate::new(update_by))
+    Ok(OnUpdate::with_carry_forward(
+        update_by,
+        CarryForward::new(turn),
+    ))
 }

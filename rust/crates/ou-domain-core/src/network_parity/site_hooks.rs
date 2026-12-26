@@ -263,12 +263,15 @@ impl SiteMove {
 
 #[derive(Default)]
 struct SiteUpdateCarry {
+    /// Held until the sites below those that move have their new places too.
+    turn: SiteTreeTurn,
     moves: Vec<SiteMove>,
     /// The sites whose rollup rule is written, each with its project.
     ruled_anew: Vec<(Uuid, Option<Uuid>)>,
 }
 
-/// `ModelHooks` for `"NetworkSite"`: its place in the tree, and its rollup after a change.
+/// `ModelHooks` for `"NetworkSite"`: its place in the tree, which one write at a time changes
+/// (`SiteTreeTurn`), and its rollup after a change.
 #[derive(Debug, Default)]
 pub struct NetworkSiteHooks;
 
@@ -342,6 +345,7 @@ impl ModelHooks for NetworkSiteHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let turn = SiteTreeTurn::of_create(ctx, &create_by).await?;
         let id = json_uuid_field(&create_by.data, "_id").unwrap_or_else(Uuid::new_v4);
         let site_type = json_uuid_field(&create_by.data, "networkSiteTypeId");
         let parent_id = json_uuid_field(&create_by.data, "parentSiteId");
@@ -367,7 +371,20 @@ impl ModelHooks for NetworkSiteHooks {
         data.insert("_id".to_string(), json!(id.to_string()));
         data.insert("depth".to_string(), json!(levels(&path) - 1));
         data.insert("materializedPath".to_string(), json!(path));
-        Ok(OnCreate::new(create_by))
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(turn),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        SiteTreeTurn::end_carried(&mut on_create.carry_forward).await;
+        Ok(created)
     }
 
     async fn on_before_update(
@@ -391,6 +408,11 @@ impl ModelHooks for NetworkSiteHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
+        let turn = if is_moved || is_typed_anew {
+            SiteTreeTurn::of_update(ctx, &mut update_by).await?
+        } else {
+            SiteTreeTurn::default()
+        };
         let select = [
             "_id",
             "projectId",
@@ -406,7 +428,10 @@ impl ModelHooks for NetworkSiteHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
         let sites: Vec<SiteBefore> = rows.iter().filter_map(SiteBefore::of_row).collect();
-        let mut carry = SiteUpdateCarry::default();
+        let mut carry = SiteUpdateCarry {
+            turn,
+            ..SiteUpdateCarry::default()
+        };
         if is_ruled_anew {
             carry.ruled_anew = sites
                 .iter()
@@ -478,6 +503,7 @@ impl ModelHooks for NetworkSiteHooks {
             to_roll_up.push((site.project_id, Some(site.id)));
             to_roll_up.push((site.project_id, site.parent_id));
         }
+        carry.turn.end().await;
         roll_up_sites(pool, to_roll_up).await;
         Ok(())
     }
