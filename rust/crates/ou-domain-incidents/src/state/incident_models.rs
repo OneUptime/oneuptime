@@ -952,16 +952,17 @@ pub struct AiPreventiveInsightRow {
     pub occurrence_count: Option<i64>,
 }
 
-/// Supplementary AI activity rows read from PostgreSQL for insights and outcomes (#14083).
+/// Supplementary AI activity rows for insights and outcomes (#14083).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiActivityStoreExtras {
     /// Recorded `aiInvestigationDecision.code` per `(subject_kind, subject_id_lower)`.
     pub not_started_codes: HashMap<(String, String), String>,
-    /// On-call execution runs with non-null `aiHoldOutcome`.
+    /// On-call execution runs with non-null `aiHoldOutcome`: those the reader may read, which the
+    /// routes ask with their permissions. A store on PostgreSQL gives none.
     pub held_pages: Vec<AiHeldPageRow>,
     /// Fix pull requests with non-null `productionStatus`.
     pub pull_request_fixes: Vec<AiPullRequestFixRow>,
-    /// Open preventive `AIInsight` rows.
+    /// Open preventive `AIInsight` rows: those the reader may read, asked in the same way.
     pub preventive_insights: Vec<AiPreventiveInsightRow>,
 }

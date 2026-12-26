@@ -136,7 +136,7 @@ fn readable_subject_helpers_and_classifiers_cover_all_variants() {
     // problem_key_for_subject: monitor with empty title, no monitor with title, no monitor with empty title
     assert_eq!(
         problem_key_for_subject(&alert_subj),
-        ("monitor:mon-b".to_string(), "Monitor mon-b".to_string())
+        ("monitor:mon-b".to_string(), "Untitled".to_string())
     );
     let title_only = subject(SubjectSpec {
         kind: "incident",
@@ -166,6 +166,14 @@ fn readable_subject_helpers_and_classifiers_cover_all_variants() {
         problem_key_for_subject(&untitled),
         ("subject:s-2".to_string(), "Untitled".to_string())
     );
+    // As they leave the server, the keys name no monitor (`toPublicProblemKey`'s own answers).
+    for (key, public) in [
+        ("monitor:mon-b", "problem-88ed5c0e"),
+        ("title:redis oom", "problem-cef93a11"),
+        ("title:caf\u{e9} \u{1f680} down", "problem-168a1d23"),
+    ] {
+        assert_eq!(public_problem_key(key), public);
+    }
 
     // clip_text & outcomes_clip_text (including UTF-16 surrogate pairs & JS whitespace)
     assert_eq!(clip_text("   ", 10), None);

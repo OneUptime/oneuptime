@@ -4,11 +4,11 @@
 use super::{
     canonical_log_kind, classify_remediation_outcome, classify_root_cause_outcome, clip_text,
     is_active_run_status, is_command_failed, is_command_timed_out, is_failed_run_status,
-    problem_key_for_subject, AiActivityAccess, ReadableSubject, AI_INSIGHTS_HOTSPOT_MIN,
-    AI_INSIGHTS_MAX_FAILED_COMMANDS, AI_INSIGHTS_MAX_HOTSPOTS, AI_INSIGHTS_MAX_INSIGHTS,
-    AI_INSIGHTS_MAX_PREVENTIVE, AI_INSIGHTS_MAX_PROBLEMS, AI_INSIGHTS_RECENT_DAYS,
-    AI_INSIGHTS_RECURRING_ATTENTION_MIN, AI_INSIGHTS_RECURRING_MIN, AI_INSIGHTS_WINDOW_DAYS,
-    AI_LOGS_COMMAND_MAX_LENGTH, AI_LOGS_TEXT_MAX_LENGTH,
+    problem_key_for_subject, public_problem_key, AiActivityAccess, ReadableSubject,
+    AI_INSIGHTS_HOTSPOT_MIN, AI_INSIGHTS_MAX_FAILED_COMMANDS, AI_INSIGHTS_MAX_HOTSPOTS,
+    AI_INSIGHTS_MAX_INSIGHTS, AI_INSIGHTS_MAX_PREVENTIVE, AI_INSIGHTS_MAX_PROBLEMS,
+    AI_INSIGHTS_RECENT_DAYS, AI_INSIGHTS_RECURRING_ATTENTION_MIN, AI_INSIGHTS_RECURRING_MIN,
+    AI_INSIGHTS_WINDOW_DAYS, AI_LOGS_COMMAND_MAX_LENGTH, AI_LOGS_TEXT_MAX_LENGTH,
 };
 use crate::state::{AiActivityLogEntry, AiActivityStoreExtras};
 use chrono::{DateTime, Duration, Utc};
@@ -448,7 +448,7 @@ fn serialize_problems(
         .take(AI_INSIGHTS_MAX_PROBLEMS)
         .map(|p| {
             let mut obj = Map::new();
-            obj.insert("key".to_string(), json!(p.key));
+            obj.insert("key".to_string(), json!(public_problem_key(&p.key)));
             obj.insert("title".to_string(), json!(p.title));
             obj.insert("occurrenceCount".to_string(), json!(p.occurrence_count));
             obj.insert("recentOccurrenceCount".to_string(), json!(p.recent_count));
@@ -581,7 +581,8 @@ fn build_prioritized_insights(
         ins.insert("count".to_string(), json!(p.occurrence_count));
         ins.insert("recentCount".to_string(), json!(p.recent_count));
         ins.insert("previousCount".to_string(), json!(p.previous_count));
-        ins.insert("problemKey".to_string(), json!(p.key));
+        let key = public_problem_key(&p.key);
+        ins.insert("problemKey".to_string(), json!(key));
         ins.insert("title".to_string(), json!(p.title));
         if let Some(fs) = p.first_seen {
             ins.insert("firstSeenAt".to_string(), json!(fs.to_rfc3339()));
