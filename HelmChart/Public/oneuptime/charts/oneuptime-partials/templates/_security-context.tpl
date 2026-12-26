@@ -198,6 +198,9 @@ can be two versions older than its cluster, and would refuse the pod.
 {{- $_ := set $base "sysctls" . -}}
 {{- end -}}
 {{- end -}}
+{{- with include "oneuptime.telemetryWal.fsGroup" . -}}
+{{- $_ := set $base "fsGroup" (int64 .) -}}
+{{- end -}}
 {{- if $base -}}
 {{- $context = include "oneuptime.securityContext.merge" (dict "Base" $base "Over" $context) | fromYaml -}}
 {{- end -}}

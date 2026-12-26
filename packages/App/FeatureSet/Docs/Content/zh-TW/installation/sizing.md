@@ -179,6 +179,8 @@ ClickHouse 的磁碟區大小來自 [儲存公式](#儲存公式)，而非實際
 
 設定檔只決定新磁碟區的大小。對於已有磁碟區的安裝，請設定較大的大小並執行 `helm upgrade`：在儲存類別允許的情況下，Chart 會就地擴充每個磁碟區。
 
+每個接收遙測資料的 Pod 還會把資料寫入其節點自身磁碟上的日誌，直到 ClickHouse 將其儲存。如果節點的磁碟較小或較慢，請為該日誌提供一個磁碟區：將 Chart 的 `telemetryWal.volume` 設定為 `claim` 並使用更快的 `telemetryWal.storageClass`，或設定為 `memory`。Chart 的[設定頁面](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log)對它們進行了比較。
+
 這些級別用於決定 OneUptime 後端的規模。在每個受監控叢集上安裝的代理程式請參閱 [Kubernetes 代理程式](/docs/telemetry/kubernetes-agent)頁面，那裡也介紹如何減少它傳送的資料量。
 
 ## 高可用性
