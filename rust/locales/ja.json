@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "確認するには {{acknowledgeKey}} を、エスカレーションするには {{escalateKey}} を押してください。",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "確認するには {{acknowledgeKey}} を、エスカレーションするには {{escalateKey}} を、解決するには {{resolveKey}} を押してください。",
+  "Private alert": "プライベートアラート",
+  "Private incident": "プライベートインシデント",
   "Probe behind: {{behindProbeNames}}": "プローブが遅延しています: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "プローブが切断されました: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "NeuVector でコンテナを隔離する",

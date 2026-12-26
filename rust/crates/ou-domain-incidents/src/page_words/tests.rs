@@ -402,19 +402,26 @@ fn member_list_of(kind: PendingRecordKind, language: &str) -> String {
         EpisodeMember {
             number: "INC-42".to_string(),
             title: "Checkout <API> is down".to_string(),
+            is_private: false,
             link: link("1"),
             monitors: "Checkout API, Payments".to_string(),
         },
         EpisodeMember {
             number: "#7".to_string(),
             title: "Card payments & refunds fail".to_string(),
+            is_private: false,
             link: link("2"),
             monitors: String::new(),
         },
     ];
+    list_of(kind, language, &members)
+}
+
+/// The list that the email of an episode's page has of `members`.
+fn list_of(kind: PendingRecordKind, language: &str, members: &[EpisodeMember]) -> String {
     let record = EmailRecord {
-        members: &members,
-        member_count: 2,
+        members,
+        member_count: members.len(),
         ..RECORD
     };
     let vars = page(kind, language).email(&record, &LINKS).vars;
@@ -427,6 +434,30 @@ fn member_list_of(kind: PendingRecordKind, language: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// Who is paged about an episode need not be allowed to read each of its records.
+#[test]
+fn the_email_of_an_episode_says_of_a_private_record_only_that_it_is_private() {
+    let member = EpisodeMember {
+        number: "#7".to_string(),
+        title: "The laptop of a director".to_string(),
+        is_private: true,
+        link: LINKS.view.to_string(),
+        monitors: "Checkout API".to_string(),
+    };
+    for (kind, language, said) in [
+        (PendingRecordKind::IncidentEpisode, "en", "Private incident"),
+        (PendingRecordKind::AlertEpisode, "en", "Private alert"),
+        (PendingRecordKind::IncidentEpisode, "de", "Privater Vorfall"),
+        (PendingRecordKind::AlertEpisode, "de", "Private Warnung"),
+    ] {
+        let list = list_of(kind, language, std::slice::from_ref(&member));
+        for part in ["#7", &format!(">{said}</a>"), "Checkout API"] {
+            assert!(list.contains(part), "{kind:?} {language}: {part} in {list}");
+        }
+        assert!(!list.contains(&member.title), "{kind:?} {language}: {list}");
+    }
 }
 
 #[test]

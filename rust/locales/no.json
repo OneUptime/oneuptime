@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "Trykk {{acknowledgeKey}} for å bekrefte, eller {{escalateKey}} for å eskalere.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "Trykk {{acknowledgeKey}} for å bekrefte, {{escalateKey}} for å eskalere, eller {{resolveKey}} for å løse.",
+  "Private alert": "Privat varsel",
+  "Private incident": "Privat hendelse",
   "Probe behind: {{behindProbeNames}}": "Sonde på etterskudd: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "Sonde frakoblet: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "Sett containeren i karantene i NeuVector",
