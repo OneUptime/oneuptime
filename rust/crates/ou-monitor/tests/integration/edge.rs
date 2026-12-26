@@ -16,7 +16,7 @@ use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, Loc
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
 use ou_monitor::edge::{
-    kept_labels_key, kept_monitor_key, kept_policy_key, key_digest, known_key, EdgeKeys,
+    kept_labels_key, kept_monitor_key, kept_policy_key, key_digest, known_key, EdgeKeys, KnownKeys,
     MonitorAtEdge, SignatureMemory, KNOWN_KEY_NAMESPACE, KNOWN_KEY_TTL, LABELS_NAMESPACE,
     LABELS_TTL, MONITOR_SECRET_KEY_NAMESPACE, MONITOR_SECRET_KEY_TTL, POLICY_NAMESPACE, POLICY_TTL,
     SERVER, SIGNING_VALUES_KEEP_FOR, SIGNING_VALUES_MAX_PROJECTS,
@@ -666,10 +666,11 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
             "{not_kept}"
         );
     }
-    // A key Node knows (its MonitorService remembers each it writes) is
-    // looked up.
+    // A known key (the save of a monitor remembers each it writes) is
+    // looked up. An empty one is none.
     cache.local.delete(&kept_monitor_key(&other_digest)).await?;
-    edge.remember_key(&other_key).await;
+    let known_keys = KnownKeys::new(cache.clone());
+    known_keys.remember(&[" ", &other_key]).await;
     assert_eq!(
         cache.kept_for(&known_key(&other_digest)),
         Some(KNOWN_KEY_TTL)
@@ -681,7 +682,6 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
             project_id: project,
         })
     );
-    edge.remember_key(" ").await;
 
     // A paused monitor is placed, and known, but not kept: it is looked up
     // again once it is not paused.
@@ -739,7 +739,6 @@ async fn without_valkey_nothing_is_kept_or_known_as_in_node() -> TestResult {
         edge.find_incoming(&key, true).await?.map(|m| m.monitor_id),
         Some(monitor)
     );
-    edge.remember_key(&key).await;
     assert_eq!(edge.find_incoming(&key, false).await?, None);
     // Every signature is accepted: one with a time still expires.
     let signature = MatchedSignature {

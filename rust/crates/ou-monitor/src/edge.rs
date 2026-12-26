@@ -13,9 +13,10 @@
 //! - a Server monitor's, for its agent's key check
 //!   (`/server-monitor/secret-key/verify`).
 //!
-//! Without Valkey nothing is kept and no key is known, as in Node.
-//! `IncomingRequestReceivedAtStore` (#14207) is not ported, so a key is
-//! never placed because its heartbeat is tracked there.
+//! Without Valkey nothing is kept and no key is known, as in Node. A key is
+//! not placed because its heartbeat is tracked
+//! (`IncomingRequestReceivedAtStore`): the worker and the heartbeat check,
+//! which track it, mark it as known, too.
 
 use crate::heartbeat_state::MonitorHeartbeatState;
 use crate::incoming_request::INCOMING_REQUEST;
@@ -32,7 +33,6 @@ use ou_cache::{CacheBackend, DistributedLock, LockLease};
 use ou_config::js::trim as js_trim;
 use parking_lot::Mutex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
@@ -40,15 +40,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// Where a key's monitor is kept (`MonitorSecretKeyCache.NAMESPACE`).
-pub const MONITOR_SECRET_KEY_NAMESPACE: &str = "monitor-secret-key";
-/// For how long (`MonitorSecretKeyCache.EXPIRES_IN_SECONDS`).
-pub const MONITOR_SECRET_KEY_TTL: Duration = Duration::from_secs(60);
-/// Where a real monitor's key is marked
-/// (`IncomingRequestKnownKeyStore.NAMESPACE`).
-pub const KNOWN_KEY_NAMESPACE: &str = "incoming-request-known-key";
-/// For how long: a day (`IncomingRequestKnownKeyStore.EXPIRES_IN_SECONDS`).
-pub const KNOWN_KEY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub use ou_model_hooks::incoming_request_keys::{
+    kept_monitor_key, key_digest, known_key, KnownKeys, KNOWN_KEY_NAMESPACE, KNOWN_KEY_TTL,
+    MONITOR_SECRET_KEY_NAMESPACE, MONITOR_SECRET_KEY_TTL,
+};
+
 /// Where a project's policy is kept (`IncomingRequestSecretPolicy.NAMESPACE`).
 pub const POLICY_NAMESPACE: &str = "incoming-request-secret-policy-v3";
 /// For how long (`IncomingRequestSecretPolicy.EXPIRES_IN_SECONDS`).
@@ -66,26 +62,6 @@ pub const SIGNING_VALUES_MAX_PROJECTS: usize = 1000;
 /// The monitor type whose agents check their keys (`MonitorType.Server`).
 pub const SERVER: &str = "Server";
 
-/// A key as Node names it in Valkey (`getKey`): the hex SHA-256 of it
-/// trimmed and in lower case, so the key itself is never written there;
-/// `None` for an empty key.
-pub fn key_digest(key: &str) -> Option<String> {
-    let normalized = js_trim(key).to_lowercase();
-    (!normalized.is_empty()).then(|| format!("{:x}", Sha256::digest(normalized.as_bytes())))
-}
-
-/// The Valkey key an Incoming Request monitor's key keeps its monitor under
-/// (`MonitorSecretKeyCache`, kind `incoming-request`).
-pub fn kept_monitor_key(digest: &str) -> String {
-    format!("{MONITOR_SECRET_KEY_NAMESPACE}-incoming-request-{digest}")
-}
-
-/// The Valkey key that marks a real Incoming Request monitor's key
-/// (`IncomingRequestKnownKeyStore`).
-pub fn known_key(digest: &str) -> String {
-    format!("{KNOWN_KEY_NAMESPACE}-{digest}")
-}
-
 /// The Valkey key a project's policy is kept under.
 pub fn kept_policy_key(project_id: Uuid) -> String {
     format!("{POLICY_NAMESPACE}-{project_id}")
@@ -94,62 +70,6 @@ pub fn kept_policy_key(project_id: Uuid) -> String {
 /// The Valkey key a monitor's labels are kept under.
 pub fn kept_labels_key(monitor_id: Uuid) -> String {
     format!("{LABELS_NAMESPACE}-{monitor_id}")
-}
-
-/// Which keys are real Incoming Request monitors' keys, as the worker and
-/// the heartbeat sweep tell the endpoint (`IncomingRequestKnownKeyStore`):
-/// a key the endpoint knows is looked up there, so a request with a wrong
-/// secret is refused, and counted, before it is queued.
-#[derive(Clone)]
-pub struct KnownKeys {
-    cache: Arc<dyn CacheBackend>,
-}
-
-/// Nothing it holds is printed.
-impl fmt::Debug for KnownKeys {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("KnownKeys").finish_non_exhaustive()
-    }
-}
-
-impl KnownKeys {
-    /// Marks keys in `cache`, where the endpoint reads them.
-    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
-        Self { cache }
-    }
-
-    /// Marks each of `secret_keys` as a real monitor's for a day
-    /// (`remember`, `rememberBatch`): each once, an empty one not at all.
-    pub async fn remember(&self, secret_keys: &[&str]) {
-        let mut marked = std::collections::HashSet::new();
-        for digest in secret_keys.iter().copied().filter_map(key_digest) {
-            if !marked.insert(digest.clone()) {
-                continue;
-            }
-            let set = self
-                .cache
-                .set(&known_key(&digest), "1".to_string(), KNOWN_KEY_TTL)
-                .await;
-            if let Err(error) = set {
-                tracing::debug!(%error, "Could not remember an incoming request monitor's key in the cache.");
-            }
-        }
-    }
-
-    /// Forgets a key that finds no monitor any more - rotated, or its
-    /// monitor deleted - and the monitor kept for it
-    /// (`IncomingRequestKnownKeyStore.forget`, `MonitorSecretKeyCache.forget`),
-    /// so the endpoint looks it up again.
-    pub async fn forget(&self, secret_key: &str) {
-        let Some(digest) = key_digest(secret_key) else {
-            return;
-        };
-        for key in [known_key(&digest), kept_monitor_key(&digest)] {
-            if let Err(error) = self.cache.delete(&key).await {
-                tracing::debug!(%error, "Could not forget an incoming request monitor's key in the cache.");
-            }
-        }
-    }
 }
 
 /// The monitor a key belongs to, and the monitor's project
@@ -288,15 +208,6 @@ impl EdgeKeys {
         };
         if let Err(error) = cache.set(key, value, ttl).await {
             tracing::debug!(%error, "Could not keep what the ingest endpoint learnt of a monitor's key.");
-        }
-    }
-
-    /// Marks `secret_key` as a real Incoming Request monitor's for a day
-    /// (`IncomingRequestKnownKeyStore.remember`).
-    pub async fn remember_key(&self, secret_key: &str) {
-        if let Some(digest) = key_digest(secret_key) {
-            self.keep(&known_key(&digest), "1".to_string(), KNOWN_KEY_TTL)
-                .await;
         }
     }
 
