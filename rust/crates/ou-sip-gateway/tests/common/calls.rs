@@ -119,7 +119,7 @@ impl Voice {
 }
 
 /// A WAV of 8 kHz mono samples.
-fn a_tenth_of_a_second() -> Vec<u8> {
+pub fn a_tenth_of_a_second() -> Vec<u8> {
     let samples = [0_u8; 1600];
     let mut wav = Vec::new();
     wav.extend_from_slice(b"RIFF");

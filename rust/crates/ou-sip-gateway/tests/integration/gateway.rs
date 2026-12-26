@@ -31,7 +31,7 @@ use ou_sip_gateway::sip_message::{
     extract_sip_stream_messages, extract_tag_from_header, parse_cseq_header, parse_sip_message,
     serialize_sip_response,
 };
-use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
+use ou_sip_gateway::tts::{Speech, TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
 use ou_sip_gateway::{sign_gateway_body, verify_gateway_signature};
 
 const SECRET: &str = "air-gapped-gateway-secret-123";
@@ -308,7 +308,7 @@ async fn tts_lists_paired_piper_models_picks_by_language_and_speaks_a_tone() -> 
         ..TtsEngineConfig::default()
     });
     let info = tts.inspect();
-    assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
+    assert_eq!(info.active_engine, Some(TtsBackendKind::Synthetic));
     assert_eq!(
         info.piper_voices,
         vec![
@@ -332,11 +332,14 @@ async fn tts_lists_paired_piper_models_picks_by_language_and_speaks_a_tone() -> 
     assert_eq!(model("fr-FR"), "fr_FR-siwis-medium.onnx");
     assert_eq!(model("fr"), "fr_FR-siwis-medium.onnx");
     assert_eq!(model("de-DE"), "de_DE-thorsten-low.onnx");
-    assert_eq!(model("ja-JP"), "de_DE-thorsten-low.onnx");
+    assert_eq!(model("ja-JP"), "", "no voice reads another's language");
 
-    let pcm = tts
-        .synthesize_to_pcm16_mono8k("Critical database alert", Some("en-US"))
-        .await;
+    let speech = Speech {
+        text: "Critical database alert",
+        language: Some("en-US"),
+        english: None,
+    };
+    let pcm = tts.speak(&speech).await?;
     assert!(pcm.len() >= 1600, "{}", pcm.len());
     Ok(())
 }
@@ -366,7 +369,7 @@ fn tts_reports_orphaned_models_a_missing_piper_and_a_piper_it_cannot_use() -> Te
     assert!(info.piper_binary_available);
     assert!(info.piper_voices.is_empty());
     assert_eq!(info.orphaned_piper_voices, vec!["fr_FR-orphan.onnx"]);
-    assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
+    assert_eq!(info.active_engine, None);
     assert!(info
         .warning
         .unwrap_or_default()
@@ -375,7 +378,7 @@ fn tts_reports_orphaned_models_a_missing_piper_and_a_piper_it_cannot_use() -> Te
 
     // 2. TTS_ENGINE=piper with no model and its pair.
     let info = engine(TtsPreference::Only(TtsBackendKind::Piper), &fake_piper).inspect();
-    assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
+    assert_eq!(info.active_engine, None);
     let warning = info.warning.unwrap_or_default();
     assert!(
         warning.contains("TTS_ENGINE=piper requested") && warning.contains("no valid .onnx"),
@@ -386,7 +389,7 @@ fn tts_reports_orphaned_models_a_missing_piper_and_a_piper_it_cannot_use() -> Te
     std::fs::write(dir.path().join("fr_FR-siwis-medium.onnx"), "mock")?;
     std::fs::write(dir.path().join("fr_FR-siwis-medium.onnx.json"), "{}")?;
     let info = engine(TtsPreference::Auto, &fake_piper).inspect();
-    assert_eq!(info.active_engine, TtsBackendKind::Piper);
+    assert_eq!(info.active_engine, Some(TtsBackendKind::Piper));
     assert!(info.piper_binary_available);
     assert_eq!(info.piper_voices, vec!["fr_FR-siwis-medium.onnx"]);
     assert_eq!(info.orphaned_piper_voices, vec!["fr_FR-orphan.onnx"]);
@@ -398,7 +401,7 @@ fn tts_reports_orphaned_models_a_missing_piper_and_a_piper_it_cannot_use() -> Te
     // 4. Models, and no Piper to run them.
     let info = engine(TtsPreference::Auto, "/nonexistent-piper-binary").inspect();
     assert!(!info.piper_binary_available);
-    assert_eq!(info.active_engine, TtsBackendKind::Synthetic);
+    assert_eq!(info.active_engine, None);
     assert!(info
         .warning
         .unwrap_or_default()
@@ -452,17 +455,21 @@ async fn piper_speaks_and_a_failing_piper_falls_back() -> TestResult {
             espeak_binary: Some("/nonexistent-espeak-binary".to_string()),
         })
     };
-    let spoken = engine(&piper)
-        .synthesize_to_pcm16_mono8k("Hello", Some("en-US"))
-        .await;
+    let hello = Speech {
+        text: "Hello",
+        language: Some("en-US"),
+        english: None,
+    };
+    let spoken = engine(&piper).speak(&hello).await?;
     assert_eq!(spoken.len(), 4000);
     assert!(spoken.iter().all(|sample| *sample == 1000));
 
-    // Piper fails: the tone, as Node fell back to it.
-    let tone = engine(&failing)
-        .synthesize_to_pcm16_mono8k("Hello", None)
-        .await;
-    assert_eq!(tone.len(), 1600);
+    // Piper fails: what it said.
+    let why = engine(&failing).speak(&hello).await.err();
+    assert_eq!(
+        why.ok_or("a voice that fails says nothing")?.to_string(),
+        "The gateway could not speak: Piper exited with code 3 and said: boom"
+    );
     let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir())?
         .filter_map(Result::ok)
         .filter(|entry| {

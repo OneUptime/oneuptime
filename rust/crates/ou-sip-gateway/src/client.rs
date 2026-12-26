@@ -26,7 +26,7 @@ use crate::rtp::{bridge_rtp_sessions, RtpSession};
 use crate::sip_message::{contains_sip_ctl, serialize_sip_request};
 use crate::sound::Sound;
 use crate::transport::{open_sip_transport, SipEndpointConfig, SipTransport, To};
-use crate::tts::TtsEngine;
+use crate::tts::{Speech, TtsEngine};
 use crate::way::own_contact;
 use crate::GatewayError;
 
@@ -124,6 +124,8 @@ pub struct SipCallInput {
     pub from: Option<String>,
     pub message: String,
     pub language: Option<String>,
+    /// The message in English, for a language the gateway has no voice for.
+    pub english: Option<String>,
     pub repeat_count: Option<f64>,
     pub dtmf_timeout_ms: Option<f64>,
     pub ring_timeout_ms: Option<f64>,
@@ -451,11 +453,14 @@ impl SipClient {
         let in_ms = |time: f64| Duration::from_millis(js::timer_delay_ms(time));
         let call_id = call.call_id.clone();
         // The speech is made before the call, so it plays as soon as it is answered, and before
-        // the call takes an audio port, which others may wait for.
-        let pcm_audio = self
-            .tts
-            .synthesize_to_pcm16_mono8k(&input.message, input.language.as_deref())
-            .await;
+        // the call takes an audio port, which others may wait for. Nobody is called to hear
+        // nothing.
+        let speech = Speech {
+            text: &input.message,
+            language: input.language.as_deref(),
+            english: input.english.as_deref(),
+        };
+        let pcm_audio = self.tts.speak(&speech).await?;
         let sound = Sound::open(
             Arc::clone(rtp),
             &self.endpoint,

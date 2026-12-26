@@ -7,7 +7,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::asker::{credential, Answer, Asker, Purpose, Question};
-use super::{filled, missing, not_sent, object, refused, taken, Message};
+use super::{filled, missing, not_sent, object, refused, taken, CallScript, Message};
 use crate::voice_sms::alternative_providers::{failed_sip_call, provider_message_id, sip_call_end};
 use crate::voice_sms::provider_words::provider_name;
 use crate::voice_sms::{
@@ -34,6 +34,17 @@ pub(super) async fn call(
             let saved = &config.saved;
             saved.first_setting(&["voiceLanguage", "voice", "callVoice"])
         });
+    let english = config.in_english.as_ref().map(|english| {
+        let question = english.question.as_ref();
+        let question = question.map(|question| question.after(&english.said));
+        let script = CallScript {
+            said: &english.said,
+            question: question.as_ref(),
+            voice: None,
+            language: None,
+        };
+        json!({ "message": script.words() })
+    });
     let id =
         filled(config.call_id.as_deref()).map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
     let payload = object([
@@ -42,6 +53,7 @@ pub(super) async fn call(
         ("from", filled(Some(&config.from)).map(Into::into)),
         ("message", Some(json!(message.words()))),
         ("language", language.map(Into::into)),
+        ("english", english),
         ("statusCallbackUrl", message.callback_url().map(Into::into)),
         ("sip", config.sip_override.clone()),
     ]);

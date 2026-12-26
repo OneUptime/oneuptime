@@ -63,7 +63,7 @@ Den fristående **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gör vilken
 - **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) och PCMA (`PT 8`) RTP-strömning. Gatewayen talar bara G.711, så din PBX måste erbjuda ett av de två formaten. Den avvisar ett samtal utan dem, och dess logg anger vilka format som erbjöds.
 - **Ringtid:** Telefonen hos den som larmas ringer i 30 sekunder. Om ingen svarar under den tiden avbryter gatewayen ringningen och meddelar OneUptime att ingen svarade.
 - **Interaktiv DTMF:** Fångar både RFC 4733 `telephone-event`-paket och in-band Goertzel-ljudtoner med omedelbar avbrytning av uppspelningen (`1` Bekräfta, `2` Eskalera, `3` Lös).
-- **Offline-talsyntes:** Använder lokala neurala röstmodeller från Piper ONNX monterade på `/voices` när de finns, och faller automatiskt tillbaka på inbyggd flerspråkig talsyntes via eSpeak-NG.
+- **Offline-talsyntes:** Använder lokala neurala Piper ONNX-röstmodeller monterade på `/voices` för de språk de talar, och inbyggda eSpeak-NG för alla andra språk. När ingen av dem kan läsa en persons språk talar samtalet engelska.
 - **Autentisering:** Alla förfrågningar till `/call`, `/test`, åtgärdslänkar och webhooks för samtalsstatus signeras med HMAC-SHA256 (`X-OneUptime-Signature`).
 
 ### Driftsätt SIP Voice Gateway
@@ -156,6 +156,16 @@ sipVoiceGateway:
 ```
 
 3. Verifiera att `GET /voices` på gatewaycontainern rapporterar `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, dina modeller i `piperVoices` och en tom `orphanedPiperVoices`-lista utan `warning`. OneUptime dirigerar automatiskt språket för varje samtal (som `fr-FR`, `de-DE` eller `en-US`) till rätt röstfil.
+
+### Ett samtals språk
+
+OneUptime talar om för gatewayen vad den ska säga på språket hos den person den ringer, och även på engelska. Gatewayen låter aldrig ett språk läsas upp av ett annat språks röst. Dessa av OneUptimes språk talar varje motor:
+
+- **Piper** talar ett språk när du har installerat en röst för det. Det finns röster för Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`).
+- **eSpeak-NG** behöver inga röstfiler. Den talar alla OneUptimes språk utom 日本語, vars kanji den inte läser.
+- För **日本語** talar samtalet engelska. Det finns japanska röster för Piper, men de behöver en nyare Piper än den i imagen.
+
+När ingen av motorerna kan tala, till exempel för att en röstfil är skadad eller disken är full, ringer gatewayen inte. Loggen för larmet säger varför, och jourpolicyn går vidare. `GET /voices` anger orsaken i `warning` och `GET /healthz` i `ttsWarning` tills talet fungerar igen.
 
 ### SIP REGISTER-trunkregistrering
 
