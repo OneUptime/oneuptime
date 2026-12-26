@@ -59,6 +59,58 @@ fn entity_key_sha256_matches_node() -> TestResult {
     Ok(())
 }
 
+/// The Feed of a cloud resource: what each entry is, says, says beside, and its colour.
+async fn cloud_resource_feed(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Vec<(String, String, Option<String>, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "cloudResourceFeedEventType", "feedInfoInMarkdown",
+                  "moreInformationInMarkdown", "displayColor"
+           FROM "CloudResourceFeed" WHERE "cloudResourceId" = $1 AND "userId" IS NULL
+           ORDER BY "postedAt""#,
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Whoever looks for a cloud resource the sweep archived, or brought back, reads in its Feed when
+/// that was, and why (#18004).
+async fn their_feeds_say_when_they_went_and_came_back(
+    pool: &PgPool,
+    reg: &DomainExecutorRegistry,
+    pid: Uuid,
+    [gone, back]: [Uuid; 2],
+) -> TestResult {
+    // The next run has nothing to do, and says nothing.
+    run_registered(reg, CLOUD_CLEANUP_JOB).await?;
+    let link = |name: &str, id: Uuid| {
+        format!("[Cloud Resource {name}](http://localhost/dashboard/{pid}/cloud/{id})")
+    };
+    let gone_line = (
+        "CloudResourceArchived".to_string(),
+        format!(
+            "🗄️ {} was automatically archived - not seen for 7 days.",
+            link("old-rds", gone)
+        ),
+        Some("No metrics and no listing of its cloud account have shown it for 7 days. It keeps its labels, owners and history, and is restored automatically as soon as it is seen again.".to_string()),
+        "#ffbf53".to_string(),
+    );
+    assert_eq!(cloud_resource_feed(pool, gone).await?, [gone_line]);
+    let back_line = (
+        "CloudResourceRestored".to_string(),
+        format!(
+            "♻️ {} was restored from the archive automatically - it was seen again.",
+            link("back-rds", back)
+        ),
+        None,
+        "#3b82f6".to_string(),
+    );
+    assert_eq!(cloud_resource_feed(pool, back).await?, [back_line]);
+    Ok(())
+}
+
 /// What a person did to a quiet cloud resource stands: one they restored stays restored until it
 /// reports, and one they archived is not brought back when it does. Once a restored one reports,
 /// the sweep may archive it again.
@@ -102,6 +154,10 @@ async fn a_person_s_restore_and_archive_stand(
     assert_eq!(state(restored).await?, (false, true));
     assert_eq!(state(reported).await?, (false, false));
     assert_eq!(state(archived).await?, (true, false));
+    // The sweep left them as they were, and tells nothing of them.
+    for id in [restored, reported, archived] {
+        assert!(cloud_resource_feed(pool, id).await?.is_empty());
+    }
     Ok(())
 }
 
@@ -516,6 +572,13 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
         restored_row.try_get::<Option<String>, _>("otelCollectorStatus")?,
         Some(STATUS_CONNECTED.to_string())
     );
+    their_feeds_say_when_they_went_and_came_back(
+        &pool,
+        &reg,
+        pid,
+        [cloud_archive_id, cloud_restore_id],
+    )
+    .await?;
     a_person_s_restore_and_archive_stand(&pool, &reg, pid).await?;
     apps_that_sent_nothing_for_a_month_go(&pool, pid).await?;
 

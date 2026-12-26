@@ -13,6 +13,10 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
+use ou_model_hooks::resource_feeds::cleaned_up::{
+    write_archived_lines, write_restored_lines, WhyArchived,
+};
+use ou_model_hooks::DashboardUrl;
 use ou_telemetry::discovery::cloud_app_resource::{
     link_platform_resources_safely, project_ids_with_platform_resource_apps,
 };
@@ -358,8 +362,9 @@ pub async fn cleanup_stale_cloud_resources(
 
     // 3. Auto-restore previously auto-archived `'resource'` rows that started reporting again.
     let archive = async {
+        let dashboard_url = DashboardUrl::from_env(&deps.env);
         let mut count = 0u64;
-        let restored = sqlx::query(
+        let restored: Vec<(Uuid, Uuid)> = sqlx::query_as(
             r#"UPDATE "CloudResource"
            SET "isArchived" = FALSE,
                "archivedAt" = NULL,
@@ -372,14 +377,16 @@ pub async fn cleanup_stale_cloud_resources(
              AND COALESCE("isArchived", FALSE) = TRUE
              AND "autoArchivedAt" IS NOT NULL
              AND "lastSeenAt" IS NOT NULL
-             AND "lastSeenAt" > "autoArchivedAt""#,
+             AND "lastSeenAt" > "autoArchivedAt"
+           RETURNING "projectId", "_id""#,
         )
         .bind(STATUS_CONNECTED)
         .bind(now)
-        .execute(&deps.pool)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
-        count = count.saturating_add(restored.rows_affected());
+        write_restored_lines(&deps.service, &dashboard_url, &restored).await;
+        count = count.saturating_add(restored.len() as u64);
         // One a person restored while it was silent reports again: the sweep may archive it again
         // should it ever go silent.
         sqlx::query(
@@ -406,7 +413,7 @@ pub async fn cleanup_stale_cloud_resources(
                 if deadline.has_passed() {
                     break;
                 }
-                let archived = sqlx::query(
+                let archived: Vec<(Uuid, Uuid)> = sqlx::query_as(
                     r#"UPDATE "CloudResource"
                    SET "isArchived" = TRUE,
                        "archivedAt" = $1,
@@ -425,18 +432,20 @@ pub async fn cleanup_stale_cloud_resources(
                          AND COALESCE("lastSeenAt", "createdAt") < $3
                        ORDER BY COALESCE("lastSeenAt", "createdAt") ASC
                        LIMIT $4
-                   )"#,
+                   )
+                   RETURNING "projectId", "_id""#,
                 )
                 .bind(now)
                 .bind(STATUS_DISCONNECTED)
                 .bind(archive_cutoff)
                 .bind(PAGE_LIMIT)
-                .execute(&deps.pool)
+                .fetch_all(&deps.pool)
                 .await
                 .map_err(failed)?;
-                let n = archived.rows_affected();
-                count = count.saturating_add(n);
-                if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
+                let why = WhyArchived::NotSeenForDays(archive_days);
+                write_archived_lines(&deps.service, &dashboard_url, &archived, why).await;
+                count = count.saturating_add(archived.len() as u64);
+                if i64::try_from(archived.len()).unwrap_or(0) < PAGE_LIMIT {
                     break;
                 }
             }
