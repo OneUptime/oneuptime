@@ -63,7 +63,7 @@ async fn a_file_operation_the_file_system_refuses_is_an_error_the_model_reads() 
         (
             "list_directory",
             json!({ "path": "notes.txt" }),
-            "notes.txt is not a folder of the repository.",
+            "notes.txt is a file. read_file reads it.",
         ),
     ] {
         let (answer, failed) = call(&mut runtime, tool, args).await;
