@@ -10,6 +10,8 @@ use ou_model_hooks::xcp_ng_events::{normalize_pool_identifier, XcpNgProbeEventsQ
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+const API_TOKEN_EXPIRED_MESSAGE: &str = "The API token expired. Create a new one for the read-only user in Xen Orchestra and save it here. Metrics keep coming; alarms and backups need the token.";
+
 pub(super) struct ConnectionTestTarget {
     pub(super) table: &'static str,
     pub(super) id_field: &'static str,
@@ -120,7 +122,23 @@ pub(super) fn extract_xcp_ng_token_expires_at(payload: &Value) -> Option<DateTim
     None
 }
 
-/// Persists `apiTokenExpiresAt` reported by a probe collection or connection test
+/// The summary of an XCP-ng collection. Xen Orchestra forgets a token as it expires and refuses
+/// it like a wrong one: when the saved one was to expire says which it is.
+pub(super) fn with_an_expired_token_named(
+    mut summary: Value,
+    expires_at: Option<DateTime<Utc>>,
+) -> Value {
+    let is_expired = expires_at.is_some_and(|at| at <= Utc::now());
+    if let Some(token) = summary.get_mut("apiToken").and_then(Value::as_object_mut) {
+        if is_expired && token.get("errorCode").and_then(Value::as_str) == Some("TokenRejected") {
+            token.insert("errorCode".to_string(), json!("TokenExpired"));
+            token.insert("errorMessage".to_string(), json!(API_TOKEN_EXPIRED_MESSAGE));
+        }
+    }
+    summary
+}
+
+/// Persists the `apiTokenExpiresAt` that a collection of the connection's own probe read,
 /// and clears `apiTokenExpiryWarnedAt` whenever the token was renewed (new expiry >
 /// stored expiry), matching `ou_domain_core::infra_jobs::xcp_ng_token_expiry::record_xcp_ng_token_expiry_from_probe`
 /// (`#14467` Finding 7).
