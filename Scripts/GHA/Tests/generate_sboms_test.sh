@@ -220,6 +220,16 @@ assert_eq 1 "$(ls "$OUT_DIR"/app-12.0.27-linux-amd64.cdx.json 2>/dev/null | wc -
 assert_eq 2 "$(count_matches "${FAKE_SYFT_STATE_DIR}/schemes" "^registry ${REGISTRY_PREFIX}/app:enterprise-12.0.27$")" "reads the enterprise App tag from the registry once per platform"
 assert_eq "$EXPECTED_ENTERPRISE_TAGS" "$(ls "$OUT_DIR"/*-enterprise-*-linux-amd64.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "scans no other image's enterprise tag (they duplicate the community layers)"
 assert_contains "$output" "Generated 28 CycloneDX SBOMs" "counts the enterprise SBOMs in the summary"
+# The OpenSSL compiled into OneUptime's own programs is no package syft finds:
+# each image with one of them gets it, and an image without gets none.
+OPENSSL_VERSION="$(sed -n '/^name = "openssl-src"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' "${SCRIPT_DIR}/../../../rust/Cargo.lock")"
+OPENSSL_CPE="cpe:2.3:a:openssl:openssl:${OPENSSL_VERSION}:"
+for image in app app-enterprise nginx probe runner sip-voice-gateway; do
+	assert_eq 1 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" "$OPENSSL_CPE")" "names the OpenSSL compiled into ${image}'s programs"
+done
+for image in agent resource-ai-agent e2e; do
+	assert_eq 0 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" "$OPENSSL_CPE")" "names none for ${image}, whose programs carry none"
+done
 # The unified Rust OneUptime Agent replaces the legacy Node Kubernetes and
 # resource agents, so it is scanned like any other image, on both platforms
 # (its kubectl binary differs per architecture).

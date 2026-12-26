@@ -314,6 +314,7 @@ release_docker_lock() {
 	rm -f "${WORK_DIR}/docker.lock"
 }
 
+TASK_IMAGES=()
 TASK_REFS=()
 TASK_PLATFORMS=()
 TASK_OUTS=()
@@ -335,6 +336,7 @@ for target in "${SCAN_TARGETS[@]}"; do
 		[[ -z "$platform" ]] && continue
 
 		platform_slug="${platform//\//-}"
+		TASK_IMAGES+=("$image")
 		TASK_REFS+=("$ref")
 		TASK_PLATFORMS+=("$platform")
 		TASK_OUTS+=("${OUTPUT_DIR}/${image}-${tag}-${platform_slug}.cdx.json")
@@ -409,6 +411,14 @@ PY
 
 		if [[ "$component_count" -eq 0 ]]; then
 			echo "❌ SBOM for ${ref} (${platform}) contains zero components" >&2
+			rm -f "$out"
+			echo "fail" >"$status_file"
+			return 0
+		fi
+
+		# The OpenSSL compiled into OneUptime's programs is no package syft sees.
+		if ! node "${REPO_ROOT}/Scripts/Security/AddBundledOpenSsl.js" "${TASK_IMAGES[$idx]}" "$out"; then
+			echo "❌ Could not add the bundled OpenSSL to the SBOM for ${ref} (${platform})" >&2
 			rm -f "$out"
 			echo "fail" >"$status_file"
 			return 0
