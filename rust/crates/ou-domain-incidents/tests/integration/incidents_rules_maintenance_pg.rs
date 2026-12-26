@@ -369,7 +369,7 @@ pub(crate) async fn seed_project(pool: &PgPool) -> TestResult<SeededProject> {
     })
 }
 
-fn owner_props(user_id: Uuid, project_id: Uuid) -> InteractionProps {
+pub(crate) fn owner_props(user_id: Uuid, project_id: Uuid) -> InteractionProps {
     let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
     props.current_plan = Some(PlanType::Enterprise);
     props.user_tenant_access_permission.insert(
@@ -382,7 +382,7 @@ fn owner_props(user_id: Uuid, project_id: Uuid) -> InteractionProps {
     props
 }
 
-async fn insert_monitor(
+pub(crate) async fn insert_monitor(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,
@@ -405,7 +405,7 @@ async fn insert_monitor(
     Ok(mon_id)
 }
 
-async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+pub(crate) async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
     let lbl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
@@ -427,7 +427,7 @@ async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult
 const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
-fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+pub(crate) fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
 where
     F: std::future::Future<Output = TestResult> + 'static,
 {

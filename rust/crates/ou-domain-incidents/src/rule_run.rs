@@ -18,7 +18,8 @@
 //! with what they match sync again when they are run ([`sync_rule_of`], [`run_sync_pass`]): one
 //! page or one SLO, in one pass.
 
-use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
+use crate::hooks::{write_feed_entry, FeedEntryWrite};
+use crate::rule_entries::feed_of;
 use crate::rules::{
     apply_chosen_label_rules, apply_chosen_owner_rules, plan_privacy_rules, privacy_rule_record,
     LabelRuleTableSpec, OwnerRuleTableSpec, PrivacyRulePlan, RuleApplication, RuleOutcome,
@@ -197,17 +198,6 @@ const fn privacy_rule_table(kind: RuleRecordKind) -> &'static str {
         RuleRecordKind::AlertEpisode => "AlertEpisodePrivacyRule",
         // No privacy rule is over a scheduled maintenance event ([`rule_of`]).
         RuleRecordKind::ScheduledMaintenance => "",
-    }
-}
-
-/// Where a kind's feed is.
-const fn feed_of(kind: RuleRecordKind) -> FeedRecordKind {
-    match kind {
-        RuleRecordKind::Incident => FeedRecordKind::Incident,
-        RuleRecordKind::Alert => FeedRecordKind::Alert,
-        RuleRecordKind::IncidentEpisode => FeedRecordKind::IncidentEpisode,
-        RuleRecordKind::AlertEpisode => FeedRecordKind::AlertEpisode,
-        RuleRecordKind::ScheduledMaintenance => FeedRecordKind::ScheduledMaintenance,
     }
 }
 
@@ -425,7 +415,7 @@ async fn apply(
         RuleAction::MarkPrivate => return mark_private(pool, service, pass, record_id).await,
         RuleAction::AddLabels => {}
     }
-    let outcome = apply_chosen_label_rules(pool, kind, record, application).await?;
+    let outcome = apply_chosen_label_rules(pool, service, kind, record, application).await?;
     if let Some(table) = find_table(record_table(kind)).filter(|_| outcome.added > 0) {
         service
             .record_update_in_audit_log(
@@ -465,6 +455,7 @@ pub async fn run_pass(
         only: Some(pass.rule_id),
         may_tell_owners: pass.notify_owners,
         written_as: Some(pass.props.on_behalf_of()),
+        ..RuleApplication::default()
     };
     let mut result = RuleRunPassResult {
         resources_evaluated: records.len(),
