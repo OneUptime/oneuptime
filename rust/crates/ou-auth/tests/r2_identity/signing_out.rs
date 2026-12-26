@@ -3,11 +3,16 @@
 //! it did (Node's `/logout`).
 
 use crate::common::{user, App, TestResult, PROJECT};
+use crate::private_sessions::{server, visited, AT_HOME, AT_WORK};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use ou_auth::crypto_tokens::cookie_names;
 use ou_auth::router::IdentityStore;
+use ou_auth::testing::TwinResult;
+use ou_db_pg::session_audit::SessionAuditAction::{SignIn, SignOut};
+use ou_db_pg::RecordingAuditEmitter;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const ADA: &str = "ada@example.com";
 
@@ -174,6 +179,73 @@ async fn a_sign_out_passes_over_cookie_names_it_could_never_have_set() -> TestRe
         assert!(!removed.iter().any(|r| r == name), "{name}: {removed:?}");
     }
     Ok(())
+}
+
+/// Signing out, signing one other session out and signing all others out each go into the audit
+/// log with the address they were asked from, wherever the session was used last.
+async fn the_audit_log_says_from_where_a_person_signed_out() -> TestResult {
+    let recorder = Arc::new(RecordingAuditEmitter::default());
+    let app = server(&recorder)?;
+    app.store.upsert_user(user(ADA, &password())?).await?;
+    let (at_home, at_work) = (visited(&app, AT_HOME), visited(&app, AT_WORK));
+    let (home, work) = (Some("203.0.113.7"), Some("198.51.100.9"));
+
+    let held = sign_in(&at_home).await?;
+    let refresh = (
+        cookie_names::USER_REFRESH_TOKEN,
+        held.refresh_token.as_str(),
+    );
+    let (status, _, answer) = sign_out(&at_work, &[refresh], &Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let kept = sign_in(&at_home).await?;
+    for signs_out_all_others in [false, true] {
+        sign_in(&at_home).await?;
+        let other = recorder.session_events().pop().ok_or("no sign-in")?;
+        let (sessions, revoked) = if signs_out_all_others {
+            ("revoke-others".to_string(), json!({ "revokedCount": 1 }))
+        } else {
+            (
+                format!("{}/revoke", other.session_id),
+                json!({ "revoked": true, "isCurrentSession": false }),
+            )
+        };
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/identity/sessions/{sessions}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", kept.access_token),
+            )
+            .body(Body::empty())?;
+        let (status, _, answer) = at_work.send(request).await?;
+        assert_eq!(status, StatusCode::OK, "{sessions}");
+        assert_eq!(serde_json::from_slice::<Value>(&answer)?, revoked);
+    }
+
+    let events = recorder.session_events();
+    let told: Vec<_> = events
+        .iter()
+        .map(|event| (event.action, event.ip_address.as_deref()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (SignIn, home),
+            (SignOut, work),
+            (SignIn, home),
+            (SignIn, home),
+            (SignOut, work),
+            (SignIn, home),
+            (SignOut, work),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_persons_sign_outs_are_in_the_audit_log_with_their_address() -> TwinResult {
+    ou_auth::testing::postgres(the_audit_log_says_from_where_a_person_signed_out()).await
 }
 
 ou_auth::twin_tests!(

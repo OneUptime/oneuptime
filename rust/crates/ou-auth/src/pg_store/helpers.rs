@@ -309,16 +309,17 @@ impl PgIdentityStore {
         row.as_ref().map(user_of).transpose().map_err(failed)
     }
 
-    /// Ends the live sessions `condition` names ([`end_sessions`]) and says so to every server.
-    pub(super) async fn set_revoked(
+    /// Signs out of the live sessions `condition` names ([`end_sessions`]), as asked from the
+    /// address `signed_out_from`, and says so to every server.
+    pub(super) async fn sign_out_of(
         &self,
         condition: &str,
         binds: &[Uuid],
-        reason: &str,
+        signed_out_from: Option<&str>,
     ) -> Result<usize, AuthError> {
-        let ended = end_sessions(&self.pool, condition, binds, reason).await?;
+        let ended = end_sessions(&self.pool, condition, binds, SIGNED_OUT).await?;
         let count = ended.len();
-        self.end_sessions_everywhere(ended).await;
+        self.end_sessions_everywhere(ended, signed_out_from).await;
         Ok(count)
     }
 }

@@ -6,23 +6,31 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
 use aws_lc_rs::signature::RSA_PKCS1_SHA512;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{Duration, Utc};
-use ou_auth::router::{IdentityStore, SamlProviderConfig};
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::router::{build_identity_router, IdentityStore, SamlProviderConfig};
 use ou_auth::saml::{
     cert_pem_to_raw_b64, SamlLogoutMessageKind, SamlServiceProvider, SamlSigningKey,
     SamlSingleLogout, SAML2_ASSERTION_NS, SAML_BEARER_METHOD, SAML_PROTOCOL_NS,
     SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER, SAML_STATUS_SUCCESS,
 };
+use ou_auth::testing::TwinResult;
 use ou_auth::xml_dsig::{
     build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem, canonicalize_xml,
     parse_xml_strict, C14nOptions, DIGEST_SHA512, ENVELOPED_SIGNATURE_URI, EXC_C14N_URI,
     SIG_RSA_SHA512, XMLDSIG_NS,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_db_pg::session_audit::SessionAuditAction;
+use ou_db_pg::RecordingAuditEmitter;
 use sha2::{Digest, Sha512};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tower::ServiceExt as _;
 
 const PROJECT: &str = "3b8e2f41-6c1d-4a7e-9f20-5d4c3b2a1908";
 const TEAM: &str = "4c9f3a52-7d2e-4b8f-8a31-6e5d4c3b2a19";
@@ -673,6 +681,69 @@ async fn messages_signed_over_several_lines_are_taken() -> TestResult {
         assert_eq!(live_sessions(&app, MEMBER).await?, 0);
     }
     Ok(())
+}
+
+/// The audit log says that they signed out from where their browser brought the request, not from
+/// where they had signed in.
+async fn the_audit_log_says_from_where_they_were_signed_out() -> TestResult {
+    let recorder = Arc::new(RecordingAuditEmitter::default());
+    let App { state, store, .. } = saml_app()?;
+    let pool = store.postgres().ok_or("no database")?.pool().clone();
+    let mut state = Arc::into_inner(state).ok_or("the server has started")?;
+    let audited = PgIdentityStore::new(pool, &state.config).with_audit_log(recorder.clone());
+    state.store = Arc::new(audited);
+    let server = build_identity_router(Arc::new(state));
+
+    let idp = Idp::new()?;
+    store.seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    store.seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp));
+    // The next read of the store writes both.
+    store.find_user_by_email(MEMBER).await?;
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let (home, work) = ([203, 0, 113, 7], [198, 51, 100, 9]);
+    for (address, route, name, message) in [
+        (
+            home,
+            "idp-login",
+            "SAMLResponse",
+            idp.response(&sp, MEMBER)?,
+        ),
+        (
+            work,
+            "idp-logout",
+            "SAMLRequest",
+            idp.logout_request(&sp, "_lo_from", MEMBER)?,
+        ),
+    ] {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/identity/{route}/{PROJECT}/{PROVIDER}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form(&[(name, &STANDARD.encode(message))])))?;
+        let browser = ConnectInfo(SocketAddr::from((address, 50_000)));
+        request.extensions_mut().insert(browser);
+        let answer = server.clone().oneshot(request).await?;
+        assert_eq!(answer.status(), StatusCode::FOUND, "{route}");
+    }
+
+    let events = recorder.session_events();
+    let told: Vec<_> = events
+        .iter()
+        .map(|event| (event.action, event.ip_address.as_deref()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (SessionAuditAction::SignIn, Some("203.0.113.7")),
+            (SessionAuditAction::SignOut, Some("198.51.100.9")),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_providers_sign_out_is_in_the_audit_log_with_the_browsers_address() -> TwinResult {
+    ou_auth::testing::postgres(the_audit_log_says_from_where_they_were_signed_out()).await
 }
 
 ou_auth::twin_tests!(

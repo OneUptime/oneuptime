@@ -932,7 +932,7 @@ async fn a_join_is_refused_as_node_refuses_it(world: &World) -> TestResult {
     world
         .sources
         .identities
-        .revoke_session(&person.session_id, Some(&person.user_id))
+        .revoke_session(&person.session_id, Some(&person.user_id), None)
         .await?;
     assert_eq!(world.join(&token, &project, None).await?, required);
     Ok(())
