@@ -14,7 +14,13 @@ pub(super) async fn handle_saml_signing_certificate(
     })?;
     Ok((
         StatusCode::OK,
-        [(http::header::CONTENT_TYPE, "application/x-pem-file")],
+        [
+            (http::header::CONTENT_TYPE, "application/x-pem-file"),
+            (
+                http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"oneuptime-saml-signing.crt\"",
+            ),
+        ],
         key.certificate_pem.clone(),
     )
         .into_response())
@@ -30,7 +36,7 @@ pub(super) fn text_of<'a>(source: &'a Value, key: &str) -> &'a str {
 /// (Node's `API/ProjectSsoSignInConfirmation.ts`). It spends nothing.
 pub(super) async fn handle_project_sso_confirmation_get(
     State(state): State<Arc<IdentityAppState>>,
-    Path((kind, project_id, provider_id)): Path<(String, String, String)>,
+    Path((kind, PathId(project_id), PathId(provider_id))): Path<(String, PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let read = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
@@ -76,7 +82,7 @@ pub(super) async fn handle_project_sso_confirmation_get(
 /// new account's claim - and answers the page it ends on.
 pub(super) async fn handle_project_sso_confirmation_post(
     State(state): State<Arc<IdentityAppState>>,
-    Path((kind, project_id, provider_id)): Path<(String, String, String)>,
+    Path((kind, PathId(project_id), PathId(provider_id))): Path<(String, PathId, PathId)>,
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
@@ -92,12 +98,6 @@ pub(super) async fn handle_project_sso_confirmation_post(
     };
     let page = outcome_page(outcome, &kind, &project_id, &provider_id);
     Ok(confirmation_page::response(&page))
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct SamlAcsForm {
-    #[serde(rename = "SAMLResponse")]
-    saml_response: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,21 +142,73 @@ pub(super) fn assert_saml_provider_startable(
 
 /// What an OIDC provider needs before anyone is sent to it: where its
 /// discovery document is, and its client's ID and secret (`OIDC.ts`,
-/// `GlobalOIDC.ts`, `StatusPageOIDC.ts`).
+/// `GlobalOIDC.ts`, `StatusPageOIDC.ts`, `DashboardOIDC.ts`, `FormOIDC.ts`).
 pub(super) fn assert_oidc_provider_startable(
+    scope: OidcScope,
     provider: &OidcProviderConfig,
 ) -> Result<(), AuthError> {
-    if provider.discovery_url.is_empty() {
-        return Err(AuthError::BadData(
-            "Discovery URL not configured".to_string(),
-        ));
+    let missing = if provider.discovery_url.is_empty() {
+        scope.no_discovery_url_message()
+    } else if provider.client_id.is_empty() || provider.client_secret.is_empty() {
+        scope.no_client_message()
+    } else {
+        return Ok(());
+    };
+    Err(AuthError::BadData(missing.to_string()))
+}
+
+/// Why nobody can sign in through the SAML provider of a dashboard or a form.
+#[derive(Debug, Clone, Copy)]
+enum PrivateSamlProblem {
+    /// The address of the sign-in names no provider.
+    NoneNamed,
+    /// The provider is not there, or is off.
+    GoneOrOff,
+    NoIssuerUrl,
+    NoSignOnUrl,
+    NoCertificate,
+    /// The identity provider sent nothing.
+    NoResponse,
+}
+
+impl PrivateSamlProblem {
+    /// What the visitor of `kind` reads: what is wrong, and whom to ask (`DashboardSSO.ts`,
+    /// `FormSSO.ts`). A status page says it in a project's words (`StatusPageSSO.ts`).
+    fn refusal(self, kind: PrivateResourceKind) -> AuthError {
+        let page = match kind {
+            PrivateResourceKind::StatusPage => "status page",
+            PrivateResourceKind::Dashboard => "dashboard",
+            PrivateResourceKind::Form => "form",
+        };
+        let lacks = |part: &str| {
+            format!("This single sign-on provider has no {part}. Ask the {page}'s team to add it on the {page}'s Single Sign-On page.")
+        };
+        AuthError::BadData(match self {
+            Self::NoneNamed => format!("This sign-in link names no single sign-on provider. Open the {page}'s link and sign in from there."),
+            Self::GoneOrOff => format!("This single sign-on provider is not set up for this {page}, or is turned off. Ask the {page}'s team to check its Single Sign-On settings."),
+            Self::NoIssuerUrl => lacks("Issuer URL"),
+            Self::NoSignOnUrl => lacks("Sign On URL"),
+            Self::NoCertificate => lacks("public certificate"),
+            Self::NoResponse => format!("The identity provider sent no SAML response. Open the {page}'s link and sign in again."),
+        })
     }
-    if provider.client_id.is_empty() || provider.client_secret.is_empty() {
-        return Err(AuthError::BadData(
-            "OIDC client credentials not configured".to_string(),
-        ));
+}
+
+/// The SAML provider `provider_id` of the dashboard or form `resource_id`, which is on, or what its
+/// visitor reads.
+async fn private_saml_provider(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    provider_id: &str,
+) -> Result<SamlProviderConfig, AuthError> {
+    if !is_object_id(provider_id) {
+        return Err(PrivateSamlProblem::NoneNamed.refusal(kind));
     }
-    Ok(())
+    let provider = state.store.find_saml_provider(provider_id).await?;
+    provider
+        .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
+        .ok_or_else(|| PrivateSamlProblem::GoneOrOff.refusal(kind))
 }
 
 pub(super) async fn start_saml_redirect(
@@ -378,7 +430,7 @@ pub(super) fn js_number(value: f64) -> Value {
 pub(super) async fn handle_project_saml_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((project_id, provider_id)): Path<(String, String)>,
+    Path((PathId(project_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -404,7 +456,7 @@ pub(super) async fn handle_project_saml_start(
 /// response read from the body as Express's parsers leave it.
 pub(super) async fn handle_project_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
-    Path((project_id, provider_id)): Path<(String, String)>,
+    Path((PathId(project_id), PathId(provider_id))): Path<(PathId, PathId)>,
     headers: HeaderMap,
     meta: RequestMeta,
     body: bytes::Bytes,
@@ -437,12 +489,7 @@ pub(super) async fn handle_project_saml_acs(
     )
     .await?;
 
-    let saml_sign_in = SamlSessionSignIn::read(
-        "ProjectSSO",
-        &provider_id,
-        verified.name_id.clone(),
-        verified.session_index.clone(),
-    );
+    let saml_sign_in = saml_sign_in_for_sign_out(&provider, "ProjectSSO", &verified);
     let requested_at = verified.in_response_to.as_deref().and_then(|id| {
         read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id, now)
     });
@@ -522,7 +569,7 @@ pub(super) fn global_provider_list<'a>(
 pub(super) async fn handle_global_saml_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path(provider_id): Path<String>,
+    Path(PathId(provider_id)): Path<PathId>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -548,7 +595,7 @@ pub(super) async fn handle_global_saml_start(
 /// back to the app, whatever stops it before anyone is signed in.
 pub(super) async fn handle_global_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
-    Path(provider_id): Path<String>,
+    Path(PathId(provider_id)): Path<PathId>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     meta: RequestMeta,
@@ -636,12 +683,7 @@ async fn sign_in_with_global_saml(
         return send_back_to_app_or(is_mobile, ("invalid_assertion", &said), refusal);
     }
 
-    let saml_sign_in = SamlSessionSignIn::read(
-        "GlobalSSO",
-        provider_id,
-        verified.name_id.clone(),
-        verified.session_index.clone(),
-    );
+    let saml_sign_in = saml_sign_in_for_sign_out(&provider, "GlobalSSO", &verified);
     let requested_at = verified.in_response_to.as_deref().and_then(|id| {
         read_saml_sign_in_again_request_id(&state.config.token_signing_key, provider_id, id, now)
     });
@@ -691,6 +733,21 @@ pub(super) const UNVERIFIED_RESPONSE_FOR_THE_APP: &str =
 /// ...or another provider made it.
 pub(super) const UNEXPECTED_ISSUER_FOR_THE_APP: &str =
     "The response came from an unexpected identity provider. Please contact your administrator.";
+
+/// What a session keeps of the response it was signed in with, for signing out at the provider or
+/// by it: nothing, unless **Sign Out of the Identity Provider Too** is on
+/// (`IdentityProviderSignOut.forSamlSignIn`).
+fn saml_sign_in_for_sign_out(
+    provider: &SamlProviderConfig,
+    provider_type: &str,
+    verified: &crate::saml::VerifiedSamlResponse,
+) -> Option<SamlSessionSignIn> {
+    if !provider.sign_out_of_identity_provider {
+        return None;
+    }
+    let (name_id, session_index) = (verified.name_id.clone(), verified.session_index.clone());
+    SamlSessionSignIn::read(provider_type, &provider.id, name_id, session_index)
+}
 
 /// The SAML response an identity provider posted (`req.body.SAMLResponse`),
 /// or Node's refusal when there is none.
@@ -767,7 +824,7 @@ pub(super) fn refuse_sign_in(
 pub(super) async fn handle_project_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((project_id, provider_id)): Path<(String, String)>,
+    Path((PathId(project_id), PathId(provider_id))): Path<(PathId, PathId)>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let sp = SamlServiceProvider::for_project_sso(
@@ -794,7 +851,7 @@ pub(super) async fn handle_project_saml_slo_get(
 pub(super) async fn handle_project_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((project_id, provider_id)): Path<(String, String)>,
+    Path((PathId(project_id), PathId(provider_id))): Path<(PathId, PathId)>,
     RawQuery(raw_query): RawQuery,
     form: Result<Form<SamlSloForm>, FormRejection>,
 ) -> Response {
@@ -822,7 +879,7 @@ pub(super) async fn handle_project_saml_slo_post(
 pub(super) async fn handle_global_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path(provider_id): Path<String>,
+    Path(PathId(provider_id)): Path<PathId>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let sp = SamlServiceProvider::for_global_sso(
@@ -848,7 +905,7 @@ pub(super) async fn handle_global_saml_slo_get(
 pub(super) async fn handle_global_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path(provider_id): Path<String>,
+    Path(PathId(provider_id)): Path<PathId>,
     RawQuery(raw_query): RawQuery,
     form: Result<Form<SamlSloForm>, FormRejection>,
 ) -> Response {
@@ -1142,7 +1199,7 @@ pub(super) fn found(location: &str) -> Result<Response, AuthError> {
 pub(super) async fn handle_status_page_saml_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((status_page_id, provider_id)): Path<(String, String)>,
+    Path((PathId(status_page_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -1168,7 +1225,7 @@ pub(super) async fn handle_status_page_saml_start(
 pub(super) async fn handle_status_page_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((status_page_id, provider_id)): Path<(String, String)>,
+    Path((PathId(status_page_id), PathId(provider_id))): Path<(PathId, PathId)>,
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
@@ -1203,17 +1260,15 @@ pub(super) async fn handle_status_page_saml_acs(
 pub(super) async fn handle_dashboard_saml_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((dashboard_id, provider_id)): Path<(String, String)>,
+    Path((PathId(dashboard_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    sign_in_resource(&state, PrivateResourceKind::Dashboard, &dashboard_id, &meta).await?;
-    let provider = state
-        .store
-        .find_saml_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Dashboard SSO provider not found.".to_string()))?;
-    assert_saml_provider_startable(&provider, false)?;
+    let kind = PrivateResourceKind::Dashboard;
+    sign_in_resource(&state, kind, &dashboard_id, &meta).await?;
+    let provider = private_saml_provider(&state, kind, &dashboard_id, &provider_id).await?;
+    if provider.sign_on_url.is_empty() {
+        return Err(PrivateSamlProblem::NoSignOnUrl.refusal(kind));
+    }
     let sp = SamlServiceProvider::for_dashboard_sso(
         state.config.protocol,
         &state.config.host,
@@ -1226,8 +1281,9 @@ pub(super) async fn handle_dashboard_saml_start(
 pub(super) async fn handle_dashboard_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((dashboard_id, provider_id)): Path<(String, String)>,
-    Form(form): Form<SamlAcsForm>,
+    Path((PathId(dashboard_id), PathId(provider_id))): Path<(PathId, PathId)>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
     let sp = SamlServiceProvider::for_dashboard_sso(
         state.config.protocol,
@@ -1242,7 +1298,7 @@ pub(super) async fn handle_dashboard_saml_acs(
         &dashboard_id,
         &provider_id,
         &sp,
-        &form.saml_response,
+        &posted_fields(&headers, &body)?,
         &meta,
     )
     .await
@@ -1251,17 +1307,15 @@ pub(super) async fn handle_dashboard_saml_acs(
 pub(super) async fn handle_form_saml_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((form_id, provider_id)): Path<(String, String)>,
+    Path((PathId(form_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    sign_in_resource(&state, PrivateResourceKind::Form, &form_id, &meta).await?;
-    let provider = state
-        .store
-        .find_saml_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Form SSO provider not found.".to_string()))?;
-    assert_saml_provider_startable(&provider, false)?;
+    let kind = PrivateResourceKind::Form;
+    sign_in_resource(&state, kind, &form_id, &meta).await?;
+    let provider = private_saml_provider(&state, kind, &form_id, &provider_id).await?;
+    if provider.sign_on_url.is_empty() {
+        return Err(PrivateSamlProblem::NoSignOnUrl.refusal(kind));
+    }
     let sp = SamlServiceProvider::for_form_sso(
         state.config.protocol,
         &state.config.host,
@@ -1274,8 +1328,9 @@ pub(super) async fn handle_form_saml_start(
 pub(super) async fn handle_form_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((form_id, provider_id)): Path<(String, String)>,
-    Form(form): Form<SamlAcsForm>,
+    Path((PathId(form_id), PathId(provider_id))): Path<(PathId, PathId)>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
     let sp = SamlServiceProvider::for_form_sso(
         state.config.protocol,
@@ -1290,12 +1345,14 @@ pub(super) async fn handle_form_saml_acs(
         &form_id,
         &provider_id,
         &sp,
-        &form.saml_response,
+        &posted_fields(&headers, &body)?,
         &meta,
     )
     .await
 }
 
+/// Where the SAML provider of a dashboard or a form sends its visitor back, `fields` being what it
+/// posted: the response is there, its provider on and complete, and then as for a status page.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn complete_private_saml_acs(
     state: &IdentityAppState,
@@ -1304,15 +1361,25 @@ pub(super) async fn complete_private_saml_acs(
     resource_id: &str,
     provider_id: &str,
     sp: &SamlServiceProvider,
-    saml_response_b64: &str,
+    fields: &Value,
     meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_saml_provider(provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("SSO provider not found.".to_string()))?;
+    let saml_response_b64 = text_of(fields, "SAMLResponse");
+    if saml_response_b64.is_empty() {
+        return Err(PrivateSamlProblem::NoResponse.refusal(res_kind));
+    }
+    let provider = private_saml_provider(state, res_kind, resource_id, provider_id).await?;
+    let parts = [
+        (&provider.issuer_url, PrivateSamlProblem::NoIssuerUrl),
+        (&provider.sign_on_url, PrivateSamlProblem::NoSignOnUrl),
+        (
+            &provider.public_certificate_pem,
+            PrivateSamlProblem::NoCertificate,
+        ),
+    ];
+    if let Some((_, problem)) = parts.into_iter().find(|(part, _)| part.is_empty()) {
+        return Err(problem.refusal(res_kind));
+    }
     let finish = finish_private_saml_acs;
     finish(
         state,

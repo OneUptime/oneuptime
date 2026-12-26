@@ -151,13 +151,43 @@ impl OidcScope {
         }
     }
 
-    /// What a callback answers when its provider is not there, or is off.
+    /// What a dashboard's and a form's visitor reads when the address of the sign-in names no
+    /// provider at all.
+    pub const fn no_provider_named_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::Global | Self::StatusPage => self.provider_not_found_message(),
+            Self::Dashboard => "This sign-in link names no OpenID Connect provider. Open the dashboard's link and sign in from there.",
+            Self::Form => "This sign-in link names no OpenID Connect provider. Open the form's link and sign in from there.",
+        }
+    }
+
+    /// What a start and a callback answer when their provider is not there, or is off.
     pub const fn provider_not_found_message(self) -> &'static str {
         match self {
             Self::Project | Self::StatusPage => "OIDC Config not found",
             Self::Global => "Global OIDC Config not found",
             Self::Dashboard => "This OpenID Connect provider is not set up for this dashboard, or is turned off. Ask the dashboard's team to check its Single Sign-On settings.",
             Self::Form => "This OpenID Connect provider is not set up for this form, or is turned off. Ask the form's team to check its Single Sign-On settings.",
+        }
+    }
+
+    /// What a start answers when its provider has no Discovery URL.
+    pub const fn no_discovery_url_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::Global | Self::StatusPage => "Discovery URL not configured",
+            Self::Dashboard => "This OpenID Connect provider has no Discovery URL. Ask the dashboard's team to add it on the dashboard's Single Sign-On page.",
+            Self::Form => "This OpenID Connect provider has no Discovery URL. Ask the form's team to add it on the form's Single Sign-On page.",
+        }
+    }
+
+    /// What a start answers when its provider lacks its client ID or client secret.
+    pub const fn no_client_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::Global | Self::StatusPage => {
+                "OIDC client credentials not configured"
+            }
+            Self::Dashboard => "This OpenID Connect provider has no client ID or client secret. Ask the dashboard's team to add them on the dashboard's Single Sign-On page.",
+            Self::Form => "This OpenID Connect provider has no client ID or client secret. Ask the form's team to add them on the form's Single Sign-On page.",
         }
     }
 

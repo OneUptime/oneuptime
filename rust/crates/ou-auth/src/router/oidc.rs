@@ -18,9 +18,13 @@ pub(super) async fn start_oidc_redirect(
     // discovery document for it each time (`Issuer.discover`).
     let endpoint = if provider.authorization_endpoint.is_empty() {
         let fetcher = state.oidc_fetcher.as_ref();
-        discover_oidc_provider(fetcher, &provider.discovery_url)
-            .await?
-            .authorization_endpoint
+        let answer = fetch_oidc_discovery(fetcher, &provider.discovery_url)
+            .await
+            .map_err(|error| provider_not_reached(&provider.id, &error))?;
+        let discovery = read_oidc_discovery(&answer)?;
+        // Nobody is sent to a provider that could sign nobody in.
+        usable_id_token_algorithms(&discovery)?;
+        discovery.authorization_endpoint
     } else {
         provider.authorization_endpoint.clone()
     };
@@ -54,6 +58,16 @@ pub(super) async fn start_oidc_redirect(
     )?;
     redirect_with_cookies(&auth_url, &[state_cookie])
 }
+
+/// What somebody who is about to sign in reads when the provider `provider_id` could not be asked
+/// for its discovery document. Why is for the server's administrator, in the log: it may name
+/// addresses of the server's own network.
+fn provider_not_reached(provider_id: &str, error: &AuthError) -> AuthError {
+    tracing::warn!(provider_id, %error, "An OpenID Connect provider could not be reached.");
+    AuthError::ServiceUnavailable(OIDC_PROVIDER_NOT_REACHED_MESSAGE.to_string())
+}
+
+const OIDC_PROVIDER_NOT_REACHED_MESSAGE: &str = "OneUptime could not reach this OpenID Connect provider, so nobody can sign in through it right now. Try again in a few minutes. If it keeps failing, ask your administrator to check the provider's Discovery URL.";
 
 /// The login session an OIDC callback's browser brings - its signed state
 /// cookie, read before anything else is (`OIDC.ts`) - or why there is none.
@@ -228,7 +242,7 @@ pub(super) async fn handle_project_oidc_sp_login(
 pub(super) async fn handle_project_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((project_id, provider_id)): Path<(String, String)>,
+    Path((PathId(project_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -239,7 +253,7 @@ pub(super) async fn handle_project_oidc_start(
     let Some(provider) = provider else {
         return gone_provider(&state, &query, "OIDC Config not found");
     };
-    assert_oidc_provider_startable(&provider)?;
+    assert_oidc_provider_startable(OidcScope::Project, &provider)?;
     let cb = format!(
         "{}/oidc-callback/{project_id}/{provider_id}",
         state.config.identity_address()
@@ -258,7 +272,7 @@ pub(super) async fn handle_project_oidc_start(
 /// `GET /oidc-callback/{projectId}/{projectOidcId}` (`OIDC.ts`).
 pub(super) async fn handle_project_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
-    Path((project_id, provider_id)): Path<(String, String)>,
+    Path((PathId(project_id), PathId(provider_id))): Path<(PathId, PathId)>,
     headers: HeaderMap,
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
@@ -371,7 +385,7 @@ pub(super) async fn handle_global_oidc_sp_login(
 pub(super) async fn handle_global_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path(provider_id): Path<String>,
+    Path(PathId(provider_id)): Path<PathId>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -382,7 +396,7 @@ pub(super) async fn handle_global_oidc_start(
     let Some(provider) = provider else {
         return gone_provider(&state, &query, "Global OIDC Config not found");
     };
-    assert_oidc_provider_startable(&provider)?;
+    assert_oidc_provider_startable(OidcScope::Global, &provider)?;
     let cb = format!(
         "{}/global-oidc-callback/{provider_id}",
         state.config.identity_address()
@@ -403,7 +417,7 @@ pub(super) async fn handle_global_oidc_start(
 /// anyone is signed in.
 pub(super) async fn handle_global_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
-    Path(provider_id): Path<String>,
+    Path(PathId(provider_id)): Path<PathId>,
     headers: HeaderMap,
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
@@ -547,36 +561,24 @@ pub(super) async fn sign_in_with_global_oidc(
 pub(super) async fn handle_status_page_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((status_page_id, provider_id)): Path<(String, String)>,
+    Path((PathId(status_page_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_oidc_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::BadData("OIDC Config not found".to_string()))?;
-    assert_oidc_provider_startable(&provider)?;
+    let scope = OidcScope::StatusPage;
+    let provider = private_oidc_provider(&state, scope, &status_page_id, &provider_id).await?;
+    assert_oidc_provider_startable(scope, &provider)?;
     let cb = format!(
         "{}/status-page-oidc-callback/{status_page_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(
-        &state,
-        OidcScope::StatusPage,
-        &provider,
-        &cb,
-        &query,
-        meta.cookie_protocol,
-    )
-    .await
+    start_oidc_redirect(&state, scope, &provider, &cb, &query, meta.cookie_protocol).await
 }
 
 /// `GET /status-page-oidc-callback/{statusPageId}/{statusPageOidcId}`
 /// (`StatusPageOIDC.ts`).
 pub(super) async fn handle_status_page_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
-    Path((status_page_id, provider_id)): Path<(String, String)>,
+    Path((PathId(status_page_id), PathId(provider_id))): Path<(PathId, PathId)>,
     headers: HeaderMap,
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
@@ -600,6 +602,24 @@ pub(super) async fn handle_status_page_oidc_callback(
     ))
 }
 
+/// The OpenID Connect provider `provider_id` of the status page, dashboard or form `resource_id`,
+/// which is on, or what its visitor reads.
+async fn private_oidc_provider(
+    state: &IdentityAppState,
+    scope: OidcScope,
+    resource_id: &str,
+    provider_id: &str,
+) -> Result<OidcProviderConfig, AuthError> {
+    let refuse = |message: &str| AuthError::BadData(message.to_string());
+    if !is_object_id(provider_id) {
+        return Err(refuse(scope.no_provider_named_message()));
+    }
+    let provider = state.store.find_oidc_provider(provider_id).await?;
+    provider
+        .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
+        .ok_or_else(|| refuse(scope.provider_not_found_message()))
+}
+
 /// The rest of a status page's, dashboard's or form's OIDC callback, its
 /// login session read: the provider of `resource_id` found, the code
 /// exchanged, and the person signed in to the resource.
@@ -614,12 +634,7 @@ pub(super) async fn sign_in_with_private_oidc(
     stored: &OidcStateCookiePayload,
     meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_oidc_provider(provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
-        .ok_or_else(|| AuthError::BadData(scope.provider_not_found_message().to_string()))?;
+    let provider = private_oidc_provider(state, scope, resource_id, provider_id).await?;
     let outcome = exchange_oidc_code(state, scope, &provider, redirect_uri, query, stored).await?;
     if matches!(
         kind,
@@ -644,37 +659,25 @@ pub(super) async fn sign_in_with_private_oidc(
 pub(super) async fn handle_dashboard_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((dashboard_id, provider_id)): Path<(String, String)>,
+    Path((PathId(dashboard_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     sign_in_resource(&state, PrivateResourceKind::Dashboard, &dashboard_id, &meta).await?;
-    let provider = state
-        .store
-        .find_oidc_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Dashboard OIDC provider not found.".to_string()))?;
-    assert_oidc_provider_startable(&provider)?;
+    let scope = OidcScope::Dashboard;
+    let provider = private_oidc_provider(&state, scope, &dashboard_id, &provider_id).await?;
+    assert_oidc_provider_startable(scope, &provider)?;
     let cb = format!(
         "{}/dashboard-oidc-callback/{dashboard_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(
-        &state,
-        OidcScope::Dashboard,
-        &provider,
-        &cb,
-        &query,
-        meta.cookie_protocol,
-    )
-    .await
+    start_oidc_redirect(&state, scope, &provider, &cb, &query, meta.cookie_protocol).await
 }
 
 /// `GET /dashboard-oidc-callback/{dashboardId}/{dashboardOidcId}`
 /// (`DashboardOIDC.ts`).
 pub(super) async fn handle_dashboard_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
-    Path((dashboard_id, provider_id)): Path<(String, String)>,
+    Path((PathId(dashboard_id), PathId(provider_id))): Path<(PathId, PathId)>,
     headers: HeaderMap,
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
@@ -701,36 +704,24 @@ pub(super) async fn handle_dashboard_oidc_callback(
 pub(super) async fn handle_form_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     meta: RequestMeta,
-    Path((form_id, provider_id)): Path<(String, String)>,
+    Path((PathId(form_id), PathId(provider_id))): Path<(PathId, PathId)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     sign_in_resource(&state, PrivateResourceKind::Form, &form_id, &meta).await?;
-    let provider = state
-        .store
-        .find_oidc_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Form OIDC provider not found.".to_string()))?;
-    assert_oidc_provider_startable(&provider)?;
+    let scope = OidcScope::Form;
+    let provider = private_oidc_provider(&state, scope, &form_id, &provider_id).await?;
+    assert_oidc_provider_startable(scope, &provider)?;
     let cb = format!(
         "{}/form-oidc-callback/{form_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(
-        &state,
-        OidcScope::Form,
-        &provider,
-        &cb,
-        &query,
-        meta.cookie_protocol,
-    )
-    .await
+    start_oidc_redirect(&state, scope, &provider, &cb, &query, meta.cookie_protocol).await
 }
 
 /// `GET /form-oidc-callback/{formId}/{formOidcId}` (`FormOIDC.ts`).
 pub(super) async fn handle_form_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
-    Path((form_id, provider_id)): Path<(String, String)>,
+    Path((PathId(form_id), PathId(provider_id))): Path<(PathId, PathId)>,
     headers: HeaderMap,
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
@@ -764,7 +755,8 @@ pub(super) const PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE: &str = "Your identity pr
 pub(super) const PROJECT_SSO_SIGN_IN_REFUSED_MESSAGE: &str =
     "Sign in to OneUptime another way, or ask your OneUptime administrator for help.";
 pub(super) const SSO_NO_TEAMS_TITLE: &str = "No teams added.";
-pub(super) const SSO_NO_TEAMS_MESSAGE: &str = "No teams have been added to this SSO config. Please contact your admin and have default teams added.";
+const SSO_NO_TEAMS_MESSAGE: &str = "No teams have been added to this SSO config. Please contact your admin and have default teams added.";
+const OIDC_NO_TEAMS_MESSAGE: &str = "No teams have been added to this OIDC config. Please contact your admin and have default teams added.";
 pub(super) const SSO_NO_TEAMS_ERROR: &str = "sso_no_default_teams";
 pub(super) const SSO_NO_ROOM_TITLE: &str = "No room in this project.";
 pub(super) const SSO_NO_ROOM_MESSAGE: &str = "This project's plan has no room for another person, so you were not added to it. Ask an admin of the project to free a seat or change its plan, then sign in again.";
@@ -774,6 +766,15 @@ pub(super) const DEFAULT_NO_PROJECT_MESSAGE: &str = "You are not a member of any
 pub(super) const GLOBAL_SSO_NO_PROJECT_ACCESS_MESSAGE: &str = "This SSO provider does not grant access to any project you are a member of. Please contact your administrator.";
 pub(super) const ACCOUNT_BLOCKED_MESSAGE: &str =
     "Your account has been blocked. Please contact your administrator.";
+
+/// What somebody reads whom a project's provider would add to teams, when it has none: `kind` is
+/// "saml" or "oidc".
+fn no_teams_message(kind: &str) -> &'static str {
+    match kind {
+        "oidc" => OIDC_NO_TEAMS_MESSAGE,
+        _ => SSO_NO_TEAMS_MESSAGE,
+    }
+}
 
 pub(super) fn is_mobile_sso_callback(
     provider_id: &str,
@@ -1113,7 +1114,7 @@ pub(super) async fn complete_project_sso_login(
         ProjectSsoGateOutcome::NoTeams => {
             return Ok(sso_message_response(
                 SSO_NO_TEAMS_TITLE,
-                SSO_NO_TEAMS_MESSAGE,
+                no_teams_message(kind),
                 SSO_NO_TEAMS_ERROR,
                 is_mobile,
             ));
@@ -1175,7 +1176,7 @@ pub(super) async fn complete_project_sso_login(
             SsoTeamMembershipOutcome::NoTeams => {
                 return Ok(sso_message_response(
                     SSO_NO_TEAMS_TITLE,
-                    SSO_NO_TEAMS_MESSAGE,
+                    no_teams_message(kind),
                     SSO_NO_TEAMS_ERROR,
                     is_mobile,
                 ));

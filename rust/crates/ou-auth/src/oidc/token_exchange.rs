@@ -75,6 +75,22 @@ pub fn resolve_allowed_id_token_algorithms(advertised: Option<&[String]>) -> Vec
     allowed
 }
 
+/// The algorithms `discovery`'s provider may sign its ID tokens with, or why nobody can sign in
+/// through it: those it names are none that OneUptime takes.
+pub(crate) fn usable_id_token_algorithms(
+    discovery: &OidcDiscoveryDocument,
+) -> Result<Vec<String>, AuthError> {
+    let advertised = discovery.id_token_signing_alg_values_supported.as_deref();
+    let allowed = resolve_allowed_id_token_algorithms(advertised);
+    if allowed.is_empty() {
+        return Err(AuthError::BadData(
+            "OIDC provider does not advertise any supported asymmetric ID token signing algorithm."
+                .to_string(),
+        ));
+    }
+    Ok(allowed)
+}
+
 /// HTTP response returned by `OidcHttpFetcher`.
 #[derive(Debug, Clone)]
 pub struct OidcHttpResponse {
@@ -308,6 +324,15 @@ fn verify_id_token_and_alg(
         )));
     }
 
+    // Its `crit` lists what a reader has to understand of the header to take the token at all
+    // (RFC 7515 §4.1.11), and nothing that may stand there is understood here.
+    if header.contains_key("crit") {
+        return Err(AuthError::BadData(
+            "The ID token's header names a critical extension that OneUptime does not know."
+                .to_string(),
+        ));
+    }
+
     let kid = header.get("kid").and_then(Value::as_str);
     let signature_bytes = URL_SAFE_NO_PAD
         .decode(sig_b64)
@@ -318,7 +343,9 @@ fn verify_id_token_and_alg(
         .keys
         .iter()
         .filter(|k| {
+            // A key that names its algorithm is for that one alone (RFC 7517 §4.4).
             k.key_use.as_deref().is_none_or(|u| u == "sig")
+                && k.alg.as_deref().is_none_or(|own| own == alg)
                 && kid.is_none_or(|wanted| k.kid.as_deref() == Some(wanted))
         })
         .collect();
@@ -676,23 +703,30 @@ fn should_use_client_secret_post(advertised: Option<&[String]>) -> bool {
         && methods.iter().any(|m| m == "client_secret_post")
 }
 
-/// The provider's discovery document, fetched from its `discoveryURL` as
-/// openid-client's `Issuer.discover` does (SSRF-guarded by `fetcher`).
-pub async fn discover_oidc_provider(
+/// What a provider answers when it is asked for its discovery document, at its `discoveryURL` as
+/// openid-client's `Issuer.discover` asks (SSRF-guarded by `fetcher`). An error says why it could
+/// not be asked, for the log: it may name addresses of the server's own network.
+pub(crate) async fn fetch_oidc_discovery(
     fetcher: &dyn OidcHttpFetcher,
     discovery_url: &str,
-) -> Result<OidcDiscoveryDocument, AuthError> {
+) -> Result<OidcHttpResponse, AuthError> {
     let resolved_url = normalize_oidc_discovery_url(discovery_url);
-    let disc_resp = fetcher
+    fetcher
         .fetch(Method::GET, &resolved_url, HeaderMap::new(), None)
-        .await?;
-    if !(200..300).contains(&disc_resp.status) {
+        .await
+}
+
+/// The discovery document a provider answered with.
+pub(crate) fn read_oidc_discovery(
+    answer: &OidcHttpResponse,
+) -> Result<OidcDiscoveryDocument, AuthError> {
+    if !(200..300).contains(&answer.status) {
         return Err(AuthError::BadData(format!(
             "OIDC discovery failed with HTTP {}.",
-            disc_resp.status
+            answer.status
         )));
     }
-    serde_json::from_slice(&disc_resp.body)
+    serde_json::from_slice(&answer.body)
         .map_err(|_| AuthError::BadData("Invalid OIDC discovery JSON document.".to_string()))
 }
 
@@ -743,17 +777,9 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
     now: Option<DateTime<Utc>>,
 ) -> Result<OidcCallbackOutcome, AuthError> {
     // 1. Discovery (SSRF-guarded)
-    let discovery = discover_oidc_provider(fetcher, discovery_url).await?;
+    let discovery = read_oidc_discovery(&fetch_oidc_discovery(fetcher, discovery_url).await?)?;
 
-    let allowed_algs = resolve_allowed_id_token_algorithms(
-        discovery.id_token_signing_alg_values_supported.as_deref(),
-    );
-    if allowed_algs.is_empty() {
-        return Err(AuthError::BadData(
-            "OIDC provider advertises no allowed asymmetric ID token signing algorithms."
-                .to_string(),
-        ));
-    }
+    let allowed_algs = usable_id_token_algorithms(&discovery)?;
 
     // 2. Token endpoint exchange (SSRF-guarded): HTTP Basic (`client_secret_basic`) by default,
     // or form body (`client_secret_post`) when discovery omits `client_secret_basic` (#14488 #7).
