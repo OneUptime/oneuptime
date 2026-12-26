@@ -216,6 +216,8 @@ Ogni report contiene il nome host del server e:
 
 I valori che il sistema operativo non fornisce vengono omessi, e un criterio su un valore che il report non contiene non è soddisfatto: un valore mancante non vale 0. La scheda **Metriche** del monitor mostra i grafici di disponibilità, CPU, memoria, utilizzo e I/O dei dischi, medie di carico, swap, traffico ed errori di rete, connessioni, uptime e numero di processi.
 
+Su macOS i volumi di un disco condividono il suo spazio libero, quindi l'utilizzo di ciascuno, come `/`, è quello dell'intero disco. Lì `df` conta come usati solo i file di quel singolo volume.
+
 ## Criteri di monitoraggio
 
 I criteri decidono quando il monitor è online, degradato od offline, e quando apre un avviso o un incidente. Ogni filtro di un criterio ha un **Tipo di filtro**, una **Condizione del filtro** e, per la maggior parte dei tipi, un valore.

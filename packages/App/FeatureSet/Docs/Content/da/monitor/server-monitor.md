@@ -216,6 +216,8 @@ Hver rapport indeholder serverens værtsnavn og:
 
 Værdier, som styresystemet ikke leverer, udelades, og et kriterium for en værdi, rapporten ikke har, er ikke opfyldt: en manglende værdi er ikke 0. Monitorens fane **Metrikker** viser diagrammer over tilgængelighed, CPU, hukommelse, diskforbrug og disk-I/O, belastningsgennemsnit, swap, netværkstrafik og -fejl, forbindelser, oppetid og antal processer.
 
+På macOS deler en disks volumener dens ledige plads, så forbruget for hvert af dem, f.eks. `/`, er hele diskens. `df` tæller dér kun filerne på det ene volumen som brugt.
+
 ## Overvågningskriterier
 
 Kriterier afgør, hvornår monitoren er online, forringet eller offline, og hvornår den åbner en advarsel eller en hændelse. Hvert filter i et kriterium har en **Filtertype**, en **Filterbetingelse** og for de fleste typer en værdi.

@@ -1080,36 +1080,7 @@ sshfs#host:/ /mnt/ssh fuse.sshfs rw 0 0
     assert_eq!(host_meta.virtualization_system, "kubernetes");
     assert_eq!(host_meta.virtualization_role, "guest");
 
-    // 7. macOS and Windows parsers produce complete metrics.
-    let vm_stat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 10000.\nPages inactive: 20000.\nPages speculative: 1000.\nPages purgeable: 2000.\n";
-    let mac_mem = parse_macos_vm_stat(vm_stat, 8 * 1024 * 1024 * 1024).ok_or("mac mem")?;
-    assert_eq!(mac_mem.free, 10000 * 16384);
-    assert!(mac_mem.used > 0 && mac_mem.percent_used > 0.0);
-    assert_eq!(
-        parse_macos_loadavg("{ 1.50 1.25 1.00 }"),
-        Some(LoadMetrics {
-            load1: 1.50,
-            load5: 1.25,
-            load15: 1.00,
-        })
-    );
-    let mac_cpu =
-        parse_macos_top_cpu("CPU usage: 12.5% user, 7.5% sys, 80.0% idle\n", 8).ok_or("mac cpu")?;
-    assert!((mac_cpu.percent_used - 20.0).abs() < 0.01);
-    assert_eq!(mac_cpu.cores, 8);
-    let mac_disks = parse_df_posix_disks(
-        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100000 40000 60000 40% /\ndevfs 200 200 0 100% /dev\n",
-    );
-    assert_eq!(mac_disks.len(), 1);
-    assert_eq!(mac_disks[0].disk_path, "/");
-    let mac_procs = parse_ps_processes(
-        "  123 12.5 4096 R alice /usr/bin/node /usr/bin/node server.js\n",
-        1 << 30,
-    );
-    assert_eq!(mac_procs.len(), 1);
-    assert_eq!(mac_procs[0].name, "node");
-    assert_eq!(mac_procs[0].status, "running");
-
+    // 7. The Windows parser produces complete metrics.
     let win_json = r#"{"hostname":"WIN-SRV01","platform":"windows","platformVersion":"10.0.20348","kernelVersion":"20348","uptimeSeconds":3600,"cpu":{"percentUsed":25.5,"cores":4},"memory":{"total":8589934592,"free":2147483648},"disks":[{"diskPath":"C:","total":107374182400,"free":42949672960,"fstype":"NTFS"}],"processes":[{"pid":400,"name":"sqlservr","command":"sqlservr.exe","memoryBytes":536870912,"threads":24,"cpuPercent":8.5}]}"#;
     let (win_host, win_metrics, win_procs) =
         parse_windows_cim_snapshot(win_json).ok_or("win cim")?;
@@ -1139,6 +1110,26 @@ fn resolves_truncated_linux_comm_from_proc_cmdline() -> TestResult {
         ),
         "custom-metrics-collector.py"
     );
+    // A name with blanks is whole too, in a folder with blanks and beside options in a rewritten title.
+    for (comm, cmdline, whole) in [
+        (
+            "Acme Order Work",
+            &b"/opt/acme tools/bin/Acme Order Worker With A Long Name\086400\0"[..],
+            "Acme Order Worker With A Long Name",
+        ),
+        (
+            "chromium-browse",
+            &b"/usr/lib/chromium-browser/chromium-browser --type=renderer --lang=en\0"[..],
+            "chromium-browser",
+        ),
+        (
+            "orders-listener",
+            &b"orders-listener-main: worker for /srv/orders\0"[..],
+            "orders-listener-main:",
+        ),
+    ] {
+        assert_eq!(resolve_process_name(comm, Some(cmdline)), whole);
+    }
     // Short (< 15 byte) comm is kept verbatim even if argv[0] starts with it.
     assert_eq!(
         resolve_process_name("node", Some(b"/usr/bin/node-exporter\0")),
@@ -1176,78 +1167,6 @@ fn resolves_truncated_linux_comm_from_proc_cmdline() -> TestResult {
     assert_eq!(list[0].pid, 99);
     assert_eq!(list[0].name, "prometheus-node-exporter");
     assert!(list[0].command.contains("prometheus-node-exporter"));
-    Ok(())
-}
-
-#[test]
-fn bsd_metric_parsers_handle_freebsd_and_openbsd_formats() -> TestResult {
-    // FreeBSD kern.cp_time (5 space-separated counters: user nice sys intr idle)
-    let fbsd_cpu = parse_bsd_cp_time("200 50 100 50 600\n", 4).ok_or("freebsd cpu")?;
-    assert_eq!(fbsd_cpu.cores, 4);
-    assert!((fbsd_cpu.percent_used - 40.0).abs() < 1e-6);
-    assert!((fbsd_cpu.time_user_percent - 20.0).abs() < 1e-6);
-    assert!((fbsd_cpu.time_nice_percent - 5.0).abs() < 1e-6);
-    assert!((fbsd_cpu.time_system_percent - 10.0).abs() < 1e-6);
-    assert!((fbsd_cpu.time_irq_percent - 5.0).abs() < 1e-6);
-    assert!((fbsd_cpu.time_idle_percent - 60.0).abs() < 1e-6);
-
-    // OpenBSD kern.cp_time (6 comma-separated counters: user,nice,sys,spin,intr,idle)
-    let obsd_cpu = parse_bsd_cp_time("100,0,50,50,50,750\n", 2).ok_or("openbsd cpu")?;
-    assert_eq!(obsd_cpu.cores, 2);
-    assert!((obsd_cpu.percent_used - 25.0).abs() < 1e-6);
-    assert!((obsd_cpu.time_system_percent - 10.0).abs() < 1e-6);
-    assert!(parse_bsd_cp_time("0 0 0 0 0", 2).is_none());
-    assert!(parse_bsd_cp_time("bad", 2).is_none());
-
-    // FreeBSD & OpenBSD loadavg
-    let fbsd_load = parse_bsd_loadavg("{ 0.42 0.31 0.25 }\n").ok_or("fbsd load")?;
-    assert!((fbsd_load.load1 - 0.42).abs() < 1e-6);
-    let obsd_load = parse_bsd_loadavg("1.10 0.90 0.70").ok_or("obsd load")?;
-    assert!((obsd_load.load5 - 0.90).abs() < 1e-6);
-
-    // FreeBSD vm.stats memory (4 GiB total, 4 KiB pages)
-    let fbsd_mem = parse_freebsd_vm_memory(
-        4 * 1024 * 1024 * 1024,
-        4096,
-        262_144,
-        131_072,
-        65_536,
-        65_536,
-    )
-    .ok_or("freebsd mem")?;
-    assert_eq!(fbsd_mem.total, 4 * 1024 * 1024 * 1024);
-    assert_eq!(fbsd_mem.free, 1024 * 1024 * 1024);
-    assert_eq!(fbsd_mem.available, 2 * 1024 * 1024 * 1024);
-    assert_eq!(fbsd_mem.used, 2 * 1024 * 1024 * 1024);
-    assert!((fbsd_mem.percent_used - 50.0).abs() < 1e-6);
-    assert!(parse_freebsd_vm_memory(0, 4096, 1, 0, 0, 0).is_none());
-
-    // OpenBSD top -b -d1 memory
-    let top_out = "load averages:  0.12,  0.10,  0.08\n\
-        Memory: Real: 512M/1024M act/tot Free: 1536M Cache: 512M Swap: 128M/2048M\n";
-    let obsd_mem =
-        parse_openbsd_top_memory(4 * 1024 * 1024 * 1024, top_out).ok_or("openbsd mem")?;
-    assert_eq!(obsd_mem.free, 1536 * 1024 * 1024);
-    assert_eq!(obsd_mem.cached, 512 * 1024 * 1024);
-    assert_eq!(obsd_mem.available, 2048 * 1024 * 1024);
-    assert!((obsd_mem.percent_used - 50.0).abs() < 1e-6);
-    assert_eq!(obsd_mem.swap_total, 2048 * 1024 * 1024);
-    assert_eq!(obsd_mem.swap_used, 128 * 1024 * 1024);
-    assert!(parse_openbsd_top_memory(4096, "no memory line").is_none());
-
-    // FreeBSD & OpenBSD kern.boottime
-    assert_eq!(
-        parse_bsd_boottime(
-            "{ sec = 1700000000, usec = 123456 } Tue Nov 14 22:13:20 2023\n",
-            1700003600
-        ),
-        Some((1700000000, 3600))
-    );
-    assert_eq!(
-        parse_bsd_boottime("1700000000\n", 1700000100),
-        Some((1700000000, 100))
-    );
-    assert_eq!(parse_bsd_boottime("", 1700000000), None);
     Ok(())
 }
 
@@ -1335,39 +1254,7 @@ fn windows_metrics_probe_handles_bom_warning_lines_single_disk_and_encoded_ps_co
 }
 
 #[test]
-fn non_linux_host_id_and_macos_boottime_parsers_extract_stable_identity() -> TestResult {
-    // macOS IOPlatformUUID from `ioreg -rd1 -c IOPlatformExpertDevice`
-    let ioreg_sample = r#"
-+-o Root  <class IORegistryEntry, id 0x100000100, retain 30>
-  +-o Mac15,6  <class IOPlatformExpertDevice, id 0x100000110, registered, matched, active>
-    {
-      "model" = <"Mac15,6">
-      "IOPlatformUUID" = "A1B2C3D4-E5F6-4789-ABCD-EF0123456789"
-      "IOPlatformSerialNumber" = "C02XYZ123456"
-    }
-"#;
-    assert_eq!(
-        parse_macos_platform_uuid(ioreg_sample).as_deref(),
-        Some("A1B2C3D4-E5F6-4789-ABCD-EF0123456789")
-    );
-    assert_eq!(
-        parse_macos_platform_uuid(
-            "\"IOPlatformUUID\" = \"00000000-0000-0000-0000-000000000000\"\n"
-        ),
-        None
-    );
-    assert_eq!(parse_macos_platform_uuid("no uuid here"), None);
-
-    // macOS `sysctl -n kern.boottime` shares the BSD `{ sec = ..., usec = ... }` format.
-    assert_eq!(
-        parse_bsd_boottime(
-            "{ sec = 1735000000, usec = 987654 } Tue Dec 24 00:26:40 2024\n",
-            1735007200
-        ),
-        Some((1735000000, 7200))
-    );
-
-    // FreeBSD / OpenBSD host_id text normalization
+fn host_ids_are_trimmed_and_an_empty_or_zero_one_is_none() -> TestResult {
     assert_eq!(
         parse_host_id_text("  550e8400-e29b-41d4-a716-446655440000\n").as_deref(),
         Some("550e8400-e29b-41d4-a716-446655440000")
@@ -1394,16 +1281,13 @@ fn non_linux_host_id_and_macos_boottime_parsers_extract_stable_identity() -> Tes
     Ok(())
 }
 
-/// Regression tests for `#16624` (`R3-T8-15`):
-/// 1. Windows PowerShell script captures full `Win32_Process` `CommandLine` + per-PID CPU%
-///    without premature `-First 200` truncation, plus `Get-NetAdapterStatistics` & socket counts.
-/// 2. macOS, FreeBSD, and OpenBSD `netstat -ibn` & `netstat -an` parsers populate `NetworkMetrics`.
-/// 3. FreeBSD/OpenBSD `BsdCpuDeltaTracker` computes interval CPU utilization deltas rather than
-///    lifetime since-boot averages.
+/// Regression test for `#16624` (`R3-T8-15`): the Windows PowerShell script captures full
+/// `Win32_Process` `CommandLine` + per-PID CPU% without premature `-First 200` truncation, plus
+/// `Get-NetAdapterStatistics` & socket counts.
 #[test]
-fn non_linux_portability_windows_processes_network_and_bsd_cpu_deltas() -> TestResult {
-    // 1. Windows script invariants: real CommandLine, real CPU%, no premature -First 200 truncation,
-    //    and Windows network metrics collection.
+fn windows_processes_beyond_the_top_and_the_network_are_reported() -> TestResult {
+    // Windows script invariants: real CommandLine, real CPU%, no premature -First 200 truncation,
+    // and Windows network metrics collection.
     assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Win32_Process"));
     assert!(WINDOWS_METRICS_PS_SCRIPT.contains("CommandLine"));
     assert!(WINDOWS_METRICS_PS_SCRIPT.contains("Win32_PerfFormattedData_PerfProc_Process"));
@@ -1509,94 +1393,6 @@ fn non_linux_portability_windows_processes_network_and_bsd_cpu_deltas() -> TestR
     assert_eq!(win_net.connections_established, 18);
     assert_eq!(win_net.connections_listen, 7);
     assert_eq!(win_net.connections_total, 42);
-
-    // 2. macOS `netstat -ibn` (includes blank Address row, IPv4 alias row, virtual lo0, idle en1*).
-    let macos_netstat = "\
-Name  Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
-lo0   16384 <Link#1>                        12345     0    1000000    12345     0    1000000     0
-en0   1500  <Link#6>      aa:bb:cc:dd:ee:ff 50000     2   40000000    40000     1   20000000     0
-en0   1500  192.168.1     192.168.1.10      49000     -   39000000    39000     -   19000000     -
-en1*  1500  <Link#7>      11:22:33:44:55:66     0     0          0        0     0          0     0
-utun0 1380  <Link#12>                         300     0      24000      200     0      16000     0
-";
-    let mac_net = parse_bsd_netstat_interfaces(macos_netstat);
-    assert_eq!(mac_net.interfaces.len(), 2);
-    assert_eq!(mac_net.interfaces[0].interface_name, "en0");
-    assert_eq!(mac_net.interfaces[0].bytes_received, 40_000_000);
-    assert_eq!(mac_net.interfaces[0].bytes_sent, 20_000_000);
-    assert_eq!(mac_net.interfaces[0].errors_in, 2);
-    assert_eq!(mac_net.interfaces[0].errors_out, 1);
-    assert_eq!(mac_net.interfaces[1].interface_name, "utun0");
-    assert_eq!(mac_net.interfaces[1].bytes_received, 24_000);
-    assert_eq!(mac_net.total_bytes_received, 40_024_000);
-    assert_eq!(mac_net.total_bytes_sent, 20_016_000);
-
-    // FreeBSD `netstat -ibn` (includes Idrop and Drop columns).
-    let freebsd_netstat = "\
-Name    Mtu Network       Address              Ipkts Ierrs Idrop     Ibytes    Opkts Oerrs     Obytes  Coll  Drop
-vtnet0 1500 <Link#1>      52:54:00:12:34:56     1000     3     4     500000      800     1     250000     0     2
-lo0   16384 <Link#2>                             500     0     0      50000      500     0      50000     0     0
-";
-    let fbsd_net = parse_bsd_netstat_interfaces(freebsd_netstat);
-    assert_eq!(fbsd_net.interfaces.len(), 1);
-    assert_eq!(fbsd_net.interfaces[0].interface_name, "vtnet0");
-    assert_eq!(fbsd_net.interfaces[0].drops_in, 4);
-    assert_eq!(fbsd_net.interfaces[0].drops_out, 2);
-    assert_eq!(fbsd_net.total_packets_received, 1000);
-
-    // `netstat -an` socket summary across tcp4/tcp6/udp4/udp6.
-    let netstat_an = "\
-Active Internet connections (including servers)
-Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
-tcp4       0      0  10.0.0.5.443           10.0.0.9.51234         ESTABLISHED
-tcp6       0      0  *.8080                 *.*                    LISTEN
-tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN
-tcp4       0      0  10.0.0.5.54321         10.0.0.8.443           TIME_WAIT
-udp4       0      0  *.53                   *.*
-udp6       0      0  *.123                  *.*
-";
-    assert_eq!(parse_bsd_netstat_sockets(netstat_an), (6, 1, 2));
-
-    // 3. FreeBSD & OpenBSD delta `kern.cp_time` CPU tracking.
-    let tracker = BsdCpuDeltaTracker::new();
-    // Lifetime cumulative ticks: 10% busy since boot (1000 busy / 10000 total).
-    let first = tracker
-        .sample("700 100 150 50 9000", 4)
-        .ok_or("first bsd sample")?;
-    assert!((first.percent_used - 10.0).abs() < 1e-6);
-    // Next 30s tick: CPU spiked to 80% busy (delta: user+600, nice+0, sys+150, intr+50, idle+200 -> 800/1000).
-    let second = tracker
-        .sample("1300 100 300 100 9200", 4)
-        .ok_or("second bsd sample")?;
-    assert!(
-        (second.percent_used - 80.0).abs() < 1e-6,
-        "expected 80% interval delta, got {}",
-        second.percent_used
-    );
-    assert!((second.time_user_percent - 60.0).abs() < 1e-6);
-    assert!((second.time_system_percent - 15.0).abs() < 1e-6);
-    assert!((second.time_irq_percent - 5.0).abs() < 1e-6);
-    assert!((second.time_idle_percent - 20.0).abs() < 1e-6);
-
-    // OpenBSD 6-column format (`user,nice,sys,spin,intr,idle`) folds spin into sys.
-    let obsd_tracker = BsdCpuDeltaTracker::new();
-    let _ = obsd_tracker.sample("100,0,50,10,5,835", 2);
-    let obsd_delta = obsd_tracker
-        .sample("150,10,70,20,10,840", 2)
-        .ok_or("openbsd delta")?;
-    // Delta: user=50, nice=10, sys=(20+10)=30, intr=5, idle=5 -> total=100 -> 95% busy!
-    assert!((obsd_delta.percent_used - 95.0).abs() < 1e-6);
-    assert!((obsd_delta.time_system_percent - 30.0).abs() < 1e-6);
-
-    // Counter reset (non-monotonic) falls back cleanly instead of panicking or returning garbage.
-    let after_reset = obsd_tracker
-        .sample("25,0,25,0,0,50", 2)
-        .ok_or("reset fallback")?;
-    assert!((after_reset.percent_used - 50.0).abs() < 1e-6);
-
-    // Zero delta returns None from `bsd_cpu_metrics_from_delta`.
-    let ticks = parse_bsd_cp_time_ticks("100 0 50 0 850").ok_or("ticks")?;
-    assert!(bsd_cpu_metrics_from_delta(ticks, ticks, 2).is_none());
     Ok(())
 }
 

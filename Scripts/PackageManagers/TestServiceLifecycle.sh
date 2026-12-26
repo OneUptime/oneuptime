@@ -12,6 +12,8 @@
 #   - `start` runs it, `status` says "Service is running", and the agent
 #     sends reports its readers filled in (host name, CPU cores, memory,
 #     disks) after verifying its secret key;
+#   - the report describes a program this test starts, whose name and folder
+#     have blanks, and the disk of `/` as the system does; it is printed;
 #   - `logs` shows the agent's own log lines, and the commands' results;
 #   - `stop` stops it, and it stays stopped (launchd restarts a job that is
 #     only `launchctl stop`ped);
@@ -57,10 +59,41 @@ mkdir -p "$LOG_DIRECTORY"
 mkdir -p "$(dirname "$PROGRAM")"
 install -m 0755 "$AGENT_BINARY" "$PROGRAM"
 
-python3 "$SCRIPT_DIR/StandInOneUptime.py" serve --port "$PORT" --requests "$REQUESTS" &
+# A program with three threads that runs as another user and waits.
+WATCHED_NAME="Acme Order Export Worker"
+WATCHED_PROGRAM="$LOG_DIRECTORY/Acme Tools/$WATCHED_NAME"
+mkdir -p "$(dirname "$WATCHED_PROGRAM")"
+cc -pthread -o "$WATCHED_PROGRAM" -x c - <<'EOF_PROGRAM'
+#include <pthread.h>
+#include <pwd.h>
+#include <unistd.h>
+
+static void *wait_forever(void *nothing) {
+	for (;;)
+		pause();
+	return nothing;
+}
+
+int main(void) {
+	const struct passwd *user = getpwnam("nobody");
+	pthread_t threads[2];
+	if (!user || setgid(user->pw_gid) || setuid(user->pw_uid))
+		return 1;
+	for (int i = 0; i < 2; i++)
+		if (pthread_create(&threads[i], NULL, wait_forever, NULL))
+			return 1;
+	wait_forever(NULL);
+	return 0;
+}
+EOF_PROGRAM
+"$WATCHED_PROGRAM" --queue "nightly orders" &
+WATCHED_PID=$!
+
+python3 "$SCRIPT_DIR/StandInOneUptime.py" serve --port "$PORT" --requests "$REQUESTS" \
+	--watch-process "$WATCHED_NAME" &
 SERVER_PID=$!
 cleanup() {
-	kill "$SERVER_PID" 2>/dev/null || true
+	kill "$SERVER_PID" "$WATCHED_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -109,12 +142,14 @@ request_count() {
 }
 
 # A report the host's readers filled in, among the requests after the first
-# $1. The agent waits up to 10 seconds before its first report.
+# $1, that passes the other checks named behind. The agent waits up to 10
+# seconds before its first report.
 wait_report() {
 	local after="$1" when="$2" last=""
+	shift 2
 	for _ in $(seq 1 90); do
 		if last="$(python3 "$SCRIPT_DIR/StandInOneUptime.py" check-report --requests "$REQUESTS" \
-			--secret-key "$SECRET_KEY" --after "$after")"; then
+			--secret-key "$SECRET_KEY" --after "$after" "$@")"; then
 			echo "$when: $last"
 			return 0
 		fi
@@ -144,6 +179,15 @@ for line in open(sys.argv[1]):
     request = json.loads(line)
     print(request["method"], request["path"])
 ' "$REQUESTS") || fail "The agent reported without verifying its secret key."
+
+echo "--- what the report says"
+wait_report 0 "The report" --process "{
+	\"pid\": $WATCHED_PID,
+	\"name\": \"$WATCHED_NAME\",
+	\"command\": \"$WATCHED_PROGRAM --queue nightly orders\",
+	\"username\": \"nobody\",
+	\"threads\": 3
+}"
 
 echo "--- logs"
 logs="$("$PROGRAM" logs -n 200)"
