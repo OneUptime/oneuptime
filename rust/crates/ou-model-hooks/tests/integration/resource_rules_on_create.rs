@@ -8,11 +8,15 @@
 //! as their rules' own.
 
 use ou_db_pg::{
-    find_column, find_relation, find_table, join_table_columns, CreateBy, InteractionProps,
-    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    find_column, find_relation, find_table, join_table_columns, AuditUpdate, CreateBy,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor,
 };
-use ou_model_hooks::resource_rules::{kinds_ruled_on_create, ruled_resource, RuledResource};
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::resource_rules::{
+    kinds_ruled_on_create, ruled_resource, run_resource_pass, ResourceRuleAction, ResourceRulePass,
+    RuledResource,
+};
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -211,6 +215,11 @@ impl<'a> Rule<'a> {
 
 /// The service the API creates records with, with the model hooks.
 fn service(pool: &PgPool) -> TestResult<PgService> {
+    service_telling(pool, Arc::default())
+}
+
+/// The same, with the audit log it tells.
+fn service_telling(pool: &PgPool, audit: Arc<RecordingAuditEmitter>) -> TestResult<PgService> {
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(
         &mut hooks,
@@ -220,6 +229,7 @@ fn service(pool: &PgPool) -> TestResult<PgService> {
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
+            audit_emitter: Some(audit),
             ..PgServiceConfig::default()
         },
     ))
@@ -651,6 +661,87 @@ async fn databases_and_queues_record_what_their_rules_add() -> TestResult {
         assert_eq!(assigned["ownerUserIds"], json!([ADA]), "{kind_name}");
         assert_eq!(assigned["ownerTeamIds"], json!([TEAM]), "{kind_name}");
     }
+    Ok(())
+}
+
+/// The entries of the audit log that tell the labels of the host `id`: who by, and which labels it
+/// had and has.
+fn labels_told(audit: &RecordingAuditEmitter, id: &str) -> Vec<(Option<String>, Value, Value)> {
+    let of_the_host =
+        |update: &AuditUpdate| update.event.table_name == "Host" && update.event.record_id == id;
+    let mut told = Vec::new();
+    for update in audit.updates().into_iter().filter(of_the_host) {
+        assert_eq!(update.event.tenant_id.as_deref(), Some(PROJECT));
+        let (before, after) = (Value::Object(update.before), Value::Object(update.after));
+        told.push((update.event.actor_id, before, after));
+    }
+    told
+}
+
+/// What a label rule adds is one entry of the audit log that holds the labels and nothing else,
+/// with their names before and after (#17283): for a new record as OneUptime's own change, and for
+/// "Run now" as the change of whoever pressed the button.
+#[tokio::test]
+async fn labels_a_rule_adds_are_told_to_the_audit_log_before_and_after() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service_telling(&pool, audit.clone())?;
+    let mut labels = Vec::new();
+    for name in ["Prod", "Web", "Linux"] {
+        let row = json!({ "name": name, "color": "#000000" });
+        labels.push(seed(&pool, "Label", row).await?);
+    }
+    let [prod, web, linux] = labels.as_slice() else {
+        return Err("three labels".into());
+    };
+    let named = |labels: &[(&str, &str)]| {
+        let mut labels: Vec<Value> = labels
+            .iter()
+            .map(|(id, name)| json!({ "_id": id, "name": name }))
+            .collect();
+        labels.sort_by_key(|label| label["_id"].to_string());
+        json!({ "labels": labels })
+    };
+    Rule::new(json!({ "name": "Web hosts", "hostNamePattern": "web" }))
+        .labels(&[web])
+        .seed(&pool, "HostLabelRule")
+        .await?;
+    let host = json!({ "name": "web-1", "hostIdentifier": "web-1", "labels": [prod] });
+    let host = create(&service, "Host", host).await?;
+    let (one, two) = (
+        named(&[(prod, "Prod")]),
+        named(&[(prod, "Prod"), (web, "Web")]),
+    );
+    assert_eq!(
+        labels_told(&audit, &host),
+        [(None, one.clone(), two.clone())]
+    );
+
+    let rule = Rule::new(json!({ "name": "All hosts" }))
+        .labels(&[web, linux])
+        .seed(&pool, "HostLabelRule")
+        .await?;
+    let pass = ResourceRulePass {
+        kind: kind("Host")?,
+        action: ResourceRuleAction::AddLabels,
+        rule_id: rule.parse()?,
+        project_id: PROJECT.parse()?,
+        cursor: None,
+        notify_owners: false,
+        props: InteractionProps::for_user(ADA, Some(PROJECT.to_string())),
+    };
+    let dashboard = DashboardUrl::default();
+    let done = run_resource_pass(&pool, &service, &dashboard, &pass).await?;
+    assert_eq!((done.resources_updated, done.items_added), (1, 1));
+    let three = named(&[(prod, "Prod"), (web, "Web"), (linux, "Linux")]);
+    let by_ada = (Some(ADA.to_string()), two.clone(), three);
+    assert_eq!(labels_told(&audit, &host), [(None, one, two), by_ada]);
+
+    // A rule that adds nothing leaves no entry.
+    run_resource_pass(&pool, &service, &dashboard, &pass).await?;
+    assert_eq!(labels_told(&audit, &host).len(), 2);
     Ok(())
 }
 

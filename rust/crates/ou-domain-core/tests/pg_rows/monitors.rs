@@ -6,7 +6,7 @@
 
 use super::{node_project, node_user, pool, TestResult, PROJECT, USER};
 use chrono::{DateTime, Utc};
-use ou_db_pg::{AuditEvent, RecordingAuditEmitter};
+use ou_db_pg::{AuditEvent, AuditUpdate, InteractionProps, RecordingAuditEmitter};
 use ou_domain_core::pg_store::{
     PgCoreStore, NOT_A_UUID_MESSAGE, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE,
 };
@@ -15,7 +15,7 @@ use ou_domain_core::{
     MonitorTemplateChangeRecord, MonitorTemplateRecord, ProjectRecord, ProjectStore,
 };
 use ou_testkit::or_skip;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1340,62 +1340,61 @@ async fn global_probes_are_moved_and_added_as_node_moves_and_adds_them(
 }
 
 /// An audited change goes to the store's audit emitter, as Node's
-/// `AuditLogService` records one: by table and operation, in its project,
-/// and by the person who made it when a person did. With none, as in the
-/// Community Edition, nothing is recorded, and neither lists an audit log,
-/// which Node keeps in ClickHouse.
+/// `AuditLogService` records one: by table and operation, in its project, by
+/// whom it was made, through which API key, and with what it changed. With
+/// none, as in the Community Edition, nothing is recorded, and neither lists
+/// an audit log, which Node keeps in ClickHouse.
 async fn audited_changes_go_to_the_audit_emitter(pool: &PgPool) -> TestResult {
     let emitter = Arc::new(RecordingAuditEmitter::default());
     let store = PgCoreStore::new(pool.clone()).with_audit_emitter(emitter.clone());
     assert_eq!(format!("{store:?}"), "PgCoreStore { .. }");
     let key = "0a000000-0000-4000-8000-0000000000a1";
-    let entry = AuditLogEntry {
-        sequence: 0,
-        project_id: PROJECT.to_string(),
-        action: "PacketCapture.Update".to_string(),
-        item_id: CAPTURE.to_string(),
-        actor_type: "User".to_string(),
-        actor_id: Some(USER.to_string()),
-        recorded_at_ms: JANUARY_FIRST_MS,
-    };
-    assert_eq!(store.record_audit_log(entry.clone()).await?, 1);
-    assert_eq!(
-        store
-            .record_audit_log(AuditLogEntry {
-                action: "Monitor".to_string(),
-                actor_type: "ApiKey".to_string(),
-                actor_id: Some(key.to_string()),
-                ..entry.clone()
-            })
-            .await?,
-        2
+    let of = (CAPTURE, PROJECT);
+    let person = InteractionProps::for_user(USER, Some(PROJECT));
+    let what = ("PacketCapture", "update");
+    let asked = json!("2026-01-01T00:00:00.000Z");
+    let stopped = AuditLogEntry::made_by(&person, what, of, JANUARY_FIRST_MS).telling(
+        "stopRequestedAt",
+        Value::Null,
+        asked.clone(),
     );
-    let event =
-        |table: &str, operation: &str, user: Option<&str>, actor: &str, by: &str| AuditEvent {
-            table_name: table.to_string(),
+    assert_eq!(store.record_audit_log(stopped.clone()).await?, 1);
+    let api_key = InteractionProps::for_api_key(PROJECT, key, Some("Automation"));
+    let what = ("PacketCapture", "download");
+    let downloaded = AuditLogEntry::made_by(&api_key, what, of, JANUARY_FIRST_MS);
+    assert_eq!(store.record_audit_log(downloaded).await?, 2);
+
+    let event = |operation: &str, user: Option<&str>, actor: (&str, &str), key: Option<&str>| {
+        let (actor_type, actor_id) = actor;
+        AuditEvent {
+            table_name: "PacketCapture".to_string(),
             operation: operation.to_string(),
             record_id: CAPTURE.to_string(),
             tenant_id: Some(PROJECT.to_string()),
             user_id: user.map(str::to_string),
-            actor_type: actor.to_string(),
-            actor_id: Some(by.to_string()),
-            api_key_name: None,
+            actor_type: actor_type.to_string(),
+            actor_id: Some(actor_id.to_string()),
+            api_key_name: key.map(str::to_string),
             mcp_client_name: None,
             workflow_name: None,
             workflow_run_as_audit: None,
-        };
-    assert_eq!(
-        emitter.events(),
-        [
-            event("PacketCapture", "update", Some(USER), "User", USER),
-            event("Monitor", "", None, "ApiKey", key),
-        ]
-    );
+        }
+    };
+    let update = AuditUpdate {
+        event: event("update", Some(USER), ("User", USER), None),
+        before: Map::from_iter([("stopRequestedAt".to_string(), Value::Null)]),
+        after: Map::from_iter([("stopRequestedAt".to_string(), asked)]),
+        include_columns: vec!["stopRequestedAt".to_string()],
+    };
+    assert_eq!(emitter.updates(), [update]);
+    let download = event("download", None, ("ApiKey", key), Some("Automation"));
+    assert_eq!(emitter.events(), [download]);
+
     assert!(store.list_audit_logs().await?.is_empty());
     let community = PgCoreStore::new(pool.clone());
-    assert_eq!(community.record_audit_log(entry).await?, 1);
+    assert_eq!(community.record_audit_log(stopped).await?, 1);
     assert!(community.list_audit_logs().await?.is_empty());
-    assert_eq!(emitter.events().len(), 2);
+    assert_eq!(emitter.updates().len(), 1);
     Ok(())
 }
 

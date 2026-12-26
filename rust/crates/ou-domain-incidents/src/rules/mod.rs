@@ -47,12 +47,12 @@ use crate::state::{
     StateTimelineRecordKind, StateTimelineRow,
 };
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::{CreateBy, InteractionProps, PgService};
+use ou_db_pg::{find_table, CreateBy, InteractionProps, PgService, RecordChange};
 use ou_model_hooks::resource_rules::{OwnerNotAdded, OwnersAdded};
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Default grouping window when an alert-to-incident rule leaves `groupingTimeWindowMinutes` unset.
@@ -66,6 +66,19 @@ pub enum RuleRecordKind {
     IncidentEpisode,
     AlertEpisode,
     ScheduledMaintenance,
+}
+
+impl RuleRecordKind {
+    /// The table of the records of the kind.
+    pub(crate) const fn record_table(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::IncidentEpisode => "IncidentEpisode",
+            Self::AlertEpisode => "AlertEpisode",
+            Self::ScheduledMaintenance => "ScheduledMaintenance",
+        }
+    }
 }
 
 /// Which of a kind's rules are applied to a record, and for whom: every enabled one as OneUptime,

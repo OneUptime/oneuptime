@@ -24,13 +24,14 @@ use crate::security_detection::{default_ssrf_policy, job_data, job_uuid};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::AtomicCacheBackend;
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, RecordChange};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security_connectors::transport::ConnectorTransport;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -162,6 +163,8 @@ pub async fn expire_security_blocks_with_transport(
             .unwrap_or(now);
         let expires_at: Option<DateTime<Utc>> = r.try_get("expiresAt").ok().flatten();
         affected_projects.insert(project_id);
+        let block_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
+        tell_block_ended(&deps.service, project_id, block_id).await;
         if let Some(cid) = case_id {
             let pid_str = project_id.to_string();
             let cid_str = cid.to_string();
@@ -195,6 +198,20 @@ pub async fn expire_security_blocks_with_transport(
         }
     }
     Ok(rows.len() as u64)
+}
+
+/// Tells the project's audit log that a block ended by itself: OneUptime's own change
+/// (`SecurityBlockExpiry.expireBlock`).
+async fn tell_block_ended(service: &PgService, project_id: Uuid, block_id: Uuid) {
+    let Some(table) = find_table("SecurityBlock") else {
+        return;
+    };
+    let state = |state: &str| PgRow::from_iter([("state".to_string(), json!(state))]);
+    let (before, after) = (state("Active"), state("Expired"));
+    let ended = RecordChange::new(block_id, Some(project_id), Some(before), after);
+    service
+        .record_update_in_audit_log(table, ended, &InteractionProps::root())
+        .await;
 }
 
 // ============================================================================
