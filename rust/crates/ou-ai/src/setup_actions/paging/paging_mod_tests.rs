@@ -48,6 +48,7 @@ fn owner_ctx(
     );
     SetupActionContext {
         project_id,
+        conversation: None,
         props,
         service,
         pool,

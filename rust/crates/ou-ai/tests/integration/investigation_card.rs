@@ -1524,6 +1524,7 @@ async fn ask_ai_starts_an_investigation_as_the_card_does() -> TestResult {
                      incident: Uuid| {
         let ctx = SetupActionContext {
             project_id: f.project,
+            conversation: None,
             props: InteractionProps {
                 user_tenant_access_permission: HashMap::from([(
                     f.project.to_string(),

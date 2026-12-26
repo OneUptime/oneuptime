@@ -21,7 +21,7 @@ use ou_workflow::builder::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
@@ -289,6 +289,11 @@ fn truncate_column_chars(input: &str, max_chars: usize) -> String {
     input.chars().take(max_chars).collect()
 }
 
+/// The records a row carries, as its column lists them: null for none.
+fn listed(ids: &BTreeSet<Uuid>) -> Option<Value> {
+    (!ids.is_empty()).then(|| ids.iter().map(Uuid::to_string).collect())
+}
+
 impl PgClickHouseToolExecutor {
     /// Real `roll_back_change` wired to ClickHouse `ChangeEventV1` and
     /// `crate::insight_scan::change_rollback` (`#16084`). Never synthesizes `--change-id=...`.
@@ -528,7 +533,8 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Records a chat-opened pull request in `"AIAgentTaskPullRequest"` so `OpenPullRequestCap`
-    /// and the PR state sync worker track it (`CodeWriteTools.ts:1320-1370`).
+    /// and the PR state sync worker track it (`CodeWriteTools.ts:1320-1370`), with the incidents
+    /// and alerts it carries: only people who may read each of them read the record.
     #[allow(clippy::too_many_arguments)]
     async fn record_chat_pull_request(
         &self,
@@ -552,14 +558,16 @@ impl PgClickHouseToolExecutor {
                    "title", "description", "pullRequestUrl",
                    "pullRequestNumber", "pullRequestState",
                    "headRefName", "baseRefName",
-                   "repoOrganizationName", "repoName", "createdByUserId"
+                   "repoOrganizationName", "repoName", "createdByUserId",
+                   "carriedIncidentIds", "carriedAlertIds"
                )
                VALUES (
                    $1, 1, $2, $3,
                    $4, $5, $6,
                    $7, 'open',
                    $8, $9,
-                   $10, $11, $12
+                   $10, $11, $12,
+                   $13, $14
                )"#,
         )
         .bind(record_id)
@@ -574,6 +582,8 @@ impl PgClickHouseToolExecutor {
         .bind(&repo.org)
         .bind(truncated_repo)
         .bind(created_by_user_id)
+        .bind(listed(&self.carried_records.incidents))
+        .bind(listed(&self.carried_records.alerts))
         .execute(&self.pool)
         .await
         .map_err(|e| format!("Opened pull request could not be recorded: {e}"))?;

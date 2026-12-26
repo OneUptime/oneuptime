@@ -43,6 +43,7 @@ fn make_ctx(
         service,
         pool,
         project_id,
+        conversation: None,
         props,
         language: Some("en"),
         planned: Vec::new(),

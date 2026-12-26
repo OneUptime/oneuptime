@@ -1407,6 +1407,7 @@ mod tests {
         );
         let ctx = SetupActionContext {
             project_id,
+            conversation: None,
             props,
             service,
             pool: pool.clone(),
