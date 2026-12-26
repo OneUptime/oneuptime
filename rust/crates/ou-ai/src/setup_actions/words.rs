@@ -3,6 +3,8 @@
 //! as `words`, and written in English for the action's own `title` and `description`, which the
 //! model reads in a turn's history and the exports print.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 
 /// A template that counts, in English (`PluralTemplate`): its form for one and for any other
@@ -22,6 +24,8 @@ pub enum SentenceValue {
     Text(String),
     /// A figure, written the reader's way (`AIActionFigure`).
     Figure(i64),
+    /// A figure with decimals, written with at most two of them.
+    Decimal(f64),
     /// A number, kept and drawn as it is: a port, a count of days.
     Number(f64),
     /// A share of a hundred, written the reader's way (`AIActionFigure` with `isPercent`).
@@ -37,6 +41,86 @@ pub enum SentenceValue {
     /// A moment (ISO 8601), which the Dashboard writes in the reader's language and time zone
     /// (`AIActionMoment`); in English it reads as it is.
     Moment(String),
+    /// A page of the Dashboard by its place and name, each said in the reader's language.
+    MenuPath(MenuPath),
+}
+
+/// Where the menus have a page (`AIActionMenuPath`): the menus' names, then its own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MenuPath {
+    /// The names, each a key of the Dashboard's texts.
+    pub names: Vec<String>,
+    /// What fills a name that is a template: another product's name.
+    pub values: BTreeMap<String, String>,
+    /// The same in English: `Project Settings > API Keys`.
+    pub english: String,
+}
+
+impl MenuPath {
+    /// The place and name that `names` say.
+    pub fn of(names: &[&str]) -> Self {
+        Self {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            values: BTreeMap::new(),
+            english: names.join(" > "),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self.values.is_empty() {
+            true => json!({ "menuPath": self.names }),
+            false => json!({ "menuPath": self.names, "values": self.values }),
+        }
+    }
+}
+
+impl SentenceValue {
+    /// As a sentence, a table's cell or a card's fact keeps it.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Text(text) => json!(text),
+            Self::Figure(figure) => json!({ "figure": figure }),
+            Self::Decimal(figure) => json!({ "figure": number_value(*figure) }),
+            Self::Number(number) => number_value(*number),
+            Self::Percent(figure) => {
+                json!({ "figure": number_value(*figure), "isPercent": true })
+            }
+            Self::List(items) => {
+                json!({ "list": items.iter().map(Sentence::to_json).collect::<Vec<_>>() })
+            }
+            Self::Term(term) => json!({ "term": term }),
+            Self::TermInSentence(term) => json!({ "term": term, "inSentence": true }),
+            Self::Moment(moment) => json!({ "moment": moment }),
+            Self::MenuPath(path) => path.to_json(),
+        }
+    }
+
+    /// In English, as it stands in the middle of a sentence.
+    pub fn english(&self) -> String {
+        match self {
+            Self::Text(text) | Self::Moment(text) => text.clone(),
+            // As the Dashboard writes one in English, with no separator: words whose English is
+            // not what is stored beside them are not said.
+            Self::Figure(figure) => figure.to_string(),
+            Self::Decimal(figure) => two_decimals(*figure),
+            Self::Number(number) => super::monitor_records::js_number_text(*number),
+            Self::Percent(figure) => format!("{}%", two_decimals(*figure)),
+            // Listed with the language's own separator (`formatList`).
+            Self::List(items) => items
+                .iter()
+                .map(Sentence::english)
+                .collect::<Vec<_>>()
+                .join(", "),
+            Self::Term(term) => (*term).to_string(),
+            Self::TermInSentence(term) => english_in_sentence(term),
+            Self::MenuPath(path) => path.english.clone(),
+        }
+    }
+}
+
+/// A figure as English writes it, with two decimals at most.
+fn two_decimals(figure: f64) -> String {
+    super::monitor_records::js_number_text((figure * 100.0).round() / 100.0 + 0.0)
 }
 
 /// One sentence of a card (`AIActionSentence`).
@@ -96,25 +180,7 @@ impl Sentence {
             let values: Map<String, Value> = self
                 .values
                 .iter()
-                .map(|(name, value)| {
-                    let value = match value {
-                        SentenceValue::Text(text) => json!(text),
-                        SentenceValue::Figure(figure) => json!({ "figure": figure }),
-                        SentenceValue::Number(number) => number_value(*number),
-                        SentenceValue::Percent(figure) => {
-                            json!({ "figure": number_value(*figure), "isPercent": true })
-                        }
-                        SentenceValue::List(items) => {
-                            json!({ "list": items.iter().map(Sentence::to_json).collect::<Vec<_>>() })
-                        }
-                        SentenceValue::Term(term) => json!({ "term": term }),
-                        SentenceValue::TermInSentence(term) => {
-                            json!({ "term": term, "inSentence": true })
-                        }
-                        SentenceValue::Moment(moment) => json!({ "moment": moment }),
-                    };
-                    ((*name).to_string(), value)
-                })
+                .map(|(name, value)| ((*name).to_string(), value.to_json()))
                 .collect();
             sentence.insert("values".to_string(), Value::Object(values));
         }
@@ -134,30 +200,10 @@ impl Sentence {
         for (name, value) in &self.values {
             let placeholder = format!("{{{{{name}}}}}");
             let starts_sentence = template.starts_with(&placeholder) && ends_as_sentence(template);
-            let written = match value {
-                SentenceValue::Text(text) | SentenceValue::Moment(text) => text.clone(),
-                SentenceValue::Figure(figure) => english_number(*figure),
-                SentenceValue::Number(number) => super::monitor_records::js_number_text(*number),
-                SentenceValue::Percent(figure) => format!(
-                    "{}%",
-                    super::monitor_records::js_number_text((figure * 100.0).round() / 100.0 + 0.0)
-                ),
-                // Listed with the language's own separator (`formatList`).
-                SentenceValue::List(items) => items
-                    .iter()
-                    .map(Sentence::english)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                SentenceValue::Term(term) => (*term).to_string(),
-                SentenceValue::TermInSentence(term) => {
-                    let lowered = english_in_sentence(term);
-                    if starts_sentence {
-                        english_label_term(&lowered)
-                    } else {
-                        lowered
-                    }
-                }
-            };
+            let mut written = value.english();
+            if starts_sentence && matches!(value, SentenceValue::TermInSentence(_)) {
+                written = english_label_term(&written);
+            }
             text = text.replace(&placeholder, &written);
         }
         text
@@ -568,7 +614,7 @@ mod tests {
         );
         assert_eq!(
             sentence.english(),
-            "A status change needs 2 of 1,200 connected probes to agree."
+            "A status change needs 2 of 1200 connected probes to agree."
         );
     }
 

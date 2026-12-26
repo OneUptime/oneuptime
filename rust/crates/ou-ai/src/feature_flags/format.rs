@@ -1,10 +1,10 @@
-//! How `query_feature_flag_impact` writes what it compared: a flag's row, its variants, what is
-//! said when nothing is found, and the citation
+//! How `query_feature_flag_impact` writes what it compared: a flag's row, its variants, and what
+//! is said when nothing is found
 //! (`Common/Server/Utils/AI/Toolbox/FeatureFlagTools.ts`, #13214 / #15566).
 
 use serde_json::{json, Value};
 
-use super::attributes::{js_round, Comparison, VariantMetrics, Verdict};
+use super::attributes::{js_round, Comparison, VariantMetrics};
 
 /// Default maximum flags returned by `query_feature_flag_impact`.
 pub const DEFAULT_FLAG_LIMIT: i64 = 20;
@@ -117,27 +117,6 @@ pub fn comparison_row(comparison: &Comparison) -> Row {
     row
 }
 
-/// Singular/plural count (`1 flag`, `2 flags`).
-pub fn counted(count: usize, one: &str, other: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        count => format!("{count} {other}"),
-    }
-}
-
-/// Citation title (`Feature flag impact (N flags, M regressions)`).
-pub fn citation_title(comparisons: &[Comparison]) -> String {
-    let regressions = comparisons
-        .iter()
-        .filter(|comparison| comparison.verdict == Verdict::Regression)
-        .count();
-    format!(
-        "Feature flag impact ({}, {})",
-        counted(comparisons.len(), "flag", "flags"),
-        counted(regressions, "regression", "regressions")
-    )
-}
-
 /// Empty-state text when no flag matches the query.
 pub fn nothing_found(flag_key: Option<&str>, only_regressions: bool) -> String {
     match (flag_key, only_regressions) {
@@ -156,39 +135,9 @@ pub fn nothing_found(flag_key: Option<&str>, only_regressions: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::feature_flags::attributes::{compare_variants, CompareInput};
-
-    fn cohort(variant: &str, spans: u64, errors: u64, p99: f64) -> VariantMetrics {
-        VariantMetrics {
-            variant: variant.to_owned(),
-            span_count: spans,
-            error_span_count: errors,
-            p99_latency_ms: p99,
-            ..VariantMetrics::default()
-        }
-    }
 
     #[test]
-    fn the_citation_counts_the_flags_and_what_regressed() {
-        let mut suspect = cohort("on", 100, 20, 400.0);
-        suspect.sample_trace_id = Some("0af7651916cd43dd8448eb211c80319c".to_owned());
-        suspect.rum_session_count = Some(3);
-        let comparison = compare_variants(CompareInput {
-            flag_key: "checkout-v2".to_owned(),
-            variants: vec![cohort("off", 200, 2, 100.0), suspect],
-            provider_name: Some("LaunchDarkly".to_owned()),
-            service_id: Some("d5555555-5555-4555-8555-555555555555".to_owned()),
-            service_name: Some("checkout".to_owned()),
-            sensitivity_multiplier: 1.0,
-        });
-        assert_eq!(
-            citation_title(&[comparison]),
-            "Feature flag impact (1 flag, 1 regression)"
-        );
-    }
-
-    #[test]
-    fn empty_messages_and_counts_match_node() {
+    fn what_is_said_when_nothing_is_found_names_what_was_asked() {
         assert_eq!(
             nothing_found(Some("checkout-v2"), true),
             "No feature flag telemetry found for \"checkout-v2\" in the selected time range."
@@ -201,8 +150,6 @@ mod tests {
             nothing_found(None, false),
             "No OpenTelemetry feature_flag.* telemetry found in the selected time range."
         );
-        assert_eq!(counted(1, "flag", "flags"), "1 flag");
-        assert_eq!(counted(0, "regression", "regressions"), "0 regressions");
         assert_eq!(round_percent(1, 3), 33.33);
         assert_eq!(round_percent(5, 0), 0.0);
     }

@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 use super::PgClickHouseToolExecutor;
-use crate::agentic::ToolExecutionOutcome;
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
 use crate::data_security_actions::{data_security_buttons, PressedBy, NOT_SERVED};
 use crate::setup_actions::ActionFailure;
 
@@ -33,7 +33,7 @@ impl PgClickHouseToolExecutor {
                 text: answer.text_for_llm,
                 row_count: Some(answer.row_count),
                 error_message: None,
-                details: None,
+                details: Some(ReadDetails::of(answer.citation, answer.citation_target)),
             }),
             Err(
                 ActionFailure::BadData(message)

@@ -3,16 +3,22 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use chrono::{DateTime, Utc};
+use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{
+    json_text, list, plain_name, term, term_in_sentence, text as said, PluralTemplate, Sentence,
+    SentenceValue,
+};
 use ou_db_pg::PgRow;
-use ou_sandbox::js::value::number_to_js_string;
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
-use super::citation::{window_words, CitationTarget};
+use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{between, moment_text, natural_names, number, object, plain, text, Page, Reader};
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
+use super::shown::{counted, field, figure, window as ends_of};
 use super::ToolOutput;
 use crate::caller::js_trim;
 
@@ -148,44 +154,172 @@ impl Escalation {
         })
     }
 
-    /// Whom the rules of a policy page, rule by rule (`formatEscalationChain`).
+    /// Whom a rule pages, by kind and name, and when it escalates (`getEscalationRuleWords`).
+    fn rule_words(&self, rule: &PgRow) -> Sentence {
+        let of_rule = |links: &[PgRow], name: &dyn Fn(&PgRow) -> Sentence| {
+            let names: Vec<Sentence> = linked(links, rule).map(name).collect();
+            (!names.is_empty()).then(|| vec![("names", list(names))])
+        };
+        let users = of_rule(&self.users, &|link| plain_name(&user_named(link)));
+        let teams = of_rule(&self.teams, &|link| plain_name(&team_named(link)));
+        let schedules = of_rule(&self.schedules, &|link| {
+            let name = schedule_named(link);
+            match pages_next(link) {
+                true => Sentence::of(
+                    "{{name}} (next in rotation: the person after whoever is on call, passing over anyone away)",
+                    vec![("name", said(name))],
+                ),
+                false => plain_name(&name),
+            }
+        });
+        let targets: Vec<Sentence> = [
+            users.map(|names| Sentence::of("users [{{names}}]", names)),
+            teams.map(|names| Sentence::of("teams [{{names}}]", names)),
+            schedules.map(|names| Sentence::of("schedules [{{names}}]", names)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut values = vec![
+            ("order", order_of(rule)),
+            (
+                "name",
+                text(rule, "name").map_or_else(|| term("Unnamed rule"), said),
+            ),
+            (
+                "targets",
+                match targets.is_empty() {
+                    true => term("no targets"),
+                    false => list(targets),
+                },
+            ),
+        ];
+        match escalates_after(rule) {
+            Some(minutes) => {
+                values.push(("minutes", figure(minutes)));
+                Sentence::of(
+                    "{{order}}. {{name}}: {{targets}} (escalates after {{minutes}}m)",
+                    values,
+                )
+            }
+            None => Sentence::of("{{order}}. {{name}}: {{targets}}", values),
+        }
+    }
+
+    /// Whom the rules of a policy page, rule by rule, as a model reads it
+    /// (`formatEscalationChain`).
     fn chain(&self, policy_id: &str) -> String {
         let rules: Vec<String> = self
             .rules_of(policy_id)
-            .map(|rule| {
-                let of_rule = |links: &'_ [PgRow], name: &dyn Fn(&PgRow) -> String| {
-                    let names: Vec<String> = linked(links, rule).map(name).collect();
-                    (!names.is_empty()).then(|| names.join(", "))
-                };
-                let targets: Vec<String> = [
-                    ("users", of_rule(&self.users, &user_named)),
-                    ("teams", of_rule(&self.teams, &team_named)),
-                    ("schedules", of_rule(&self.schedules, &schedule_named)),
-                ]
-                .into_iter()
-                .filter_map(|(kind, names)| Some(format!("{kind} [{}]", names?)))
-                .collect();
-                let targets = match targets.is_empty() {
-                    true => "no targets".to_owned(),
-                    false => targets.join(", "),
-                };
-                let escalates = number(rule, "escalateAfterInMinutes")
-                    .filter(|minutes| *minutes != 0.0)
-                    .map_or_else(String::new, |minutes| {
-                        format!(" (escalates after {}m)", number_to_js_string(minutes))
-                    });
-                format!(
-                    "{}. {}: {targets}{escalates}",
-                    order_of(rule),
-                    text(rule, "name").unwrap_or_else(|| "Unnamed rule".to_owned()),
-                )
-            })
+            .map(|rule| self.rule_words(rule).english())
             .collect();
         match rules.is_empty() {
             true => "No escalation rules configured".to_owned(),
             false => rules.join(" | "),
         }
     }
+
+    /// The same as a table's cell (`getEscalationChainCell`).
+    fn chain_cell(&self, policy_id: &str) -> Sentence {
+        let rules: Vec<Sentence> = self
+            .rules_of(policy_id)
+            .map(|rule| self.rule_words(rule))
+            .collect();
+        match rules.is_empty() {
+            true => Sentence::plain("No escalation rules configured"),
+            false => Sentence::of("{{name}}", vec![("name", list(rules))]),
+        }
+    }
+
+    /// A rule as its policy's card says it: "Rule 2 — Database team", and whom it pages.
+    fn rule_fact(&self, rule: &PgRow) -> (Shown, Shown) {
+        let order = ("order", order_of(rule));
+        let label = match text(rule, "name") {
+            Some(name) => Sentence::of(
+                "Rule {{order}} — {{name}}",
+                vec![order, ("name", said(name))],
+            ),
+            None => Sentence::of("Rule {{order}}", vec![order]),
+        };
+        let by_name = |kind: &'static str, name: String| {
+            Sentence::of(
+                "{{kind}} {{name}}",
+                vec![("kind", term_in_sentence(kind)), ("name", json_text(&name))],
+            )
+        };
+        let mut targets: Vec<Sentence> = Vec::new();
+        targets.extend(linked(&self.users, rule).map(|link| by_name("user", user_named(link))));
+        targets.extend(linked(&self.teams, rule).map(|link| by_name("team", team_named(link))));
+        targets.extend(linked(&self.schedules, rule).map(|link| {
+            let name = schedule_named(link);
+            let name = match pages_next(link) {
+                true => format!("{name} ({NEXT_IN_ROTATION})"),
+                false => name,
+            };
+            by_name("on-call schedule", name)
+        }));
+        let pages = match (targets.is_empty(), escalates_after(rule)) {
+            (true, None) => Sentence::plain("Pages no one"),
+            (true, Some(minutes)) => Sentence::counting(
+                PluralTemplate {
+                    one: "Pages no one, then escalates after {{count}} minute",
+                    other: "Pages no one, then escalates after {{count}} minutes",
+                },
+                minutes,
+                Vec::new(),
+            ),
+            (false, None) => Sentence::of("Pages {{targets}}", vec![("targets", list(targets))]),
+            (false, Some(minutes)) => Sentence::counting(
+                PluralTemplate {
+                    one: "Pages {{targets}}, then escalates after {{count}} minute",
+                    other: "Pages {{targets}}, then escalates after {{count}} minutes",
+                },
+                minutes,
+                vec![("targets", list(targets))],
+            ),
+        };
+        (label.into(), pages.into())
+    }
+
+    /// The card of `policy` (`getOnCallPolicyCardWords`).
+    fn card(&self, policy: &PgRow, id: &str) -> ReadCard {
+        let name = text(policy, "name");
+        let mut facts: Vec<(Shown, Shown)> = Vec::new();
+        if is_archived(policy) {
+            facts.push((term("Archived").into(), term("Yes - pages no one").into()));
+        }
+        facts.extend(self.rules_of(id).map(|rule| self.rule_fact(rule)));
+        if self.rules_of(id).next().is_none() {
+            facts.push((
+                term("Escalation rules").into(),
+                term("None configured").into(),
+            ));
+        }
+        ReadCard {
+            title: format!("On-call policy: {}", name.as_deref().unwrap_or_default())
+                .trim()
+                .to_owned(),
+            heading: name.unwrap_or_else(|| id.to_owned()),
+            kind: "On-call policy",
+            line: text(policy, "description")
+                .map(|words| json!(words).into())
+                .into_iter()
+                .collect(),
+            facts,
+            status_color: None,
+        }
+    }
+}
+
+fn is_archived(policy: &PgRow) -> bool {
+    plain(policy, "isArchived").and_then(Value::as_bool) == Some(true)
+}
+
+/// How many minutes after it a rule passes the page on, when it does.
+fn escalates_after(rule: &PgRow) -> Option<i64> {
+    number(rule, "escalateAfterInMinutes")
+        .filter(|minutes| *minutes > 0.0)
+        .map(|minutes| minutes as i64)
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -201,8 +335,8 @@ fn linked<'a>(links: &'a [PgRow], rule: &'a PgRow) -> impl Iterator<Item = &'a P
 }
 
 /// A rule's place in its policy's order; `?` when it has none.
-fn order_of(rule: &PgRow) -> String {
-    number(rule, "order").map_or_else(|| "?".to_owned(), number_to_js_string)
+fn order_of(rule: &PgRow) -> SentenceValue {
+    number(rule, "order").map_or_else(|| said("?"), |order| figure(order as i64))
 }
 
 fn user_named(link: &PgRow) -> String {
@@ -218,12 +352,8 @@ fn pages_next(link: &PgRow) -> bool {
 }
 
 fn schedule_named(link: &PgRow) -> String {
-    let name = related_text(link, "onCallDutyPolicySchedule", "name")
-        .unwrap_or_else(|| "Unknown schedule".to_owned());
-    match pages_next(link) {
-        true => format!("{name} ({NEXT_IN_ROTATION})"),
-        false => name,
-    }
+    related_text(link, "onCallDutyPolicySchedule", "name")
+        .unwrap_or_else(|| "Unknown schedule".to_owned())
 }
 
 /// `Showing rows 11–20 of 34 total.`, when there are more than the page holds.
@@ -284,19 +414,40 @@ pub(super) async fn query_on_call_policies(
             ]
         })
         .collect();
+    let count = ("count", figure(rows.len()));
+    let table = (!rows.is_empty()).then(|| {
+        let cells = rows
+            .iter()
+            .zip(&policies)
+            .map(|(row, policy)| {
+                let id = text(policy, "_id").unwrap_or_default();
+                vec![
+                    field(row, "name").into(),
+                    field(row, "description").into(),
+                    escalation.chain_cell(&id).into(),
+                ]
+            })
+            .collect();
+        let columns = [
+            Column::text("name", "Policy"),
+            Column::text("description", "Description"),
+            Column::text("escalationChain", "Escalation chain"),
+        ];
+        let title = Sentence::of("On-call policies ({{count}})", vec![count.clone()]);
+        ReadWidget::table(&title, &columns, cells)
+    });
     let mut result = serialize_rows(&rows, HIDE_ALL);
     let label = match paged(page.skip, rows.len(), total) {
         Some(which) => {
             result.text = format!("{which}{}", result.text);
-            format!("On-call policies ({} of {total})", rows.len())
+            Sentence::of(
+                "On-call policies ({{count}} of {{total}})",
+                vec![count, ("total", figure(total))],
+            )
         }
-        None => format!("On-call policies ({} found)", rows.len()),
+        None => Sentence::of("On-call policies ({{count}} found)", vec![count]),
     };
-    Ok(ToolOutput::of(
-        result,
-        label,
-        CitationTarget::page("OnCallPolicies"),
-    ))
+    Ok(ToolOutput::of(result, label, CitationTarget::page("OnCallPolicies")).showing(table))
 }
 
 fn policy_page(id: &str) -> CitationTarget {
@@ -321,10 +472,10 @@ async fn one_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError>
         .into_iter()
         .next();
     let mut rows: Vec<Row> = Vec::new();
-    let mut is_archived = false;
+    let mut card = None;
     if let Some(policy) = &policy {
         let escalation = Escalation::of(read, &[id.to_owned()]).await?;
-        is_archived = plain(policy, "isArchived").and_then(Value::as_bool) == Some(true);
+        card = Some(escalation.card(policy, id));
         rows.push(vec![
             ("id", value_of(policy, "_id")),
             ("name", value_of(policy, "name")),
@@ -343,11 +494,11 @@ async fn one_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError>
                 json!(escalation.rules_of(id).count()),
             ),
             ("escalationChain", json!(escalation.chain(id))),
-            ("archived", json!(is_archived.then_some(true))),
+            ("archived", json!(is_archived(policy).then_some(true))),
         ]);
     }
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    if is_archived {
+    if policy.as_ref().is_some_and(is_archived) {
         result.text = format!("{ARCHIVED_NOTE}\n{}", result.text);
     }
     let name = policy
@@ -356,9 +507,10 @@ async fn one_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError>
         .unwrap_or_else(|| id.to_owned());
     Ok(ToolOutput::of(
         result,
-        format!("On-call policy '{name}'"),
+        Sentence::of("On-call policy '{{policy}}'", vec![("policy", said(name))]),
         policy_page(id),
-    ))
+    )
+    .showing(card.map(ReadWidget::from)))
 }
 
 /// A schedule's roster, as the worker keeps it: who is on call, since when, and who is next, with
@@ -372,53 +524,138 @@ fn roster() -> Value {
     })
 }
 
-/// Who is on call in `schedule` now, as the row of what names it.
-fn schedule_row(schedule: &PgRow, source: String) -> Row {
-    let on_call = name_of(schedule, "currentUserOnRoster");
-    vec![
-        ("scheduleId", value_of(schedule, "_id")),
-        ("source", json!(source)),
-        (
-            "onCallNow",
-            json!(on_call.unwrap_or_else(|| NO_ONE_ON_CALL.to_owned())),
-        ),
-        (
-            "onCallUserId",
-            json!(related_text(schedule, "currentUserOnRoster", "_id")),
-        ),
-        ("onCallSince", moment_text(schedule, "rosterStartAt")),
-        ("handsOffAt", moment_text(schedule, "rosterHandoffAt")),
-        ("nextUp", json!(name_of(schedule, "nextUserOnRoster"))),
-        ("nextStartsAt", moment_text(schedule, "rosterNextStartAt")),
-    ]
+/// Whom a schedule or a rule pages now: what names it and who that is, as the Dashboard says
+/// them, and the row a model reads.
+struct PagedNow {
+    source: Sentence,
+    on_call: Shown,
+    row: Row,
 }
 
-fn own_row(schedule: &PgRow) -> Row {
-    let name = text(schedule, "name").unwrap_or_default();
-    schedule_row(schedule, format!("Schedule '{name}'"))
-}
+impl PagedNow {
+    fn new(
+        schedule_id: Option<Value>,
+        source: Sentence,
+        on_call: impl Into<Shown>,
+        more: Row,
+    ) -> Self {
+        let on_call = on_call.into();
+        let mut row: Row = Vec::new();
+        row.extend(schedule_id.map(|id| ("scheduleId", id)));
+        row.push(("source", json!(source.english())));
+        row.push(("onCallNow", on_call.english()));
+        row.extend(more);
+        Self {
+            source,
+            on_call,
+            row,
+        }
+    }
 
-/// `3 responders`: whoever is named in the rows, each once, and neither nobody nor a schedule the
-/// caller does not read.
-fn responders(rows: &[Row]) -> String {
-    let field = |row: &Row, key: &str| {
-        row.iter()
-            .find(|(name, _)| *name == key)
-            .and_then(|(_, value)| value.as_str())
-            .map(str::to_owned)
-    };
-    let people: BTreeSet<String> = rows
-        .iter()
-        .filter_map(|row| {
-            field(row, "onCallUserId").or_else(|| {
-                field(row, "onCallNow")
-                    .filter(|who| who != NO_ONE_ON_CALL && who != SCHEDULE_NOT_ACCESSIBLE)
-            })
+    /// Who is on call in `schedule` now, which `source` names.
+    fn of_schedule(schedule: &PgRow, source: Sentence) -> Self {
+        let on_call = match name_of(schedule, "currentUserOnRoster") {
+            Some(name) => json!(name).into(),
+            None => Shown::from(Sentence::plain(NO_ONE_ON_CALL)),
+        };
+        Self::new(
+            Some(value_of(schedule, "_id")),
+            source,
+            on_call,
+            vec![
+                (
+                    "onCallUserId",
+                    json!(related_text(schedule, "currentUserOnRoster", "_id")),
+                ),
+                ("onCallSince", moment_text(schedule, "rosterStartAt")),
+                ("handsOffAt", moment_text(schedule, "rosterHandoffAt")),
+                ("nextUp", json!(name_of(schedule, "nextUserOnRoster"))),
+                ("nextStartsAt", moment_text(schedule, "rosterNextStartAt")),
+            ],
+        )
+    }
+
+    fn of_own(schedule: &PgRow) -> Self {
+        let name = text(schedule, "name").unwrap_or_default();
+        let source = Sentence::of("Schedule '{{name}}'", vec![("name", said(name))]);
+        Self::of_schedule(schedule, source)
+    }
+
+    fn rows(all: &[Self]) -> Vec<Row> {
+        all.iter().map(|paged| paged.row.clone()).collect()
+    }
+
+    /// The table of them all, when there are any.
+    fn table(all: Vec<Self>, title: &Sentence) -> Option<ReadWidget> {
+        let columns = [
+            Column::text("source", "Schedule / rule"),
+            Column::text("onCallNow", "On call now"),
+            Column::date("onCallSince", "Since"),
+            Column::date("handsOffAt", "Hands off"),
+            Column::text("nextUp", "Next up"),
+            Column::date("nextStartsAt", "Next starts"),
+        ];
+        (!all.is_empty()).then(|| {
+            let cells = all
+                .into_iter()
+                .map(|paged| {
+                    let mut cells = vec![paged.source.into(), paged.on_call];
+                    let roster = ["onCallSince", "handsOffAt", "nextUp", "nextStartsAt"];
+                    cells.extend(roster.map(|key| Shown::Data(field(&paged.row, key))));
+                    cells
+                })
+                .collect();
+            ReadWidget::table(title, &columns, cells)
         })
-        .collect();
-    match people.len() {
-        1 => "1 responder".to_owned(),
-        count => format!("{count} responders"),
+    }
+
+    /// `3 responders`: whoever is named among them, each once, and neither nobody nor a schedule
+    /// the caller does not read.
+    fn responders(all: &[Self]) -> SentenceValue {
+        let told = |row: &Row, key: &str| field(row, key).as_str().map(str::to_owned);
+        let people: BTreeSet<String> = all
+            .iter()
+            .filter_map(|paged| {
+                told(&paged.row, "onCallUserId").or_else(|| {
+                    told(&paged.row, "onCallNow")
+                        .filter(|who| who != NO_ONE_ON_CALL && who != SCHEDULE_NOT_ACCESSIBLE)
+                })
+            })
+            .collect();
+        let responders = PluralTemplate {
+            one: "{{count}} responder",
+            other: "{{count}} responders",
+        };
+        counted(responders, people.len())
+    }
+}
+
+/// The card of a schedule (`getOnCallScheduleCardWords`): who is on call in it, since when, and
+/// who is next.
+fn schedule_card(schedule: &PgRow, name: &str) -> ReadCard {
+    let line = match name_of(schedule, "currentUserOnRoster") {
+        Some(name) => Sentence::of("On call now: {{name}}", vec![("name", said(name))]),
+        None => Sentence::plain(NO_ONE_ON_CALL),
+    };
+    let at = |label: &'static str, key: &str| -> Option<(Shown, Shown)> {
+        let at = moment_text(schedule, key).as_str()?.to_owned();
+        Some((term(label).into(), SentenceValue::Moment(at).into()))
+    };
+    let next = name_of(schedule, "nextUserOnRoster")
+        .map(|name| (term("Next up").into(), json!(name).into()));
+    let facts = [
+        at("On call since", "rosterStartAt"),
+        at("Hands off at", "rosterHandoffAt"),
+        next,
+        at("Next shift starts", "rosterNextStartAt"),
+    ];
+    ReadCard {
+        title: format!("On-call schedule '{name}'"),
+        heading: name.to_owned(),
+        kind: "On-call schedule",
+        line: vec![line.into()],
+        facts: facts.into_iter().flatten().collect(),
+        status_color: None,
     }
 }
 
@@ -438,16 +675,23 @@ pub(super) async fn get_on_call_status(
                 Page::first(1),
             )
             .await?;
-        let rows: Vec<Row> = schedules.iter().map(own_row).collect();
+        let paged: Vec<PagedNow> = schedules.iter().map(PagedNow::of_own).collect();
         let name = schedules
             .first()
             .and_then(|schedule| text(schedule, "name"))
             .unwrap_or_else(|| id.to_owned());
+        let card = schedules
+            .first()
+            .map(|schedule| schedule_card(schedule, &name));
         return Ok(ToolOutput::of(
-            serialize_rows(&rows, HIDE_ALL),
-            format!("On-call now: '{name}'"),
+            serialize_rows(&PagedNow::rows(&paged), HIDE_ALL),
+            Sentence::of(
+                "On-call now: '{{schedule}}'",
+                vec![("schedule", said(name))],
+            ),
             policies,
-        ));
+        )
+        .showing(card.map(ReadWidget::from)));
     }
     if let Some(id) = args.string("onCallPolicyId") {
         return on_call_for_policy(read, id).await;
@@ -462,13 +706,21 @@ pub(super) async fn get_on_call_status(
             Page::first(limit),
         )
         .await?;
-    let rows: Vec<Row> = schedules.iter().map(own_row).collect();
-    let label = format!("On-call now ({})", responders(&rows));
-    Ok(ToolOutput::of(
-        serialize_rows(&rows, HIDE_ALL),
-        label,
-        policies,
-    ))
+    let paged: Vec<PagedNow> = schedules.iter().map(PagedNow::of_own).collect();
+    let label = Sentence::of(
+        "On-call now ({{responders}})",
+        vec![("responders", PagedNow::responders(&paged))],
+    );
+    let result = serialize_rows(&PagedNow::rows(&paged), HIDE_ALL);
+    let title = Sentence::counting(
+        PluralTemplate {
+            one: "On-call now ({{count}} schedule)",
+            other: "On-call now ({{count}} schedules)",
+        },
+        i64::try_from(paged.len()).unwrap_or(i64::MAX),
+        Vec::new(),
+    );
+    Ok(ToolOutput::of(result, label, policies).showing(PagedNow::table(paged, &title)))
 }
 
 /// Whom each rule of the policy `id` would page now.
@@ -492,7 +744,7 @@ async fn on_call_for_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, To
                 redaction_count: 0,
                 is_truncated: false,
             },
-            "On-call now (policy not found)",
+            Sentence::plain("On-call now (policy not found)"),
             CitationTarget::page("OnCallPolicies"),
         ));
     };
@@ -524,98 +776,360 @@ async fn on_call_for_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, To
             .collect(),
     };
 
-    let mut rows: Vec<Row> = Vec::new();
+    let mut paged: Vec<PagedNow> = Vec::new();
     for rule in escalation.rules_of(id) {
-        let order = order_of(rule);
-        rows.extend(linked(&escalation.users, rule).map(|link| {
-            vec![
-                (
-                    "source",
-                    json!(format!("Rule {order} \u{2014} direct responder")),
-                ),
-                ("onCallNow", json!(user_named(link))),
-                ("onCallUserId", json!(related_text(link, "user", "_id"))),
-                ("note", json!("Paged whenever this rule fires")),
-            ]
+        let order = ("order", order_of(rule));
+        let named = |key: &'static str, name: &str| vec![order.clone(), (key, said(name))];
+        paged.extend(linked(&escalation.users, rule).map(|link| {
+            PagedNow::new(
+                None,
+                Sentence::of("Rule {{order}} — direct responder", vec![order.clone()]),
+                json!(user_named(link)),
+                vec![
+                    ("onCallUserId", json!(related_text(link, "user", "_id"))),
+                    ("note", json!("Paged whenever this rule fires")),
+                ],
+            )
         }));
-        rows.extend(linked(&escalation.teams, rule).map(|link| {
+        paged.extend(linked(&escalation.teams, rule).map(|link| {
             let team = team_named(link);
-            vec![
-                (
-                    "source",
-                    json!(format!("Rule {order} \u{2014} team '{team}'")),
-                ),
-                ("onCallNow", json!(format!("All members of '{team}'"))),
-                (
+            PagedNow::new(
+                None,
+                Sentence::of("Rule {{order}} — team '{{team}}'", named("team", &team)),
+                Sentence::of("All members of '{{team}}'", vec![("team", said(team))]),
+                vec![(
                     "note",
                     json!("Every team member is paged when this rule fires"),
-                ),
-            ]
+                )],
+            )
         }));
-        rows.extend(linked(&escalation.schedules, rule).map(|link| {
+        paged.extend(linked(&escalation.schedules, rule).map(|link| {
+            let of_rule = |name: &str| {
+                Sentence::of(
+                    "Rule {{order}} — schedule '{{schedule}}'",
+                    named("schedule", name),
+                )
+            };
             let id = schedule_id(link).unwrap_or_default();
             let Some(schedule) = schedules.get(&id) else {
                 let name = related_text(link, "onCallDutyPolicySchedule", "name").unwrap_or(id);
-                return vec![
-                    (
-                        "source",
-                        json!(format!("Rule {order} \u{2014} schedule '{name}'")),
-                    ),
-                    ("onCallNow", json!(SCHEDULE_NOT_ACCESSIBLE)),
-                ];
+                let unread = Sentence::plain(SCHEDULE_NOT_ACCESSIBLE);
+                return PagedNow::new(None, of_rule(&name), unread, Vec::new());
             };
             let name = text(schedule, "name").unwrap_or_default();
             if !pages_next(link) {
-                return schedule_row(schedule, format!("Rule {order} \u{2014} schedule '{name}'"));
+                return PagedNow::of_schedule(schedule, of_rule(&name));
             }
             // The one after whoever is on call, and never them.
             let after = match name_of(schedule, "currentUserOnRoster") {
-                Some(on_call) => format!("The person after {on_call} in the rotation"),
-                None => NO_ONE_ON_CALL.to_owned(),
-            };
-            vec![
-                ("scheduleId", value_of(schedule, "_id")),
-                (
-                    "source",
-                    json!(format!(
-                        "Rule {order} \u{2014} next in rotation of schedule '{name}'"
-                    )),
+                Some(on_call) => Sentence::of(
+                    "The person after {{name}} in the rotation",
+                    vec![("name", said(on_call))],
                 ),
-                ("onCallNow", json!(after)),
-                ("note", json!(format!("Pages the {NEXT_IN_ROTATION}"))),
-            ]
+                None => Sentence::plain(NO_ONE_ON_CALL),
+            };
+            PagedNow::new(
+                Some(value_of(schedule, "_id")),
+                Sentence::of(
+                    "Rule {{order}} — next in rotation of schedule '{{schedule}}'",
+                    named("schedule", &name),
+                ),
+                after,
+                vec![("note", json!(format!("Pages the {NEXT_IN_ROTATION}")))],
+            )
         }));
     }
-    let mut result = serialize_rows(&rows, HIDE_ALL);
-    if plain(&policy, "isArchived").and_then(Value::as_bool) == Some(true) {
-        result.text = format!("{ARCHIVED_NOTE}\n{}", result.text);
-    }
+    let mut result = serialize_rows(&PagedNow::rows(&paged), HIDE_ALL);
+    let line = match is_archived(&policy) {
+        true => {
+            result.text = format!("{ARCHIVED_NOTE}\n{}", result.text);
+            Sentence::plain(ARCHIVED_NOTE)
+        }
+        false => Sentence::plain("Who each escalation rule pages, in order"),
+    };
+    let title = match text(&policy, "name") {
+        Some(name) => Sentence::of("On-call now: {{policy}}", vec![("policy", said(name))]),
+        None => Sentence::plain("On-call now"),
+    };
     let name = text(&policy, "name").unwrap_or_else(|| id.to_owned());
-    let label = format!("On-call now for '{name}' ({})", responders(&rows));
-    Ok(ToolOutput::of(result, label, policy_page(id)))
+    let label = Sentence::of(
+        "On-call now for '{{policy}}' ({{responders}})",
+        vec![
+            ("policy", said(name)),
+            ("responders", PagedNow::responders(&paged)),
+        ],
+    );
+    let table = PagedNow::table(paged, &title).map(|table| table.saying(&line));
+    Ok(ToolOutput::of(result, label, policy_page(id)).showing(table))
 }
 
 /// What started a page: the incident or alert it is about, or whoever paged.
-fn trigger_of(log: &PgRow) -> Option<String> {
+fn trigger_of(log: &PgRow) -> Option<Sentence> {
     let title = |record: &Map<String, Value>| {
         js_trim(&text(record, "title").unwrap_or_default()).to_owned()
     };
     if let Some(incident) = related(log, "triggeredByIncident") {
-        let number = number(incident, "incidentNumber")
-            .filter(|number| *number != 0.0)
-            .map_or_else(String::new, |number| {
-                format!(" #{}", number_to_js_string(number))
-            });
-        return Some(format!("Incident{number}: {}", title(incident)));
+        let title = ("title", said(title(incident)));
+        let number = text(incident, "incidentNumber").filter(|number| number != "0");
+        return Some(match number {
+            Some(number) => Sentence::of(
+                "Incident {{number}}: {{title}}",
+                vec![("number", said(format!("#{number}"))), title],
+            ),
+            None => Sentence::of("Incident: {{title}}", vec![title]),
+        });
     }
     if let Some(alert) = related(log, "triggeredByAlert") {
-        return Some(format!("Alert: {}", title(alert)));
+        return Some(Sentence::of(
+            "Alert: {{title}}",
+            vec![("title", said(title(alert)))],
+        ));
     }
     related(log, "triggeredByUser")?;
-    Some(format!(
-        "Manually triggered by {}",
-        name_of(log, "triggeredByUser").unwrap_or_else(|| "a user".to_owned())
+    let name = name_of(log, "triggeredByUser").unwrap_or_else(|| "a user".to_owned());
+    Some(Sentence::of(
+        "Manually triggered by {{name}}",
+        vec![("name", said(name))],
     ))
+}
+
+/// How a page can stand, and how it can have gone for one person, as the Dashboard names them
+/// (`AI_READ_ON_CALL_PAGE_STATUSES`, `AI_READ_NOTIFICATION_STATUSES`).
+const PAGE_STATUSES: [&str; 7] = [
+    "Waiting",
+    "Scheduled",
+    "Started",
+    "Executing",
+    "Execution Completed",
+    "Execution Completed - No One Notified",
+    "Error",
+];
+const NOTIFICATION_STATUSES: [&str; 7] = [
+    "Scheduled",
+    "Started",
+    "Executing",
+    "Completed",
+    "Error",
+    "Escalated",
+    "Already Paged",
+];
+
+/// Whom the pages listed told, by the column that names the person: everybody reached, only the
+/// caller themselves, or nothing the caller may read.
+enum Notified {
+    Everybody(Vec<PgRow>),
+    OwnOnly(Vec<PgRow>),
+    Omitted,
+}
+
+impl Notified {
+    /// Whom the pages `ids` told, and how it went for them (`#14936`):
+    /// 1. Prefer `OnCallDutyPolicyExecutionLogTimeline` (readable by both API keys and signed-in
+    ///    members under their normal on-call/project/label permissions, showing everyone reached).
+    /// 2. If the caller cannot read that timeline, fall back to `UserOnCallLog` for a signed-in
+    ///    person (with an explicit note that only their own notifications are shown), or omit the
+    ///    `notified` column with an explanation when neither is readable (such as an API key with
+    ///    only `ReadProjectOnCallDutyPolicyExecutionLog`), instead of refusing the whole tool.
+    async fn by(read: Reader<'_>, ids: &[String]) -> Result<Self, ToolError> {
+        if ids.is_empty() {
+            return Ok(Self::Everybody(Vec::new()));
+        }
+        let person = json!({ "_id": true, "name": true });
+        let of_these =
+            json!({ "onCallDutyPolicyExecutionLogId": { "_type": "Includes", "value": ids } });
+        let timeline = read
+            .records(
+                "OnCallDutyPolicyExecutionLogTimeline",
+                of_these.clone(),
+                json!({
+                    "_id": true, "onCallDutyPolicyExecutionLogId": true, "status": true,
+                    "statusMessage": true, "isAcknowledged": true, "acknowledgedAt": true,
+                    "alertSentToUser": &person,
+                }),
+                json!({ "createdAt": "ASC" }),
+                Page::first(LIMIT_PER_PROJECT),
+            )
+            .await;
+        match timeline {
+            Ok(steps) => return Ok(Self::Everybody(steps)),
+            Err(error) if error.is_not_allowed() => {}
+            Err(error) => return Err(error),
+        }
+        let own = read
+            .records(
+                "UserOnCallLog",
+                of_these,
+                json!({
+                    "_id": true, "onCallDutyPolicyExecutionLogId": true, "status": true,
+                    "statusMessage": true, "acknowledgedAt": true, "user": &person,
+                }),
+                json!({ "createdAt": "ASC" }),
+                Page::first(LIMIT_PER_PROJECT),
+            )
+            .await;
+        match own {
+            Ok(own) => Ok(Self::OwnOnly(own)),
+            Err(error) if error.is_not_allowed() => Ok(Self::Omitted),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whom the page `id` told, and how it went for each (`getNotifiedPersonWords`).
+    fn of_page(&self, id: &str) -> Option<Shown> {
+        let (told, person, nobody) = match self {
+            Self::Everybody(steps) => (
+                steps,
+                "alertSentToUser",
+                Sentence::plain("No individual notifications recorded").into(),
+            ),
+            Self::OwnOnly(own) => (own, "user", Shown::Data(json!(NO_OWN_NOTIFICATIONS))),
+            Self::Omitted => return None,
+        };
+        let entries: Vec<Sentence> = told
+            .iter()
+            .filter(|entry| {
+                text(entry, "onCallDutyPolicyExecutionLogId").is_some_and(|of| same(&of, id))
+                    // A step of a page's timeline can be of nobody.
+                    && (person == "user" || related(entry, person).is_some())
+            })
+            .map(|entry| {
+                let status = match text(entry, "status") {
+                    Some(status) if status == PASSED_ON => "Escalated".to_owned(),
+                    Some(status) => status,
+                    None => "Unknown".to_owned(),
+                };
+                let known = NOTIFICATION_STATUSES
+                    .into_iter()
+                    .find(|known| *known == status);
+                let name = name_of(entry, person).unwrap_or_else(|| "Unknown user".to_owned());
+                let values = vec![
+                    ("name", said(name)),
+                    ("status", known.map_or_else(|| said(status), term)),
+                ];
+                let is_acknowledged = plain(entry, "acknowledgedAt").is_some()
+                    || plain(entry, "isAcknowledged") == Some(&Value::Bool(true));
+                Sentence::of(
+                    match is_acknowledged {
+                        true => "{{name}}: {{status}} (acknowledged)",
+                        false => "{{name}}: {{status}}",
+                    },
+                    values,
+                )
+            })
+            .collect();
+        Some(match entries.is_empty() {
+            true => nobody,
+            false => Sentence::of("{{name}}", vec![("name", list(entries))]).into(),
+        })
+    }
+
+    /// What a model is told of what it does not see.
+    fn note(&self) -> &'static str {
+        match self {
+            Self::Everybody(_) => "",
+            Self::OwnOnly(_) => OWN_NOTIFICATIONS_ONLY_NOTE,
+            Self::Omitted => NOTIFIED_OMITTED_NOTE,
+        }
+    }
+}
+
+/// A page that was sent: the row a model reads, and its cells of the table.
+fn sent_page(log: &PgRow, notified: &Notified) -> (Row, Vec<Shown>) {
+    let id = text(log, "_id").unwrap_or_default();
+    let told = notified.of_page(&id);
+    // A page with no policy behind it, from a workflow or a chat.
+    let is_direct =
+        text(log, "onCallDutyPolicyId").is_none() && related(log, "onCallDutyPolicy").is_none();
+    let policy: Shown = match related_text(log, "onCallDutyPolicy", "name") {
+        Some(name) => json!(name).into(),
+        None if is_direct => Sentence::plain("Direct page (no on-call policy)").into(),
+        None => Value::Null.into(),
+    };
+    let trigger = trigger_of(log).map_or(Shown::Data(Value::Null), Shown::from);
+    let status = value_of(log, "status");
+    let known = PAGE_STATUSES
+        .into_iter()
+        .find(|known| status.as_str() == Some(known));
+    let started_by = match text(log, "triggeredByWorkflowName") {
+        Some(workflow) => Some(format!("Workflow: {workflow}")),
+        None => related(log, "triggeredByUser")
+            .filter(|_| is_direct)
+            .map(|_| {
+                let name = name_of(log, "triggeredByUser").unwrap_or_else(|| "a user".to_owned());
+                format!("Person: {name}")
+            }),
+    };
+    let mut row = vec![
+        ("id", json!(id)),
+        ("triggeredAt", moment_text(log, "createdAt")),
+        ("policy", policy.english()),
+        (
+            "policyId",
+            json!(related_text(log, "onCallDutyPolicy", "_id")),
+        ),
+        ("trigger", trigger.english()),
+        ("startedBy", json!(started_by)),
+        ("status", status.clone()),
+        ("statusMessage", value_of(log, "statusMessage")),
+        // How it ended when OneUptime AI held the page to look into it first.
+        ("aiHoldOutcome", value_of(log, "aiHoldOutcome")),
+        (
+            "escalatedToRuleOrder",
+            of_its_level(log, "lastExecutedEscalationRuleOrder"),
+        ),
+        ("acknowledgedBy", json!(name_of(log, "acknowledgedByUser"))),
+        ("acknowledgedAt", moment_text(log, "acknowledgedAt")),
+    ];
+    let mut cells = vec![
+        moment_text(log, "createdAt").into(),
+        policy,
+        trigger,
+        known.map_or(Shown::Data(status), |status| term(status).into()),
+        field(&row, "acknowledgedBy").into(),
+    ];
+    if let Some(told) = told {
+        row.push(("notified", told.english()));
+        cells.push(told);
+    }
+    (row, cells)
+}
+
+/// How the pages of a window are named.
+struct WindowName {
+    values: Vec<(&'static str, SentenceValue)>,
+    line: &'static str,
+    found: &'static str,
+    of_total: &'static str,
+}
+
+impl WindowName {
+    fn of(args: &Args<'_>, start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
+        // The last hours are those before now, and no others.
+        if args.string("endTime").is_some() {
+            return Self {
+                values: ends_of(start, end),
+                line: "{{start}} – {{end}}",
+                found: "On-call pages, {{start}} – {{end}} ({{count}} found)",
+                of_total: "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})",
+            };
+        }
+        let length = (end - start).num_milliseconds() as f64 / 3_600_000.0;
+        // Hours for a short window, days for one of whole days.
+        match (length + 0.5).floor().max(1.0) as i64 {
+            hours if hours >= 48 && hours % 24 == 0 => Self {
+                values: vec![("days", figure(hours / 24))],
+                line: "Policy executions and direct pages in the last {{days}}d",
+                found: "On-call pages, last {{days}}d ({{count}} found)",
+                of_total: "On-call pages, last {{days}}d ({{count}} of {{total}})",
+            },
+            hours => Self {
+                values: vec![("hours", figure(hours))],
+                line: "Policy executions and direct pages in the last {{hours}}h",
+                found: "On-call pages, last {{hours}}h ({{count}} found)",
+                of_total: "On-call pages, last {{hours}}h ({{count}} of {{total}})",
+            },
+        }
+    }
 }
 
 /// `query_on_call_pages`: the pages sent in a window, who was told, and whether anyone
@@ -667,201 +1181,48 @@ pub(super) async fn query_on_call_pages(
         )
         .await?;
 
-    // Whom each page told, and how it went for them (`#14936`):
-    // 1. Prefer `OnCallDutyPolicyExecutionLogTimeline` (readable by both API keys and signed-in
-    //    members under their normal on-call/project/label permissions, showing everyone reached).
-    // 2. If the caller cannot read that timeline, fall back to `UserOnCallLog` for a signed-in
-    //    person (with an explicit note that only their own notifications are shown), or omit the
-    //    `notified` column with an explanation when neither is readable (such as an API key with
-    //    only `ReadProjectOnCallDutyPolicyExecutionLog`), instead of refusing the whole tool.
-    enum NotifiedSource {
-        Timeline(Vec<PgRow>),
-        OwnOnly(Vec<PgRow>),
-        Omitted,
-    }
     let ids: Vec<String> = logs.iter().filter_map(|log| text(log, "_id")).collect();
-    let notified_source = if ids.is_empty() {
-        NotifiedSource::Timeline(Vec::new())
-    } else {
-        match read
-            .records(
-                "OnCallDutyPolicyExecutionLogTimeline",
-                json!({ "onCallDutyPolicyExecutionLogId": { "_type": "Includes", "value": &ids } }),
-                json!({
-                    "_id": true, "onCallDutyPolicyExecutionLogId": true, "status": true,
-                    "statusMessage": true, "isAcknowledged": true, "acknowledgedAt": true,
-                    "alertSentToUser": &person,
-                }),
-                json!({ "createdAt": "ASC" }),
-                Page::first(LIMIT_PER_PROJECT),
-            )
-            .await
-        {
-            Ok(steps) => NotifiedSource::Timeline(steps),
-            Err(err) if err.is_not_allowed() => match read
-                .records(
-                    "UserOnCallLog",
-                    json!({ "onCallDutyPolicyExecutionLogId": { "_type": "Includes", "value": &ids } }),
-                    json!({
-                        "_id": true, "onCallDutyPolicyExecutionLogId": true, "status": true,
-                        "statusMessage": true, "acknowledgedAt": true, "user": &person,
-                    }),
-                    json!({ "createdAt": "ASC" }),
-                    Page::first(LIMIT_PER_PROJECT),
-                )
-                .await
-            {
-                Ok(own) => NotifiedSource::OwnOnly(own),
-                Err(user_err) if user_err.is_not_allowed() => NotifiedSource::Omitted,
-                Err(user_err) => return Err(user_err),
-            },
-            Err(err) => return Err(err),
-        }
-    };
-    let rows: Vec<Row> = logs
-        .iter()
-        .map(|log| {
-            let id = text(log, "_id").unwrap_or_default();
-            let notified_value: Option<Value> = match &notified_source {
-                NotifiedSource::Timeline(steps) => {
-                    let entries: Vec<String> = steps
-                        .iter()
-                        .filter(|step| {
-                            text(step, "onCallDutyPolicyExecutionLogId")
-                                .is_some_and(|of| same(&of, &id))
-                                && related(step, "alertSentToUser").is_some()
-                        })
-                        .map(|step| {
-                            let status = match text(step, "status") {
-                                Some(status) if status == PASSED_ON => "Escalated".to_owned(),
-                                Some(status) => status,
-                                None => "Unknown".to_owned(),
-                            };
-                            let acknowledged = match plain(step, "acknowledgedAt").is_some()
-                                || plain(step, "isAcknowledged") == Some(&Value::Bool(true))
-                            {
-                                true => " (acknowledged)",
-                                false => "",
-                            };
-                            let name = name_of(step, "alertSentToUser")
-                                .unwrap_or_else(|| "Unknown user".to_owned());
-                            format!("{name}: {status}{acknowledged}")
-                        })
-                        .collect();
-                    Some(match entries.is_empty() {
-                        true => json!("No individual notifications recorded"),
-                        false => json!(entries.join(", ")),
-                    })
-                }
-                NotifiedSource::OwnOnly(told) => {
-                    let entries: Vec<String> = told
-                        .iter()
-                        .filter(|person| {
-                            text(person, "onCallDutyPolicyExecutionLogId")
-                                .is_some_and(|of| same(&of, &id))
-                        })
-                        .map(|person| {
-                            let status = match text(person, "status") {
-                                Some(status) if status == PASSED_ON => "Escalated".to_owned(),
-                                Some(status) => status,
-                                None => "Unknown".to_owned(),
-                            };
-                            let acknowledged = match plain(person, "acknowledgedAt") {
-                                Some(_) => " (acknowledged)",
-                                None => "",
-                            };
-                            format!("{}: {status}{acknowledged}", user_named(person))
-                        })
-                        .collect();
-                    Some(match entries.is_empty() {
-                        true => json!(NO_OWN_NOTIFICATIONS),
-                        false => json!(entries.join(", ")),
-                    })
-                }
-                NotifiedSource::Omitted => None,
-            };
-            // A page with no policy behind it, from a workflow or a chat.
-            let is_direct = text(log, "onCallDutyPolicyId").is_none()
-                && related(log, "onCallDutyPolicy").is_none();
-            let started_by = match text(log, "triggeredByWorkflowName") {
-                Some(workflow) => Some(format!("Workflow: {workflow}")),
-                None => related(log, "triggeredByUser")
-                    .filter(|_| is_direct)
-                    .map(|_| {
-                        format!(
-                            "Person: {}",
-                            name_of(log, "triggeredByUser").unwrap_or_else(|| "a user".to_owned())
-                        )
-                    }),
-            };
-            let mut row = vec![
-                ("id", json!(id)),
-                ("triggeredAt", moment_text(log, "createdAt")),
-                (
-                    "policy",
-                    json!(related_text(log, "onCallDutyPolicy", "name").or_else(|| {
-                        is_direct.then(|| "Direct page (no on-call policy)".to_owned())
-                    })),
-                ),
-                (
-                    "policyId",
-                    json!(related_text(log, "onCallDutyPolicy", "_id")),
-                ),
-                ("trigger", json!(trigger_of(log))),
-                ("startedBy", json!(started_by)),
-                ("status", value_of(log, "status")),
-                ("statusMessage", value_of(log, "statusMessage")),
-                // How it ended when OneUptime AI held the page to look into it first.
-                ("aiHoldOutcome", value_of(log, "aiHoldOutcome")),
-                (
-                    "escalatedToRuleOrder",
-                    of_its_level(log, "lastExecutedEscalationRuleOrder"),
-                ),
-                ("acknowledgedBy", json!(name_of(log, "acknowledgedByUser"))),
-                ("acknowledgedAt", moment_text(log, "acknowledgedAt")),
-            ];
-            if let Some(notified) = notified_value {
-                row.push(("notified", notified));
-            }
-            row
-        })
-        .collect();
-
+    let notified = Notified::by(read, &ids).await?;
+    let (rows, cells): (Vec<Row>, Vec<Vec<Shown>>) =
+        logs.iter().map(|log| sent_page(log, &notified)).unzip();
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    match notified_source {
-        NotifiedSource::Timeline(_) => {}
-        NotifiedSource::OwnOnly(_) => {
-            result.text = format!("{OWN_NOTIFICATIONS_ONLY_NOTE}{}", result.text);
+    result.text = format!("{}{}", notified.note(), result.text);
+    let when = WindowName::of(&args, window.start, window.end);
+    let table = (!rows.is_empty()).then(|| {
+        let mut columns = vec![
+            Column::date("triggeredAt", "Triggered"),
+            Column::text("policy", "Policy"),
+            Column::text("trigger", "Trigger"),
+            Column::text("status", "Status"),
+            Column::text("acknowledgedBy", "Acked by"),
+        ];
+        if !matches!(notified, Notified::Omitted) {
+            columns.push(Column::text("notified", "Notified"));
         }
-        NotifiedSource::Omitted => {
-            result.text = format!("{NOTIFIED_OMITTED_NOTE}{}", result.text);
-        }
-    }
-    let when = match args.string("endTime") {
-        // The last hours are those before now, and no others.
-        Some(_) => window_words(window.start, window.end),
-        // Hours for a short window, days for one of whole days.
-        None => {
-            let length = (window.end - window.start).num_milliseconds() as f64 / 3_600_000.0;
-            match (length + 0.5).floor().max(1.0) as i64 {
-                hours if hours >= 48 && hours % 24 == 0 => format!("last {}d", hours / 24),
-                hours => format!("last {hours}h"),
-            }
-        }
-    };
+        let title = Sentence::of(
+            "On-call pages ({{count}})",
+            vec![("count", figure(rows.len()))],
+        );
+        ReadWidget::table(&title, &columns, cells)
+            .saying(&Sentence::of(when.line, when.values.clone()))
+    });
+    let mut values = when.values;
+    values.push(("count", figure(rows.len())));
     let label = match paged(page.skip, rows.len(), total) {
         Some(which) => {
             result.text = format!("{which}{}", result.text);
-            format!("On-call pages, {when} ({} of {total})", rows.len())
+            values.push(("total", figure(total)));
+            when.of_total
         }
-        None => format!("On-call pages, {when} ({} found)", rows.len()),
+        None => when.found,
     };
     Ok(ToolOutput::of(
         result,
-        label,
+        Sentence::of(label, values),
         match policy_id {
             Some(id) => policy_page(id),
             None => CitationTarget::page("OnCallPolicies"),
         },
-    ))
+    )
+    .showing(table))
 }

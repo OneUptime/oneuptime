@@ -127,10 +127,15 @@ pub(super) struct Kind {
 impl Kind {
     /// What it measures, in words (`describeKind`).
     pub(super) fn describe(&self) -> String {
-        self.category.map_or_else(
+        self.noun().map_or_else(
             || format!("the \"{}\" profile", self.selection),
-            |category| category.noun().to_owned(),
+            str::to_owned,
         )
+    }
+
+    /// The Dashboard's word for it (`AI_READ_PROFILE_KINDS`); none for a raw type.
+    pub(super) fn noun(&self) -> Option<&'static str> {
+        self.category.map(Category::noun)
     }
 
     /// Why this kind is read rather than the one a tool reads first, when it is (`kindNote`).

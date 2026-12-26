@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::read_widgets::ReadWidget;
 use ou_ai::setup_actions::permission_refusal;
 use ou_ai::shared_tool_reads::{
     not_allowed, product_is_off, refused, SharedRead, SharedToolReader, NOT_READ_HERE,
@@ -150,14 +151,17 @@ fn asked(
 fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
     let ToolOutput {
         result,
-        label,
+        label: named,
         target,
+        widget,
     } = output;
-    let named = match label.is_empty() {
-        true => title,
-        false => label.as_str(),
+    let named_or_title = match named.text() {
+        "" => title,
+        text => text,
     };
-    let (label, _) = redact_again(named, tool.redaction);
+    let (label, _) = redact_again(named_or_title, tool.redaction);
+    // Words that say what the label may not show are left out with it.
+    let words = named.words().filter(|_| label == named.text());
     let (data, redactions) = redact_again(&result.text, tool.redaction);
     let is_a_list = result.row_count > 0 || result.text.starts_with(NO_ROWS);
     ToolExecutionOutcome {
@@ -170,9 +174,11 @@ fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
         error_message: None,
         details: Some(ReadDetails {
             label,
+            words,
             target: target.as_ref().map(CitationTarget::to_json),
             redaction_count: result.redaction_count + redactions,
             is_truncated: result.is_truncated,
+            widget: widget.as_ref().map(ReadWidget::to_json),
         }),
     }
 }

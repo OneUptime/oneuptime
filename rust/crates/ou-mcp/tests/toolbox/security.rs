@@ -107,6 +107,7 @@ async fn security_events_name_who_did_what_for_whoever_may_read_them() -> TestRe
     assert_eq!(
         lines(&summary),
         [
+            "(3 events)",
             "class=Authentication | severity=High | count=2",
             "class=Process Activity | severity=Critical | count=1",
         ],

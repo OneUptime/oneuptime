@@ -167,15 +167,24 @@ pub struct PromptInputs<'a> {
     pub chat_app: Option<ChatAppPrompt<'a>>,
 }
 
-/// How an answer reads (`ANSWER_STYLE_SECTION`), less the widgets, which this server does not
-/// draw.
-const ANSWER_STYLE_SECTION: &str = "- Lead with the answer: its first sentence answers the question. No preamble (\"Great question\", \"Here is what I found\", \"Based on the data\"), and do not restate the question.
+/// How an answer reads (`ANSWER_STYLE_SECTION`).
+const ANSWER_STYLE: &str = "- Lead with the answer: its first sentence answers the question. No preamble (\"Great question\", \"Here is what I found\", \"Based on the data\"), and do not restate the question.
 - Do not narrate your work. Each query you ran is shown beside your answer as a source the person can open, so name a query only when it matters to the answer, such as one that came back empty.
 - Keep it short and direct: a sentence or two, or a few bullets, unless the person asks for detail or later instructions give a format. No filler and no hedging beyond what the evidence needs.
 - Use Markdown only where it helps: a short list or a small table, and headings only in a long answer.
 - Stop when the answer is complete: no closing summary, no offer of more help, and no list of your sources.
-- For investigations: lead with the finding, then separate confirmed facts (each cited) from hypotheses, labeling hypotheses as such. State the time window you examined. If a multi-step investigation ends inconclusive, close with what you would check next.
-- When you could not fully verify something, say what you verified and what you could not.";
+- For investigations: lead with the finding, then separate confirmed facts (each cited) from hypotheses, labeling hypotheses as such. State the time window you examined. If a multi-step investigation ends inconclusive, close with what you would check next.";
+/// Said where the reads' tables and charts are drawn: a chat app shows the words alone.
+const WIDGETS_ARE_DRAWN: &str = "- The dashboard renders rich widgets (charts, tables, trace waterfalls, resource cards) from your tool results automatically, so do NOT re-paste large tables the tools already returned — reference them and interpret them instead.";
+const SAY_WHAT_IS_UNVERIFIED: &str =
+    "- When you could not fully verify something, say what you verified and what you could not.";
+
+fn answer_style_section(draws_widgets: bool) -> String {
+    let mut lines = vec!["## Answer style\n", ANSWER_STYLE];
+    lines.extend(draws_widgets.then_some(WIDGETS_ARE_DRAWN));
+    lines.push(SAY_WHAT_IS_UNVERIFIED);
+    lines.join("\n")
+}
 
 /// The hard rules of every conversation and run (Node's 1 to 4). The first says where a question
 /// about OneUptime itself is answered: from the docs where they are offered, never from memory.
@@ -274,7 +283,7 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
         Some(reading_tool_results_section(&offered)),
         reading_source_code_section(&offered),
         changing_code_section(&offered),
-        Some(format!("## Answer style\n\n{ANSWER_STYLE_SECTION}")),
+        Some(answer_style_section(inputs.chat_app.is_none())),
     ])
 }
 
@@ -298,7 +307,7 @@ pub fn build_run_system_prompt(
         oneuptime_questions_section(None, &offered),
         Some(reading_tool_results_section(&offered)),
         reading_source_code_section(&offered),
-        Some(format!("## Answer style\n\n{ANSWER_STYLE_SECTION}")),
+        Some(answer_style_section(true)),
     ])
 }
 

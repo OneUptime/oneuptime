@@ -3,6 +3,8 @@
 //! (`Common/Server/Utils/AI/Toolbox/ProfileTools.ts`, `Server/Utils/Profile/ProfileEvidence.ts`).
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::read_widgets::{Column, ReadWidget};
+use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use ou_telemetry::profile_frames::{frame_origin, FrameOrigin};
 use serde_json::{json, Map, Value};
 
@@ -12,6 +14,7 @@ use super::error::ToolError;
 use super::profile_kinds::{format_share, format_value, resolve_kind, share_of, Kind};
 use super::read::{number, rows_of, text, Reader};
 use super::serialize::{serialize_rows, serialize_text, Row, Serialized, HIDE_ALL};
+use super::shown::{cells_of, moment, window as window_of};
 use super::ToolOutput;
 
 /// The longest window a profile is read in.
@@ -52,9 +55,9 @@ fn profiler_page(
 }
 
 /// What a window with no profiles says, rather than show nothing.
-fn no_profiles(service_id: Option<&str>, window: TimeRange, label: String) -> ToolOutput {
-    ToolOutput {
-        result: Serialized {
+fn no_profiles(service_id: Option<&str>, window: TimeRange, label: Sentence) -> ToolOutput {
+    ToolOutput::of(
+        Serialized {
             text: format!(
                 "No profiles were received {}between {}. The service may not be profiled (see the setup guide in Profiles), or this window may be before profiling started or past the data retention.",
                 if service_id.is_some() { "for this service " } else { "" },
@@ -65,8 +68,8 @@ fn no_profiles(service_id: Option<&str>, window: TimeRange, label: String) -> To
             is_truncated: false,
         },
         label,
-        target: Some(profiler_page(service_id, None, window)),
-    }
+        profiler_page(service_id, None, window),
+    )
 }
 
 /// What one scope's profiles are read with: the service, when one is named, and the window.
@@ -146,7 +149,10 @@ pub(super) async fn get_profile_hotspots(
     let limit = usize::try_from(args.number("limit", 10, 1, 25)).unwrap_or(10);
     let only_own_code = args.boolean("onlyOwnCode") == Some(true);
     let service_id = args.string("serviceId");
-    let label = format!("Profile hotspots, {}", window_text(window));
+    let label = Sentence::of(
+        "Profile hotspots, {{start}} to {{end}}",
+        window_of(window.start, window.end),
+    );
     let Some(kind) = kind_of(read, &args, service_id, window).await? else {
         return Ok(no_profiles(service_id, window, label));
     };
@@ -222,11 +228,34 @@ pub(super) async fn get_profile_hotspots(
         },
         result.text
     );
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::text("function", "Function"),
+            Column::text("file", "File"),
+            Column::text("code", "Code"),
+            Column::text("self", "Self"),
+            Column::text("total", "Total"),
+        ];
+        let title = Sentence::plain("Where the time goes");
+        let table = ReadWidget::table(&title, &columns, cells_of(&rows, &columns));
+        // A raw type is named by the profiler that wrote it, so it is data and not a word.
+        let Some(noun) = kind.noun() else {
+            return table.noting(Some(format!(
+                "{} · {}",
+                kind.describe(),
+                window_text(window)
+            )));
+        };
+        let mut values = window_of(window.start, window.end);
+        values.push(("kind", term(noun)));
+        table.saying(&Sentence::of("{{kind}} · {{start}} to {{end}}", values))
+    });
     Ok(ToolOutput::of(
         result,
         label,
         profiler_page(service_id, Some(&kind), window),
-    ))
+    )
+    .showing(table))
 }
 
 /// The two windows a comparison reads (`getComparisonWindows`): as long before a change as after
@@ -283,10 +312,15 @@ pub(super) async fn compare_profiles(
     let (before, after) = comparison_windows(&args)?;
     let limit = usize::try_from(args.number("limit", 8, 1, 20)).unwrap_or(8);
     let service_id = args.string("serviceId");
-    let label = format!(
-        "Profile comparison, {} vs {}",
-        window_text(before),
-        window_text(after)
+    let windows = vec![
+        ("beforeStart", moment(before.start)),
+        ("beforeEnd", moment(before.end)),
+        ("afterStart", moment(after.start)),
+        ("afterEnd", moment(after.end)),
+    ];
+    let label = Sentence::of(
+        "Profile comparison, {{beforeStart}} to {{beforeEnd}} vs {{afterStart}} to {{afterEnd}}",
+        windows.clone(),
     );
     let both = TimeRange {
         start: before.start,
@@ -433,6 +467,20 @@ pub(super) async fn compare_profiles(
             false => format!("{heading}\n{}", written.text),
         });
     }
+    let table = (!slower.is_empty()).then(|| {
+        let columns = [
+            Column::text("function", "Function"),
+            Column::text("code", "Code"),
+            Column::text("selfBefore", "Before"),
+            Column::text("selfAfter", "After"),
+            Column::text("change", "Change"),
+        ];
+        let title = Sentence::plain("What got slower");
+        ReadWidget::table(&title, &columns, cells_of(&slower, &columns)).saying(&Sentence::of(
+            "{{beforeStart}} to {{beforeEnd}} → {{afterStart}} to {{afterEnd}}",
+            windows,
+        ))
+    });
     Ok(ToolOutput::of(
         Serialized {
             text: parts.join("\n\n"),
@@ -442,7 +490,8 @@ pub(super) async fn compare_profiles(
         },
         label,
         profiler_page(service_id, Some(&kind), after),
-    ))
+    )
+    .showing(table))
 }
 
 /// A frame of the trees a focused function is answered with (`ProfileTreeNode`).
@@ -626,27 +675,27 @@ pub(super) async fn get_profile_function(
         None => None,
     };
     let service_id = args.string("serviceId");
-    let label = format!("Profile of {name}, {}", window_text(window));
+    let mut values = window_of(window.start, window.end);
+    values.push(("function", said(name)));
+    let label = Sentence::of("Profile of {{function}}, {{start}} to {{end}}", values);
     let Some(kind) = kind_of(read, &args, service_id, window).await? else {
         return Ok(no_profiles(service_id, window, label));
     };
     let page = profiler_page(service_id, Some(&kind), window);
-    let not_there = |label: String, page: CitationTarget| {
-        ToolOutput {
-        result: Serialized {
-            text: format!(
-                "{name} took no {} between {}{}. Check its name against get_profile_hotspots, or try a wider window.",
-                kind.describe(),
-                window_text(window),
-                if service_id.is_some() { " in this service" } else { "" }
-            ),
+    let not_there = |label: Sentence, page: CitationTarget| {
+        let text = format!(
+            "{name} took no {} between {}{}. Check its name against get_profile_hotspots, or try a wider window.",
+            kind.describe(),
+            window_text(window),
+            if service_id.is_some() { " in this service" } else { "" }
+        );
+        let nothing = Serialized {
+            text,
             row_count: 0,
             redaction_count: 0,
             is_truncated: false,
-        },
-        label,
-        target: Some(page),
-    }
+        };
+        ToolOutput::of(nothing, label, page)
     };
 
     // Its file, when the call names none: the one it took the most time in.

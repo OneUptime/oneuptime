@@ -3,6 +3,10 @@
 
 use std::collections::HashMap;
 
+use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{
+    percent, term, text as said, PluralTemplate, Sentence, SentenceValue,
+};
 use ou_db_pg::PgRow;
 use ou_model_hooks::resource_defaults::compute_slo_recommended_burn_rate_rules;
 use ou_sandbox::js::utf16::utf16_len;
@@ -17,6 +21,7 @@ use super::read::{
     Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
+use super::shown::figure;
 use super::ToolOutput;
 use crate::caller::{js_trim, parse_node_uuid};
 
@@ -77,6 +82,14 @@ fn window_of(slo: &PgRow) -> String {
             number_to_js_string(number(slo, "windowDays").unwrap_or(30.0))
         ),
     }
+}
+
+/// An SLO's status as the Dashboard names it, when it is one of its own.
+fn status_shown(status: &str) -> Option<SentenceValue> {
+    STATUSES
+        .into_iter()
+        .find(|known| *known == status)
+        .map(term)
 }
 
 /// A decimal column's whole number, which can arrive as text.
@@ -653,6 +666,174 @@ fn tier_row(tier: &PgRow, current: Option<&str>) -> Row {
     ]
 }
 
+/// What was read of an SLO's rules and its policy: none of what its reader may not read.
+struct Rules<'a> {
+    monitor: Option<&'a [PgRow]>,
+    burn_rate: Option<&'a [PgRow]>,
+    tiers: Option<&'a [PgRow]>,
+}
+
+/// An SLO's card (`getSloCardWords`): its figures are those of its last evaluation, and what its
+/// reader may not read of its rules is said to be so, not to be none.
+fn card(slo: &PgRow, name: &str, rules: &Rules<'_>) -> ReadCard {
+    let unread = || term("Not visible to you").into();
+    let share = |key: &str| -> Shown {
+        match number(slo, key) {
+            Some(share) => percent(round2(share)).into(),
+            None => term("Not evaluated yet").into(),
+        }
+    };
+    let status: Option<Shown> = if flag(slo, "isArchived") == Some(true) {
+        Some(term("Archived").into())
+    } else if flag(slo, "isEnabled") == Some(false) {
+        Some(term("Disabled").into())
+    } else {
+        text(slo, "sloStatus").map(|status| match status_shown(&status) {
+            Some(known) => known.into(),
+            None => json!(status).into(),
+        })
+    };
+    let window: Shown = match text(slo, "windowType").as_deref() {
+        Some("Calendar Month") => term("Calendar Month").into(),
+        _ => Sentence::counting(
+            PluralTemplate {
+                one: "Rolling {{count}}-day window",
+                other: "Rolling {{count}}-day window",
+            },
+            number(slo, "windowDays")
+                .filter(|days| *days > 0.0)
+                .unwrap_or(30.0) as i64,
+            Vec::new(),
+        )
+        .into(),
+    };
+    let measures: Shown = match text(slo, "sliType").as_deref() {
+        None | Some("Monitor Uptime") => term("Monitor uptime").into(),
+        Some("Metric") => term("Metric").into(),
+        Some(other) => json!(other).into(),
+    };
+    let monitor_rules: Shown = match rules.monitor {
+        None => unread(),
+        Some([]) => term("None - monitors are picked by hand").into(),
+        Some(rules) => {
+            let enabled = rules
+                .iter()
+                .filter(|rule| flag(rule, "isEnabled") != Some(false))
+                .count();
+            Sentence::counting(
+                PluralTemplate {
+                    one: "{{enabled}} of {{count}} enabled",
+                    other: "{{enabled}} of {{count}} enabled",
+                },
+                i64::try_from(rules.len()).unwrap_or(i64::MAX),
+                vec![("enabled", figure(enabled))],
+            )
+            .into()
+        }
+    };
+    let tier: Shown = match (text(slo, "currentErrorBudgetPolicyTierName"), rules.tiers) {
+        (Some(tier), _) => json!(tier).into(),
+        (None, None) => unread(),
+        (None, Some([])) => term("No error budget policy").into(),
+        (None, Some(_)) => term("None - the budget is above every tier").into(),
+    };
+    let mut facts: Vec<(Shown, Shown)> = vec![
+        (term("Target").into(), share("targetPercentage")),
+        (term("Window").into(), window),
+        (term("SLI type").into(), measures),
+    ];
+    facts.extend(status.map(|status| (term("Status").into(), status)));
+    facts.extend([
+        (term("Current SLI").into(), share("currentSliPercentage")),
+        (
+            term("Error budget left").into(),
+            share("errorBudgetRemainingPercentage"),
+        ),
+        (
+            term("Burn rate").into(),
+            match number(slo, "currentBurnRate") {
+                Some(rate) => SentenceValue::Decimal(round2(rate)).into(),
+                None => term("Not evaluated yet").into(),
+            },
+        ),
+        (
+            term("Monitors").into(),
+            match related_names(slo, "monitors") {
+                Some(names) => json!(names).into(),
+                None => term("None").into(),
+            },
+        ),
+        (term("Monitor rules").into(), monitor_rules),
+        (
+            term("Burn-rate rules").into(),
+            match rules.burn_rate {
+                Some(rules) => figure(rules.len()).into(),
+                None => unread(),
+            },
+        ),
+        (term("Error budget policy tier").into(), tier),
+        (
+            term("Deployments").into(),
+            match flag(slo, "deploymentsAllowed") {
+                Some(false) => term("Frozen by the error budget policy").into(),
+                _ => term("Allowed").into(),
+            },
+        ),
+    ]);
+    ReadCard {
+        title: format!("SLO {name}"),
+        heading: name.to_owned(),
+        kind: "SLO",
+        line: text(slo, "description")
+            .map(|words| json!(words).into())
+            .into_iter()
+            .collect(),
+        facts,
+        status_color: None,
+    }
+}
+
+/// The table of the SLOs listed: each with its figures of its last evaluation.
+fn table(title: &Sentence, slos: &[PgRow]) -> Option<ReadWidget> {
+    let cells = slos
+        .iter()
+        .map(|slo| {
+            let measured = |key: &str| Shown::Data(json!(number(slo, key)));
+            let window: Shown = match text(slo, "windowType").as_deref() {
+                Some("Calendar Month") => term("Calendar Month").into(),
+                _ => {
+                    let days = number(slo, "windowDays").unwrap_or(30.0) as i64;
+                    Sentence::of("Rolling {{days}}d", vec![("days", figure(days))]).into()
+                }
+            };
+            let status = text(slo, "sloStatus").as_deref().and_then(status_shown);
+            vec![
+                value_of(slo, "name").into(),
+                measured("targetPercentage"),
+                window,
+                measured("currentSliPercentage"),
+                measured("errorBudgetRemainingPercentage"),
+                measured("currentBurnRate"),
+                status.map_or_else(|| value_of(slo, "sloStatus").into(), Shown::from),
+            ]
+        })
+        .collect();
+    let columns = [
+        Column::text("name", "Name"),
+        Column::number("targetPercentage", "Target %"),
+        Column::text("window", "Window"),
+        Column::number("currentSliPercentage", "Current SLI %"),
+        Column::number("errorBudgetRemainingPercentage", "Budget left %"),
+        Column::number("currentBurnRate", "Burn rate"),
+        Column::text("sloStatus", "Status"),
+    ];
+    (!slos.is_empty()).then(|| {
+        ReadWidget::table(title, &columns, cells).saying(&Sentence::plain(
+            "Compliance columns are as of each SLO's last evaluation.",
+        ))
+    })
+}
+
 /// One SLO in full: its definition, its monitor rules, its burn-rate rules and its policy.
 async fn one_slo(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
     let name = json!({ "name": true });
@@ -689,7 +870,7 @@ async fn one_slo(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
         let nothing: [Row; 0] = [];
         return Ok(ToolOutput::of(
             serialize_rows(&nothing, HIDE_ALL),
-            format!("SLO {id}"),
+            Sentence::of("SLO {{name}}", vec![("name", said(id))]),
             target,
         ));
     };
@@ -789,11 +970,15 @@ async fn one_slo(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
         &result.text,
     ]
     .concat();
-    let label = format!(
-        "SLO {}",
-        text(&slo, "name").unwrap_or_else(|| id.to_owned())
-    );
-    Ok(ToolOutput::of(result, label, target))
+    let name = text(&slo, "name").unwrap_or_else(|| id.to_owned());
+    let rules = Rules {
+        monitor: reads_monitor_rules.then_some(monitor_rules.as_slice()),
+        burn_rate: reads_burn_rules.then_some(burn_rules.as_slice()),
+        tiers: reads_tiers.then_some(tiers.as_slice()),
+    };
+    let shown = card(&slo, &name, &rules);
+    let label = Sentence::of("SLO {{name}}", vec![("name", said(name))]);
+    Ok(ToolOutput::of(result, label, target).showing(Some(shown.into())))
 }
 
 /// `query_slos`: the project's SLOs by name, or one of them in full.
@@ -819,8 +1004,9 @@ pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolO
                         redaction_count: 0,
                         is_truncated: false,
                     },
-                    label: "SLOs (invalid status filter)".to_owned(),
+                    label: Sentence::plain("SLOs (invalid status filter)").into(),
                     target: None,
+                    widget: None,
                 });
             };
             Some(known)
@@ -896,12 +1082,24 @@ pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolO
         result.text = format!("{DEPLOYMENT_GATE_NOTE}{COMPLIANCE_NOTE}{}", result.text);
     }
     result.text = page.saying_which_rows(rows.len(), total, &result.text);
-    let status = status.map_or_else(String::new, |status| format!("{status} "));
+    let mut values = vec![("count", figure(total))];
+    let (title, label) = match status {
+        Some(status) => {
+            values.push(("status", term(status)));
+            (
+                "{{status}} SLOs ({{count}})",
+                "{{status}} SLOs ({{count}} found)",
+            )
+        }
+        None => ("SLOs ({{count}})", "SLOs ({{count}} found)"),
+    };
+    let listed = table(&Sentence::of(title, values.clone()), &slos);
     Ok(ToolOutput::of(
         result,
-        format!("{status}SLOs ({total} found)"),
+        Sentence::of(label, values),
         CitationTarget::page("Slos"),
-    ))
+    )
+    .showing(listed))
 }
 
 #[cfg(test)]

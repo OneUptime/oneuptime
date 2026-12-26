@@ -26,6 +26,14 @@ fn map_of(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
+/// What a citation of `answer` says was read.
+fn source_of(answer: &ToolExecutionOutcome) -> Option<&str> {
+    answer
+        .details
+        .as_ref()
+        .map(|details| details.label.as_str())
+}
+
 #[derive(Debug)]
 struct StubMcpStore {
     servers: Vec<(StoredMcpServer, Option<String>)>,
@@ -280,8 +288,13 @@ async fn mcp_run_toolkit_covers_list_call_lapsed_change_handler_and_error_guards
         .await;
     assert!(listed.success);
     assert!(listed.text.contains("read_pods"));
+    assert_eq!(source_of(&listed), Some("Tools of MCP server ClusterMCP"));
     let listed_all = inv.execute(LIST_MCP_TOOLS, &Map::new()).await;
     assert!(listed_all.text.contains("ClusterMCP (2)"));
+    assert_eq!(
+        source_of(&listed_all),
+        Some("Tools of the external MCP servers")
+    );
 
     // call_mcp_tool validation & refusal paths
     assert!(!inv.execute(CALL_MCP_TOOL, &Map::new()).await.success);
@@ -360,6 +373,7 @@ async fn mcp_run_toolkit_covers_list_call_lapsed_change_handler_and_error_guards
         .await;
     assert!(read_ok.success);
     assert!(read_ok.text.contains("restarted ok"));
+    assert_eq!(source_of(&read_ok), Some("ClusterMCP · read_pods"));
 
     // 2. Remediation toolkit with change_handler: NotRun + Run (success + isError)
     let rem_not_run = McpRunToolkit::for_run(
@@ -385,6 +399,11 @@ async fn mcp_run_toolkit_covers_list_call_lapsed_change_handler_and_error_guards
         .await;
     assert!(not_run_out.success);
     assert_eq!(not_run_out.row_count, Some(0));
+    // A round tells by it that the call is no check of its own.
+    assert_eq!(
+        source_of(&not_run_out),
+        Some("ClusterMCP · restart_pod (not run)")
+    );
 
     let run_handler = Arc::new(StubChangeHandler {
         run_now: true,

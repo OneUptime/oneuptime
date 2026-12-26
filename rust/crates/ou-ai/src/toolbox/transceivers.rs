@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use super::pg_viewer_reads::is_rbac_refusal;
 use super::*;
-use crate::agentic::ToolExecutionOutcome;
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
+use crate::setup_actions::words::{text as said, Sentence};
 
 const TRANSCEIVER_MIN_POWER_DBM: f64 = -40.0;
 const MAX_TREND_POINTS: usize = 31;
@@ -743,16 +744,27 @@ impl PgClickHouseToolExecutor {
             format_transceiver_rows(snapshot.as_ref(), interface_filter, problems_only);
         let count = rows.len();
 
-        Ok(json_outcome(
-            json!({
-                "networkDeviceId": device_id.to_string(),
-                "deviceName": device_name,
-                "transceivers": rows,
-                "count": count,
-                "note": note,
-            }),
-            count,
-        ))
+        let source = match device_name.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => Sentence::of("{{name}} transceivers", vec![("name", said(name))]),
+            None => Sentence::plain("Network device transceivers"),
+        };
+        let page = json!({
+            "type": "TelemetryResourceView",
+            "params": { "resourceType": "NetworkDevice", "resourceId": device_id.to_string() },
+        });
+        Ok(ToolExecutionOutcome {
+            details: Some(ReadDetails::of(source, Some(page))),
+            ..json_outcome(
+                json!({
+                    "networkDeviceId": device_id.to_string(),
+                    "deviceName": device_name,
+                    "transceivers": rows,
+                    "count": count,
+                    "note": note,
+                }),
+                count,
+            )
+        })
     }
 }
 
