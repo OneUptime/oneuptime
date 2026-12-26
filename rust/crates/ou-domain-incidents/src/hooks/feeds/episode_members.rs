@@ -1,6 +1,8 @@
 //! Episode member feed hooks (`IncidentEpisodeMember`, `AlertEpisodeMember`) and episode sync.
 
 use super::*;
+use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_schema_ir::PgTableDescriptor;
 
 // ============================================================================
 // Episode Member Feed Hooks (`IncidentEpisodeMember`, `AlertEpisodeMember`)
@@ -134,6 +136,32 @@ pub(crate) async fn sync_episode_count_and_templates(
     episode_id: Uuid,
     added: bool,
 ) -> Result<i32, DbError> {
+    let ep_table = if is_incident {
+        "IncidentEpisode"
+    } else {
+        "AlertEpisode"
+    };
+    let failed = |error: sqlx::Error| DbError::Database(error.to_string());
+    let mut tx = pool.begin().await.map_err(failed)?;
+    let (count, changed) =
+        count_episode_records(&mut tx, is_incident, (project_id, episode_id), added)
+            .await
+            .map_err(failed)?;
+    tx.commit().await.map_err(failed)?;
+    announce_update(ep_table, &[episode_id], &changed).await;
+    Ok(count)
+}
+
+/// Does what [`sync_episode_count_and_templates`] does on `conn`, whose transaction may just have
+/// added a record to the episode. Of transactions that add records at the same moment, one counts
+/// after the other. Returns the count, and which of its columns the episode's workflows are told
+/// of.
+async fn count_episode_records(
+    conn: &mut PgConnection,
+    is_incident: bool,
+    (project_id, episode_id): (Uuid, Uuid),
+    added: bool,
+) -> Result<(i32, Vec<&'static str>), sqlx::Error> {
     let (ep_table, member_table, ep_col, rec_col, rec_table, count_col, last_col, kind) =
         if is_incident {
             (
@@ -159,6 +187,19 @@ pub(crate) async fn sync_episode_count_and_templates(
             )
         };
 
+    // The lock that an update of the episode takes. A stronger one would wait for whoever adds a
+    // record to it, who would wait for this one.
+    let ep_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "titleTemplate", "descriptionTemplate"
+           FROM "{ep_table}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           FOR NO KEY UPDATE"#
+    )))
+    .bind(episode_id)
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::bigint
            FROM "{member_table}" m
@@ -166,26 +207,14 @@ pub(crate) async fn sync_episode_count_and_templates(
            WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#
     )))
     .bind(episode_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
+    .fetch_one(&mut *conn)
+    .await?;
 
     let count_i32 = i32::try_from(count.max(0)).unwrap_or(i32::MAX);
     let count_usize = usize::try_from(count.max(0)).unwrap_or(0);
 
-    let ep_row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "titleTemplate", "descriptionTemplate"
-           FROM "{ep_table}"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
-    )))
-    .bind(episode_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
     let Some(ep_row) = ep_row else {
-        return Ok(count_i32);
+        return Ok((count_i32, Vec::new()));
     };
     let title_template: Option<String> = ep_row.try_get("titleTemplate").ok().flatten();
     let desc_template: Option<String> = ep_row.try_get("descriptionTemplate").ok().flatten();
@@ -204,9 +233,7 @@ pub(crate) async fn sync_episode_count_and_templates(
         .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1)));
 
     let now = Utc::now();
-    let failed = |error: sqlx::Error| DbError::Database(error.to_string());
-    let mut tx = pool.begin().await.map_err(failed)?;
-    let mut changed: Vec<&str> = Vec::new();
+    let mut changed: Vec<&'static str> = Vec::new();
     let are_texts_new = if added {
         let is_new: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "{ep_table}" e
@@ -226,9 +253,8 @@ pub(crate) async fn sync_episode_count_and_templates(
         .bind(now)
         .bind(rendered_title)
         .bind(rendered_desc)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(failed)?;
+        .fetch_optional(&mut *conn)
+        .await?;
         is_new.unwrap_or_default()
     } else {
         let is_new: Option<(bool, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -249,9 +275,8 @@ pub(crate) async fn sync_episode_count_and_templates(
         .bind(count_i32)
         .bind(rendered_title)
         .bind(rendered_desc)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(failed)?;
+        .fetch_optional(&mut *conn)
+        .await?;
         let (count, title, description) = is_new.unwrap_or_default();
         let columns = [
             (count_col, count),
@@ -266,13 +291,37 @@ pub(crate) async fn sync_episode_count_and_templates(
         title || description
     };
     if are_texts_new {
-        queue_pages_of_new_texts(&mut tx, kind, (project_id, episode_id))
-            .await
-            .map_err(failed)?;
+        queue_pages_of_new_texts(conn, kind, (project_id, episode_id)).await?;
     }
-    tx.commit().await.map_err(failed)?;
-    announce_update(ep_table, &[episode_id], &changed).await;
-    Ok(count_i32)
+    Ok((count_i32, changed))
+}
+
+/// Counts the records of an episode in the transaction that adds one to it.
+#[derive(Debug)]
+struct CountedWithRecord {
+    is_incident: bool,
+    project_id: Uuid,
+    episode_id: Uuid,
+}
+
+#[async_trait]
+impl WritesWithRecord for CountedWithRecord {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        _before: &PgRow,
+        _after: &PgRow,
+    ) -> Result<(), DbError> {
+        let episode = (self.project_id, self.episode_id);
+        count_episode_records(connection, self.is_incident, episode, true)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        Ok(())
+    }
 }
 
 /// How often a raise compares an episode's severity and writes a more severe one over it, before it
@@ -348,25 +397,22 @@ pub(crate) async fn raise_episode_severity_via_service(
     Ok(false)
 }
 
-/// Updates an incident's `incidentEpisodeId` or alert's `alertEpisodeId` through
-/// `PgService::update_by` so `On Update Incident` / `On Update Alert` workflows watching that
-/// column fire (matching Node's `IncidentService.updateOneById` / `AlertService.updateOneById`).
-pub(crate) async fn update_record_episode_pointer_via_service(
-    service: &PgService,
+/// The update of an incident's `incidentEpisodeId` or an alert's `alertEpisodeId`, made as an
+/// update of the record so `On Update Incident` / `On Update Alert` workflows watching that column
+/// fire (matching Node's `IncidentService.updateOneById` / `AlertService.updateOneById`).
+fn record_episode_pointer(
     is_incident: bool,
     project_id: &str,
     record_id: Uuid,
     episode_id: Option<Uuid>,
     caller: &InteractionProps,
-) -> Result<(), DbError> {
+) -> Option<(&'static PgTableDescriptor, UpdateBy)> {
     let (rec_table, ep_col) = if is_incident {
         ("Incident", "incidentEpisodeId")
     } else {
         ("Alert", "alertEpisodeId")
     };
-    let Some(table) = find_table(rec_table) else {
-        return Ok(());
-    };
+    let table = find_table(rec_table)?;
     let mut data = PgRow::new();
     data.insert(
         ep_col.to_string(),
@@ -379,9 +425,22 @@ pub(crate) async fn update_record_episode_pointer_via_service(
     // (`A4-T2-18`) accepts it while still attributing the caller and firing `On Update` workflows.
     let mut props = actor_root_props(project_id, caller);
     props.tenant_id = None;
-    let _ = service
-        .update_by(table, UpdateBy::by_id(record_id, data, props))
-        .await?;
+    Some((table, UpdateBy::by_id(record_id, data, props)))
+}
+
+/// Writes on an incident or an alert which episode it is in ([`record_episode_pointer`]).
+pub(crate) async fn update_record_episode_pointer_via_service(
+    service: &PgService,
+    is_incident: bool,
+    project_id: &str,
+    record_id: Uuid,
+    episode_id: Option<Uuid>,
+    caller: &InteractionProps,
+) -> Result<(), DbError> {
+    let pointer = record_episode_pointer(is_incident, project_id, record_id, episode_id, caller);
+    if let Some((table, update)) = pointer {
+        service.update_by(table, update).await?;
+    }
     Ok(())
 }
 
@@ -695,6 +754,41 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    /// The record names the episode, and the episode counts the record, in the transaction that
+    /// adds it (Node does both once it is added): a server that stops in between leaves no record
+    /// that is in an episode and not counted.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let create_by = &mut on_create.create_by;
+        let (ep_col, rec_col) = self.columns();
+        let project_id =
+            project_of(&create_by.data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
+        let (Some(_), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&id_of(&create_by.data, ep_col)),
+            Uuid::parse_str(&id_of(&create_by.data, rec_col)),
+        ) else {
+            return Ok(());
+        };
+        create_by.writes.push(Arc::new(CountedWithRecord {
+            is_incident: self.is_incident,
+            project_id: proj_uuid,
+            episode_id: ep_uuid,
+        }));
+        on_create.updates.extend(record_episode_pointer(
+            self.is_incident,
+            &project_id,
+            rec_uuid,
+            Some(ep_uuid),
+            &create_by.props,
+        ));
+        Ok(())
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -709,15 +803,14 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             return Ok(created);
         }
 
-        // One of several records added at once (`EpisodeMembersBatch`): the caller updates the
-        // episode count, writes the consolidated feed entry, and raises severity once.
+        // One of several records added at once (`EpisodeMembersBatch`): the caller writes the
+        // consolidated feed entry and raises the severity once.
         let misc = &on_create.create_by.misc_data_props;
         let is_added_together = on_create.create_by.props.is_root
             && misc.get(EPISODE_MEMBERS_ADDED_TOGETHER) == Some(&Value::Bool(true));
 
-        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
+        if let (Some(pool), Ok(ep_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
-            Uuid::parse_str(&project_id),
             Uuid::parse_str(&ep_id),
             Uuid::parse_str(&rec_id),
         ) {
@@ -727,46 +820,6 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                     on_create.starts_workflows = false;
                 }
                 Ok(false) => {}
-            }
-
-            // Mirror `incidentEpisodeId` / `alertEpisodeId` on the incident/alert through
-            // `PgService::update_by` so `On Update Incident` / `On Update Alert` watching that
-            // column fires (Node's `IncidentEpisodeMemberService.onCreateSuccess`).
-            if let Err(err) = update_record_episode_pointer_via_service(
-                ctx.service,
-                self.is_incident,
-                &project_id,
-                rec_uuid,
-                Some(ep_uuid),
-                &on_create.create_by.props,
-            )
-            .await
-            {
-                error!(
-                    episode_id = %ep_uuid,
-                    record_id = %rec_uuid,
-                    error = %err,
-                    "Failed updating record episode pointer after member create"
-                );
-            }
-
-            if !is_added_together {
-                if let Err(err) = sync_episode_count_and_templates(
-                    pool,
-                    self.is_incident,
-                    proj_uuid,
-                    ep_uuid,
-                    true,
-                )
-                .await
-                {
-                    error!(
-                        episode_id = %ep_uuid,
-                        record_id = %rec_uuid,
-                        error = %err,
-                        "Failed syncing episode count/templates after member create"
-                    );
-                }
             }
         }
 

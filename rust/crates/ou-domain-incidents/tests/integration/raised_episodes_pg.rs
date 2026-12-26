@@ -9,6 +9,7 @@ use crate::on_call_world::{
 };
 use crate::quiet_alerts_pg::worker;
 use axum::http::{Method, StatusCode};
+use futures::future::try_join_all;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_workers::queues::QueueName;
 use ou_workers::PgQueueBackend;
@@ -263,6 +264,108 @@ async fn a_title_that_counts_starts_the_pages_that_wait_pg() -> TestResult {
             assert_eq!(w.runs(episodes, episode).await?.len(), 1, "{kind:?}");
             assert!(severities_told(&w, episodes, episode).await?.is_empty());
         }
+    }
+    Ok(())
+}
+
+/// An episode counts a record, in its title too, and the record says which episode it is in, from
+/// the moment the record is added: also when the server stops right then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_counts_a_record_from_the_moment_it_is_added_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    run_sql(
+        &w,
+        "CREATE TABLE as_added (records int, title text, names_episode bool)",
+    )
+    .await?;
+    for (kind, title) in [
+        (Kind::Incident, "{{incidentCount}} at once"),
+        (Kind::Alert, "{{alertCount}} at once"),
+    ] {
+        let episodes = kind.episode();
+        let (members, record_column) = kind.membership();
+        let (_, episode_column, _) = episodes.state_timeline();
+        // Notes what a transaction that adds a record leaves, once it has written everything.
+        run_sql(
+            &w,
+            &format!(
+                r#"CREATE FUNCTION note_{members}() RETURNS trigger LANGUAGE plpgsql AS
+                   $$ BEGIN
+                       INSERT INTO as_added
+                       SELECT episode."{}", episode."title",
+                              COALESCE(record."{episode_column}" = episode."_id", FALSE)
+                       FROM "{}" episode, "{}" record
+                       WHERE episode."_id" = NEW."{episode_column}"
+                         AND record."_id" = NEW."{record_column}";
+                       RETURN NULL;
+                   END $$;
+                   CREATE CONSTRAINT TRIGGER note_added AFTER INSERT ON "{members}"
+                   DEFERRABLE INITIALLY DEFERRED
+                   FOR EACH ROW EXECUTE FUNCTION note_{members}()"#,
+                record_column.replace("Id", "Count"),
+                episodes.table(),
+                kind.table(),
+            ),
+        )
+        .await?;
+        for way in [Way::ByHand, Way::SeveralByHand] {
+            run_sql(&w, "TRUNCATE as_added").await?;
+            let row = json!({
+                "projectId": PROJECT,
+                "title": "Checkout down",
+                "titleTemplate": title,
+                episodes.severity_column(): episodes.severity(Severity::Low),
+            });
+            let episode = w.create_row(episodes.table(), row).await?;
+            let records = [
+                w.open(kind, Severity::Low, &[]).await?,
+                w.open(kind, Severity::Low, &[]).await?,
+            ];
+            add(&w, kind, episode, &records, way).await?;
+
+            let as_added: Vec<(i32, String, bool)> =
+                sqlx::query_as("SELECT * FROM as_added ORDER BY records")
+                    .fetch_all(&w.pool)
+                    .await?;
+            assert_eq!(
+                as_added,
+                [
+                    (1, "1 at once".to_string(), true),
+                    (2, "2 at once".to_string(), true)
+                ],
+                "{kind:?}, {way:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Records that are added to an episode at the same moment are all counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn records_added_at_the_same_moment_are_all_counted_pg() -> TestResult {
+    const AT_ONCE: usize = 8;
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    for (kind, count) in [
+        (Kind::Incident, "incidentCount"),
+        (Kind::Alert, "alertCount"),
+    ] {
+        let episode = w.open_episode_of(kind, &[], &[]).await?;
+        let mut records = Vec::with_capacity(AT_ONCE);
+        for _ in 0..AT_ONCE {
+            records.push(w.open(kind, Severity::Low, &[]).await?);
+        }
+
+        let each = records.chunks(1);
+        try_join_all(each.map(|record| add(&w, kind, episode, record, Way::ByHand))).await?;
+
+        let counted: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{count}" FROM "{}" WHERE "_id" = $1"#,
+            kind.episode().table()
+        )))
+        .bind(episode)
+        .fetch_one(&w.pool)
+        .await?;
+        assert_eq!(usize::try_from(counted)?, AT_ONCE, "{kind:?}");
     }
     Ok(())
 }
