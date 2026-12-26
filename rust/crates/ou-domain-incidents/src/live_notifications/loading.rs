@@ -19,6 +19,21 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// What the project of a page and the server have switched off.
+pub(super) struct PagingSwitches {
+    /// Whether the project pages people by their own rules alone.
+    pub(super) is_fallback_off: bool,
+    /// The channels that send nothing: the project's, push while the server has it off, and
+    /// custom channels while they are not active.
+    channels_off: Vec<DispatchChannel>,
+}
+
+impl PagingSwitches {
+    pub(super) fn is_off(&self, channel: DispatchChannel) -> bool {
+        self.channels_off.contains(&channel)
+    }
+}
+
 struct MethodQueryContext<'a> {
     pool: &'a PgPool,
     project_id: Uuid,
@@ -617,39 +632,59 @@ impl LiveNotificationDispatcher {
         Ok(content)
     }
 
-    /// Loads `GlobalConfig` + `Project` fallback policy (`FallbackChannelPolicy`)
-    /// and selects zero-rule fallback methods via Node's `choose_fallback_methods`
-    /// (`#14110`: free channels first, else 1 paid channel SMS->Call->WhatsApp->Telegram,
-    /// else 1 Webhook).
-    pub(crate) async fn select_zero_rule_fallback<'a>(
+    /// What the project `project_id` and the server have switched off, as a page starts.
+    pub(super) async fn paging_switches(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
-        available_methods: &'a [DispatchTargetMethod],
-        eval_policy: UserRuleEvaluationPolicy,
-    ) -> Result<Vec<&'a DispatchTargetMethod>, sqlx::Error> {
-        let push_turned_off: bool = sqlx::query_scalar(
-            r#"SELECT COALESCE("disablePushNotifications", FALSE)
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await?
-        .unwrap_or(false);
-
-        let proj_flags: Option<(bool, bool, bool, bool)> = sqlx::query_as(
-            r#"SELECT COALESCE("enableSmsNotifications", FALSE),
-                      COALESCE("enableCallNotifications", FALSE),
-                      COALESCE("enableWhatsAppNotifications", FALSE),
-                      COALESCE("enableTelegramNotifications", FALSE)
+    ) -> Result<PagingSwitches, sqlx::Error> {
+        type Switches = (bool, bool, bool, bool, bool, bool);
+        let switches: Option<Switches> = sqlx::query_as(
+            r#"SELECT "disableOnCallNotificationFallback",
+                      "enableSmsNotifications", "enableCallNotifications",
+                      "enableWhatsAppNotifications", "enableTelegramNotifications",
+                      COALESCE((SELECT "disablePushNotifications" FROM "GlobalConfig"
+                                WHERE "_id" = $2 AND "deletedAt" IS NULL), FALSE)
                FROM "Project"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
+        .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await?;
+        let (is_fallback_off, sms, call, whatsapp, telegram, is_push_off) =
+            switches.unwrap_or_default();
+        let channels_off = [
+            (DispatchChannel::Push, !is_push_off),
+            (DispatchChannel::Sms, sms),
+            (DispatchChannel::Call, call),
+            (DispatchChannel::WhatsApp, whatsapp),
+            (DispatchChannel::Telegram, telegram),
+            (
+                DispatchChannel::CustomChannel,
+                custom_channels_are_active(self.enterprise_features.as_ref()),
+            ),
+        ];
+        Ok(PagingSwitches {
+            is_fallback_off,
+            channels_off: channels_off
+                .into_iter()
+                .filter(|(_, is_on)| !is_on)
+                .map(|(channel, _)| channel)
+                .collect(),
+        })
+    }
 
+    /// The methods that a page goes to when none of its person's rules can send it, by Node's
+    /// `choose_fallback_methods` (`#14110`: free channels first, else 1 paid channel
+    /// SMS->Call->WhatsApp->Telegram, else 1 Webhook), none on a channel that is off.
+    pub(super) async fn select_zero_rule_fallback<'a>(
+        &self,
+        page: &LoadedPageRow,
+        available_methods: &'a [DispatchTargetMethod],
+        eval_policy: UserRuleEvaluationPolicy,
+        switches: &PagingSwitches,
+    ) -> Result<Vec<&'a DispatchTargetMethod>, sqlx::Error> {
+        let (project_id, user_id) = (page.project_id, page.user_id);
         let broken_workspace_rows: Vec<String> = sqlx::query_scalar(
             r#"SELECT DISTINCT "workspaceType"
                FROM "WorkspaceProjectAuthToken"
@@ -676,24 +711,21 @@ impl LiveNotificationDispatcher {
             }
         }
 
-        let (sms_on, call_on, wa_on, tg_on) = proj_flags.unwrap_or((false, false, false, false));
+        let is_on = |channel| !switches.is_off(channel);
         let fallback_policy = FallbackChannelPolicy {
-            push_notifications_turned_off: push_turned_off,
+            push_notifications_turned_off: !is_on(DispatchChannel::Push),
             not_working_workspaces,
-            enable_sms_notifications: sms_on,
-            enable_call_notifications: call_on,
-            enable_whatsapp_notifications: wa_on,
-            enable_telegram_notifications: tg_on,
+            enable_sms_notifications: is_on(DispatchChannel::Sms),
+            enable_call_notifications: is_on(DispatchChannel::Call),
+            enable_whatsapp_notifications: is_on(DispatchChannel::WhatsApp),
+            enable_telegram_notifications: is_on(DispatchChannel::Telegram),
         };
 
-        // A custom channel pages everyone only while custom channels are active (Node's
-        // `getChannelsThatAreOn`, which reads none otherwise).
-        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
         let rule_methods: Vec<UserNotificationMethod> = available_methods
             .iter()
             .filter(|m| {
                 m.channel != DispatchChannel::CustomChannel
-                    || (custom_channels_active && m.extra.as_deref() == Some("everyone"))
+                    || (is_on(m.channel) && m.extra.as_deref() == Some("everyone"))
             })
             .map(|m| UserNotificationMethod {
                 id: m.method_id.to_string(),

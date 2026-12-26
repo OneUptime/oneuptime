@@ -141,7 +141,7 @@ const DOCUMENTED: Readonly<
     fixes: [WhoIsToldFix.ProjectBilling],
   },
   [WhoIsToldBreakKind.ServerCannotSend]: {
-    row: "The server can't send email, SMS or calls yet.",
+    row: "The server can't send email, SMS or calls yet, or push notifications are turned off on it.",
     fixes: [WhoIsToldFix.ServerSettings],
   },
 };

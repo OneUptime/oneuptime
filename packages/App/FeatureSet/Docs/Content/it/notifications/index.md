@@ -91,7 +91,7 @@ Quando siete in una politica di reperibilità e la vostra configurazione non è 
 
 ## Quando nessuna regola corrisponde
 
-Una chiamata può raggiungervi per un tipo e una gravità per cui non avete una regola: per esempio una gravità aggiunta dopo il vostro arrivo. OneUptime vi chiama comunque, con ciò che avete verificato:
+Una chiamata può raggiungervi per un tipo e una gravità per cui non avete una regola: per esempio una gravità aggiunta dopo il vostro arrivo. Oppure ogni vostra regola per essa passa da un canale disattivato, come gli SMS in un progetto che li ha disattivati. OneUptime vi chiama comunque, con ciò che avete verificato:
 
 1. Ogni metodo gratuito che avete: dispositivi push, indirizzi e-mail, Slack, Microsoft Teams e Mattermost. Slack e Microsoft Teams vengono usati solo finché la connessione del progetto a essi funziona.
 2. Se non ne avete nessuno, un solo metodo a pagamento, in questo ordine: SMS, una chiamata telefonica, WhatsApp, Telegram. È il primo che avete verificato, su un canale che il progetto ha attivato.

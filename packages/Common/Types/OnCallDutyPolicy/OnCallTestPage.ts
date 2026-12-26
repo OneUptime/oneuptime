@@ -647,6 +647,15 @@ export enum OnCallTestPageLineCode {
   NoVerifiedMethod = "NoVerifiedMethod",
   // No rule covers the severity, and paging their verified methods failed.
   FallbackFailed = "FallbackFailed",
+  /*
+   * Every rule for the severity goes through a channel that is off
+   * (#18293), so their other verified methods were paged instead - or the
+   * project does not fall back, or they have none to fall back to.
+   * `channels`.
+   */
+  ChannelsOffFallsBack = "ChannelsOffFallsBack",
+  ChannelsOffNoFallback = "ChannelsOffNoFallback",
+  ChannelsOffNothingToFallBackTo = "ChannelsOffNothingToFallBackTo",
   // They are not a member of the project. `name`.
   NotProjectMember = "NotProjectMember",
   // They are away, and nobody covers for them. `name`, `awayUntil`.
@@ -689,6 +698,8 @@ export interface OnCallTestPageLine {
    * WorkspaceNotConnected.
    */
   channel?: OnCallPageChannel | undefined;
+  // ChannelsOffFallsBack and the two after it: the channels that are off.
+  channels?: Array<OnCallPageChannel> | undefined;
   // PushDeviceNoLongerReceives.
   isMobileApp?: boolean | undefined;
   // The person's, the team's or the schedule's name, by the code.
@@ -926,7 +937,16 @@ export enum OnCallTestPageWarningCode {
    * test sends the person nothing.
    */
   NoRuleNothingToFallBackTo = "NoRuleNothingToFallBackTo",
-  // A channel a rule of theirs uses is switched off in the project.
+  /*
+   * Every rule for the severity goes through a channel that is off
+   * (#18293): the test goes to their other verified methods, listed for the
+   * person - or the project does not fall back, or they have none it may
+   * use. `channels`.
+   */
+  ChannelsOffFallsBack = "ChannelsOffFallsBack",
+  ChannelsOffNoFallback = "ChannelsOffNoFallback",
+  ChannelsOffNothingToFallBackTo = "ChannelsOffNothingToFallBackTo",
+  // A channel a rule of theirs uses is switched off, in the project or, for push, on the server.
   ChannelOff = "ChannelOff",
   // A method a rule of theirs uses is not verified (a custom channel: off).
   MethodNotVerified = "MethodNotVerified",
@@ -936,6 +956,8 @@ export interface OnCallTestPageWarning {
   code: OnCallTestPageWarningCode;
   // The channel it is about: ChannelOff and MethodNotVerified.
   channel?: OnCallPageChannel | undefined;
+  // The channels that are off: ChannelsOffFallsBack and the two after it.
+  channels?: Array<OnCallPageChannel> | undefined;
   // The sentence, in English.
   message: string;
 }

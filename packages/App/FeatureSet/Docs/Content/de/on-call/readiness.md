@@ -21,7 +21,7 @@ flowchart TB
     usable -->|Yes| delivered{"Were their last pages<br/>delivered?"}
     delivered -->|"Not on any method"| unreachable
     delivered -->|"Not on one method"| setup
-    delivered -->|Yes| rules{"A rule for every<br/>severity?"}
+    delivered -->|Yes| rules{"A rule that works for<br/>every severity?"}
     rules -->|"Nein"| setup["Einrichtung erforderlich"]
     rules -->|"Ja"| ready["Bereit"]
 ```
@@ -30,11 +30,11 @@ Ein Bearbeiter ist jede Person, die eine Bereitschaftsrichtlinie alarmieren kann
 
 | Status | Was er bedeutet |
 | --- | --- |
-| **Bereit** | Die Person hat eine verifizierte Methode auf einem Kanal, den das Projekt eingeschaltet hat, und eine Regel für jeden Schweregrad, auf jedem Tab ihrer Bereitschaftsregeln. |
-| **Einrichtung erforderlich** | Die Person ist erreichbar, aber manche Schweregrade haben keine Regel, oder die letzten Alarmierungen an eine ihrer Methoden wurden nicht zugestellt. Die Zeile zählt die Lücken oder sagt **Nicht zugestellt**. |
+| **Bereit** | Die Person hat eine verifizierte Methode auf einem Kanal, den das Projekt eingeschaltet hat, und eine funktionierende Regel für jeden Schweregrad, auf jedem Tab ihrer Bereitschaftsregeln. |
+| **Einrichtung erforderlich** | Die Person ist erreichbar, aber manche Schweregrade haben keine funktionierende Regel, oder die letzten Alarmierungen an eine ihrer Methoden wurden nicht zugestellt. Die Zeile zählt die Lücken oder sagt **Nicht zugestellt**. |
 | **Nicht erreichbar** | Nichts erreicht die Person: keine verifizierte Methode, jede verifizierte Methode liegt auf einem Kanal, den das Projekt ausgeschaltet hat, oder ihre letzten Alarmierungen wurden nicht zugestellt, oder sie ist kein Mitglied des Projekts. |
 
-Eine Lücke ist ein Schweregrad ohne Regel, auf dem Tab für Vorfälle, Vorfallepisoden, Warnungen oder Warnungsepisoden. Eine Regel, die einen Schweregrad bewusst abschaltet, ist keine Lücke. Eine Warnung, der auf eine Lücke trifft, erreicht die Person trotzdem über ihre verifizierten Methoden, es sei denn, das Projekt hat diesen Rückfall ausgeschaltet: siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
+Eine Lücke ist ein Schweregrad ohne Regel, auf dem Tab für Vorfälle, Vorfallepisoden, Warnungen oder Warnungsepisoden. Ein Schweregrad ist auch dann eine Lücke, wenn keine seiner Regeln die Person alarmieren kann: Jede geht über einen Kanal, der ausgeschaltet ist, oder an ein Gerät, das keine Benachrichtigungen mehr empfängt. **Abdeckung** in ihrer Zeile nennt dann den Kanal und sagt, wer ihn einschalten kann. Eine solche Regel neben einer, die funktioniert, ist keine Lücke. Eine Regel, die einen Schweregrad bewusst abschaltet, ist keine Lücke. Eine Warnung, der auf eine Lücke trifft, erreicht die Person trotzdem über ihre verifizierten Methoden, es sei denn, das Projekt hat diesen Rückfall ausgeschaltet: siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
 
 Die Einsatzbereitschaft prüft auch, was aus den letzten Alarmierungen an jede SMS- und WhatsApp-Nummer wurde. Sind die letzten 3 in den vergangenen 30 Tagen alle aus einem Grund fehlgeschlagen, der bei der Nummer liegt, etwa Twilio-Fehler 30003 (das Telefon ist aus oder nicht erreichbar), 30005 (die Nummer ist unbekannt) oder 21610 (die Person hat mit STOP geantwortet), zählt diese Nummer nicht mehr als Weg, die Person zu erreichen. **Abdeckung** in ihrer Zeile markiert sie mit **Nicht zugestellt** und sagt warum, mit dem Fehlercode. Alarmierungen werden weiter an sie gesendet, und die nächste, die zugestellt wird, lässt sie wieder zählen. Ein Fehlschlag, der nicht bei der Nummer liegt, etwa einer Ihres Twilio-Kontos, zählt nicht. Anrufe und Push-Benachrichtigungen werden nicht so beurteilt.
 

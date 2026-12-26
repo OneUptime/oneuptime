@@ -208,7 +208,7 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, só recebe acionamentos onde os últimos acionamentos não foram entregues, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
 | SMS, chamadas, WhatsApp ou Telegram estão desativados no projeto. | **Abrir canais de notificação** |
 | O projeto não tem mais saldo para SMS e chamadas (OneUptime Cloud). | **Abrir faturamento** |
-| O servidor ainda não consegue enviar e-mails nem SMS, nem fazer chamadas. | **Abrir o Painel do administrador**, para os administradores do servidor |
+| O servidor ainda não consegue enviar e-mails nem SMS, nem fazer chamadas, ou as notificações push estão desativadas nele. | **Abrir o Painel do administrador**, para os administradores do servidor |
 
 Um alerta que uma regra de incidente de alertas transforma em um incidente que aciona alguém não é uma interrupção: as políticas do incidente é que são verificadas. Nem um incidente ou alerta para o qual só o episódio aberto pela sua regra de agrupamento aciona alguém: as políticas do episódio é que são verificadas.
 

@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Oui"| delivered{"Leurs dernières alertes<br/>ont-elles été livrées ?"}
     delivered -->|"Sur aucune méthode"| unreachable
     delivered -->|"Pas sur une méthode"| setup
-    delivered -->|"Oui"| rules{"Une règle pour<br/>chaque gravité ?"}
+    delivered -->|"Oui"| rules{"Une règle qui fonctionne<br/>pour chaque gravité ?"}
     rules -->|"Non"| setup["À configurer"]
     rules -->|"Oui"| ready["Prêt"]
 ```
@@ -30,11 +30,11 @@ Un intervenant est toute personne qu'une politique d'astreinte peut alerter : un
 
 | Statut | Ce qu'il signifie |
 | --- | --- |
-| **Prêt** | La personne a une méthode vérifiée sur un canal que le projet a activé, et une règle pour chaque gravité, sur chaque onglet de ses règles d'astreinte. |
-| **À configurer** | La personne est joignable, mais certaines gravités n'ont pas de règle, ou les dernières alertes envoyées à l'une de ses méthodes n'ont pas été livrées. La ligne compte ces lacunes, ou indique **Non livré**. |
+| **Prêt** | La personne a une méthode vérifiée sur un canal que le projet a activé, et une règle qui fonctionne pour chaque gravité, sur chaque onglet de ses règles d'astreinte. |
+| **À configurer** | La personne est joignable, mais certaines gravités n'ont aucune règle qui fonctionne, ou les dernières alertes envoyées à l'une de ses méthodes n'ont pas été livrées. La ligne compte ces lacunes, ou indique **Non livré**. |
 | **Injoignable** | Rien ne la joint : aucune méthode vérifiée, chaque méthode vérifiée est sur un canal que le projet a désactivé ou ses dernières alertes n'ont pas été livrées, ou elle n'est pas membre du projet. |
 
-Une lacune est une gravité sans règle, sur l'onglet des incidents, des épisodes d'incidents, des alertes ou des épisodes d'alertes. Une règle qui désactive volontairement une gravité n'est pas une lacune. Une alerte qui tombe sur une lacune joint quand même la personne sur ses méthodes vérifiées, sauf si le projet a désactivé ce repli : voir [Quand aucune règle ne correspond](/docs/notifications/index#quand-aucune-règle-ne-correspond).
+Une lacune est une gravité sans règle, sur l'onglet des incidents, des épisodes d'incidents, des alertes ou des épisodes d'alertes. Une gravité est aussi une lacune tant qu'aucune de ses règles ne peut alerter la personne : chacune passe par un canal désactivé, ou va à un appareil qui ne reçoit plus de notifications. **Couverture**, sur sa ligne, nomme alors le canal et dit qui peut l'activer. Une telle règle à côté d'une autre qui fonctionne n'est pas une lacune. Une règle qui désactive volontairement une gravité n'est pas une lacune. Une alerte qui tombe sur une lacune joint quand même la personne sur ses méthodes vérifiées, sauf si le projet a désactivé ce repli : voir [Quand aucune règle ne correspond](/docs/notifications/index#quand-aucune-règle-ne-correspond).
 
 La disponibilité regarde aussi ce que sont devenues les dernières alertes envoyées à chaque numéro SMS et WhatsApp. Quand les 3 dernières des 30 derniers jours ont toutes échoué pour une raison qui tient au numéro, comme l'erreur Twilio 30003 (le téléphone est éteint ou hors de portée), 30005 (le numéro est inconnu) ou 21610 (la personne a répondu STOP), ce numéro ne compte plus comme un moyen de la joindre. **Couverture** sur sa ligne le marque **Non livré**, et indique pourquoi, avec le code d'erreur. Les alertes lui sont toujours envoyées, et la prochaine qui est livrée le fait de nouveau compter. Un échec qui ne tient pas au numéro, comme un échec de votre compte Twilio, ne compte pas. Les appels et les notifications push ne sont pas jugés de cette façon.
 

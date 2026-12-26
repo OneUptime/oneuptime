@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Sim"| delivered{"Os últimos acionamentos<br/>foram entregues?"}
     delivered -->|"Em nenhum método"| unreachable
     delivered -->|"Não em um dos métodos"| setup
-    delivered -->|"Sim"| rules{"Uma regra para<br/>cada gravidade?"}
+    delivered -->|"Sim"| rules{"Uma regra que funcione<br/>para cada gravidade?"}
     rules -->|"Não"| setup["Needs setup"]
     rules -->|"Sim"| ready["Pronto"]
 ```
@@ -30,11 +30,11 @@ Um destinatário é qualquer pessoa que uma política de plantão pode acionar: 
 
 | Status | O que significa |
 | --- | --- |
-| **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra para cada gravidade, em cada aba das suas regras de plantão. |
-| **Precisa de configuração** | A pessoa pode ser contatada, mas algumas gravidades não têm regra, ou os últimos acionamentos enviados a um dos métodos dela não foram entregues. A linha conta as lacunas, ou diz **Não entregue**. |
+| **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra que funciona para cada gravidade, em cada aba das suas regras de plantão. |
+| **Precisa de configuração** | A pessoa pode ser contatada, mas algumas gravidades não têm nenhuma regra que funcione, ou os últimos acionamentos enviados a um dos métodos dela não foram entregues. A linha conta as lacunas, ou diz **Não entregue**. |
 | **Inacessível** | Nada chega à pessoa: nenhum método verificado, cada método verificado está em um canal que o projeto desligou ou os últimos acionamentos dele não foram entregues, ou ela não é membro do projeto. |
 
-Uma lacuna é uma gravidade sem regra, na aba de incidentes, episódios de incidentes, alertas ou episódios de alertas. Uma regra que desliga uma gravidade de propósito não é uma lacuna. Um acionamento que encontra uma lacuna ainda chega à pessoa pelos métodos verificados dela, a menos que o projeto tenha desligado essa alternativa: veja [Quando nenhuma regra corresponde](/docs/notifications/index#quando-nenhuma-regra-corresponde).
+Uma lacuna é uma gravidade sem regra, na aba de incidentes, episódios de incidentes, alertas ou episódios de alertas. Uma gravidade também é uma lacuna enquanto nenhuma das suas regras puder acionar a pessoa: cada uma usa um canal que está desligado, ou vai para um dispositivo que não recebe mais notificações. **Cobertura** na linha da pessoa diz então qual é o canal e quem pode ligá-lo. Uma regra assim ao lado de outra que funciona não é uma lacuna. Uma regra que desliga uma gravidade de propósito não é uma lacuna. Um acionamento que encontra uma lacuna ainda chega à pessoa pelos métodos verificados dela, a menos que o projeto tenha desligado essa alternativa: veja [Quando nenhuma regra corresponde](/docs/notifications/index#quando-nenhuma-regra-corresponde).
 
 A Prontidão também olha o que aconteceu com os últimos acionamentos enviados a cada número de SMS e de WhatsApp. Quando os últimos 3 dos últimos 30 dias falharam todos por um motivo que é do número, como o erro 30003 do Twilio (o telefone está desligado ou fora de alcance), 30005 (o número é desconhecido) ou 21610 (a pessoa respondeu STOP), esse número deixa de contar como um meio de alcançá-la. **Cobertura** na linha dela o marca como **Não entregue**, e diz por quê, com o código de erro. Os acionamentos continuam sendo enviados a ele, e o próximo que for entregue faz com que ele volte a contar. Uma falha que não é do número, como uma da sua conta do Twilio, não conta. Chamadas e notificações push não são julgadas dessa forma.
 
