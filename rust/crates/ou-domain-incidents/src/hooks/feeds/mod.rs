@@ -20,9 +20,10 @@ use super::records::{add_owners, run_feed, topic_follows_edit};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::state_steps::StateSteps;
 use super::{
-    columns, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle, moment_of,
-    moved_together, project_of, queue_follow_up_with_record, refuse, request_network_site_rollups,
-    IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    columns, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle, millis_text,
+    moment_of, moved_together, project_of, queue_follow_up_with_record, refuse,
+    request_network_site_rollups, IncidentsHookDeps, MeasuredRecordKind,
+    MeasurementAndAnalyticsSink,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
@@ -37,7 +38,7 @@ use crate::rules::{
 };
 use crate::state::{DomainError, EpisodeKind};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::creator_owner::names_creator_of_new_record;
 use ou_db_pg::job_with_record::JobWithRecord;
@@ -74,7 +75,7 @@ use ou_workers::consumers::record_created_follow_up::{
 };
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -295,7 +296,7 @@ pub(crate) async fn enqueue_episode_members_added_post(
 
 /// The job that tells of the records `added_by` added to an episode at once: in its feed and
 /// channels, and in each record's own feed (`EpisodeMembersAddedPost`).
-pub(crate) fn episode_members_added_post(
+fn episode_members_added_post(
     project_id: &str,
     member_type: &str,
     episode_id: &str,
@@ -312,10 +313,49 @@ pub(crate) fn episode_members_added_post(
             "addedByUserId": added_by,
         }),
         format!(
-            "episode-members-added-post:{member_type}:{}:{}",
-            episode_id.to_ascii_lowercase(),
+            "{}:{}",
+            episode_members_added_post_name(member_type, episode_id),
             Uuid::new_v4()
         ),
+    )
+}
+
+/// How long what a grouping rule added to an episode waits for what it adds next.
+const MEMBERS_GATHERED_FOR: Duration = Duration::from_secs(10);
+
+/// A job that has gathered this many records gets no more of them: the next is begun.
+const MOST_MEMBERS_GATHERED: i32 = 1_000;
+
+/// Has the follow-up queue tell an episode's feed and channels, once the transaction of `conn` is
+/// committed, of the records that its grouping rule added to it at `added_at`: in one entry with
+/// those it adds in the next ten seconds, dated at the first (`EpisodeMembersAddedPost`). The
+/// records' own feeds say it already.
+pub(crate) async fn gather_episode_members_added_post(
+    conn: &mut PgConnection,
+    project_id: &str,
+    member_type: &str,
+    episode_id: &str,
+    record_ids: &[String],
+    added_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let data = json!({
+        "projectId": project_id,
+        "memberType": member_type,
+        "episodeId": episode_id,
+        "recordIds": record_ids,
+        "firstAddedAt": millis_text(&added_at),
+    });
+    let name = episode_members_added_post_name(member_type, episode_id);
+    let mut job = follow_up_job(EPISODE_MEMBERS_ADDED_POST_JOB, data, name);
+    job.held_for = MEMBERS_GATHERED_FOR;
+    job.gather_on(conn, &["data", "recordIds"], MOST_MEMBERS_GATHERED)
+        .await
+}
+
+fn episode_members_added_post_name(member_type: &str, episode_id: &str) -> String {
+    format!(
+        "episode-members-added-post:{member_type}:{}",
+        episode_id.to_ascii_lowercase()
     )
 }
 

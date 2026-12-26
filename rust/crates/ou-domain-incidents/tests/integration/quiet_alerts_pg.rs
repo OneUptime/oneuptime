@@ -187,22 +187,30 @@ impl Grouped {
         Ok(Uuid::parse_str(id.ok_or("no id")?)?)
     }
 
-    /// Runs every follow-up job that is due, each to a good end: their names.
+    /// Runs every follow-up job that is due, and those that wait for what a rule adds to an episode
+    /// next, each to a good end: their names.
     async fn follow_up(&self) -> TestResult<Vec<String>> {
         let mut ran = Vec::new();
-        while let Some(outcome) = self
-            .worker
-            .process_next_job(QueueName::RecordCreatedFollowUp)
-            .await
-            .map_err(|err| err.to_string())?
-        {
+        loop {
+            sqlx::raw_sql(
+                r#"UPDATE "ou_jobs" SET "available_at" = NOW()
+                   WHERE "status" = 'queued' AND "payload"->>'jobName' = 'EpisodeMembersAddedPost'"#,
+            )
+            .execute(&self.pool)
+            .await?;
+            let outcome = self
+                .worker
+                .process_next_job(QueueName::RecordCreatedFollowUp)
+                .await
+                .map_err(|err| err.to_string())?;
             match outcome {
-                JobProcessOutcome::OneOff {
+                None => break,
+                Some(JobProcessOutcome::OneOff {
                     job_name,
                     succeeded: true,
                     ..
-                } => ran.push(job_name),
-                outcome => return Err(format!("{outcome:?}").into()),
+                }) => ran.push(job_name),
+                Some(outcome) => return Err(format!("{outcome:?}").into()),
             }
         }
         ran.sort();

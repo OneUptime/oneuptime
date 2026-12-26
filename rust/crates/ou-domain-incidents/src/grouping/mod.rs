@@ -3,8 +3,8 @@
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
 use crate::hooks::{
-    episode_members_added_post, raise_episode_severity_via_service, NO_CREATED_ALERT_STATE_MESSAGE,
-    NO_CREATED_INCIDENT_STATE_MESSAGE,
+    gather_episode_members_added_post, raise_episode_severity_via_service,
+    NO_CREATED_ALERT_STATE_MESSAGE, NO_CREATED_INCIDENT_STATE_MESSAGE,
 };
 use crate::record_locks::RecordLocks;
 use crate::record_on_call::{is_paged_by_episode, queue_pages_of_new_texts};
@@ -20,11 +20,11 @@ use crate::state_timeline::{
     NumberPrefixUtil, StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
 };
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, CreateBy, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::alert_episode_feed::AlertEpisodeFeedEventType;
+use ou_model_hooks::episode_members::joined_entry;
 use ou_model_hooks::feed::YELLOW_500;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::record_follow_up;
@@ -972,7 +972,7 @@ pub use pg_grouping::{
     group_record_in_postgres_with_options, PgGroupingOptions,
 };
 use pg_helpers::*;
-pub(crate) use pg_helpers::{read_episode_reopened_for, sorted_ids};
+pub(crate) use pg_helpers::{read_episode_reopened_for, sorted_ids, OPENING_ENTRIES_APART_MS};
 pub use pg_helpers::{
     EPISODE_MEMBERS_ADDED_TOGETHER, EPISODE_REOPENED_BY_NEW_ALERT,
     EPISODE_REOPENED_BY_NEW_INCIDENT, GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,

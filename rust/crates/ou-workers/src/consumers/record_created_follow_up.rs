@@ -11,7 +11,8 @@
 //! - `RecordStateChangeSteps`: whatever a state change of a record sets off - the end of its pages,
 //!   the records that follow it, its SLA, its reminders - when the server that wrote the change
 //!   stopped, or a step of it failed.
-//! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
+//! - `EpisodeMembersAddedPost`: the records added to an episode at once, or by its grouping rule
+//!   within ten seconds, in one entry.
 //! - `RecordChangedPaging`: the on-call pages that a change of a record starts, and an incident's
 //!   SLA and a record's reminders by what it is now, where the server that wrote the change did not
 //!   get to all of them.
@@ -20,9 +21,10 @@ use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use fred::interfaces::LuaInterface;
 use ou_db_pg::hooks::CreateBy;
+use ou_db_pg::job_with_record::take_gathered;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceChannelNameSource, WorkspaceEventType,
     WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
@@ -127,7 +129,19 @@ impl RecordCreatedFollowUpConsumer {
                 self.go_on_with_state_change(data, ctx.is_last_attempt())
                     .await
             }
-            FollowUpHandlerKind::EpisodeMembersAdded => self.post_members_added(data).await,
+            FollowUpHandlerKind::EpisodeMembersAdded => {
+                // What a grouping rule adds from here on is the next job's.
+                let gathered = take_gathered(&self.deps.pool, RECORD_FOLLOW_UP_QUEUE, &ctx.payload)
+                    .await
+                    .map_err(failed)?;
+                match gathered {
+                    Some(payload) => {
+                        self.post_members_added(unwrap_data(&payload), ctx.attempt > 1)
+                            .await
+                    }
+                    None => Ok(()),
+                }
+            }
             FollowUpHandlerKind::RecordChanged => match &self.deps.on_call_policy_starter {
                 Some(starter) => starter.page_for_change(data).await.map_err(failed),
                 None => Ok(()),
@@ -795,9 +809,15 @@ impl RecordCreatedFollowUpConsumer {
         Ok(())
     }
 
-    /// Tells an episode, its channels and each of its records which were added to it at once: the
-    /// job's own, and those a server before this version left in the episode's line in Valkey.
-    async fn post_members_added(&self, data: &Value) -> Result<(), HandlerError> {
+    /// Tells an episode and its channels which records were added to it: the job's own, and those a
+    /// server before this version left in the episode's line in Valkey. Those that a person, the
+    /// API or a workflow added are told of it here too, each in its own feed, where a grouping rule
+    /// said it as it added them.
+    async fn post_members_added(
+        &self,
+        data: &Value,
+        is_another_try: bool,
+    ) -> Result<(), HandlerError> {
         let (kind, member_type) = match data
             .get("memberType")
             .or_else(|| data.get("recordType"))
@@ -842,15 +862,24 @@ impl RecordCreatedFollowUpConsumer {
             kind,
             id.to_string(),
         );
-        self.feeds
-            .tell_members_added(
-                &self.deps.service,
-                &episode,
-                &members,
-                data.get("addedByUserId").and_then(Value::as_str),
-                &InteractionProps::root(),
-            )
-            .await;
+        let service = &self.deps.service;
+        let first_added_at = data
+            .get("firstAddedAt")
+            .and_then(Value::as_str)
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&Utc));
+        if first_added_at.is_none() && data.get("recordIds").is_some() {
+            let added_by = data.get("addedByUserId").and_then(Value::as_str);
+            let root = InteractionProps::root();
+            self.feeds
+                .tell_members_added(service, &episode, &members, added_by, &root)
+                .await;
+        } else {
+            self.feeds
+                .tell_members_gathered(service, &episode, &members, first_added_at, is_another_try)
+                .await
+                .map_err(failed)?;
+        }
         self.take_off_line(&line, waiting).await;
         Ok(())
     }

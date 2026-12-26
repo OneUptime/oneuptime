@@ -715,10 +715,11 @@ impl World {
     /// the worker runs it.
     async fn run_members_added(&self, episode_id: &str, record_id: &str) -> TestResult {
         let payload: Value = sqlx::query_scalar(
-            r#"SELECT "payload" FROM "ou_jobs"
+            r#"UPDATE "ou_jobs" SET "status" = 'running'
                WHERE "queue" = 'RecordCreatedFollowUp' AND "payload"->>'jobName' = 'EpisodeMembersAddedPost'
                  AND "payload"->'data'->>'episodeId' ILIKE $1
-                 AND "payload"->'data'->'recordIds' @> jsonb_build_array($2::text)"#,
+                 AND "payload"->'data'->'recordIds' @> jsonb_build_array($2::text)
+               RETURNING "payload""#,
         )
         .bind(episode_id)
         .bind(record_id)
@@ -1446,7 +1447,7 @@ async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
     assert_eq!(card["channel"], "C1", "{card}");
     assert!(words(card).contains(&title), "{}", words(card));
 
-    // The next incident the rule groups joins the episode, and its channel is told.
+    // The next incident the rule groups joins the episode, and its channel is told of both at once.
     let posted = world.sent("chat.postMessage").len();
     let next = world
         .create(
@@ -1468,6 +1469,7 @@ async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
         posts[posted..].iter().any(|post| {
             let said = words(post);
             post["channel"] == "C1"
+                && said.contains("2 incidents")
                 && said.contains("added to episode")
                 && said.contains("Checkout down again")
         }),

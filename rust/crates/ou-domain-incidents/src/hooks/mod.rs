@@ -49,8 +49,8 @@ pub use episode_roles::{
 };
 pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
 pub(crate) use feeds::{
-    actor_root_props, enqueue_episode_members_added_post, enqueue_follow_up_job,
-    episode_members_added_post, follow_up_job, raise_episode_severity_via_service,
+    actor_root_props, enqueue_episode_members_added_post, enqueue_follow_up_job, follow_up_job,
+    gather_episode_members_added_post, raise_episode_severity_via_service,
     sync_episode_after_member_change, sync_episode_count_and_templates, write_feed_entry,
     FeedEntryWrite, FeedRecordKind,
 };

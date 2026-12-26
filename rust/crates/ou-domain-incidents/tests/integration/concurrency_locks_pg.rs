@@ -27,6 +27,7 @@ use ou_domain_incidents::state::{
     EpisodeKind, EscalationRuleRecord, ManualClock, OnCallPolicyRecord, OnCallStore,
     RecordingNotificationDispatcher,
 };
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
@@ -139,26 +140,7 @@ async fn seed_base_project(
     .bind(project_id)
     .execute(pool)
     .await?;
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-               "id" BIGSERIAL PRIMARY KEY NOT NULL,
-               "queue" VARCHAR(100) NOT NULL,
-               "payload" JSONB NOT NULL,
-               "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
-               "priority" INT4 NOT NULL DEFAULT 0,
-               "attempts" INT4 NOT NULL DEFAULT 0,
-               "max_attempts" INT4 NOT NULL DEFAULT 5,
-               "idempotency_key" VARCHAR(200) NULL,
-               "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-               "locked_by" VARCHAR(128) NULL,
-               "lease_expires_at" TIMESTAMPTZ NULL,
-               "last_error" TEXT NULL,
-               "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-               "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-           )"#,
-    )
-    .execute(pool)
-    .await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     Ok((
         project_id,
         user_id,
