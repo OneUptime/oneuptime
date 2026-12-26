@@ -22,7 +22,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use ou_blob::{BlobError, BlobStore};
-use ou_model_hooks::telemetry_source_map::{compress_source_map_brotli, inflate_source_map_brotli};
+use ou_model_hooks::telemetry_source_map::{
+    compress_source_map_brotli, inflate_source_map_brotli, with_source_map,
+};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::service_resolution::{
@@ -156,7 +158,7 @@ pub struct ReplaceSourceMapInput<'a> {
     /// Normalized bundle path.
     pub bundle_path: &'a str,
     /// Raw JSON source map content.
-    pub content: &'a str,
+    pub content: &'a Arc<String>,
     /// Target `ou-blob` key for the uploaded source map.
     pub blob_key: &'a str,
 }
@@ -362,6 +364,14 @@ pub struct PgSourceMapsStore {
     blob_store: BlobStore,
 }
 
+/// `content` compressed as PostgreSQL keeps it.
+async fn compressed(content: &Arc<String>) -> Result<Vec<u8>, SourceMapStoreError> {
+    with_source_map(content, compress_source_map_brotli)
+        .await
+        .and_then(|compressed| compressed)
+        .map_err(|err| SourceMapStoreError::Compression(err.to_string()))
+}
+
 impl PgSourceMapsStore {
     /// Creates a new PostgreSQL + `ou-blob` source maps store.
     pub fn new(pool: PgPool, blob_store: BlobStore) -> Self {
@@ -383,7 +393,7 @@ impl PgSourceMapsStore {
         project_id: &str,
         service_id: &str,
         content_hash: &str,
-        content: &str,
+        content: &Arc<String>,
     ) -> Result<(), SourceMapStoreError> {
         let new_id = Uuid::new_v4();
         let updated: Option<Uuid> = sqlx::query_scalar(
@@ -405,8 +415,7 @@ impl PgSourceMapsStore {
             return Ok(());
         }
 
-        let compressed = compress_source_map_brotli(content)
-            .map_err(|err| SourceMapStoreError::Compression(err.to_string()))?;
+        let compressed = compressed(content).await?;
         let size_i32 = i32::try_from(content.len()).unwrap_or(i32::MAX);
         let insert_id = Uuid::new_v4();
 
@@ -1083,7 +1092,7 @@ async fn upload_source_maps(
     }
 
     // Validate every file before storing any (atomic release guarantee)
-    let mut validated: Vec<(String, String)> = Vec::with_capacity(parsed.files.len());
+    let mut validated: Vec<(String, Arc<String>)> = Vec::with_capacity(parsed.files.len());
     let max_megabytes = js_megabytes(state.max_file_size_bytes);
 
     for file in &parsed.files {
@@ -1118,7 +1127,7 @@ async fn upload_source_maps(
                 ),
             );
         }
-        let content = String::from_utf8_lossy(&file.bytes).into_owned();
+        let content = Arc::new(String::from_utf8_lossy(&file.bytes).into_owned());
         if content.len() > state.max_file_size_bytes {
             return json_refusal(
                 StatusCode::BAD_REQUEST,
@@ -1127,7 +1136,15 @@ async fn upload_source_maps(
                 ),
             );
         }
-        if let Err(msg) = validate_source_map_content(&content) {
+        let checked = with_source_map(&content, validate_source_map_content).await;
+        // Not checked: the server is stopping.
+        let Ok(checked) = checked else {
+            return json_refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            );
+        };
+        if let Err(msg) = checked {
             return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!("File for bundle {bundle_path} is not a valid source map: {msg}"),
@@ -1336,6 +1353,24 @@ mod tests {
         ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError> {
             Ok(Vec::new())
         }
+    }
+
+    #[tokio::test]
+    async fn the_server_answers_others_while_it_checks_and_compresses_a_source_map(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // This test has one thread. It is free at once, long before the work on the map ends.
+        let mappings = "AAAA;".repeat(1024 * 1024);
+        let map = Arc::new(format!(r#"{{"version":3,"mappings":"{mappings}"}}"#));
+
+        let mut checked = std::pin::pin!(with_source_map(&map, validate_source_map_content));
+        assert!(futures::poll!(checked.as_mut()).is_pending());
+        assert_eq!(checked.await?, Ok(()));
+
+        let mut kept = std::pin::pin!(compressed(&map));
+        assert!(futures::poll!(kept.as_mut()).is_pending());
+        let kept = kept.await?;
+        assert_eq!(inflate_source_map_brotli(&kept, map.len())?, *map);
+        Ok(())
     }
 
     #[tokio::test]
