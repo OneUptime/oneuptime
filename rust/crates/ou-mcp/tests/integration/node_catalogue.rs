@@ -23,6 +23,9 @@ fn node() -> Result<Value, AnyError> {
     Ok(serde_json::from_str(&text)?)
 }
 
+/// What a tool can be asked for since Node's server.
+const ASKED_FOR_SINCE: [(&str, &[&str]); 1] = [("top_exceptions", &["serviceId", "skip"])];
+
 /// Tools Node listed that nobody may use, so that each could only refuse.
 const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
     "create_security_detection",
@@ -109,6 +112,13 @@ fn every_tool_is_described_as_node_described_it() -> TestResult {
             continue;
         }
         let mut wanted = wanted.clone();
+        for (_, since) in ASKED_FOR_SINCE.iter().filter(|(tool, _)| *tool == name) {
+            let tool = catalog.find_tool(name).ok_or(name)?.to_mcp_wire_json();
+            for argument in *since {
+                wanted["inputSchema"]["properties"][*argument] =
+                    tool["inputSchema"]["properties"][*argument].clone();
+            }
+        }
         if name.ends_with("_service") {
             // Nobody may write the language of a service.
             let fields = wanted["inputSchema"]["properties"].as_object_mut();

@@ -4,7 +4,7 @@
 //! (`AttributeSplitMetrics.ts`). An agent writes them, so each key and value is checked for its
 //! shape and its length.
 
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use serde_json::{Map, Value};
 
@@ -132,6 +132,20 @@ impl Interval {
         }
     }
 
+    /// Where each bucket of a window starts, up to a day long: they count from midnight UTC. None
+    /// of the whole window, nor of the longer ones, which a calendar cuts.
+    pub(super) fn starts_in(self, window: TimeRange) -> Vec<DateTime<Utc>> {
+        if matches!(self, Self::Total | Self::Week | Self::Month | Self::Year) {
+            return Vec::new();
+        }
+        let length = self.minutes() * 60;
+        let first = window.start.timestamp().div_euclid(length) * length;
+        std::iter::successors(Some(first), |at| Some(at + length))
+            .take_while(|at| *at <= window.end.timestamp())
+            .filter_map(|at| DateTime::from_timestamp(at, 0))
+            .collect()
+    }
+
     /// What an agent is told of buckets of whole days, weeks or longer (`describeBucketCalendar`):
     /// where each starts. Nobody's time zone is asked for over MCP, so they are UTC's.
     pub(super) fn calendar_note(self) -> Option<String> {
@@ -236,28 +250,39 @@ pub(super) fn group_by(args: &Args<'_>) -> Result<Vec<String>, ToolError> {
     Ok(keys)
 }
 
-/// A host's metric that is reported once for each value of an attribute, and what one of its
-/// series is (`ATTRIBUTE_SPLIT_METRICS`): its name, the keys, in the conventions of either age,
-/// and the meaning.
-type SplitMetric = (&'static str, &'static [&'static str], &'static str);
+/// The names an attribute goes by, in the conventions of either age.
+type Names = &'static [&'static str];
+
+const CPU_STATE: Names = &["state", "cpu.mode"];
+const MEMORY_STATE: Names = &["state", "system.memory.state"];
+const MOUNT: Names = &["mountpoint", "system.filesystem.mountpoint"];
+const FILESYSTEM_STATE: Names = &["state", "system.filesystem.state"];
+const PAGING_STATE: Names = &["state", "system.paging.state"];
+const PROCESS_STATUS: Names = &["status", "system.process.status"];
+const NETWORK_DIRECTION: Names = &["direction", "network.io.direction"];
+const DISK_DIRECTION: Names = &["direction", "disk.io.direction"];
+
+/// A host's metric that is reported once for each value of an attribute, or of two, and what one
+/// of its series is (`ATTRIBUTE_SPLIT_METRICS`): its name, the attributes and the meaning.
+type SplitMetric = (&'static str, &'static [Names], &'static str);
 
 static SPLIT_METRICS: [SplitMetric; 16] = [
-    ("system.cpu.utilization", &["state", "cpu.mode"], "One series per CPU state (user, system, idle, wait, ...). The states of a CPU add up to 1, so one average across them is always about 1 divided by the number of states, whatever the load. Busy CPU is user + system; idle near 0 means the CPUs are saturated."),
-    ("system.cpu.time", &["state", "cpu.mode"], "CPU seconds spent in each state (user, system, idle, wait, ...), counted up since boot: compare how fast each state grows. Busy CPU is user + system."),
-    ("system.memory.utilization", &["state", "system.memory.state"], "One series per memory state (used, free, cached, buffered, ...). The states add up to 1, so one average across them is always about 1 divided by the number of states. used is the memory in use."),
-    ("system.memory.usage", &["state", "system.memory.state"], "Bytes in each memory state (used, free, cached, buffered, ...); the states add up to the host's memory. used is the memory in use."),
-    ("system.filesystem.utilization", &["mountpoint", "system.filesystem.mountpoint"], "One series per mounted filesystem: the fullest one is the one that runs out. An average across them hides a full disk. Some system mounts (devfs, read-only snap images) always read full."),
-    ("system.filesystem.usage", &["mountpoint", "system.filesystem.mountpoint", "state", "system.filesystem.state"], "Bytes per mounted filesystem and state (used, free, reserved): used and free of one mount add up to its size."),
-    ("system.filesystem.inodes.usage", &["mountpoint", "system.filesystem.mountpoint", "state", "system.filesystem.state"], "Inodes per mounted filesystem and state (used, free): a mount out of inodes cannot create files even with bytes free."),
-    ("system.paging.utilization", &["state", "system.paging.state"], "One series per swap state (used, free, cached); the states add up to 1. used is the swap in use."),
-    ("system.paging.usage", &["state", "system.paging.state"], "Bytes of swap in each state (used, free, cached)."),
-    ("system.processes.count", &["status", "system.process.status"], "Processes per status (running, sleeping, blocked, ...); the statuses add up to every process. Many running or blocked processes mean contention."),
-    ("system.network.io", &["direction", "network.io.direction"], "Bytes received and transmitted, one series per direction, counted up since boot: compare how fast each grows."),
-    ("system.network.packets", &["direction", "network.io.direction"], "Packets received and transmitted, one series per direction, counted up since boot."),
-    ("system.network.errors", &["direction", "network.io.direction"], "Network errors on receive and on transmit, one series per direction, counted up since boot."),
-    ("system.network.dropped", &["direction", "network.io.direction"], "Packets dropped on receive and on transmit, one series per direction, counted up since boot."),
-    ("system.disk.io", &["direction", "disk.io.direction"], "Bytes read and written, one series per direction, counted up since boot."),
-    ("system.disk.operations", &["direction", "disk.io.direction"], "Read and write operations, one series per direction, counted up since boot."),
+    ("system.cpu.utilization", &[CPU_STATE], "One series per CPU state (user, system, idle, wait, ...). The states of a CPU add up to 1, so one average across them is always about 1 divided by the number of states, whatever the load. Busy CPU is user + system; idle near 0 means the CPUs are saturated."),
+    ("system.cpu.time", &[CPU_STATE], "CPU seconds spent in each state (user, system, idle, wait, ...), counted up since boot: compare how fast each state grows. Busy CPU is user + system."),
+    ("system.memory.utilization", &[MEMORY_STATE], "One series per memory state (used, free, cached, buffered, ...). The states add up to 1, so one average across them is always about 1 divided by the number of states. used is the memory in use."),
+    ("system.memory.usage", &[MEMORY_STATE], "Bytes in each memory state (used, free, cached, buffered, ...); the states add up to the host's memory. used is the memory in use."),
+    ("system.filesystem.utilization", &[MOUNT], "One series per mounted filesystem: the fullest one is the one that runs out. An average across them hides a full disk. Some system mounts (devfs, read-only snap images) always read full."),
+    ("system.filesystem.usage", &[MOUNT, FILESYSTEM_STATE], "Bytes per mounted filesystem and state (used, free, reserved): used and free of one mount add up to its size."),
+    ("system.filesystem.inodes.usage", &[MOUNT, FILESYSTEM_STATE], "Inodes per mounted filesystem and state (used, free): a mount out of inodes cannot create files even with bytes free."),
+    ("system.paging.utilization", &[PAGING_STATE], "One series per swap state (used, free, cached); the states add up to 1. used is the swap in use."),
+    ("system.paging.usage", &[PAGING_STATE], "Bytes of swap in each state (used, free, cached)."),
+    ("system.processes.count", &[PROCESS_STATUS], "Processes per status (running, sleeping, blocked, ...); the statuses add up to every process. Many running or blocked processes mean contention."),
+    ("system.network.io", &[NETWORK_DIRECTION], "Bytes received and transmitted, one series per direction, counted up since boot: compare how fast each grows."),
+    ("system.network.packets", &[NETWORK_DIRECTION], "Packets received and transmitted, one series per direction, counted up since boot."),
+    ("system.network.errors", &[NETWORK_DIRECTION], "Network errors on receive and on transmit, one series per direction, counted up since boot."),
+    ("system.network.dropped", &[NETWORK_DIRECTION], "Packets dropped on receive and on transmit, one series per direction, counted up since boot."),
+    ("system.disk.io", &[DISK_DIRECTION], "Bytes read and written, one series per direction, counted up since boot."),
+    ("system.disk.operations", &[DISK_DIRECTION], "Read and write operations, one series per direction, counted up since boot."),
 ];
 
 /// How a metric is read (`planMetricRead`): one series per value of these attributes, or one
@@ -269,7 +294,9 @@ pub(super) struct ReadPlan {
 }
 
 /// The read of `metric`: grouped as the caller asked, or by what it is reported once for when the
-/// caller said nothing of it, since one average across those is meaningless.
+/// caller said nothing of it, since one average across those is meaningless. Of a metric that is
+/// reported for two attributes, one that a filter settles leaves the other: the bytes of one
+/// filesystem are still its used ones and its free ones.
 pub(super) fn plan_read(
     metric: &str,
     filter: Option<&Map<String, Value>>,
@@ -282,35 +309,40 @@ pub(super) fn plan_read(
             note: String::new(),
         };
     };
-    let key = split_by[0];
-    let is_decided = split_by.iter().any(|key| {
+    let is_settled = |key: &&str| {
         group_by.iter().any(|named| named == key)
             || filter.is_some_and(|filter| filter.contains_key(*key))
-    });
-    if is_decided {
+    };
+    let left: Vec<Names> = split_by
+        .iter()
+        .copied()
+        .filter(|names| !names.iter().any(is_settled))
+        .collect();
+    if left.is_empty() {
         return ReadPlan {
             group_by,
             note: (*meaning).to_owned(),
         };
     }
+    let keys: Vec<&str> = left.iter().map(|names| names[0]).collect();
+    let (each, quoted) = (keys.join(" and "), keys.join("\" and \""));
     if group_by.is_empty() {
         return ReadPlan {
-            group_by: split_by.iter().map(|key| (*key).to_owned()).collect(),
+            group_by: left.concat().into_iter().map(str::to_owned).collect(),
             note: format!(
-                "{name} is reported once per {key}, so it was read one series per {key}: {meaning}"
+                "{name} is reported once per {each}, so it was read one series per {each}: {meaning}"
             ),
         };
     }
     ReadPlan {
         group_by,
-        note: format!("Warning: {name} is reported once per {key}, and this read did not split it, so each series averages every {key} - add \"{key}\" to groupBy, or filter attributes on one {key}. {meaning}"),
+        note: format!("Warning: {name} is reported once per {each}, and this read did not split it, so each series averages every {each} - add \"{quoted}\" to groupBy, or filter attributes on one {each}. {meaning}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use serde_json::json;
 
     fn filter(value: Value) -> Result<Option<Value>, String> {
@@ -360,11 +392,43 @@ mod tests {
             assert_eq!(Interval::for_trend(of(minutes)), for_trend, "{minutes}");
         }
         assert_eq!(Interval::Minute.buckets_in(of(30)), 31);
+        // Whatever window a metric is read over, one read holds all of its buckets.
+        for hours in 1..=30 * 24 {
+            let window = of(hours * 60);
+            assert!(
+                Interval::for_window(window).buckets_in(window) <= 200,
+                "{hours}"
+            );
+        }
         assert_eq!(
             Interval::Day.calendar_note().as_deref(),
             Some("Each 1-day bucket is a UTC day, from midnight UTC.")
         );
         assert_eq!(Interval::Hour.calendar_note(), None);
+    }
+
+    #[test]
+    fn the_buckets_of_a_window_start_on_the_clock() {
+        let at = |seconds: i64| DateTime::from_timestamp(seconds, 0).unwrap_or_default();
+        // From 00:03 to 01:00 of the first day there is.
+        let window = TimeRange {
+            start: at(180),
+            end: at(3600),
+        };
+        assert_eq!(
+            Interval::ThirtyMinutes.starts_in(window),
+            [at(0), at(1800), at(3600)]
+        );
+        assert_eq!(Interval::Day.starts_in(window), [at(0)]);
+        assert_eq!(Interval::Minute.starts_in(window).len(), 58);
+        for uneven in [
+            Interval::Total,
+            Interval::Week,
+            Interval::Month,
+            Interval::Year,
+        ] {
+            assert!(uneven.starts_in(window).is_empty(), "{uneven:?}");
+        }
     }
 
     #[test]
@@ -391,6 +455,50 @@ mod tests {
             plan_read("http.server.duration", None, Vec::new()),
             ReadPlan::default()
         );
+    }
+
+    /// Used and free bytes averaged make every disk half full, whichever one is asked about.
+    #[test]
+    fn a_filesystems_bytes_are_never_its_used_and_free_ones_in_one() {
+        let plan = |keys: &[&str], filter: Value| {
+            plan_read(
+                "system.filesystem.usage",
+                filter.as_object(),
+                keys.iter().map(|key| (*key).to_owned()).collect(),
+            )
+        };
+        let states = ["state", "system.filesystem.state"];
+        let whole = plan(&[], Value::Null);
+        assert_eq!(whole.group_by[2..], states);
+        assert!(whole.note.starts_with(
+            "system.filesystem.usage is reported once per mountpoint and state, so it was read one series per mountpoint and state: Bytes"
+        ));
+        let one_mount = plan(&[], json!({"mountpoint": "/"}));
+        assert_eq!(one_mount.group_by, states);
+        assert!(one_mount.note.starts_with(
+            "system.filesystem.usage is reported once per state, so it was read one series per state: Bytes"
+        ));
+        let by_mount = plan(&["mountpoint"], Value::Null);
+        assert_eq!(by_mount.group_by, ["mountpoint"]);
+        assert!(by_mount.note.starts_with(
+            "Warning: system.filesystem.usage is reported once per state, and this read did not split it, so each series averages every state - add \"state\" to groupBy, or filter attributes on one state. Bytes"
+        ));
+        let used = plan(&["mountpoint"], json!({"system.filesystem.state": "used"}));
+        assert!(used.note.starts_with("Bytes per mounted filesystem"));
+    }
+
+    #[test]
+    fn every_metric_reported_once_for_an_attribute_is_read_split() {
+        assert_eq!(SPLIT_METRICS.len(), 16);
+        for (metric, split_by, meaning) in &SPLIT_METRICS {
+            let whole = plan_read(metric, None, Vec::new());
+            assert_eq!(whole.group_by, split_by.concat(), "{metric}");
+            assert!(whole.note.ends_with(meaning), "{metric}: {}", whole.note);
+            let by_host = plan_read(metric, None, vec!["resource.host.name".to_owned()]);
+            assert_eq!(by_host.group_by, ["resource.host.name"], "{metric}");
+            let warning = format!("Warning: {metric} is reported once per {}", split_by[0][0]);
+            assert!(by_host.note.starts_with(&warning), "{}", by_host.note);
+        }
     }
 
     #[test]
