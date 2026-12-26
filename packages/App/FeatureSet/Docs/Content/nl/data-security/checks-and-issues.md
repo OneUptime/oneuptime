@@ -250,7 +250,7 @@ Feiten vormen een groep, nooit OneUptime AI. Problemen van één controle, op ge
 | Wie ze aanmaakte | De identiteit die ze volgens het wijzigingslogboek van de cloud aanmaakte, voor opslag waarvan de tags niets noemen dat ze maakte |
 | Een naampatroon | Een deel van hun namen dat weinig andere opslag heeft, zoals `static-site-*` |
 
-Een groep bevat minstens twee problemen, een probleem zit in hoogstens één groep, en een probleem blijft in zijn groep zolang zijn opslag het feit van de groep deelt. Zolang **Aan nieuwe problemen werken** aan staat onder **Gegevensbeveiliging → AI**, geeft OneUptime AI elke groep een naam uit haar feiten, zoals 'de module static-site zet toegangslogboeken uit', en een naam die iets zegt wat de feiten niet zeggen, wordt niet bewaard. Anders krijgt een groep de naam van haar feit.
+Een groep bevat minstens twee problemen, een probleem zit in hoogstens één groep, en een probleem blijft in zijn groep zolang zijn opslag het feit van de groep deelt. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Zolang **Aan nieuwe problemen werken** aan staat onder **Gegevensbeveiliging → AI**, geeft OneUptime AI elke groep een naam uit haar feiten, zoals 'de module static-site zet toegangslogboeken uit', en een naam die iets zegt wat de feiten niet zeggen, wordt niet bewaard. Anders krijgt een groep de naam van haar feit.
 
 **Oorzaak oplossen** bij een groep zegt wat het wijzigt, wat het weglaat en waarom, voordat er iets verandert:
 

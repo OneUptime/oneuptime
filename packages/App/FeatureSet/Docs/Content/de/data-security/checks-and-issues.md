@@ -250,7 +250,7 @@ Fakten bilden eine Gruppe, nie OneUptime AI. Probleme einer Prüfung, an Datensp
 | Wer sie erstellt hat | Die Identität, die sie laut Änderungsprotokoll der Cloud erstellt hat, für Datenspeicher, deren Tags nichts nennen, was sie erzeugt hat |
 | Ein Namensmuster | Ein Teil ihrer Namen, den wenige andere Datenspeicher haben, etwa `static-site-*` |
 
-Eine Gruppe enthält mindestens zwei Probleme, ein Problem gehört zu höchstens einer Gruppe, und ein Problem bleibt in seiner Gruppe, solange sein Datenspeicher den Fakt der Gruppe teilt. Solange **An neuen Problemen arbeiten** unter **Datensicherheit → KI** eingeschaltet ist, benennt OneUptime AI jede Gruppe aus ihren Fakten, etwa „das Modul static-site schaltet Zugriffsprotokolle aus“, und ein Name, der etwas sagt, was ihre Fakten nicht sagen, wird nicht übernommen. Sonst wird eine Gruppe nach ihrem Fakt benannt.
+Eine Gruppe enthält mindestens zwei Probleme, ein Problem gehört zu höchstens einer Gruppe, und ein Problem bleibt in seiner Gruppe, solange sein Datenspeicher den Fakt der Gruppe teilt. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Solange **An neuen Problemen arbeiten** unter **Datensicherheit → KI** eingeschaltet ist, benennt OneUptime AI jede Gruppe aus ihren Fakten, etwa „das Modul static-site schaltet Zugriffsprotokolle aus“, und ein Name, der etwas sagt, was ihre Fakten nicht sagen, wird nicht übernommen. Sonst wird eine Gruppe nach ihrem Fakt benannt.
 
 **Ursache beheben** an einer Gruppe sagt, was es ändert, was es auslässt und warum, bevor sich etwas ändert:
 

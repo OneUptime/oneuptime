@@ -10,7 +10,9 @@ use ou_domain_platform::data_security::exposure::breach_law_table::{
     BreachCondition, BreachDataElement, BreachDeadlineStart, BreachDeadlineUnit, BreachLawFamily,
     BreachLawId, BreachPlace, BREACH_LAW_RULES,
 };
-use ou_domain_platform::data_security::grouping::{group_issues, GroupIssue, GroupStore};
+use ou_domain_platform::data_security::grouping::{
+    group_issues, CommonWords, GroupIssue, GroupStore,
+};
 use ou_domain_platform::data_security::kinds::{
     exposure_check_of, infer_environment, ExposureCheck,
 };
@@ -316,7 +318,7 @@ fn issues_are_grouped_as_node_groups_them() -> TestResult {
                 group_key: some(&issue["groupKey"]),
             })
             .collect();
-        let ours: Vec<Value> = group_issues(&issues, &stores)
+        let ours: Vec<Value> = group_issues(&issues, &stores, &CommonWords::default())
             .into_iter()
             .map(|draft| {
                 json!([
