@@ -283,7 +283,10 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
         &self,
         invitation: &PrivateUserInvitation,
     ) -> Result<Option<JobWithRecord>, DbError> {
-        let mail = self.invitation_mail(invitation).await.map_err(refused)?;
+        let mail = self
+            .invitation_mail(invitation)
+            .await
+            .map_err(write_refusal)?;
         Ok(mail.and_then(|mail| self.mailer.job_of_extended(&mail)))
     }
 
@@ -301,7 +304,10 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
         &self,
         change: &PrivateUserAddressChange,
     ) -> Result<Option<JobWithRecord>, DbError> {
-        let mail = self.address_changed_mail(change).await.map_err(refused)?;
+        let mail = self
+            .address_changed_mail(change)
+            .await
+            .map_err(write_refusal)?;
         Ok(mail.and_then(|mail| self.mailer.job_of_page_address_changed(&mail)))
     }
 
