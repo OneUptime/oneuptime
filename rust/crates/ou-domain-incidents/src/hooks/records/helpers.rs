@@ -266,22 +266,7 @@ pub(super) async fn validate_incident_alert_links_on_create(
         return Ok(None);
     }
 
-    // Verify all referenced alerts belong to `project_id` (and are readable by caller).
-    let alert_table = table("Alert")?;
-    let mut alert_state_by_id: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for alert_id in &alert_ids {
-        let q = object([("_id", json!(alert_id)), ("projectId", json!(project_id))]);
-        let sel = columns(&["_id", "currentAlertStateId"]);
-        let found = ctx
-            .service
-            .find_by(alert_table, q, Some(&sel), None, 0, 1, props, false)
-            .await?;
-        let Some(row) = found.rows.first() else {
-            return refuse("One or more selected alerts were not found in this project.");
-        };
-        alert_state_by_id.insert(alert_id.clone(), id_of(row, "currentAlertStateId"));
-    }
+    let alert_state_by_id = states_of_alerts_to_link(ctx, project_id, &alert_ids, props).await?;
 
     let mut acknowledged_alert_state_id: Option<String> = None;
     let mut alert_ids_to_acknowledge: Vec<String> = Vec::new();
@@ -289,30 +274,8 @@ pub(super) async fn validate_incident_alert_links_on_create(
     if acknowledge_requested {
         let alert_states = project_states(ctx, &ALERT, project_id).await?;
         let Some((ack_state_id, _)) = acknowledged_start(&alert_states) else {
-            return refuse("Acknowledged alert state not found for this project.");
+            return refuse("This project has no Acknowledged alert state, so the alerts cannot be acknowledged. Declare the incident without acknowledging them, or add an Acknowledged state in the alert settings.");
         };
-
-        // Check Create permission on AlertStateTimeline when caller is neither root nor master admin.
-        if !props.is_root && !props.is_master_admin {
-            let tl_table = table("AlertStateTimeline")?;
-            let held = ou_db_pg::RbacEngine::held_permissions_for(props, Some(project_id));
-            let can_create = ctx
-                .service
-                .rbac()
-                .check_table_permission(
-                    tl_table,
-                    props,
-                    ou_db_pg::DatabaseRequestType::Create,
-                    &held,
-                )
-                .is_ok();
-            if !can_create {
-                return Err(DbError::NotAuthorized(
-                    "You do not have permission to acknowledge alerts in this project.".to_string(),
-                ));
-            }
-        }
-
         for alert_id in &alert_ids {
             let current_state = alert_state_by_id
                 .get(alert_id)
@@ -325,6 +288,14 @@ pub(super) async fn validate_incident_alert_links_on_create(
                 alert_ids_to_acknowledge.push(alert_id.clone());
             }
         }
+        check_may_acknowledge(
+            ctx,
+            project_id,
+            &alert_ids_to_acknowledge,
+            &ack_state_id,
+            props,
+        )
+        .await?;
         acknowledged_alert_state_id = Some(ack_state_id);
     }
 
@@ -342,6 +313,123 @@ pub(super) async fn validate_incident_alert_links_on_create(
         carry_over_alert_owners,
         declared_by_rule_name,
     }))
+}
+
+/// The state of each alert an incident is to be declared from, once the caller may link them all
+/// (`IncidentAlertService.validateAlertIdsForNewIncident`). OneUptime writes the links after the
+/// incident is saved, so what a link takes is asked here: the permission to link alerts to
+/// incidents, to read each alert, and for a private one the permission of a team that owns it,
+/// or of a person who does.
+async fn states_of_alerts_to_link(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    alert_ids: &[String],
+    props: &InteractionProps,
+) -> Result<HashMap<String, String>, DbError> {
+    let links = table("IncidentAlert")?;
+    if !props.is_root {
+        let link = object([
+            ("projectId", json!(project_id)),
+            ("incidentId", json!(Uuid::new_v4())),
+            ("alertId", json!(alert_ids.first())),
+        ]);
+        let rbac = ctx.service.rbac();
+        match rbac.check_create_permission(links, &link, props, Vec::new()) {
+            Err(DbError::NotAuthorized(_) | DbError::BadData(_)) => {
+                return refuse(
+                    "You do not have permission to link alerts to incidents in this project.",
+                );
+            }
+            answer => drop(answer?),
+        }
+    }
+
+    let query = object([
+        ("_id", json!({ "_type": "Includes", "value": alert_ids })),
+        ("projectId", json!(project_id)),
+    ]);
+    let select = columns(&["_id", "currentAlertStateId", "isPrivate"]);
+    let limit = MAX_ALERTS_PER_INCIDENT_LINK_ACTION as u32;
+    let found = ctx
+        .service
+        .find_by(
+            table("Alert")?,
+            query,
+            Some(&select),
+            None,
+            0,
+            limit,
+            props,
+            false,
+        )
+        .await;
+    // An alert the caller may not read is refused as one that does not exist.
+    let alerts = match found {
+        Ok(found) => found.rows,
+        Err(
+            DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::NotFound(_)
+            | DbError::BadData(_),
+        ) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    if alerts.len() < alert_ids.len() {
+        return refuse("One or more of the selected alerts do not exist in this project, or you do not have access to them.");
+    }
+
+    let mut states = HashMap::with_capacity(alerts.len());
+    for alert in &alerts {
+        let id = id_of(alert, "_id").to_ascii_lowercase();
+        if alert.get("isPrivate") == Some(&json!(true)) {
+            let create = DatabaseRequestType::Create;
+            let private = validate_uuid(&id)?;
+            if !ctx
+                .service
+                .private_record_reached(links, create, private, PRIV_ALERT, props)
+                .await?
+            {
+                return Err(DbError::NotAuthorized("Some of the alerts are private, and none of the teams of yours that own them may link them to an incident.".to_string()));
+            }
+        }
+        states.insert(id, id_of(alert, "currentAlertStateId"));
+    }
+    Ok(states)
+}
+
+/// Whether the caller may acknowledge each of these alerts, which takes what acknowledging it on
+/// its own page takes (`AlertStateChangeAuthorization`): labels, owners and privacy included.
+/// OneUptime writes the acknowledgements after the incident is saved, so it is asked here.
+async fn check_may_acknowledge(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    alert_ids: &[String],
+    acknowledged_state_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let state_timeline = table("AlertStateTimeline")?;
+    for alerts in alert_ids.chunks(ALERTS_CHECKED_AT_ONCE) {
+        let checks = alerts.iter().map(|alert_id| {
+            let acknowledgement = object([
+                ("projectId", json!(project_id)),
+                ("alertId", json!(alert_id)),
+                ("alertStateId", json!(acknowledged_state_id)),
+                ("startsAt", json!(now_text())),
+            ]);
+            ctx.service
+                .check_caller_may_create(state_timeline, acknowledgement, props)
+        });
+        match futures::future::try_join_all(checks).await {
+            Err(DbError::NotAuthorized(_) | DbError::BadData(_)) => {
+                return refuse("You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a Project Admin for permission.");
+            }
+            answer => drop(answer?),
+        }
+    }
+    Ok(())
 }
 
 /// The incident template a create names, of the project, with what it fills in - read as
@@ -1270,11 +1358,13 @@ pub(in crate::hooks) async fn add_owners(
     failure.map_or(Ok(()), Err)
 }
 
-/// One of them, unless the person or the team is not the project's, or owns it by now.
+/// One of them, unless the person or the team is not the project's, or owns it by now. Whether
+/// an owner is told is OneUptime's to say, also on a row added as the person who picked them:
+/// most owner tables let nobody else set it.
 async fn add_owner(
     ctx: HookContext<'_>,
     owner_table: &str,
-    mut owner: Map<String, Value>,
+    owner: Map<String, Value>,
     props: &InteractionProps,
     told: Option<bool>,
 ) -> Result<(), DbError> {
@@ -1282,39 +1372,19 @@ async fn add_owner(
     if !user_id.is_empty() && !is_project_member(ctx, &project_id, &user_id).await? {
         return Ok(());
     }
+    let mut create_by = CreateBy::new(owner, props.clone());
     if let Some(told) = told {
-        owner.insert("isOwnerNotified".to_string(), json!(told));
+        create_by.server_set_columns = object([("isOwnerNotified", json!(told))]);
     }
     let added = ctx
         .service
-        .create(table(owner_table)?, owner, props, Vec::new())
+        .create_with(table(owner_table)?, create_by)
         .await;
-    match (added, told) {
-        (Ok(added), Some(told)) => told_as_asked(ctx, owner_table, &added.record, told).await,
-        (Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }), _) | (Ok(_), None) => Ok(()),
-        (Err(DbError::BadData(message)), _) if message.contains(NOT_IN_PROJECT) => Ok(()),
-        (Err(error), _) => Err(error),
+    match added {
+        Ok(_) | Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => Ok(()),
+        Err(DbError::BadData(message)) if message.contains(NOT_IN_PROJECT) => Ok(()),
+        Err(error) => Err(error),
     }
-}
-
-/// Whether an owner is told is OneUptime's to say, also on a row added as the person who
-/// picked the owner (Node's `ServerSetColumns`): a column most owner tables let nobody create,
-/// which a person's create leaves out, is written once the row is.
-pub(super) async fn told_as_asked(
-    ctx: HookContext<'_>,
-    owner_table: &str,
-    owner: &PgRow,
-    is_owner_notified: bool,
-) -> Result<(), DbError> {
-    if owner.get("isOwnerNotified") != Some(&json!(is_owner_notified)) {
-        let row = object([("_id", json!(id_of(owner, "_id")))]);
-        let told = object([("isOwnerNotified", json!(is_owner_notified))]);
-        let root = InteractionProps::root();
-        ctx.service
-            .update_one_by(table(owner_table)?, row, told, &root)
-            .await?;
-    }
-    Ok(())
 }
 
 /// Node's `releaseCreatedNotificationHeldForOwners`: once the owners are in, the record's

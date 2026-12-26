@@ -603,8 +603,8 @@ async fn incident_create_alert_links() -> TestResult {
     let no_ack_props = holding(
         Some(USER_A),
         vec![
-            UserPermission::allow("CreateProjectIncident"),
-            UserPermission::allow("ReadProjectAlert"),
+            UserPermission::allow("IncidentMember"),
+            UserPermission::allow("AlertViewer"),
         ],
     );
     let denied = create_with_misc(
@@ -619,8 +619,8 @@ async fn incident_create_alert_links() -> TestResult {
     )
     .await;
     assert!(
-        matches!(denied, Err(DbError::NotAuthorized(_))),
-        "expected NotAuthorized when caller lacks CreateAlertStateTimeline, got: {denied:?}"
+        matches!(&denied, Err(DbError::BadData(why)) if why.contains("permission to acknowledge")),
+        "expected a refusal when caller lacks CreateAlertStateTimeline, got: {denied:?}"
     );
     assert_eq!(
         records_and_numbers(&pool).await?,
