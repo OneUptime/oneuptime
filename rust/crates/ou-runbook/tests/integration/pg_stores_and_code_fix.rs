@@ -2285,7 +2285,7 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
         (status, body),
         (
             StatusCode::NOT_FOUND,
-            refusal("No runbook webhook answers at this URL.")
+            refusal("No runbook webhook answers at this URL. Copy the URL again from the runbook's Triggers page: it changes when someone resets it.")
         )
     );
     Ok(())

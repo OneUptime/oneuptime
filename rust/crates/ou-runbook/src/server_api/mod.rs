@@ -7,11 +7,13 @@ mod ai_agents;
 mod helpers_and_operators;
 mod in_cluster_runner;
 mod runner_ingest;
+mod webhook_messages;
 
 pub use ai_agents::*;
 pub use helpers_and_operators::*;
 use in_cluster_runner::handle_register_kubernetes_agent;
 pub use runner_ingest::*;
+pub use webhook_messages::RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE;
 
 use crate::ai_output::{redact_ai_job_result, AiJobTextRedactor, ResourceCommand};
 use crate::engine::{
@@ -42,8 +44,9 @@ use ou_runtime::fleet_logs::{read_sent_lines, CHECK_IN_LINES_FIELD};
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_runtime::requests::{end_with_client, spawn};
 use ou_security::{
-    count_rate_limit_refusal, count_rate_limit_unavailable, seconds_until_window_end,
-    window_index_for, RateLimitStore, WrongComponentKeyLimit, RATE_LIMIT_TTL_MULTIPLIER,
+    count_client_request, seconds_until_window_end, window_index_for, ClientCounterSpec,
+    FixedCounterSpec, InMemoryRateLimitStore, RateLimitStore, WrongComponentKeyLimit,
+    RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -57,10 +60,11 @@ use uuid::Uuid;
 // Constants & Limits
 // ============================================================================
 
-/// Default per-IP webhook call rate limit per minute.
-pub const RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE: usize = 120;
+/// Default per-IP webhook call rate limit per minute. The addresses of one IPv6 network (`/64`)
+/// have ten times that together.
+pub const RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE: u64 = 120;
 /// Default per-runbook webhook start rate limit per minute.
-pub const RUNBOOK_WEBHOOK_RUNS_PER_MINUTE: usize = 30;
+pub const RUNBOOK_WEBHOOK_RUNS_PER_MINUTE: u64 = 30;
 /// Default concurrent active webhook-started executions per runbook.
 pub const RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS: usize = 10;
 /// Maximum decompressed JSON body size accepted on Runner and AI agent ingest routes (50 MiB,
@@ -496,10 +500,11 @@ impl std::fmt::Debug for TelemetryIngestKeyRecord {
 /// Rate-limit and brute-force settings on `RunbookServerState`.
 #[derive(Debug, Clone)]
 pub struct ServerSecurityConfig {
-    /// Per-IP webhook calls per minute.
-    pub webhook_ip_per_minute: usize,
+    /// Per-IP webhook calls per minute; the addresses of one IPv6 `/64` have ten times that
+    /// together.
+    pub webhook_ip_per_minute: u64,
     /// Per-runbook webhook runs per minute.
-    pub webhook_runbook_per_minute: usize,
+    pub webhook_runbook_per_minute: u64,
     /// Max concurrent active webhook-started runs per runbook.
     pub webhook_max_active_runs: usize,
     /// Reverse proxies in front of the server that append to `X-Forwarded-For`
@@ -518,7 +523,7 @@ impl Default for ServerSecurityConfig {
     }
 }
 
-/// Sliding 1-minute rate limiter for webhooks (IP & per-runbook buckets).
+/// Sliding 1-minute rate limiter.
 #[derive(Debug, Default)]
 pub struct SlidingMinuteLimiter {
     pub(super) buckets: RwLock<HashMap<String, VecDeque<DateTime<Utc>>>>,
@@ -581,8 +586,8 @@ pub struct RunbookServerState {
     pub(super) shared_cache: Option<Arc<dyn CacheBackend>>,
     /// Legacy `/runbook-agent-ingest` agents observed (bounded to 1000).
     pub(super) legacy_agents_seen: RwLock<HashSet<String>>,
-    /// Webhook IP & per-runbook rate limiter.
-    pub webhook_limiter: SlidingMinuteLimiter,
+    /// Counts registrations while no shared counter can be reached.
+    pub registration_limiter: SlidingMinuteLimiter,
     /// The different wrong Runner keys each client sent (`WrongComponentKeyLimit`): in the
     /// counter every server shares, once the server hands it over.
     pub(super) wrong_keys: RwLock<Arc<WrongComponentKeyLimit>>,
@@ -594,6 +599,8 @@ pub struct RunbookServerState {
     pub(super) auth_resolver: Option<Arc<dyn AuthResolver>>,
     /// Optional shared `RateLimitStore` (e.g. Valkey `CacheRateLimitStore`) for HA rate limiting.
     pub(super) rate_limit_store: Option<Arc<dyn RateLimitStore>>,
+    /// Counts webhook calls in this process, while there is no `rate_limit_store`.
+    own_rate_limit_store: InMemoryRateLimitStore,
     /// Key prefix for shared `rate_limit_store` entries.
     pub(super) rate_limit_prefix: String,
     /// What a Database Agent's Data Observability conversation is answered with (#11148):
@@ -665,12 +672,13 @@ impl RunbookServerState {
             cloud_ai_agent_keys: RwLock::new(Vec::new()),
             shared_cache: None,
             legacy_agents_seen: RwLock::new(HashSet::new()),
-            webhook_limiter: SlidingMinuteLimiter::default(),
+            registration_limiter: SlidingMinuteLimiter::default(),
             wrong_keys: RwLock::new(Arc::new(WrongComponentKeyLimit::in_memory())),
             pg_store: None,
             linked_records: None,
             auth_resolver: None,
             rate_limit_store: None,
+            own_rate_limit_store: InMemoryRateLimitStore::new(),
             rate_limit_prefix: "runbook:".to_string(),
             data_observability: RwLock::new(None),
             ai_job_text_redactor: RwLock::new(None),
@@ -1221,62 +1229,51 @@ impl RunbookServerState {
         }
     }
 
-    /// [`Self::consume_uncounted_webhook_budget`], its refusals counted as `counted`'s and a
-    /// counter that could not be reached counted as unavailable
-    /// (`oneuptime.rate_limit.rejected.count`, `.unavailable.count`).
-    async fn consume_webhook_budget(
-        &self,
-        counted: WebhookCount,
-        bucket: &str,
-        limit: usize,
-        now: DateTime<Utc>,
-    ) -> Result<(), WebhookBudgetRefusal> {
-        let consumed = self
-            .consume_uncounted_webhook_budget(bucket, limit, now)
-            .await;
-        match &consumed {
-            Ok(()) => {}
-            Err(WebhookBudgetRefusal::RateLimited(_)) => {
-                count_rate_limit_refusal(counted.scope(), counted.granularity());
-            }
-            Err(WebhookBudgetRefusal::CounterUnavailable) => count_rate_limit_unavailable(),
-        }
-        consumed
-    }
-
-    /// Consumes 1 webhook budget slot from the shared `RateLimitStore` when configured, else
-    /// from this process's `SlidingMinuteLimiter`. While the shared counter is configured but
-    /// cannot be reached, the call is refused rather than counted by this process alone, which
-    /// would let a caller past the limit once per replica (Node's
+    /// Counts one webhook call this minute, in the shared `RateLimitStore` when there is one and
+    /// in this process's own otherwise. While the shared counter is configured but cannot be
+    /// reached, the call is refused rather than counted by this process alone, which would let a
+    /// caller past the limit once per replica (Node's
     /// `RunbookWebhookRateLimitOutcome.CounterUnavailable`).
-    async fn consume_uncounted_webhook_budget(
+    async fn count_webhook_call(
         &self,
-        bucket: &str,
-        limit: usize,
-        now: DateTime<Utc>,
+        counted: WebhookCount<'_>,
     ) -> Result<(), WebhookBudgetRefusal> {
-        if let Some(ref store) = self.rate_limit_store {
-            let now_ms = store.now_ms();
-            let window = window_index_for(now_ms, 60);
-            let key = format!("{}webhook:{bucket}:{window}", self.rate_limit_prefix);
-            let ttl = 60 * RATE_LIMIT_TTL_MULTIPLIER;
-            match store.increment_by(&key, 1, ttl).await {
-                Ok(count) => {
-                    if count > u64::try_from(limit).unwrap_or(u64::MAX) {
-                        let retry_after = seconds_until_window_end(now_ms, 60).max(1);
-                        return Err(WebhookBudgetRefusal::RateLimited(retry_after));
-                    }
-                    return Ok(());
-                }
-                Err(err) => {
-                    tracing::warn!("The runbook webhook rate-limit store is unavailable: the call is refused: {err}");
-                    return Err(WebhookBudgetRefusal::CounterUnavailable);
-                }
+        let shared = self.rate_limit_store.as_deref();
+        let store = shared.unwrap_or(&self.own_rate_limit_store);
+        let now_ms = store.now_ms();
+        let window_index = window_index_for(now_ms, 60);
+        let ttl = 60 * RATE_LIMIT_TTL_MULTIPLIER;
+        let prefix = &self.rate_limit_prefix;
+        let refused = match counted {
+            WebhookCount::Caller(address) => {
+                let counter = ClientCounterSpec {
+                    scope: "address",
+                    limit: self.security.webhook_ip_per_minute,
+                    ipv6_network_limit: None,
+                    key_prefix: format!("{prefix}webhook:ip:"),
+                    window_index,
+                };
+                count_client_request(store, address, ttl, &[], &[counter]).await
+            }
+            WebhookCount::Runbook(id) => {
+                let counter = FixedCounterSpec {
+                    scope: "runbook",
+                    key: format!("{prefix}webhook:rb:{id}:{window_index}"),
+                    limit: self.security.webhook_runbook_per_minute,
+                };
+                count_client_request(store, "", ttl, &[counter], &[]).await
+            }
+        };
+        match refused {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(WebhookBudgetRefusal::RateLimited(seconds_until_window_end(
+                now_ms, 60,
+            ))),
+            Err(error) => {
+                tracing::warn!(%error, "The runbook webhook rate-limit store is unavailable: the call is refused");
+                Err(WebhookBudgetRefusal::CounterUnavailable)
             }
         }
-        self.webhook_limiter
-            .try_consume(bucket, limit, now)
-            .map_err(WebhookBudgetRefusal::RateLimited)
     }
 
     /// Counts one request of the ingestion key `key_id` to a registration route this minute
@@ -1307,8 +1304,11 @@ impl RunbookServerState {
                 }
             }
         }
-        self.webhook_limiter
-            .try_consume(&bucket, usize::try_from(limit).unwrap_or(usize::MAX), now)
+        self.registration_limiter.try_consume(
+            &bucket,
+            usize::try_from(limit).unwrap_or(usize::MAX),
+            now,
+        )
     }
 }
 
