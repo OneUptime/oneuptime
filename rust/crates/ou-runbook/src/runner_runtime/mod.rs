@@ -16,10 +16,9 @@ use ou_http_kit::TrustRoots;
 use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
     exports_otlp_signal, read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers,
-    read_prometheus_port, read_standard_otlp_headers, resolve_otlp_signal_headers,
-    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig, TracesSampler,
-    NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS,
-    PROFILING_MISSING_ENDPOINT_WARNING, PROMETHEUS_PORT_SETTING,
+    read_prometheus_port, resolve_otlp_signal_headers, service_resource_attributes,
+    OtlpResourceAttribute, OtlpSignal, TracesSampler, NOT_SERVED_WITH_TELEMETRY_OFF,
+    OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS, PROMETHEUS_PORT_SETTING,
 };
 use parking_lot::RwLock;
 use rand::Rng as _;
@@ -374,9 +373,6 @@ pub struct RunnerConfig {
     /// `deployment.environment`, Kubernetes pod/namespace/deployment or `host.name`).
     #[serde(skip, default)]
     pub telemetry_resource: Vec<OtlpResourceAttribute>,
-    /// Continuous profiling configuration (`ENABLE_PROFILING`, matching `Profiling.ts`).
-    #[serde(skip, default)]
-    pub profiling: ProfilingConfig,
     /// Whether Runner self-telemetry export is disabled (`DISABLE_TELEMETRY=true`).
     #[serde(default)]
     pub disable_telemetry: bool,
@@ -506,7 +502,6 @@ impl fmt::Debug for RunnerConfig {
             .field("otlp_export_metrics", &self.otlp_export_metrics)
             .field("otlp_export_logs", &self.otlp_export_logs)
             .field("prometheus_port", &self.prometheus_port)
-            .field("profiling", &self.profiling)
             .field("disable_telemetry", &self.disable_telemetry)
             .field("otlp_service_name", &self.otlp_service_name)
             .finish_non_exhaustive()
@@ -599,6 +594,10 @@ impl RunnerConfig {
                 warnings.push((*message).to_string());
             }
         }
+        // And each one that nothing in OneUptime reads any more, as the server and the probe
+        // name them when they start (#14400).
+        let not_read = ou_config::settings_set_and_not_read(env);
+        warnings.extend(not_read.into_iter().map(|warning| warning.message));
 
         // Node's `parseMcpStdioAllowlist`: valid commands only, split at
         // commas, semicolons and line ends.
@@ -665,7 +664,6 @@ impl RunnerConfig {
             prometheus_port: telemetry.prometheus_port,
             prometheus_host: telemetry.prometheus_host,
             telemetry_resource: telemetry.telemetry_resource,
-            profiling: telemetry.profiling,
             disable_telemetry: telemetry.disable_telemetry,
             otlp_service_name: telemetry.otlp_service_name,
             github_api_url: default_github_api_url(),
@@ -1135,7 +1133,6 @@ struct ParsedRunnerTelemetry {
     prometheus_port: Option<u16>,
     prometheus_host: String,
     telemetry_resource: Vec<OtlpResourceAttribute>,
-    profiling: ProfilingConfig,
     disable_telemetry: bool,
     otlp_service_name: String,
 }
@@ -1146,7 +1143,6 @@ fn parse_runner_telemetry_from_env(
     warnings: &mut Vec<String>,
 ) -> ParsedRunnerTelemetry {
     let disable_telemetry = read_switch(env, "DISABLE_TELEMETRY", warnings);
-    let enable_profiling = read_switch(env, "ENABLE_PROFILING", warnings);
     let otlp_endpoint = env
         .get_non_empty(OTLP_ENDPOINT_SETTING)
         .or_else(|| env.get_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT"))
@@ -1262,15 +1258,6 @@ fn parse_runner_telemetry_from_env(
         &|key| env.get(key).map(ToString::to_string),
         &read_k8s_service_account_namespace,
     );
-    let profiling = ProfilingConfig::build(
-        enable_profiling,
-        otlp_endpoint.as_deref(),
-        &headers_read.headers,
-        &read_standard_otlp_headers(standard_common),
-    );
-    if profiling.enabled && profiling.server_address.is_none() {
-        warnings.push(PROFILING_MISSING_ENDPOINT_WARNING.to_string());
-    }
 
     ParsedRunnerTelemetry {
         otlp_endpoint,
@@ -1290,7 +1277,6 @@ fn parse_runner_telemetry_from_env(
         prometheus_port,
         prometheus_host,
         telemetry_resource,
-        profiling,
         disable_telemetry,
         otlp_service_name,
     }

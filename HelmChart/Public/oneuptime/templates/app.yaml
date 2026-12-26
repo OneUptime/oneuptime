@@ -186,8 +186,6 @@ spec:
             {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.app.disableTelemetryCollection)) }}
             {{- . | nindent 12 }}
             {{- end }}
-            - name: ENABLE_PROFILING
-              value: {{ $.Values.app.enableProfiling | quote }}
             - name: TELEMETRY_CONCURRENCY
               value: {{ $.Values.app.telemetryConcurrency | default 100 | squote }}
             # AI investigations one pod runs at once. App pods run them only

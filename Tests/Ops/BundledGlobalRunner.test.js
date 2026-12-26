@@ -129,7 +129,6 @@ describe("the bundled global Runner in Docker Compose", () => {
     expect(Object.keys(service.environment).sort()).toEqual(
       [
         "DISABLE_TELEMETRY",
-        "ENABLE_PROFILING",
         // Its shutdown ends before Docker kills it: stop_grace_period less 5
         // seconds (#12921).
         "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",

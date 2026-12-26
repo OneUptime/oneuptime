@@ -885,9 +885,6 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Record what OneUptime AI's own calls said - the system prompt, the messages, the tool calls and their results, and the answer - in the telemetry sent above,... | true or false |  | `openTelemetryExporter.captureAiMessageContent` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Optional browser RUM exporter configuration. | text |  | `browserOpenTelemetryExporter.endpoint` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY` |  | text |  | `browserOpenTelemetryExporter.browserIngestionKey` | npm start / helm upgrade |
-| `ENABLE_PROFILING_FOR_APP` | By default profiling is disabled for all services. | true or false |  | `app.enableProfiling`, `worker.enableProfiling`, `telemetryWriter.enableProfiling`, `ingest.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_QUEUE_DASHBOARD` | Queue Dashboard When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
 | `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
 | `DATASTORE_BOOT_WAIT_TIMEOUT_MS` | How long the server waits for PostgreSQL as it starts before it exits. Unset, as long as it takes. It gives Valkey 5 seconds of that time and ClickHouse 15 at most, then starts without the one that does not answer. | a whole number of milliseconds, more than 0 |  |  | npm start / helm upgrade |
@@ -1072,7 +1069,6 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `APP_ROLE` |  | text |  |  | npm start / helm upgrade |
 | `DISABLE_TELEMETRY` | Whether a service leaves out sending its own traces, logs and metrics. OneUptime sets it for each service from DISABLE_TELEMETRY_FOR_APP, DISABLE_TELEMETRY_FOR_PROBE and the like. | true or false | `false` |  | npm start / helm upgrade |
 | `ENABLED_FEATURES` |  | text |  |  | npm start / helm upgrade |
-| `ENABLE_PROFILING` | Whether a service sends profiles of its own code. OneUptime sets it for each service from ENABLE_PROFILING_FOR_APP, ENABLE_PROFILING_FOR_PROBE and the like. | true or false | `false` |  | npm start / helm upgrade |
 | `ENTERPRISE_MARKETPLACE` |  | text |  |  | npm start / helm upgrade |
 | `ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE` |  | text |  |  | npm start / helm upgrade |
 | `ENTERPRISE_MARKETPLACE_AWS_REGION` |  | text |  |  | npm start / helm upgrade |
@@ -1142,6 +1138,10 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `DATABASE_MIGRATIONS_PORT` | The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository. |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
 | `DISABLE_TELEMETRY_FOR_TEST_SERVER` | The test server sends no telemetry of its own, so there is nothing to turn off. | `testServer.disableTelemetryCollection` | 18.7.0 |
+| `ENABLE_PROFILING` | OneUptime's services have no profiler, so there is nothing to turn on. |  | 18.7.0 |
+| `ENABLE_PROFILING_FOR_APP` | OneUptime's services have no profiler, so there is nothing to turn on. | `app.enableProfiling`, `worker.enableProfiling`, `criticalWorker.enableProfiling`, `telemetryWriter.enableProfiling`, `ingest.enableProfiling`, `home.enableProfiling` | 18.7.0 |
+| `ENABLE_PROFILING_FOR_PROBE` | OneUptime's services have no profiler, so there is nothing to turn on. | `probes.*.enableProfiling` | 18.7.0 |
+| `ENABLE_PROFILING_FOR_RUNNER` | OneUptime's services have no profiler, so there is nothing to turn on. | `globalRunner.enableProfiling` | 18.7.0 |
 | `ENABLE_PROFILING_FOR_TEST_SERVER` | The test server has no profiler, so there is nothing to turn on. | `testServer.enableProfiling` | 18.7.0 |
 | `ERROR_STACK_TRACE_LIMIT` | OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set. |  | 18.7.0 |
 | `EXIT_ON_UNCAUGHT_EXCEPTION` | OneUptime's server is written in Rust, not run by Node.js: a panic, the only error its code does not handle, ends the request or the job it happened in, and the server keeps running. |  | 18.7.0 |

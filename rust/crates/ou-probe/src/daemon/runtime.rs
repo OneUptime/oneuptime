@@ -282,7 +282,6 @@ impl ProbeDaemon {
                 }
             }
         }
-        self.self_telemetry.log_profiling_status();
 
         // OTLP self-telemetry exporter (env-configured OTLP traces/metrics/logs, or dynamic
         // global-probe self-monitoring from `/alive` answers even when DISABLE_TELEMETRY=true).

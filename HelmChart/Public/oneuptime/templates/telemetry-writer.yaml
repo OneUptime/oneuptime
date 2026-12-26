@@ -194,8 +194,6 @@ spec:
             {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.telemetryWriter.disableTelemetryCollection)) }}
             {{- . | nindent 12 }}
             {{- end }}
-            - name: ENABLE_PROFILING
-              value: {{ $.Values.telemetryWriter.enableProfiling | quote }}
             # Admission cap for concurrently-served insert requests; beyond it
             # the pod sheds with 429 and callers retry with the same dedup
             # token. This — not the fan-in buffer — bounds writer-pod memory

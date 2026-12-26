@@ -175,10 +175,6 @@ spec:
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.globalRunner.disableTelemetryCollection | quote }}
             {{- end }}
-            {{- if $.Values.globalRunner.enableProfiling }}
-            - name: ENABLE_PROFILING
-              value: {{ $.Values.globalRunner.enableProfiling | quote }}
-            {{- end }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.globalRunner.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "ExtraEnv" $.Values.globalRunner.extraEnv) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $.Values.globalRunner.extraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- with include "oneuptime.mergeExtraEnv" (dict "Service" $.Values.globalRunner.extraEnv "Root" $) }}

@@ -381,41 +381,6 @@ const OwnLogsSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "ENABLE_PROFILING_FOR_APP",
-      type: SettingType.Boolean,
-      helm: [
-        "app.enableProfiling",
-        "worker.enableProfiling",
-        "telemetryWriter.enableProfiling",
-        "ingest.enableProfiling",
-      ],
-      template: {
-        value: "false",
-        isNewBlock: true,
-        comment: [
-          "By default profiling is disabled for all services. Set to true to enable CPU profiling for a service.",
-        ],
-      },
-    },
-    {
-      name: "ENABLE_PROFILING_FOR_PROBE",
-      type: SettingType.Boolean,
-      readBy: [SettingReader.Probe],
-      helm: "probes.one.enableProfiling",
-      template: {
-        value: "false",
-      },
-    },
-    {
-      name: "ENABLE_PROFILING_FOR_RUNNER",
-      type: SettingType.Boolean,
-      readBy: [SettingReader.Runner],
-      helm: "globalRunner.enableProfiling",
-      template: {
-        value: "false",
-      },
-    },
-    {
       name: "ENABLE_QUEUE_DASHBOARD",
       type: SettingType.Boolean,
       defaultValue: "false",

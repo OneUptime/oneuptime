@@ -49,11 +49,6 @@ async fn self_telemetry_covers_config_debug_post_gzipped_and_export_errors() -> 
         "OTEL_EXPORTER_OTLP_HEADERS".to_string(),
         "x-api-key=abc".to_string(),
     );
-    env_map.insert("ENABLE_PROFILING".to_string(), "true".to_string());
-    env_map.insert(
-        "PYROSCOPE_SERVER_ADDRESS".to_string(),
-        "http://pyro.local:4040".to_string(),
-    );
     let env = EnvSource::from_pairs(env_map);
     let probe_cfg = ProbeConfig::from_env(&env, None)?;
 
@@ -65,7 +60,6 @@ async fn self_telemetry_covers_config_debug_post_gzipped_and_export_errors() -> 
         telemetry.config().oneuptime_base_url,
         format!("http://127.0.0.1:{port}")
     );
-    telemetry.log_profiling_status();
 
     let dest_ok = SignalDestination {
         url: format!("http://127.0.0.1:{port}/v1/metrics"),

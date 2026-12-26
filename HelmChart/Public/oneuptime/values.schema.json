@@ -5854,7 +5854,8 @@
                             "type": "array"
                         },
                         "enableProfiling": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "dnsPolicy": {
                             "type": [
@@ -7835,7 +7836,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "extraEnv": {
                     "type": [
@@ -8416,7 +8418,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "keda": {
                     "type": "object",
@@ -8996,7 +8999,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "keda": {
                     "type": "object",
@@ -9254,7 +9258,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "disableAutoscaler": {
                     "type": "boolean"
@@ -9798,7 +9803,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "autoscaling": {
                     "type": "object",
@@ -11105,7 +11111,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "key": {
                     "type": [
@@ -12481,7 +12488,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "disableAutoscaler": {
                     "type": "boolean"

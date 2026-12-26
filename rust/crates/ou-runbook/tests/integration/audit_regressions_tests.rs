@@ -36,7 +36,6 @@ use ou_runbook::{
 use ou_runtime::app_metrics::process;
 use ou_runtime::own_telemetry::{
     TracesSampler, NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
-    PROFILING_MISSING_ENDPOINT_WARNING,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1565,8 +1564,7 @@ async fn pg_rotated_webhook_secret_and_agent_keys_return_500_on_db_error() -> Te
 }
 
 #[test]
-fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profiling() -> TestResult
-{
+fn runner_telemetry_settings_follow_nodes_headers_sampling_and_prometheus() -> TestResult {
     // 1. Semicolon-separated OneUptime headers (including '=' in base64/token values) +
     //    per-signal standard OTEL headers merged underneath.
     let env = EnvSource::from_pairs([
@@ -1586,7 +1584,6 @@ fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profil
         ("OTEL_TRACES_SAMPLER", "traceidratio"),
         ("OTEL_TRACES_SAMPLER_ARG", "0.75"),
         ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
-        ("ENABLE_PROFILING", "true"),
         ("HOSTNAME", "runner-node-1"),
         ("NODE_ENV", "production"),
     ]);
@@ -1619,12 +1616,6 @@ fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profil
         Some(0.75)
     );
     assert_eq!(cfg.prometheus_port, Some(9464));
-    assert!(cfg.profiling.enabled);
-    assert_eq!(
-        cfg.profiling.server_address.as_deref(),
-        Some("https://oneuptime.example.com/pyroscope")
-    );
-    assert_eq!(cfg.profiling.auth_token.as_deref(), Some("abc=="));
     assert!(
         cfg.warnings.is_empty(),
         "unexpected warnings: {:?}",
@@ -1675,12 +1666,10 @@ fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profil
         bad_header_cfg.warnings[0]
     );
 
-    // 4. DISABLE_TELEMETRY=true disables OTLP + warns on OPENTELEMETRY_PROMETHEUS_PORT;
-    //    ENABLE_PROFILING without endpoint warns cleanly.
+    // 4. DISABLE_TELEMETRY=true disables OTLP + warns on OPENTELEMETRY_PROMETHEUS_PORT.
     let disabled_env = EnvSource::from_pairs([
         ("DISABLE_TELEMETRY", "true"),
         ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
-        ("ENABLE_PROFILING", "true"),
     ]);
     let disabled_cfg = RunnerConfig::from_env(&disabled_env)?;
     assert!(!disabled_cfg.otlp_telemetry_enabled());
@@ -1689,10 +1678,39 @@ fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profil
         .warnings
         .iter()
         .any(|w| w == NOT_SERVED_WITH_TELEMETRY_OFF));
-    assert!(disabled_cfg
-        .warnings
-        .iter()
-        .any(|w| w == PROFILING_MISSING_ENDPOINT_WARNING));
+    Ok(())
+}
+
+/// The Runner names a setting that nothing in OneUptime reads any more as it starts, with why, as
+/// the server and the probe do (#19586): it has no profiler, so the switch for one does nothing,
+/// with an exporter configured or without. At the value every release shipped, it says nothing.
+#[test]
+fn runner_names_a_switch_for_profiles_that_is_on() -> TestResult {
+    let exporter = [
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+            "https://oneuptime.example.com/otlp",
+        ),
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+            "x-oneuptime-token=abc",
+        ),
+    ];
+    let warnings_with = |switch: &str, exporter: &[(&str, &str)]| {
+        let settings = exporter
+            .iter()
+            .copied()
+            .chain([("ENABLE_PROFILING", switch)]);
+        RunnerConfig::from_env(&EnvSource::from_pairs(settings)).map(|cfg| cfg.warnings)
+    };
+    for exporter in [&exporter[..], &[]] {
+        assert_eq!(
+            warnings_with("true", exporter)?,
+            ["ENABLE_PROFILING is set, and OneUptime does not read it: OneUptime's services have no profiler, so there is nothing to turn on. Remove it from config.env, or from the Helm chart's values and extraEnv."]
+        );
+        assert!(warnings_with("false", exporter)?.is_empty());
+        assert!(warnings_with("", exporter)?.is_empty());
+    }
     Ok(())
 }
 

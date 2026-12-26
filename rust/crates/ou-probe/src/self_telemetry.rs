@@ -3,7 +3,7 @@
 //!
 //! Matches Node's `Telemetry.init({ serviceName: "probe", selfMonitoring: true })`,
 //! `Utils/ProbeSelfMonitoring.ts`, `Telemetry/SelfMonitoringExport.ts`,
-//! `Telemetry/OtlpExporterHeaders.ts`, and `Profiling.ts`:
+//! and `Telemetry/OtlpExporterHeaders.ts`:
 //!
 //! - When `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` is set (and `DISABLE_TELEMETRY` is false),
 //!   exports traces (`/v1/traces`), metrics (`/v1/metrics`), and logs (`/v1/logs`) as
@@ -27,8 +27,8 @@ use ou_runtime::own_telemetry::{
     exports_otlp_signal, mark_as_self_telemetry, otlp_logs_request,
     otlp_metrics_request_with_attributes, otlp_spans_request, probe_self_monitoring_endpoint,
     read_self_monitoring_from_answer, DeltaTemporality, OtlpResourceAttribute, OtlpSignal,
-    OwnTelemetryCollector, ProfilingConfig, SelfMonitoringFailureReporter, SelfMonitoringTarget,
-    TracesSampler, OWN_TELEMETRY_INTERNAL_TARGET,
+    OwnTelemetryCollector, SelfMonitoringFailureReporter, SelfMonitoringTarget, TracesSampler,
+    OWN_TELEMETRY_INTERNAL_TARGET,
 };
 use ou_runtime::{read_process_rss_bytes, ShutdownSignal};
 use parking_lot::Mutex;
@@ -68,7 +68,7 @@ pub enum SelfMonitoringChange {
     Stopped,
 }
 
-/// Static OTLP + profiling settings extracted from [`ProbeConfig`].
+/// Static OTLP settings extracted from [`ProbeConfig`].
 #[derive(Clone)]
 pub struct ProbeSelfTelemetryConfig {
     /// Probe version (`service.version`).
@@ -105,8 +105,6 @@ pub struct ProbeSelfTelemetryConfig {
     pub traces_sampler: Option<TracesSampler>,
     /// Base resource attributes (service + Kubernetes/host identity).
     pub resource: Vec<OtlpResourceAttribute>,
-    /// Profiling configuration (`ENABLE_PROFILING`).
-    pub profiling: ProfilingConfig,
 }
 
 impl std::fmt::Debug for ProbeSelfTelemetryConfig {
@@ -125,7 +123,6 @@ impl std::fmt::Debug for ProbeSelfTelemetryConfig {
             .field("delta_metrics", &self.delta_metrics)
             .field("trace_sample_ratio", &self.trace_sample_ratio)
             .field("traces_sampler", &self.traces_sampler)
-            .field("profiling", &self.profiling)
             .finish_non_exhaustive()
     }
 }
@@ -169,7 +166,6 @@ impl ProbeSelfTelemetryConfig {
             trace_sample_ratio: config.otlp_traces_sample_ratio.unwrap_or(1.0),
             traces_sampler: config.otlp_traces_sampler,
             resource: config.telemetry_resource.clone(),
-            profiling: config.profiling.clone(),
         }
     }
 
@@ -295,22 +291,6 @@ impl ProbeSelfTelemetry {
     /// Returns the active dynamic self-monitoring target, if currently turned on.
     pub fn active_self_monitoring_target(&self) -> Option<SelfMonitoringTarget> {
         self.self_monitoring_state.lock().clone()
-    }
-
-    /// Logs startup status for `ENABLE_PROFILING`, matching `Profiling.ts`.
-    pub fn log_profiling_status(&self) {
-        if !self.config.profiling.enabled {
-            return;
-        }
-        if let Some(ref server_address) = self.config.profiling.server_address {
-            tracing::warn!(
-                target: OWN_TELEMETRY_INTERNAL_TARGET,
-                server_address = %server_address,
-                "Profiling enabled for service: {} -> {}, but the native continuous profiler is unavailable in the Rust probe build. Continuing without profiling.",
-                PROBE_TELEMETRY_SERVICE_NAME,
-                server_address
-            );
-        }
     }
 
     /// Applies the `selfMonitoring` field of a `/alive` response (`ProbeSelfMonitoring.applyAliveAnswer`).

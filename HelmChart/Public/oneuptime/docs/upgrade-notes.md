@@ -140,7 +140,8 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `sessionReplay.inlineStagingMaxBytes` and `sessionReplay.workerConcurrency`;
   `telemetryFanInMaxBatchRowsSessionReplay`, `telemetryFanInMaxPendingRows` and
   `telemetryFanInRetryMaxAttempts` under `app`, `worker` and `telemetryWriter`;
-  `testServer.disableTelemetryCollection` and `testServer.enableProfiling`;
+  `testServer.disableTelemetryCollection`; the `enableProfiling` of each
+  service and each probe, as none of them has a profiler;
   `telemetry.projectQueueLimit`; and `inboundEmail.provider`.
   `values.schema.json` still
   takes them, so your values file renders as before. When it sets one to a

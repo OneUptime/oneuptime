@@ -280,6 +280,31 @@ mod tests {
         assert!(said("10000").is_empty());
     }
 
+    /// None of OneUptime's services has a profiler (#19586): the switch for one is named while it
+    /// is on, under the name a service is given and under config.env's, and not at the value every
+    /// release shipped.
+    #[test]
+    fn a_switch_for_profiles_that_is_on_is_named_and_the_shipped_value_is_not() {
+        for name in [
+            "ENABLE_PROFILING",
+            "ENABLE_PROFILING_FOR_APP",
+            "ENABLE_PROFILING_FOR_PROBE",
+            "ENABLE_PROFILING_FOR_RUNNER",
+        ] {
+            assert!(!is_setting_read(name), "{name}");
+            let said =
+                |value: &str| settings_set_and_not_read(&EnvSource::from_pairs([(name, value)]));
+            let on = said("true");
+            assert_eq!(on.len(), 1, "{name}");
+            assert_eq!(on[0].key, name);
+            assert_eq!(
+                on[0].message,
+                format!("{name} is set, and OneUptime does not read it: OneUptime's services have no profiler, so there is nothing to turn on. Remove it from config.env, or from the Helm chart's values and extraEnv.")
+            );
+            assert!(said("false").is_empty(), "{name}");
+        }
+    }
+
     /// A setting the list gives no why for still says why it does nothing.
     #[test]
     fn a_setting_without_why_says_nothing_reads_it() {

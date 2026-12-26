@@ -30,14 +30,6 @@ const InternalSettings: SettingGroupDefinition = {
       owner: SettingOwner.Internal,
     },
     {
-      name: "ENABLE_PROFILING",
-      type: SettingType.Boolean,
-      description:
-        "Whether a service sends profiles of its own code. OneUptime sets it for each service from ENABLE_PROFILING_FOR_APP, ENABLE_PROFILING_FOR_PROBE and the like.",
-      defaultValue: "false",
-      owner: SettingOwner.Internal,
-    },
-    {
       name: "ENTERPRISE_MARKETPLACE",
       type: SettingType.String,
       owner: SettingOwner.Internal,

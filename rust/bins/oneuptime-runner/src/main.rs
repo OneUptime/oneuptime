@@ -91,7 +91,6 @@ pub fn format_config_summary(cli: &RunnerCli, cfg: &RunnerConfig) -> String {
             "logs": cfg.otlp_export_logs,
         },
         "prometheusPort": cfg.prometheus_port,
-        "profilingEnabled": cfg.profiling.enabled,
         "mcpStdioAllowlistCount": cfg.mcp_stdio_allowlist.len(),
     })
     .to_string()

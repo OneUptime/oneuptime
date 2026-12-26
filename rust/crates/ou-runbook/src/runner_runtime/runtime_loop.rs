@@ -206,18 +206,6 @@ impl RunnerRuntime {
             .then(process::measure);
         let mut prometheus_task = self.spawn_prometheus_endpoint(shutdown_rx.clone()).await;
 
-        if self.config.profiling.enabled {
-            if let Some(ref server_address) = self.config.profiling.server_address {
-                tracing::warn!(
-                    target: OWN_TELEMETRY_INTERNAL_TARGET,
-                    server_address = %server_address,
-                    "Profiling enabled for service: {} -> {}, but the native continuous profiler is unavailable in the Rust Runner build. Continuing without profiling.",
-                    self.config.otlp_service_name,
-                    server_address
-                );
-            }
-        }
-
         let standing = self.executor.standing.clone();
         let otlp_metrics_task = self.spawn_otlp_export_task(started_at, shutdown_rx.clone());
 

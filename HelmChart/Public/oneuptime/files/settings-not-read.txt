@@ -23,6 +23,10 @@ DATABASE_MIGRATIONS_HOST	The commands that wrote a database migration from the m
 DATABASE_MIGRATIONS_PORT	The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	The test server sends no telemetry of its own, so there is nothing to turn off.
+ENABLE_PROFILING	OneUptime's services have no profiler, so there is nothing to turn on.
+ENABLE_PROFILING_FOR_APP	OneUptime's services have no profiler, so there is nothing to turn on.
+ENABLE_PROFILING_FOR_PROBE	OneUptime's services have no profiler, so there is nothing to turn on.
+ENABLE_PROFILING_FOR_RUNNER	OneUptime's services have no profiler, so there is nothing to turn on.
 ENABLE_PROFILING_FOR_TEST_SERVER	The test server has no profiler, so there is nothing to turn on.
 ERROR_STACK_TRACE_LIMIT	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.
 EXIT_ON_UNCAUGHT_EXCEPTION	OneUptime's server is written in Rust, not run by Node.js: a panic, the only error its code does not handle, ends the request or the job it happened in, and the server keeps running.
@@ -88,6 +92,7 @@ VALKEY_QUEUE_SENTINEL_PASSWORD_FILE	OneUptime keeps its queues in PostgreSQL, so
 VALKEY_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 VALKEY_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
+app.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 app.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 app.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 app.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
@@ -98,6 +103,7 @@ billing.telemetry.averageMetricRowSizeInBytes	OneUptime meters metric usage from
 billing.telemetry.averageProfileRowSizeInBytes	OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.	1024
 billing.telemetry.averageProfileSampleRowSizeInBytes	OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.	512
 billing.telemetry.averageSpanRowSizeInBytes	OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set.	1024
+criticalWorker.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 criticalWorker.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 externalValkey.queue.database	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
@@ -111,15 +117,20 @@ externalValkey.queue.sentinel.masterName	OneUptime keeps its queues in PostgreSQ
 externalValkey.queue.sentinel.nodes	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	false	[]
 externalValkey.queue.sentinel.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 externalValkey.queue.username	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+globalRunner.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 globalRunner.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
+home.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 home.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
+ingest.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 ingest.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 nginx.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
+probes.*.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 probes.*.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 sessionReplay.inlineStagingMaxBytes	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.	65536
 sessionReplay.workerConcurrency	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.	20
 telemetry.projectQueueLimit	Telemetry waits in a buffer on the disk of the server that took it, not in a queue: once that buffer is half full, OneUptime refuses a project that holds half of it, so there is no number of batches to set.	10000
+telemetryWriter.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 telemetryWriter.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 telemetryWriter.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
@@ -131,6 +142,7 @@ valkey.queue.auth.existingSecret.name	OneUptime keeps its queues in PostgreSQL, 
 valkey.queue.auth.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 valkey.queue.enabled	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
 valkey.queue.master.persistence.size	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
+worker.enableProfiling	OneUptime's services have no profiler, so there is nothing to turn on.	false
 worker.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 worker.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 worker.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
