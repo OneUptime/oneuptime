@@ -8,6 +8,7 @@ mod no_probe_can_check;
 mod owner_notices;
 mod probe_behind_notice;
 mod probe_status;
+mod probes_news;
 mod rule_move;
 mod template_change_auth;
 mod template_change_requests;
@@ -50,6 +51,8 @@ use ou_jobs::PgJobQueue;
 use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
 };
+use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
+use probes_news::{tell_owners_of_given_monitors, tell_whether_its_probes_check_it};
 use rule_move::{
     monitors_made_meanwhile, point_auto_import_rule, RuleMove, MAX_MONITORS_PER_CHANGE,
 };
@@ -98,10 +101,12 @@ pub(super) const RECEIVING_OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60 * 1_000;
 pub(super) const RECEIVING_MAX_EXTENSION_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// The jobs of these domains that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 5] = [
     tells_owners(NO_PROBE_CAN_CHECK_JOB_NAME),
     tells_owners(CRITERIA_NOT_JUDGED_JOB_NAME),
     tells_owners(NOT_OPENED_JOB_NAME),
+    tells_owners(TELL_OWNERS_OF_PROBES_JOB),
+    tells_owners(TELL_OWNERS_OF_GIVEN_MONITORS_JOB),
 ];
 
 /// A job that tells the owners of monitors about them, when something queues it.
@@ -192,6 +197,10 @@ impl DomainJobExecutor for MonitorsExecutor {
             NOT_OPENED_JOB_NAME => say_what_was_not_opened(&self.deps, ctx).await?,
             CRITERIA_NOT_JUDGED_JOB_NAME => {
                 say_which_criteria_are_not_judged(&self.deps, ctx).await?
+            }
+            TELL_OWNERS_OF_PROBES_JOB => tell_whether_its_probes_check_it(&self.deps, ctx).await?,
+            TELL_OWNERS_OF_GIVEN_MONITORS_JOB => {
+                tell_owners_of_given_monitors(&self.deps, ctx).await?
             }
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?

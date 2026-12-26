@@ -5,7 +5,8 @@
 //! 1. Tell the target probe its monitors are due (`probe_pending_work::mark_pending_at`).
 //! 2. Recompute `Monitor.isNoProbeEnabledOnThisMonitor` and
 //!    `Monitor.isAllProbesDisconnectedFromThisMonitor` set-based across every monitor on the
-//!    probe (`MonitorService.refreshProbeStatus` / `syncProbeMonitorsSetBased`).
+//!    probe (`MonitorService.refreshProbeStatus` / `syncProbeMonitorsSetBased`), and have the
+//!    owners of those that changed told.
 //! 3. Re-evaluate automatic `Monitor.networkDeviceId` ties for every affected monitor
 //!    (`MonitorTieOnProbeChange.followProbesOf`), preserving person-made and legacy ties and
 //!    recording tie changes on `MonitorFeed`.
@@ -15,21 +16,16 @@
 
 use super::{
     find_table, json, pg_service_for_monitors, CoreDomainState, DateTime, HashMap, HashSet,
-    InteractionProps, Map, PgPool, PgService, UpdateBy, Uuid, Value, PROBED_MONITOR_TYPES,
+    InteractionProps, Map, PgPool, PgService, UpdateBy, Uuid, Value,
 };
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, GRAY_500, NO_PROJECT_TO_LINK};
 use ou_model_hooks::monitor_owner_feeds::MONITOR_FEED;
+use ou_model_hooks::probe_flags::{refresh_monitors_of_probe, tell_owners_of_given_monitors};
 use ou_model_hooks::DashboardUrl;
 use sqlx::Row as _;
-
-/// Batch size for set-based `refreshProbeStatus` pagination (`REFRESH_PROBE_STATUS_BATCH_SIZE`).
-const REFRESH_PROBE_STATUS_BATCH_SIZE: i64 = 1_000;
-
-/// What `Probe.connectionStatus` holds for a probe that is not heard from.
-const PROBE_CONNECTION_STATUS_DISCONNECTED: &str = "disconnected";
 
 /// Address-checking monitor types whose `monitorDestination` names a host/IP directly
 /// (`DEVICE_ADDRESS_MONITOR_TYPES`).
@@ -74,15 +70,16 @@ pub(super) async fn follow_up_global_probe_monitors(
     };
 
     // 2. Recompute `isNoProbeEnabledOnThisMonitor` and `isAllProbesDisconnectedFromThisMonitor`
-    //    across monitors attached to `probe_id` (`MonitorService.refreshProbeStatus`).
-    if let Ok(probe_uuid) = Uuid::parse_str(probe_id.trim()) {
-        if let Err(err) = refresh_probe_status(pool, probe_uuid, state.config.billing_enabled).await
-        {
-            tracing::error!(
+    //    across monitors attached to `probe_id` (`MonitorService.refreshProbeStatus`), and tell
+    //    the owners of those that changed.
+    if let Ok(probe) = Uuid::parse_str(probe_id.trim()) {
+        match refresh_monitors_of_probe(pool, probe, state.config.billing_enabled).await {
+            Ok(changed) => tell_owners_of_given_monitors(pool, probe, &changed).await,
+            Err(err) => tracing::error!(
                 probe_id = %probe_id,
                 error = %err,
                 "Global probe follow-up: refreshProbeStatus failed"
-            );
+            ),
         }
     }
 
@@ -92,117 +89,6 @@ pub(super) async fn follow_up_global_probe_monitors(
         .filter_map(|id| Uuid::parse_str(id.trim()).ok())
         .collect();
     follow_probes_of(&pg_service_for_monitors(state, pool), &monitors).await;
-}
-
-/// Set-based recomputation of `Monitor.isNoProbeEnabledOnThisMonitor` and
-/// `Monitor.isAllProbesDisconnectedFromThisMonitor` for every probeable monitor on `probe_id`
-/// (matching Node's `MonitorService.syncProbeMonitorsSetBased`).
-pub(super) async fn refresh_probe_status(
-    pool: &PgPool,
-    probe_id: Uuid,
-    billing_enabled: bool,
-) -> Result<usize, sqlx::Error> {
-    let probable_types: Vec<&str> = PROBED_MONITOR_TYPES.to_vec();
-    let mut cursor: Option<Uuid> = None;
-    let mut updated_total = 0usize;
-
-    loop {
-        let batch_monitor_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT mp."monitorId"
-               FROM "MonitorProbe" mp
-               WHERE mp."probeId" = $1::uuid
-                 AND mp."deletedAt" IS NULL
-                 AND mp."monitorId" IS NOT NULL
-                 AND ($2::uuid IS NULL OR mp."monitorId" > $2::uuid)
-               GROUP BY mp."monitorId"
-               ORDER BY mp."monitorId" ASC
-               LIMIT $3"#,
-        )
-        .bind(probe_id)
-        .bind(cursor)
-        .bind(REFRESH_PROBE_STATUS_BATCH_SIZE)
-        .fetch_all(pool)
-        .await?;
-
-        let Some(&last_id) = batch_monitor_ids.last() else {
-            break;
-        };
-        cursor = Some(last_id);
-
-        let updated: Vec<Uuid> = sqlx::query_scalar(
-            r#"WITH target AS (
-                 SELECT m."_id" AS "monitorId",
-                        COALESCE(m."isNoProbeEnabledOnThisMonitor", false) AS "oldNoProbe",
-                        COALESCE(m."isAllProbesDisconnectedFromThisMonitor", false) AS "oldAllDisconnected",
-                        EXISTS (
-                          SELECT 1
-                          FROM "MonitorProbe" mp
-                          WHERE mp."monitorId" = m."_id"
-                            AND mp."deletedAt" IS NULL
-                            AND mp."isEnabled" = true
-                        ) AS "hasEnabled",
-                        EXISTS (
-                          SELECT 1
-                          FROM "MonitorProbe" mp
-                          INNER JOIN "Probe" p
-                            ON p."_id" = mp."probeId"
-                           AND p."deletedAt" IS NULL
-                          WHERE mp."monitorId" = m."_id"
-                            AND mp."deletedAt" IS NULL
-                            AND mp."isEnabled" = true
-                            AND p."isGlobalProbe" = true
-                        ) AS "hasGlobalEnabled",
-                        EXISTS (
-                          SELECT 1
-                          FROM "MonitorProbe" mp
-                          LEFT JOIN "Probe" p
-                            ON p."_id" = mp."probeId"
-                           AND p."deletedAt" IS NULL
-                          WHERE mp."monitorId" = m."_id"
-                            AND mp."deletedAt" IS NULL
-                            AND mp."isEnabled" = true
-                            AND COALESCE(p."connectionStatus", '') <> $4
-                        ) AS "hasNonDisconnectedEnabled"
-                 FROM "Monitor" m
-                 WHERE m."_id" = ANY($1::uuid[])
-                   AND m."deletedAt" IS NULL
-                   AND m."monitorType" = ANY($2::text[])
-               ),
-               calc AS (
-                 SELECT "monitorId",
-                        "oldNoProbe",
-                        NOT "hasEnabled" AS "newNoProbe",
-                        "oldAllDisconnected",
-                        CASE
-                          WHEN NOT "hasEnabled" THEN false
-                          WHEN $3::boolean AND "hasGlobalEnabled" THEN "oldAllDisconnected"
-                          ELSE NOT "hasNonDisconnectedEnabled"
-                        END AS "newAllDisconnected"
-                 FROM target
-               )
-               UPDATE "Monitor" AS m
-               SET "isNoProbeEnabledOnThisMonitor" = calc."newNoProbe",
-                   "isAllProbesDisconnectedFromThisMonitor" = calc."newAllDisconnected",
-                   "updatedAt" = CURRENT_TIMESTAMP
-               FROM calc
-               WHERE m."_id" = calc."monitorId"
-                 AND (
-                   calc."oldNoProbe" IS DISTINCT FROM calc."newNoProbe"
-                   OR calc."oldAllDisconnected" IS DISTINCT FROM calc."newAllDisconnected"
-                 )
-               RETURNING m."_id""#,
-        )
-        .bind(&batch_monitor_ids)
-        .bind(&probable_types)
-        .bind(billing_enabled)
-        .bind(PROBE_CONNECTION_STATUS_DISCONNECTED)
-        .fetch_all(pool)
-        .await?;
-
-        updated_total = updated_total.saturating_add(updated.len());
-    }
-
-    Ok(updated_total)
 }
 
 /// What became of a monitor's tie when it was worked out again.

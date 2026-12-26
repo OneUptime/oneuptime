@@ -7,9 +7,9 @@
 //! hands a monitor out again, queues this job with the monitors it is about. A probe that cannot
 //! ping, and hears nothing of a host otherwise, reports that: what judges its checks queues it.
 
-use super::owner_notices::{requests, send, Notice, ToldMonitor};
+use super::owner_notices::{probes_status_email, requests, send, Notice, ToldMonitor};
 use crate::cron::{HandlerError, WorkerJobContext};
-use crate::executors::owner_notifications::{build_whatsapp_payload, render_safe_markdown};
+use crate::executors::owner_notifications::build_whatsapp_payload;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -162,24 +162,7 @@ async fn write_reason(
 /// Says that no probe can check the monitor, for `reason`, or that one checks it again.
 fn notice(monitor: &ToldMonitor, reason: Option<&str>) -> Notice {
     let words = Words::of(monitor, reason);
-    let description = render_safe_markdown(&monitor.description);
-    let mut vars = Map::new();
-    for (key, value) in [
-        ("title", words.sentence.as_str()),
-        ("monitorName", &monitor.name),
-        ("currentStatus", &words.probe_status),
-        ("projectName", &monitor.project_name),
-        ("monitorDescription", &description),
-        ("monitorViewLink", &monitor.link),
-        ("monitorDestination", ""),
-        ("requestType", ""),
-        ("monitorType", &monitor.monitor_type),
-    ] {
-        vars.insert(key.to_string(), json!(value));
-    }
-    if monitor.has_owners {
-        vars.insert("isOwner".to_string(), json!("true"));
-    }
+    let vars = probes_status_email(monitor, &words.sentence, &words.probe_status);
     Notice {
         subject: words.subject,
         sentence: words.sentence,

@@ -3262,6 +3262,18 @@ async fn criteria_replaced_skips_custom_post_resolved_states_and_routes_through_
     Ok(())
 }
 
+/// The monitors that the workers tell owners of because they were given to the probe, one list
+/// for each job.
+async fn monitors_told_of(pool: &PgPool, probe: Uuid) -> TestResult<Vec<Value>> {
+    let told = sqlx::query_scalar(
+        r#"SELECT "payload"->'data'->'monitorIds' FROM "ou_jobs"
+           WHERE "payload"->>'jobName' = $1 AND "payload"->'data'->>'probeId' = $2
+           ORDER BY "id""#,
+    );
+    let told = told.bind(ou_model_hooks::probe_flags::TELL_OWNERS_OF_GIVEN_MONITORS_JOB);
+    Ok(told.bind(probe.to_string()).fetch_all(pool).await?)
+}
+
 /// Regression test for `#16383` (`R2-T2-06`):
 /// Verifies all 3 implemented `TODO(#14019)` hooks end-to-end on live Postgres + Cache:
 /// 1. `POST /probe/:id/move-monitors` marks the target probe pending (`probe_pending_work`),
@@ -3460,6 +3472,10 @@ async fn global_probe_move_add_follow_ups_and_group_switch_actor_attribution_pg(
     .await?;
     assert_eq!(st, StatusCode::OK, "move-monitors: {move_res}");
     assert_eq!(move_res["movedMonitorCount"], 2);
+    // Their owners hear of it, in one message for both.
+    let mut both = [mon_auto, mon_person];
+    both.sort_unstable();
+    assert_eq!(monitors_told_of(pool, to_probe).await?, [json!(both)]);
 
     // 1a. Target probe is marked pending for `monitors` in cache!
     let pending_key = ou_domain_core::probe_pending_work::key_for(&to_probe.to_string());
@@ -3530,6 +3546,9 @@ async fn global_probe_move_add_follow_ups_and_group_switch_actor_attribution_pg(
     .await?;
     assert_eq!(st, StatusCode::OK, "add-to-existing-monitors: {add_res}");
     assert_eq!(add_res["addedMonitorCount"], 3);
+    // The one that no probe checked is news to its owners, the two others had one.
+    let told = monitors_told_of(pool, add_probe).await?;
+    assert_eq!(told, [json!([mon_no_probe])]);
 
     let add_pending_key = ou_domain_core::probe_pending_work::key_for(&add_probe.to_string());
     let add_pending_raw = cache
