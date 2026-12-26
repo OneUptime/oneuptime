@@ -456,6 +456,8 @@ async fn a_server_that_cannot_be_reached_fails_the_call() -> TestResult {
         ),
         "{error}"
     );
+    assert!(error.contains(&addr.to_string()), "{error}");
+    assert!(error.contains("Connection refused"), "{error}");
     Ok(())
 }
 

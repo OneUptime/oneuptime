@@ -19,8 +19,8 @@ use axum::{Json, Router};
 use ou_config::EnvSource;
 use ou_http_kit::AllowlistEntry;
 use ou_runbook::{
-    ClaimedRunnerJob, DefaultJsStepEvaluator, RunbookStepType, RunnerConfig, RunnerJobOrigin,
-    RunnerRuntime, RunnerStepExecutor,
+    ClaimedRunnerJob, CodeFixBackendClient, DefaultJsStepEvaluator, RunbookStepType, RunnerConfig,
+    RunnerIngestClient, RunnerJobOrigin, RunnerRuntime, RunnerStepExecutor,
 };
 use ou_sandbox::SandboxRunner;
 use parking_lot::Mutex;
@@ -227,6 +227,26 @@ async fn the_runner_reaches_a_oneuptime_whose_certificate_the_extra_ca_signed() 
         let first = heard.lock().first().cloned();
         let expected = trusted.then(|| "/runner-ingest/heartbeat".to_string());
         assert_eq!(first, expected, "trusted: {trusted}");
+    }
+    Ok(())
+}
+
+/// Whoever starts a Runner whose OneUptime has a certificate that nobody trusts here learns that
+/// from its log.
+#[tokio::test]
+async fn a_oneuptime_whose_certificate_is_not_trusted_is_told_of() -> TestResult {
+    let port = PrivateCa::new()?.serve(Router::new()).await?;
+    let url = format!("https://127.0.0.1:{port}");
+    let runner = RunnerIngestClient::new(&url, Uuid::new_v4(), "runner-key-for-trust-tests")?;
+    let heartbeat = runner.heartbeat("1.0.0", json!({}), false, None).await;
+    let heartbeat = heartbeat.err().ok_or("it was trusted")?;
+    let code_fixes = CodeFixBackendClient::new(&url, "agent-1", "key-1")?;
+    let alive = code_fixes.alive().await.err().ok_or("it was trusted")?;
+    for said in [heartbeat.explanation(), &alive.to_string()] {
+        assert!(
+            said.ends_with(": unable to verify the first certificate"),
+            "{said}"
+        );
     }
     Ok(())
 }

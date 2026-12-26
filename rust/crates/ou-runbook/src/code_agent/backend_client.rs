@@ -5,7 +5,7 @@ use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
 use crate::code_task_outcome::CodeTaskOutcomeReport;
 use crate::governance::redact_secrets;
 use crate::runner_runtime::{client_for_oneuptime, is_retryable_ingest_status};
-use ou_http_kit::TrustRoots;
+use ou_http_kit::{causes, TrustRoots};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -63,26 +63,17 @@ pub(super) fn backend_failure<E: std::fmt::Display>(
 
 /// Why a request failed. One a redirect ended says why the redirect was not followed,
 /// in the redirect policy's words, as Node's error does (reqwest's own text names only
-/// the address the redirect came from); any other says what reqwest says.
-pub(super) fn request_failure_text(error: reqwest::Error) -> String {
-    match std::error::Error::source(&error) {
+/// the address the redirect came from). Any other names the address, then each cause:
+/// that nothing listens there, say, or what is wrong with the server's certificate.
+pub(crate) fn request_failure_text(error: &reqwest::Error) -> String {
+    match std::error::Error::source(error) {
         Some(reason) if error.is_redirect() => reason.to_string(),
-        _ => error.to_string(),
+        _ => {
+            let mut words: Vec<String> = causes(error).map(ToString::to_string).collect();
+            words.dedup();
+            words.join(": ")
+        }
     }
-}
-
-/// The innermost cause of a request that ended before any answer, as the system said it
-/// (`Connection refused`, `operation timed out`): reqwest's own words name only what it was
-/// doing. None for a redirect, whose words say why it was not followed.
-pub(super) fn innermost_cause(error: &reqwest::Error) -> Option<String> {
-    if error.is_redirect() {
-        return None;
-    }
-    let mut cause = std::error::Error::source(error)?;
-    while let Some(deeper) = cause.source() {
-        cause = deeper;
-    }
-    Some(cause.to_string())
 }
 
 /// Node's `RedirectOffServerError` message (Common/Utils/SameServerRedirect.ts): where
@@ -269,7 +260,7 @@ impl CodeFixBackendClient {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(request_failure_text)
+            .map_err(|error| request_failure_text(&error))
             .map_err(|e| (None, backend_failure(format!("POST {route} failed"))(e)))?;
 
         let status = resp.status();
@@ -475,7 +466,7 @@ impl CodeFixBackendClient {
             .send()
             .await
             .map(|answer| answer.status().as_u16())
-            .map_err(request_failure_text)
+            .map_err(|error| request_failure_text(&error))
     }
 
     /// 4. `POST /api/ai-agent-data/get-exception-details`
@@ -672,18 +663,14 @@ impl CodeFixBackendClient {
             request = request.timeout(timeout);
         }
         let unanswered = |error: reqwest::Error| {
-            let timed_out = error.is_timeout();
-            let cause = innermost_cause(&error)
-                .map(|cause| format!(": {cause}"))
-                .unwrap_or_default();
             CodeAgentError::ModelCall(ModelCallFailure {
                 message: format!(
-                    "The OneUptime server could not be reached for the model call: {}{cause}",
-                    request_failure_text(error)
+                    "The OneUptime server could not be reached for the model call: {}",
+                    request_failure_text(&error)
                 ),
                 status: None,
                 failure_kind: None,
-                timed_out,
+                timed_out: error.is_timeout(),
             })
         };
         let response = request.send().await.map_err(unanswered)?;
