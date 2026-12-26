@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 在 Docker Compose 中，请在 `config.env` 中设置 `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`，并按需设置 `SIP_AUTH_USERNAME` 和 `SIP_PUBLIC_HOST`。实时注册状态（`disabled`、`registering`、`registered`、`failed`）、到期时间及降级状态会在 `GET /healthz` 和 `POST /test` 中报告，且网关在关闭时会发送 `Expires: 0` 进行优雅注销。
 
-### When OneUptime Does Not Answer the Gateway
+### 当 OneUptime 没有响应网关时
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+在 OneUptime 重新启动期间（例如升级时），网关会在半分钟内反复向它询问。来电者会听到请勿挂机的提示，OneUptime 一响应就会接通。
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+如果它在这段时间内没有响应，来电者会听到电话无法接通、请稍后再试的提示。OneUptime 恢复响应后，网关会上报该来电，最长可在一天内上报，策略的所有者会得知这通未接来电。在此之前自身被重新启动的网关会丢失这条上报：这时只有它的日志中有该来电的记录。
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+正在停止的网关不再接受新来电，并让进行中的通话最多再持续一分钟。Docker Compose 和 Helm chart 给它 90 秒。在 Kubernetes 中，`sipVoiceGateway.terminationGracePeriodSeconds` 可更改这段时间。
 
 ### 加密语音媒体（SDES-SRTP）
 

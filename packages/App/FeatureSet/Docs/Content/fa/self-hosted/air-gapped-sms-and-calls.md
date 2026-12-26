@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 برای Docker Compose، مقادیر `SIP_REGISTER_ENABLED=true`، `SIP_REGISTER_EXPIRES=300` و به‌صورت اختیاری `SIP_AUTH_USERNAME` و `SIP_PUBLIC_HOST` را در `config.env` تنظیم کنید. وضعیت زنده ثبت (`disabled`، `registering`، `registered`، `failed`)، زمان انقضا و وضعیت افت سلامت در `GET /healthz` و `POST /test` گزارش می‌شود و درگاه هنگام خاموش شدن لغو ثبت منظم با `Expires: 0` ارسال می‌کند.
 
-### When OneUptime Does Not Answer the Gateway
+### وقتی OneUptime به درگاه پاسخ نمی‌دهد
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+وقتی OneUptime از نو راه‌اندازی می‌شود، برای نمونه هنگام ارتقا، درگاه نیم دقیقه دوباره از آن می‌پرسد. تماس‌گیرنده می‌شنود که پشت خط بماند، و همین که OneUptime پاسخ دهد وصل می‌شود.
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+اگر در این زمان پاسخ ندهد، تماس‌گیرنده می‌شنود که تماس وصل نمی‌شود و باید بعداً دوباره تلاش کند. درگاه همین که OneUptime دوباره پاسخ دهد تماس را گزارش می‌کند، تا یک روز، و به مالکان سیاست از تماس از دست رفته خبر داده می‌شود. درگاهی که پیش از آن خودش از نو راه‌اندازی شود گزارش را از دست می‌دهد: آن‌گاه فقط لاگ آن از تماس نام می‌برد.
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+درگاهی که متوقف می‌شود تماس تازه نمی‌پذیرد و می‌گذارد تماس‌های در جریان تا یک دقیقه ادامه یابند. Docker Compose و چارت Helm به آن 90 ثانیه می‌دهند. در Kubernetes، `sipVoiceGateway.terminationGracePeriodSeconds` این زمان را تغییر می‌دهد.
 
 ### رسانه صوتی رمزنگاری‌شده (SDES-SRTP)
 
