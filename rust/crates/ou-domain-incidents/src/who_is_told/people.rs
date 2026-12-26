@@ -159,12 +159,14 @@ struct RuleRow {
 impl RuleRow {
     fn methods(&self, allow_unverified: bool, undelivered: &HashSet<String>) -> Vec<RuleMethod> {
         let is_undelivered = |id: &str| undelivered.contains(&id.to_lowercase());
+        let waits = self.notify_after_minutes > 0;
         let mut methods = Vec::new();
         let mut add = |channel: Channel, is_verified: bool, is_undelivered: bool| {
             methods.push(RuleMethod {
                 channel,
                 is_verified,
                 is_undelivered,
+                waits,
             });
         };
         if let Some((id, verified)) = &self.email {
@@ -625,6 +627,7 @@ mod tests {
             channel,
             is_verified,
             is_undelivered,
+            waits: false,
         }
     }
 

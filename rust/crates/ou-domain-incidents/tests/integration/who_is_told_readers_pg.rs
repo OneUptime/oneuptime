@@ -22,20 +22,20 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const PREVIEW: &str = "/on-call-test-page/fire-drill/preview";
+pub(crate) const PREVIEW: &str = "/on-call-test-page/fire-drill/preview";
 const START: &str = "/on-call-test-page/fire-drill/start";
 
 /// The server over the world's project, with a status its monitors are set to.
-struct Site {
-    world: OnCallWorld,
+pub(crate) struct Site {
+    pub(crate) world: OnCallWorld,
     resolver: Arc<InMemoryAuthResolver>,
     router: Router,
-    offline: Uuid,
+    pub(crate) offline: Uuid,
 }
 
 impl Site {
     /// `None` when there is no database to test on.
-    async fn new() -> TestResult<Option<Self>> {
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
         let Some(world) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -104,7 +104,7 @@ impl Site {
     }
 
     /// `person`, signed in with the one permission `permission`.
-    fn with(&self, person: Uuid, permission: &str) -> TestResult<String> {
+    pub(crate) fn with(&self, person: Uuid, permission: &str) -> TestResult<String> {
         self.sign_in(person, vec![UserPermission::allow(permission)])
     }
 
@@ -117,7 +117,7 @@ impl Site {
         )
     }
 
-    async fn ask(
+    pub(crate) async fn ask(
         &self,
         reader: &str,
         method: Method,
@@ -141,7 +141,7 @@ impl Site {
     }
 
     /// The monitor's "When this goes down", as `reader` is told it.
-    async fn card(&self, reader: &str, monitor: Uuid) -> TestResult<Value> {
+    pub(crate) async fn card(&self, reader: &str, monitor: Uuid) -> TestResult<Value> {
         let uri = format!("/who-is-told/monitor/{monitor}");
         let (status, card) = self.ask(reader, Method::GET, &uri, None).await?;
         assert_eq!(status, StatusCode::OK, "{card}");
@@ -190,7 +190,14 @@ impl Site {
         .await
     }
 
+    /// A label that `monitor` has.
     async fn label(&self, name: &str, monitor: Uuid) -> TestResult<Uuid> {
+        let label = self.new_label(name).await?;
+        self.put_label(label, monitor).await?;
+        Ok(label)
+    }
+
+    pub(crate) async fn new_label(&self, name: &str) -> TestResult<Uuid> {
         let label = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
@@ -201,17 +208,21 @@ impl Site {
         .bind(name)
         .execute(&self.world.pool)
         .await?;
+        Ok(label)
+    }
+
+    pub(crate) async fn put_label(&self, label: Uuid, monitor: Uuid) -> TestResult {
         sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
             .bind(monitor)
             .bind(label)
             .execute(&self.world.pool)
             .await?;
-        Ok(label)
+        Ok(())
     }
 }
 
 /// What a criteria opens of `kind`, at the highest severity, as the Dashboard saves it.
-fn opens(kind: Kind, id: &str, title: &str, policies: &[Uuid]) -> Value {
+pub(crate) fn opens(kind: Kind, id: &str, title: &str, policies: &[Uuid]) -> Value {
     json!({
         "id": id,
         "title": title,
