@@ -47,7 +47,19 @@ import pathlib
 import re
 import sys
 import tempfile
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from check_rust_hygiene import collect_crate_dependencies, load_toml
 
@@ -610,6 +622,14 @@ def _dependencies(cargo: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
 # Following the names.
 
 
+def _roles(found: Union[Module, Item, Outside]) -> FrozenSet[str]:
+    """What a name that means this can not also mean: another "value", or another "type"."""
+    if isinstance(found, Outside):
+        return frozenset({"type", "value"})
+    is_value = isinstance(found, Item) and found.kind in ("fn", "const", "static")
+    return frozenset({"value" if is_value else "type"})
+
+
 class Names:
     """What the names in the crates mean, and which items the programs use."""
 
@@ -663,7 +683,8 @@ class Names:
 
     def lookup(self, module: Module, name: str) -> Found:
         """What a name means in a module: something of its own or an import, or else something that
-        a glob brings."""
+        a glob brings. A function or constant may go by the name of a module or type: then it means
+        both."""
         meant = self.meant.setdefault(module, {})
         if name in meant:
             return meant[name]
@@ -671,17 +692,18 @@ class Names:
             return tuple(module.own.get(name, ()))
         self.busy.add((module, name))
         found: List[Union[Module, Item, Outside]] = []
-        seen, todo = {module}, [module]
+        seen, todo = {module}, [(module, frozenset())]
         while todo:
-            at = todo.pop(0)
+            at, taken = todo.pop(0)
             here = list(at.own.get(name, ()))
             for path in at.imports.get(name, ()):
                 here.extend(self.resolve(at, path, is_import=True))
-            found.extend(here)
-            for target in () if here else self._glob_modules(at):
+            found.extend(one for one in here if not taken & _roles(one))
+            taken = taken.union(*(_roles(one) for one in here))
+            for target in self._glob_modules(at) if len(taken) < 2 else ():
                 if target not in seen:
                     seen.add(target)
-                    todo.append(target)
+                    todo.append((target, taken))
         self.busy.discard((module, name))
         meant[name] = tuple(dict.fromkeys(found))
         return meant[name]
@@ -1490,6 +1512,48 @@ pub fn list() -> u32 {
 }
 """,
         "Page::size Page::total count list",
+    ),
+    (
+        "a function and a module with one name, of which a glob brings one",
+        """
+=== rust/bins/shop/src/main.rs
+fn main() {
+    store::start();
+}
+=== lib.rs
+mod invoices;
+mod leave;
+mod page;
+
+pub use leave::*;
+
+pub fn start() {
+    page::open();
+    invoices::open();
+}
+=== leave.rs
+pub fn leave() {}
+
+pub fn page() {}
+=== page.rs
+use super::leave;
+
+pub fn open() {
+    leave();
+}
+
+pub fn print() {}
+=== invoices.rs
+use super::*;
+
+fn page() {}
+
+pub fn open() {
+    page();
+    page::print();
+}
+""",
+        "page",
     ),
     (
         "what only unused items use, themselves among them",
