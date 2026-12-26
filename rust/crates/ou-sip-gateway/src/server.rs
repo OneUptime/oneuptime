@@ -263,6 +263,7 @@ pub fn resolve_sip_config(
         rtp_port_max: js::number_field(field("rtpPortMax"))
             .or_else(|| base.and_then(|b| b.rtp_port_max)),
         srtp_mode: Some(SipSrtpMode::parse_lenient(&srtp_mode)),
+        timers: base.map(|b| b.timers).unwrap_or_default(),
         transport: SipTransportKind::parse_lenient(&transport),
         pbx_host,
         pbx_port,

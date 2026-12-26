@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::common::telephone_system::{Phone, TelephoneSystem};
 use crate::common::{
     eventually, get_json, port_of, post_json, recv_from, reply, udp, verify_digest, HttpRecorder,
     Shared, TestResult,
@@ -1036,6 +1037,11 @@ async fn a_call_waits_for_an_audio_port_that_another_call_has() -> TestResult {
                 if let Ok(offer) = parse_sdp_answer(&msg.body) {
                     rang.update(|calls| calls.push((call, offer.remote_rtp_port)));
                 }
+                // The PBX has the call, which need not be sent again.
+                let to = msg.header("to").unwrap_or_default();
+                let _ = pbx
+                    .send_to(&reply(&msg, 100, "Trying", to, &[], None), from)
+                    .await;
                 let pbx = Arc::clone(&pbx);
                 tokio::spawn(async move {
                     // The phone rings for a while.
@@ -1197,27 +1203,46 @@ async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> Te
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pbx_that_never_answers_is_a_no_answer_and_an_unreachable_tcp_pbx_a_500() -> TestResult {
+async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_unreachable_one_a_500(
+) -> TestResult {
     let (server, url) = gateway(None, TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let ringing = TelephoneSystem::over_udp(Phone::Rings).await?;
+    let ringing_port = ringing.endpoint().pbx_port;
     let silent = udp().await?;
-    let (status, answer) = post_json(
-        &format!("{url}/call"),
-        &json!({
-            "to": "100",
-            "message": "Hello",
-            "sync": true,
-            "ringTimeoutMs": 300,
-            "sip": {"pbxHost": "127.0.0.1", "pbxPort": port_of(&silent)?},
-        }),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 200);
-    assert_eq!(answer["ok"], false);
-    assert_eq!(answer["outcome"], "no-answer");
-    assert_eq!(answer["sipStatusCode"], 408);
-    assert_eq!(answer["statusMessage"], "SIP INVITE ring timeout.");
-    assert!(answer["callId"].as_str().unwrap_or_default().len() >= 36);
+    let silent_port = port_of(&silent)?;
+    for (port, outcome, why) in [
+        (
+            ringing_port,
+            "no-answer",
+            "SIP INVITE ring timeout.".to_string(),
+        ),
+        (
+            f64::from(silent_port),
+            "failed",
+            format!(
+                "The telephone system at 127.0.0.1:{silent_port} did not answer for 1 seconds."
+            ),
+        ),
+    ] {
+        let (status, answer) = post_json(
+            &format!("{url}/call"),
+            &json!({
+                "to": "100",
+                "message": "Hello",
+                "sync": true,
+                "ringTimeoutMs": 1000,
+                "sip": {"pbxHost": "127.0.0.1", "pbxPort": port},
+            }),
+            None,
+        )
+        .await?;
+        assert_eq!(status, 200);
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["outcome"], outcome);
+        assert_eq!(answer["sipStatusCode"], 408);
+        assert_eq!(answer["statusMessage"], why);
+        assert!(answer["callId"].as_str().unwrap_or_default().len() >= 36);
+    }
 
     // Nothing listens: the connection is refused before the call starts, as
     // Node let the error answer the request.
