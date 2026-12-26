@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Et trin tilkalder et teams administratorer. OneUptime tilkalder alle medlemmer af teamet.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Et trin tilkalder sine personer på skift. OneUptime tilkalder alle i trinnet på én gang.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Et trin tilkalder sine personer mere end én gang. OneUptime tilkalder dem én gang, og hele politikken kan gentages.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Et trin tilkalder kun {{rotation}} i {{tool}}. OneUptime tilkalder den, der har vagt i vagtplanen {{schedule}}, som også har andre rotationer. Giv rotationen sin egen vagtplan for kun at tilkalde den.",
   "A step pages something OneUptime cannot page. It is left out.": "Et trin tilkalder noget, OneUptime ikke kan tilkalde. Det udelades.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Et trin tilkalder den, der har vagt næste gang. OneUptime tilkalder den, der har vagt nu.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Et trin løser selv advarslen. OneUptime overlader det til de tilkaldte personer, så det udelades.",

@@ -63,7 +63,7 @@ O relatório conta o que foi criado, convidado e não trazido, e lista cada item
 | Papéis de incidente | Papéis de incidente | O papel principal corresponde ao Comandante do incidente do OneUptime, e os outros papéis são criados. O OneUptime registra quem declarou cada incidente, então o papel de relator não é necessário. |
 | Campos personalizados | Campos personalizados do incidente | Campos de seleção única viram listas suspensas, os de seleção múltipla listas suspensas de seleção múltipla, os de texto e link viram texto e os numéricos viram números, com suas opções. |
 
-Uma rotação com várias pessoas de plantão ao mesmo tempo vira um agendamento do OneUptime por pessoa de plantão, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava o agendamento aciona todos eles.
+Uma rotação com várias pessoas de plantão ao mesmo tempo vira um agendamento do OneUptime por pessoa de plantão, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava o agendamento aciona todos eles. Uma etapa que aciona uma só rotação de um agendamento aciona apenas os agendamentos do OneUptime em que essa rotação se transformou, e a pré-visualização diz quando há outras rotações no mesmo agendamento.
 
 ## O que não é trazido
 

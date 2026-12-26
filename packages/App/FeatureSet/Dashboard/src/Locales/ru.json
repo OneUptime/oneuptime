@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Шаг оповещает администраторов команды. OneUptime оповещает всех участников команды.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Шаг оповещает своих людей по очереди. OneUptime оповещает всех в шаге одновременно.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Шаг оповещает своих людей больше одного раза. OneUptime оповещает их один раз, а вся политика может повторяться.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Шаг в {{tool}} оповещает только {{rotation}}. OneUptime оповещает того, кто дежурит в расписании {{schedule}}, где есть и другие ротации. Чтобы оповещать только эту ротацию, создайте для неё отдельное расписание.",
   "A step pages something OneUptime cannot page. It is left out.": "Шаг оповещает то, что OneUptime оповестить не может. Он пропускается.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Шаг оповещает того, кто дежурит следующим. OneUptime оповещает того, кто дежурит сейчас.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Шаг сам закрывает оповещение. OneUptime оставляет это оповещённым людям, поэтому он пропускается.",

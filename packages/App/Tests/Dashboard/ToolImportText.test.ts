@@ -88,6 +88,7 @@ const NOTE_VALUES: ReadonlyArray<string> = [
   "name",
   "email",
   "rotation",
+  "schedule",
   "date",
   "count",
   "minutes",

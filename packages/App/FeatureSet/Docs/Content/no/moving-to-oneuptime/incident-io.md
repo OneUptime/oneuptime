@@ -63,7 +63,7 @@ Rapporten teller hva som ble opprettet, invitert og ikke overført, og viser hve
 | Hendelsesroller | Hendelsesroller | Den ledende rollen tilsvarer OneUptimes hendelsesleder, og de andre rollene opprettes. OneUptime registrerer hvem som meldte hver hendelse, så rapportørrollen trengs ikke. |
 | Egendefinerte felt | Egendefinerte hendelsesfelt | Felt med ett valg blir nedtrekkslister, felt med flere valg nedtrekkslister med flervalg, tekst- og lenkefelt tekst og numeriske felt tall, med alternativene sine. |
 
-En rotasjon med flere personer på vakt samtidig blir én OneUptime-vaktplan per person på vakt, fordi en OneUptime-vaktplan har én person på vakt om gangen. Hver vaktpolicy som varslet vaktplanen, varsler alle.
+En rotasjon med flere personer på vakt samtidig blir én OneUptime-vaktplan per person på vakt, fordi en OneUptime-vaktplan har én person på vakt om gangen. Hver vaktpolicy som varslet vaktplanen, varsler alle. Et trinn som bare varsler én rotasjon i en vaktplan, varsler bare de OneUptime-vaktplanene den rotasjonen ble til, og forhåndsvisningen sier når det også er andre rotasjoner i samme vaktplan.
 
 ## Hva som ikke overføres
 

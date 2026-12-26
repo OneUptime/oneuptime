@@ -11,8 +11,8 @@ use super::monitors::{
     is_probed, monitor_match_key, monitor_problem, to_monitoring_interval, MonitorProblem,
 };
 use super::schedule_rules::{
-    group_rotations_into_schedules, group_source_id_key, is_group_source_id_of,
-    resolve_imported_timezone,
+    existing_part, group_rotations_into_schedules, group_source_id_key, is_group_source_id_of,
+    parts_with_rotations, planned_parts, resolve_imported_timezone, SchedulePart,
 };
 use super::types::{
     item_key, note, note_with, ImportedIncidentCustomField, ImportedIncidentRole,
@@ -81,6 +81,8 @@ pub struct ProjectState {
     pub existing_monitors: Vec<ExistingMonitor>,
     /// Each status page's email subscribers (lowercase), by the page's id (lowercase).
     pub subscriber_emails_by_status_page_id: HashMap<String, HashSet<String>>,
+    /// The names of each on-call schedule's layers, by the schedule's id.
+    pub layer_names_by_schedule_id: HashMap<String, Vec<String>>,
 }
 
 /// How many more of a kind the project's plan has room for, and its limit
@@ -1041,6 +1043,62 @@ impl PlanBuilder<'_> {
         }
     }
 
+    /// What a step pages that is meant for some rotations of a schedule only:
+    /// a note for each OneUptime schedule that has other rotations on it too.
+    fn shared_rotation_notes(&self, schedule_id: &str, keys: &[String]) -> Vec<ToolImportNote> {
+        let schedules = &self.snapshot.schedules;
+        let schedule = schedules.iter().find(|item| item.source_id == schedule_id);
+        let item = (self.items.iter())
+            .find(|item| item.kind == Kind::OnCallSchedule && item.source_id == schedule_id);
+        let (Some(schedule), Some(item)) = (schedule, item) else {
+            return Vec::new();
+        };
+        let parts: Vec<SchedulePart> = match item.action {
+            ToolImportAction::Skip => return Vec::new(),
+            ToolImportAction::Create | ToolImportAction::Invite => planned_parts(schedule),
+            ToolImportAction::Match | ToolImportAction::AlreadyImported => {
+                (item.existing_record_id.iter())
+                    .chain(item.additional_record_ids.iter().flatten())
+                    .map(|id| self.schedule_in_project(schedule, id))
+                    .collect()
+            }
+        };
+        let names: Vec<&str> = keys
+            .iter()
+            .map(|key| {
+                let rotation = schedule.rotations.iter().find(|one| &one.key == key);
+                rotation.map_or(key.as_str(), |rotation| rotation.name.as_str())
+            })
+            .collect();
+        parts_with_rotations(&parts, keys)
+            .into_iter()
+            .filter(|(_, is_shared)| *is_shared)
+            .map(|(part, _)| {
+                note_with(
+                    NoteCode::PolicyOneRotation,
+                    [
+                        ("rotation", NoteValue::from(names.join(", "))),
+                        ("schedule", NoteValue::from(&part.known_by)),
+                    ],
+                )
+            })
+            .collect()
+    }
+
+    /// The project's schedule `id`, as (a part of) `schedule`.
+    fn schedule_in_project(&self, schedule: &ImportedSchedule, id: &str) -> SchedulePart {
+        let existing = self.state.existing_by_kind.get(&Kind::OnCallSchedule);
+        let name = existing
+            .and_then(|records| records.iter().find(|record| record.id == id))
+            .map_or(&schedule.name, |record| &record.name);
+        let layer_names = self.state.layer_names_by_schedule_id.get(id);
+        existing_part(
+            schedule,
+            name.clone(),
+            layer_names.map_or(&[][..], Vec::as_slice),
+        )
+    }
+
     fn plan_policy(&mut self, policy: &ImportedPolicy) {
         let mut notes = policy.notes.clone();
         let names_nobody = policy.levels.iter().all(|level| {
@@ -1067,6 +1125,15 @@ impl PlanBuilder<'_> {
             };
             self.skip(item, note(reason));
             return;
+        }
+        for level in &policy.levels {
+            for (schedule_id, keys) in &level.rotation_keys_by_schedule {
+                for shared in self.shared_rotation_notes(schedule_id, keys) {
+                    if !notes.contains(&shared) {
+                        notes.push(shared);
+                    }
+                }
+            }
         }
         if self.access.is_limited_to_one_level_per_policy && policy.levels.len() > 1 {
             notes.push(note(NoteCode::PolicyFreePlanOneLevel));
@@ -1228,9 +1295,11 @@ impl PlanBuilder<'_> {
 mod tests {
     use super::*;
     use crate::tool_import::types::{
-        ImportedIncidentSeverity, ImportedPolicyLevel, ImportedRotation, ImportedStatusPageGroup,
-        ImportedStatusPageResource, ToolImportSource,
+        ImportedIncidentSeverity, ImportedPolicyLevel, ImportedRestriction, ImportedRotation,
+        ImportedStatusPageGroup, ImportedStatusPageResource, ImportedWeeklyWindow,
+        ToolImportSource,
     };
+    use std::collections::BTreeMap;
 
     fn snapshot() -> ToolImportSnapshot {
         let mut snapshot = ToolImportSnapshot::empty(
@@ -1278,6 +1347,7 @@ mod tests {
                     person_source_ids: vec!["u1".into()],
                     team_source_ids: Vec::new(),
                     schedule_source_ids: Vec::new(),
+                    rotation_keys_by_schedule: BTreeMap::new(),
                 }],
                 repeat_times: 0,
                 is_unreadable: None,
@@ -2254,5 +2324,152 @@ mod tests {
             .any(|n| n.code == NoteCode::RotationApproximated));
         assert_eq!(sched.summary.timezone.as_deref(), Some("UTC"));
         assert!(sched.summary.schedule_count.unwrap_or(0) >= 2);
+    }
+
+    // ---- A step that pages one rotation of a schedule.
+
+    fn rotation(key: &str, name: &str, from: &str, to: &str) -> ImportedRotation {
+        ImportedRotation {
+            key: key.into(),
+            name: name.into(),
+            starts_at: "2026-01-05T00:00:00Z".into(),
+            first_hand_off_at: None,
+            interval_type: "Week".into(),
+            interval_count: 1,
+            restriction: (from != to).then(|| ImportedRestriction::Weekly {
+                windows: vec![ImportedWeeklyWindow {
+                    start_day: from.into(),
+                    start_time: "00:00".into(),
+                    end_day: to.into(),
+                    end_time: "00:00".into(),
+                }],
+            }),
+            participant_source_ids: vec!["u1".into()],
+            precedence: None,
+            notes: Vec::new(),
+        }
+    }
+
+    /// The schedule "Platform": Primary is on call round the clock, and beside
+    /// it either Weekdays or Weekend. Each step of the policy pages the
+    /// rotations `steps` names for it.
+    fn steps_of_one_rotation(steps: &[&[&str]]) -> ToolImportSnapshot {
+        let mut snapshot = ToolImportSnapshot::empty(
+            ToolImportSource::IncidentIo,
+            "2026-06-01T00:00:00.000Z".into(),
+        );
+        snapshot.schedules.push(ImportedSchedule {
+            source_id: "s1".into(),
+            name: "Platform".into(),
+            description: None,
+            timezone: "UTC".into(),
+            is_enabled: true,
+            owner_team_source_ids: Vec::new(),
+            rotations: vec![
+                rotation("r-primary", "Primary", "Monday", "Monday"),
+                rotation("r-weekdays", "Weekdays", "Monday", "Saturday"),
+                rotation("r-weekend", "Weekend", "Saturday", "Monday"),
+            ],
+            notes: Vec::new(),
+        });
+        snapshot.policies.push(ImportedPolicy {
+            source_id: "p1".into(),
+            name: "Urgent".into(),
+            description: None,
+            owner_team_source_ids: Vec::new(),
+            levels: steps
+                .iter()
+                .map(|keys| ImportedPolicyLevel {
+                    escalate_after_minutes: 5.0,
+                    person_source_ids: Vec::new(),
+                    team_source_ids: Vec::new(),
+                    schedule_source_ids: vec!["s1".into()],
+                    rotation_keys_by_schedule: BTreeMap::from([(
+                        "s1".to_string(),
+                        keys.iter().map(|key| (*key).to_string()).collect(),
+                    )]),
+                })
+                .collect(),
+            repeat_times: 0,
+            is_unreadable: None,
+            notes: Vec::new(),
+        });
+        snapshot
+    }
+
+    fn also_pages(rotation: &str, schedule: &str) -> ToolImportNote {
+        note_with(
+            NoteCode::PolicyOneRotation,
+            [
+                ("rotation", NoteValue::from(rotation)),
+                ("schedule", NoteValue::from(schedule)),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_step_for_one_rotation_says_when_others_are_on_its_schedule() {
+        let said = |steps: &[&[&str]], state: &ProjectState| {
+            let plan = build_plan(&steps_of_one_rotation(steps), state, &Access::default());
+            found(&plan, Kind::OnCallPolicy, "p1").notes.clone()
+        };
+        let empty = ProjectState::default();
+        // Primary has a schedule of its own; Weekdays and Weekend share one.
+        assert_eq!(said(&[&["r-primary"]], &empty), Vec::new());
+        assert_eq!(said(&[&["r-weekdays", "r-weekend"]], &empty), Vec::new());
+        assert_eq!(
+            said(&[&["r-primary"], &["r-weekend"], &["r-weekend"]], &empty),
+            vec![also_pages("Weekend", "Platform (Weekdays)")]
+        );
+        // One the schedule does not have pages everybody on call in it, and says so.
+        assert_eq!(
+            said(&[&["r-gone"]], &empty),
+            vec![
+                also_pages("r-gone", "Platform"),
+                also_pages("r-gone", "Platform (Weekdays)"),
+            ]
+        );
+
+        // The schedules an earlier import made are known by the names of their layers.
+        let mut state = ProjectState::default();
+        for (source_id, record_id, name, layers) in [
+            ("s1", "one", "Platform", vec!["Primary"]),
+            (
+                "s1#2",
+                "two",
+                "Platform (Weekdays)",
+                vec!["Weekdays", "Weekend"],
+            ),
+        ] {
+            state.previous_records.push(PreviousRecord {
+                kind: Kind::OnCallSchedule,
+                source_id: source_id.into(),
+                record_id: record_id.into(),
+                is_complete: true,
+                still_exists: true,
+            });
+            let schedules = state.existing_by_kind.entry(Kind::OnCallSchedule);
+            schedules.or_default().push(ExistingRecord {
+                id: record_id.into(),
+                name: name.into(),
+            });
+            state.layer_names_by_schedule_id.insert(
+                record_id.into(),
+                layers.into_iter().map(ToString::to_string).collect(),
+            );
+        }
+        assert_eq!(said(&[&["r-primary"]], &state), Vec::new());
+        assert_eq!(
+            said(&[&["r-weekend"]], &state),
+            vec![also_pages("Weekend", "Platform (Weekdays)")]
+        );
+
+        // A schedule of the project that only has the name pages whoever is on call in it.
+        state.previous_records.clear();
+        assert_eq!(said(&[&["r-primary"]], &state), Vec::new());
+        assert_eq!(
+            said(&[&["r-weekend"]], &state),
+            vec![also_pages("Weekend", "Platform")]
+        );
     }
 }

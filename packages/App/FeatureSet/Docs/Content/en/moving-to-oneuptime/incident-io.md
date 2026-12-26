@@ -63,7 +63,7 @@ The report counts what was created, invited and not brought over, and lists ever
 | Incident roles | Incident roles | The lead role matches OneUptime's Incident Commander, and the other roles are created. OneUptime records who declared each incident, so the reporter role is not needed. |
 | Custom fields | Incident custom fields | Single-select fields become dropdowns, multi-select fields multi-select dropdowns, text and link fields text, and numeric fields numbers, with their options. |
 
-A rotation with several people on call at the same time becomes one OneUptime schedule per person on call, because a OneUptime schedule has one person on call at a time. Every on-call policy that paged the schedule pages all of them.
+A rotation with several people on call at the same time becomes one OneUptime schedule per person on call, because a OneUptime schedule has one person on call at a time. Every on-call policy that paged the schedule pages all of them. A step that pages one rotation of a schedule pages only the OneUptime schedules that rotation became, and the preview says when other rotations are on the same schedule.
 
 ## What does not come over
 

@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "تستدعي خطوة مسؤولي فريق. يستدعي OneUptime كل أعضاء الفريق.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "تستدعي الخطوة أشخاصها بالتناوب. يستدعي OneUptime كل من في الخطوة في آن واحد.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "تستدعي الخطوة أشخاصها أكثر من مرة. يستدعيهم OneUptime مرة واحدة، ويمكن للسياسة كلها أن تتكرر.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "تستدعي خطوة في {{tool}} التناوب {{rotation}} فقط. يستدعي OneUptime الشخص الموجود في المناوبة في الجدول {{schedule}}، الذي يضم تناوبات أخرى أيضًا. لاستدعاء هذا التناوب وحده، خصص له جدولًا مستقلًا.",
   "A step pages something OneUptime cannot page. It is left out.": "تستدعي خطوة شيئًا لا يستطيع OneUptime استدعاءه. استُبعدت.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "تستدعي خطوة الشخص التالي في المناوبة. يستدعي OneUptime الشخص الموجود في المناوبة الآن.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "تحل خطوة التنبيه من تلقاء نفسها. يترك OneUptime ذلك للأشخاص الذين استُدعوا، لذا استُبعدت.",
