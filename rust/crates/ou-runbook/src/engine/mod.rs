@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_db_pg::{InteractionProps, PgService};
 use ou_http_kit::egress::check_address;
 use ou_http_kit::{
     outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
@@ -951,24 +952,6 @@ pub struct RunbookExecution {
     pub status_message: Option<String>,
 }
 
-/// Audit log record emitted for operator state changes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunbookAuditEntry {
-    /// Timestamp of action.
-    pub timestamp: DateTime<Utc>,
-    /// Owning project ID.
-    pub project_id: Uuid,
-    /// Execution or runbook ID.
-    pub resource_id: Uuid,
-    /// Acting user ID (if operator-initiated).
-    pub actor_user_id: Option<Uuid>,
-    /// Action verb (`runbook.start`, `runbook.step.complete`, `runbook.step.skip`, `runbook.cancel`, `runbook.webhook_secret.reset`).
-    pub action: String,
-    /// Additional context.
-    pub details: Value,
-}
-
 /// Enqueued Runbook work item (immediate or delayed check-back).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1095,6 +1078,7 @@ impl From<PgRunbookStoreError> for EngineError {
     }
 }
 
+mod audit;
 mod backends;
 mod executor;
 mod jobs_and_sweeps;
@@ -1105,6 +1089,7 @@ mod step_checks;
 mod step_type;
 mod trigger;
 
+pub(crate) use audit::person_of;
 use backends::failed_step_result;
 pub use backends::*;
 use executor::RUN_CHANGED_MESSAGE;
@@ -1129,8 +1114,9 @@ pub struct RunbookExecutionEngine {
     project_secrets: RwLock<HashMap<(Uuid, String), String>>,
     /// Stored `RunbookVariable` records (`variable_id -> record`) with scope & per-Runner ACLs.
     runbook_variables: RwLock<HashMap<Uuid, RunbookVariableRecord>>,
-    /// Audit log entries.
-    audit_logs: RwLock<Vec<RunbookAuditEntry>>,
+    /// Tells the audit log who starts a run, moves one along or cancels one. None where nobody set
+    /// it: the engine a worker runs steps with, which acts for no one.
+    records: RwLock<Option<Arc<PgService>>>,
     /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
     runner_heartbeats: RwLock<HashMap<Uuid, (DateTime<Utc>, RunnerConnectionStatus)>>,
     /// The agent that claimed each job (Node's `RunnerJob.assignedAgentId`):
@@ -1160,7 +1146,6 @@ impl std::fmt::Debug for RunbookExecutionEngine {
                 "runbook_variable_count",
                 &self.runbook_variables.read().len(),
             )
-            .field("audit_log_count", &self.audit_logs.read().len())
             .field(
                 "runner_heartbeat_count",
                 &self.runner_heartbeats.read().len(),

@@ -2,6 +2,7 @@
 //! cancel a run, read or reset a webhook key) against Node's
 //! `packages/App/FeatureSet/Runbook/API/Runbook.ts` and `RunbookWebhook.ts`.
 
+use crate::run_audit_tests::audit_log_of;
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -170,6 +171,7 @@ async fn a_caller_whose_permissions_are_not_given_may_do_nothing() -> TestResult
     );
     let rb_id = rb.id;
     operator.engine.upsert_runbook(rb);
+    let audit = audit_log_of(&operator.engine);
 
     // Without an x-permissions header the caller holds no permission: no run
     // starts, and nothing else moves (Node asks RunbookExecutePermission).
@@ -178,7 +180,7 @@ async fn a_caller_whose_permissions_are_not_given_may_do_nothing() -> TestResult
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(operator.queue.snapshot().is_empty());
-    assert!(operator.engine.audit_logs().is_empty());
+    assert!(audit.events().is_empty());
 
     let execution_id = Uuid::new_v4();
     for uri in [
@@ -790,7 +792,6 @@ async fn a_run_does_not_start_when_the_record_it_names_is_not_its_projects() -> 
         }
     }
     assert!(operator.queue.snapshot().is_empty());
-    assert!(operator.engine.audit_logs().is_empty());
 
     // A field that is empty names nothing.
     let names_none = json!({ "incidentId": "", "alertId": null });

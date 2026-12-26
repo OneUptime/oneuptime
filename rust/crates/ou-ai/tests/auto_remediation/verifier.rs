@@ -165,6 +165,7 @@ async fn a_runbook_that_failed_is_undone_by_the_one_named_for_that() -> TestResu
     );
     let run_id = run["_id"].as_str().unwrap_or_default();
     assert_eq!(world.queued_runs(run_id).await?, 1);
+    assert_eq!(world.runs_started_by(), [("System".to_string(), None)]);
     let kept = &fix["runbookTrackRecord"];
     assert_eq!(kept["runs"], json!(3));
     assert_eq!(

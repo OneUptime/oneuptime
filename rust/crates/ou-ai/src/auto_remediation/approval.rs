@@ -87,6 +87,14 @@ pub enum Approver<'a> {
 }
 
 impl Approver<'_> {
+    /// What tells the audit log what their approval starts: nothing where nobody signs in.
+    pub(crate) fn records(&self) -> Option<&PgService> {
+        match self {
+            Self::NotSignedIn(_) => None,
+            Self::Person(person) => Some(person.service),
+        }
+    }
+
     /// Whose approval it is. A person's is their own: an API key approves nothing.
     pub fn user_id(&self) -> Result<Option<Uuid>, DbError> {
         match self {

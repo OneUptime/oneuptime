@@ -10,7 +10,9 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::PgService;
 use ou_jobs::runbook_execution_job;
+use ou_model_hooks::runbook_execution::{record_run_started, run_started_by};
 use serde_json::{json, Map, Value};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
@@ -45,6 +47,8 @@ pub struct RunbookStart<'a> {
     pub triggered_by_user_id: Option<Uuid>,
     /// The values it starts with.
     pub inputs: Map<String, Value>,
+    /// Tells the audit log of its run, as the doing of the person above, or of OneUptime.
+    pub records: Option<&'a PgService>,
 }
 
 /// A runbook that was started.
@@ -136,6 +140,10 @@ pub async fn start_runbook(
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Runbook".to_string());
     let execution_id = write_run(pool, &start, &name, steps, now).await?;
+    if let Some(records) = start.records {
+        let by = run_started_by(start.triggered_by_user_id);
+        record_run_started(records, (execution_id, start.project_id), &by).await;
+    }
     if let Err(error) = enqueue_job(
         pool,
         &runbook_execution_job(execution_id, now, StdDuration::ZERO),

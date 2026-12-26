@@ -57,6 +57,7 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
         trigger_details: Map::from_iter([("source".to_string(), json!("test"))]),
         triggered_by_user_id: None,
         inputs: Map::new(),
+        records: None,
     };
 
     // 1. NotFound

@@ -821,6 +821,7 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
     if let Some(audit) = context.database.emitters().audit {
         pg_runbook.server_state().set_audit_emitter(audit);
     }
+    pg_runbook.engine().set_records(context.database.service());
     let mut product_warnings = Vec::new();
     let server_products = ou_db_pg::server_products::ServerProducts::from_env(
         context.database.service(),

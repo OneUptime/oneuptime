@@ -1232,6 +1232,7 @@ async fn start_picked_runbook(
             trigger_details: Map::new(),
             triggered_by_user_id: None,
             inputs: Map::new(),
+            records: Some(&remediation.db),
         },
         now,
     )

@@ -1323,7 +1323,7 @@ impl RecordHooks {
             );
         }
         or_logged(
-            apply_runbook_rules(pool, rule_kind, project_id, record_id).await,
+            apply_runbook_rules(pool, ctx.service, rule_kind, project_id, record_id).await,
             0,
             &format!("Runbook rules failed in {service}.onCreateSuccess"),
         );

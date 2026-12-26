@@ -13,7 +13,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
 use ou_jobs::PgJobQueue;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -124,6 +124,8 @@ pub struct World {
     _database: TestPgDatabase,
     pub pool: PgPool,
     pub channels: Arc<Channels>,
+    /// What the audit log is told through the services.
+    pub audit: Arc<RecordingAuditEmitter>,
     pub services: RemediationServices,
     pub project_id: Uuid,
     pub incident_id: Uuid,
@@ -211,9 +213,13 @@ impl World {
         .bind(alert_severity)
         .fetch_one(&pool)
         .await?;
+        let audit = Arc::new(RecordingAuditEmitter::default());
         let db = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig {
+                audit_emitter: Some(audit.clone()),
+                ..PgServiceConfig::default()
+            },
         ));
         let channels = Arc::new(Channels::default());
         let messaging: Arc<dyn WorkspaceMessaging> = channels.clone();
@@ -222,11 +228,23 @@ impl World {
             _database: database,
             pool,
             channels,
+            audit,
             services,
             project_id,
             incident_id,
             alert_id,
         }))
+    }
+
+    /// Whose doing each run of a runbook is in the audit log, the first first: the kind of caller,
+    /// and the person.
+    pub fn runs_started_by(&self) -> Vec<(String, Option<String>)> {
+        let entries = self.audit.events().into_iter();
+        let starts = entries
+            .filter(|entry| entry.table_name == "RunbookExecution" && entry.operation == "create");
+        starts
+            .map(|entry| (entry.actor_type, entry.user_id))
+            .collect()
     }
 
     /// A rule of `entity` ("Incident" or "Alert") that has OneUptime AI pick the fix.

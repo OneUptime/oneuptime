@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::InteractionProps;
 use ou_runbook::{
     InMemoryRunbookQueue, PgRunbookStore, RunbookExecutionEngine, RunbookJobExecutor, RunbookStep,
     RunbookTriggerType, RunnerJobResult, StartRunbookRequest, WorkerStepExecutor,
@@ -61,7 +62,7 @@ async fn cancel_what_runs(pool: &PgPool, server: &RunbookExecutionEngine) -> Tes
     .await?;
     let (run, project) = (run.try_get("_id")?, run.try_get("projectId")?);
     server
-        .cancel_execution(run, project, None, Utc::now())
+        .cancel_execution(run, project, &InteractionProps::root(), Utc::now())
         .await?;
     Ok(())
 }

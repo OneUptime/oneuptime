@@ -815,8 +815,9 @@ impl LabelledFixes {
         })
     }
 
-    /// The fix of the payments runbook was approved and started it; the other still waits.
-    async fn only_payments_started(&self, world: &World) -> TestResult {
+    /// The fix of the payments runbook was approved and started it, which the audit log says
+    /// `approver` did; the other still waits.
+    async fn only_payments_started(&self, world: &World, approver: Uuid) -> TestResult {
         assert_eq!(world.fix(self.payments).await?["status"], json!("Approved"));
         assert_eq!(world.fix(self.search).await?["status"], json!("Suggested"));
         let started: Vec<String> = sqlx::query_scalar(
@@ -825,6 +826,8 @@ impl LabelledFixes {
         .fetch_all(&world.pool)
         .await?;
         assert_eq!(started, ["Retry the refunds"]);
+        let by_approver = ("User".to_string(), Some(approver.to_string()));
+        assert_eq!(world.runs_started_by(), [by_approver]);
         Ok(())
     }
 }
@@ -847,7 +850,7 @@ async fn a_fix_is_approved_on_its_card_only_by_who_may_run_its_runbook() -> Test
     );
     let (status, answer) = server.press("approve", fixes.payments, &member).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    fixes.only_payments_started(&world).await?;
+    fixes.only_payments_started(&world, member.id).await?;
 
     // A fix they may not approve they may still turn down.
     let (status, answer) = server.press("dismiss", fixes.search, &member).await?;
@@ -890,7 +893,7 @@ async fn a_fix_is_approved_in_the_inbox_only_by_who_may_run_its_runbook() -> Tes
     };
     assert_eq!(approve(fixes.search).await?.as_deref(), Some(RUN_REFUSED));
     assert_eq!(approve(fixes.payments).await?, None);
-    fixes.only_payments_started(&world).await
+    fixes.only_payments_started(&world, member.id).await
 }
 
 /// `member` as the approval inbox and the chats know them: with `permissions` in the project.
@@ -966,7 +969,7 @@ async fn is_approved_in_chat_only_by_who_may_run_its_runbook(chat: WorkspaceType
         "{dialog:?}"
     );
     press(&member, SUBMIT_APPROVE_REMEDIATION, &of_payments).await;
-    fixes.only_payments_started(&world).await
+    fixes.only_payments_started(&world, member.user_id).await
 }
 
 #[tokio::test]
