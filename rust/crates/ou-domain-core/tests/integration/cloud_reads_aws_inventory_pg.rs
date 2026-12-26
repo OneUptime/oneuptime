@@ -865,7 +865,8 @@ async fn a_region_that_reports_no_metrics_any_more_is_still_in_use() -> TestResu
 
 /// Two connections read the account, and it stays with the one that found it. That one is turned
 /// off: the account goes over to the other with everything in it, and what the other lists is
-/// kept (#19379).
+/// kept (#19379). What people added for one of its resources goes along, and what they added for
+/// every resource of a type stays (#19997).
 #[tokio::test]
 async fn an_account_goes_over_to_the_connection_that_still_reads_it() -> TestResult {
     let (_db, pool) = or_skip!(fresh_pool().await?);
@@ -889,13 +890,49 @@ async fn an_account_goes_over_to_the_connection_that_still_reads_it() -> TestRes
         assert_eq!(w.holders().await?, [w.connection_id]);
     }
 
-    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
-        .bind(w.connection_id)
-        .execute(&w.pool)
-        .await?;
+    let instance: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CloudResource"
+           WHERE "projectId" = $1 AND "providerResourceId" LIKE '%' || $2"#,
+    )
+    .bind(w.project_id)
+    .bind(INSTANCE)
+    .fetch_one(&w.pool)
+    .await?;
+    let added = |scope: &str, metric: &str| {
+        json!({
+            "provider": "aws", "scope": scope, "resourceType": "AWS::EC2::Instance",
+            "cloudResourceId": (scope == "resource").then(|| instance.to_string()),
+            "accountId": ACCOUNT, "region": REGION,
+            "dimensions": [{ "name": "InstanceId", "value": INSTANCE }],
+            "namespace": "AWS/EC2", "name": metric, "aggregation": "Average", "unit": "Count",
+        })
+    };
+    let metrics = [
+        added("type", "DiskReadOps"),
+        added("resource", "CPUCreditBalance"),
+    ];
+    sqlx::query(
+        r#"UPDATE "CloudConnection" SET "isEnabled" = FALSE, "addedMetrics" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .bind(json!({ "metrics": metrics }))
+    .execute(&w.pool)
+    .await?;
     *w.fake.instance_gone.lock() = true;
     let pulled = w.read_of(second, now + Duration::minutes(93)).await?;
     assert_eq!(w.holders().await?, [second]);
+    for (connection, metric) in [
+        (w.connection_id, "DiskReadOps"),
+        (second, "CPUCreditBalance"),
+    ] {
+        let list: Value =
+            sqlx::query_scalar(r#"SELECT "addedMetrics" FROM "CloudConnection" WHERE "_id" = $1"#)
+                .bind(connection)
+                .fetch_one(&w.pool)
+                .await?;
+        assert_eq!(list["metrics"].as_array().map(Vec::len), Some(1), "{list}");
+        assert_eq!(list["metrics"][0]["name"], metric, "{list}");
+    }
     assert_eq!(pulled.last_error, None, "{}", pulled.summary);
     assert_eq!(pulled.summary["archivedResources"], 1, "{}", pulled.summary);
     Ok(())
