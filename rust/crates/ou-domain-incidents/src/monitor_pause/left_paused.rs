@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 /// While an incident or an event of a monitor changed its state this many minutes ago or less,
 /// what that does to the monitor may still be under way.
-const UNDER_WAY_MINUTES: i32 = 2;
+pub(super) const UNDER_WAY_MINUTES: i32 = 2;
 
 /// Gives each of these monitors back as what paused it would have, and answers how many. One
 /// project that fails is logged and the rest go on.

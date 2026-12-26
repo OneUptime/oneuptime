@@ -23,12 +23,14 @@
 //! monitor it would have heard of.
 
 mod edits;
+mod left_checked;
 mod left_paused;
 
 pub(crate) use edits::{
-    apply_event_edit, apply_incident_edit, read_event, read_incident, EventHold, IncidentHold,
-    MonitorEdit,
+    apply_event_edit, apply_incident_edit, hold_again_if_going_on, read_event, read_incident,
+    EventHold, IncidentHold, MonitorEdit,
 };
+pub(crate) use left_checked::hold_monitors_of_events_in_progress;
 pub(crate) use left_paused::give_back_monitors_nothing_pauses;
 
 use crate::maintenance_phase::{is_holding_after, EventPhase};
@@ -1270,7 +1272,8 @@ pub async fn pause_monitors_on_maintenance_start(
 /// Holds monitors of an event in progress - all of them when it starts, those an edit puts on
 /// it later: pauses them in one write, puts them in its status as it is now, and works out what
 /// their time counts as (`disableActiveMonitoringForMonitors`, `changeAttachedMonitorStates`,
-/// `markUptimeOfMonitors`). OneUptime's own writes, whoever started it.
+/// `markUptimeOfMonitors`). OneUptime's own writes, whoever started it. An error says that none
+/// was paused, and [`hold_monitors_of_events_in_progress`] holds them soon.
 pub async fn hold_monitors_in_maintenance(
     service: &PgService,
     pool: &PgPool,

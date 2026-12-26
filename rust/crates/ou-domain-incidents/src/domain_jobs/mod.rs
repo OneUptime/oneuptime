@@ -16,14 +16,17 @@
 //!   `ScheduledMaintenanceOwner:SendUnresolvedReminderNotification`
 //!   ([`crate::owner_reminders`]).
 //!
-//! And runs three of its own: monitors that nothing pauses any more are checked again
-//! ([`give_back_monitors_nothing_pauses`]), a record that is in another state than its timeline
+//! And runs three of its own: monitors that nothing pauses any more are checked again, and those of
+//! a maintenance event in progress are paused ([`give_back_monitors_nothing_pauses`],
+//! [`hold_monitors_of_events_in_progress`]), a record that is in another state than its timeline
 //! says is put right ([`put_states_right`]), and an incident's owners are told of an SLA deadline
 //! it missed ([`sla_breach_notice`]).
 
 use crate::hooks::put_states_right;
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
-use crate::monitor_pause::give_back_monitors_nothing_pauses;
+use crate::monitor_pause::{
+    give_back_monitors_nothing_pauses, hold_monitors_of_events_in_progress,
+};
 use crate::owner_reminders::send_unresolved_reminders;
 use crate::rules::{
     episode_grouping_lock, episode_membership_lock, evaluate_alert_incident_rules,
@@ -74,6 +77,7 @@ pub const OVERRIDDEN_JOBS: [&str; 11] = [
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
 ];
 
+/// Pauses those of a maintenance event in progress, too.
 const GIVE_BACK_MONITORS_JOB: &str = "Monitor:GiveBackMonitorsNothingPauses";
 /// Of alerts, episodes and maintenance events, too.
 const PUT_STATES_RIGHT_JOB: &str = "Incident:KeepCurrentStateConsistent";
@@ -180,10 +184,11 @@ impl DomainJobExecutor for IncidentsDomainJobsExecutor {
                 .await?
             }
             GIVE_BACK_MONITORS_JOB => {
-                let deps = &self.deps;
-                give_back_monitors_nothing_pauses(&deps.service, &deps.pool, &ctx.deadline)
-                    .await
-                    .map_err(failed)?
+                let ExecutorDeps { service, pool, .. } = &self.deps;
+                let given_back =
+                    give_back_monitors_nothing_pauses(service, pool, &ctx.deadline).await;
+                let held = hold_monitors_of_events_in_progress(service, pool, &ctx.deadline).await;
+                given_back.map_err(failed)? + held.map_err(failed)?
             }
             PUT_STATES_RIGHT_JOB => {
                 put_states_right(&self.deps.service, &self.deps.pool, &ctx.deadline).await?

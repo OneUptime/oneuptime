@@ -1,7 +1,7 @@
 //! What an edit of an incident, or of a maintenance event, does to the monitors it holds
 //! (`IncidentService.updateMonitorsForIncidentEdit`,
 //! `ScheduledMaintenanceService.applyAttachmentChangeToEvent` and
-//! `applyMonitorStatusToStartedEvent`).
+//! `applyMonitorStatusToStartedEvent`), and so does the delete of a state of an event.
 //!
 //! Each is read before the edit and after it, and what differs is worked out: the record as it
 //! is stored, never the edit's own words, decides which monitors change. The edit is saved by
@@ -296,4 +296,24 @@ pub(crate) async fn apply_event_edit(
         }
     }
     Ok(())
+}
+
+/// Holds the monitors of a maintenance event again, as its start did, when a state deleted from its
+/// timeline had ended it (#18590): it is in progress, and was not `before`. One that was in progress
+/// all along keeps them as they are, with a status that somebody gave one since. Those of a start
+/// that was deleted are given back by [`super::give_back_monitors_nothing_pauses`].
+pub(crate) async fn hold_again_if_going_on(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    event_id: Uuid,
+    before: &EventHold,
+) -> Result<(), DomainError> {
+    let now = read_event(pool, project_id, event_id).await?;
+    match now.filter(|now| now.is_holding && !before.is_holding) {
+        Some(now) => {
+            hold_monitors_in_maintenance(service, pool, project_id, event_id, &now.monitors).await
+        }
+        None => Ok(()),
+    }
 }
