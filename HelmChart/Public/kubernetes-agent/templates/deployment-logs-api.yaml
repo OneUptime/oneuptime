@@ -4,25 +4,46 @@
 {{- if regexMatch "(^|/)kubernetes-log-tailer$" $logsApiImageRepo }}
 {{- fail (printf "logs.api.image.repository (%s) names the removed Node kubernetes-log-tailer image, which crashes when passed --collector=k8s-logs. Switch logs.api.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $logsApiImageRepo) }}
 {{- end }}
+{{- /*
+  logs.api.replicas log tailers share the pods among them. Each is a Deployment
+  of its own, as each has to know which share is its own. The first keeps the
+  name and the labels that it has alone.
+*/}}
+{{- $tailers := int (.Values.logs.api.replicas | default 1) }}
+{{- range $shard := until $tailers }}
+{{- with $ }}
+{{- $name := printf "%s-logs" (include "kubernetes-agent.fullname" .) }}
+{{- if $shard }}
+{{- $name = printf "%s-%d" $name (add1 $shard) }}
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "kubernetes-agent.fullname" . }}-logs
+  name: {{ $name }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes-agent.labels" . | nindent 4 }}
     component: log-collector
 spec:
-  replicas: {{ .Values.logs.api.replicas | default 1 }}
+  # Every pod of one Deployment reads the same share of the cluster's pods, so
+  # more of them would send each line more than once.
+  replicas: 1
   selector:
     matchLabels:
       {{- include "kubernetes-agent.selectorLabels" . | nindent 6 }}
       component: log-collector
+      {{- if $shard }}
+      oneuptime.com/log-tailer: {{ add1 $shard | quote }}
+      {{- end }}
   template:
     metadata:
       labels:
         {{- include "kubernetes-agent.selectorLabels" . | nindent 8 }}
         component: log-collector
+        {{- if $shard }}
+        oneuptime.com/log-tailer: {{ add1 $shard | quote }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "kubernetes-agent.serviceAccountName" . }}
       # Linux nodes only — the image is linux-only, and Windows pools
@@ -80,6 +101,14 @@ spec:
             - name: NODE_OS_INCLUDE
               value: "windows"
             {{- end }}
+            {{- if gt $tailers 1 }}
+            # Which pods this tailer reads follows from each pod's UID alone,
+            # so every pod has one reader, whatever the other tailers do.
+            - name: SHARD_INDEX
+              value: {{ $shard | quote }}
+            - name: SHARD_COUNT
+              value: {{ $tailers | quote }}
+            {{- end }}
             # This mode posts OTLP straight to OneUptime, so it never passes
             # through the collector's filter/telemetry processor. The tailer
             # applies the same threshold VALUE itself (KubernetesLogTailer/
@@ -125,4 +154,6 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.logs.api.resources | nindent 12 }}
+{{- end }}
+{{- end }}
 {{- end }}

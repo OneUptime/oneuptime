@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details یک دنبال‌کننده لاگ برای خوشه کافی نیست (حالت api)
-namespaceها را میان چند release تقسیم کنید، که هر کدام با قاعده‌های namespace خودش نصب شده باشد:
+تعداد دنبال‌کننده‌های لاگ را بیشتر کنید. آن‌ها پادها را میان خود تقسیم می‌کنند، پس لاگ‌های هر پاد را یکی از آن‌ها می‌خواند و می‌فرستد:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-بالا بردن `logs.api.replicas` دنبال‌کننده‌های بیشتری اضافه می‌کند، اما هر کدام همه namespaceهای مجاز را می‌خواند، پس برای پرهیز از تکرار همچنان باید namespaceها را تقسیم کنید.
+یک دنبال‌کننده لاگ چند هزار کانتینر را می‌خواند. تعداد را با همین تنظیم تغییر دهید، نه با `kubectl scale`: هر دنبال‌کننده یک Deployment جداگانه است و همه پادهای یک Deployment همان لاگ‌ها را می‌خوانند.
 :::
 
 ## گام‌های بعدی

@@ -93,7 +93,8 @@ impl Roster {
 
     fn pod_is(&mut self, pod: K8sPodSummary) {
         let cfg = &self.tools.cfg;
-        let is_wanted = self.namespaces.is_allowed(&pod.namespace)
+        let is_wanted = cfg.share.has(&pod.pod_uid)
+            && self.namespaces.is_allowed(&pod.namespace)
             && !matches_agent_selector(&pod, &cfg.agent_namespace, &cfg.agent_label_selector)
             && !is_pod_logs_opted_out(&pod);
         if !is_wanted {
