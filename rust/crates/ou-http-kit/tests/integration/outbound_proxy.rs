@@ -192,6 +192,77 @@ fn this_machine_is_known_by_its_names_and_addresses() {
     }
 }
 
+#[test]
+fn outside_the_server_a_name_is_its_domain_and_a_proxy_without_a_scheme_an_http_one() -> TestResult
+{
+    let env = [
+        ("HTTPS_PROXY", "proxy.corp.example:3128"),
+        ("ALL_PROXY", "https://proxy.corp.example:3129"),
+        (
+            "NO_PROXY",
+            "name.example .ending.example *.star.example port.example:8443 10.0.0.0/8 fd00::5",
+        ),
+    ];
+    let env = env.map(|(name, value)| (name.to_string(), value.to_string()));
+    let to_the_server = ProxyConfig::from_map(&BTreeMap::from(env));
+    let outside_it = to_the_server.clone().outside_the_server();
+    // Whether the server goes directly, and a program outside it.
+    for (url, server, outside) in [
+        ("https://name.example/", true, true),
+        ("https://oneuptime.name.example/", false, true),
+        ("https://oneuptimename.example/", false, false),
+        ("https://ending.example/", false, true),
+        ("https://oneuptime.ending.example/", true, true),
+        ("https://star.example/", false, false),
+        ("https://oneuptime.star.example/", true, true),
+        ("https://port.example:8443/", true, true),
+        ("https://oneuptime.port.example:8443/", false, true),
+        ("https://port.example/", false, false),
+        ("https://10.1.2.3/", true, true),
+        ("https://11.1.2.3/", false, false),
+        ("https://[fd00::5]/", true, true),
+        ("https://[fd00::6]/", false, false),
+    ] {
+        let url = Url::parse(url)?;
+        let goes_directly =
+            |proxies: &ProxyConfig| Ok::<_, TestError>(proxies.proxy_for(&url)?.is_none());
+        assert_eq!(
+            goes_directly(&to_the_server)?,
+            server,
+            "the server to {url}"
+        );
+        assert_eq!(
+            goes_directly(&outside_it)?,
+            outside,
+            "a program outside it to {url}"
+        );
+    }
+    let everything = [
+        ("HTTPS_PROXY", "http://proxy.corp.example"),
+        ("NO_PROXY", "*"),
+    ];
+    let everything = everything.map(|(name, value)| (name.to_string(), value.to_string()));
+    let everything = ProxyConfig::from_map(&BTreeMap::from(everything)).outside_the_server();
+    assert_eq!(
+        everything.proxy_for(&Url::parse("https://example.com/")?)?,
+        None
+    );
+
+    let secure = Url::parse("https://status.example.com/")?;
+    let plain = Url::parse("http://status.example.com/")?;
+    for (proxies, url, proxy) in [
+        (&to_the_server, &secure, "https://proxy.corp.example:3128/"),
+        (&outside_it, &secure, "http://proxy.corp.example:3128/"),
+        (&outside_it, &plain, "https://proxy.corp.example:3129/"),
+    ] {
+        assert_eq!(
+            proxies.proxy_for(url)?.map(String::from).as_deref(),
+            Some(proxy)
+        );
+    }
+    Ok(())
+}
+
 /// Set in the child: the port of the server nobody may reach.
 const CHILD_TARGET_PORT: &str = "OU_HTTP_KIT_UNUSABLE_PROXY_CHILD_TARGET_PORT";
 

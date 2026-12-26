@@ -7,8 +7,10 @@ use crate::otlp::OtlpExporter;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::{program_user_agent, with_process_roots};
-use reqwest::{redirect, Client, NoProxy, Proxy};
+use ou_http_kit::{
+    program_user_agent, through_the_proxies, with_process_roots, ProxyConfig, ProxySettingError,
+};
+use reqwest::{redirect, Client, ClientBuilder};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -176,8 +178,8 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
 /// of the same build asks for that, and an agent is the same one however it was built.
 ///
 /// Its requests say that the agent sends them, but for one that gives a name of its own,
-/// as the AI agents' do.
-pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
+/// as the AI agents' do. They take the proxies the environment names.
+pub(crate) fn agent_http_builder() -> ClientBuilder {
     static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let native = NATIVE_CERTS.get_or_init(|| {
         let loaded = rustls_native_certs::load_native_certs();
@@ -189,15 +191,31 @@ pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
         }
         loaded.certs.into_iter().map(|c| c.to_vec()).collect()
     });
-    native
+    let builder = native
         .iter()
         .filter_map(|der| reqwest::Certificate::from_der(der).ok())
         .fold(
             with_process_roots(Client::builder()),
-            reqwest::ClientBuilder::add_root_certificate,
+            ClientBuilder::add_root_certificate,
         )
         .http1_only()
-        .user_agent(agent_user_agent())
+        .user_agent(agent_user_agent());
+    through_the_proxies(proxies_of_the_environment(), builder.no_proxy())
+}
+
+/// The proxies the environment names. One that cannot be used is left out: the agent has said so
+/// and goes on without it, or it has ended ([`build_shared_http_client`]).
+fn proxies_of_the_environment() -> ProxyConfig {
+    let set = agents_proxies(ProxyConfig::of_process());
+    let is_usable = |address: &String| {
+        Url::parse(address).is_ok_and(|proxy| matches!(proxy.scheme(), "http" | "https"))
+    };
+    ProxyConfig {
+        http_proxy: set.http_proxy.filter(is_usable),
+        https_proxy: set.https_proxy.filter(is_usable),
+        all_proxy: set.all_proxy.filter(is_usable),
+        ..set
+    }
 }
 
 /// What the agent calls itself, with the version its heartbeats report: this process's own.
@@ -207,33 +225,21 @@ fn agent_user_agent() -> String {
 }
 
 /// Builds a pooled `reqwest::Client` configured with `same_server_redirect_policy`,
-/// timeout, and optional proxy URL (honoring `NO_PROXY` / `no_proxy` from env).
+/// timeout, and one proxy for every request but those to the hosts `NO_PROXY` names, or the
+/// proxies of the environment.
 pub fn build_http_client(
     proxy_url: Option<&str>,
     timeout: Duration,
     follow_same_server_redirects: bool,
 ) -> AgentResult<Client> {
-    let policy = if follow_same_server_redirects {
-        same_server_redirect_policy()
-    } else {
-        redirect::Policy::none()
-    };
-    let mut builder = agent_http_builder().timeout(timeout).redirect(policy);
-    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty()) {
-        let mut proxy = Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?;
-        if let Some(no_proxy) = NoProxy::from_env() {
-            proxy = proxy.no_proxy(Some(no_proxy));
-        }
-        builder = builder.proxy(proxy);
-    }
-    builder
+    let given = proxy_url.map(str::trim).filter(|p| !p.is_empty());
+    http_client_through(given.map(one_proxy), timeout, follow_same_server_redirects)?
         .build()
         .map_err(http_error("failed to build HTTP client"))
 }
 
 /// Builds a pooled `reqwest::Client` that respects separate `HTTP_PROXY`, `HTTPS_PROXY`,
-/// and `NO_PROXY` settings (both uppercase and lowercase) from `env`, automatically
-/// excluding in-cluster Kubernetes and loopback hosts from proxying.
+/// and `NO_PROXY` settings, given as the agent's configuration holds them.
 pub fn build_http_client_with_proxy(
     http_proxy: Option<&str>,
     https_proxy: Option<&str>,
@@ -241,38 +247,73 @@ pub fn build_http_client_with_proxy(
     timeout: Duration,
     follow_same_server_redirects: bool,
 ) -> AgentResult<Client> {
+    let proxies = proxies_set_to(http_proxy, https_proxy, no_proxy);
+    http_client_through(Some(proxies), timeout, follow_same_server_redirects)?
+        .build()
+        .map_err(http_error("failed to build HTTP client"))
+}
+
+/// The one proxy at `address` for every request, but those to the hosts `NO_PROXY` names.
+fn one_proxy(address: &str) -> ProxyConfig {
+    ProxyConfig {
+        http_proxy: Some(address.to_string()),
+        https_proxy: Some(address.to_string()),
+        ..ProxyConfig::of_process()
+    }
+}
+
+fn proxies_set_to(
+    http_proxy: Option<&str>,
+    https_proxy: Option<&str>,
+    no_proxy: Option<&str>,
+) -> ProxyConfig {
+    let set = [
+        ("HTTP_PROXY", http_proxy),
+        ("HTTPS_PROXY", https_proxy),
+        ("NO_PROXY", no_proxy),
+    ];
+    let set = set.into_iter().filter_map(|(name, value)| {
+        let value = value?;
+        Some((name.to_string(), value.to_string()))
+    });
+    ProxyConfig::from_map(&set.collect())
+}
+
+/// `proxies` as an agent goes by them. It reaches the cluster's own services and its own machine
+/// directly, whatever `NO_PROXY` says: no proxy knows them.
+fn agents_proxies(mut proxies: ProxyConfig) -> ProxyConfig {
+    proxies.no_proxy.push("localhost".to_string());
+    proxies
+        .own_services
+        .suffixes
+        .push(".cluster.local".to_string());
+    proxies.outside_the_server()
+}
+
+/// What a client with a limit and redirects of its own is built of. Its requests take `proxies`,
+/// or without them those the environment names. A proxy that cannot be used is an error.
+fn http_client_through(
+    proxies: Option<ProxyConfig>,
+    timeout: Duration,
+    follow_same_server_redirects: bool,
+) -> AgentResult<ClientBuilder> {
     let policy = if follow_same_server_redirects {
         same_server_redirect_policy()
     } else {
         redirect::Policy::none()
     };
-    let mut builder = agent_http_builder()
-        .timeout(timeout)
-        .redirect(policy)
-        .no_proxy();
-
-    let combined_no_proxy = build_effective_no_proxy(no_proxy, None);
-    let parsed_no_proxy = NoProxy::from_string(&combined_no_proxy);
-
-    let http_clean = http_proxy.map(str::trim).filter(|p| !p.is_empty());
-    let https_clean = https_proxy.map(str::trim).filter(|p| !p.is_empty());
-
-    if let Some(raw) = http_clean {
-        let proxy = Proxy::http(raw)
-            .map_err(http_error("invalid HTTP proxy URL"))?
-            .no_proxy(parsed_no_proxy.clone());
-        builder = builder.proxy(proxy);
-    }
-    if let Some(raw) = https_clean {
-        let proxy = Proxy::https(raw)
-            .map_err(http_error("invalid HTTPS proxy URL"))?
-            .no_proxy(parsed_no_proxy);
-        builder = builder.proxy(proxy);
-    }
-
-    builder
-        .build()
-        .map_err(http_error("failed to build HTTP client"))
+    let builder = agent_http_builder().timeout(timeout).redirect(policy);
+    let Some(proxies) = proxies.map(agents_proxies) else {
+        return Ok(builder);
+    };
+    let reason = match proxies.problem() {
+        Some(ProxySettingError::NotAUrl) => "it is not a URL",
+        Some(ProxySettingError::NotHttp) => "it is not an http or https proxy's",
+        None => return Ok(through_the_proxies(proxies, builder.no_proxy())),
+    };
+    Err(AgentError::Http(format!(
+        "invalid address of a proxy: {reason}"
+    )))
 }
 
 /// The client the collectors of one program share, through the proxies of `config`.
@@ -359,78 +400,6 @@ pub fn build_in_cluster_http_client(
         .no_proxy()
         .build()
         .map_err(http_error("failed to build in-cluster HTTP client"))
-}
-
-/// Builds the combined `NO_PROXY` string by merging explicit entries with
-/// loopback and Kubernetes in-cluster suffixes (`.svc`, `.svc.cluster.local`,
-/// `.cluster.local`, plus optional `KUBERNETES_SERVICE_HOST`).
-pub fn build_effective_no_proxy(
-    no_proxy: Option<&str>,
-    kubernetes_service_host: Option<&str>,
-) -> String {
-    let mut entries: Vec<String> = vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-        "::1".to_string(),
-        ".svc".to_string(),
-        ".svc.cluster.local".to_string(),
-        ".cluster.local".to_string(),
-    ];
-    if let Some(k8s_host) = kubernetes_service_host
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-    {
-        if !entries.iter().any(|e| e.eq_ignore_ascii_case(k8s_host)) {
-            entries.push(k8s_host.to_string());
-        }
-    }
-    if let Some(raw) = no_proxy {
-        for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            if !entries.iter().any(|e| e.eq_ignore_ascii_case(part)) {
-                entries.push(part.to_string());
-            }
-        }
-    }
-    entries.join(",")
-}
-
-/// Evaluates whether a target URL should bypass an HTTP proxy given a `NO_PROXY` list.
-pub fn should_bypass_proxy(
-    url: &Url,
-    no_proxy: Option<&str>,
-    kubernetes_service_host: Option<&str>,
-) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host_lc = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    let effective = build_effective_no_proxy(no_proxy, kubernetes_service_host);
-    for rule in effective
-        .split(',')
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-    {
-        if rule == "*" {
-            return true;
-        }
-        let rule_host = rule
-            .split(':')
-            .next()
-            .unwrap_or(rule)
-            .trim()
-            .to_ascii_lowercase();
-        if rule_host.is_empty() {
-            continue;
-        }
-        if let Some(suffix) = rule_host.strip_prefix('.') {
-            if host_lc == suffix || host_lc.ends_with(&format!(".{suffix}")) {
-                return true;
-            }
-        } else if host_lc == rule_host || host_lc.ends_with(&format!(".{rule_host}")) {
-            return true;
-        }
-    }
-    false
 }
 
 /// Maps a `reqwest::Error` to `AgentError::Http` prefixed with `context`.
@@ -624,7 +593,10 @@ mod tests {
     use super::*;
     use crate::otlp::OtlpExporterConfig;
     use crate::test_support::LogCapture;
-    use ou_http_kit::testing::{run_again, TestCa};
+    use ou_http_kit::testing::{
+        asked_directly, goes_by_no_proxy, is_behind_a_proxy, run_again, run_behind_a_proxy, TestCa,
+        TestError,
+    };
     use std::future::IntoFuture;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::TlsAcceptor;
@@ -982,40 +954,78 @@ mod tests {
         Ok(())
     }
 
+    /// What an agent builds its clients of, told its proxies in each of the three ways: by the
+    /// environment, by one address for every request, and by its settings.
+    fn clients_told_in_each_way() -> Result<Vec<ClientBuilder>, TestError> {
+        let env = EnvSource::from_os_pairs(std::env::vars_os());
+        let config = AgentRuntimeConfig::from_env(vec![CollectorKind::Docker], &env)?;
+        let address = config.proxy_url.as_deref().ok_or("no proxy is set")?;
+        let by_settings = proxies_set_to(
+            config.http_proxy.as_deref(),
+            config.https_proxy.as_deref(),
+            config.no_proxy.as_deref(),
+        );
+        let mut clients = Vec::new();
+        for proxies in [None, Some(one_proxy(address)), Some(by_settings)] {
+            clients.push(http_client_through(proxies, Duration::from_secs(5), true)?);
+        }
+        Ok(clients)
+    }
+
+    #[tokio::test]
+    async fn an_agent_reaches_the_hosts_in_no_proxy_directly() -> Result<(), TestError> {
+        let test = "framework::tests::an_agent_reaches_the_hosts_in_no_proxy_directly";
+        goes_by_no_proxy(test, clients_told_in_each_way).await
+    }
+
+    #[tokio::test]
+    async fn an_agent_reaches_its_cluster_and_its_machine_directly_whatever_no_proxy_says(
+    ) -> Result<(), TestError> {
+        if !is_behind_a_proxy() {
+            let test = "framework::tests::an_agent_reaches_its_cluster_and_its_machine_directly_whatever_no_proxy_says";
+            return run_behind_a_proxy(test, "status.example.com")
+                .await
+                .map(drop);
+        }
+        let hosts = [
+            "oneuptime-app.monitoring.svc",
+            "opencost.opencost.svc.cluster.local",
+            "node-1.cluster.local",
+            "localhost",
+            "127.0.0.1:9",
+            "[::1]:9",
+            "oneuptime.example.com",
+        ];
+        for client in clients_told_in_each_way()? {
+            assert_eq!(asked_directly(client, &hosts).await?, hosts[..6]);
+        }
+        Ok(())
+    }
+
     #[test]
-    fn no_proxy_bypasses_in_cluster_and_explicit_hosts() -> Result<(), Box<dyn std::error::Error>> {
-        let svc_url = Url::parse("http://opencost.oneuptime.svc.cluster.local:9003/allocation")?;
-        let k8s_ip = Url::parse("https://10.96.0.1:443/api/v1/pods")?;
-        let external = Url::parse("https://oneuptime.com/otlp/v1/logs")?;
-        let custom_bypass = Url::parse("https://internal.corp.example/api")?;
-
-        assert!(should_bypass_proxy(&svc_url, None, Some("10.96.0.1")));
-        assert!(should_bypass_proxy(&k8s_ip, None, Some("10.96.0.1")));
-        assert!(!should_bypass_proxy(&external, None, Some("10.96.0.1")));
-        assert!(should_bypass_proxy(
-            &custom_bypass,
-            Some(".corp.example"),
-            Some("10.96.0.1")
-        ));
-        assert!(should_bypass_proxy(&external, Some("*"), None));
-
-        assert!(build_in_cluster_http_client(Duration::from_secs(5), false).is_ok());
-        assert!(build_http_client_with_proxy(
-            Some("http://127.0.0.1:8080"),
-            Some("http://127.0.0.1:8443"),
-            Some(".internal.local"),
-            Duration::from_secs(5),
-            true,
-        )
-        .is_ok());
-        assert!(build_http_client_with_proxy(
-            Some("://bad"),
-            None,
-            None,
-            Duration::from_secs(5),
-            true,
-        )
-        .is_err());
+    fn a_proxy_that_cannot_be_used_is_an_error() -> Result<(), AgentError> {
+        let build = |http: &str, https: &str| {
+            build_http_client_with_proxy(
+                Some(http),
+                Some(https),
+                Some(".internal.example"),
+                Duration::from_secs(5),
+                true,
+            )
+        };
+        build("http://127.0.0.1:8080", "proxy.example.com:8443")?;
+        for (http, https, reason) in [
+            ("://bad", "", "it is not a URL"),
+            (
+                "",
+                "socks5://me:secret@proxy.example.com:1080",
+                "it is not an http or https proxy's",
+            ),
+        ] {
+            let refused = build(http, https).err().map(|error| error.to_string());
+            let expected = format!("HTTP error: invalid address of a proxy: {reason}");
+            assert_eq!(refused, Some(expected), "{http}{https}");
+        }
         Ok(())
     }
 
