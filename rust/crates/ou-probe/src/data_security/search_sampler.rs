@@ -3,6 +3,7 @@
 use super::sql_sampler::push_warning;
 use super::*;
 use ou_config::TextRoom;
+use ou_data_classifier::field_collector::is_left_out;
 use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
 use ou_http_kit::{read_answer, trusting_only, PinnedRequestError};
 
@@ -539,17 +540,15 @@ pub(super) fn is_search_field_excluded(
     field_path: &str,
     lines: &[String],
 ) -> bool {
-    let field = field_path.replace("[]", "").to_lowercase();
-    let names = [
-        group.name.to_lowercase(),
-        group.target.to_lowercase(),
-        group.mapping_index.to_lowercase(),
-    ];
+    let names = [&group.name, &group.target, &group.mapping_index].map(|name| name.to_lowercase());
     lines.iter().any(|line| {
-        let lower = line.to_lowercase();
-        names.iter().any(|idx| {
-            lower == format!("{idx}.{field}")
-                || lower == format!("{idx}{LOCATION_SEPARATOR}{field}")
+        let line = line.to_lowercase();
+        names.iter().any(|index| {
+            let after = line.strip_prefix(index.as_str()).unwrap_or_default();
+            let named = after
+                .strip_prefix('.')
+                .or_else(|| after.strip_prefix(LOCATION_SEPARATOR));
+            named.is_some_and(|named| is_left_out(field_path, named))
         })
     })
 }
