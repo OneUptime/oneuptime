@@ -215,6 +215,7 @@ Kör kommandot igen för att ändra något av dessa, eller för att gå över ti
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Var OneUptime finns. |
 | `--key KEY` | `-Key KEY` | En intagningsnyckel för telemetri från ditt projekt. |
+| `--host-name NAME` | `-HostName NAME` | Vilken värd i OneUptime maskinen är, angiven med värdens **Värdnamn (host.name)**, vad maskinen än kallar sig själv. Kommandot på en värds egen sida **Insamlare** har med alternativet. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Märker värden. Upprepa det för fler etiketter; på Windows listar du dem med kommatecken. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Ger insamlaren en miljövariabel, för konfigurationer som läser `${env:NAME}`. |
 | `--version VERSION` | `-Version VERSION` | Den insamlarversion som installeras, 0.167.0 som standard. |

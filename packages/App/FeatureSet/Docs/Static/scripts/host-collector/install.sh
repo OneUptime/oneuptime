@@ -26,6 +26,10 @@
 # Options:
 #   --url URL            Where OneUptime is (https://oneuptime.com).
 #   --key KEY            A telemetry ingestion key of your project.
+#   --host-name NAME     The host of your project that this machine is, by the
+#                        name OneUptime has it under. For a host that was
+#                        added by its full name or its address: without it,
+#                        the host is what the machine calls itself.
 #   --label KEY=VALUE    Label the host (repeatable): env=production makes
 #                        the label env:production, which Collector Configs
 #                        can pick hosts by.
@@ -45,7 +49,8 @@
 #   --uninstall          Remove the service and everything this installed.
 #
 # Run it again to change any of these, or to move to a new release: it
-# replaces what it installed and keeps the host's identity.
+# replaces what it installed and keeps the host's identity, a --host-name
+# given earlier included.
 
 set -eu
 
@@ -71,6 +76,7 @@ MIN_MEMORY_LIMIT_MIB="512"
 
 ONEUPTIME_URL=""
 INGESTION_KEY=""
+HOST_NAME=""
 VERSION="$PINNED_VERSION"
 DOWNLOAD_URL="$DEFAULT_DOWNLOAD_URL"
 PROXY_URL=""
@@ -95,7 +101,7 @@ fail() {
 }
 
 usage() {
-    say "Usage: install.sh --url <OneUptime URL> --key <ingestion key> [--label KEY=VALUE]... [--env NAME=VALUE]..."
+    say "Usage: install.sh --url <OneUptime URL> --key <ingestion key> [--host-name NAME] [--label KEY=VALUE]... [--env NAME=VALUE]..."
     say "       install.sh --uninstall"
 }
 
@@ -136,6 +142,43 @@ is_label_value() {
         "" | [!A-Za-z0-9]* | *" " | *[!A-Za-z0-9_.:/@\ -]*) return 1 ;;
     esac
     [ "${#1}" -le 128 ]
+}
+
+# The name of a host: one line, not blank.
+is_host_name() {
+    [ "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" = "$1" ] || return 1
+    case "$1" in
+        *[!\ ]*) return 0 ;;
+    esac
+    return 1
+}
+
+# A value for the list in OTEL_RESOURCE_ATTRIBUTES: all but plain letters,
+# digits and . _ : - as %XX, byte by byte.
+resource_attribute_value() {
+    LC_ALL=C
+    export LC_ALL
+    case "$1" in
+        *[!A-Za-z0-9._:-]*) ;;
+        *)
+            printf '%s' "$1"
+            return 0
+            ;;
+    esac
+    printf '%s' "$1" | od -An -v -tx1 | awk '
+        BEGIN {
+            for (i = 45; i <= 122; i++) {
+                character = sprintf("%c", i)
+                if (character ~ /[A-Za-z0-9._:-]/) {
+                    plain[sprintf("%02x", i)] = character
+                }
+            }
+        }
+        {
+            for (i = 1; i <= NF; i++) {
+                printf "%s", ($i in plain) ? plain[$i] : "%" toupper($i)
+            }
+        }'
 }
 
 # An environment variable name.
@@ -241,6 +284,17 @@ main() {
             --key=*)
                 INGESTION_KEY="${1#--key=}"
                 shift
+                ;;
+            --host-name)
+                [ "$#" -ge 2 ] || fail "--host-name needs a value, such as web-01.example.com."
+                HOST_NAME="$2"
+                shift 2
+                is_host_name "$HOST_NAME" || fail "--host-name must be the name OneUptime has this host under."
+                ;;
+            --host-name=*)
+                HOST_NAME="${1#--host-name=}"
+                shift
+                is_host_name "$HOST_NAME" || fail "--host-name must be the name OneUptime has this host under."
                 ;;
             --label)
                 [ "$#" -ge 2 ] || fail "--label needs a value, such as env=production."
@@ -400,6 +454,7 @@ main() {
     done
 
     ENV_LINES=""
+    RESOURCE_ATTRIBUTES=""
     GOMEMLIMIT_GIVEN="false"
     for variable in $ENV_VARS; do
         env_name="${variable%%=*}"
@@ -417,6 +472,11 @@ main() {
                 # Given outright, it wins over the one --memory-limit sets.
                 GOMEMLIMIT_GIVEN="true"
                 ;;
+            OTEL_RESOURCE_ATTRIBUTES)
+                # Written below, with the host's name.
+                RESOURCE_ATTRIBUTES="${env_value%,}"
+                continue
+                ;;
         esac
         ENV_LINES="${ENV_LINES}    ${env_name}: $(yaml_quote "$env_value")${NL}"
     done
@@ -425,8 +485,28 @@ main() {
         ENV_LINES="    GOMEMLIMIT: $(yaml_quote "$(go_memory_limit "$MEMORY_LIMIT_MIB")")${NL}${ENV_LINES}"
     fi
 
+    # The collector reads no longer value in OTEL_RESOURCE_ATTRIBUTES.
+    if [ "$(resource_attribute_value "$HOST_NAME" | wc -c)" -gt 256 ]; then
+        fail "--host-name is longer than the collector takes."
+    fi
+
     # Everything given is checked: only now does anything need root.
     require_root
+
+    # The host this machine is in OneUptime: named on the collector's OpAMP
+    # connection and on all it sends (every default config of OneUptime reads
+    # OTEL_RESOURCE_ATTRIBUTES), over what the machine calls itself.
+    if [ -z "$HOST_NAME" ] && [ -f "$CONFIG_FILE" ]; then
+        HOST_NAME="$(sed -n 's/^      oneuptime\.host\.identifier: "\(.*\)"$/\1/p' "$CONFIG_FILE" |
+            sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')"
+    fi
+    if [ -n "$HOST_NAME" ]; then
+        LABEL_LINES="      oneuptime.host.identifier: $(yaml_quote "$HOST_NAME")${NL}${LABEL_LINES}"
+        RESOURCE_ATTRIBUTES="${RESOURCE_ATTRIBUTES:+$RESOURCE_ATTRIBUTES,}oneuptime.host.identifier=$(resource_attribute_value "$HOST_NAME")"
+    fi
+    if [ -n "$RESOURCE_ATTRIBUTES" ]; then
+        ENV_LINES="${ENV_LINES}    OTEL_RESOURCE_ATTRIBUTES: $(yaml_quote "$RESOURCE_ATTRIBUTES")${NL}"
+    fi
 
     case "$(uname -m)" in
         x86_64 | amd64) ARCH="amd64" ;;
@@ -722,7 +802,11 @@ EOF
         if [ -f "$STATE_DIR/last_recv_remote_config.dat" ]; then
             say ""
             say "Done. $(uname -n) is connected to OneUptime and runs the config OneUptime sent it."
-            say "It shows under Hosts now; its metrics and logs follow within a minute."
+            if [ -n "$HOST_NAME" ]; then
+                say "It reports into the host $HOST_NAME; its metrics and logs follow within a minute."
+            else
+                say "It shows under Hosts now; its metrics and logs follow within a minute."
+            fi
             say "Logs: $LOGS_COMMAND"
             exit 0
         fi

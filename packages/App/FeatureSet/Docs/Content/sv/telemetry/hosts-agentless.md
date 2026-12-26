@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Öppna vilken värds sida **Inställningar** som helst:
 
-- På en agentlös värd klickar du på **Byt till insamlare** för att installera [OpenTelemetry Collector](/docs/telemetry/hosts) för loggar, Windows händelseloggar eller kontinuerlig profilering. Så snart insamlaren rapporterar deduplicerar OneUptime automatiskt mätvärdena under samma värdpost.
+- På en agentlös värd klickar du på **Byt till insamlare** och kör sedan kommandot från värdens sida **Insamlare** på maskinen. Det installerar [OpenTelemetry Collector](/docs/telemetry/hosts) för loggar, Windows händelseloggar eller kontinuerlig profilering och säger vilken värd maskinen är (`--host-name`): Värden behåller sin historik, sina monitorer, etiketter och ägare, vad maskinen än kallar sig själv.
 - På en värd med insamlare klickar du på **Byt till agentlös (sond)**, väljer protokoll, sond och autentiseringsprofil och stoppar insamlaren när den första sondinsamlingen lyckats.
 
 ## Referens
@@ -189,6 +189,10 @@ Kontrollera att din anpassade sond kan nå målvärden på TCP `22` (SSH), TCP `
 
 :::details Sonden plockade inte upp anslutningstestet
 Kontrollera att din valda anpassade sond är ansluten och uppdaterad till en OneUptime-version som stöder agentlös värdinsamling. Ett test löper ut efter 90 sekunder om ingen sond gör anspråk på det.
+:::
+
+:::details En värd finns två gånger i listan efter bytet till insamlaren
+Insamlaren installerades med ett kommando som inte säger vilken värd maskinen är, till exempel det under **Lägg till värd**, och maskinen kallar sig något annat än vad värden heter i OneUptime: till exempel `web-prod-01` och inte `web-prod-01.example.com`. Kör kommandot från den första värdens sida **Insamlare** på maskinen och ta sedan bort den andra värden. För en insamlare som du har satt upp själv anger du i stället `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` i dess miljö, där `NAME` är **Värdnamn (host.name)** på den första värdens sida **Inställningar**.
 :::
 
 ## Nästa steg

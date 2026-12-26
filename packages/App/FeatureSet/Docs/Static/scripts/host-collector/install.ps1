@@ -23,6 +23,10 @@ OneUptime fills in the values:
 Parameters:
   -Url URL            Where OneUptime is (https://oneuptime.com).
   -Key KEY            A telemetry ingestion key of your project.
+  -HostName NAME      The host of your project that this machine is, by the
+                      name OneUptime has it under. For a host that was added
+                      by its full name or its address: without it, the host
+                      is what the machine calls itself.
   -Label KEY=VALUE    Labels for the host: -Label 'env=production','team=web'.
   -EnvVar NAME=VALUE  Environment variables for the collector, for configs
                       that read ${env:NAME}.
@@ -39,12 +43,14 @@ Parameters:
                       otelcol-contrib service) on this host.
   -Uninstall          Remove the service and everything this installed.
 
-Run it again to change any of these, or to move to a new release.
+Run it again to change any of these, or to move to a new release. It keeps
+a -HostName given earlier.
 #>
 [CmdletBinding()]
 param(
     [string]$Url = "",
     [string]$Key = "",
+    [string]$HostName = "",
     [string[]]$Label = @(),
     [string[]]$EnvVar = @(),
     [string]$Version = "0.167.0",
@@ -92,6 +98,11 @@ function Test-UrlValue([string]$Value) {
 
 function Test-KeyValue([string]$Value) {
     return $Value -cmatch '^[A-Za-z0-9._-]+\z'
+}
+
+# The name of a host: one line, not blank.
+function Test-HostNameValue([string]$Value) {
+    return $Value.Trim() -and $Value -cnotmatch '[\x00-\x1f\x7f]'
 }
 
 # key=value (or key:value): a key of letters, digits and _ - . ; a value that
@@ -151,6 +162,9 @@ if (-not $Url) { Stop-WithError "-Url is required: where your OneUptime is, such
 if (-not $Key) { Stop-WithError "-Key is required: a telemetry ingestion key of your project." }
 if (-not (Test-UrlValue $Url)) { Stop-WithError "-Url must be an http:// or https:// address, such as https://oneuptime.com." }
 if (-not (Test-KeyValue $Key)) { Stop-WithError "-Key does not look like an ingestion key. Copy it again from OneUptime." }
+if ($HostName -and -not (Test-HostNameValue $HostName)) { Stop-WithError "-HostName must be the name OneUptime has this host under." }
+# The collector reads no longer value in OTEL_RESOURCE_ATTRIBUTES.
+if ([System.Uri]::EscapeDataString($HostName).Length -gt 256) { Stop-WithError "-HostName is longer than the collector takes." }
 if (-not (Test-UrlValue $DownloadUrl)) { Stop-WithError "-DownloadUrl must be an http:// or https:// address." }
 if ($Version -cnotmatch '^[0-9]+(\.[0-9]+)*\z') { Stop-WithError "-Version must be a release number, such as 0.167.0." }
 $Proxy = Get-TrimmedUrl $Proxy
@@ -174,6 +188,7 @@ foreach ($text in $Label) {
 }
 
 $envLines = ""
+$resourceAttributes = ""
 $goMemLimitGiven = $false
 foreach ($text in $EnvVar) {
     $separator = $text.IndexOf("=")
@@ -195,6 +210,11 @@ foreach ($text in $EnvVar) {
     if ($envName -eq "GOMEMLIMIT") {
         $goMemLimitGiven = $true
     }
+    # Written below, with the host's name.
+    if ($envName -eq "OTEL_RESOURCE_ATTRIBUTES") {
+        $resourceAttributes = $envValue.TrimEnd(",")
+        continue
+    }
     $envLines += "    ${envName}: $(ConvertTo-YamlString $envValue)`n"
 }
 if ($MemoryLimit -ne "0" -and -not $goMemLimitGiven) {
@@ -204,11 +224,27 @@ if ($MemoryLimit -ne "0" -and -not $goMemLimitGiven) {
 # Everything given is checked: only now does anything need an administrator.
 Assert-Administrator
 
+# The host this machine is in OneUptime: named on the collector's OpAMP
+# connection and on all it sends (every default config of OneUptime reads
+# OTEL_RESOURCE_ATTRIBUTES), over what the machine calls itself.
+if (-not $HostName -and (Test-Path $ConfigFile)) {
+    $kept = [regex]::Match([System.IO.File]::ReadAllText($ConfigFile), "(?m)^      oneuptime\.host\.identifier: '(.*)'`$")
+    $HostName = $kept.Groups[1].Value.Replace("''", "'")
+}
+if ($HostName) {
+    $labelLines = "      oneuptime.host.identifier: $(ConvertTo-YamlString $HostName)`n" + $labelLines
+    $named = "oneuptime.host.identifier=$([System.Uri]::EscapeDataString($HostName))"
+    $resourceAttributes = (@($resourceAttributes, $named) | Where-Object { $_ }) -join ","
+}
+if ($resourceAttributes) {
+    $envLines += "    OTEL_RESOURCE_ATTRIBUTES: $(ConvertTo-YamlString $resourceAttributes)`n"
+}
+
 # The supervisor is released for amd64; Windows on Arm runs it as x64.
 $Arch = "amd64"
-$hostName = [System.Net.Dns]::GetHostName()
+$machineName = [System.Net.Dns]::GetHostName()
 
-Write-Host "Installing the OneUptime collector (OpenTelemetry Collector $Version) on $hostName..."
+Write-Host "Installing the OneUptime collector (OpenTelemetry Collector $Version) on $machineName..."
 
 $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("oneuptime-collector-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null
@@ -401,8 +437,13 @@ while ((Get-Date) -lt $deadline) {
     }
     if (Test-Path (Join-Path $StateDir "last_recv_remote_config.dat")) {
         Write-Host ""
-        Write-Host "Done. $hostName is connected to OneUptime and runs the config OneUptime sent it."
-        Write-Host "It shows under Hosts now; its metrics and logs follow within a minute."
+        Write-Host "Done. $machineName is connected to OneUptime and runs the config OneUptime sent it."
+        if ($HostName) {
+            Write-Host "It reports into the host $HostName; its metrics and logs follow within a minute."
+        }
+        else {
+            Write-Host "It shows under Hosts now; its metrics and logs follow within a minute."
+        }
         Write-Host "Logs: Event Viewer > Windows Logs > Application, source $ServiceName."
         return
     }

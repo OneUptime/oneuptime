@@ -26,6 +26,7 @@ use super::{
 use crate::wire::{ProtoReader, ProtoWriter, WireCodecError};
 use ou_config::each_once;
 use ou_telemetry::service_resolution::MAX_LABELS_OF_A_RESOURCE;
+use ou_telemetry::HOST_IDENTIFIER_ATTRIBUTE;
 use sha2::{Digest, Sha256};
 
 /// `AgentCapabilities_ReportsHeartbeat`.
@@ -420,7 +421,8 @@ impl DesiredConfig {
 /// What the supervisor reports about where it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentDescriptionSummary {
-    /// `host.name`, which OneUptime files the host under.
+    /// The name OneUptime files the host under: the one its collector was installed for
+    /// (`oneuptime.host.identifier`), else `host.name`, which is what the machine calls itself.
     pub host_name: Option<String>,
     /// `os.type`, when it is a system the installers support.
     pub os_type: Option<HostCollectorOsType>,
@@ -485,7 +487,8 @@ pub fn describe_agent(message: &AgentToServer) -> Option<AgentDescriptionSummary
     let description = message.agent_description.as_ref()?;
     let ni = &description.non_identifying;
     Some(AgentDescriptionSummary {
-        host_name: read_attribute(ni, "host.name"),
+        host_name: read_attribute(ni, HOST_IDENTIFIER_ATTRIBUTE)
+            .or_else(|| read_attribute(ni, "host.name")),
         os_type: read_attribute(ni, "os.type")
             .as_deref()
             .and_then(HostCollectorOsType::from_reported),
@@ -988,6 +991,40 @@ mod tests {
             })
         );
         assert_eq!(describe_agent(&AgentToServer::default()), None);
+    }
+
+    #[test]
+    fn a_collector_is_of_the_host_it_was_installed_for() {
+        let host_name_of = |attributes: &[(&str, &str)]| {
+            let non_identifying = attributes
+                .iter()
+                .map(|(key, value)| AgentAttribute {
+                    key: (*key).to_string(),
+                    string_value: Some((*value).to_string()),
+                })
+                .collect();
+            let message = AgentToServer {
+                agent_description: Some(AgentDescription {
+                    identifying: Vec::new(),
+                    non_identifying,
+                }),
+                ..AgentToServer::default()
+            };
+            describe_agent(&message).and_then(|described| described.host_name)
+        };
+        let its_own = ("host.name", "web-prod-01");
+        assert_eq!(
+            host_name_of(&[
+                its_own,
+                (HOST_IDENTIFIER_ATTRIBUTE, "web-prod-01.example.com")
+            ])
+            .as_deref(),
+            Some("web-prod-01.example.com")
+        );
+        assert_eq!(
+            host_name_of(&[(HOST_IDENTIFIER_ATTRIBUTE, "  "), its_own]).as_deref(),
+            Some("web-prod-01")
+        );
     }
 
     #[test]

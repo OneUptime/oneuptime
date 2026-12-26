@@ -147,6 +147,8 @@ export interface HostAddGuideOptions {
   oneuptimeUrl: string;
   apiKey: string;
   option: HostAddOption;
+  // The host whose page shows the guide: the command reports into it.
+  hostIdentifier?: string | undefined;
   labels?: Array<HostCollectorLabel> | undefined;
   /*
    * For a host that already reports through a collector installed by hand:
@@ -175,6 +177,7 @@ export function getHostAddCommand(options: HostAddGuideOptions): string {
     osType: getHostAddOptionOsType(options.option),
     oneuptimeUrl: options.oneuptimeUrl,
     ingestionKey: options.apiKey,
+    hostIdentifier: options.hostIdentifier,
     labels: options.labels,
     replaceExisting: options.replaceExisting,
   });

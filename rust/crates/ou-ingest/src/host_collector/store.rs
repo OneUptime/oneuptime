@@ -1,8 +1,8 @@
 //! The host's side of an OpAMP exchange, in PostgreSQL (Node's `HostCollectorAgent`).
 //!
-//! 1. Which host: the one the supervisor names (`host.name`, canonical, as the collector's
-//!    own telemetry names it, so both land on one host), or the one its instance was seen
-//!    on when it sends only its id. A host seen first this way is created now, so it shows
+//! 1. Which host: the one the supervisor names (the host its collector was installed for, else
+//!    `host.name`, canonical, as the collector's own telemetry names it, so both land on one
+//!    host), or the one its instance was seen on when it sends only its id. A host seen first this way is created now, so it shows
 //!    under Hosts the moment the install command finishes, before its first metrics - without
 //!    a last-seen time or a "connected" status, which say its telemetry arrives.
 //! 2. Which config it should run ([`resolution`](super::resolution)): the one picked for it,

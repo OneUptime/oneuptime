@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 pub struct Pipeline {
     pub service: Arc<OtlpIngestService>,
+    /// The ingestion keys OTLP requests are sent with: none, until the test adds one.
+    pub keys: Arc<InMemoryKeyStore>,
     /// What each project says of its telemetry: nothing, until the test sets it.
     pub projects: Arc<InMemoryPipelineConfigProvider>,
     /// What each project hides in it: nothing, until the test sets it.
@@ -33,11 +35,12 @@ impl Pipeline {
         services: Arc<dyn TelemetryServiceStore>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let log = tempfile::tempdir()?;
+        let keys = Arc::new(InMemoryKeyStore::default());
         let projects = Arc::new(InMemoryPipelineConfigProvider::new());
         let scrub_rules = Arc::new(InMemoryScrubRuleStore::new());
         let service = OtlpIngestService {
             switch: Arc::new(TelemetryIngestionSwitch::new(false)),
-            key_lookup: Arc::new(InMemoryKeyStore::default()),
+            key_lookup: Arc::clone(&keys) as _,
             rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
             shedder: Arc::new(InMemoryQueueShedder::new()),
             budget_gate: Arc::new(InMemoryBudgetGate::new()),
@@ -56,6 +59,7 @@ impl Pipeline {
         };
         Ok(Self {
             service: Arc::new(service),
+            keys,
             projects,
             scrub_rules,
             _log: log,

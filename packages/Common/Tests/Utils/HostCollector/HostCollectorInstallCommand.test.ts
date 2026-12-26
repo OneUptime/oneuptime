@@ -128,6 +128,59 @@ describe("the command for Linux and macOS", () => {
     ]);
   });
 
+  test("the host it is for follows the key, as the shell hands it to the installer", () => {
+    for (const hostIdentifier of [
+      "web-prod-01.example.com",
+      "10.0.0.7",
+      "2001:db8::7",
+      "müller's pc; echo $HOME",
+    ]) {
+      const command: string = getHostCollectorShellInstallCommand({
+        oneuptimeUrl: URL,
+        ingestionKey: KEY,
+        hostIdentifier: hostIdentifier,
+        labels: [{ key: "env", value: "production" }],
+      });
+
+      expect(shellArguments(command)).toEqual([
+        "sh",
+        "-s",
+        "--",
+        "--url",
+        URL,
+        "--key",
+        KEY,
+        "--host-name",
+        hostIdentifier,
+        "--label",
+        "env=production",
+      ]);
+    }
+  });
+
+  test("without a name the installer takes, the command is the one for a new host", () => {
+    for (const hostIdentifier of [
+      undefined,
+      "",
+      "  ",
+      "web\n01",
+      "web\u007F",
+    ]) {
+      expect(
+        getHostCollectorShellInstallCommand({
+          oneuptimeUrl: URL,
+          ingestionKey: KEY,
+          hostIdentifier: hostIdentifier,
+        }),
+      ).toBe(
+        getHostCollectorShellInstallCommand({
+          oneuptimeUrl: URL,
+          ingestionKey: KEY,
+        }),
+      );
+    }
+  });
+
   test("labels and --replace-existing follow the key, in the order given", () => {
     const command: string = getHostCollectorShellInstallCommand({
       oneuptimeUrl: URL,
@@ -291,6 +344,19 @@ describe("the command for Windows", () => {
       }),
     ).toMatch(
       / -Url '[^']+' -Key '[^']+' -Label 'env=production','team=payments' -ReplaceExisting$/,
+    );
+  });
+
+  test("the host it is for follows the key, its quotes doubled, also those PowerShell reads as one", () => {
+    expect(
+      getHostCollectorPowerShellInstallCommand({
+        oneuptimeUrl: URL,
+        ingestionKey: KEY,
+        hostIdentifier: "Joe's \u2018main\u2019 PC",
+        replaceExisting: true,
+      }),
+    ).toMatch(
+      / -Url '[^']+' -Key '[^']+' -HostName 'Joe''s \u2018\u2018main\u2019\u2019 PC' -ReplaceExisting$/,
     );
   });
 

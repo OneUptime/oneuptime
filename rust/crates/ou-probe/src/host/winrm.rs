@@ -451,15 +451,16 @@ pub fn build_winrm_host_snapshot(
     let comp_row = data.computer_rows.first();
     let cpu_row = data.cpu_rows.first();
 
-    let hostname = os_row
-        .and_then(|r| r.get("CSName"))
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            comp_row
-                .and_then(|r| r.get("Name"))
-                .filter(|s| !s.is_empty())
-        })
-        .cloned();
+    // The whole host name, which a collector on the server sends as `host.name`. `CSName` and
+    // `Name` are its NetBIOS name: the first 15 characters.
+    let named = |row: Option<&WmiRow>, column: &str| {
+        row.and_then(|r| r.get(column))
+            .filter(|s| !s.is_empty())
+            .cloned()
+    };
+    let hostname = named(comp_row, "DNSHostName")
+        .or_else(|| named(os_row, "CSName"))
+        .or_else(|| named(comp_row, "Name"));
     let os_description = os_row
         .and_then(|r| r.get("Caption"))
         .filter(|s| !s.is_empty())
@@ -1122,7 +1123,7 @@ where
         .query_wql("SELECT Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory, LastBootUpTime, LocalDateTime, NumberOfProcesses, OSArchitecture, CSName FROM Win32_OperatingSystem")
         .await?;
     let computer_rows = session
-        .query_optional_wql("SELECT Name, Domain, NumberOfLogicalProcessors, TotalPhysicalMemory FROM Win32_ComputerSystem")
+        .query_optional_wql("SELECT Name, DNSHostName, Domain, NumberOfLogicalProcessors, TotalPhysicalMemory FROM Win32_ComputerSystem")
         .await?;
     let cpu_rows = session
         .query_optional_wql("SELECT Name, PercentProcessorTime, PercentUserTime, PercentPrivilegedTime, PercentIdleTime, PercentInterruptTime FROM Win32_PerfFormattedData_PerfOS_Processor WHERE Name='_Total'")
@@ -1260,7 +1261,9 @@ where
         .query_wql("SELECT Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, OSArchitecture, CSName FROM Win32_OperatingSystem")
         .await?;
     let computer_rows = session
-        .query_optional_wql("SELECT Name, NumberOfLogicalProcessors FROM Win32_ComputerSystem")
+        .query_optional_wql(
+            "SELECT Name, DNSHostName, NumberOfLogicalProcessors FROM Win32_ComputerSystem",
+        )
         .await?;
     let logical_disk_rows = session
         .query_optional_wql(

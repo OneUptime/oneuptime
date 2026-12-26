@@ -215,6 +215,7 @@ Restart-Service oneuptime-collector
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | نشانی OneUptime. |
 | `--key KEY` | `-Key KEY` | یک کلید دریافت تله‌متری از پروژه شما. |
+| `--host-name NAME` | `-HostName NAME` | این دستگاه کدام میزبان در OneUptime است، با **نام میزبان (host.name)** همان میزبان، هر نامی که دستگاه روی خودش گذاشته باشد. دستور صفحه **کالکتور** خود میزبان این گزینه را دارد. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | به میزبان برچسب می‌زند. برای برچسب‌های بیشتر آن را تکرار کنید؛ روی Windows آن‌ها را با ویرگول فهرست کنید. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | برای پیکربندی‌هایی که `${env:NAME}` را می‌خوانند، یک متغیر محیطی به کالکتور می‌دهد. |
 | `--version VERSION` | `-Version VERSION` | انتشار کالکتوری که نصب می‌شود، به‌طور پیش‌فرض 0.167.0. |

@@ -190,6 +190,14 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
   const [testResult, setTestResult] = useState<HostConnectionTest | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>("");
+  /*
+   * The host that is called what this machine calls itself: the same
+   * machine, or another one of the same name. Only the person knows which.
+   */
+  const [namesake, setNamesake] = useState<{
+    host: Host;
+    canUseAddress: boolean;
+  } | null>(null);
 
   const pollTimerRef: React.MutableRefObject<ReturnType<
     typeof setTimeout
@@ -324,6 +332,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     overrideFingerprint?: string | undefined,
   ): Promise<void> => {
     setFormError("");
+    setNamesake(null);
     const trimmedAddress: string = address.trim();
 
     if (!trimmedAddress) {
@@ -439,14 +448,24 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     }
   };
 
-  const handleSaveHost: () => Promise<void> = async (): Promise<void> => {
+  const handleSaveHost: (options?: {
+    isFiledUnderAddress: boolean;
+  }) => Promise<void> = async (options?: {
+    isFiledUnderAddress: boolean;
+  }): Promise<void> => {
     setFormError("");
+    setNamesake(null);
     const trimmedAddress: string = address.trim();
-    const displayName: string = (
-      name.trim() ||
-      testResult?.summary?.hostname ||
+    // What a collector on the machine would call it too.
+    const machineName: string = options?.isFiledUnderAddress
+      ? ""
+      : (testResult?.summary?.hostname || "").trim();
+    const typedName: string = name.trim();
+    const hostIdentifier: string = (
+      machineName ||
+      (options?.isFiledUnderAddress ? "" : typedName) ||
       trimmedAddress
-    ).trim();
+    ).toLowerCase();
 
     if (!trimmedAddress) {
       setFormError("Host address is required.");
@@ -470,14 +489,28 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     setIsSaving(true);
 
     try {
+      const namesakes: ListResult<Host> = await ModelAPI.getList<Host>({
+        modelType: Host,
+        query: { projectId: projectId, hostIdentifier: hostIdentifier },
+        select: { _id: true, name: true },
+        limit: 1,
+        skip: 0,
+        sort: {},
+      });
+
+      if (namesakes.data[0]) {
+        setNamesake({
+          host: namesakes.data[0],
+          canUseAddress: hostIdentifier !== trimmedAddress.toLowerCase(),
+        });
+        setIsSaving(false);
+        return;
+      }
+
       const host: Host = new Host();
       host.projectId = projectId;
-      host.name = displayName;
-      host.hostIdentifier = (
-        testResult?.summary?.hostname ||
-        name.trim() ||
-        trimmedAddress
-      ).toLowerCase();
+      host.name = typedName || machineName || trimmedAddress;
+      host.hostIdentifier = hostIdentifier;
       host.collectionMethod = HostCollectionMethod.Probe;
       host.collectionProtocol = protocol;
       host.collectionAddress = trimmedAddress;
@@ -641,6 +674,9 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             value={address}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               setAddress(e.target.value);
+              // What the last test read is another machine's.
+              setTestResult(null);
+              setNamesake(null);
             }}
             placeholder={translator.translateText(
               "10.0.1.25 or web-01.internal",
@@ -1002,6 +1038,57 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             )}
           </div>
         )}
+
+      {namesake?.host.id && (
+        <div
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4"
+          data-testid="agentless-namesake"
+        >
+          <p className="text-sm text-gray-900">
+            <TranslatedSentence
+              template="OneUptime has the host {{host}} already. If it is this machine, switch it to a probe on its Settings page instead of adding it again."
+              slots={{
+                host: (
+                  <AppLink
+                    to={RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.HOST_VIEW_SETTINGS] as Route,
+                      { modelId: namesake.host.id },
+                    )}
+                    className="font-medium text-indigo-600 hover:underline"
+                  >
+                    {namesake.host.name || ""}
+                  </AppLink>
+                ),
+              }}
+            />
+          </p>
+          {namesake.canUseAddress && (
+            <>
+              <p className="mt-2 text-sm text-gray-700">
+                {translator.translateText(
+                  "If another machine has the same name, add this one under its address.",
+                )}
+              </p>
+              <div className="mt-3">
+                <Button
+                  title={translator.translateTemplate("Add as {{address}}", {
+                    address: address.trim(),
+                  })}
+                  isTitleTranslated={true}
+                  buttonStyle={ButtonStyleType.NORMAL}
+                  buttonSize={ButtonSize.Small}
+                  isLoading={isSaving}
+                  onClick={() => {
+                    handleSaveHost({ isFiledUnderAddress: true }).catch(
+                      () => {},
+                    );
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-gray-200 pt-4">

@@ -215,6 +215,7 @@ Kør kommandoen igen for at ændre nogen af disse eller for at skifte til en nye
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Hvor OneUptime er. |
 | `--key KEY` | `-Key KEY` | En telemetri-indtagelsesnøgle fra dit projekt. |
+| `--host-name NAME` | `-HostName NAME` | Hvilken vært i OneUptime maskinen er, angivet med den værts **Værtsnavn (host.name)**, uanset hvad maskinen kalder sig selv. Kommandoen på en værts egen side **Collector** har den med. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Sætter en etiket på værten. Gentag den for flere etiketter; på Windows angives de med kommaer. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Giver collectoren en miljøvariabel til konfigurationer, der læser `${env:NAME}`. |
 | `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.167.0. |

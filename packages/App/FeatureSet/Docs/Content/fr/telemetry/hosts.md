@@ -215,6 +215,7 @@ Relancez la commande pour changer l'une de ces options, ou pour passer à une ve
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Où se trouve OneUptime. |
 | `--key KEY` | `-Key KEY` | Une clé d'ingestion de télémétrie de votre projet. |
+| `--host-name NAME` | `-HostName NAME` | L'hôte que la machine est dans OneUptime, désigné par son **Nom d'hôte (host.name)**, quel que soit le nom que la machine se donne. La commande de la page **Collecteur** d'un hôte la contient. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Étiquette l'hôte. Répétez-la pour d'autres étiquettes ; sous Windows, listez-les séparées par des virgules. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Donne au collecteur une variable d'environnement, pour les configurations qui lisent `${env:NAME}`. |
 | `--version VERSION` | `-Version VERSION` | La version du collecteur à installer, 0.167.0 par défaut. |

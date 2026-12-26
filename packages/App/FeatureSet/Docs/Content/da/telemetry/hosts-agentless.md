@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Åbn en værts side **Indstillinger**:
 
-- På en agentløs vært skal du klikke på **Skift til Collector** for at installere [OpenTelemetry Collector](/docs/telemetry/hosts) til logs, Windows-hændelseslogs eller løbende profilering. Så snart collectoren rapporterer, deduplicerer OneUptime automatisk metrikker under den samme værtspost.
+- På en agentløs vært skal du klikke på **Skift til Collector** og derefter køre kommandoen fra værtens side **Collector** på maskinen. Den installerer [OpenTelemetry Collector](/docs/telemetry/hosts) til logs, Windows-hændelseslogs eller løbende profilering og siger, hvilken vært maskinen er (`--host-name`): Værten beholder sin historik, sine monitorer, etiketter og ejere, uanset hvad maskinen kalder sig selv.
 - På en vært med collector skal du klikke på **Skift til agentløs (sonde)**, vælge protokol, sonde og legitimationsprofil og stoppe collectoren, når den første indsamling fra sonden lykkes.
 
 ## Reference
@@ -189,6 +189,10 @@ Bekræft, at din brugerdefinerede sonde kan nå målværten på TCP `22` (SSH), 
 
 :::details Sonden hentede ikke forbindelsestesten
 Kontrollér, at den valgte brugerdefinerede sonde er forbundet og opdateret til en OneUptime-udgivelse, der understøtter agentløs værtsindsamling. En test udløber efter 90 sekunder, hvis ingen sonde tager den.
+:::
+
+:::details En vært står to gange på listen, efter at den blev skiftet til collectoren
+Collectoren blev installeret med en kommando, der ikke siger, hvilken vært maskinen er, for eksempel den under **Tilføj vært**, og maskinen kalder sig selv noget andet, end værten hedder i OneUptime: for eksempel `web-prod-01` og ikke `web-prod-01.example.com`. Kør kommandoen fra den første værts side **Collector** på maskinen, og slet derefter den anden vært. For en collector, du selv har sat op, angiver du i stedet `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` i dens miljø, hvor `NAME` er **Værtsnavn (host.name)** på den første værts side **Indstillinger**.
 :::
 
 ## Næste trin

@@ -155,7 +155,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Open de pagina **Instellingen** van een host:
 
-- Klik op een host zonder agent op **Overschakelen naar Collector** om de [OpenTelemetry Collector](/docs/telemetry/hosts) te installeren voor logs, Windows Event Logs of continue profilering. Zodra de collector gegevens meldt, ontdubbelt OneUptime automatisch de metrics onder hetzelfde hostrecord.
+- Klik op een host zonder agent op **Overschakelen naar Collector** en voer daarna op de machine de opdracht uit van de pagina **Collector** van de host. Die installeert de [OpenTelemetry Collector](/docs/telemetry/hosts) voor logs, Windows Event Logs of continue profilering en zegt welke host de machine is (`--host-name`): de host houdt zijn geschiedenis, monitors, labels en eigenaren, hoe de machine zichzelf ook noemt.
 - Klik op een host met collector op **Overschakelen naar Zonder agent (Sonde)**, kies een protocol, sonde en inloggegevensprofiel, en stop de collector zodra de eerste poll van de sonde slaagt.
 
 ## Referentie
@@ -189,6 +189,10 @@ Controleer of je aangepaste sonde de doelhost kan bereiken op TCP `22` (SSH), TC
 
 :::details De sonde heeft de verbindingstest niet opgepakt
 Controleer of de gekozen aangepaste sonde verbonden is en is bijgewerkt naar een OneUptime-release die hostverzameling zonder agent ondersteunt. Een test verloopt na 90 seconden als geen enkele sonde hem oppakt.
+:::
+
+:::details Een host staat twee keer in de lijst nadat hij is overgeschakeld naar de collector
+De collector is geïnstalleerd met een opdracht die niet zegt welke host de machine is, zoals die onder **Host toevoegen**, en de machine noemt zichzelf anders dan de host in OneUptime heet: bijvoorbeeld `web-prod-01` en niet `web-prod-01.example.com`. Voer op de machine de opdracht uit van de pagina **Collector** van de eerste host en verwijder daarna de tweede host. Voor een collector die je zelf hebt ingericht, stel je in plaats daarvan `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` in zijn omgeving in, waarbij `NAME` de **Hostnaam (host.name)** op de pagina **Instellingen** van de eerste host is.
 :::
 
 ## Volgende stappen

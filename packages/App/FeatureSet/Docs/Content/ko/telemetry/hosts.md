@@ -215,6 +215,7 @@ Linux에서 컬렉터는 권한 없는 사용자 `oneuptime-collector`로 실행
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | OneUptime의 위치. |
 | `--key KEY` | `-Key KEY` | 프로젝트의 텔레메트리 수집 키. |
+| `--host-name NAME` | `-HostName NAME` | 이 머신이 OneUptime의 어느 호스트인지 그 호스트의 **호스트 이름 (host.name)** 으로 지정합니다. 머신이 스스로 쓰는 이름과는 상관없습니다. 호스트의 **컬렉터** 페이지에 있는 명령에는 이 옵션이 들어 있습니다. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | 호스트에 레이블을 지정합니다. 레이블이 더 있으면 반복하고, Windows에서는 쉼표로 나열합니다. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | `${env:NAME}`을 읽는 구성을 위해 컬렉터에 환경 변수를 줍니다. |
 | `--version VERSION` | `-Version VERSION` | 설치할 컬렉터 릴리스이며, 기본값은 0.167.0입니다. |
