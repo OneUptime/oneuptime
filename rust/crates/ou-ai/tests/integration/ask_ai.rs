@@ -8,6 +8,7 @@ mod code_changes;
 mod docs_questions;
 mod mcp_changes;
 mod pull_requests;
+mod tools_sent;
 mod workflow_changes;
 
 use std::collections::VecDeque;
@@ -1105,13 +1106,20 @@ async fn no_question_offers_a_tool_that_openai_refuses() -> TestResult {
     .bind(f.project)
     .execute(&f.pool)
     .await?;
-    for mode in ["AskForApproval", "AutoRun", "ReadOnly"] {
-        let question = json!({ "content": "Which incidents are open?", "permissionMode": mode });
+    // Every tool of each mode, then some of them with the one that names the others.
+    let every_tool = "Give me a complete overview of the project";
+    for (mode, content) in [
+        ("AskForApproval", every_tool),
+        ("AutoRun", every_tool),
+        ("ReadOnly", every_tool),
+        ("AskForApproval", "Which incidents are open?"),
+    ] {
+        let question = json!({ "content": content, "permissionMode": mode });
         let asked = f.ask(question).await?;
         assert_eq!(f.finished(asked.run).await?, "Completed", "{mode}");
     }
     let calls = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 4);
     for tool in calls.iter().flat_map(|call| call.tools.iter().flatten()) {
         let refused = lists_without_items(&tool.input_schema);
         assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
