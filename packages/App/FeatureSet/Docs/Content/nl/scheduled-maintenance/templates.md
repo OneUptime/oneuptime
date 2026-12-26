@@ -115,7 +115,7 @@ Een sjabloon dat is gemaakt voordat sjablonen een tijdzone hadden, toont **UTC**
 
 Zet **Eerste gebeurtenis gepland op** zo ver vóór het begin als je wilt dat je klanten van het werk horen. Alle drie de tijden moeten in de toekomst liggen wanneer je het sjabloon maakt, de gebeurtenis moet worden gemaakt voordat ze begint en eindigt, en ze moet beginnen voordat ze eindigt; het formulier zegt welke regel een tijd overtreedt.
 
-Een taak controleert de terugkerende sjablonen elke minuut. Wanneer de volgende tijd van een sjabloon aanbreekt, maakt ze de gebeurtenis en schuift ze die tijd op naar de volgende gebeurtenis van de planning. De sjabloonlijst toont die tijd in haar kolom **Terugkerende gebeurtenis**, en **Nee** voor een sjabloon dat niet terugkeert. Een gebeurtenis die door de planning is gemaakt, is als elke andere: haar regels draaien, haar eigenaren worden toegevoegd en haar abonnees horen dat ze gepland is.
+Een taak controleert de terugkerende sjablonen elke minuut. Wanneer de volgende tijd van een sjabloon aanbreekt, maakt ze de gebeurtenis en schuift ze die tijd op naar de volgende gebeurtenis van de planning. Heeft de server een tijd stilgelegen, dan maakt de taak elke gemiste gebeurtenis die nog niet voorbij is. De sjabloonlijst toont die tijd in haar kolom **Terugkerende gebeurtenis**, en **Nee** voor een sjabloon dat niet terugkeert. Een gebeurtenis die door de planning is gemaakt, is als elke andere: haar regels draaien, haar eigenaren worden toegevoegd en haar abonnees horen dat ze gepland is.
 
 ## Een sjabloon wijzigen of stoppen
 
@@ -135,6 +135,8 @@ Alle drie de eerste tijden moeten bij het maken na het huidige moment liggen. Sc
 
 :::details Een terugkerend sjabloon heeft geen gebeurtenis gemaakt
 Controleer of **Terugkerende gebeurtenis** nog aanstaat, en kijk naar de tijd in de kolom **Terugkerende gebeurtenis** van de lijst: de gebeurtenis wordt dan gemaakt, niet op haar begin. De taak draait elke minuut, dus wacht een minuut.
+
+Zeggen de lijst en de pagina van het sjabloon dat er een gebeurtenis had moeten worden aangemaakt maar dat dat nog niet is gebeurd, dan kon OneUptime haar niet maken. OneUptime probeert het elke minuut opnieuw tot de gebeurtenis is gemaakt of haar eindtijd voorbij is, en gaat dan verder met de volgende. Op een zelf gehoste OneUptime zegt het log van de server waarom.
 :::
 
 :::details Gebeurtenissen uit een terugkerend sjabloon zijn na het verzetten van de klok een uur te vroeg of te laat

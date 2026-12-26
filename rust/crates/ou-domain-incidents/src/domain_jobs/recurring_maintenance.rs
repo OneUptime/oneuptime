@@ -1,6 +1,11 @@
 //! Recurring scheduled maintenance event generation from templates.
 
 use super::*;
+use crate::maintenance_schedule::MaintenanceEventTimes;
+use ou_db_pg::hooks::create_limit::CreateLimit;
+use ou_db_pg::{DbError, PostgresErrorTranslator};
+use sqlx::postgres::PgRow;
+use sqlx::PgConnection;
 
 // ============================================================================
 // 5. ScheduledMaintenance:ScheduleRecurringEvents (`#14420` Finding 1)
@@ -125,28 +130,73 @@ const TEMPLATE_RELATIONS: [(&str, &str, &str, &str); 19] = [
     ),
 ];
 
-/// Creates due recurring `ScheduledMaintenance` events from `ScheduledMaintenanceTemplate`
-/// using DST-safe calendar recurrence, copying all template relations & owners and creating the
-/// event through `deps.service.create_with` so hooks, rules, timelines, and reminders run.
+const TEMPLATE: &str = "ScheduledMaintenanceTemplate";
+
+/// What a create is refused with whose template moved on before it was written.
+const NOT_DUE_ANY_MORE: &str = "The template does not wait for this event any more: it is created already, or the template was changed.";
+
+/// Moves a template on to its next event in the transaction that writes the event it waits for.
+/// Both are written or neither is, whatever ends the create, and of two servers one creates the
+/// event.
+#[derive(Debug)]
+struct MoveOn {
+    template_id: Uuid,
+    /// The time the template holds while it waits for the event.
+    due_at: DateTime<Utc>,
+    next_event_at: Option<DateTime<Utc>>,
+    lock_key: String,
+}
+
+impl MoveOn {
+    /// Answers whether the template waited for the event still.
+    async fn write(&self, connection: &mut PgConnection) -> Result<bool, DbError> {
+        let written = sqlx::query(
+            r#"UPDATE "ScheduledMaintenanceTemplate"
+               SET "scheduleNextEventAt" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "scheduleNextEventAt" = $2
+                 AND "isRecurringEvent" IS TRUE
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.template_id)
+        .bind(self.due_at)
+        .bind(self.next_event_at)
+        .execute(connection)
+        .await
+        .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, Some(TEMPLATE)))?;
+        Ok(written.rows_affected() > 0)
+    }
+}
+
+#[async_trait]
+impl CreateLimit for MoveOn {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        if self.write(connection).await? {
+            return Ok(());
+        }
+        Err(DbError::BadData(NOT_DUE_ANY_MORE.to_string()))
+    }
+}
+
+/// Creates the `ScheduledMaintenance` events that recurring templates are due for, through
+/// `deps.service.create_with` so that hooks, rules, timelines and reminders run. A template whose
+/// event cannot be created stays due, so the next run tries again, for as long as the event's
+/// work is not over.
 pub async fn schedule_recurring_maintenance_events(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
     let now = Utc::now();
-    let maint_table = find_table("ScheduledMaintenance")
-        .ok_or_else(|| HandlerError::Failed("ScheduledMaintenance table missing".to_string()))?;
-
     let mut after_id: Option<Uuid> = None;
-    let mut created_count = 0u64;
+    let mut created = 0u64;
 
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let rows = sqlx::query(
+    while !deadline.has_passed() {
+        let templates = sqlx::query(
             r#"SELECT "_id", "projectId", "title", "description", "changeMonitorStatusToId",
                       "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
                       "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
@@ -171,241 +221,223 @@ pub async fn schedule_recurring_maintenance_events(
         .await
         .map_err(failed)?;
 
-        if rows.is_empty() {
-            break;
-        }
-
-        for row in &rows {
-            let tpl_id: Uuid = row.try_get("_id").map_err(failed)?;
-            after_id = Some(tpl_id);
+        for row in &templates {
             if deadline.has_passed() {
                 break;
             }
+            let template_id: Uuid = row.try_get("_id").map_err(failed)?;
             let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-
-            let res: Result<bool, String> = async {
-                let first_scheduled: Option<DateTime<Utc>> =
-                    row.try_get("firstEventScheduledAt").ok().flatten();
-                let first_starts: Option<DateTime<Utc>> =
-                    row.try_get("firstEventStartsAt").ok().flatten();
-                let first_ends: Option<DateTime<Utc>> =
-                    row.try_get("firstEventEndsAt").ok().flatten();
-                let due_at: Option<DateTime<Utc>> =
-                    row.try_get("scheduleNextEventAt").ok().flatten();
-                let recurring_val: Option<Value> = row.try_get("recurringInterval").ok().flatten();
-                let timezone: Option<String> = row.try_get("timezone").ok().flatten();
-
-                let (Some(first_scheduled), Some(first_starts), Some(first_ends), Some(due_at)) =
-                    (first_scheduled, first_starts, first_ends, due_at)
-                else {
-                    return Ok(false);
-                };
-
-                let Some(schedule) = MaintenanceTemplateSchedule::from_fields(
-                    first_scheduled,
-                    first_starts,
-                    first_ends,
-                    recurring_val.as_ref(),
-                    timezone.as_deref(),
-                ) else {
-                    return Ok(false);
-                };
-
-                let due = schedule.due_event(due_at, now);
-
-                // Persist next schedule time BEFORE creating the event so a transient failure
-                // or slow hook cannot cause duplicate events on overlapping ticks.
-                let next = [("scheduleNextEventAt", json!(due.next_event_at))];
-                deps.service
-                    .write_columns("ScheduledMaintenanceTemplate", tpl_id, next)
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                let Some(event_times) = due.event else {
-                    return Ok(false);
-                };
-
-                let title: String = row
-                    .try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Scheduled Maintenance".to_string());
-                let description: Option<String> = row.try_get("description").ok().flatten();
-                let change_mon_status: Option<Uuid> =
-                    row.try_get("changeMonitorStatusToId").ok().flatten();
-                let notify_created: bool = row
-                    .try_get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
-                    .unwrap_or(true);
-                let notify_ongoing: bool = row
-                    .try_get("shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing")
-                    .unwrap_or(true);
-                let notify_ended: bool = row
-                    .try_get("shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded")
-                    .unwrap_or(true);
-                let custom_fields: Option<Value> = row.try_get("customFields").ok().flatten();
-                let before_event_notifs: Option<Value> = row
-                    .try_get("sendSubscriberNotificationsOnBeforeTheEvent")
-                    .ok()
-                    .flatten();
-
-                let mut data = Map::new();
-                data.insert("projectId".to_string(), json!(project_id.to_string()));
-                data.insert("title".to_string(), json!(title));
-                if let Some(desc) = description {
-                    data.insert("description".to_string(), json!(desc));
-                }
-                data.insert(
-                    "startsAt".to_string(),
-                    json!(event_times.starts_at.to_rfc3339()),
-                );
-                // An event that ends before it starts is refused, and a template may have been
-                // saved with such hours: its events are over as they start.
-                let ends_at = event_times.ends_at.max(event_times.starts_at);
-                data.insert("endsAt".to_string(), json!(ends_at.to_rfc3339()));
-                if let Some(status_id) = change_mon_status {
-                    // Verify status still exists in project before referencing it.
-                    let exists: bool = sqlx::query_scalar(
-                        r#"SELECT EXISTS(
-                               SELECT 1 FROM "MonitorStatus"
-                               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                           )"#,
-                    )
-                    .bind(status_id)
-                    .bind(project_id)
-                    .fetch_one(&deps.pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    if exists {
-                        data.insert(
-                            "changeMonitorStatusToId".to_string(),
-                            json!(status_id.to_string()),
-                        );
-                    }
-                }
-                data.insert(
-                    "shouldStatusPageSubscribersBeNotifiedOnEventCreated".to_string(),
-                    json!(notify_created),
-                );
-                data.insert(
-                    "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing".to_string(),
-                    json!(notify_ongoing),
-                );
-                data.insert(
-                    "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded".to_string(),
-                    json!(notify_ended),
-                );
-                if let Some(cf) = custom_fields {
-                    data.insert("customFields".to_string(), cf);
-                }
-                if let Some(before_notifs) = before_event_notifs {
-                    data.insert(
-                        "sendSubscriberNotificationsOnBeforeTheEvent".to_string(),
-                        before_notifs,
-                    );
-                }
-
-                // Copy all live project-scoped M2M relations from the template.
-                for (join_tbl, target_col, target_tbl, field_name) in TEMPLATE_RELATIONS {
-                    let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                        r#"SELECT j."{target_col}"
-                           FROM "{join_tbl}" j
-                           JOIN "{target_tbl}" t
-                             ON t."_id" = j."{target_col}"
-                            AND t."projectId" = $2
-                            AND t."deletedAt" IS NULL
-                           WHERE j."scheduledMaintenanceTemplateId" = $1"#
-                    )))
-                    .bind(tpl_id)
-                    .bind(project_id)
-                    .fetch_all(&deps.pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    if !ids.is_empty() {
-                        let stubs: Vec<Value> = ids
-                            .into_iter()
-                            .map(|id| json!({ "_id": id.to_string() }))
-                            .collect();
-                        data.insert(field_name.to_string(), Value::Array(stubs));
-                    }
-                }
-
-                // Copy template owners via `miscDataProps` (`ownerUsers` / `ownerTeams`).
-                let owner_users: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "userId"
-                       FROM "ScheduledMaintenanceTemplateOwnerUser"
-                       WHERE "scheduledMaintenanceTemplateId" = $1
-                         AND "projectId" = $2
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(tpl_id)
-                .bind(project_id)
-                .fetch_all(&deps.pool)
+            after_id = Some(template_id);
+            let template = DueTemplate {
+                row,
+                template_id,
+                project_id,
+            };
+            if let Err(error) = template
+                .create_events(deps, now, deadline, &mut created)
                 .await
-                .map_err(|e| e.to_string())?;
-                let owner_teams: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "teamId"
-                       FROM "ScheduledMaintenanceTemplateOwnerTeam"
-                       WHERE "scheduledMaintenanceTemplateId" = $1
-                         AND "projectId" = $2
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(tpl_id)
-                .bind(project_id)
-                .fetch_all(&deps.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-
-                let mut create_by = CreateBy::new(data, root());
-                if !owner_users.is_empty() {
-                    create_by.misc_data_props.insert(
-                        "ownerUsers".to_string(),
-                        Value::Array(
-                            owner_users
-                                .into_iter()
-                                .map(|u| json!(u.to_string()))
-                                .collect(),
-                        ),
-                    );
-                }
-                if !owner_teams.is_empty() {
-                    create_by.misc_data_props.insert(
-                        "ownerTeams".to_string(),
-                        Value::Array(
-                            owner_teams
-                                .into_iter()
-                                .map(|t| json!(t.to_string()))
-                                .collect(),
-                        ),
-                    );
-                }
-
-                deps.service
-                    .create_with(maint_table, create_by)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok(true)
-            }
-            .await;
-
-            match res {
-                Ok(true) => created_count = created_count.saturating_add(1),
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::error!(
-                        template_id = %tpl_id,
-                        project_id = %project_id,
-                        error = %err,
-                        "ScheduleRecurringEvents failed for template; continuing"
-                    );
-                }
+            {
+                tracing::error!(
+                    %template_id,
+                    %project_id,
+                    %error,
+                    "The event that a recurring maintenance template is due for could not be created; the next run tries again"
+                );
             }
         }
 
-        if i64::try_from(rows.len()).unwrap_or(0) < PAGE_SIZE {
+        if i64::try_from(templates.len()).unwrap_or(0) < PAGE_SIZE {
             break;
         }
     }
 
-    Ok(created_count)
+    Ok(created)
+}
+
+/// A recurring template whose next time has come.
+struct DueTemplate<'a> {
+    row: &'a PgRow,
+    template_id: Uuid,
+    project_id: Uuid,
+}
+
+impl DueTemplate<'_> {
+    /// Creates the events the template is due for at `now` and whose work is not over, the first
+    /// first, and counts them in `created`.
+    async fn create_events(
+        &self,
+        deps: &ExecutorDeps,
+        now: DateTime<Utc>,
+        deadline: &JobDeadline,
+        created: &mut u64,
+    ) -> Result<(), String> {
+        let events = find_table("ScheduledMaintenance").ok_or("no table for events")?;
+        let schedule = self
+            .schedule()
+            .ok_or("the times or the interval of its schedule cannot be read")?;
+        let mut waits_for: Option<DateTime<Utc>> = self
+            .row
+            .try_get("scheduleNextEventAt")
+            .map_err(|error| error.to_string())?;
+
+        while let Some(due_at) = waits_for.filter(|at| *at <= now) {
+            if deadline.has_passed() {
+                break;
+            }
+            let due = schedule.due_event(due_at, now);
+            let move_on = MoveOn {
+                template_id: self.template_id,
+                due_at,
+                next_event_at: due.next_event_at,
+                lock_key: format!("maintenance-template:{}", self.template_id),
+            };
+            if let Some(times) = due.event {
+                let mut event = self.event_at(deps, &times).await?;
+                event.limits.push(Arc::new(move_on));
+                match deps.service.create_with(events, event).await {
+                    Ok(_) => *created = created.saturating_add(1),
+                    // Another server is at it, or somebody changed the template: no failure.
+                    Err(DbError::BadData(why)) if why == NOT_DUE_ANY_MORE => return Ok(()),
+                    Err(error) => return Err(error.to_string()),
+                }
+            } else {
+                let mut connection = deps.pool.acquire().await.map_err(|e| e.to_string())?;
+                let has_moved = move_on.write(&mut connection).await;
+                if !has_moved.map_err(|error| error.to_string())? {
+                    return Ok(());
+                }
+            }
+            deps.service
+                .announce_update(TEMPLATE, &[self.template_id], &["scheduleNextEventAt"])
+                .await;
+            waits_for = due.next_event_at;
+        }
+        Ok(())
+    }
+
+    fn schedule(&self) -> Option<MaintenanceTemplateSchedule> {
+        let time = |column: &str| self.column::<DateTime<Utc>>(column);
+        MaintenanceTemplateSchedule::from_fields(
+            time("firstEventScheduledAt")?,
+            time("firstEventStartsAt")?,
+            time("firstEventEndsAt")?,
+            self.column::<Value>("recurringInterval").as_ref(),
+            self.column::<String>("timezone").as_deref(),
+        )
+    }
+
+    fn column<T>(&self, column: &str) -> Option<T>
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+    {
+        self.row.try_get::<Option<T>, _>(column).ok().flatten()
+    }
+
+    /// The event at `times`, with what the template holds for it that is still there: its
+    /// relations and its owners.
+    async fn event_at(
+        &self,
+        deps: &ExecutorDeps,
+        times: &MaintenanceEventTimes,
+    ) -> Result<CreateBy, String> {
+        let title = self
+            .column::<String>("title")
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Scheduled Maintenance".to_string());
+        // An event that ends before it starts is refused, and a template may have been saved
+        // with such hours: its events are over as they start.
+        let ends_at = times.ends_at.max(times.starts_at);
+        let mut data = Map::from_iter([
+            ("projectId".to_string(), json!(self.project_id)),
+            ("title".to_string(), json!(title)),
+            ("startsAt".to_string(), json!(times.starts_at.to_rfc3339())),
+            ("endsAt".to_string(), json!(ends_at.to_rfc3339())),
+        ]);
+        if let Some(description) = self.column::<String>("description") {
+            data.insert("description".to_string(), json!(description));
+        }
+        for told in [
+            "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
+            "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
+            "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded",
+        ] {
+            let is_told: bool = self.row.try_get(told).unwrap_or(true);
+            data.insert(told.to_string(), json!(is_told));
+        }
+        for settings in [
+            "customFields",
+            "sendSubscriberNotificationsOnBeforeTheEvent",
+        ] {
+            if let Some(settings_of_template) = self.column::<Value>(settings) {
+                data.insert(settings.to_string(), settings_of_template);
+            }
+        }
+        if let Some(status_id) = self.column::<Uuid>("changeMonitorStatusToId") {
+            let is_there: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "MonitorStatus"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                   )"#,
+            )
+            .bind(status_id)
+            .bind(self.project_id)
+            .fetch_one(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if is_there {
+                data.insert("changeMonitorStatusToId".to_string(), json!(status_id));
+            }
+        }
+        for (join_table, column, table, list) in TEMPLATE_RELATIONS {
+            let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT j."{column}"
+                   FROM "{join_table}" j
+                   JOIN "{table}" t
+                     ON t."_id" = j."{column}"
+                    AND t."projectId" = $2
+                    AND t."deletedAt" IS NULL
+                   WHERE j."scheduledMaintenanceTemplateId" = $1"#
+            )))
+            .bind(self.template_id)
+            .bind(self.project_id)
+            .fetch_all(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !ids.is_empty() {
+                let records = ids.into_iter().map(|id| json!({ "_id": id }));
+                data.insert(list.to_string(), records.collect());
+            }
+        }
+
+        let mut event = CreateBy::new(data, root());
+        for (table, column, owners) in [
+            (
+                "ScheduledMaintenanceTemplateOwnerUser",
+                "userId",
+                "ownerUsers",
+            ),
+            (
+                "ScheduledMaintenanceTemplateOwnerTeam",
+                "teamId",
+                "ownerTeams",
+            ),
+        ] {
+            let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "{column}"
+                   FROM "{table}"
+                   WHERE "scheduledMaintenanceTemplateId" = $1
+                     AND "projectId" = $2
+                     AND "deletedAt" IS NULL"#
+            )))
+            .bind(self.template_id)
+            .bind(self.project_id)
+            .fetch_all(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !ids.is_empty() {
+                event.misc_data_props.insert(owners.to_string(), json!(ids));
+            }
+        }
+        Ok(event)
+    }
 }

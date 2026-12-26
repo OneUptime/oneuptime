@@ -1401,6 +1401,52 @@ describe("the template's page", () => {
     );
   });
 
+  // In place of a time that has passed: the event is still to be created (#18591).
+  test("says of an event that should have been created that it has not been yet", async () => {
+    const fields: Array<DetailField> = await detailFields();
+    const nextEvent: DetailField = fieldTitled(
+      fields,
+      "Next event will be automatically scheduled at",
+    );
+    const lateEvent: DetailField = fieldTitled(fields, "Recurring Event");
+    const dueAt: Date = OneUptimeDate.addRemoveMinutes(
+      OneUptimeDate.getCurrentDate(),
+      -60,
+    );
+    const late: ScheduledMaintenanceTemplate = templateWith({
+      isRecurringEvent: true,
+      scheduleNextEventAt: dueAt,
+    });
+    const onTime: ScheduledMaintenanceTemplate = templateWith({
+      isRecurringEvent: true,
+      scheduleNextEventAt: new Date("2030-06-10T09:00:00.000Z"),
+    });
+    const turnedOff: ScheduledMaintenanceTemplate = templateWith({
+      isRecurringEvent: false,
+      scheduleNextEventAt: dueAt,
+    });
+
+    expect(lateEvent.field).toEqual({ scheduleNextEventAt: true });
+    expect([nextEvent.showIf!(late), lateEvent.showIf!(late)]).toEqual([
+      false,
+      true,
+    ]);
+    expect([nextEvent.showIf!(onTime), lateEvent.showIf!(onTime)]).toEqual([
+      true,
+      false,
+    ]);
+    expect([
+      nextEvent.showIf!(turnedOff),
+      lateEvent.showIf!(turnedOff),
+    ]).toEqual([false, false]);
+
+    render(lateEvent.getElement!(late));
+
+    expect(screen.getByTestId("template-event-late").textContent).toBe(
+      `An event should have been created at ${OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(dueAt)} but has not been yet. OneUptime tries again every minute.`,
+    );
+  });
+
   test("shows the time zone its schedule is read in while the template recurs, and only then, saying what it does", async () => {
     const fields: Array<DetailField> = await detailFields();
     const timezone: DetailField & { description?: unknown } = fieldTitled(

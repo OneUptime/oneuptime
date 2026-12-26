@@ -52,7 +52,12 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { MaintenanceSubscriberNotificationsLine } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReachLines";
 import { MaintenanceReachRecord } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReach";
-import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
+import OneUptimeDate from "Common/Types/Date";
+import {
+  LATE_TEMPLATE_EVENT,
+  getTemplateNextEventAt,
+  isTemplateEventLate,
+} from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
 
 const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -205,7 +210,35 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               title: "Next event will be automatically scheduled at",
               fieldType: FieldType.DateTime,
               showIf: (item: ScheduledMaintenanceTemplate): boolean => {
-                return getTemplateNextEventAt(item) !== null;
+                return (
+                  getTemplateNextEventAt(item) !== null &&
+                  !isTemplateEventLate(item)
+                );
+              },
+            },
+            // In its place while an event that is due could not be created.
+            {
+              field: {
+                scheduleNextEventAt: true,
+              },
+              title: "Recurring Event",
+              fieldType: FieldType.Element,
+              showIf: isTemplateEventLate,
+              getElement: (
+                item: ScheduledMaintenanceTemplate,
+              ): ReactElement => {
+                return (
+                  <p
+                    data-testid="template-event-late"
+                    className="text-amber-700"
+                  >
+                    {translator.translateTemplate(LATE_TEMPLATE_EVENT, {
+                      date: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                        getTemplateNextEventAt(item)!,
+                      ),
+                    })}
+                  </p>
+                );
               },
             },
             /*

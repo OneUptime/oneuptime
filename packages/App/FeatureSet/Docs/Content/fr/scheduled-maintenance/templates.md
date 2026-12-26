@@ -115,7 +115,7 @@ Un modèle créé avant que les modèles aient un fuseau horaire affiche **UTC**
 
 Placez **Premier événement planifié à** aussi longtemps avant le début que vous voulez que vos clients soient informés des travaux. Les trois heures doivent être dans le futur quand vous créez le modèle, l'événement doit être créé avant de commencer et de se terminer, et il doit commencer avant de se terminer ; le formulaire indique quelle règle une heure enfreint.
 
-Une tâche vérifie les modèles récurrents chaque minute. Quand arrive la prochaine heure d'un modèle, elle crée l'événement et reporte cette heure au prochain événement de la planification. La liste des modèles affiche cette heure dans sa colonne **Événement récurrent**, et **Non** pour un modèle qui ne se répète pas. Un événement créé par la planification est comme les autres : ses règles s'exécutent, ses propriétaires sont ajoutés et ses abonnés apprennent qu'il est planifié.
+Une tâche vérifie les modèles récurrents chaque minute. Quand arrive la prochaine heure d'un modèle, elle crée l'événement et reporte cette heure au prochain événement de la planification. Si le serveur est resté arrêté un moment, la tâche crée chaque événement manqué qui n'est pas encore terminé. La liste des modèles affiche cette heure dans sa colonne **Événement récurrent**, et **Non** pour un modèle qui ne se répète pas. Un événement créé par la planification est comme les autres : ses règles s'exécutent, ses propriétaires sont ajoutés et ses abonnés apprennent qu'il est planifié.
 
 ## Modifier ou arrêter un modèle
 
@@ -135,6 +135,8 @@ Les trois premières heures doivent être après l'instant présent quand vous c
 
 :::details Un modèle récurrent n'a créé aucun événement
 Vérifiez que **Événement récurrent** est toujours activé, et regardez l'heure dans la colonne **Événement récurrent** de la liste : l'événement est créé à ce moment-là, pas à son début. La tâche s'exécute chaque minute, laissez donc passer une minute.
+
+Si la liste et la page du modèle disent qu'un événement aurait dû être créé mais ne l'est pas encore, OneUptime n'a pas pu le créer. Il réessaie chaque minute jusqu'à ce que l'événement soit créé ou que son heure de fin soit passée, puis passe au suivant. Sur un OneUptime auto-hébergé, le journal du serveur en donne la raison.
 :::
 
 :::details Les événements d'un modèle récurrent ont une heure d'avance ou de retard après le changement d'heure

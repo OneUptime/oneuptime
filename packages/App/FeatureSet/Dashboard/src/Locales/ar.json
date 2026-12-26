@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "ينتقل الحدث إلى هذه الحالة عند انتهاء صيانته. ويمكن إعادة تسميتها، لكن لا يمكن حذفها.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "ينتقل الحدث إلى هذه الحالة عند بدء صيانته، لذا لا يمكن أرشفتها.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "ينتقل الحدث إلى هذه الحالة عند بدء صيانته. ويمكن إعادة تسميتها، لكن لا يمكن حذفها.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "كان ينبغي إنشاء حدث في {{date}}، لكنه لم يُنشأ بعد. يعيد OneUptime المحاولة كل دقيقة.",
   "An event that never reaches this moment gets no number, rather than a zero.": "الحدث الذي لا يبلغ هذه اللحظة أبدًا لا يحصل على رقم، بدلًا من صفر.",
   "An event your project named in a log pipeline: {{name}}.": "حدث سمّاه مشروعك في مسار معالجة السجلات: {{name}}.",
   "An example of what this page shows once it is in use.": "مثال على ما تعرضه هذه الصفحة عند استخدامها.",
