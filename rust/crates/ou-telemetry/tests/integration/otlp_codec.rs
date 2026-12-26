@@ -10,14 +10,14 @@ use ou_telemetry::otlp_codec::{
     flatten_attributes, log_record_to_row, metric_to_rows, normalize_severity_text,
     profile_to_rows, span_kind_to_str, span_to_row, temporality_to_str, AnyValue, CodecError,
     ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope,
-    KeyValue, NumberDataPoint, NumberValue, OtlpExemplar, OtlpLogRecord, OtlpLogsRequest,
-    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
-    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpSpanLink, OtlpTracesRequest,
-    ProfileFunction, ProfileKeyValueAndUnit, ProfileLine, ProfileLink, ProfileLocation,
-    ProfileMapping, ProfileStack, ProfileValueType, ProfilesDictionary, ProtoReader, ProtoWriter,
-    QuantileValue, ResourceLogs, ResourceMetrics, ResourceProfiles, ResourceSpans,
-    RowMaterializeContext, ScalarEntityKeys, ScopeLogs, ScopeMetrics, ScopeProfiles, ScopeSpans,
-    SentAs, SummaryDataPoint, FLAG_NO_RECORDED_VALUE,
+    KeyValue, LogItemV3, NumberDataPoint, NumberValue, OtlpExemplar, OtlpLogRecord,
+    OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile,
+    OtlpProfileSample, OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpSpanLink,
+    OtlpTracesRequest, ProfileFunction, ProfileKeyValueAndUnit, ProfileLine, ProfileLink,
+    ProfileLocation, ProfileMapping, ProfileStack, ProfileValueType, ProfilesDictionary,
+    ProtoReader, ProtoWriter, QuantileValue, ResourceLogs, ResourceMetrics, ResourceProfiles,
+    ResourceSpans, RowMaterializeContext, ScalarEntityKeys, ScopeLogs, ScopeMetrics, ScopeProfiles,
+    ScopeSpans, SentAs, SummaryDataPoint, FLAG_NO_RECORDED_VALUE,
 };
 use ou_telemetry::span_repair::build_session_trace_state_member;
 use serde_json::json;
@@ -3279,4 +3279,92 @@ fn a_severity_past_the_last_one_is_read_from_the_text() {
             "{number} {text}"
         );
     }
+}
+
+/// What a row has nothing for is stored as an empty text or `0`, as the Node server stored it, and
+/// is nothing again once the row is read back (#18918).
+#[test]
+fn what_a_row_has_nothing_for_is_stored_empty() -> TestResult {
+    let ctx = sample_ctx();
+    let log = log_record_to_row(&OtlpLogRecord::default(), None, None, &ctx);
+    let span = OtlpSpan {
+        events: vec![OtlpSpanEvent {
+            name: "exception".to_string(),
+            attributes: vec![KeyValue {
+                key: "exception.message".to_string(),
+                value: AnyValue::String("Out of paper".to_string()),
+            }],
+            ..OtlpSpanEvent::default()
+        }],
+        ..OtlpSpan::default()
+    };
+    let span = span_to_row(&span, None, None, &ctx);
+    let exceptions = extract_exceptions_from_span(&span, None, "key", Utc::now(), 15);
+    let exception = exceptions.first().ok_or("no exception")?;
+    let profile = OtlpProfile {
+        samples: vec![OtlpProfileSample {
+            values: vec![1],
+            ..OtlpProfileSample::default()
+        }],
+        ..OtlpProfile::default()
+    };
+    let (profile, samples, _) =
+        profile_to_rows(&profile, &ProfilesDictionary::default(), None, None, &ctx);
+    let sample = samples.first().ok_or("no sample")?;
+
+    for (table, row, texts, numbers) in [
+        (
+            "LogItemV3",
+            json!(log),
+            &["traceId", "spanId", "body"][..],
+            &["observedTimeUnixNano"][..],
+        ),
+        (
+            "SpanItemV3",
+            json!(span),
+            &[
+                "parentSpanId",
+                "traceState",
+                "llmSystem",
+                "llmOperation",
+                "llmRequestModel",
+                "llmResponseModel",
+                "llmAgentName",
+                "llmToolName",
+                "llmUserId",
+                "llmUserEmail",
+                "llmTeam",
+            ],
+            &[],
+        ),
+        (
+            "ExceptionItemV3",
+            json!(exception),
+            &["exceptionType", "stackTrace", "release", "environment"],
+            &["spanStatusCode"],
+        ),
+        (
+            "ProfileItemV3",
+            json!(profile),
+            &["traceId", "spanId", "periodType", "originalPayloadFormat"],
+            &["period"],
+        ),
+        (
+            "ProfileSampleItemV3",
+            json!(sample),
+            &["traceId", "spanId"],
+            &[],
+        ),
+    ] {
+        for column in texts {
+            assert_eq!(row[*column], "", "{table}.{column}");
+        }
+        for column in numbers {
+            assert_eq!(row[*column], 0, "{table}.{column}");
+        }
+    }
+    let read: LogItemV3 = serde_json::from_value(json!(log))?;
+    assert_eq!(read.trace_id, None);
+    assert_eq!(read.observed_time_unix_nano, None);
+    Ok(())
 }
