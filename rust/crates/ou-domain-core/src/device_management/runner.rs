@@ -23,6 +23,7 @@ use crate::network_controller::summary::{failure_kind_word, ReadStatus};
 use chrono::{DateTime, Duration, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -67,6 +68,9 @@ pub const BATTERIES_NOT_READ_WARNING: &str =
 pub enum FleetOutcome {
     /// The connection is gone or off, or its project may not import devices.
     Skipped,
+    /// The server stops: the devices were not listed to the end, and are listed again a minute
+    /// later.
+    Stopped,
     /// The read ran; what it did.
     Ran(Box<FleetSummary>),
 }
@@ -186,12 +190,13 @@ struct Finished {
 }
 
 impl FleetReader<'_> {
-    /// `run`: reads the connection once. What went wrong is on the connection; an error here is
-    /// a database that cannot even say what the connection is.
+    /// `run`: reads the connection once, in a job that ends at `deadline`. What went wrong is on
+    /// the connection; an error here is a database that cannot even say what the connection is.
     pub async fn run(
         &self,
         connection_id: Uuid,
         now: DateTime<Utc>,
+        deadline: &JobDeadline,
     ) -> Result<FleetOutcome, sqlx::Error> {
         let started = Instant::now();
         let Some(connection) = self.load(connection_id).await? else {
@@ -212,7 +217,20 @@ impl FleetReader<'_> {
             .await?;
             return Ok(FleetOutcome::Skipped);
         }
-        let read = self.read(&connection, now).await;
+        let read = self.read(&connection, now, deadline).await;
+        let is_listed = matches!(&read, Ok(read) if read.summary.is_device_list_complete);
+        if deadline.has_passed() && !is_listed {
+            let next = next_pull_at(now, interval, ReadStatus::Partial, None, false);
+            sqlx::query(
+                r#"UPDATE "DeviceManagementConnection" SET "nextPullAt" = $2, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(connection_id)
+            .bind(next)
+            .execute(self.pool)
+            .await?;
+            return Ok(FleetOutcome::Stopped);
+        }
         let finish = |summary: &mut FleetSummary| {
             summary.duration_ms = started.elapsed().as_millis() as u64;
             summary.finished_at = iso(Utc::now());
@@ -291,7 +309,12 @@ impl FleetReader<'_> {
         .transpose()
     }
 
-    async fn read(&self, connection: &Connection, now: DateTime<Utc>) -> Result<Finished, Failure> {
+    async fn read(
+        &self,
+        connection: &Connection,
+        now: DateTime<Utc>,
+        deadline: &JobDeadline,
+    ) -> Result<Finished, Failure> {
         let provider = Provider::read(&connection.provider);
         let did_not_complete = |reason: String| {
             Failure::new(
@@ -318,7 +341,8 @@ impl FleetReader<'_> {
             longest_pause: self.longest_pause.unwrap_or(BUDGET.longest_pause),
             ..BUDGET
         };
-        let mut session = Session::open(settings, Arc::clone(&self.transport), budget)?;
+        let mut session =
+            Session::open(settings, Arc::clone(&self.transport), budget)?.within(deadline);
         let state = &connection.state;
         let mut fleet = session
             .read_fleet(state.check_in_since(now))
@@ -903,12 +927,16 @@ mod coverage_push_tests {
             longest_pause: Some(StdDuration::from_millis(1)),
         };
         assert_eq!(
-            empty_reader.run(Uuid::new_v4(), now).await?,
+            empty_reader
+                .run(Uuid::new_v4(), now, &JobDeadline::none())
+                .await?,
             FleetOutcome::Skipped
         );
 
         // 2. Bad settings connection -> Ran with failure summary recorded
-        let bad_out = empty_reader.run(conn_bad, now).await?;
+        let bad_out = empty_reader
+            .run(conn_bad, now, &JobDeadline::none())
+            .await?;
         assert!(matches!(bad_out, FleetOutcome::Ran(s) if s.failure_kind.is_some()));
 
         // 3. Intune full run: token -> managedDevices (iOS + Android, with lastSyncDateTime) -> battery (88%) -> battery 404 -> apps (success + 500 error)
@@ -941,7 +969,9 @@ mod coverage_push_tests {
             transport: intune_transport,
             longest_pause: Some(StdDuration::from_millis(1)),
         };
-        let intune_out = intune_reader.run(conn_intune, now).await?;
+        let intune_out = intune_reader
+            .run(conn_intune, now, &JobDeadline::none())
+            .await?;
         assert!(
             matches!(intune_out, FleetOutcome::Ran(s) if s.device_count == 3 && s.apps_read_device_count == 1)
         );
@@ -964,7 +994,9 @@ mod coverage_push_tests {
             ]),
             longest_pause: Some(StdDuration::from_millis(1)),
         };
-        let out_bat = intune_bat_err.run(conn_intune, later).await?;
+        let out_bat = intune_bat_err
+            .run(conn_intune, later, &JobDeadline::none())
+            .await?;
         assert!(
             matches!(out_bat, FleetOutcome::Ran(s) if s.warnings.iter().any(|w| w.contains("battery")))
         );
@@ -997,7 +1029,9 @@ mod coverage_push_tests {
             transport: esper_transport,
             longest_pause: Some(StdDuration::from_millis(1)),
         };
-        let esper_out = esper_reader.run(conn_esper, now).await?;
+        let esper_out = esper_reader
+            .run(conn_esper, now, &JobDeadline::none())
+            .await?;
         assert!(matches!(esper_out, FleetOutcome::Ran(_)));
 
         // 6. DISABLE_TELEMETRY_INGESTION=true -> Skipped and updates connection with NOT_IN_PLAN
@@ -1011,7 +1045,9 @@ mod coverage_push_tests {
             longest_pause: Some(StdDuration::from_millis(1)),
         };
         assert!(matches!(
-            gated_reader.run(conn_esper, now).await?,
+            gated_reader
+                .run(conn_esper, now, &JobDeadline::none())
+                .await?,
             FleetOutcome::Skipped
         ));
         let last_err: Option<String> = sqlx::query_scalar(

@@ -1229,23 +1229,22 @@ async fn keep_savings(
 /// `runSavings`: the ways to spend less the connection's cloud recommends, once a day - read
 /// from its recommender, kept in step, and each account's summary written. The error is a
 /// refused credential, which fails the connection's read; anything else is a warning, and the
-/// savings are read again within the hour. `duration` is the time the read leaves the lane;
-/// `None` when too little is left to start it.
+/// savings are read again within the hour. `budget` is what the read leaves the lane; `None` when
+/// too little is left to start it.
 pub async fn run_savings(
     lane: &CostLane<'_>,
     state: &mut Map<String, Value>,
     now: DateTime<Utc>,
-    duration: Option<Duration>,
+    budget: Option<ReadBudget>,
 ) -> Result<SavingsLaneOutcome, CloudError> {
     if !matches!(lane.settings.provider.as_str(), "aws" | "azure" | "gcp")
         || !is_savings_due(state, now)
     {
         return Ok(SavingsLaneOutcome::default());
     }
-    let Some(duration) = duration else {
+    let Some(budget) = budget else {
         return Ok(SavingsLaneOutcome::default());
     };
-    let budget = ReadBudget::new(CLOUD_SAVINGS_MAX_REQUESTS, duration);
     let known = match load_known_resources(
         &lane.deps.pool,
         lane.settings.project_id,
@@ -1558,7 +1557,14 @@ mod tests {
         )?;
         let now = Utc::now();
 
-        // 1. Unsupported provider & duration=None early exits
+        let short = || {
+            Some(ReadBudget::new(
+                CLOUD_SAVINGS_MAX_REQUESTS,
+                Duration::from_secs(5),
+            ))
+        };
+
+        // 1. Unsupported provider & budget=None early exits
         let bad_provider = crate::cloud_savings::cloud::ConnectionSettings {
             project_id: pid,
             connection_id: conn_id,
@@ -1578,7 +1584,7 @@ mod tests {
             evaluate_budgets: false,
         };
         assert!(
-            !run_savings(&lane_bad, &mut st, now, Some(Duration::from_secs(5)))
+            !run_savings(&lane_bad, &mut st, now, short())
                 .await
                 .map_err(|e| e.message)?
                 .ran
@@ -1613,7 +1619,7 @@ mod tests {
         );
 
         // 2. Unreachable endpoint returns warning + sets retry_soon in state
-        let out_warn = run_savings(&lane, &mut st, now, Some(Duration::from_secs(5)))
+        let out_warn = run_savings(&lane, &mut st, now, short())
             .await
             .map_err(|e| e.message)?;
         assert!(out_warn.ran);
@@ -1659,7 +1665,7 @@ mod tests {
             ..lane
         };
         let mut st2 = Map::new();
-        let closed_out = run_savings(&closed_lane, &mut st2, now, Some(Duration::from_secs(5)))
+        let closed_out = run_savings(&closed_lane, &mut st2, now, short())
             .await
             .map_err(|e| e.message)?;
         assert!(closed_out.ran);

@@ -5,8 +5,10 @@
 use crate::cloud_budgets::costs::{add_days, add_months, start_of_month, CostBasis};
 use crate::cloud_savings::cloud::CloudError;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use ou_workers::execution::JobDeadline;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -233,6 +235,8 @@ pub struct ReadBudget {
     max_requests: u32,
     used: AtomicU32,
     deadline: Instant,
+    /// The job it reads in, which ends when the server stops.
+    job: JobDeadline,
 }
 
 impl ReadBudget {
@@ -242,12 +246,33 @@ impl ReadBudget {
             max_requests,
             used: AtomicU32::new(0),
             deadline: Instant::now() + max_duration,
+            job: JobDeadline::none(),
+        }
+    }
+
+    /// The same, with nothing left as soon as `job` ends.
+    #[must_use]
+    pub fn within(mut self, job: &JobDeadline) -> Self {
+        self.job = job.clone();
+        self
+    }
+
+    /// Whether the job it reads in has ended: what was not read is left to the next read.
+    pub fn has_stopped(&self) -> bool {
+        self.job.has_passed()
+    }
+
+    /// Waits as long as `wait` does, but no longer than the job runs.
+    pub async fn or_end(&self, wait: impl Future<Output = ()>) {
+        tokio::select! {
+            () = wait => {}
+            () = self.job.cancelled() => {}
         }
     }
 
     /// Takes one request: `false` when none is left, or the time is up.
     pub fn take(&self) -> bool {
-        if Instant::now() >= self.deadline {
+        if self.remaining().is_zero() {
             return false;
         }
         self.used
@@ -259,6 +284,9 @@ impl ReadBudget {
 
     /// The time left (`getRemainingMs`).
     pub fn remaining(&self) -> Duration {
+        if self.has_stopped() {
+            return Duration::ZERO;
+        }
         self.deadline.saturating_duration_since(Instant::now())
     }
 
@@ -269,7 +297,7 @@ impl ReadBudget {
 
     /// Whether nothing is left: every request taken, or the time up (`isSpent`).
     pub fn is_spent(&self) -> bool {
-        Instant::now() >= self.deadline || self.used() >= self.max_requests
+        self.remaining().is_zero() || self.used() >= self.max_requests
     }
 
     /// Takes one request, or says the read is spent.
@@ -322,6 +350,7 @@ pub fn organization_limit_warning(total: usize, noun: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_workers::execution::DeadlineReason;
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap_or_default()
@@ -371,6 +400,18 @@ mod tests {
         assert_eq!(budget.used(), 2);
         let spent = ReadBudget::new(5, Duration::ZERO);
         assert!(!spent.take());
+    }
+
+    #[tokio::test]
+    async fn a_budget_ends_with_its_job() {
+        let job = JobDeadline::none();
+        let budget = ReadBudget::new(5, Duration::from_secs(60)).within(&job);
+        assert!(budget.take());
+        job.end(DeadlineReason::Shutdown("the server stops".to_string()));
+        budget.or_end(std::future::pending()).await;
+        assert!(budget.has_stopped() && budget.is_spent());
+        assert_eq!(budget.spend(), Err(ReadError::BudgetSpent));
+        assert_eq!((budget.used(), budget.remaining()), (1, Duration::ZERO));
     }
 
     #[test]

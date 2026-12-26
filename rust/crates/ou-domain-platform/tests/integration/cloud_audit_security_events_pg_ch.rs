@@ -64,6 +64,7 @@ use ou_security::log_parsers::format::SECURITY_LOG_SOURCE_ATTRIBUTE;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_rules::real_time;
 use ou_testkit::or_skip;
+use ou_workers::execution::JobDeadline;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -610,6 +611,7 @@ async fn aws_cloud_audit_off_vs_on_marks_own_session_screens_realtime_and_dedupl
         Some(&reading),
         Some(&sink),
         now,
+        &JobDeadline::none(),
     )
     .await?;
     assert!(ran);
@@ -640,6 +642,7 @@ async fn aws_cloud_audit_off_vs_on_marks_own_session_screens_realtime_and_dedupl
         Some(&reading),
         Some(&sink),
         now,
+        &JobDeadline::none(),
     )
     .await?;
 
@@ -759,6 +762,7 @@ async fn aws_cloud_audit_off_vs_on_marks_own_session_screens_realtime_and_dedupl
         Some(&reading),
         Some(&sink),
         now,
+        &JobDeadline::none(),
     )
     .await?;
 
@@ -865,6 +869,7 @@ async fn azure_and_gcp_audit_records_store_once_including_legacy_event_data_id_a
         Some(&reading),
         Some(&sink),
         now,
+        &JobDeadline::none(),
     )
     .await?;
 
@@ -919,6 +924,7 @@ async fn azure_and_gcp_audit_records_store_once_including_legacy_event_data_id_a
         Some(&reading),
         Some(&sink),
         now,
+        &JobDeadline::none(),
     )
     .await?;
 
@@ -1004,6 +1010,7 @@ async fn audit_store_failure_restores_change_cursors_records_last_error_and_warn
         Some(&reading),
         Some(&sink),
         now,
+        &JobDeadline::none(),
     )
     .await?;
 
@@ -1120,6 +1127,7 @@ async fn a_read_that_could_not_tell_whether_audit_logs_are_on_leaves_them_to_the
         let deps = build_deps(&pool, Some(&ch), Arc::clone(&cache), Arc::clone(&claims))?;
         let sink = PlatformCloudAuditSink::new(deps.clone());
         let reading = build_reading(deps, &base)?;
+        let no_end = JobDeadline::none();
         let read_at = |at: DateTime<Utc>| {
             read_single_cloud_connection_with_audit(
                 &pool,
@@ -1128,6 +1136,7 @@ async fn a_read_that_could_not_tell_whether_audit_logs_are_on_leaves_them_to_the
                 Some(&reading),
                 Some(&sink),
                 at,
+                &no_end,
             )
         };
         let changes = format!("SELECT title FROM ChangeEventV1 WHERE projectId = '{project_id}'");

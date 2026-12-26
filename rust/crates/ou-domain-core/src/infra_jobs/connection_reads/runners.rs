@@ -11,6 +11,8 @@ pub(super) struct CloudReadConnection<'a> {
     pub(super) previous: Option<&'a Value>,
     pub(super) interval_min: i64,
     pub(super) encryption_secret: &'a str,
+    /// The job it is read in.
+    pub(super) job: &'a JobDeadline,
 }
 
 /// What a project whose plan has no telemetry, or a server that ingests none, is told
@@ -150,7 +152,8 @@ pub(super) async fn run_aws_read(
     let linked = load_held(pool, connection.project_id, connection.connection_id)
         .await
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
-    let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
+    let budget =
+        ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION).within(connection.job);
     let state = pull_state_of(connection.row);
     let provider = normalize_cloud_provider(connection.provider);
     // What this connection's streams delivered lately (only while the connection streams).
@@ -313,7 +316,8 @@ pub(super) async fn run_aws_read(
 /// AWS account's resources and key metrics from CloudWatch, an Azure connection's from
 /// Resource Manager and Azure Monitor, or a Google Cloud connection's from Cloud Monitoring,
 /// kept and handed to the metrics ingest; then its costs; and records the outcome - when it
-/// read, what it found, the error, where it got to and when it reads next.
+/// read, what it found, the error, where it got to and when it reads next. A read of the metrics
+/// that the server's stop ended records only where it got to: the next one goes on a minute later.
 pub(super) async fn read_resources_connection(
     pool: &PgPool,
     reading: &CloudReading,
@@ -324,6 +328,7 @@ pub(super) async fn read_resources_connection(
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let started = Instant::now();
+    let end = ReadEnd::of_read(started, connection.job);
     let allowed = is_telemetry_allowed(pool, &reading.deps.env, connection.project_id).await;
     let is_allowed = match allowed {
         Ok(is_allowed) => is_allowed,
@@ -385,12 +390,17 @@ pub(super) async fn read_resources_connection(
     };
     let (AwsRead { read, synced }, settings) = match (outcome, settings) {
         (Ok(read), Ok(settings)) => (read, settings),
+        (Err(_), _) if end.has_stopped() => return put_off(pool, connection, None, now).await,
         (Err(error), _) | (Ok(_), Err(error)) => {
             let kind = failure_kind_word(error.kind);
             record_failed_read(pool, connection, &error.message, kind, started, now).await?;
             return Ok(());
         }
     };
+    if end.has_stopped() && !read.complete {
+        let state = (!read.accounts.is_empty()).then_some(read.next_state);
+        return put_off(pool, connection, state, now).await;
+    }
 
     let mut warnings = read.warnings.clone();
     if synced.has_more {
@@ -408,7 +418,7 @@ pub(super) async fn read_resources_connection(
         project_id: connection.project_id,
         connection_id: connection.connection_id,
         now,
-        deadline: started + CLOUD_READ_DEADLINE,
+        end: &end,
     };
     let inventory = match run_inventory(&lane, &mut state).await {
         Ok(inventory) => inventory,
@@ -471,7 +481,7 @@ pub(super) async fn read_resources_connection(
         &read.accounts,
         connection.interval_min,
         now,
-        Some(started + CLOUD_READ_DEADLINE),
+        &end,
     )
     .await;
     let state = match costs {
@@ -643,6 +653,28 @@ pub(super) async fn record_failed_read(
     let next = next_pull_at(now, connection.interval_min, "failed", Some(failure_kind));
     let failure = (message, failure_kind);
     record_failed_read_until(pool, connection, failure, next, started, now).await
+}
+
+/// A read that the server's stop ended goes on a minute later, from `state` where it got that far.
+/// The connection goes on saying what it said before.
+async fn put_off(
+    pool: &PgPool,
+    connection: CloudReadConnection<'_>,
+    state: Option<Map<String, Value>>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "nextPullAt" = $2, "pullState" = COALESCE($3::jsonb, "pullState"), "updatedAt" = $4
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection.connection_id)
+    .bind(next_pull_at(now, connection.interval_min, "partial", None))
+    .bind(state.map(Value::Object))
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// A read that failed, by its message and kind, and is tried again at `next`: what the connection
@@ -926,6 +958,7 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                     Some(&self.costs),
                     self.audit.as_deref(),
                     now,
+                    &ctx.deadline_or_shutdown(),
                 )
                 .await
                 .map_err(failed)?;
@@ -1031,10 +1064,17 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                     transport: Arc::new(Guarded::new(blocks_private_addresses)),
                     longest_pause: None,
                 };
-                Ok(match reader.run(cid, now).await.map_err(failed)? {
+                let deadline = ctx.deadline_or_shutdown();
+                Ok(match reader.run(cid, now, &deadline).await.map_err(failed)? {
                     FleetOutcome::Skipped => JobExecutionResult {
                         records_processed: 0,
                         summary: format!("Skipped DeviceManagementConnection:Read for {cid}."),
+                    },
+                    FleetOutcome::Stopped => JobExecutionResult {
+                        records_processed: 0,
+                        summary: format!(
+                            "Stopped DeviceManagementConnection:Read for {cid} before it had every device: it is read in a minute."
+                        ),
                     },
                     FleetOutcome::Ran(summary) => JobExecutionResult {
                         records_processed: summary.device_count,

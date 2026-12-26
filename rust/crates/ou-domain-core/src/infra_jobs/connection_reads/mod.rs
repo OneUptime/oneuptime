@@ -11,8 +11,12 @@ pub(super) use crate::cloud_costs::accounts::{
     keep_accounts_listed, load_account_rows, refresh_account_summary, Finder,
 };
 pub(super) use crate::cloud_costs::lane::{run_costs, CostLane};
-pub(super) use crate::cloud_costs::records::ReadBudget;
-pub(super) use crate::cloud_costs::savings::{run_savings, CLOUD_SAVINGS_MAX_DURATION};
+pub(super) use crate::cloud_costs::records::{
+    ReadBudget, CLOUD_COSTS_MAX_DURATION, CLOUD_COSTS_MAX_REQUESTS,
+};
+pub(super) use crate::cloud_costs::savings::{
+    run_savings, CLOUD_SAVINGS_MAX_DURATION, CLOUD_SAVINGS_MAX_REQUESTS,
+};
 pub(super) use crate::cloud_parity::{
     normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric,
 };
@@ -30,8 +34,7 @@ pub(super) use crate::cloud_reads::collector_queues::{
 };
 pub(super) use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 pub(super) use crate::cloud_reads::lanes::{
-    lane_duration, run_changes_with_audit, run_inventory, CloudAuditSink, InventoryLaneOutcome,
-    LaneAsk, CLOUD_READ_DEADLINE,
+    run_changes_with_audit, run_inventory, CloudAuditSink, InventoryLaneOutcome, LaneAsk, ReadEnd,
 };
 pub(super) use crate::cloud_reads::readings;
 pub(super) use crate::cloud_reads::resource_sync::{
@@ -709,7 +712,7 @@ fn pull_state_of(row: &sqlx::postgres::PgRow) -> Map<String, Value> {
 
 /// The connection's costs lane (`CloudConnectionLanes.runCosts`), once its sign-in passed,
 /// carrying on from `state`, and then its ways to spend less (`runSavings`) - in the time left
-/// before `deadline`, when the read has one.
+/// before the read's `end`. What the server's stop cut short is read again from where it began.
 #[allow(clippy::too_many_arguments)]
 async fn read_costs(
     costs: &CloudReading,
@@ -723,7 +726,7 @@ async fn read_costs(
     accounts: &[String],
     interval_min: i64,
     now: DateTime<Utc>,
-    deadline: Option<Instant>,
+    end: &ReadEnd,
 ) -> CostsOutcome {
     let clouds = match &costs.clouds {
         Ok(clouds) => clouds,
@@ -768,16 +771,30 @@ async fn read_costs(
         read_interval: ChronoDuration::minutes(interval_min.max(1)),
         evaluate_budgets: true,
     };
-    let mut warnings = match run_costs(&lane, &mut state, now).await {
+    let before = state.clone();
+    let budget = end.budget(CLOUD_COSTS_MAX_REQUESTS, CLOUD_COSTS_MAX_DURATION);
+    let read = run_costs(&lane, &mut state, now, budget).await;
+    if end.has_stopped() {
+        return CostsOutcome::Read {
+            warnings: Vec::new(),
+            state: before,
+        };
+    }
+    let mut warnings = match read {
         Ok(outcome) => outcome.warnings,
         Err(error) => return CostsOutcome::Refused(error),
     };
     // The ways to spend less, once a day, once the accounts have their rows.
-    let duration = match deadline {
-        Some(deadline) => lane_duration(CLOUD_SAVINGS_MAX_DURATION, deadline, Instant::now()),
-        None => Some(CLOUD_SAVINGS_MAX_DURATION),
-    };
-    match run_savings(&lane, &mut state, now, duration).await {
+    let before = state.clone();
+    let budget = end.budget(CLOUD_SAVINGS_MAX_REQUESTS, CLOUD_SAVINGS_MAX_DURATION);
+    let read = run_savings(&lane, &mut state, now, budget).await;
+    if end.has_stopped() {
+        return CostsOutcome::Read {
+            warnings,
+            state: before,
+        };
+    }
+    match read {
         Ok(outcome) => warnings.extend(outcome.warnings),
         Err(error) => return CostsOutcome::Refused(error),
     }
@@ -803,12 +820,14 @@ pub async fn read_single_cloud_connection(
         costs,
         None,
         now,
+        &JobDeadline::none(),
     )
     .await
 }
 
 /// Reads a single `CloudConnection`, handing its accounts' audit records to `audit` while the
-/// project's Cloud audit logs are on (`CloudAuditSecurityEvents`).
+/// project's Cloud audit logs are on (`CloudAuditSecurityEvents`). Once `job` ends it asks the
+/// cloud nothing more, keeps what it has read, and the next read goes on a minute later.
 pub async fn read_single_cloud_connection_with_audit(
     pool: &PgPool,
     connection_id: Uuid,
@@ -816,7 +835,9 @@ pub async fn read_single_cloud_connection_with_audit(
     costs: Option<&CloudReading>,
     audit: Option<&dyn CloudAuditSink>,
     now: DateTime<Utc>,
+    job: &JobDeadline,
 ) -> Result<bool, sqlx::Error> {
+    let end = ReadEnd::of_read(Instant::now(), job);
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
                   "secrets"::text AS "secretsText", "pullState", "lastPullResult",
@@ -859,6 +880,7 @@ pub async fn read_single_cloud_connection_with_audit(
                 previous: previous.as_ref(),
                 interval_min,
                 encryption_secret,
+                job,
             };
             read_resources_connection(
                 pool,
@@ -951,7 +973,7 @@ pub async fn read_single_cloud_connection_with_audit(
             &accounts,
             interval_min,
             now,
-            None,
+            &end,
         )
         .await
         {

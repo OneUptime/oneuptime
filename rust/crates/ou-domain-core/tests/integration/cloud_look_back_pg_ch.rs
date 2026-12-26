@@ -22,7 +22,7 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::cloud_reads::changes::ChangeSink;
-use ou_domain_core::cloud_reads::lanes::{run_changes, LaneAsk};
+use ou_domain_core::cloud_reads::lanes::{run_changes, LaneAsk, ReadEnd};
 use ou_domain_core::cloud_reads::look_back::{
     read_clouds_of_record, InvestigatedClouds, LookBackDeps, LookBackOutcome,
     LOOK_BACK_MAX_DURATION, LOOK_BACK_MAX_REQUESTS,
@@ -35,7 +35,6 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
-use std::time::Instant;
 use uuid::Uuid;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -393,7 +392,7 @@ impl World {
             project_id: self.project_id,
             connection_id: connection,
             now: Utc::now(),
-            deadline: Instant::now() + std::time::Duration::from_secs(60),
+            end: &ReadEnd::within(std::time::Duration::from_secs(60)),
         };
         let sink = ChangeSink {
             pool: &self.pool,
