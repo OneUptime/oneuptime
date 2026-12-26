@@ -10,11 +10,12 @@
 
 use crate::support::{Harness, TestResult};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_data_classifier::shadow_count::{ShadowDraftCount, ShadowFieldCount};
 use ou_data_classifier::unplaced_fields::{UnplacedField, UnplacedValueShape};
+use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_pg::DbError;
 use ou_domain_platform::data_security::ai::executor::{register_executors, JOBS};
 use ou_domain_platform::data_security::content_scan::sampler::ContentScanResult;
@@ -314,6 +315,124 @@ async fn suggest_field_types_writes_ai_suggested_findings_preserves_detector_and
     let queued = h.take_jobs().await?;
     assert!(!jobs_of(&queued, "DataSecurity:EvaluateProject").is_empty());
     assert!(!jobs_of(&queued, "DataSecurity:JudgeFindings").is_empty());
+    Ok(())
+}
+
+/// What a telemetry scan keeps of the attributes no detector placed is what the jobs after it
+/// read: one groups those of several services, one asks about each service's.
+#[tokio::test]
+async fn attributes_no_detector_placed_are_grouped_and_asked_about() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let h = h.with_clickhouse(clickhouse.clone());
+    h.run(&[r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#])
+        .await?;
+    let at = Utc::now() - Duration::minutes(5);
+    let mut logs: Vec<String> = Vec::new();
+    for name in ["checkout", "billing", "returns"] {
+        let service = Uuid::new_v4();
+        h.run(&[&format!(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "lastSeenAt")
+               VALUES ('{service}', 1, '{{project}}', '{name}', '{name}', now())"#
+        )])
+        .await?;
+        logs.extend((1..=5).map(|number| {
+            json!({
+                "projectId": h.project.to_string(),
+                "primaryEntityId": service.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": format_clickhouse_datetime64(at),
+                "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0),
+                "severityText": "INFO",
+                "severityNumber": 9,
+                "attributes": { "crm.kundennr": format!("K-{number}00") },
+                "body": "Order shipped",
+                "retentionDate": format_clickhouse_datetime(at + Duration::days(15)),
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": format_clickhouse_datetime(at),
+            })
+            .to_string()
+        }));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3Local", logs.join("\n").as_bytes())
+        .await?;
+
+    let project = json!({ "projectId": h.project.to_string() });
+    h.job("DataSecurity:ScanProjectTelemetry", project.clone())
+        .await?;
+    let queued = h.take_jobs().await?;
+    let asking = jobs_of(&queued, "DataSecurity:SuggestFieldTypes");
+    assert_eq!(asking.len(), 3, "{queued:?}");
+    assert_eq!(
+        jobs_of(&queued, "DataSecurity:DiscoverDataTypes"),
+        [&project]
+    );
+
+    let reason = "Its name is German for a customer's number.";
+    let llm = ScriptedModel::with_answers(&[
+        (
+            "AI Data Security Data Type Draft",
+            json!({
+                "dataType": {
+                    "name": "Customer number",
+                    "description": "A customer's number, such as A-999.",
+                    "category": "Contact and identity",
+                    "sensitivity": "Confidential",
+                    "pattern": r"\b[A-Z]-\d{3}\b",
+                    "nameHints": ["kundennr"]
+                },
+                "reason": reason
+            }),
+        ),
+        (
+            "AI Data Security Field Suggestion",
+            json!({ "fields": [{ "ref": "F1", "dataTypeId": "username", "reason": reason }] }),
+        ),
+    ]);
+    let model = || Arc::clone(&llm) as Arc<dyn ProjectLlm>;
+    h.ai_job("DataSecurity:DiscoverDataTypes", project, model())
+        .await?;
+    let drafted = h
+        .read(
+            r#"SELECT "status", "plan"->'storeCount' AS "stores",
+                      jsonb_path_query_array("plan", '$.fields[*].location') AS "places"
+               FROM "DataSecurityAiProposal"
+               WHERE "projectId" = '{project}' AND "kind" = 'AddDataType'"#,
+        )
+        .await?;
+    let place = "attributes.crm.kundennr";
+    assert_eq!(
+        drafted,
+        [json!({ "status": "Proving", "stores": 3, "places": [place, place, place] })]
+    );
+
+    for data in &asking {
+        h.ai_job("DataSecurity:SuggestFieldTypes", (*data).clone(), model())
+            .await?;
+    }
+    let calls = llm.calls();
+    assert_eq!(calls.len(), 4);
+    for call in &calls[1..] {
+        assert_privacy(call, "AI Data Security Field Suggestion", true);
+        let asked = format!("{:?}", call.messages);
+        assert!(asked.contains(place) && !asked.contains("K-100"), "{asked}");
+    }
+    let found = h
+        .read(
+            r#"SELECT s."kind", f."location", f."locationKind", f."dataTypeId", f."confidence",
+                      f."isAiSuggested", f."aiReason"
+               FROM "DataStoreFinding" f JOIN "DataStore" s ON s."_id" = f."dataStoreId"
+               WHERE f."projectId" = '{project}' AND f."deletedAt" IS NULL"#,
+        )
+        .await?;
+    let suggested = json!({
+        "kind": "Logs", "location": place, "locationKind": "Attribute", "dataTypeId": "username",
+        "confidence": "Low", "isAiSuggested": true, "aiReason": reason
+    });
+    assert_eq!(found, vec![suggested; 3]);
     Ok(())
 }
 

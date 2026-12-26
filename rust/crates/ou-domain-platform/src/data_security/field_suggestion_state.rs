@@ -20,23 +20,6 @@ pub const MAX_FIELD_ANSWERS: usize = 500;
 /// The longest reason a stored answer keeps (`MAX_STORED_REASON_LENGTH`).
 const MAX_STORED_REASON_LENGTH: usize = 300;
 
-/// Known `DataStoreLocationKind` values accepted when reading pending unplaced fields.
-const LOCATION_KINDS: &[&str] = &[
-    "Column",
-    "Field",
-    "Object",
-    "File",
-    "Log attribute",
-    "Log body",
-    "Span attribute",
-    "Span event",
-    "Exception",
-    "AI prompt",
-    "AI completion",
-    "Metric",
-    "Session",
-];
-
 /// One standing answer for an unplaced field (`FieldAnswer`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +103,7 @@ pub fn read_field_suggestion_state(value: Option<&Value>) -> FieldSuggestionStat
     }
     let pending = raw
         .get("pending")
-        .map(|pending| read_unplaced_fields(pending, |kind| LOCATION_KINDS.contains(&kind)))
+        .map(read_unplaced_fields)
         .unwrap_or_default();
     FieldSuggestionState {
         pending,
