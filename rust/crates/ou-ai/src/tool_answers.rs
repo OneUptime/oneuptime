@@ -2,6 +2,7 @@
 //! each tool): one rule for Ask AI, a chat app, an investigation and the work on a fix.
 
 use crate::redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
+use crate::toolbox::ALL_AI_WRITE_TOOL_NAMES;
 
 /// Reads of what OneUptime itself has written: its docs, and the workflow Builder's catalog.
 /// They hold no secret, and an address in them, such as one of OneUptime's probes, is the answer.
@@ -24,7 +25,9 @@ const SECURITY_READS: [&str; 6] = [
 ];
 
 /// What a model may read of `text`, the answer of the toolbox's tool `tool_name`: its secrets
-/// hidden and, in all but the reads above, its addresses and people's data too.
+/// hidden and, in all but the reads above and the actions, its addresses and people's data too.
+/// An action says whom it invited, which address a new monitor checks and which commit it made:
+/// somebody asked for that or approved it a moment ago, and the model tells them of it.
 pub(crate) fn redact_tool_answer(tool_name: &str, text: &str) -> RedactionResult {
     if OWN_TEXTS.contains(&tool_name) {
         return RedactionResult {
@@ -33,7 +36,8 @@ pub(crate) fn redact_tool_answer(tool_name: &str, text: &str) -> RedactionResult
         };
     }
     let options = RedactionOptions {
-        keep_security_observables: SECURITY_READS.contains(&tool_name),
+        keep_security_observables: SECURITY_READS.contains(&tool_name)
+            || ALL_AI_WRITE_TOOL_NAMES.contains(&tool_name),
     };
     ToolResultSerializer::redact_and_omit_embedded_data(text, options)
 }
@@ -54,6 +58,19 @@ mod tests {
                 ("ana@acme.io from 203.0.113.7, password=[redacted]", 1),
                 "{tool}"
             );
+        }
+    }
+
+    #[test]
+    fn an_action_says_whom_and_what_it_was_about_and_hides_the_secret() {
+        let commit = "commitSha: 4a1f0c9d2b7e8f6a5c3d1e0b9a8f7e6d5c4b3a29";
+        for tool in ALL_AI_WRITE_TOOL_NAMES {
+            assert_eq!(
+                redact_tool_answer(tool, SIGN_IN).text,
+                "ana@acme.io from 203.0.113.7, password=[redacted]",
+                "{tool}"
+            );
+            assert_eq!(redact_tool_answer(tool, commit).text, commit, "{tool}");
         }
     }
 
