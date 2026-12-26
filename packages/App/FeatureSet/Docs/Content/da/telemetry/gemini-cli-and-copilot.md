@@ -74,7 +74,7 @@ Tre indstillinger i den blok betyder mere end resten:
 - `logPrompts: false`. Læs advarslen nedenfor.
 
 > [!WARNING]
-> `logPrompts` er `true` som standard, så når du slår telemetri til, sendes den tekst, dine udviklere skriver: ofte kildekode, kundedata og indsatte loginoplysninger. Sæt den til `false` i den samme ændring, der slår telemetri til. Vil du have prompts til fejlsøgning, så beslut det bevidst, og maskér det nødvendige med rensningsregler under **Spor → Indstillinger**.
+> `logPrompts` er `true` som standard, så når du slår telemetri til, sendes den tekst, dine udviklere skriver: ofte kildekode, kundedata og indsatte loginoplysninger. Sæt den til `false` i den samme ændring, der slår telemetri til. Vil du have prompts til fejlsøgning, så beslut det bevidst, og maskér det nødvendige med rensningsregler: under **Protokoller → Indstillinger** for loghændelser og under **Spor → Indstillinger** for spans, som også bærer teksten, når `traces` er slået til. En regel på det ene rører ikke det andet: se [Rens følsomme data](/docs/telemetry/drop-filters-and-scrub-rules#rens-følsomme-data).
 
 ### Indstillinger for en flåde
 

@@ -186,7 +186,7 @@ Windsurf、JetBrains AI、Bedrock のモデル API、Azure OpenAI など、独�
 | GitHub Copilot | オフ。`captureContent` で、管理設定から `lockCaptureContent` で固定できる |
 | LiteLLM | 既定の `otel` コールバックではオン (`turn_off_message_logging` でオフにする)。OpenTelemetry v2 モードではオフ |
 
-Codex は既定でメトリクスを OpenAI にも送ります。[OpenAI Codex](/docs/telemetry/openai-codex)を参照してください。意図的に内容を取得する場合も、トレースの **スクラブルール** と **破棄フィルター** がほかのテレメトリと同じように適用されます。
+Codex は既定でメトリクスを OpenAI にも送ります。[OpenAI Codex](/docs/telemetry/openai-codex)を参照してください。意図的に内容を取得する場合は、届く先のルールで、保存前にマスクまたは破棄してください。Claude Code、Cursor、Codex、Gemini CLI は内容をログ イベントで送るため、適用されるのはログの **スクラブルール** と **破棄フィルター** で、どちらも **ログ → 設定** にあります。ツールやゲートウェイがスパンに入れる内容には、 **トレース → 設定** にあるトレースのルールが適用されます。一方のルールはもう一方には効きません。[機密データをスクラブする](/docs/telemetry/drop-filters-and-scrub-rules#機密データをスクラブする)を参照してください。
 
 ## OneUptime がまだ行わないこと
 

@@ -74,7 +74,7 @@ Drei Einstellungen in diesem Block zählen mehr als der Rest:
 - `logPrompts: false`. Lesen Sie die Warnung unten.
 
 > [!WARNING]
-> `logPrompts` ist standardmäßig `true`, also sendet das Einschalten der Telemetrie den Text, den Ihre Entwickler tippen: oft Quellcode, Kundendaten und eingefügte Zugangsdaten. Setzen Sie es in derselben Änderung, die die Telemetrie einschaltet, auf `false`. Wenn Sie Prompts zur Fehlersuche wollen, entscheiden Sie das bewusst, und maskieren Sie, was nötig ist, mit Bereinigungsregeln unter **Traces → Einstellungen**.
+> `logPrompts` ist standardmäßig `true`, also sendet das Einschalten der Telemetrie den Text, den Ihre Entwickler tippen: oft Quellcode, Kundendaten und eingefügte Zugangsdaten. Setzen Sie es in derselben Änderung, die die Telemetrie einschaltet, auf `false`. Wenn Sie Prompts zur Fehlersuche wollen, entscheiden Sie das bewusst, und maskieren Sie, was nötig ist, mit Bereinigungsregeln: unter **Protokolle → Einstellungen** für Log-Ereignisse und unter **Traces → Einstellungen** für Spans, die den Text ebenfalls tragen, wenn `traces` eingeschaltet ist. Eine Regel für das eine berührt das andere nicht: siehe [Sensible Daten bereinigen](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen).
 
 ### Einstellungen für eine Flotte
 
