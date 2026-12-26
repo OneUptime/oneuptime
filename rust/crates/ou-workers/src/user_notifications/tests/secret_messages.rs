@@ -35,7 +35,7 @@ pub(super) async fn serve(routes: Router) -> std::io::Result<SocketAddr> {
     Ok(address)
 }
 
-fn dispatcher(pool: &PgPool, address: SocketAddr) -> ChannelDispatcher {
+pub(super) fn dispatcher(pool: &PgPool, address: SocketAddr) -> ChannelDispatcher {
     ChannelDispatcher::new(
         pool.clone(),
         None,
@@ -67,7 +67,10 @@ pub(super) async fn project(
 }
 
 /// Sends the code by SMS, call, WhatsApp and Telegram: which of them were sent.
-async fn send_everywhere(dispatcher: &ChannelDispatcher, about: &NotificationAbout) -> [bool; 4] {
+pub(super) async fn send_everywhere(
+    dispatcher: &ChannelDispatcher,
+    about: &NotificationAbout,
+) -> [bool; 4] {
     let text = format!("Your code is {CODE}.");
     let steps = [TwimlStep::Say {
         message: text.clone(),

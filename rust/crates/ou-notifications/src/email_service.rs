@@ -80,7 +80,9 @@ use crate::email_templates::{
     RenderedEmail,
 };
 use crate::handlebars::{escape_html, is_js_space};
+use crate::sending_health::ServerSendingChannel;
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
+use crate::whose_failure::{went_out, FailedSend};
 
 /// Maximum concurrent SMTP connections per mail server configuration (matches Node's
 /// nodemailer pool `maxConnections = 100`, `#14452` Finding 6).
@@ -261,6 +263,33 @@ fn mail_error_message(error: &EmailError) -> &str {
         | EmailError::Unanswered(message)
         | EmailError::Provider { message, .. }
         | EmailError::Smtp { message, .. } => message,
+    }
+}
+
+/// An email that was not sent.
+struct Unsent {
+    why: Box<EmailSendError>,
+    /// The address it was sent from, once its mail service was asked to take it.
+    asked_from: Option<String>,
+}
+
+impl<E: Into<EmailSendError>> From<E> for Unsent {
+    /// It failed before a mail service was asked.
+    fn from(why: E) -> Self {
+        Self {
+            why: Box::new(why.into()),
+            asked_from: None,
+        }
+    }
+}
+
+impl Unsent {
+    /// The mail service was asked to take it from this address, and it failed.
+    fn asked(why: EmailSendError, from: &str) -> Self {
+        Self {
+            why: Box::new(why),
+            asked_from: Some(from.to_owned()),
+        }
     }
 }
 
@@ -877,10 +906,10 @@ impl MailService {
             timeout: Some(SERVER_CREDENTIALS_CHECK_TIMEOUT),
             ..EmailSendOptions::default()
         };
-        match self
+        let sender = self
             .sender(read, email_server_type(read), &options, false)
-            .await
-        {
+            .await;
+        match sender.map_err(|unsent| *unsent.why) {
             Ok(sender) => sender.transport.check_credentials().await,
             Err(EmailSendError::BadData(words) | EmailSendError::NotNow(words)) => {
                 Some(CredentialsCheckOutcome::unchecked(words))
@@ -1018,13 +1047,21 @@ impl MailService {
                 dispatch,
             )
             .await;
-        let Err(error) = attempt else {
-            self.record_sending_outcome(options, true, None).await;
+        let to = email.to_email.as_str();
+        let Err(Unsent {
+            why: error,
+            asked_from,
+        }) = attempt
+        else {
+            self.record_sending_outcome(options, to, None).await;
             return Ok(());
         };
         let status_message = failure_status(&error);
-        self.record_sending_outcome(options, false, Some(&status_message))
-            .await;
+        // Settings left blank are "not set up", and no failure of what they name.
+        if let Some(from) = asked_from {
+            let failed = FailedSend::of_email(&error, &from, &status_message);
+            self.record_sending_outcome(options, to, Some(failed)).await;
+        }
         tracing::error!("An email was not sent: {status_message}");
         // A page's email that may go out another time stays on its way: who sent it tries again.
         if let Some(timeline) = timeline.filter(|_| !error.another_try().is_due()) {
@@ -1050,7 +1087,7 @@ impl MailService {
             let written = self.store.create_email_log(&row).await;
             written.unwrap_or_else(|error| not_written("an email was not sent", &error));
         }
-        Err(error)
+        Err(*error)
     }
 
     /// One of the server's own emails, as the identity routes send theirs through
@@ -1150,7 +1187,7 @@ impl MailService {
         email_log: &mut Option<EmailLogRow>,
         server_log_subject: &mut String,
         dispatch: &mut DeliveryDispatch,
-    ) -> Result<(), EmailSendError> {
+    ) -> Result<(), Unsent> {
         let saved = if self.environment.is_set {
             None
         } else {
@@ -1194,7 +1231,8 @@ impl MailService {
                 &email.envelope,
                 &render_settings,
             )
-            .await?;
+            .await
+            .map_err(|why| Unsent::asked(why, &sender.from_email))?;
         // The mail service took it: sent, whatever fails after (`markSucceeded`). A log that
         // cannot be written makes it no failure, for it would be sent again.
         dispatch.mark_sent();
@@ -1338,7 +1376,7 @@ impl MailService {
         server_type: Option<EmailServerType>,
         options: &EmailSendOptions,
         checks_afresh: bool,
-    ) -> Result<Sender, EmailSendError> {
+    ) -> Result<Sender, Unsent> {
         let not_set_up = || EmailSendError::BadData(SERVER_EMAIL_NOT_SET_UP_MESSAGE.to_string());
         let admin = self.admin_dashboard_url.as_str();
         let server = match (&options.email_server, server_type) {
@@ -1373,22 +1411,22 @@ impl MailService {
                     .ok_or_else(not_set_up)?,
             },
             (None, None) => {
-                return Err(EmailSendError::BadData(
-                    EMAIL_SERVER_NOT_FOUND_MESSAGE.to_string(),
-                ))
+                let not_found = EMAIL_SERVER_NOT_FOUND_MESSAGE.to_string();
+                return Err(EmailSendError::BadData(not_found).into());
             }
         };
+        let transport = if checks_afresh {
+            self.transports
+                .transport_checking_afresh(&server, options.timeout)
+                .await
+        } else {
+            self.transports
+                .transport(&server, options.timeout)
+                .outside()
+                .await
+        };
         Ok(Sender {
-            transport: if checks_afresh {
-                self.transports
-                    .transport_checking_afresh(&server, options.timeout)
-                    .await?
-            } else {
-                self.transports
-                    .transport(&server, options.timeout)
-                    .outside()
-                    .await?
-            },
+            transport: transport.map_err(|why| Unsent::asked(why, &server.from_email))?,
             provider: server.transport_type.delivery_provider(),
             from_email: server.from_email,
             from_name: server.from_name,
@@ -1446,26 +1484,31 @@ impl MailService {
 
     /// Records the real send outcome in `GlobalConfig.serverSendingHealth` (for server
     /// mail settings) or `ProjectSMTPConfig.sendingHealth` (for a project's custom SMTP,
-    /// `#14455` Finding 2). Never fails the email send on bookkeeping errors.
+    /// `#14455` Finding 2): that the email went out `to` this address, or `failed`. Never
+    /// fails the email send on bookkeeping errors.
     async fn record_sending_outcome(
         &self,
         options: &EmailSendOptions,
-        succeeded: bool,
-        reason: Option<&str>,
+        to: &str,
+        failed: Option<FailedSend>,
     ) {
-        if let Some(server) = &options.email_server {
-            if let (Some(pid), Some(smtp_id)) =
-                (options.project_id.as_deref(), server.id.as_deref())
-            {
-                self.store
-                    .record_project_smtp_outcome(pid, smtp_id, succeeded, reason)
-                    .await;
-            }
-        } else {
-            self.store
-                .record_server_email_outcome(succeeded, reason)
-                .await;
-        }
+        let Some(server) = &options.email_server else {
+            let channel = ServerSendingChannel::Email;
+            let outcome = match failed {
+                None => went_out(channel, to),
+                Some(failed) => failed.outcome(channel, to),
+            };
+            return self.store.record_server_email_outcome(&outcome).await;
+        };
+        let (Some(project_id), Some(smtp_id)) =
+            (options.project_id.as_deref(), server.id.as_deref())
+        else {
+            return;
+        };
+        let why = failed.as_ref().map(|failed| failed.why.as_str());
+        self.store
+            .record_project_smtp_outcome(project_id, smtp_id, why.is_none(), why)
+            .await;
     }
 
     /// Keeps the email in the server's own log when it is one the log keeps
