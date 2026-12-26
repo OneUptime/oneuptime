@@ -8,17 +8,18 @@ use crate::wire::{note_project, text_of_bytes};
 use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
+use serde::de::IgnoredAny;
 
 // ============================================================================
 // 4. Cloud Streams (AWS Firehose, GCP Pub/Sub, Azure Event Hubs, Vercel)
 // ============================================================================
 
+/// What a delivery's body holds. Its time is not read: the records have their own.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FirehoseEnvelope {
     #[serde(default)]
-    pub(super) request_id: String,
-    pub(super) timestamp: Option<i64>,
+    pub(super) request_id: Value,
     pub(super) records: Vec<FirehoseRecord>,
 }
 
@@ -80,19 +81,38 @@ pub const PUBSUB_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this push. Pub/Sub pushes it again.";
 /// Node's refusal of a delivery larger than Firehose may send (`STREAM_TOO_LARGE_MESSAGE`).
 pub const FIREHOSE_TOO_LARGE_MESSAGE: &str = "This delivery is larger than OneUptime takes: 4 MiB as sent and 32 MiB decompressed. Set the Firehose stream's buffer size to 1 MiB and its content encoding to GZIP, as the OneUptime template does.";
+/// Node's refusal of a delivery packed in a way Firehose does not
+/// (`STREAM_UNSUPPORTED_ENCODING_MESSAGE`).
+const FIREHOSE_ENCODING_MESSAGE: &str =
+    "Firehose compresses with GZIP or not at all: set the stream's content encoding to GZIP.";
+/// The refusal of a delivery that does not unpack.
+const FIREHOSE_NOT_UNPACKED_MESSAGE: &str = "The delivery says it is compressed, but it cannot be unpacked. Set the stream's content encoding to GZIP.";
+/// Node's refusal of a body that Firehose did not write (`readFirehoseEnvelope`).
+const FIREHOSE_NOT_JSON_MESSAGE: &str = "The request body is not JSON. Send this endpoint deliveries of an Amazon Data Firehose HTTP endpoint destination only.";
+/// Node's refusal of JSON that is no delivery.
+const FIREHOSE_NO_RECORDS_MESSAGE: &str =
+    "The request body is not a Firehose delivery: it has no records.";
+/// Node's refusal of a delivery with something else among its records.
+const FIREHOSE_NOT_A_RECORD_MESSAGE: &str =
+    "Each record must be an object with its data as base64 text.";
 /// Node's refusal of a push larger than Pub/Sub may send (`PUBSUB_TOO_LARGE_MESSAGE`).
 pub const PUBSUB_TOO_LARGE_MESSAGE: &str =
     "A push is at most 1 MiB: a Cloud Logging entry is far smaller.";
 
-/// A Pub/Sub push answer, in Node's exact envelope (`sendPubSubResponse`):
-/// `Cache-Control: no-store, no-transform` and `{ "error": ... }`.
-pub(super) fn pubsub_answer(status: StatusCode, error: &str) -> Response {
-    let mut resp = (status, Json(json!({ "error": error }))).into_response();
-    resp.headers_mut().insert(
+/// Has caches and proxies leave an answer as it is: one that Firehose or Pub/Sub cannot read is a
+/// failed delivery to them, which they send again.
+fn as_it_is(mut answer: Response) -> Response {
+    answer.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-transform"),
     );
-    resp
+    answer
+}
+
+/// A Pub/Sub push answer, in Node's exact envelope (`sendPubSubResponse`):
+/// `Cache-Control: no-store, no-transform` and `{ "error": ... }`.
+pub(super) fn pubsub_answer(status: StatusCode, error: &str) -> Response {
+    as_it_is((status, Json(json!({ "error": error }))).into_response())
 }
 
 pub(super) fn pubsub_answer_with_retry_after(
@@ -109,14 +129,11 @@ pub(super) fn pubsub_answer_with_retry_after(
 }
 
 pub(super) fn pubsub_no_content() -> Response {
-    let mut resp = StatusCode::NO_CONTENT.into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store, no-transform"),
-    );
-    resp
+    as_it_is(StatusCode::NO_CONTENT.into_response())
 }
 
+/// An answer to Firehose, in its own shape (`sendFirehoseResponse`). A refusal's words are what
+/// somebody reads in the stream's error log and beside the batch in its backup bucket.
 pub(super) fn firehose_response(
     status: StatusCode,
     request_id: &str,
@@ -134,7 +151,7 @@ pub(super) fn firehose_response(
             "timestamp": ts,
         }),
     };
-    (status, Json(body)).into_response()
+    as_it_is((status, Json(body)).into_response())
 }
 
 pub(super) fn firehose_response_with_retry_after(
@@ -229,7 +246,7 @@ pub(super) async fn handle_firehose(
 
     let delivery = read_firehose_delivery(&state, &conn, &headers, body, &hdr_request_id).await;
     let UnpackedDelivery {
-        envelope,
+        request_id,
         records,
         unreadable,
     } = match delivery {
@@ -237,8 +254,9 @@ pub(super) async fn handle_firehose(
         Err(resp) => return resp,
     };
 
-    let request_id = if !envelope.request_id.trim().is_empty() {
-        envelope.request_id.clone()
+    // The body only says it once more.
+    let request_id = if hdr_request_id.is_empty() {
+        request_id
     } else {
         hdr_request_id
     };
@@ -267,7 +285,6 @@ pub(super) async fn handle_firehose(
         .map(region_of_source_arn)
         .unwrap_or_default();
 
-    let _ = envelope.timestamp;
     let delivery = FirehoseDeliveryContext {
         state: &state,
         conn: &conn,
@@ -479,7 +496,8 @@ async fn authorize_firehose_delivery(
 
 /// A delivery as it is read.
 struct UnpackedDelivery {
-    envelope: FirehoseEnvelope,
+    /// Its id as its body says it, "" when that says none.
+    request_id: String,
     /// The bytes of its records.
     records: Vec<Vec<u8>>,
     /// How many more it has, which cannot be unpacked.
@@ -521,6 +539,26 @@ fn bytes_of_record(data: &str) -> Result<Option<Vec<u8>>, WireCodecError> {
     Ok(Some(sent))
 }
 
+/// What a delivery's body holds, or what is wrong with it (`readFirehoseEnvelope`): whoever reads
+/// Firehose's error log is told when the endpoint is not the one for what they send.
+fn read_envelope(json: &[u8]) -> Result<FirehoseEnvelope, UnreadableDelivery> {
+    #[derive(Deserialize)]
+    struct Records {
+        #[serde(rename = "records")]
+        _records: Vec<IgnoredAny>,
+    }
+    js_json::from_slice(json).map_err(|_| {
+        let message = if js_json::from_slice::<IgnoredAny>(json).is_err() {
+            FIREHOSE_NOT_JSON_MESSAGE
+        } else if js_json::from_slice::<Records>(json).is_err() {
+            FIREHOSE_NO_RECORDS_MESSAGE
+        } else {
+            FIREHOSE_NOT_A_RECORD_MESSAGE
+        };
+        UnreadableDelivery::malformed(message)
+    })
+}
+
 /// Unpacks a delivery and its records, and says to how many bytes. A broken record is counted and
 /// left out: refused, Firehose would send the same one again, and the good ones with it, until it
 /// gives up on all of them. A delivery that is too large is refused whole.
@@ -534,13 +572,15 @@ fn unpack_firehose_delivery(
             WireCodecError::TooLarge { .. } => {
                 UnreadableDelivery::too_large(FIREHOSE_TOO_LARGE_MESSAGE)
             }
-            err => UnreadableDelivery::malformed(err.to_string()),
+            WireCodecError::UnsupportedEncoding(_) => {
+                UnreadableDelivery::malformed(FIREHOSE_ENCODING_MESSAGE)
+            }
+            _ => UnreadableDelivery::malformed(FIREHOSE_NOT_UNPACKED_MESSAGE),
         })?;
-    let mut envelope: FirehoseEnvelope = js_json::from_slice(&json)
-        .map_err(|_| UnreadableDelivery::malformed("Invalid Firehose JSON envelope."))?;
+    let envelope = read_envelope(&json)?;
     let mut records = Vec::with_capacity(envelope.records.len());
     let (mut unpacked_bytes, mut unreadable) = (0, 0);
-    for record in std::mem::take(&mut envelope.records) {
+    for record in envelope.records {
         let bytes = bytes_of_record(record.data.as_deref().unwrap_or("")).map_err(|_| {
             UnreadableDelivery::too_large("Firehose record exceeds 8 MiB decoded limit.")
         })?;
@@ -555,8 +595,9 @@ fn unpack_firehose_delivery(
         }
         records.push(bytes);
     }
+    let request_id = envelope.request_id.as_str().unwrap_or_default();
     let delivery = UnpackedDelivery {
-        envelope,
+        request_id: request_id.trim().to_string(),
         records,
         unreadable,
     };
@@ -2056,6 +2097,56 @@ mod tests {
         );
         let bad = read_firehose_delivery(&st, &conn, &bad_enc, Body::from("not-gzip"), "r1").await;
         assert_eq!(bad.err().map(|r| r.status()), Some(StatusCode::BAD_REQUEST));
+    }
+
+    #[tokio::test]
+    async fn a_refused_delivery_says_what_to_set_right() -> Result<(), Box<dyn std::error::Error>> {
+        let (state, ..) = TelemetryState::in_memory();
+        let conn = CloudStreamConnection::aws("aws-1", "proj-1", "key");
+        let answer = |encoding: &'static str, body: &'static str| {
+            let mut headers = HeaderMap::new();
+            if !encoding.is_empty() {
+                let encoding = HeaderValue::from_static(encoding);
+                headers.insert(header::CONTENT_ENCODING, encoding);
+            }
+            let (state, conn) = (&state, &conn);
+            async move { read_firehose_delivery(state, conn, &headers, Body::from(body), "r1").await }
+        };
+        for (encoding, body, message) in [
+            ("compress", "{}", FIREHOSE_ENCODING_MESSAGE),
+            ("gzip", "not-gzip", FIREHOSE_NOT_UNPACKED_MESSAGE),
+            ("", "level=info msg=hello", FIREHOSE_NOT_JSON_MESSAGE),
+            ("", r#"{"records":[{"data""#, FIREHOSE_NOT_JSON_MESSAGE),
+            ("", "[]", FIREHOSE_NO_RECORDS_MESSAGE),
+            ("", r#"{"requestId":"a"}"#, FIREHOSE_NO_RECORDS_MESSAGE),
+            ("", r#"{"records":{}}"#, FIREHOSE_NO_RECORDS_MESSAGE),
+            ("", r#"{"records":["YQ=="]}"#, FIREHOSE_NOT_A_RECORD_MESSAGE),
+            (
+                "",
+                r#"{"records":[{"data":5}]}"#,
+                FIREHOSE_NOT_A_RECORD_MESSAGE,
+            ),
+        ] {
+            let refusal = answer(encoding, body).await.err().ok_or("it was taken")?;
+            assert_eq!(refusal.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(
+                refusal.headers().get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store, no-transform"))
+            );
+            let sent = axum::body::to_bytes(refusal.into_body(), 1_000).await?;
+            let said: Value = serde_json::from_slice(&sent)?;
+            assert_eq!(said["errorMessage"], message, "{body}");
+            assert_eq!(said["requestId"], "r1");
+        }
+
+        // Nothing is made of a time that is none, nor of an id that is no text.
+        let odd = r#"{"requestId":7,"timestamp":"now","records":[{"data":"YQ=="}, {}]}"#;
+        let taken = answer("", odd)
+            .await
+            .map_err(|refusal| refusal.status().to_string())?;
+        assert_eq!(taken.request_id, "");
+        assert_eq!((taken.records.len(), taken.unreadable), (2, 0));
+        Ok(())
     }
 
     #[tokio::test]
