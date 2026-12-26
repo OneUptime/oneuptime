@@ -3,11 +3,10 @@
 //! anything missing the agent stays up, does nothing and sends its key nowhere.
 
 use super::{AiResourceType, ResourceAiConfig, MAX_POSTURE_STRING_LENGTH};
-use crate::ai_agent::ingest::without_login;
+use crate::ai_agent::ingest::{is_http_address, without_login};
 use crate::data_observability::{DATABASE_SERVER_ADDRESS_ENV, DATABASE_SYSTEM_ENV};
 use crate::database_identity::DATABASE_SERVER_ID_ENV;
 use ou_config::EnvSource;
-use url::Url;
 
 /// Where a person sets what is missing.
 const WHERE_TO_SET: &str =
@@ -123,9 +122,9 @@ fn address_problem(url: &str) -> Option<String> {
     if url.is_empty() {
         return Some(format!("ONEUPTIME_URL is not set. {set}"));
     }
-    let is_http = Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
     let shown = without_login(url);
-    (!is_http).then(|| format!("ONEUPTIME_URL=\"{shown}\" is not an http(s) URL. {set}"))
+    (!is_http_address(url))
+        .then(|| format!("ONEUPTIME_URL=\"{shown}\" is not an http(s) URL. {set}"))
 }
 
 fn key_problem() -> String {

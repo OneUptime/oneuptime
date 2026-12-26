@@ -113,51 +113,78 @@ fn start_daemon(config: &Path) -> Result<Daemon, Box<dyn std::error::Error>> {
     Ok((child, lines))
 }
 
+/// What the agent `collector` logs, with a proxy nobody can use and `LOG_LEVEL` at `level`, until
+/// it has said `last`. It is still up then, and ends when it is told to stop.
+fn said_by_an_agent(
+    collector: &str,
+    level: &str,
+    last: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut agent = Command::new(BIN)
+        .env("LOG_LEVEL", level)
+        .env("HTTPS_PROXY", "://bad proxy")
+        .env_remove("RUST_LOG")
+        .args(["--collector", collector, "--no-health-server"])
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut lines = BufReader::new(agent.stderr.take().ok_or("stderr is piped")?).lines();
+    let mut log = String::new();
+    for line in lines.by_ref().map_while(Result::ok) {
+        log.push_str(&line);
+        log.push('\n');
+        if line.contains(last) {
+            break;
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let is_up = agent.try_wait()?.is_none();
+    let told = Command::new("kill")
+        .args(["-TERM", &agent.id().to_string()])
+        .status()?;
+    lines.for_each(drop);
+    let ended = agent.wait()?;
+    assert!(is_up && told.success() && ended.success(), "{ended}: {log}");
+    Ok(log)
+}
+
 /// An AI agent nobody set up stays up, so that its container does not start over and over again,
 /// and says what to set, a proxy nobody can use included. `LOG_LEVEL` says how much it logs
 /// besides.
 #[test]
 fn an_ai_agent_nobody_set_up_stays_up_and_says_what_to_set() -> TestResult {
-    for (level, says_more) in [("INFO", true), ("error", false), ("loud", true)] {
-        let mut agent = Command::new(BIN)
-            .env("LOG_LEVEL", level)
-            .env("HTTPS_PROXY", "://bad proxy")
-            .env_remove("RUST_LOG")
-            .args(["--collector", "resource-ai", "--no-health-server"])
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let mut lines = BufReader::new(agent.stderr.take().ok_or("stderr is piped")?).lines();
-        let mut log = String::new();
-        for line in lines.by_ref().map_while(Result::ok) {
-            log.push_str(&line);
-            log.push('\n');
-            if line.contains("It stays up (so the container does not restart in a loop)") {
-                break;
+    for (collector, starts, stays, missing) in [
+        (
+            "resource-ai",
+            "Starting the resource AI agent",
+            "It stays up (so the container does not restart in a loop)",
+            [
+                "ONEUPTIME_URL is not set. Set it",
+                "ONEUPTIME_SERVICE_TOKEN is set. Set one of them",
+                "ONEUPTIME_AI_AGENT_RESOURCE_TYPE is not set. Set it",
+            ],
+        ),
+        (
+            "k8s-ai",
+            "Starting the Kubernetes AI agent",
+            "It stays up (so the chart's rollout does not fail)",
+            [
+                "ONEUPTIME_URL is not set. Set oneuptime.url",
+                "ONEUPTIME_INGESTION_KEY (or legacy ONEUPTIME_API_KEY) is not set.",
+                "ONEUPTIME_KUBERNETES_CLUSTER_NAME is not set. Set clusterName",
+            ],
+        ),
+    ] {
+        for (level, says_more) in [("INFO", true), ("error", false), ("loud", true)] {
+            let log = said_by_an_agent(collector, level, stays)?;
+            let proxy =
+                "The proxy settings are not valid, so the agent connects to OneUptime directly.";
+            for said in missing.into_iter().chain([proxy]) {
+                assert!(log.contains(said), "{said}: {log}");
             }
+            assert_eq!(log.contains(starts), says_more, "{log}");
+            let is_wrong = log.contains("Invalid environment variable LOG_LEVEL=\"loud\"");
+            assert_eq!(is_wrong, level == "loud", "{log}");
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let is_up = agent.try_wait()?.is_none();
-        let told = Command::new("kill")
-            .args(["-TERM", &agent.id().to_string()])
-            .status()?;
-        lines.for_each(drop);
-        let ended = agent.wait()?;
-        assert!(is_up && told.success() && ended.success(), "{ended}: {log}");
-        for said in [
-            "The proxy settings are not valid, so the agent connects to OneUptime directly.",
-            "ONEUPTIME_URL is not set. Set it",
-            "ONEUPTIME_SERVICE_TOKEN is set. Set one of them",
-            "ONEUPTIME_AI_AGENT_RESOURCE_TYPE is not set. Set it",
-        ] {
-            assert!(log.contains(said), "{said}: {log}");
-        }
-        assert_eq!(
-            log.contains("Starting the resource AI agent"),
-            says_more,
-            "{log}"
-        );
-        let is_wrong = log.contains("Invalid environment variable LOG_LEVEL=\"loud\"");
-        assert_eq!(is_wrong, level == "loud", "{log}");
     }
     Ok(())
 }
