@@ -119,11 +119,21 @@ async fn judge_filter_alone(
         criteria_already_in_effect,
     )
     .await?;
-    let is_of_a_device = ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE;
-    if judged.is_met || judged.is_unread || !is_of_a_device {
-        return Ok(judged);
+    Ok(unless_not_read(ctx, response, filter, judged))
+}
+
+/// `judged`, unless the filter is only not met because the check did not read what it asks for.
+fn unless_not_read(
+    ctx: &AsyncJudgeContext<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+    judged: CheckJudgement,
+) -> CheckJudgement {
+    if judged.is_met || judged.is_unread {
+        return judged;
     }
-    Ok(why_not_read(response, filter).map_or(judged, CheckJudgement::unread))
+    let why = why_not_read(ctx.monitor.monitor_type, response, filter);
+    why.map_or(judged, CheckJudgement::unread)
 }
 
 /// Judges one filter, with the checks before this one where it asks for them.
@@ -172,7 +182,14 @@ pub(super) async fn judge_filter_async(
             is_stored: criteria.check.is_stored,
         },
     };
-    judge.judge().await
+    let judged = judge.judge().await?;
+    // Of a server or a device that is not heard of, the checks before say how it was.
+    let is_of_the_past = is_unheard_of(criteria.response);
+    Ok(if is_of_the_past {
+        unless_not_read(ctx, criteria.response, filter, judged)
+    } else {
+        judged
+    })
 }
 
 /// What a filter asks of the checks in its window.

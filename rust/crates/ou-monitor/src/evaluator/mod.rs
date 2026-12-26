@@ -21,8 +21,8 @@ use crate::criteria::{
 };
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
-    extra_check_on, is_check_of_trap, is_infrastructure_monitor_type, is_telemetry_monitor_type,
-    monitor_type, waits_for_window,
+    extra_check_on, is_check_of_trap, is_infrastructure_monitor_type, is_look_for_email,
+    is_telemetry_monitor_type, is_unheard_of, monitor_type, waits_for_window,
 };
 use crate::evaluation_details::{evaluation_details, DescribedCheck};
 use crate::evaluation_summary::{
@@ -523,7 +523,7 @@ fn groups_incidents(steps: &Value) -> bool {
 }
 
 /// Whether `criteria` matches incoming-request silence (`Not Recieved In Minutes`).
-fn criteria_has_silence_filter(criteria: &Map<String, Value>) -> bool {
+pub(crate) fn criteria_has_silence_filter(criteria: &Map<String, Value>) -> bool {
     criteria
         .get("filters")
         .and_then(Value::as_array)
