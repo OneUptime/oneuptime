@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "온콜 정책과 스케줄을 읽을 수 있습니다. 아무것도 바꿀 수 없습니다.",
   "Read only": "읽기 전용",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "{{index}}의 문서 중 {{read}}개만 읽었습니다: 더 읽으면 값이 차지하는 메모리가 {{size}} MB를 넘습니다.",
   "Read operations": "읽기 작업",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "최신 보고의 초당 읽기 작업 수(IOPS)로, 어레이가 직접 계산한 값입니다. 최근 보고가 없으면 대시를 표시합니다.",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "모든 프로토콜의 초당 읽기 작업 수입니다(dimension reads_per_sec, protocol all).",

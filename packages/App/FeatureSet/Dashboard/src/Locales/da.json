@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "Læs vagtpolitikker og vagtplaner. Ændr intet.",
   "Read only": "Skrivebeskyttet",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "Scanningen læste kun {{read}} af dokumenterne i {{index}}: værdierne fra flere af dem ville optage mere end {{size}} MB hukommelse.",
   "Read operations": "Læseoperationer",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "Læseoperationer pr. sekund (IOPS) i den seneste rapport, beregnet af arrayet selv. Viser en tankestreg, hvis det ikke har rapporteret for nylig.",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "Læseoperationer pr. sekund på tværs af alle protokoller (dimension reads_per_sec, protocol all).",
