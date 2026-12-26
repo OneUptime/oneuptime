@@ -173,7 +173,7 @@ impl RunMessageRefresher {
             }
         }
         let first = self.clone();
-        on_their_way::draw(async move {
+        on_their_way::after_pages(async move {
             let mut next = Some(first);
             while let Some(Self { pool, config }) = next {
                 if let Err(error) =

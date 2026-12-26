@@ -1191,12 +1191,21 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     assert!(fallback_delivered);
     {
         let sent = transports.sent.lock();
-        assert_eq!(sent.len(), 3);
-        assert_eq!(sent[2].to, "ada-oncall@example.com");
+        assert_eq!(sent.len(), 4);
+        // Both are sent behind whoever pages, so either may be the first to arrive.
+        let subject_to = |to: &str| {
+            let mail = sent[2..].iter().find(|mail| mail.to == to);
+            mail.map(|mail| mail.subject.clone()).unwrap_or_default()
+        };
+        let page = subject_to("ada-oncall@example.com");
         assert!(
-            sent[2].subject.contains("API Outage") && sent[2].subject.contains("INC-1"),
-            "unexpected fallback incident page email subject: {}",
-            sent[2].subject
+            page.contains("API Outage") && page.contains("INC-1"),
+            "unexpected fallback incident page email subject: {page}"
+        );
+        // She reads which rule she lacks.
+        assert_eq!(
+            subject_to("ada@example.com"),
+            "You were paged in Acme Corp without a notification rule"
         );
     }
 
@@ -2507,7 +2516,7 @@ async fn the_worker_s_page_to_a_custom_channel_is_not_sent_while_custom_channels
         fallback,
         (
             "Error".to_string(),
-            "No verified notification methods available for fallback.".to_string()
+            "Ada Lovelace has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods.".to_string()
         )
     );
 
