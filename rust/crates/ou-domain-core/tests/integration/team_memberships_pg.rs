@@ -2,8 +2,8 @@
 //! waiting for a step that names a team ask its members as they are now; what somebody may do is
 //! built again, or else dropped, before anything else is done about them; nobody but the identity
 //! provider changes teams it manages, for as long as it can; there are as many people as the
-//! project's plan has room for; and whoever leaves a team hears which on-call policies no longer
-//! page them.
+//! project's plan has room for; whoever leaves a team hears which on-call policies no longer page
+//! them; and a project is theirs once they joined it.
 
 use super::leaving_a_project_pg::Covering;
 use async_trait::async_trait;
@@ -642,5 +642,36 @@ async fn whoever_leaves_a_team_is_told_by_a_job_that_goes_with_the_delete() -> T
     assert_eq!(people(&pool, ours.0).await?, 0);
     let queued: Vec<Value> = told().await?;
     assert_eq!(queued.len(), 1);
+    Ok(())
+}
+
+/// Somebody who is only invited to a project may give its name to one of their own; the name of
+/// one they joined is taken.
+#[tokio::test]
+async fn an_invitation_takes_no_name_from_a_project_of_ones_own() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool, CoreHookDeps::default(), Vec::new())?;
+    let ours = project_and_team(&pool).await?;
+    let person = user(&pool).await?;
+    let membership = add(&service, ours, person, true).await?;
+    let mut props = InteractionProps::for_user(person.to_string(), None::<&str>);
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    let projects = find_table("Project").ok_or("there is no Project table")?;
+    let create = || {
+        let data = object(json!({ "name": " acme " }));
+        service.create(projects, data, &props, Vec::new())
+    };
+
+    let taken = create().await;
+    assert!(matches!(taken, Err(DbError::NameTaken { .. })), "{taken:?}");
+
+    sqlx::query(r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = $1"#)
+        .bind(membership)
+        .execute(&pool)
+        .await?;
+    create().await?;
     Ok(())
 }
