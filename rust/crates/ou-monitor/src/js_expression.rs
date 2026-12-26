@@ -10,16 +10,14 @@ use crate::evidence_redaction::{is_sensitive_name, redact_beginning, EVIDENCE_RE
 use crate::record_text::{storage_map, value_named, write_text, Json, MonitorIdentity};
 use ou_config::placeholders::{placeholders, ClosingBraces};
 use ou_config::{each_once, js, TextRoom, TextTooLong, MAX_FILLED_MB};
-use ou_sandbox::{
-    BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
-    DEFAULT_SCRIPT_TIMEOUT_MS,
-};
+use ou_sandbox::{SandboxOptions, SandboxRunner, DEFAULT_FUEL_LIMIT, DEFAULT_SCRIPT_TIMEOUT_MS};
 use serde::Serialize;
 use serde_json::ser::{Formatter, Serializer};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
+use uuid::Uuid;
 
 /// Heap memory budget for JavaScript expression criteria filters (`128 MiB`, `#14459` F9).
 pub const EXPRESSION_FILTER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
@@ -168,22 +166,21 @@ struct Prepared {
 impl Prepared {
     /// Reads what `written_expression` names of `check`. The values are gone once this returns:
     /// the script has them as text.
-    fn new(monitor_type: &str, check: &Value, written_expression: &str) -> Option<Self> {
+    ///
+    /// # Errors
+    /// When the values are too much text.
+    fn new(
+        monitor_type: &str,
+        check: &Value,
+        written_expression: &str,
+    ) -> Result<Self, NotEvaluated> {
         let storage = build_expression_storage_map(monitor_type, check, written_expression);
 
         // Substitute `{{path}}` placeholders in a lexically context-aware manner so
         // untrusted response bodies/headers can never break out of string literals,
         // regex literals, comments, or bare expressions to inject JavaScript (`#16105`).
-        let (rendered, bare_placeholders) =
-            match render_safe_js_expression(written_expression, &storage) {
-                Ok(rendered) => rendered,
-                Err(too_long) => {
-                    tracing::warn!(
-                    "A JavaScript expression was not evaluated: with its values it is {too_long}"
-                );
-                    return None;
-                }
-            };
+        let (rendered, bare_placeholders) = render_safe_js_expression(written_expression, &storage)
+            .map_err(|too_long| NotEvaluated(format!("With its values it is {too_long}.")))?;
         let placeholders = as_json(&bare_placeholders)?;
         drop(bare_placeholders);
 
@@ -204,7 +201,7 @@ impl Prepared {
         }
         // Newlines around `{rendered}` ensure a trailing `//` comment never swallows `);`.
         code.push_str(&format!("return Boolean(\n{rendered}\n);"));
-        Some(Self {
+        Ok(Self {
             code,
             storage: as_json(&Json::Object(bound))?,
             placeholders,
@@ -212,24 +209,32 @@ impl Prepared {
     }
 }
 
-fn as_json(values: &impl Serialize) -> Option<String> {
+fn as_json(values: &impl Serialize) -> Result<String, NotEvaluated> {
     serde_json::to_string(values)
-        .inspect_err(|error| {
-            tracing::warn!(%error, "A JavaScript expression's values cannot be written as JSON");
-        })
-        .ok()
+        .map_err(|error| NotEvaluated(format!("Its values cannot be written as JSON: {error}")))
 }
 
-/// Evaluates a `JavaScript Expression` filter using `ou-sandbox` (`BoundedJsDriver`)
-/// and returns `Some(finding_sentence)` when truthy, or `None` when falsy/error.
+/// Why an expression did not get to its end, in a sentence. Nobody knows then whether its filter
+/// is met.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct NotEvaluated(String);
+
+/// Evaluates a `JavaScript Expression` filter of the project's monitor using `ou-sandbox`
+/// (`BoundedJsDriver`) and returns `Some(finding_sentence)` when truthy, or `None` when falsy and
+/// when the expression throws.
+///
+/// # Errors
+/// When the expression is stopped before its end: by a limit, or by an error of the engine's own.
 pub async fn evaluate_javascript_expression(
+    project_id: Uuid,
     monitor_type: &str,
     check: &Value,
     written_expression: &str,
     include_values: bool,
-) -> Option<String> {
+) -> Result<Option<String>, NotEvaluated> {
     if written_expression.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let prepared = Prepared::new(monitor_type, check, written_expression)?;
@@ -239,26 +244,23 @@ pub async fn evaluate_javascript_expression(
         remaining_workflow_ms: None,
         fuel_limit: DEFAULT_FUEL_LIMIT,
         memory_limit_bytes: EXPRESSION_FILTER_MEMORY_LIMIT_BYTES,
+        project_id: Some(project_id.to_string()),
         ..SandboxOptions::default()
     }
     .without_http();
 
-    let driver = BoundedJsDriver;
-    let result = match driver.execute(&prepared.code, options).await {
-        Ok(res) => res,
-        Err(err) => {
-            tracing::warn!(error = %err, "JavaScript expression sandbox execution failed");
-            return None;
-        }
-    };
-
-    if let Some(script_err) = &result.script_error {
-        tracing::error!(error = %script_err, "JavaScript expression filter threw or timed out");
-        return None;
+    let result = SandboxRunner::new().run_code(&prepared.code, options).await;
+    if let Some(error) = result.script_error {
+        tracing::error!(%error, "JavaScript expression filter threw or was stopped");
+        return if result.was_cut_short {
+            Err(NotEvaluated(error))
+        } else {
+            Ok(None)
+        };
     }
 
     if !ou_config::js::truthy(&result.return_value.into()) {
-        return None;
+        return Ok(None);
     }
 
     // Few filters are met, so the values are read again for the sentence rather than kept.
@@ -267,11 +269,11 @@ pub async fn evaluate_javascript_expression(
     } else {
         Json::Null
     };
-    Some(describe_met_expression(
+    Ok(Some(describe_met_expression(
         written_expression,
         &storage,
         include_values,
-    ))
+    )))
 }
 
 fn is_safe_js_binding_ident(name: &str) -> bool {
@@ -887,6 +889,27 @@ mod tests {
     use std::sync::Arc;
     use tracing::instrument::WithSubscriber as _;
 
+    /// What is said of an expression that is met, and nothing of one that is not. Each gets to its
+    /// end.
+    async fn evaluated(
+        monitor_type: &str,
+        check: &Value,
+        expression: &str,
+        include_values: bool,
+    ) -> Option<String> {
+        let project = Uuid::nil();
+        let evaluated = evaluate_javascript_expression(
+            project,
+            monitor_type,
+            check,
+            expression,
+            include_values,
+        )
+        .await;
+        assert!(evaluated.is_ok(), "{expression}: {evaluated:?}");
+        evaluated.ok().flatten()
+    }
+
     #[tokio::test]
     async fn evaluates_js_expressions_via_ou_sandbox_and_redacts_values() {
         let check = json!({
@@ -897,7 +920,7 @@ mod tests {
             "isOnline": true
         });
 
-        let met = evaluate_javascript_expression(
+        let met = evaluated(
             "API",
             &check,
             "{{responseStatusCode}} >= 500 && {{responseTimeInMs}} > 100",
@@ -913,7 +936,7 @@ mod tests {
         assert!(sentence.contains("responseTimeInMs = 420"));
 
         // Secret paths are masked in the finding sentence.
-        let secret_met = evaluate_javascript_expression(
+        let secret_met = evaluated(
             "API",
             &check,
             "\"{{responseBody.auth.token}}\".length > 0",
@@ -925,18 +948,14 @@ mod tests {
         assert!(!secret_sentence.contains("sk_secret"));
 
         // When keepResponseContent = false, values are omitted entirely.
-        let no_vals =
-            evaluate_javascript_expression("API", &check, "{{responseStatusCode}} === 503", false)
-                .await;
+        let no_vals = evaluated("API", &check, "{{responseStatusCode}} === 503", false).await;
         assert_eq!(
             no_vals.as_deref(),
             Some("JavaScript Expression - {{responseStatusCode}} === 503 - evaluated to true.")
         );
 
         // Falsy expression returns None.
-        let falsy =
-            evaluate_javascript_expression("API", &check, "{{responseStatusCode}} === 200", true)
-                .await;
+        let falsy = evaluated("API", &check, "{{responseStatusCode}} === 200", true).await;
         assert!(falsy.is_none());
     }
 
@@ -963,12 +982,12 @@ mod tests {
             Ok(false)
         );
 
-        let evaluated = |times: usize| {
-            let (check, expression) = (check.clone(), of(times));
-            async move { evaluate_javascript_expression("API", &check, &expression, false).await }
-        };
-        assert!(evaluated(1).await.is_some());
-        assert_eq!(evaluated(17).await, None);
+        assert!(evaluated("API", &check, &of(1), false).await.is_some());
+        let too_long = of(17);
+        let judged =
+            evaluate_javascript_expression(Uuid::nil(), "API", &check, &too_long, false).await;
+        let why = NotEvaluated("With its values it is more than 16 MB of text.".to_string());
+        assert_eq!(judged, Err(why));
     }
 
     #[test]
@@ -997,9 +1016,8 @@ mod tests {
             let prepared = Prepared::new("API", &check, expression);
             prepared.map(|prepared| (prepared.storage, prepared.placeholders))
         };
-        let texts = |storage: &str, placeholders: &str| {
-            Some((storage.to_string(), placeholders.to_string()))
-        };
+        let texts =
+            |storage: &str, placeholders: &str| Ok((storage.to_string(), placeholders.to_string()));
         assert_eq!(
             sent("{{responseBody.status}} === 'ok' && {{responseStatusCode}} === 200"),
             texts("{}", r#"["ok"]"#)
@@ -1077,7 +1095,7 @@ mod tests {
             ] {
                 let expression = expression.replace("BODY", name);
                 assert!(
-                    evaluate_javascript_expression(monitor_type, &check, &expression, false)
+                    evaluated(monitor_type, &check, &expression, false)
                         .await
                         .is_some(),
                     "{expression}"
@@ -1097,7 +1115,7 @@ mod tests {
                 "firstRow": { "total": 99 }
             }
         });
-        let sql_met = evaluate_javascript_expression(
+        let sql_met = evaluated(
             "SQL Query",
             &sql_check,
             "{{rowCount}} === 4 && {{scalarValue}} === 99 && {{executionTimeInMs}} < 50",
@@ -1115,7 +1133,7 @@ mod tests {
                 "metrics": { "connections.active": 42 }
             }
         });
-        let db_met = evaluate_javascript_expression(
+        let db_met = evaluated(
             "Database",
             &db_check,
             "{{metrics.connections.active}} === 42 || {{engineVersion}} === \"16.2\"",
@@ -1163,7 +1181,7 @@ mod tests {
             saw_error: Arc::clone(&saw_error),
         };
         let check = json!({ "responseCode": 500 });
-        let result = evaluate_javascript_expression(
+        let result = evaluated(
             "API",
             &check,
             "(() => { throw new Error('boom filter'); })()",
@@ -1192,7 +1210,7 @@ mod tests {
         });
 
         let check = json!({ "responseCode": 200 });
-        let hidden = evaluate_javascript_expression(
+        let hidden = evaluated(
             "API",
             &check,
             "typeof axios === 'undefined' && typeof http === 'undefined' && typeof https === 'undefined'",
@@ -1204,7 +1222,7 @@ mod tests {
             "axios, http, and https must not be exposed in JS expression criteria"
         );
 
-        let attempt = evaluate_javascript_expression(
+        let attempt = evaluated(
             "API",
             &check,
             &format!("(() => {{ axios.get('http://{addr}/ssrf'); return true; }})()"),
@@ -1247,7 +1265,7 @@ mod tests {
         });
 
         assert!(
-            evaluate_javascript_expression(
+            evaluated(
                 "API",
                 &crafted_json,
                 "\"{{responseBody.dq}}\" === \"hello\"",
@@ -1258,7 +1276,7 @@ mod tests {
             "double-quote breakout must be neutralized"
         );
         assert!(
-            evaluate_javascript_expression(
+            evaluated(
                 "API",
                 &crafted_json,
                 "'{{responseBody.sq}}' === 'hello'",
@@ -1269,7 +1287,7 @@ mod tests {
             "single-quote breakout must be neutralized"
         );
         assert!(
-            evaluate_javascript_expression(
+            evaluated(
                 "API",
                 &crafted_json,
                 "`{{responseBody.tpl}}` === 'hello'",
@@ -1280,18 +1298,13 @@ mod tests {
             "template-literal breakout must be neutralized"
         );
         assert!(
-            evaluate_javascript_expression(
-                "API",
-                &crafted_json,
-                "{{responseBody.count}} > 2",
-                false,
-            )
-            .await
-            .is_none(),
+            evaluated("API", &crafted_json, "{{responseBody.count}} > 2", false,)
+                .await
+                .is_none(),
             "bare placeholder string value must not inject JS operators"
         );
         assert!(
-            evaluate_javascript_expression(
+            evaluated(
                 "API",
                 &crafted_json,
                 "{{responseStatusCode}} === 200 // {{responseBody.note}}",
@@ -1308,20 +1321,15 @@ mod tests {
             "responseBody": "true); axios.get('http://127.0.0.1:9') //"
         });
         assert!(
-            evaluate_javascript_expression(
-                "API",
-                &crafted_plain,
-                "{{responseBody}} === 'ok'",
-                false
-            )
-            .await
-            .is_none(),
+            evaluated("API", &crafted_plain, "{{responseBody}} === 'ok'", false)
+                .await
+                .is_none(),
             "plain-text responseBody must stay a string value, never executable JS"
         );
 
         // Trailing `//` single-line comment must evaluate cleanly without SyntaxError.
         assert!(
-            evaluate_javascript_expression(
+            evaluated(
                 "API",
                 &crafted_json,
                 "{{responseStatusCode}} === 500 // alert on 500",
@@ -1334,15 +1342,12 @@ mod tests {
 
         // Legitimate documented patterns continue working identically to Node:
         // - Quoted boolean is non-empty string `"false"` (truthy)
-        assert!(evaluate_javascript_expression(
-            "API",
-            &crafted_json,
-            "\"{{responseBody.healthy}}\"",
-            false
-        )
-        .await
-        .is_some());
-        assert!(evaluate_javascript_expression(
+        assert!(
+            evaluated("API", &crafted_json, "\"{{responseBody.healthy}}\"", false)
+                .await
+                .is_some()
+        );
+        assert!(evaluated(
             "API",
             &crafted_json,
             "{{responseBody.healthy}} === true",
@@ -1351,7 +1356,7 @@ mod tests {
         .await
         .is_none());
         // - Missing path stays literal -> SyntaxError -> None
-        assert!(evaluate_javascript_expression(
+        assert!(evaluated(
             "API",
             &crafted_json,
             "{{responseBody.missing}} === 1",
@@ -1360,7 +1365,7 @@ mod tests {
         .await
         .is_none());
         // - Regex literal containing quotes before string placeholder + division after bare placeholder
-        assert!(evaluate_javascript_expression(
+        assert!(evaluated(
             "API",
             &crafted_json,
             "/\"/.test(\"{{responseBody.dq}}\") && {{responseTimeInMs}} / 1000 < 1",
@@ -1370,7 +1375,7 @@ mod tests {
         .is_some());
         // - Bare object indexing + array `[last]`
         assert!(
-            evaluate_javascript_expression(
+            evaluated(
                 "API",
                 &crafted_json,
                 "{{responseHeaders}}['content-type'].startsWith('application/json') && \"{{responseBody.items[last].name}}\" === 'last-item'",
@@ -1433,11 +1438,7 @@ mod tests {
         assert!(!is_safe_js_binding_ident("return"));
         assert!(!is_safe_js_binding_ident("1bad"));
         assert!(is_safe_js_binding_ident("valid_ident_1"));
-        assert!(
-            evaluate_javascript_expression("API", &json!({}), "   ", false)
-                .await
-                .is_none()
-        );
+        assert!(evaluated("API", &json!({}), "   ", false).await.is_none());
         let esc = escape_js_regex_fragment("a/b]c\nd\re\0\u{2028}\u{2029}", true);
         assert!(esc.contains("\\/") && esc.contains("\\]") && esc.contains("\\n"));
     }

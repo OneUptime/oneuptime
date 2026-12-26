@@ -148,7 +148,9 @@ Drie dingen om op te letten:
 
 ## Beperkingen
 
-Een expressie heeft 5 seconden om te draaien. Een expressie die langer duurt, of een fout gooit, komt niet overeen, en de fout wordt in het serverlogboek van OneUptime geschreven.
+Een expressie die een fout gooit, komt niet overeen, en de fout wordt in het serverlogboek van OneUptime geschreven.
+
+Een expressie heeft 5 seconden om te draaien en 128 MB geheugen, en met de waarden ingevuld mag ze 16 MB tekst zijn. Een expressie die meer nodig heeft, geeft geen antwoord, dus het criterium wordt bij die controle niet beoordeeld, tenzij de andere filters ervan het beslissen: het opent niets, wat het heeft geopend blijft open, en een status die het heeft ingesteld blijft staan. De **Monitoringlogboeken** zeggen waarom. Duurt dat een uur, dan krijgen de eigenaren van de monitor één keer bericht.
 
 ## Problemen oplossen
 

@@ -12,6 +12,7 @@
 //!   `probe_agreement.rs`, `probe_behind.rs`, `syslog_device_matcher.rs`, `probe_flow_syslog.rs`,
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
 
+use crate::expressions::evaluated;
 use crate::promql_monitors::answer_of;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
@@ -47,7 +48,6 @@ use ou_monitor::incoming_request_stores::{
 };
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::infra_scoping::resolve_infra_scope;
-use ou_monitor::js_expression::evaluate_javascript_expression;
 use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::KeySecrets;
@@ -1569,7 +1569,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         "[1, 2]",
         "({ a: 1 })",
     ] {
-        let _ = evaluate_javascript_expression("API", &rx_check, expr, true).await;
+        let _ = evaluated("API", &rx_check, expr, true).await;
     }
 
     // evidence_redaction doubled `[REDACTED]]` + Number + _type/value + plain scheme

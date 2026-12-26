@@ -148,7 +148,9 @@ Tre ting å passe på:
 
 ## Begrensninger
 
-Et uttrykk har 5 sekunder på seg til å kjøre. Et uttrykk som tar lenger tid, eller kaster en feil, samsvarer ikke, og feilen skrives til OneUptime-serverens logg.
+Et uttrykk som kaster en feil, samsvarer ikke, og feilen skrives til OneUptime-serverens logg.
+
+Et uttrykk har 5 sekunder på seg til å kjøre og 128 MB minne, og med verdiene satt inn kan det være 16 MB tekst. Et uttrykk som trenger mer, gir ikke noe svar, så kriteriet vurderes ikke ved den sjekken, med mindre de andre filtrene avgjør det: Det åpner ingenting, det som det har åpnet, forblir åpent, og en status det har satt, blir stående. Monitorens **Overvåkingslogger** forteller hvorfor. Varer det i en time, får monitorens eiere beskjed én gang.
 
 ## Feilsøking
 

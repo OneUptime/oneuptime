@@ -148,7 +148,9 @@ Tre cose a cui fare attenzione:
 
 ## Limiti
 
-Un'espressione ha 5 secondi per essere eseguita. Una che impiega di più, o che genera un errore, non corrisponde, e l'errore viene scritto nel log del server OneUptime.
+Un'espressione che genera un errore non corrisponde, e l'errore viene scritto nel log del server OneUptime.
+
+Un'espressione ha 5 secondi per essere eseguita e 128 MB di memoria, e con i suoi valori inseriti può essere lunga 16 MB di testo. Una che ha bisogno di più non dà risposta, quindi il suo criterio non viene giudicato in quel controllo, a meno che non lo decidano gli altri suoi filtri: non apre nulla, ciò che ha aperto resta aperto, e lo stato che ha impostato rimane. I **Log di monitoraggio** dicono perché. Se dura un'ora, i proprietari del monitor vengono avvisati una volta.
 
 ## Risoluzione dei problemi
 
