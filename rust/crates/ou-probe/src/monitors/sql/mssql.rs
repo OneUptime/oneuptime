@@ -517,7 +517,7 @@ impl MsSqlSession {
                 if row.result_index() > 0 {
                     continue;
                 }
-                if let Err(refused) = rows.push(|| mssql_row(&row)) {
+                if let Err(refused) = rows.push(row.len(), || mssql_row(&row)) {
                     return Ok::<_, tiberius::error::Error>(Err(refused));
                 }
             }
