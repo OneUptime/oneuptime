@@ -598,7 +598,7 @@ Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, 
 | `PROBE_HOST_IP_ADDRESSES` | nenhum | Os endereços IP do host, separados por vírgulas, para uma sonda sem a rede do host: listados ao lado dos da sonda cada vez que ela se comunica. Veja [Executar a sonda](#executar-a-sonda). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Número máximo de resultados de verificação agrupados pela sonda em uma solicitação em lote para o OneUptime, de 1 a 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Espera máxima em milissegundos antes de a sonda enviar um lote parcial de resultados, de 0 a 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Número máximo de resultados não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 50000. Em conjunto, ocupam no máximo 256 MB. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Número máximo de resultados não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado ou inacessível, de 1 a 50000. Em conjunto, ocupam no máximo 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Número máximo de resultados de sondagem de dispositivos de rede agrupados pela sonda em uma solicitação em lote para o OneUptime, de 1 a 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Espera máxima em milissegundos antes de a sonda enviar um lote parcial de resultados de dispositivos de rede, de 0 a 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de rede não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 20000. Em conjunto, ocupam no máximo 256 MB. |
@@ -650,6 +650,8 @@ Dentro de um contêiner, uma porta só é alcançável de outras máquinas com a
 O receptor de syslog encaminha no máximo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` mensagens por minuto, `600` por padrão. Passado esse limite, ele ainda encaminha as mensagens de um dispositivo que enviou menos de um décimo dele, até outro tanto, e as que lê como eventos de rede, até outro tanto. Ele descarta o resto e registra quantas descartou e qual endereço enviou mais.
 
 Enquanto não for possível alcançar o OneUptime, também quando a sonda inicia antes do OneUptime, a sonda guarda os traps SNMP, as mensagens de syslog e os registros de fluxo que chegam, e os envia assim que o OneUptime responde, os mais antigos primeiro. Ela guarda até 2.000 traps, 5.000 mensagens e 15.000 registros de fluxo, menos se forem grandes; passado esse limite, descarta os mais antigos e registra quantos. Eles ficam apenas na memória da sonda, então se perdem quando a sonda é reiniciada.
+
+A sonda guarda também o que as suas verificações encontram nesse meio-tempo, e o envia com a hora de cada verificação. Um resultado espera até a hora da próxima verificação do seu monitor, no máximo um dia, e é deixado de lado se vier um mais recente. Esperam no máximo `PROBE_INGEST_MAX_QUEUE_SIZE` resultados, também só na memória da sonda.
 
 `PROBE_NAME` e `PROBE_DESCRIPTION` só são lidas pelas sondas que se registram sozinhas com `REGISTER_PROBE_KEY`, como as sondas que uma instalação auto-hospedada executa para todos os projetos. Uma sonda personalizada pega o nome e a descrição do painel.
 

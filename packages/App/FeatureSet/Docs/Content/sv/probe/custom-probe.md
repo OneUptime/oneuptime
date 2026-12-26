@@ -598,7 +598,7 @@ Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minn
 | `PROBE_HOST_IP_ADDRESSES` | ingen | Värdens IP-adresser, åtskilda med kommatecken, för en sond utan värdens nätverk: listas bredvid sondens egna varje gång den hör av sig. Se [Kör sonden](#kör-sonden). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Högsta antal kontrollresultat som sonden samlar i en batchbegäran till OneUptime, från 1 till 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med resultat, från 0 till 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Högsta antal oskickade kontrollresultat i sondens minne när OneUptime är upptaget, från 1 till 50000. Tillsammans tar de högst 256 MB. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Högsta antal oskickade kontrollresultat i sondens minne när OneUptime är upptaget eller inte kan nås, från 1 till 50000. Tillsammans tar de högst 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Högsta antal pollresultat för nätverksenheter som sonden samlar i en batchbegäran till OneUptime, från 1 till 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med pollresultat för nätverksenheter, från 0 till 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Högsta antal oskickade pollresultat för nätverksenheter i sondens minne när OneUptime är upptaget, från 1 till 20000. Tillsammans tar de högst 256 MB. |
@@ -650,6 +650,8 @@ I en container kan en port bara nås från andra maskiner med värdnätverk elle
 Syslog-mottagaren vidarebefordrar högst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` meddelanden per minut, `600` som standard. Därutöver vidarebefordrar den fortfarande meddelandena från en enhet som skickat mindre än en tiondel av det, upp till lika många till, och de som den läser som nätverkshändelser, upp till lika många till. Den kastar resten och loggar hur många den kastade, och vilken adress som skickade flest.
 
 Så länge OneUptime inte kan nås, även när sonden startar före OneUptime, behåller sonden de SNMP-traps, syslog-meddelanden och flödesposter som kommer in, och skickar dem när OneUptime svarar, de äldsta först. Den behåller upp till 2 000 traps, 5 000 meddelanden och 15 000 flödesposter, färre när de är stora; därutöver kastar den de äldsta och loggar hur många. De finns bara i sondens minne, så de går förlorade när sonden startas om.
+
+Sonden behåller också det som dess kontroller hittar under tiden, och skickar det med tidpunkten för varje kontroll. Ett resultat väntar tills det är dags för nästa kontroll av dess monitor, högst ett dygn, och utelämnas när ett nyare följer. Högst `PROBE_INGEST_MAX_QUEUE_SIZE` resultat väntar, även de bara i sondens minne.
 
 `PROBE_NAME` och `PROBE_DESCRIPTION` läses bara av sonder som registrerar sig själva med `REGISTER_PROBE_KEY`, som de sonder en självhostad installation kör för alla projekt. En anpassad sond hämtar sitt namn och sin beskrivning från instrumentpanelen.
 

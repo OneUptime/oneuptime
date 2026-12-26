@@ -598,7 +598,7 @@ Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig l
 | `PROBE_HOST_IP_ADDRESSES` | keiner | Die IP-Adressen des Hosts, durch Kommas getrennt, für eine Sonde ohne Host-Netzwerk: bei jeder Meldung neben den eigenen Adressen der Sonde aufgelistet. Siehe [Die Sonde starten](#die-sonde-starten). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximale Anzahl an Prüfergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch sendet, von 0 bis 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximale Anzahl ungesendeter Prüfergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 50000. Zusammen belegen sie höchstens 256 MB. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximale Anzahl ungesendeter Prüfergebnisse im Speicher der Sonde solange OneUptime ausgelastet oder nicht erreichbar ist, von 1 bis 50000. Zusammen belegen sie höchstens 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximale Anzahl an Netzwerkgeräte-Abfrageergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch von Netzwerkgeräte-Abfrageergebnissen sendet, von 0 bis 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximale Anzahl ungesendeter Netzwerkgeräte-Abfrageergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 20000. Zusammen belegen sie höchstens 256 MB. |
@@ -650,6 +650,8 @@ In einem Container ist ein Port von anderen Maschinen aus nur mit Host-Networkin
 Der Syslog-Empfänger leitet höchstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` Nachrichten pro Minute weiter, standardmäßig `600`. Darüber hinaus leitet er weiterhin die Nachrichten eines Geräts weiter, das weniger als ein Zehntel davon gesendet hat, noch einmal so viele, und die Nachrichten, die er als Netzwerkereignisse liest, noch einmal so viele. Den Rest verwirft er und schreibt ins Log, wie viele er verworfen hat und welche Adresse am meisten gesendet hat.
 
 Solange OneUptime nicht erreichbar ist, auch wenn die Sonde vor OneUptime startet, behält die Sonde die SNMP-Traps, Syslog-Nachrichten und Flow-Datensätze, die hereinkommen, und sendet sie, sobald OneUptime antwortet, die ältesten zuerst. Sie behält bis zu 2.000 Traps, 5.000 Nachrichten und 15.000 Flow-Datensätze, weniger, wenn sie groß sind; darüber hinaus verwirft sie die ältesten und schreibt ins Log, wie viele es waren. Sie liegen nur im Speicher der Sonde, gehen also verloren, wenn die Sonde neu gestartet wird.
+
+Die Sonde behält auch, was ihre Prüfungen in dieser Zeit finden, und sendet es mit dem Zeitpunkt der jeweiligen Prüfung. Ein Ergebnis wartet, bis die nächste Prüfung seines Monitors fällig ist, höchstens einen Tag, und entfällt, wenn ein neueres folgt. Es warten höchstens `PROBE_INGEST_MAX_QUEUE_SIZE` Ergebnisse, auch sie nur im Speicher der Sonde.
 
 `PROBE_NAME` und `PROBE_DESCRIPTION` werden nur von Sonden gelesen, die sich mit `REGISTER_PROBE_KEY` selbst registrieren, etwa die Sonden, die eine selbst gehostete Installation für jedes Projekt betreibt. Eine benutzerdefinierte Sonde übernimmt Name und Beschreibung aus dem Dashboard.
 
