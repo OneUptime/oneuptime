@@ -2,7 +2,6 @@
 //! a WhatsApp or a Telegram message, a webhook and a chat message start them once each, when the
 //! log says what became of the message.
 
-use axum::http::StatusCode;
 use axum::Router;
 use ou_config::EnvSource;
 use ou_db_pg::testing::ToldWorkflows;
@@ -35,7 +34,7 @@ async fn providers() -> std::io::Result<String> {
     .to_string();
     let app = Router::new().fallback(move || {
         let taken = taken.clone();
-        async move { (StatusCode::CREATED, taken) }
+        async move { taken }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;

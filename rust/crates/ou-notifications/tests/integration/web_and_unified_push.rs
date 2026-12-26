@@ -446,7 +446,7 @@ async fn a_gone_browser_subscription_is_to_be_removed() -> TestResult {
     .await;
     assert!(matches!(
         refused,
-        Err(MessagingError::Provider { provider, status_code: 413, message })
+        Err(MessagingError::Provider { provider, status_code: 413, tries: 1, message })
             if provider == "WebPush" && message == "Payload Too Large"
     ));
     Ok(())
