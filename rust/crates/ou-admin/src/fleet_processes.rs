@@ -598,7 +598,7 @@ impl FleetProcessReport {
 
 /// What a call to Valkey answered, or why it failed: it did not answer in
 /// [`FLEET_PROCESS_READ_TIMEOUT`] too.
-async fn within_time<T>(
+pub(crate) async fn within_time<T>(
     call: impl std::future::Future<Output = Result<T, CacheError>>,
 ) -> Result<T, String> {
     match tokio::time::timeout(FLEET_PROCESS_READ_TIMEOUT, call).await {
