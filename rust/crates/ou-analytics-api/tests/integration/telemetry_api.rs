@@ -2778,6 +2778,10 @@ async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_bra
                 ndjson(&[json!({"traceId": "trace-1", "sampleCount": 7})]),
             );
         }
+        if req.contains("ProfileItemV3") && req.contains("totalSampleCount") {
+            let cpu = json!({"profileType": "cpu", "unit": "nanoseconds", "totalSampleCount": 7});
+            return (200, ndjson(&[cpu]));
+        }
         if req.contains("RumSessionV1") {
             return (
                 200,
@@ -6254,7 +6258,7 @@ async fn a4_t4_08_session_replay_ingest_status_reads_canonical_byte_and_24h_heal
 /// `A4-T4-09`: `POST /telemetry/profiles/monitor-preview` applies `entityKeys`/`attributes`/
 /// singular `profileType`, counts multi-frame matching stacks ONCE (share <= 100%), matches
 /// case-insensitively on function or file name, hydrates frameless `ProfileStackV1` rows,
-/// and narrows mixed profile types to one unit (`narrow_profile_types_to_one_unit`).
+/// and reads the types of one unit, whichever were picked (`OneUnit`).
 #[tokio::test]
 async fn a4_t4_09_profiles_monitor_preview_filters_single_counts_stacks_hydrates_and_narrows_units(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -6464,7 +6468,7 @@ async fn a4_t4_09_profiles_monitor_preview_filters_single_counts_stacks_hydrates
     ];
 
     // 1. Filter by `entityKeys` + `attributes` with mixed `profileTypes: ["cpu", "alloc_objects"]`:
-    //    `narrow_profile_types_to_one_unit` narrows to `cpu` (3 samples vs 1 sample, nanoseconds),
+    //    `OneUnit` reads `cpu` (3 samples vs 1 sample, nanoseconds),
     //    case-insensitively matches `checkoutengine.rs` across both recursive inline stack
     //    (40, single-counted!) AND ProfileStackV1-hydrated stack (20) = 60 / 100 = 60%!
     let (st, body) = send_json(
@@ -6498,6 +6502,32 @@ async fn a4_t4_09_profiles_monitor_preview_filters_single_counts_stacks_hydrates
         json!(3),
         "unit narrowing must keep only the 3 cpu samples (excluding alloc_objects and svc_b): {body}"
     );
+
+    // The same with every kind of profile, and with a text that both types have. The answer says
+    // which were read.
+    for any in [json!({}), json!({ "profileType": "C" })] {
+        let mut asked = json!({
+            "lastXSecondsOfProfiles": 600,
+            "entityKeys": [format!("OpenTelemetry:{svc_a}")],
+            "functionName": "checkoutengine.rs"
+        });
+        if let (Some(asked), Some(any)) = (asked.as_object_mut(), any.as_object()) {
+            asked.extend(any.clone());
+        }
+        let preview = "/telemetry/profiles/monitor-preview";
+        let (st, body) = send_json(&router, Method::POST, preview, &hdrs, Some(asked)).await?;
+        assert_eq!(st, StatusCode::OK, "{any}: {body}");
+        let v: Value = serde_json::from_str(&body)?;
+        assert_eq!(v["profileCount"], json!(2), "{any}: {body}");
+        assert_eq!(
+            v["functionShare"],
+            json!({
+                "functionName": "checkoutengine.rs", "sharePercent": 60.0, "windowSampleCount": 3,
+                "profileTypes": ["cpu"], "leftOutProfileTypes": ["alloc_objects"],
+            }),
+            "{any}: {body}"
+        );
+    }
 
     // 2. Singular `profileType` substring ("ALLOC") overrides `profileTypes` and selects `alloc_objects`.
     let (st_alloc, body_alloc) = send_json(

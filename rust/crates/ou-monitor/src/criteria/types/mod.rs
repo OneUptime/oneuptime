@@ -15,7 +15,7 @@ use crate::criteria::words::compared::{
 };
 use crate::criteria::words::explained::about_series;
 use crate::criteria::words::forecast::forecast_told;
-use crate::criteria::words::observed::{database, device, probes};
+use crate::criteria::words::observed::{database, device, probes, profiles};
 use crate::criteria::words::quoted::quoted;
 use crate::criteria::words::waiting::{waiting, AwaitedWindow};
 use crate::criteria::{
