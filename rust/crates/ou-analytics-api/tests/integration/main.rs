@@ -4,6 +4,7 @@
 mod common;
 
 mod aggregate_order;
+mod attribute_conditions;
 mod audit_log_access;
 mod audit_p0_security;
 mod base_api;

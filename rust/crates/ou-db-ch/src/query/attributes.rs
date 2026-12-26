@@ -360,7 +360,10 @@ pub fn append_attribute_operator_filter(
 }
 
 /// Compiles an entire map of request attribute filters into AND-ed predicates
-/// after validating every key with `validate_key`.
+/// after validating every key with `validate_key`. A list of operators is several
+/// conditions on one attribute, such as a range, and a row has to meet each, as
+/// [`StatementGenerator`] reads one for a list of rows. Any other list holds the
+/// values the attribute may have.
 pub fn append_attribute_filters<F>(
     statement: &mut Statement,
     attributes: &Map<String, Value>,
@@ -371,8 +374,16 @@ where
 {
     for (key, value) in attributes {
         validate_key(key)?;
-        let op = to_attribute_operator(value);
-        append_attribute_operator_filter(statement, key, &op)?;
+        match value.as_array() {
+            Some(conditions)
+                if !conditions.is_empty() && conditions.iter().all(is_query_operator) =>
+            {
+                for condition in conditions {
+                    append_attribute_operator_filter(statement, key, condition)?;
+                }
+            }
+            _ => append_attribute_operator_filter(statement, key, &to_attribute_operator(value))?,
+        }
     }
     Ok(())
 }

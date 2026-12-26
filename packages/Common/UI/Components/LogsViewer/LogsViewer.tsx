@@ -335,6 +335,11 @@ export interface ComponentProps {
    * (HashedAddressSearchNote). Empty or left out, nothing is said.
    */
   hashedAddresses?: Array<string> | undefined;
+  /*
+   * What the chart and the counts are not narrowed by though the list is:
+   * said under the chart. Left out, nothing is said.
+   */
+  chartNote?: string | undefined;
 }
 
 export type LogsSortField = LogsTableSortField;
@@ -1238,69 +1243,72 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     entityNameMap,
   ]);
 
-  const handleSearchSubmit: () => void = useCallback((): void => {
-    const queryFilter: Record<string, unknown> = queryStringToFilter(
-      searchQuery,
-    ) as Record<string, unknown>;
+  const handleSearchSubmit: (search?: string) => void = useCallback(
+    (search: string = searchQuery): void => {
+      const queryFilter: Record<string, unknown> = queryStringToFilter(
+        search,
+      ) as Record<string, unknown>;
 
-    const applySearch: () => void = (): void => {
-      const mergedFilter: Query<Log> = {
-        ...filterData,
-        ...queryFilter,
-      } as Query<Log>;
+      const applySearch: () => void = (): void => {
+        const mergedFilter: Query<Log> = {
+          ...filterData,
+          ...queryFilter,
+        } as Query<Log>;
 
-      setServiceSearchError("");
-      resetPage();
-      setSelectedLogId(null);
-      setPinnedSelectedLog(null);
-      props.onSearchSubmit?.(searchQuery);
-      props.onFilterChanged(mergedFilter);
-    };
+        setServiceSearchError("");
+        resetPage();
+        setSelectedLogId(null);
+        setPinnedSelectedLog(null);
+        props.onSearchSubmit?.(search);
+        props.onFilterChanged(mergedFilter);
+      };
 
-    // Resolve human-readable service name to UUID if needed
-    if (
-      !queryFilter["primaryEntityId"] ||
-      typeof queryFilter["primaryEntityId"] !== "string"
-    ) {
-      applySearch();
-      return;
-    }
-
-    const serviceName: string = queryFilter["primaryEntityId"] as string;
-    const resolvedId: string | undefined = resolveServiceNameToId(
-      serviceName,
-      serviceMap,
-      primaryEntitySuggestions.labelToId,
-    );
-
-    if (resolvedId || ObjectID.isValidUUID(serviceName.trim())) {
-      queryFilter["primaryEntityId"] = resolvedId || serviceName.trim();
-      applySearch();
-      return;
-    }
-
-    // A name the page has not read: looked up on the server.
-    lookUpTypedService({
-      name: serviceName,
-      apply: (id: string | undefined): void => {
-        if (id) {
-          queryFilter["primaryEntityId"] = id;
-        }
-
+      // Resolve human-readable service name to UUID if needed
+      if (
+        !queryFilter["primaryEntityId"] ||
+        typeof queryFilter["primaryEntityId"] !== "string"
+      ) {
         applySearch();
-      },
-      retry: (): void => {
-        handleSearchSubmit();
-      },
-    });
-  }, [
-    searchQuery,
-    serviceMap,
-    primaryEntitySuggestions,
-    filterData,
-    resetPage,
-    props,
-  ]);
+        return;
+      }
+
+      const serviceName: string = queryFilter["primaryEntityId"] as string;
+      const resolvedId: string | undefined = resolveServiceNameToId(
+        serviceName,
+        serviceMap,
+        primaryEntitySuggestions.labelToId,
+      );
+
+      if (resolvedId || ObjectID.isValidUUID(serviceName.trim())) {
+        queryFilter["primaryEntityId"] = resolvedId || serviceName.trim();
+        applySearch();
+        return;
+      }
+
+      // A name the page has not read: looked up on the server.
+      lookUpTypedService({
+        name: serviceName,
+        apply: (id: string | undefined): void => {
+          if (id) {
+            queryFilter["primaryEntityId"] = id;
+          }
+
+          applySearch();
+        },
+        retry: (): void => {
+          handleSearchSubmit(search);
+        },
+      });
+    },
+    [
+      searchQuery,
+      serviceMap,
+      primaryEntitySuggestions,
+      filterData,
+      resetPage,
+      props,
+    ],
+  );
 
   // Scroll focused row into view
   useEffect(() => {
@@ -1929,6 +1937,10 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           onTimeRangeSelect={viewerZoom.onTimeRangeSelect}
           onZoomOut={viewerZoom.onZoomOut}
         />
+      )}
+
+      {props.chartNote && (
+        <p className="text-xs text-gray-500">{props.chartNote}</p>
       )}
 
       {/* Main content: analytics view or sidebar + table */}

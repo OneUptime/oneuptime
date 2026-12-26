@@ -21,6 +21,7 @@ import {
   SearchValueOperator,
   SearchValuePredicate,
   compileAttributeChipValues,
+  joinAttributeConditions,
   parseSearchQuery,
   parseSearchValue,
   predicateToQueryValue,
@@ -327,36 +328,26 @@ const buildNameFilter: BuildNameFilterFunction = (
 type AssignAttributeFunction = (
   target: MetricsAttributeFilters,
   key: string,
-  value: SearchQueryValue,
+  value: MetricsAttributeFilterValue,
 ) => void;
 
 /*
  * Two filters on one key AND together rather than the second overwriting the
- * first — `@k:a* @k:*b` is "starts with a and ends with b". The analytics
+ * first: `@k:a* @k:*b` is "starts with a and ends with b". The analytics
  * compiler accepts an array of operators on a map sub-key and compiles each
- * one; a bare string cannot join such an array, so the first wins in that
- * case (a plain equality already pins the value to one string, and a second
- * one could only contradict it).
+ * one (joinAttributeConditions).
  */
 const assignAttribute: AssignAttributeFunction = (
   target: MetricsAttributeFilters,
   key: string,
-  value: SearchQueryValue,
+  value: MetricsAttributeFilterValue,
 ): void => {
-  const existing: MetricsAttributeFilterValue | undefined = target[key];
+  const joined: MetricsAttributeFilterValue | undefined =
+    joinAttributeConditions(target[key], value);
 
-  if (existing === undefined) {
-    target[key] = value;
-    return;
+  if (joined !== undefined) {
+    target[key] = joined;
   }
-
-  if (typeof existing === "string" || typeof value === "string") {
-    return;
-  }
-
-  target[key] = Array.isArray(existing)
-    ? [...existing, value]
-    : [existing, value];
 };
 
 /**
@@ -474,7 +465,8 @@ export interface MergeMetricsAttributeFiltersInput {
 
 /**
  * Merge the three sources of attribute filters into the one map the queries
- * take.
+ * take. A chip applies beside what is typed for its attribute; the page's
+ * pinned scope owns its keys.
  *
  * Chip values are compiled with the shared grammar, exactly as the typed
  * search string is, so `@platform.team:a*` means the same thing whether it is
@@ -509,7 +501,7 @@ export function mergeMetricsAttributeFilters(
       compileAttributeChipValues(values);
 
     if (compiled !== undefined) {
-      merged[key] = compiled;
+      assignAttribute(merged, key, compiled);
     }
   }
 

@@ -131,6 +131,105 @@ describe("attribute operators reach BOTH transports", () => {
   });
 });
 
+describe("every filter on one attribute applies", () => {
+  const RANGE_ON_THE_WIRE: Array<JSONObject> = [
+    { _type: ObjectType.GreaterThanOrEqual, value: 500 },
+    { _type: ObjectType.LessThanOrEqual, value: 599 },
+  ];
+
+  // The list's conditions as the request to the server writes them.
+  function onTheWire(value: unknown): unknown {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  test("two typed halves are a range, on the list and on the wire", () => {
+    const compiled: TraceAttributeFilters = compileSearch(
+      "@http.status_code:>=500 @http.status_code:<=599",
+    );
+
+    expect(compiled.queryAttributes["http.status_code"]).toStrictEqual([
+      new GreaterThanOrEqual(500),
+      new LessThanOrEqual(599),
+    ]);
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual(
+      RANGE_ON_THE_WIRE,
+    );
+  });
+
+  test("so are a chip and a typed half", () => {
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: { "http.status_code": [">=500"] },
+      parsed: parseTraceSearch("@http.status_code:<=599").attributeFilters,
+      legacyContainsChips: {},
+      scope: {},
+    });
+
+    expect(compiled.queryAttributes["http.status_code"]).toStrictEqual([
+      new GreaterThanOrEqual(500),
+      new LessThanOrEqual(599),
+    ]);
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual(
+      RANGE_ON_THE_WIRE,
+    );
+  });
+
+  test("a two-sided pattern keeps both its sides", () => {
+    const compiled: TraceAttributeFilters = compileSearch("@k:a* @k:*z");
+
+    expect(compiled.queryAttributes["k"]).toStrictEqual([
+      new Wildcard(["a*"]),
+      new Wildcard(["*z"]),
+    ]);
+    expect(compiled.payloadAttributes["k"]).toEqual([
+      { _type: ObjectType.Wildcard, value: ["a*"] },
+      { _type: ObjectType.Wildcard, value: ["*z"] },
+    ]);
+  });
+
+  test("a chip's plain value stays beside what is typed", () => {
+    /*
+     * The typed filter took the chip's place, and the chip stayed above the
+     * results as if it were applied.
+     */
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: { "http.status_code": ["503"] },
+      parsed: parseTraceSearch("@http.status_code:>=500").attributeFilters,
+      legacyContainsChips: {},
+      scope: {},
+    });
+
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual([
+      { _type: ObjectType.EqualTo, value: "503" },
+      { _type: ObjectType.GreaterThanOrEqual, value: 500 },
+    ]);
+    expect(onTheWire(compiled.queryAttributes["http.status_code"])).toEqual(
+      compiled.payloadAttributes["http.status_code"],
+    );
+  });
+
+  test("a saved view's contains chip stays beside what is typed", () => {
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: {},
+      parsed: parseTraceSearch("@db.statement:SELECT*").attributeFilters,
+      legacyContainsChips: { "db.statement": "users" },
+      scope: {},
+    });
+
+    expect(compiled.queryAttributes["db.statement"]).toStrictEqual([
+      new Wildcard(["SELECT*"]),
+      new Search("users"),
+    ]);
+    // The endpoints AND the two fields.
+    expect(compiled.payloadAttributes["db.statement"]).toEqual({
+      _type: ObjectType.Wildcard,
+      value: ["SELECT*"],
+    });
+    expect(compiled.payloadAttributeSearches).toEqual({
+      "db.statement": "users",
+    });
+  });
+});
+
 describe("attributeSearches is legacy-only", () => {
   test("a saved view's contains chip still travels as attributeSearches", () => {
     const compiled: TraceAttributeFilters = compileTraceAttributeFilters({

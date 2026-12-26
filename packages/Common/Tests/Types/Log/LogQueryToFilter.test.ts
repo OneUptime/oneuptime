@@ -1,3 +1,4 @@
+import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -145,6 +146,19 @@ describe("queryStringToFilter - the rest of the attribute grammar", () => {
     expect(Array.isArray(value)).toBe(true);
     expect((value as Array<Wildcard<string>>)[0]!.toPatterns()).toEqual(["a%"]);
     expect((value as Array<Wildcard<string>>)[1]!.toPatterns()).toEqual(["%b"]);
+  });
+
+  test("a plain value and a second filter on its key both apply", () => {
+    expect(
+      queryStringToFilter("@http.status_code:503 @http.status_code:>=500")
+        .attributes!["http.status_code"],
+    ).toStrictEqual([new EqualTo("503"), new GreaterThanOrEqual(500)]);
+
+    // One attribute has one value, so no log matches both.
+    expect(queryStringToFilter("@k:a @k:b").attributes!["k"]).toStrictEqual([
+      new EqualTo("a"),
+      new EqualTo("b"),
+    ]);
   });
 });
 
