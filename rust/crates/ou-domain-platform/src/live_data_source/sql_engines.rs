@@ -1,6 +1,6 @@
 //! The queries of each kind of data source on `LiveDataSourceExecutor`.
 
-use super::answer::Cell;
+use super::answer::{Cell, Rows};
 use super::elasticsearch::{
     ask_for_buckets, ask_for_documents, elasticsearch_table, elasticsearch_time_series,
 };
@@ -25,7 +25,7 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{Connection as _, Executor as _};
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tiberius::{AuthMethod, Client, Config as TdsConfig, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
@@ -40,6 +40,9 @@ const MAX_ANSWER_BYTES: usize = 20 * 1024 * 1024;
 /// The cursor that a query of PostgreSQL is read through.
 const CURSOR: &str = "oneuptime_data_source_cursor";
 
+/// How ClickHouse's refusal of a setting that the login's profile keeps to a range begins.
+const OUT_OF_RANGE: &str = "Code: 452";
+
 /// A connection to a project's Microsoft SQL Server.
 type SqlServerClient = Client<Compat<CountedAnswers<TcpStream>>>;
 
@@ -51,6 +54,53 @@ pub(super) struct PinnedHttpRequest<'a> {
     pub(super) timeout: Duration,
     pub(super) include_default_auth: bool,
     pub(super) certificate_check: CertificateCheck,
+    /// How many lines of the answer are read, when not all are.
+    pub(super) most_lines: Option<usize>,
+}
+
+/// What ClickHouse is asked to hold a query to, always to reading.
+#[derive(Debug, Clone, Copy)]
+struct ClickHouseSession {
+    /// 1 lets the query change no setting, 2 any but this one.
+    readonly: u8,
+    /// Whether ClickHouse keeps the limits too, and not OneUptime alone.
+    has_limits: bool,
+}
+
+impl ClickHouseSession {
+    const ASKED_FIRST: Self = Self {
+        readonly: 1,
+        has_limits: true,
+    };
+
+    fn settings(self, longest: Duration, max_rows: usize) -> Vec<(&'static str, String)> {
+        let mut settings = vec![("readonly", self.readonly.to_string())];
+        if self.has_limits {
+            settings.extend([
+                ("max_execution_time", longest.as_secs().to_string()),
+                // One more says that there are more.
+                ("max_result_rows", (max_rows + 1).to_string()),
+                ("result_overflow_mode", "break".to_string()),
+            ]);
+        }
+        settings
+    }
+
+    /// What to ask for after ClickHouse refused this for one of its settings, if there is
+    /// something else. A login that can only read may change every setting but `readonly`
+    /// (`readonly = 2`) or none (`readonly = 1`), and any login's profile may keep one to a range.
+    fn after(mut self, refusal: &str) -> Option<Self> {
+        if refusal.contains("Cannot modify 'readonly' setting in readonly mode") {
+            let is_another = self.readonly != 2;
+            self.readonly = 2;
+            return is_another.then_some(self);
+        }
+        let is_of_a_limit =
+            refusal.contains("setting in readonly mode") || refusal.contains(OUT_OF_RANGE);
+        let is_another = is_of_a_limit && self.has_limits;
+        self.has_limits = false;
+        is_another.then_some(self)
+    }
 }
 
 impl LiveDataSourceExecutor {
@@ -73,6 +123,7 @@ impl LiveDataSourceExecutor {
                 timeout,
                 include_default_auth: true,
                 certificate_check: CertificateCheck::of_process(),
+                most_lines: None,
             },
         )
         .await
@@ -91,6 +142,7 @@ impl LiveDataSourceExecutor {
             timeout,
             include_default_auth,
             certificate_check,
+            most_lines,
         } = req;
         let (_parsed_url, resolved_ips) = resolve_and_validate_url(url, &self.ssrf_policy).await?;
         let mut headers = if include_default_auth {
@@ -120,7 +172,17 @@ impl LiveDataSourceExecutor {
             certificate_check,
             tls_options: TlsOptions::default(),
         };
-        let resp = tokio::time::timeout(timeout, request.send(&self.ssrf_policy, &retry))
+        let sending = async {
+            match most_lines {
+                Some(lines) => {
+                    request
+                        .send_for_lines(&self.ssrf_policy, &retry, lines)
+                        .await
+                }
+                None => request.send(&self.ssrf_policy, &retry).await,
+            }
+        };
+        let resp = tokio::time::timeout(timeout, sending)
             .await
             .map_err(|_| "Request to data source timed out.".to_string())?
             .map_err(|err| {
@@ -412,34 +474,16 @@ impl LiveDataSourceExecutor {
         out
     }
 
+    /// Asked as a widget's query is, so that a login which passes can be used.
     pub(super) async fn test_clickhouse(&self, source: &DataSourceRecord) -> Result<(), String> {
-        let base = self.clickhouse_http_url(source)?;
-        let mut params = vec![("readonly", "1".to_string())];
-        if let Some(ref db) = source.database_name {
-            if !db.trim().is_empty() {
-                params.push(("database", db.trim().to_string()));
-            }
-        }
-        let url = build_url_with_query(&base, "/", &params);
-        let ch_headers = self.clickhouse_auth_headers(source);
-        let header_refs: Vec<(&str, &str)> =
-            ch_headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let (status, body) = self
-            .send_pinned_with_auth(
-                source,
-                PinnedHttpRequest {
-                    method: Method::POST,
-                    url: &url,
-                    extra_headers: &header_refs,
-                    body: Some(Bytes::from_static(b"SELECT 1")),
-                    timeout: self.connect_timeout,
-                    include_default_auth: false,
-                    certificate_check: Self::clickhouse_certificate_check(source),
-                },
-            )
-            .await?;
-        ensure_http_ok(source, status, &body, "ClickHouse")?;
-        Ok(())
+        self.ask_clickhouse(
+            source,
+            "SELECT 1",
+            self.max_table_rows,
+            self.connect_timeout,
+        )
+        .await
+        .map(drop)
     }
 
     pub(super) async fn query_clickhouse(
@@ -451,42 +495,58 @@ impl LiveDataSourceExecutor {
         validate_read_only_sql_for_dialect(&sql, SqlReadOnlyDialect::ClickHouse)?;
         let sql_clean = sql.trim().trim_end_matches(';');
         let max_rows = self.most_rows(req);
+        let rows = self
+            .ask_clickhouse(source, sql_clean, max_rows, self.query_timeout)
+            .await?;
+        answer_of_rows(req, rows)
+    }
 
+    /// The first `max_rows` rows of what ClickHouse answers to `sql` within `timeout`, and whether
+    /// there are more.
+    async fn ask_clickhouse(
+        &self,
+        source: &DataSourceRecord,
+        sql: &str,
+        max_rows: usize,
+        timeout: Duration,
+    ) -> Result<Rows, String> {
         let base = self.clickhouse_http_url(source)?;
-        let mut params = vec![
-            ("readonly", "1".to_string()),
-            (
-                "max_execution_time",
-                self.query_timeout.as_secs().to_string(),
-            ),
-            ("max_result_rows", (max_rows + 1).to_string()),
-            ("result_overflow_mode", "break".to_string()),
-        ];
-        if let Some(ref db) = source.database_name {
-            if !db.trim().is_empty() {
-                params.push(("database", db.trim().to_string()));
-            }
-        }
-        let url = build_url_with_query(&base, "/", &params);
         let ch_headers = self.clickhouse_auth_headers(source);
         let header_refs: Vec<(&str, &str)> =
             ch_headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let query_body = format!("{sql_clean} FORMAT JSONEachRow");
-        let (status, body) = self
-            .send_pinned_with_auth(
-                source,
-                PinnedHttpRequest {
-                    method: Method::POST,
-                    url: &url,
-                    extra_headers: &header_refs,
-                    body: Some(Bytes::from(query_body)),
-                    timeout: self.query_timeout,
-                    include_default_auth: false,
-                    certificate_check: Self::clickhouse_certificate_check(source),
-                },
-            )
-            .await?;
-        ensure_http_ok(source, status, &body, "ClickHouse")?;
+        let query_body = Bytes::from(format!("{sql} FORMAT JSONEachRow"));
+        let until = Instant::now() + timeout;
+        let mut session = ClickHouseSession::ASKED_FIRST;
+        let body = loop {
+            let mut params = session.settings(self.query_timeout, max_rows);
+            if let Some(ref db) = source.database_name {
+                if !db.trim().is_empty() {
+                    params.push(("database", db.trim().to_string()));
+                }
+            }
+            let (status, body) = self
+                .send_pinned_with_auth(
+                    source,
+                    PinnedHttpRequest {
+                        method: Method::POST,
+                        url: &build_url_with_query(&base, "/", &params),
+                        extra_headers: &header_refs,
+                        body: Some(query_body.clone()),
+                        timeout: until.saturating_duration_since(Instant::now()),
+                        include_default_auth: false,
+                        certificate_check: Self::clickhouse_certificate_check(source),
+                        most_lines: Some(max_rows + 1),
+                    },
+                )
+                .await?;
+            match ensure_http_ok(source, status, &body, "ClickHouse") {
+                Ok(()) => break body,
+                Err(refusal) => {
+                    let next = session.after(&String::from_utf8_lossy(&body));
+                    session = next.ok_or(refusal)?;
+                }
+            }
+        };
         let text = String::from_utf8_lossy(&body);
         let mut rows = RowsRead::up_to(max_rows);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -501,7 +561,7 @@ impl LiveDataSourceExecutor {
                 break;
             }
         }
-        answer_of_rows(req, rows.into_rows()?)
+        rows.into_rows()
     }
 
     // -- External PostgreSQL ------------------------------------------------
@@ -1106,7 +1166,10 @@ mod tests {
     use axum::Router;
     use chrono::{DateTime, TimeZone as _, Utc};
     use ou_http_kit::SsrfPolicy;
-    use ou_testkit::{or_skip, CancelledOrders, FreshMySql, MySqlLogin, TestMySqlDatabase};
+    use ou_testkit::{
+        or_skip, run_detached, unique_name, CancelledOrders, ClickHouseServer, FreshMySql,
+        MySqlLogin, TestMySqlDatabase, TestkitError,
+    };
     use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
     use serde_json::json;
     use tokio::net::TcpListener;
@@ -1370,7 +1433,7 @@ mod tests {
     async fn a_clickhouse_data_source_says_whether_its_certificate_is_checked() -> TestResult {
         let certificate = Certificate::self_signed(Wanted::default()).map_err(|e| e.to_string())?;
         let context = Speaks::Tls13.server(&certificate, None);
-        let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n";
+        let answer = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{\"1\":1}\n";
         let server = Server::answering(context.map_err(|e| e.to_string())?, answer).await;
         let server = server.map_err(|e| e.to_string())?;
         let mut source = base_source("ClickHouse", "");
@@ -1391,6 +1454,102 @@ mod tests {
             let answered = permissive_executor(10_000).test_clickhouse(&source).await;
             assert_eq!(answered.is_ok(), is_taken, "{options}: {answered:?}");
         }
+        Ok(())
+    }
+
+    /// A ClickHouse login with these settings, which goes with the test.
+    struct ClickHouseLogin {
+        server: ClickHouseServer,
+        name: String,
+    }
+
+    impl ClickHouseLogin {
+        async fn create(server: &ClickHouseServer, settings: &str) -> Result<Self, TestkitError> {
+            let name = unique_name("ou_test_login");
+            let made = format!("CREATE USER {name} IDENTIFIED BY 'reader' SETTINGS {settings}");
+            server.execute(&made).await?;
+            let server = server.clone();
+            Ok(Self { server, name })
+        }
+
+        fn source(&self) -> DataSourceRecord {
+            DataSourceRecord {
+                username: Some(self.name.clone()),
+                password: Some("reader".to_string()),
+                ..base_source("ClickHouse", &self.server.base_url)
+            }
+        }
+    }
+
+    impl Drop for ClickHouseLogin {
+        fn drop(&mut self) {
+            let server = self.server.clone();
+            let gone = format!("DROP USER IF EXISTS {}", self.name);
+            run_detached(move || async move {
+                let _ = server.execute(&gone).await;
+            });
+        }
+    }
+
+    /// The limits of the documentation hold for each, also where ClickHouse takes none of them.
+    #[tokio::test]
+    async fn every_clickhouse_login_that_passes_the_test_is_charted_and_held_to_reading(
+    ) -> TestResult {
+        let server = or_skip!(ClickHouseServer::from_env()?);
+        let end = Utc::now();
+        let start = end - chrono::Duration::hours(1);
+        for (settings, readonly, seconds) in [
+            ("readonly = 1", 1, 0),
+            ("readonly = 2", 2, 15),
+            ("readonly = 2, max_execution_time = 5 MAX 10", 2, 5),
+            // The next two may write.
+            ("max_threads = 2", 1, 15),
+            ("max_execution_time = 5 MAX 10", 1, 5),
+        ] {
+            let login = ClickHouseLogin::create(&server, settings).await?;
+            let source = login.source();
+            let exec = permissive_executor(15_000);
+            let tested = exec.test_connection(&source).await;
+            assert_eq!(tested, Ok(()), "{settings}");
+            let read = async |sql: &str, kind: &str| {
+                let request = query_req(sql, kind, start, end);
+                let read = exec.query_clickhouse(&source, &request).await?;
+                Ok::<_, String>(read.result)
+            };
+
+            let held = "SELECT getSetting('readonly') AS readonly,
+                getSetting('max_execution_time') AS seconds";
+            assert_eq!(
+                read(held, "Table").await?["rows"],
+                json!([{ "readonly": readonly, "seconds": seconds }]),
+                "{settings}"
+            );
+            // 50 MB in all.
+            let notes = "SELECT number, repeat('x', 1000) AS note FROM numbers(50000)";
+            let table = read(notes, "Table").await?;
+            let rows = table["rows"].as_array().map(<[JsValue]>::len);
+            assert_eq!(rows, Some(1_000), "{settings}");
+            assert_eq!(table["truncated"], json!(true), "{settings}");
+            let moments = "SELECT toDateTime(1700000000 + number, 'UTC') AS time, 1 AS value
+                FROM numbers(50000)";
+            let chart = read(moments, "TimeSeries").await?;
+            let points = chart["data"].as_array().map(<[JsValue]>::len);
+            assert_eq!(points, Some(11_000), "{settings}");
+            assert_eq!(chart["truncated"], json!(true), "{settings}");
+
+            let refused = read("SELECT 1 SETTINGS readonly = 0", "Table").await.err();
+            let is_told = |refused: &String| refused.contains("Cannot modify 'readonly' setting");
+            assert!(
+                refused.as_ref().is_some_and(is_told),
+                "{settings}: {refused:?}"
+            );
+        }
+
+        let login = ClickHouseLogin::create(&server, "readonly = 1").await?;
+        let slow = query_req("SELECT sleep(3) AS slept", "Table", start, end);
+        let given_up = permissive_executor(1_000);
+        let given_up = given_up.query_clickhouse(&login.source(), &slow).await;
+        assert!(given_up.is_err(), "{given_up:?}");
         Ok(())
     }
 

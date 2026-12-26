@@ -25,7 +25,7 @@ flowchart TB
 
 - **Un piano che la includa.** Su OneUptime Cloud, creare e modificare fonti di dati richiede il piano **Growth**. Eliminarne una funziona con ogni piano.
 - **Un'autorizzazione per aggiungerle.** I Proprietari del progetto e gli Amministratori del progetto possono aggiungere fonti di dati; tutti gli altri hanno bisogno di `CreateDataSource`, con `EditDataSource` e `DeleteDataSource` per modificarle e rimuoverle. Chiunque possa leggere le fonti di dati del progetto, membri e visualizzatori compresi, vede i dati dei loro widget.
-- **Un account di sola lettura.** Le dashboard leggono soltanto. Collega i database con un account che possa solo leggere, e le fonti HTTP con un token che possa solo interrogare.
+- **Un account di sola lettura.** Le dashboard leggono soltanto. Collega i database con un account che possa solo leggere, e le fonti HTTP con un token che possa solo interrogare. Su ClickHouse crea l'utente con `readonly = 2`, così anche il server rispetta i [limiti](#limiti) qui sotto. Funziona anche un utente con `readonly = 1`, ma allora OneUptime può solo smettere di aspettare una query, non terminarla: dai a quell'utente un suo `max_execution_time`.
 - **Una via d'accesso.** È il server API di OneUptime a collegarsi al tuo sistema, quindi deve poterlo raggiungere: vedi [Sicurezza](#sicurezza) per gli indirizzi che vengono rifiutati.
 
 ## Sistemi supportati
