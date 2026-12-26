@@ -66,6 +66,7 @@ import {
 import { LineChartPalette } from "Common/UI/Components/Charts/Line/LineChart";
 import { AreaChartPalette } from "Common/UI/Components/Charts/Area/AreaChart";
 import { BarChartPalette } from "Common/UI/Components/Charts/Bar/BarChart";
+import getPerSecondPoints from "Common/Utils/Metrics/MetricPerSecond";
 import MetricQueryServices from "Common/Utils/Metrics/MetricQueryServices";
 import MetricQueryOverlay, {
   OverlayAxis,
@@ -903,55 +904,13 @@ export function buildQuerySeries(
     });
   }
 
-  /*
-   * Cumulative-counter rate transform. OTel hostmetrics emits metrics
-   * like `system.disk.io` and `system.network.io` as cumulative counters
-   * (bytes since process start). Plotting the raw value gives a
-   * monotonically-growing line that's hard to read. With
-   * `transformAsRate`, each series is converted to a per-second rate
-   * of change: `(yi - y(i-1)) / Δt`. Negative deltas — which happen
-   * when the agent restarts and the counter resets to 0 — clamp to 0
-   * so the chart doesn't show a spurious dive.
-   *
-   * The Sum and the Count of a histogram are no such readings: each is
-   * what was measured in its step already, so its rate is that amount
-   * over the length of the step.
-   */
-  const measuredPer: AggregationInterval | undefined = result.measuredPer;
-
-  if (queryConfig.transformAsRate && measuredPer) {
+  // Each line per second, when the query is converted to a rate.
+  if (queryConfig.transformAsRate) {
     for (const series of chartSeries) {
-      series.data = series.data.map((point: { x: Date; y: number }) => {
-        const end: Date = AggregationIntervalUtil.getBucketEnd({
-          bucketStart: point.x,
-          interval: measuredPer,
-          timezone: AggregationIntervalUtil.getListedReaderTimezone(),
-        });
-        const seconds: number = (end.getTime() - point.x.getTime()) / 1000;
-        return { x: point.x, y: point.y / seconds };
+      series.data = getPerSecondPoints({
+        points: series.data,
+        measuredPer: result.measuredPer,
       });
-    }
-  } else if (queryConfig.transformAsRate) {
-    for (const series of chartSeries) {
-      const sortedPoints: typeof series.data = [...series.data].sort(
-        (a: { x: Date; y: number }, b: { x: Date; y: number }) => {
-          return a.x.getTime() - b.x.getTime();
-        },
-      );
-      const ratePoints: typeof series.data = [];
-      for (let i: number = 1; i < sortedPoints.length; i++) {
-        const current: { x: Date; y: number } = sortedPoints[i]!;
-        const prev: { x: Date; y: number } = sortedPoints[i - 1]!;
-        const dtSeconds: number =
-          (current.x.getTime() - prev.x.getTime()) / 1000;
-        if (dtSeconds <= 0) {
-          continue;
-        }
-        const delta: number = current.y - prev.y;
-        const rate: number = delta < 0 ? 0 : delta / dtSeconds;
-        ratePoints.push({ x: current.x, y: rate });
-      }
-      series.data = ratePoints;
     }
   }
 

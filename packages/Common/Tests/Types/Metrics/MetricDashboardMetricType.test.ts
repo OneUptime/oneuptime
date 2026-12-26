@@ -17,8 +17,6 @@ import { describe, expect, test } from "@jest/globals";
 const EXPECTED_ENTRIES: Record<string, string> = {
   /* HTTP metrics */
   HttpRequestDuration: "http.server.request.duration",
-  HttpRequestCount: "http.server.request.count",
-  HttpRequestErrorRate: "http.server.request.error.rate",
   HttpResponseSize: "http.server.response.body.size",
   HttpRequestSize: "http.server.request.body.size",
   HttpActiveRequests: "http.server.active_requests",
@@ -31,9 +29,9 @@ const EXPECTED_ENTRIES: Record<string, string> = {
 
   /* Runtime metrics */
   ProcessCpuUtilization: "process.cpu.utilization",
-  ProcessMemoryUsage: "process.runtime.jvm.memory.usage",
-  GcDuration: "process.runtime.jvm.gc.duration",
-  ThreadCount: "process.runtime.jvm.threads.count",
+  ProcessMemoryUsage: "jvm.memory.used",
+  GcDuration: "jvm.gc.duration",
+  ThreadCount: "jvm.thread.count",
 
   /* Custom application metrics */
   CustomCounter: "custom.counter",
@@ -55,9 +53,6 @@ describe("MetricDashboardMetricType", () => {
     test("keeps the representative HTTP members stable", () => {
       expect(MetricDashboardMetricType.HttpRequestDuration).toBe(
         "http.server.request.duration",
-      );
-      expect(MetricDashboardMetricType.HttpRequestCount).toBe(
-        "http.server.request.count",
       );
       /* active_requests intentionally uses an underscore, not a dot. */
       expect(MetricDashboardMetricType.HttpActiveRequests).toBe(
@@ -94,9 +89,9 @@ describe("MetricDashboardMetricType", () => {
     const keys: Array<string> = Object.keys(MetricDashboardMetricType);
     const values: Array<string> = Object.values(MetricDashboardMetricType);
 
-    test("declares exactly seventeen members", () => {
-      expect(keys.length).toBe(17);
-      expect(values.length).toBe(17);
+    test("declares exactly fifteen members", () => {
+      expect(keys.length).toBe(15);
+      expect(values.length).toBe(15);
     });
 
     test("exposes no reverse mapping (string enums are one-way)", () => {
@@ -108,7 +103,7 @@ describe("MetricDashboardMetricType", () => {
       expect(keys).toEqual(Object.keys(EXPECTED_ENTRIES));
       const asRecord: Record<string, string> =
         MetricDashboardMetricType as unknown as Record<string, string>;
-      expect(asRecord["http.server.request.count"]).toBeUndefined();
+      expect(asRecord["http.server.request.duration"]).toBeUndefined();
       expect(asRecord["custom.counter"]).toBeUndefined();
     });
 
@@ -171,8 +166,6 @@ describe("MetricDashboardMetricType", () => {
     test("all HTTP members live under the http.server. namespace", () => {
       const httpValues: Array<string> = [
         MetricDashboardMetricType.HttpRequestDuration,
-        MetricDashboardMetricType.HttpRequestCount,
-        MetricDashboardMetricType.HttpRequestErrorRate,
         MetricDashboardMetricType.HttpResponseSize,
         MetricDashboardMetricType.HttpRequestSize,
         MetricDashboardMetricType.HttpActiveRequests,
@@ -205,46 +198,31 @@ describe("MetricDashboardMetricType", () => {
       }
     });
 
-    test("all runtime members live under the process. namespace", () => {
-      const runtimeValues: Array<string> = [
-        MetricDashboardMetricType.ProcessCpuUtilization,
-        MetricDashboardMetricType.ProcessMemoryUsage,
-        MetricDashboardMetricType.GcDuration,
-        MetricDashboardMetricType.ThreadCount,
-      ];
-      for (const value of runtimeValues) {
-        expect(value.startsWith("process.")).toBe(true);
-      }
-    });
-
-    test("only the JVM runtime members carry the process.runtime.jvm. prefix", () => {
+    test("the JVM's members live under the jvm. namespace, the process' own under process.", () => {
       /*
-       * Edge case worth pinning: ProcessCpuUtilization deliberately sits at
-       * "process.cpu.utilization" (host-level), while memory/gc/thread
-       * metrics are JVM-scoped under "process.runtime.jvm.". A refactor that
-       * "normalised" the CPU value under the JVM prefix would be caught here.
+       * OpenTelemetry's stable names. Its Java agent sent them under
+       * process.runtime.jvm. before version 2.
        */
-      expect(
-        MetricDashboardMetricType.ProcessCpuUtilization.startsWith(
-          "process.runtime.jvm.",
-        ),
-      ).toBe(false);
-
       const jvmValues: Array<string> = [
         MetricDashboardMetricType.ProcessMemoryUsage,
         MetricDashboardMetricType.GcDuration,
         MetricDashboardMetricType.ThreadCount,
       ];
       for (const value of jvmValues) {
-        expect(value.startsWith("process.runtime.jvm.")).toBe(true);
+        expect(value.startsWith("jvm.")).toBe(true);
       }
+
+      expect(
+        MetricDashboardMetricType.ProcessCpuUtilization.startsWith("process."),
+      ).toBe(true);
     });
 
-    test("each value belongs to exactly one of the four known namespaces", () => {
+    test("each value belongs to exactly one of the five known namespaces", () => {
       const prefixes: Array<string> = [
         "http.server.",
         "system.",
         "process.",
+        "jvm.",
         "custom.",
       ];
       for (const value of Object.values(MetricDashboardMetricType)) {
@@ -270,9 +248,7 @@ describe("MetricDashboardMetricType", () => {
       expect(values.includes("HTTP.SERVER.REQUEST.DURATION")).toBe(false);
       expect(values.includes("http.server.request.latency")).toBe(false);
       expect(values.includes("custom.timer")).toBe(false);
-      expect(values.includes("process.runtime.jvm.cpu.utilization")).toBe(
-        false,
-      );
+      expect(values.includes("jvm.cpu.utilization")).toBe(false);
     });
   });
 });

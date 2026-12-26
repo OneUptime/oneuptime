@@ -282,3 +282,85 @@ async fn the_sum_and_the_count_of_a_histogram_name_the_steps_they_were_measured_
     }
     Ok(())
 }
+
+/// What a dashboard made from the Metrics template asks of a service that sends OpenTelemetry's
+/// metrics and nothing else (#20443): its requests and those that failed are counted from how
+/// long each took, and its garbage collections are read by the name they have.
+#[tokio::test]
+async fn the_metrics_template_reads_what_an_opentelemetry_service_sends() -> TestResult {
+    let tables = ["MetricItemV3", "MetricItemAggMV1m"];
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let status = |code: u16| format!("'http.response.status_code', '{code}'");
+    let collector = "'jvm.gc.name', 'G1 Young Generation'".to_string();
+    for (name, attributes, count) in [
+        (LATENCY, status(200), 90),
+        (LATENCY, status(404), 6),
+        (LATENCY, status(500), 3),
+        (LATENCY, status(503), 1),
+        ("jvm.gc.duration", collector, 2),
+    ] {
+        clickhouse
+            .execute(&format!(
+                "INSERT INTO MetricItemV3 (_id, createdAt, projectId, primaryEntityId, \
+                 retentionDate, name, time, timeUnixNano, attributes, metricPointType, count, \
+                 sum, min, max, value) \
+                 SELECT toString(number), now(), '{TEST_TENANT_ID}', '{TEST_SERVICE_ID}', \
+                 toDateTime('2099-01-01 00:00:00'), '{name}', \
+                 toDateTime64('2026-05-14 10:00:00', 9, 'UTC') + number * 60 AS at, \
+                 toUnixTimestamp64Nano(at), map({attributes}), 'Histogram', {count}, \
+                 21 * {count}, 21, 21, 21 * {count} FROM numbers(60)"
+            ))
+            .await?;
+    }
+    let router = analytics_router(Arc::new(AnalyticsApiState::new(
+        clickhouse,
+        Arc::new(HeaderCallers),
+    )));
+    let of_the_hour = |mut query: Value| {
+        query["time"] = json!({
+            "_type": "InBetween",
+            "startValue": "2026-05-14T10:00:00Z",
+            "endValue": "2026-05-14T11:00:00Z",
+        });
+        json!({ "query": query })
+    };
+
+    let templates: Value = serde_json::from_str(include_str!(
+        "../../../ou-model-hooks/src/dashboard_templates.json"
+    ))?;
+    for (title, expected) in [
+        ("Request Rate", 6_000.0),
+        ("Request Rate Over Time", 6_000.0),
+        ("Error Rate", 240.0),
+        ("Error Rate Over Time", 240.0),
+        ("GC Duration Over Time", 21.0),
+    ] {
+        let widget = templates["Metrics"]["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|widget| &widget["arguments"])
+            .find(|drawn| drawn["title"] == title || drawn["chartTitle"] == title)
+            .ok_or(title)?;
+        let asked = &widget["metricQueryConfig"]["metricQueryData"]["filterData"];
+        let mut query = json!({ "name": asked["metricName"] });
+        if let Some(filters) = asked.get("attributes") {
+            query["attributes"] = filters.clone();
+        }
+        let aggregation = asked["aggegationType"].as_str().ok_or(title)?;
+        let drawn = chart(&router, Value::Null, aggregation, of_the_hour(query)).await?;
+        assert_eq!(drawn, [("all".to_string(), expected)], "{title}: {asked}");
+    }
+
+    // Where none failed, the answer still says that there was a count in each minute.
+    let query = json!({
+        "name": LATENCY,
+        "attributes": {
+            "http.response.status_code": { "_type": "GreaterThanOrEqual", "value": 600 },
+        },
+    });
+    let none = answer_of(&router, Value::Null, "Count", of_the_hour(query)).await?;
+    assert_eq!(none["data"], json!([]), "{none}");
+    assert_eq!(none["measuredPer"], "Minute", "{none}");
+    Ok(())
+}

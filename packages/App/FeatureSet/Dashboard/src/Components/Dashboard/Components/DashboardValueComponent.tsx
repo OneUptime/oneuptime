@@ -9,7 +9,6 @@ import React, {
 } from "react";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
-import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import MetricViewData from "Common/Types/Metrics/MetricViewData";
 import MetricUtil from "../../Metrics/Utils/Metrics";
 import API from "Common/UI/Utils/API/API";
@@ -20,23 +19,12 @@ import JSONFunctions from "Common/Types/JSONFunctions";
 import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
-import {
-  getValueWidgetTrend,
-  ValueWidgetReduce,
-  ValueWidgetTrend,
-} from "Common/Utils/Dashboard/ValueWidgetSeries";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
-import ValueWidgetView, { SparklinePoint } from "./ValueWidgetView";
+import ValueWidgetView from "./ValueWidgetView";
 import {
-  aggregateValues,
-  collectDataPoints,
-  getMetricValueWidgetReduce,
-  getMetricValueWidgetBucketWidthMs,
-  getMetricValueWidgetSeries,
-  getMetricValueWidgetSparkline,
-  getNumericValues,
+  getMetricValueWidgetReading,
   getResultsErrorMessage,
-  isAdditiveAggregation,
+  MetricValueWidgetReading,
 } from "./ValueWidgetData";
 import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
@@ -196,76 +184,32 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
     fetchAggregatedResults,
   ]);
 
-  // Collect all data points for sparkline and aggregation
-  const allDataPoints: Array<AggregatedModel> =
-    collectDataPoints(metricResults);
-
-  const numericValues: Array<number> = getNumericValues(allDataPoints);
-
-  const aggregatedValue: number | null = aggregateValues(
-    numericValues,
-    aggregationType,
-  );
-
   /*
-   * Sparkline data, oldest first. The metrics API answers newest first (its
-   * aggregates are sorted by time, descending, so a read that hits its row
-   * limit loses the oldest buckets rather than the newest), and these points
-   * used to be drawn in that order: the line ran backwards, and the trend
-   * compared the newer half with the older one. One point per bucket, a
-   * grouped query's groups combined the way the number combines them.
+   * The number, its line and its arrow. The metrics API answers newest
+   * first (its aggregates are sorted by time, descending, so a read that
+   * hits its row limit loses the oldest buckets rather than the newest), and
+   * the points used to be drawn in that order: the line ran backwards, and
+   * the trend compared the newer half with the older one.
    */
-  const seriesData: Array<SparklinePoint> = useMemo(() => {
-    return getMetricValueWidgetSeries(metricResults, aggregationType);
-  }, [metricResults, aggregationType]);
-
-  /*
-   * What the line draws: for a sum or a count, the empty buckets between
-   * its readings at 0 - a sparse count drawn through only the buckets it
-   * had read flat while its arrow said it rose.
-   */
-  const sparklineData: Array<SparklinePoint> = useMemo(() => {
-    return getMetricValueWidgetSparkline({
+  const isPerSecond: boolean = metricQueryConfig?.transformAsRate === true;
+  const reading: MetricValueWidgetReading = useMemo(() => {
+    return getMetricValueWidgetReading({
       results: metricResults,
       aggregationType: aggregationType,
+      isPerSecond: isPerSecond,
       window: resultsWindow,
     });
-  }, [metricResults, aggregationType, resultsWindow]);
-
-  /*
-   * The arrow: the second half of the time range against the first, each
-   * reduced the way the big number is - the sum of each half for a sum or a
-   * count, the mean of each for an average.
-   */
-  const trend: ValueWidgetTrend | null = useMemo(() => {
-    if (!resultsWindow) {
-      return null;
-    }
-
-    const reduce: ValueWidgetReduce =
-      getMetricValueWidgetReduce(aggregationType);
-
-    /*
-     * The buckets that had a reading, not the drawn zeros: a half of the
-     * range with none still has nothing to compare (getValueWidgetTrend).
-     */
-    return getValueWidgetTrend({
-      points: seriesData,
-      reduce: reduce,
-      isAdditive: isAdditiveAggregation(aggregationType),
-      windowStart: resultsWindow.startDate,
-      windowEnd: resultsWindow.endDate,
-      // The interval the server bucketed this window at.
-      bucketWidthMs: getMetricValueWidgetBucketWidthMs(resultsWindow),
-    });
-  }, [seriesData, aggregationType, resultsWindow]);
+  }, [metricResults, aggregationType, isPerSecond, resultsWindow]);
 
   const metricName: string =
     props.component.arguments.metricQueryConfig?.metricQueryData.filterData.metricName?.toString() ||
     "";
 
+  // The unit picked for the query, which its values were converted to.
   const rawUnit: string =
-    findMetricType(props.metricTypes, metricName)?.unit || "";
+    metricQueryConfig?.metricAliasData?.legendUnit ||
+    findMetricType(props.metricTypes, metricName)?.unit ||
+    "";
 
   const isConfigured: boolean = isMetricWidgetQuerySet(
     props.component.arguments.metricQueryConfig,
@@ -308,9 +252,9 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
         isLoading={isLoading}
         hasEverLoaded={metricResults.length > 0}
         error={error}
-        value={aggregatedValue}
-        points={sparklineData}
-        trend={trend}
+        value={reading.value}
+        points={reading.points}
+        trend={reading.trend}
         noDataMessage={
           getResultsErrorMessage(metricResults) ||
           translationKey("No data for the selected time range")
