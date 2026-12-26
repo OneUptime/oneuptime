@@ -14,7 +14,7 @@
 //! - only someone who may read the event's owner rules may ask: the answer is those rules, by
 //!   name;
 //! - every record the draft names must be the project's - another project's id is refused, not
-//!   looked up;
+//!   looked up - and each resource one that the caller may create the event with;
 //! - the answer is ids: the Dashboard names the people and teams by reading them with the
 //!   caller's own permissions, as every owners list does.
 //!
@@ -27,7 +27,7 @@ use crate::rules::{
     draft_rule_subject, plan_owner_rules_for_subject, DraftRuleRecord, RuleRecordKind,
 };
 use crate::state::{holds_any_permission, DomainError};
-use ou_db_pg::{find_table, InteractionProps};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -68,6 +68,16 @@ impl OwnerRulePreviewEvent {
             Self::Alert => "/alert",
             Self::IncidentEpisode => "/incident-episode",
             Self::AlertEpisode => "/alert-episode",
+        }
+    }
+
+    /// The table of the event itself.
+    const fn record_table(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::IncidentEpisode => "IncidentEpisode",
+            Self::AlertEpisode => "AlertEpisode",
         }
     }
 
@@ -128,13 +138,14 @@ pub struct OwnerRulePreviewDraft {
     pub service_ids: Vec<String>,
 }
 
-/// One list of the draft: its key, how an answer names its records, their table, and whether
-/// only an event with resources reads it.
+/// One list of the draft: its key, how an answer names its records, their table, the event's own
+/// list of them, and whether only an event with resources reads it.
 #[derive(Debug)]
 struct DraftList {
     key: &'static str,
     name: &'static str,
     table: &'static str,
+    column: &'static str,
     is_resource: bool,
 }
 
@@ -145,42 +156,49 @@ const DRAFT_LISTS: [DraftList; 7] = [
         key: "labelIds",
         name: "labels",
         table: "Label",
+        column: "labels",
         is_resource: false,
     },
     DraftList {
         key: "monitorIds",
         name: "monitors",
         table: "Monitor",
+        column: "monitors",
         is_resource: true,
     },
     DraftList {
         key: "hostIds",
         name: "hosts",
         table: "Host",
+        column: "hosts",
         is_resource: true,
     },
     DraftList {
         key: "kubernetesClusterIds",
         name: "Kubernetes clusters",
         table: "KubernetesCluster",
+        column: "kubernetesClusters",
         is_resource: true,
     },
     DraftList {
         key: "dockerHostIds",
         name: "Docker hosts",
         table: "DockerHost",
+        column: "dockerHosts",
         is_resource: true,
     },
     DraftList {
         key: "podmanHostIds",
         name: "Podman hosts",
         table: "PodmanHost",
+        column: "podmanHosts",
         is_resource: true,
     },
     DraftList {
         key: "serviceIds",
         name: "services",
         table: "Service",
+        column: "services",
         is_resource: true,
     },
 ];
@@ -317,12 +335,14 @@ pub fn parse_draft(
     Ok(draft)
 }
 
-/// Every record the draft names is the project's, read as OneUptime: an id of another project's
-/// record - or of none - is refused in the same words, before any rule is read.
-async fn assert_draft_in_project(
-    pool: &PgPool,
+/// Every record the draft names is the project's, read as OneUptime, and each resource one that
+/// the caller may create the event with: an id of another project's record, of none, or of one
+/// they may not name is refused in the same words, before any rule is read.
+async fn assert_draft_may_be_created(
+    (service, pool): (&PgService, &PgPool),
     event: OwnerRulePreviewEvent,
     project_id: Uuid,
+    props: &InteractionProps,
     draft: &OwnerRulePreviewDraft,
 ) -> Result<(), DomainError> {
     for list in &DRAFT_LISTS {
@@ -330,17 +350,20 @@ async fn assert_draft_in_project(
         if ids.is_empty() {
             continue;
         }
-        assert_in_project(
-            pool,
-            list.table,
-            ids,
-            project_id,
-            &format!(
-                "One or more of these {} were not found in this project.",
-                list.name
-            ),
-        )
-        .await?;
+        let not_found = format!(
+            "One or more of these {} were not found in this project.",
+            list.name
+        );
+        assert_in_project(pool, list.table, ids, project_id, &not_found).await?;
+        if list.is_resource {
+            let named = match ids {
+                [monitor] if event.has_one_monitor() && list.table == "Monitor" => {
+                    ("monitorId", json!(monitor))
+                }
+                _ => (list.column, json!(ids)),
+            };
+            assert_may_be_named(service, event.record_table(), named, props, &not_found).await?;
+        }
     }
     if let Some(severity_id) = &draft.severity_id {
         let (table, not_found) = event.severity();
@@ -354,6 +377,24 @@ async fn assert_draft_in_project(
         .await?;
     }
     Ok(())
+}
+
+/// The caller may create a record of `table_name` that names these records in its own list or
+/// field of them ([`PgService::check_named_records_of`]), or `not_found` is the answer.
+pub(crate) async fn assert_may_be_named(
+    service: &PgService,
+    table_name: &str,
+    (column, ids): (&str, Value),
+    props: &InteractionProps,
+    not_found: &str,
+) -> Result<(), DomainError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| DomainError::Internal(format!("{table_name} table metadata missing")))?;
+    let named = Map::from_iter([(column.to_string(), ids)]);
+    match service.check_named_records_of(table, &named, props).await {
+        Err(DbError::BadData(_)) => Err(DomainError::BadData(not_found.to_string())),
+        checked => Ok(checked?),
+    }
 }
 
 /// Every one of `ids` is a live record of `table` in `project_id`, or `not_found` is the
@@ -390,15 +431,17 @@ fn uuids(ids: &[String]) -> Vec<Uuid> {
 
 /// Each rule that would add someone to the event the draft describes, and who, with the caller
 /// as its creator (`OwnerRulePreviewBuilder.build`): `{ rules: [...] }`, in the order the rules
-/// run. Every record the draft names must be the project's.
+/// run. Every record the draft names must be the project's, and each resource one that the
+/// caller may create the event with.
 pub async fn build_owner_rule_preview(
+    service: &PgService,
     pool: &PgPool,
     event: OwnerRulePreviewEvent,
     project_id: Uuid,
     props: &InteractionProps,
     draft: &OwnerRulePreviewDraft,
 ) -> Result<Value, DomainError> {
-    assert_draft_in_project(pool, event, project_id, draft).await?;
+    assert_draft_may_be_created((service, pool), event, project_id, props, draft).await?;
 
     // The person asking is the creator of an incident or an alert; an API key creates none.
     let created_by_user_id = match event {
