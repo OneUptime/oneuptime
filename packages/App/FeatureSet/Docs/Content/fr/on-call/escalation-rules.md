@@ -95,7 +95,7 @@ Un niveau dont aucune alerte n'a été livrée est aussi passé immédiatement. 
 - un appel qui a sonné sans réponse : il a atteint le téléphone ;
 - une personne dont les règles ont encore quelque chose à envoyer, comme un appel après 5 minutes, ou une notification qui se répète jusqu'à sa prise en compte.
 
-Une alerte renvoyée après un échec n'est pas en échec tant que sa dernière tentative n'a pas échoué. Le dernier niveau de la politique attend toujours la fin de son délai avant que la politique ne recommence ou ne s'arrête : un téléphone éteint n'est donc pas alerté de nouveau dans la minute. Les alertes s'arrêtent comme d'habitude dès que l'incident ou l'alerte est pris en compte ou résolu.
+Un message qui ne part pas parce que son fournisseur ne répond pas compte lui aussi comme un échec : la politique continue, et OneUptime essaie encore de l'envoyer jusqu'à ce que quelqu'un réponde à l'alerte, pendant un jour au plus. Le dernier niveau de la politique attend toujours la fin de son délai avant que la politique ne recommence ou ne s'arrête : un téléphone éteint n'est donc pas alerté de nouveau dans la minute. Les alertes s'arrêtent comme d'habitude dès que l'incident ou l'alerte est pris en compte ou résolu.
 
 Pour répéter une politique, cliquez sur **Modifier** sur la carte **Politique de répétition**, choisissez **Recommencer depuis Level 1** et indiquez **Combien de fois de plus ?**.
 

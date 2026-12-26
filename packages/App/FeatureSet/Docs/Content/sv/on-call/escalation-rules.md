@@ -95,7 +95,7 @@ En nivå där inget av larmen levererades hoppas också över direkt. När opera
 - ett samtal som ringde men inte besvarades: det nådde telefonen;
 - en person vars regler fortfarande har något att skicka, till exempel ett samtal efter 5 minuter, eller en avisering som upprepas tills den bekräftas.
 
-Ett larm som skickas igen efter ett fel har inte misslyckats förrän dess sista försök misslyckas. Policyns sista nivå väntar alltid ut sin väntetid innan policyn börjar om eller stannar, så att en telefon som är avstängd inte larmas igen inom en minut. Larmandet slutar som vanligt när incidenten eller larmet bekräftas eller löses.
+Ett meddelande som inte går i väg för att leverantören inte svarar räknas också som misslyckat: policyn går vidare, och OneUptime fortsätter att försöka skicka det tills larmet har besvarats, i högst ett dygn. Policyns sista nivå väntar alltid ut sin väntetid innan policyn börjar om eller stannar, så att en telefon som är avstängd inte larmas igen inom en minut. Larmandet slutar som vanligt när incidenten eller larmet bekräftas eller löses.
 
 För att upprepa en policy klickar du på **Redigera** på kortet **Upprepningspolicy**, väljer **Börja om från Level 1** och anger **Hur många gånger till?**.
 

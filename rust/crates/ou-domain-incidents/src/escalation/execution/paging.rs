@@ -33,6 +33,8 @@ struct ClaimedAdvanceContext<'a> {
     rules: &'a [EscalationRuleRecord],
     options: AdvanceOptions<'a>,
     claim_at: DateTime<Utc>,
+    /// When the wait of the level the run is on would have run out.
+    wait_ends_at: DateTime<Utc>,
     default_due_at: DateTime<Utc>,
     now: DateTime<Utc>,
 }
@@ -246,28 +248,22 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
         let rules = self.oncall_store.list_escalation_rules(&policy.id).await?;
-        if let Some(level) = not_delivered {
-            let is_on_it = log
-                .last_executed_escalation_rule_id
-                .as_deref()
-                .is_some_and(|on| on.eq_ignore_ascii_case(&level.rule_id));
+        if not_delivered.is_some() {
             let is_last = next_rules_after(
                 &rules,
                 log.last_executed_escalation_rule_order,
                 log.last_executed_escalation_rule_id.as_deref(),
             )
             .is_empty();
-            if !is_on_it || is_last || log.is_test_page {
+            if is_last || log.is_test_page {
                 return Ok(unclaimed(log));
             }
         }
 
         // Atomic CAS claim on `last_escalation_rule_executed_at`.
         let prev_at = log.last_escalation_rule_executed_at;
-        let default_due_at = timing::get_due_moment(
-            Some(wait_from(prev_at.unwrap_or(log.created_at)).ends_at()),
-            now,
-        );
+        let wait_ends_at = wait_from(prev_at.unwrap_or(log.created_at)).ends_at();
+        let default_due_at = timing::get_due_moment(Some(wait_ends_at), now);
         // Guarantee a strictly fresh claim timestamp if the clock didn't move yet.
         let claim_at = match prev_at {
             Some(prev) if now <= prev => prev + Duration::milliseconds(1),
@@ -305,6 +301,7 @@ impl EscalationEngine {
                     rules: &rules,
                     options,
                     claim_at,
+                    wait_ends_at,
                     default_due_at,
                     now,
                 },
@@ -336,6 +333,7 @@ impl EscalationEngine {
             rules,
             options,
             claim_at,
+            wait_ends_at,
             default_due_at,
             now,
         } = ctx;
@@ -351,11 +349,10 @@ impl EscalationEngine {
         let mut level_at = claim_at;
         // The level none of whose pages was delivered says so, before the next: best-effort,
         // the next is paged regardless.
-        let undelivered = not_delivered.and_then(|level| {
-            rules
-                .iter()
-                .find(|rule| rule.id.eq_ignore_ascii_case(&level.rule_id))
-        });
+        let undelivered = not_delivered
+            .filter(|level| !level.is_escalated)
+            .and_then(|level| level.place.rule_id.as_deref())
+            .and_then(|id| rules.iter().find(|rule| rule.id.eq_ignore_ascii_case(id)));
         if let Some(rule) = undelivered {
             if let Err(err) = self
                 .add_level_line(
@@ -526,9 +523,9 @@ impl EscalationEngine {
             // From a level none of whose pages was delivered, past levels that paged nobody, to
             // the end of the pass: the run goes on from here when that level's own wait would
             // have run out, as it would have.
-            if let Some(level) = not_delivered {
+            if not_delivered.is_some() {
                 cur_log.execute_next_escalation_rule_in_minutes =
-                    whole_minutes_until(claim_at, level.wait_ends_at);
+                    whole_minutes_until(claim_at, wait_ends_at);
                 cur_log.status_message = NOBODY_LATER_PAGED_MESSAGE.to_string();
                 if !self
                     .oncall_store
