@@ -26,7 +26,7 @@ flowchart TB
 ## Antes de empezar
 
 - Una aplicación Android cuyo `minSdk` sea 23 o superior, compilada con `compileSdk` 34 o superior. Con un `minSdk` inferior a 26, activa la [expansión de sintaxis de la biblioteca principal](https://developer.android.com/studio/write/java8-support#library-desugaring), con Android Gradle Plugin 8.3.0 o posterior y `android.useFullClasspathForDexingTransform=true` en `gradle.properties`.
-- Una clave de ingesta de **Móvil**, creada en **Ajustes del proyecto → Telemetría y APM → Claves de ingesta** con **Crear clave de ingesta**, con el `service.name` de tu aplicación en **Nombre de servicio fijado**. Una clave de **Navegador** se rechaza desde una aplicación: se comprueba contra el encabezado `Origin`, que una aplicación no envía.
+- Una clave de ingesta de **Móvil**, creada en **Ajustes del proyecto → Telemetría y APM → Claves de ingesta** con **Crear clave de ingesta**, con el `service.name` de tu aplicación en **Nombre de servicio fijado**. Una clave de **Navegador** se rechaza desde una aplicación: se comprueba contra el encabezado `Origin`, que una aplicación no envía. Para una aplicación en dispositivos tuyos que quieras ver en **Inventario**, crea en su lugar una clave de **Servidor**: consulta [Nombrar cada dispositivo](#nombrar-cada-dispositivo).
 - Estos ajustes de OTLP. Si alojas OneUptime tú mismo, sustituye `https://oneuptime.com` por tu propio host.
 
 | Ajuste | Valor |
@@ -211,7 +211,7 @@ En **Trazas**, filtra por el nombre de un paso para ver cuánto tarda y con qué
 
 ### Nombrar cada dispositivo
 
-OneUptime archiva una aplicación móvil por aplicación, nunca por dispositivo, así que una aplicación instalada en miles de teléfonos nunca lista los teléfonos de sus usuarios. En los dispositivos que son tuyos, nombra cada uno en `host.name`. Cada dispositivo aparece entonces en **Inventario** como host, junto a tus otras máquinas, con la marca, el modelo y la versión del sistema operativo que informa el agente, lo que añadas abajo y cuándo se vio por última vez:
+OneUptime archiva una aplicación móvil por aplicación, nunca por dispositivo, así que una aplicación instalada en miles de teléfonos nunca lista los teléfonos de sus usuarios. En los dispositivos que son tuyos, nombra cada uno en `host.name`. Una clave de **Móvil** es pública, así que OneUptime no conserva ningún `host.name` enviado con ella. Envía con una clave de **Servidor** que la aplicación lea de tu MDM, como en [Configurar la flota desde tu MDM](#configurar-la-flota-desde-tu-mdm). Cada dispositivo aparece entonces en **Inventario** como host, junto a tus otras máquinas, con la marca, el modelo y la versión del sistema operativo que informa el agente, lo que añadas abajo y cuándo se vio por última vez:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -311,7 +311,7 @@ Un fallo se guarda mientras la aplicación muere, y un ANR cuando el hilo princi
 :::
 
 :::details Falta un dispositivo en Inventario
-Solo se lista un dispositivo cuya aplicación define `host.name`. Comprueba el valor en los atributos de recurso de un span: un valor vacío no nombra ningún dispositivo, y dos dispositivos con el mismo nombre son una sola fila.
+Solo se lista un dispositivo cuya aplicación define `host.name` y envía con una clave de **Servidor**. Comprueba el valor en los atributos de recurso de un span: un valor vacío no nombra ningún dispositivo, y dos dispositivos con el mismo nombre son una sola fila.
 :::
 
 ## Próximos pasos

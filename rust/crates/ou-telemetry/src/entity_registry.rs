@@ -11,7 +11,8 @@ use crate::correlation::EntityType;
 use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::resource_entities::{entities_of_resource, scalar_text, ResourceEntity};
 use crate::service_resolution::{
-    extract_oneuptime_label_names, not_a_host_reason, SERVICE_ENTITY_TYPE,
+    extract_oneuptime_label_names, not_a_host_reason, rum_client_kind_of_resource,
+    SERVICE_ENTITY_TYPE,
 };
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use names::ItemName;
@@ -380,6 +381,16 @@ fn descriptive_attributes_for(
         .collect()
 }
 
+/// Whether what a resource calls its host is one that it does not describe, so that it registers
+/// none: a container and an app name the machine they run on. A page and a mobile app name their
+/// own device, which nothing else reports.
+fn names_a_host_it_is_not(attributes: &[KeyValue]) -> bool {
+    match not_a_host_reason(attributes) {
+        Some("Application") => rum_client_kind_of_resource(attributes).is_none(),
+        reason => reason.is_some(),
+    }
+}
+
 /// The entities Inventory keeps of a resource, by its `attribute_texts` and its attributes as
 /// sent. `primary_entity_type` and `primary_entity_id` say whose its telemetry is,
 /// `resource_stamps` which rows the resolver found for it.
@@ -392,7 +403,7 @@ pub(crate) fn extract_registry_entities(
     resource_stamps: &BTreeMap<String, String>,
 ) -> Vec<ExtractedRegistryEntity> {
     let stamped = |key: &str| resource_stamps.get(key).cloned();
-    let names_a_host_it_is_not = not_a_host_reason(raw_attributes).is_some();
+    let names_a_host_it_is_not = names_a_host_it_is_not(raw_attributes);
     let extract = |entity: ResourceEntity| {
         let link_only = entity.entity_type == EntityType::Host && names_a_host_it_is_not;
         let resource = match entity.entity_type {
@@ -931,6 +942,106 @@ mod tests {
                 ("os.type".to_string(), "linux".to_string()),
             ])
         );
+    }
+
+    /// Node's `TelemetryEntityHostResource.test.ts`.
+    #[test]
+    fn a_host_is_registered_by_its_own_telemetry_and_a_device_by_the_app_that_names_it() {
+        type Attributes = &'static [(&'static str, &'static str)];
+        const HOST: Attributes = &[
+            ("host.name", "db-01"),
+            ("host.id", "4e1b9c7d-2a3f-4b5c-8d6e-9f0a1b2c3d4e"),
+            ("os.type", "linux"),
+        ];
+        const APP: Attributes = &[
+            ("host.name", "db-01"),
+            ("service.name", "billing"),
+            ("telemetry.sdk.name", "opentelemetry"),
+            ("telemetry.sdk.language", "java"),
+        ];
+        // Whether a resource registers its host, or only links one that is there. None: it names
+        // no host.
+        let registers = |attributes: Attributes, more: Attributes| {
+            let attributes: Vec<KeyValue> = attributes
+                .iter()
+                .chain(more)
+                .map(|(key, value)| text(key, value))
+                .collect();
+            let entities = extract_registry_entities(
+                "p1",
+                &attribute_texts(&attributes),
+                &attributes,
+                "",
+                "",
+                &BTreeMap::new(),
+            );
+            entities
+                .iter()
+                .find(|entity| entity.entity_type() == EntityType::Host)
+                .map(|host| !host.link_only)
+        };
+        let cases: [(&str, Attributes, Attributes, Option<bool>); 12] = [
+            ("a host's collector", HOST, &[], Some(true)),
+            (
+                "the Docker Agent",
+                HOST,
+                &[("container.runtime", "docker"), ("container.id", "8cb8")],
+                Some(false),
+            ),
+            (
+                "the Podman Agent",
+                HOST,
+                &[("container.runtime", "podman"), ("container.id", "8cb8")],
+                Some(false),
+            ),
+            (
+                "a container",
+                HOST,
+                &[("container.id", "f7c0")],
+                Some(false),
+            ),
+            (
+                "a node of Kubernetes",
+                HOST,
+                &[("k8s.node.name", "n1")],
+                None,
+            ),
+            ("an app on a machine", APP, &[], Some(false)),
+            (
+                "an app in a container",
+                APP,
+                &[("container.id", "f7c0")],
+                Some(false),
+            ),
+            ("an app in a pod", APP, &[("k8s.pod.name", "shop-1")], None),
+            (
+                "a mobile app that names its device",
+                APP,
+                &[("device.model.identifier", "Elo-i3-15")],
+                Some(true),
+            ),
+            (
+                "an app that its key says is a mobile one",
+                APP,
+                &[("oneuptime.rum.client.kind", "mobile")],
+                Some(true),
+            ),
+            (
+                "a page that names its device",
+                APP,
+                &[("browser.language", "en-US")],
+                Some(true),
+            ),
+            (
+                "a mobile app that names no device",
+                &APP[1..],
+                &[("device.model.identifier", "Pixel 9")],
+                None,
+            ),
+        ];
+        for (sender, attributes, more, expected) in cases {
+            assert_eq!(registers(attributes, more), expected, "{sender}");
+        }
     }
 
     #[test]
