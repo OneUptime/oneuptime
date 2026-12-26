@@ -10,6 +10,9 @@ impl PgProbeWorkStore {
     // An archived record is only hidden from the lists, and is collected as before.
     // When a record was last collected is written as its probe reports, not here.
     //
+    // A saved login goes only to a probe that the project may choose now: one of its own, or, on a
+    // server that does not bill its projects, one of the instance's (`check_collecting_probe`).
+    //
     // A connection test is handed out once, and the secrets it carried for its probe are wiped
     // from its row by the same statement, so none waits in the table for a report.
     // ------------------------------------------------------------------------
@@ -34,12 +37,16 @@ impl PgProbeWorkStore {
                             GREATEST(1, COALESCE(h."collectionIntervalInMinutes", 5)) AS "intervalMins"
                      FROM "Host" h
                      INNER JOIN "Project" p ON h."projectId" = p."_id"
+                     INNER JOIN "Probe" pr ON h."collectionProbeId" = pr."_id"
                      WHERE h."collectionProbeId" = $1
                        AND h."collectionMethod" = 'Probe'
                        AND (h."collectionStatus" IS NULL OR h."collectionStatus" <> ALL(ARRAY['AuthFailed', 'UntrustedIdentity', 'Paused']))
                        AND h."deletedAt" IS NULL
                        AND (h."nextCollectionAt" <= $2 OR (h."nextCollectionAt" IS NULL AND h."collectionStatus" IS NULL))
                        AND NOT (h."_id" = ANY($4::uuid[]))
+                       AND pr."deletedAt" IS NULL
+                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                                ELSE pr."projectId" = h."projectId" END
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -86,6 +93,7 @@ impl PgProbeWorkStore {
             .bind(col_limit)
             .bind(running_ids)
             .bind(active_statuses())
+            .bind(self.is_billing_enabled)
             .fetch_all(&self.pool)
             .await?;
 
@@ -166,9 +174,13 @@ impl PgProbeWorkStore {
                           AND CONCAT(t."password", t."sshPrivateKey", t."snmpCommunity",
                                      t."snmpV3AuthKey", t."snmpV3PrivKey") = '' AS "usesProfile"
                  FROM "HostConnectionTest" t
+                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
                    AND t."deletedAt" IS NULL
+                   AND pr."deletedAt" IS NULL
+                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
+                            ELSE pr."projectId" = t."projectId" END
                  ORDER BY t."createdAt" ASC
                  LIMIT $2
                  FOR NO KEY UPDATE OF t SKIP LOCKED
@@ -217,6 +229,7 @@ impl PgProbeWorkStore {
         )
         .bind(probe_uuid)
         .bind(HOST_TEST_BATCH_SIZE)
+        .bind(self.is_billing_enabled)
         .fetch_all(&self.pool)
         .await?;
 
@@ -326,11 +339,15 @@ impl PgProbeWorkStore {
                             GREATEST(1, COALESCE(v."collectionIntervalInMinutes", 5)) AS "intervalMins"
                      FROM "VMwareVCenter" v
                      INNER JOIN "Project" p ON v."projectId" = p."_id"
+                     INNER JOIN "Probe" pr ON v."collectionProbeId" = pr."_id"
                      WHERE v."collectionProbeId" = $1
                        AND v."collectionMethod" = 'Probe'
                        AND v."deletedAt" IS NULL
                        AND (v."nextCollectionAt" <= $2 OR (v."nextCollectionAt" IS NULL AND v."collectionStatus" IS NULL))
                        AND NOT (v."_id" = ANY($4::uuid[]))
+                       AND pr."deletedAt" IS NULL
+                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                                ELSE pr."projectId" = v."projectId" END
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -357,6 +374,7 @@ impl PgProbeWorkStore {
             .bind(col_limit)
             .bind(running_ids)
             .bind(active_statuses())
+            .bind(self.is_billing_enabled)
             .fetch_all(&self.pool)
             .await?;
 
@@ -389,9 +407,13 @@ impl PgProbeWorkStore {
             r#"WITH "pending" AS (
                  SELECT t."_id", t."createdAt", t."vcenterPassword"
                  FROM "VMwareVCenterConnectionTest" t
+                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
                    AND t."deletedAt" IS NULL
+                   AND pr."deletedAt" IS NULL
+                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
+                            ELSE pr."projectId" = t."projectId" END
                  ORDER BY t."createdAt" ASC
                  LIMIT $2
                  FOR NO KEY UPDATE OF t SKIP LOCKED
@@ -415,6 +437,7 @@ impl PgProbeWorkStore {
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .bind(self.is_billing_enabled)
         .fetch_all(&self.pool)
         .await?;
 
@@ -493,10 +516,14 @@ impl PgProbeWorkStore {
                             GREATEST(1, COALESCE(c."collectionIntervalInMinutes", 5)) AS "intervalMins"
                      FROM "XcpNgConnection" c
                      INNER JOIN "Project" p ON c."projectId" = p."_id"
+                     INNER JOIN "Probe" pr ON c."collectionProbeId" = pr."_id"
                      WHERE c."collectionProbeId" = $1
                        AND c."deletedAt" IS NULL
                        AND (c."nextCollectionAt" <= $2 OR (c."nextCollectionAt" IS NULL AND c."collectionStatus" IS NULL))
                        AND NOT (c."_id" = ANY($4::uuid[]))
+                       AND pr."deletedAt" IS NULL
+                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                                ELSE pr."projectId" = c."projectId" END
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -524,6 +551,7 @@ impl PgProbeWorkStore {
             .bind(col_limit)
             .bind(running_ids)
             .bind(active_statuses())
+            .bind(self.is_billing_enabled)
             .fetch_all(&self.pool)
             .await?;
 
@@ -572,9 +600,13 @@ impl PgProbeWorkStore {
             r#"WITH "pending" AS (
                  SELECT t."_id", t."createdAt", t."password", t."apiToken", t."openMetricsSecret"
                  FROM "XcpNgConnectionTest" t
+                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
                    AND t."deletedAt" IS NULL
+                   AND pr."deletedAt" IS NULL
+                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
+                            ELSE pr."projectId" = t."projectId" END
                  ORDER BY t."createdAt" ASC
                  LIMIT $2
                  FOR NO KEY UPDATE OF t SKIP LOCKED
@@ -599,6 +631,7 @@ impl PgProbeWorkStore {
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .bind(self.is_billing_enabled)
         .fetch_all(&self.pool)
         .await?;
 
@@ -648,10 +681,14 @@ impl PgProbeWorkStore {
                             GREATEST(1, COALESCE(s."collectionIntervalInMinutes", 5)) AS "intervalMins"
                      FROM "StorageArrayConnection" s
                      INNER JOIN "Project" p ON s."projectId" = p."_id"
+                     INNER JOIN "Probe" pr ON s."collectionProbeId" = pr."_id"
                      WHERE s."collectionProbeId" = $1
                        AND s."deletedAt" IS NULL
                        AND (s."nextCollectionAt" <= $2 OR (s."nextCollectionAt" IS NULL AND s."collectionStatus" IS NULL))
                        AND NOT (s."_id" = ANY($4::uuid[]))
+                       AND pr."deletedAt" IS NULL
+                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                                ELSE pr."projectId" = s."projectId" END
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -677,6 +714,7 @@ impl PgProbeWorkStore {
             .bind(col_limit)
             .bind(running_ids)
             .bind(active_statuses())
+            .bind(self.is_billing_enabled)
             .fetch_all(&self.pool)
             .await?;
 
@@ -711,9 +749,13 @@ impl PgProbeWorkStore {
             r#"WITH "pending" AS (
                  SELECT t."_id", t."createdAt", t."password"
                  FROM "StorageArrayConnectionTest" t
+                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
                    AND t."deletedAt" IS NULL
+                   AND pr."deletedAt" IS NULL
+                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
+                            ELSE pr."projectId" = t."projectId" END
                  ORDER BY t."createdAt" ASC
                  LIMIT $2
                  FOR NO KEY UPDATE OF t SKIP LOCKED
@@ -737,6 +779,7 @@ impl PgProbeWorkStore {
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .bind(self.is_billing_enabled)
         .fetch_all(&self.pool)
         .await?;
 
@@ -783,11 +826,15 @@ impl PgProbeWorkStore {
                             GREATEST(1, COALESCE(o."collectionIntervalInMinutes", 5)) AS "intervalMins"
                      FROM "OpenStackCloud" o
                      INNER JOIN "Project" p ON o."projectId" = p."_id"
+                     INNER JOIN "Probe" pr ON o."collectionProbeId" = pr."_id"
                      WHERE o."collectionProbeId" = $1
                        AND o."collectionMethod" = 'Probe'
                        AND o."deletedAt" IS NULL
                        AND (o."nextCollectionAt" <= $2 OR (o."nextCollectionAt" IS NULL AND o."collectionStatus" IS NULL))
                        AND NOT (o."_id" = ANY($4::uuid[]))
+                       AND pr."deletedAt" IS NULL
+                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                                ELSE pr."projectId" = o."projectId" END
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -818,6 +865,7 @@ impl PgProbeWorkStore {
             .bind(col_limit)
             .bind(running_ids)
             .bind(active_statuses())
+            .bind(self.is_billing_enabled)
             .fetch_all(&self.pool)
             .await?;
 
@@ -904,9 +952,13 @@ impl PgProbeWorkStore {
             r#"WITH "pending" AS (
                  SELECT t."_id", t."createdAt", t."credentialSecret"
                  FROM "OpenStackCloudConnectionTest" t
+                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
                    AND t."deletedAt" IS NULL
+                   AND pr."deletedAt" IS NULL
+                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
+                            ELSE pr."projectId" = t."projectId" END
                  ORDER BY t."createdAt" ASC
                  LIMIT $2
                  FOR NO KEY UPDATE OF t SKIP LOCKED
@@ -933,6 +985,7 @@ impl PgProbeWorkStore {
         )
         .bind(probe_uuid)
         .bind(OPENSTACK_TEST_BATCH_SIZE)
+        .bind(self.is_billing_enabled)
         .fetch_all(&self.pool)
         .await?;
 
