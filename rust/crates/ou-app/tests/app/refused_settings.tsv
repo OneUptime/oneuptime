@@ -242,6 +242,7 @@ OnCallDutyPolicyLabelRule	criteria	"text"	update		Rule criteria must be an objec
 OnCallDutyPolicyLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 OnCallDutyPolicyOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 OnCallDutyPolicyOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OnCallDutyPolicySchedule	timezone	"x"	create+update		"x" is not a time zone.	
 OnCallDutyPolicyScheduleLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 OnCallDutyPolicyScheduleLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 OnCallDutyPolicyScheduleOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
