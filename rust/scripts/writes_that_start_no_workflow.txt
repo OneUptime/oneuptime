@@ -423,6 +423,9 @@ rust/crates/ou-domain-platform/src/security_case_ai_hold.rs
   start_hold: UPDATE SecurityCase - Node: SecurityCaseAiHold.startHold, without hooks
   end_hold: UPDATE SecurityCase - Node: SecurityCaseAiHold.endHold, without hooks
 
+rust/crates/ou-domain-platform/src/security_case_ai_look/action_log.rs
+  keep_closing_note: UPDATE SecurityCase - Node: SecurityCaseResponseLook.writeClosingReport, without hooks
+
 rust/crates/ou-domain-platform/src/security_case_ai_look/mod.rs
   stands: UPDATE SecurityCase - Node: SecurityCaseResponseLook.setWhereItStands, without hooks
 
@@ -632,6 +635,7 @@ rust/crates/ou-notifications/src/project_notices.rs
 
 rust/crates/ou-notifications/src/project_sending.rs
   write_down: UPDATE {table} - a project's senders have no workflows
+  record_project_sending_outcome: UPDATE {table} - a project's senders have no workflows
 
 rust/crates/ou-notifications/src/router/incoming_call.rs
   write_call_log: UPDATE IncomingCallLog - told by announce_call_log
