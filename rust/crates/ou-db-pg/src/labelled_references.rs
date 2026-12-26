@@ -178,7 +178,8 @@ impl LabelledModels {
                 add(key, find_table(relation.target_table));
             }
         }
-        if let Some(owned) = owned_through(table.table_name) {
+        // The labels of a list of parents are read off the list (`parent_list_rule`).
+        if let Some(owned) = owned_through(table.table_name).filter(|owned| !owned.is_list) {
             keys.insert(owned.key);
             for parent in owned.parents {
                 add(owned.key, find_table(parent));

@@ -128,17 +128,42 @@ fn record(id: &str, column: &str, value: Value) -> PgRow {
     row
 }
 
-fn key_column_permissions(
+/// Who may write `key` of `table` at a create and at an update: a column, or the relation listing
+/// a row's parents.
+fn key_permissions(
     table: &PgTableDescriptor,
     key: &str,
 ) -> (&'static [&'static str], &'static [&'static str]) {
-    table
-        .columns()
+    let column = table.columns().iter().find(|column| column.name == key);
+    if let Some(column) = column {
+        return (column.create_permissions(), column.update_permissions());
+    }
+    let relations = table.relations();
+    relations
         .iter()
-        .find(|column| column.name == key)
-        .map_or((&[], &[]), |column| {
-            (column.create_permissions(), column.update_permissions())
+        .find(|relation| relation.property_name == key)
+        .map_or((&[], &[]), |relation| {
+            (relation.create_permissions(), relation.update_permissions())
         })
+}
+
+/// The table holding the parents of each row of a model that names a list of them
+/// (`OwnedThrough::is_list`).
+fn list_of_parents(model: &OwnedThrough, table: &PgTableDescriptor) -> Option<&'static str> {
+    let relations = table.relations();
+    relations
+        .iter()
+        .find(|relation| model.is_list && relation.property_name == model.key)
+        .and_then(|relation| relation.join_table)
+}
+
+/// The kind of record a row of `model` is read through, and what names it on the row.
+fn read_through(model: &OwnedThrough, table: &PgTableDescriptor) -> Option<(String, String)> {
+    let parent = parent_access_rule(table);
+    let list = model.parents.first().filter(|_| model.is_list);
+    parent
+        .map(|rule| (rule.parent_table, rule.parent_fk_column))
+        .or_else(|| list.map(|kind| ((*kind).to_string(), model.key.to_string())))
 }
 
 /// One model, set up: its rows under an owned parent, another parent, the project and none; and
@@ -194,20 +219,32 @@ impl Case {
             );
         }
         let rows = [
-            (UNDER_OWNED, json!(OWNED_PARENT)),
-            (UNDER_OTHER, json!(OTHER_PARENT)),
-            (UNDER_PROJECT, json!(PROJECT)),
-            (UNDER_NONE, Value::Null),
+            (UNDER_OWNED, Some(OWNED_PARENT)),
+            (UNDER_OTHER, Some(OTHER_PARENT)),
+            (UNDER_PROJECT, Some(PROJECT)),
+            (UNDER_NONE, None),
         ];
+        let list = list_of_parents(model, table);
         for (id, parent_id) in rows {
-            let mut row = record(id, key, parent_id);
+            let mut row = record(id, key, json!(parent_id));
+            if let Some(list) = list {
+                row.remove(key);
+                if let Some(parent_id) = parent_id {
+                    let [row_id, parent_id] = [id, parent_id].map(Uuid::parse_str);
+                    exec.seed_m2m(
+                        list,
+                        row_id.map_err(|error| error.to_string())?,
+                        parent_id.map_err(|error| error.to_string())?,
+                    );
+                }
+            }
             for &(_, other_col) in &other_parents {
                 row.insert(other_col.to_string(), json!(COMPANION_PARENT));
             }
             exec.seed_row(model.table_name, row);
         }
 
-        let (key_creators, key_updaters) = key_column_permissions(table, key);
+        let (key_creators, key_updaters) = key_permissions(table, key);
         let create = scoped_permission(table, DatabaseRequestType::Create, |permission| {
             key_creators.contains(&permission)
         });
@@ -223,17 +260,22 @@ impl Case {
         // permission reading the parent grants on the model too, the parent is read only as
         // owned - by the same parents, on the same key.
         let mut parent_read_as_owned = false;
-        if let Some(rule) = parent_access_rule(table) {
-            let read_by = find_table(&rule.parent_table).ok_or("parent table")?;
+        if let Some((parent_table, parent_key)) = read_through(model, table) {
+            let read_by = find_table(&parent_table).ok_or("parent table")?;
             let models_own: BTreeSet<&str> = [DatabaseRequestType::Create]
                 .into_iter()
                 .chain(OPERATIONS)
                 .flat_map(|op| RbacEngine::table_permissions(table, op).iter().copied())
                 .collect();
             let reads_alone = |permission: &str| !models_own.contains(permission);
+            // A change keeps to the listed parents the caller may change: all of them, too.
+            if model.is_list {
+                let changer = scoped_permission(read_by, DatabaseRequestType::Update, reads_alone);
+                grants.extend(changer.map(UserPermission::allow));
+            }
             match scoped_permission(read_by, DatabaseRequestType::Read, reads_alone) {
                 Some(reader) => grants.push(UserPermission::allow(reader)),
-                None if rule.parent_table == parent && rule.parent_fk_column == key => {
+                None if parent_table == parent && parent_key == key => {
                     let reader = scoped_permission(read_by, DatabaseRequestType::Read, |_| true)
                         .ok_or("no permission reads the parent")?;
                     grants.push(owned(reader));
@@ -241,8 +283,8 @@ impl Case {
                 }
                 None => {
                     return Err(format!(
-                        "{} is read through {}, which no permission reads alone",
-                        model.table_name, rule.parent_table
+                        "{} is read through {parent_table}, which no permission reads alone",
+                        model.table_name
                     ))
                 }
             }
@@ -323,16 +365,19 @@ impl Case {
     }
 
     fn naming(&self, parent: &str) -> PgRow {
-        let mut data = Map::new();
-        data.insert(self.model.key.to_string(), json!(parent));
-        data
+        let named = if self.model.is_list {
+            json!([{ "_id": parent }])
+        } else {
+            json!(parent)
+        };
+        Map::from_iter([(self.model.key.to_string(), named)])
     }
 
     /// Whether the caller reads `parent`, the record a row is read through, or - of a model read
     /// through none - the one it takes its owners from, as a write naming it weighs it.
     async fn reads_parent(&self, parent: &str) -> Result<bool, DbError> {
-        let parents = match parent_access_rule(self.table) {
-            Some(rule) => match find_table(&rule.parent_table) {
+        let parents = match read_through(self.model, self.table) {
+            Some((parent_table, _)) => match find_table(&parent_table) {
                 Some(parents) => parents,
                 None => return Ok(true),
             },
@@ -514,6 +559,7 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
             "TeamOwnerUser",
             "OnCallDutyPolicyScheduleCalendarFeed",
             "MonitorTest",
+            "HostLogSession",
             "DatabaseServerEndpoint",
         ]
     );

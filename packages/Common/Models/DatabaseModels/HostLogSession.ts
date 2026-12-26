@@ -5,6 +5,7 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
@@ -74,6 +75,7 @@ const deviceColumnAccess: {
 };
 
 @CanAccessIfCanReadOn("host")
+@OwnedThrough("hostId", Host)
 @TenantColumn("projectId")
 @EnableAuditLog({
   create: true,

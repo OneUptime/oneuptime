@@ -47,6 +47,21 @@ describe("PermissionScopeNarrowing", () => {
     expect(PermissionScopeNarrowing.getNarrowedBy(NEITHER)).toBeNull();
   });
 
+  test("what belongs to a status page or a service is narrowed by its owners", () => {
+    for (const permission of [
+      Permission.CreateStatusPageResource,
+      Permission.EditStatusPageMonitorRule,
+      Permission.DeleteStatusPageMonitorGroupRule,
+      Permission.CreateStatusPageAnnouncement,
+      Permission.EditStatusPageAnnouncementTemplate,
+      Permission.CreateTelemetrySourceMap,
+    ]) {
+      expect(PermissionScopeNarrowing.getNarrowedBy(permission)).toBe(
+        NarrowedBy.LabelsAndOwners,
+      );
+    }
+  });
+
   test("a permission narrowed by both is narrowed by labels and by owners", () => {
     expect(PermissionScopeNarrowing.isNarrowedByLabels(BOTH)).toBe(true);
     expect(PermissionScopeNarrowing.isNarrowedByOwners(BOTH)).toBe(true);
