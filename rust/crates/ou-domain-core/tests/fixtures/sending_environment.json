@@ -1,0 +1,1585 @@
+{
+ "email": [
+  {
+   "name": "nothing is set",
+   "environment": {},
+   "answer": {
+    "isSetByEnvironment": false,
+    "serverType": null,
+    "fields": [],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "one variable without the type",
+   "environment": {
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com"
+   },
+   "answer": {
+    "isSetByEnvironment": false,
+    "serverType": null,
+    "fields": [],
+    "problems": [
+     "GLOBAL_EMAIL_SMTP_HOST is set, but GLOBAL_EMAIL_SERVER_TYPE is not, so nothing reads it: the email settings saved in the Admin Dashboard are used. Set GLOBAL_EMAIL_SERVER_TYPE too, or remove it."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "several variables without the type",
+   "environment": {
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_PASSWORD": "the-password"
+   },
+   "answer": {
+    "isSetByEnvironment": false,
+    "serverType": null,
+    "fields": [],
+    "problems": [
+     "GLOBAL_EMAIL_FROM_EMAIL, GLOBAL_EMAIL_SMTP_HOST and GLOBAL_EMAIL_SMTP_PASSWORD are set, but GLOBAL_EMAIL_SERVER_TYPE is not, so nothing reads them: the email settings saved in the Admin Dashboard are used. Set GLOBAL_EMAIL_SERVER_TYPE too, or remove them."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a type that is none",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "postfix",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SENDGRID_API_KEY": "the-api-key"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": null,
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "postfix",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_SERVER_TYPE must be custom-smtp, sendgrid, amazon-ses, mailgun, postmark or resend, not \"postfix\"."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a mail server",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_HOST": " smtp.example.com\n",
+    "GLOBAL_EMAIL_SMTP_PORT": "587",
+    "GLOBAL_EMAIL_SMTP_REQUIRE_TLS": "TRUE",
+    "GLOBAL_EMAIL_SMTP_USERNAME": "alerts@example.com",
+    "GLOBAL_EMAIL_SMTP_PASSWORD": "the-password\n"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": "smtp.example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": "587",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": "TRUE",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_USERNAME",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PASSWORD",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a mail server of which nothing is said",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "SMTP"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "SMTP",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_USERNAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PASSWORD",
+      "value": null,
+      "isSecret": true,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_FROM_EMAIL is not set: every email needs the address it comes from.",
+     "GLOBAL_EMAIL_FROM_NAME is not set: custom-smtp sends every email with the name it comes from.",
+     "GLOBAL_EMAIL_SMTP_HOST is not set: email goes out through that mail server, such as smtp.example.com.",
+     "GLOBAL_EMAIL_SMTP_PORT is not set: most mail servers take 587."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a mail server with wrong values",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "Custom SMTP",
+    "GLOBAL_EMAIL_FROM_EMAIL": "nobody",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_TRANSPORT": "pigeon",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com:587",
+    "GLOBAL_EMAIL_SMTP_PORT": "99999",
+    "GLOBAL_EMAIL_SMTP_REQUIRE_TLS": "maybe",
+    "GLOBAL_EMAIL_SMTP_AUTH_TYPE": "kerberos",
+    "GLOBAL_EMAIL_SMTP_PASSWORD": "the-password"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "Custom SMTP",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": "pigeon",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": "smtp.example.com:587",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": "99999",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": "maybe",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": "kerberos",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_USERNAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PASSWORD",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "nobody",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_FROM_EMAIL: \"nobody\" is not an email address.",
+     "GLOBAL_EMAIL_SMTP_TRANSPORT must be smtp or microsoft-graph, not \"pigeon\".",
+     "GLOBAL_EMAIL_SMTP_HOST: \"smtp.example.com:587\" is not a host name, such as smtp.example.com. The port goes in GLOBAL_EMAIL_SMTP_PORT.",
+     "GLOBAL_EMAIL_SMTP_PORT: \"99999\" is not a port, a number from 1 to 65535 such as 587.",
+     "GLOBAL_EMAIL_SMTP_REQUIRE_TLS must be true or false, not \"maybe\".",
+     "GLOBAL_EMAIL_SMTP_AUTH_TYPE must be username-and-password, oauth or none, not \"kerberos\".",
+     "GLOBAL_EMAIL_SMTP_USERNAME is not set: the mail server is signed in to with a username and GLOBAL_EMAIL_SMTP_PASSWORD."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a mail server nobody signs in to",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_PORT": "25",
+    "GLOBAL_EMAIL_SMTP_AUTH_TYPE": "none",
+    "GLOBAL_EMAIL_SMTP_USERNAME": "alerts@example.com",
+    "GLOBAL_EMAIL_SMTP_PASSWORD": "the-password"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": "smtp.example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": "25",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": "none",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": [
+     "GLOBAL_EMAIL_SMTP_USERNAME",
+     "GLOBAL_EMAIL_SMTP_PASSWORD"
+    ]
+   }
+  },
+  {
+   "name": "a mail server without its password",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_PORT": "587",
+    "GLOBAL_EMAIL_SMTP_USERNAME": "alerts@example.com"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": "smtp.example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": "587",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_USERNAME",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PASSWORD",
+      "value": null,
+      "isSecret": true,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_SMTP_PASSWORD is not set: the mail server is signed in to with GLOBAL_EMAIL_SMTP_USERNAME and a password. Set it, or set GLOBAL_EMAIL_SMTP_AUTH_TYPE to none to send without signing in."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a mail server signed in to with OAuth",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_PORT": "587",
+    "GLOBAL_EMAIL_SMTP_AUTH_TYPE": "OAuth",
+    "GLOBAL_EMAIL_SMTP_USERNAME": "alerts@example.com",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID": "client-1",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET": "the-client-secret",
+    "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL": "https://login.example.com/token",
+    "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE": "mail.send"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": "smtp.example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": "587",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": "OAuth",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_USERNAME",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID",
+      "value": "client-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
+      "value": "https://login.example.com/token",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE",
+      "value": "mail.send",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a mail server signed in to with a key that is none",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_PORT": "587",
+    "GLOBAL_EMAIL_SMTP_AUTH_TYPE": "oauth",
+    "GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE": "jwt_bearer",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID": "client-1",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET": "the-client-secret",
+    "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL": "login.example.com/token"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_HOST",
+      "value": "smtp.example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_PORT",
+      "value": "587",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_AUTH_TYPE",
+      "value": "oauth",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_USERNAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE",
+      "value": "jwt_bearer",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID",
+      "value": "client-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
+      "value": "login.example.com/token",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_SMTP_USERNAME is not set: with GLOBAL_EMAIL_SMTP_AUTH_TYPE oauth, the mail server is signed in to as that mailbox, such as alerts@example.com.",
+     "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET is not a private key in PEM format (-----BEGIN PRIVATE KEY-----), which jwt-bearer signs in with.",
+     "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL: \"login.example.com/token\" is not a URL, such as https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token.",
+     "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE is not set: the mail server is signed in to with an OAuth app's client ID, client secret, token URL and scope."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Microsoft Graph",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_TRANSPORT": "Microsoft Graph",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID": "client-1",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET": "the-client-secret",
+    "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL": "https://login.example.com/token",
+    "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE": "https://graph.example.com/.default"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": "Microsoft Graph",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID",
+      "value": "client-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
+      "value": "https://login.example.com/token",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE",
+      "value": "https://graph.example.com/.default",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": [
+     "GLOBAL_EMAIL_SMTP_HOST"
+    ]
+   }
+  },
+  {
+   "name": "SendGrid, and a mail server beside it",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "SendGrid",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SENDGRID_API_KEY": "the-api-key",
+    "GLOBAL_EMAIL_SMTP_HOST": "smtp.example.com",
+    "GLOBAL_EMAIL_SMTP_PORT": "587"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Sendgrid",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "SendGrid",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SENDGRID_API_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": [
+     "GLOBAL_EMAIL_SMTP_HOST",
+     "GLOBAL_EMAIL_SMTP_PORT"
+    ]
+   }
+  },
+  {
+   "name": "SendGrid without its key and a name",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "sendgrid",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Sendgrid",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "sendgrid",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SENDGRID_API_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_FROM_NAME is not set: sendgrid sends every email with the name it comes from.",
+     "GLOBAL_EMAIL_SENDGRID_API_KEY is not set: SendGrid sends nothing without it."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Amazon SES with an access key",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "amazon-ses",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID": "access-key-1",
+    "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY": "the-secret-access-key",
+    "GLOBAL_EMAIL_AMAZON_SES_REGION": "EU-West-1"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Amazon SES",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "amazon-ses",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID",
+      "value": "access-key-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_REGION",
+      "value": "EU-West-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Amazon SES without an access key, in a Region that is none",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "Amazon SES",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_AMAZON_SES_REGION": "ireland"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Amazon SES",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "Amazon SES",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_REGION",
+      "value": "ireland",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID is not set: Amazon SES is signed in to with an access key, unless GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE is server-iam-role.",
+     "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY is not set: Amazon SES is signed in to with an access key, unless GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE is server-iam-role.",
+     "GLOBAL_EMAIL_AMAZON_SES_REGION: \"ireland\" is not an AWS Region code, such as us-east-1."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Amazon SES with the server's role",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "AMAZON_SES",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE": "server-iam-role",
+    "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID": "access-key-1",
+    "GLOBAL_EMAIL_AMAZON_SES_REGION": "us-east-1"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Amazon SES",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "AMAZON_SES",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE",
+      "value": "server-iam-role",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_REGION",
+      "value": "us-east-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [],
+    "ignored": [
+     "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID"
+    ]
+   }
+  },
+  {
+   "name": "Mailgun",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "mailgun",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_MAILGUN_API_KEY": "the-api-key",
+    "GLOBAL_EMAIL_MAILGUN_DOMAIN": "MG.example.com",
+    "GLOBAL_EMAIL_MAILGUN_REGION": "EU"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Mailgun",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "mailgun",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_MAILGUN_API_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_MAILGUN_DOMAIN",
+      "value": "MG.example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_MAILGUN_REGION",
+      "value": "EU",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Mailgun with wrong values",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "mailgun",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_MAILGUN_DOMAIN": "mailgun",
+    "GLOBAL_EMAIL_MAILGUN_REGION": "mars"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Mailgun",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "mailgun",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_MAILGUN_API_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_MAILGUN_DOMAIN",
+      "value": "mailgun",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_MAILGUN_REGION",
+      "value": "mars",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_MAILGUN_API_KEY is not set: Mailgun sends nothing without it.",
+     "GLOBAL_EMAIL_MAILGUN_DOMAIN: \"mailgun\" is not a domain, such as mg.example.com.",
+     "GLOBAL_EMAIL_MAILGUN_REGION must be us or eu, not \"mars\"."
+    ],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Postmark",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "postmark",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN": "the-server-token"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Postmark",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "postmark",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "Resend without its key",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "resend",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Resend",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "resend",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_RESEND_API_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": false
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [
+     "GLOBAL_EMAIL_RESEND_API_KEY is not set: Resend sends nothing without it."
+    ],
+    "ignored": []
+   }
+  }
+ ],
+ "twilio": [
+  {
+   "name": "nothing is set",
+   "environment": {},
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "one variable without the account",
+   "environment": {
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [
+     "GLOBAL_TWILIO_AUTH_TOKEN is set, but GLOBAL_TWILIO_ACCOUNT_SID is not, so nothing reads it: the Twilio account saved in the Admin Dashboard is used. Set GLOBAL_TWILIO_ACCOUNT_SID too, or remove it."
+    ],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "several variables without the account",
+   "environment": {
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_USED_FOR": "sms-only",
+    "GLOBAL_TWILIO_SMS_PHONE_NUMBERS": "+14155550123"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [
+     "GLOBAL_TWILIO_AUTH_TOKEN, GLOBAL_TWILIO_USED_FOR and GLOBAL_TWILIO_SMS_PHONE_NUMBERS are set, but GLOBAL_TWILIO_ACCOUNT_SID is not, so nothing reads them: the Twilio account saved in the Admin Dashboard is used. Set GLOBAL_TWILIO_ACCOUNT_SID too, or remove them."
+    ],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "an account for calls and SMS",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": " AC0123456789 ",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token\n",
+    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER": "+1 415 555 0100",
+    "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS": "+447700900123, +61 491 570 156",
+    "GLOBAL_TWILIO_SMS_PHONE_NUMBERS": "+14155550123;+447700900124"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls and SMS",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": "+14155550100",
+    "secondaryPhoneNumbers": "+447700900123, +61 491 570 156",
+    "smsPhoneNumbers": "+14155550123;+447700900124",
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "a number grouped by three and four",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER": "(415) 555-0100"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls and SMS",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": "(415) 555-0100",
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "an account of which nothing else is said",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls and SMS",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [
+     "GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token.",
+     "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER is not set: calls go out from it."
+    ],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "an account for SMS only",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_USED_FOR": "SMS_ONLY",
+    "GLOBAL_TWILIO_SMS_PHONE_NUMBERS": "+14155550123"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "SMS only",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": "+14155550123",
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "an account for SMS only without numbers",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_USED_FOR": "sms-only",
+    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER": "+14155550100",
+    "GLOBAL_TWILIO_SMS_PHONE_NUMBERS": " , "
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "SMS only",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": "+14155550100",
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": ",",
+    "problems": [
+     "GLOBAL_TWILIO_SMS_PHONE_NUMBERS is not set: an account used for SMS only sends every SMS from one of them."
+    ],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "an account for calls only without a number",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_USED_FOR": "Calls only",
+    "GLOBAL_TWILIO_SMS_PHONE_NUMBERS": "+14155550123"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls only",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": "+14155550123",
+    "problems": [
+     "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER is not set: calls go out from it."
+    ],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "an account with wrong values",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_USED_FOR": "pagers",
+    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER": "call me",
+    "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS": "+14155550123, 12",
+    "GLOBAL_TWILIO_SMS_PHONE_NUMBERS": "+14155550123, 999999999999999999999999999999999999999999999999999999999999"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls and SMS",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": "+14155550123, 12",
+    "smsPhoneNumbers": "+14155550123, 999999999999999999999999999999999999999999999999999999999999",
+    "problems": [
+     "GLOBAL_TWILIO_USED_FOR must be calls-and-sms, sms-only or calls-only, not \"pagers\".",
+     "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER: \"call me\" is not a phone number. Write it with its country code, like +14155550100.",
+     "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS: \"12\" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123.",
+     "GLOBAL_TWILIO_SMS_PHONE_NUMBERS: \"999999999999999999999999999999999999999999999999999999999999\" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123."
+    ],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "a voice, and projects that choose theirs",
+   "environment": {
+    "GLOBAL_TWILIO_CALL_VOICE": " Polly.Amy-Neural ",
+    "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE": "True"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": true,
+    "callVoice": "Polly.Amy-Neural",
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": true,
+    "letProjectsChooseCallVoice": true,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "a voice that is none, and a switch that is neither",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER": "+14155550100",
+    "GLOBAL_TWILIO_CALL_VOICE": "Amy",
+    "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE": "yes"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls and SMS",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": "+14155550100",
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": true,
+    "callVoice": null,
+    "callVoiceProblem": "GLOBAL_TWILIO_CALL_VOICE: \"Amy\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of Polly.Joanna-Neural, Polly.Matthew-Neural, Polly.Amy-Neural, Polly.Brian-Neural, Google.en-US-Neural2-F, Google.en-US-Neural2-J, or leave it empty to choose the voice in the Admin Dashboard.",
+    "isLetProjectsChooseCallVoiceSetByEnvironment": true,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: \"yes\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard."
+   }
+  },
+  {
+   "name": "projects that do not choose theirs",
+   "environment": {
+    "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE": "FALSE"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": true,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null
+   }
+  },
+  {
+   "name": "a switch on a server that bills for calls",
+   "environment": {
+    "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE": "true"
+   },
+   "isBillingEnabled": true,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it."
+   }
+  }
+ ]
+}
