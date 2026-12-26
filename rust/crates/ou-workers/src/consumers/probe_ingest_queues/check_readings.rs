@@ -103,6 +103,23 @@ impl Count {
     }
 }
 
+/// The label that names a region. A cloud whose regions nobody knows yet has none.
+fn of_region(name: &str) -> Value {
+    if name.is_empty() {
+        return json!({});
+    }
+    json!({ (REGION): name })
+}
+
+/// The labels of what holds in each of `regions`, a reading for each: a monitor may look at one
+/// region only. Where no region is known, the one reading says it of the cloud.
+fn in_each(regions: &[String]) -> Vec<Value> {
+    if regions.is_empty() {
+        return vec![of_region("")];
+    }
+    regions.iter().map(|region| of_region(region)).collect()
+}
+
 /// What the checks of one cloud say as of `now`.
 pub(super) struct CheckReadings {
     now: DateTime<Utc>,
@@ -130,18 +147,19 @@ impl CheckReadings {
         self.points.entry(metric).or_default().push(point);
     }
 
-    pub(super) fn add_api(&mut self, result: &ApiResult) {
+    /// What the API checks found. `known` are the cloud's regions, for a result that names none.
+    pub(super) fn add_api(&mut self, result: &ApiResult, known: &[String]) {
+        let regions = match result.region_names.0.as_slice() {
+            [] => known,
+            named => named,
+        };
         let token = &result.token;
-        for region in &result.region_names.0 {
-            let region = json!({ (REGION): region });
-            self.add(
-                TOKEN_SUCCESS,
-                yes(token.status == TokenStatus::Passed),
-                &region,
-            );
+        let is_issued = token.status == TokenStatus::Passed;
+        for labels in in_each(regions) {
+            self.add(TOKEN_SUCCESS, yes(is_issued), &labels);
             // What was not asked says nothing of how fast Keystone is.
             if token.status != TokenStatus::BackingOff {
-                self.add(TOKEN_DURATION, token.duration_in_ms.as_seconds(), &region);
+                self.add(TOKEN_DURATION, token.duration_in_ms.as_seconds(), &labels);
             }
         }
         for service in &result.services.0 {
@@ -153,7 +171,10 @@ impl CheckReadings {
                 "service_type": service.service_type,
                 "service_name": service.service_name,
             });
-            self.add(API_DURATION, service.duration_in_ms.as_seconds(), &labels);
+            // Without a token none was asked: what is said of one is what it last came to.
+            if is_issued {
+                self.add(API_DURATION, service.duration_in_ms.as_seconds(), &labels);
+            }
             labels["outcome"] = json!(service.outcome);
             self.add(
                 API_SUCCESS,
@@ -165,14 +186,13 @@ impl CheckReadings {
             let left = certificate.valid_to - self.now;
             let days =
                 left.num_milliseconds() as f64 / TimeDelta::days(1).num_milliseconds() as f64;
-            // Each region it serves says so: a monitor may look at one region only.
-            let regions = Some(&certificate.region_names.0).filter(|regions| !regions.is_empty());
-            for region in regions.unwrap_or(&result.region_names.0) {
-                let labels = json!({
-                    (REGION): region,
-                    "host": certificate.host,
-                    "port": certificate.port.to_string(),
-                });
+            let regions = match certificate.region_names.0.as_slice() {
+                [] => regions,
+                served => served,
+            };
+            for mut labels in in_each(regions) {
+                labels["host"] = json!(certificate.host);
+                labels["port"] = json!(certificate.port.to_string());
                 self.add(CERTIFICATE_EXPIRY, (days * 100.0).round() / 100.0, &labels);
             }
         }
@@ -181,11 +201,12 @@ impl CheckReadings {
     /// What the newest run in each region said. `interval` is the time from one run to the next.
     pub(super) fn add_lifecycle(&mut self, records: &Records, interval: TimeDelta) {
         for (name, record) in records {
-            // A run that could not log in, of a cloud whose regions nobody knows yet.
-            if name.is_empty() {
-                continue;
-            }
-            let region = json!({ (REGION): name });
+            let region = of_region(name);
+            let with = |label: &str, text: Value| {
+                let mut labels = region.clone();
+                labels[label] = text;
+                labels
+            };
             let attempt = record.last_attempt.as_ref();
             let is_refused = attempt.is_some_and(|run| run.status == RunStatus::Refused);
             self.add(LIFECYCLE_REFUSED, yes(is_refused), &region);
@@ -202,15 +223,14 @@ impl CheckReadings {
                 &region,
             );
             for (phase, verdict) in &record.phase_verdicts {
-                let labels = json!({ (REGION): name, "phase": phase });
                 self.add(
                     LIFECYCLE_PHASE_SUCCESS,
                     yes(*verdict == PhaseVerdict::Passed),
-                    &labels,
+                    &with("phase", json!(phase)),
                 );
             }
             for step in &run.steps.0 {
-                let labels = json!({ (REGION): name, "step": step.step });
+                let labels = with("step", json!(step.step));
                 let has_passed = step.status == StepStatus::Passed;
                 self.add(LIFECYCLE_STEP_SUCCESS, yes(has_passed), &labels);
                 // How long one took to fail says nothing of how slow it is.

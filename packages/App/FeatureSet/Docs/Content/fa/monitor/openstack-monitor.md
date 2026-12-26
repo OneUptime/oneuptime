@@ -740,6 +740,8 @@ OneUptime این‌ها را خودش از فهرست دارایی‌های اب
 
 سکوت بازیابی نیست. حکمی که از دو و نیم برابر فاصله قدیمی‌تر باشد دیگر گفته نمی‌شود، و پس از توقف پراب هیچ چیز دیگری هم نه، پس حادثه باز باز می‌ماند و حل‌شده خوانده نمی‌شود.
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### ساختن روی این سری‌ها
 
 این نام‌ها و labelها پایدارند، و SLOها و صفحه‌های وضعیت می‌توانند روی آن‌ها بایستند.

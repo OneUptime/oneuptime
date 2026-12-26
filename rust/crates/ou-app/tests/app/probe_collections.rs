@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ou_app::features::Composition;
 use ou_app::AppServer;
 use ou_config::EnvSource;
@@ -61,6 +61,10 @@ const SETTINGS: i64 = 2;
 
 /// What a project keeps its telemetry for, where nothing says otherwise.
 const RETENTION_DAYS: i32 = 40;
+
+/// The alerts of an OpenStack cloud that a status page stands on, as Recommendations makes them.
+const RECOMMENDED: &str =
+    include_str!("../../../ou-domain-core/src/network_inventory/openstack_status_pages.json");
 
 /// Whole servers over databases of the test's own, and a project with a probe in its network.
 struct Site {
@@ -196,6 +200,88 @@ impl Site {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    /// The recommended alert `template` of the cloud Berlin, and what its incidents need.
+    async fn recommended(&self, template: &str) -> TestResult<Uuid> {
+        let (online, alert_severity): (Uuid, Uuid) = sqlx::query_as(
+            r#"SELECT status."_id", severity."_id" FROM "MonitorStatus" AS status
+               JOIN "AlertSeverity" AS severity USING ("projectId") WHERE "projectId" = $1"#,
+        )
+        .bind(self.project)
+        .fetch_one(&self.pool)
+        .await?;
+        let named = |name: &str, more: Value| {
+            let slug = name.to_lowercase();
+            with(
+                json!({ "name": name, "slug": slug, "color": "#ef4444" }),
+                more,
+            )
+        };
+        let offline = named("Offline", json!({ "priority": 2, "isOfflineState": true }));
+        let offline = self.insert("MonitorStatus", offline).await?;
+        let severity = named("Critical", json!({ "order": 1 }));
+        let severity = self.insert("IncidentSeverity", severity).await?;
+        for (name, state) in [
+            ("Identified", json!({ "order": 1, "isCreatedState": true })),
+            ("Resolved", json!({ "order": 2, "isResolvedState": true })),
+        ] {
+            self.insert("IncidentState", named(name, state)).await?;
+        }
+
+        let catalog: Value = serde_json::from_str(RECOMMENDED)?;
+        let templates = catalog["templates"].as_array().into_iter().flatten();
+        let mut templates = templates.filter(|one| one["templateId"] == template);
+        let template = templates.next().ok_or("no such template")?;
+        let mut steps = template["monitorSteps"].to_string();
+        for (placeholder, value) in [
+            ("{{online}}", online.to_string()),
+            ("{{offline}}", offline.to_string()),
+            ("{{incidentSeverity}}", severity.to_string()),
+            ("{{alertSeverity}}", alert_severity.to_string()),
+            ("{{cloud}}", "Berlin".to_string()),
+        ] {
+            steps = steps.replace(placeholder, &value);
+        }
+        while steps.contains("{{id}}") {
+            steps = steps.replacen("{{id}}", &Uuid::new_v4().to_string(), 1);
+        }
+        let steps: Value = serde_json::from_str(&steps)?;
+        let monitor = json!({
+            "name": template["name"], "slug": "recommended", "monitorType": "OpenStack",
+            "currentMonitorStatusId": online, "monitorSteps": steps,
+        });
+        self.insert("Monitor", monitor).await
+    }
+
+    /// Waits for as many `readings` of `metric` since `since`, and has what was read since then
+    /// hold for the last five minutes, as if nothing else had been read in them.
+    async fn hold_for_five_minutes(
+        &self,
+        metric: &str,
+        readings: usize,
+        since: DateTime<Utc>,
+    ) -> TestResult {
+        let is_new = format!(
+            "time >= fromUnixTimestamp64Milli({})",
+            since.timestamp_millis()
+        );
+        let found = format!("SELECT value FROM MetricItemV3 WHERE name = '{metric}' AND {is_new}");
+        rows_once(&self.clickhouse, &found, readings).await?;
+        let forget = format!(
+            "ALTER TABLE MetricItemV3Local DELETE WHERE NOT ({is_new}) SETTINGS mutations_sync = 1"
+        );
+        self.clickhouse.execute(&forget).await?;
+        for minutes in 1..=5 {
+            let earlier = format!(
+                "INSERT INTO MetricItemV3Local SELECT * REPLACE ( \
+                     time - toIntervalMinute({minutes}) AS time, \
+                     createdAt - toIntervalMinute({minutes}) AS createdAt) \
+                 FROM (SELECT * FROM MetricItemV3Local WHERE {is_new})"
+            );
+            self.clickhouse.execute(&earlier).await?;
+        }
+        Ok(())
     }
 
     /// The titles of the alerts that are open once `monitor` was judged.
@@ -790,6 +876,94 @@ fn what_a_clouds_checks_find_is_on_its_page_in_its_charts_and_with_its_monitors(
         site.holds(seen, json!([{ "at": null }])).await?;
         for (name, monitor) in monitors {
             assert_eq!(site.alerts_of(monitor).await?, [name]);
+        }
+        Ok(())
+    })
+}
+
+/// While Keystone issues a cloud's probe no token, "Token Issue Failing" has an incident for each
+/// region that says why, and closes it with the next token. The checks are of every region, as
+/// they are when nobody names some, and a probe knows those only by the catalog that comes with a
+/// token: a report without one names none (#18685).
+#[test]
+fn a_cloud_that_issues_no_token_has_an_incident_for_each_region() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(site) = Site::open().await? else {
+            return Ok(());
+        };
+        let cloud = json!({
+            "name": "Berlin", "slug": "berlin", "collectionMethod": "Probe",
+        });
+        let cloud = site.collected("OpenStackCloud", cloud).await?;
+        let check = json!({
+            "openStackCloudId": cloud, "settingsVersion": SETTINGS, "isApiCheckEnabled": true,
+        });
+        let check = site.insert("OpenStackCloudCheck", check).await?;
+        let monitor = site.recommended("openstack-token-issue-failing").await?;
+        let incidents = r#"SELECT incident."seriesLabels" ->> 'openstack.region.name' AS "region",
+                                  state."name" AS "state",
+                                  incident."description" LIKE '%Keystone said: The database is gone%' AS "saysWhy"
+                           FROM "Incident" AS incident
+                           JOIN "IncidentState" AS state
+                             ON state."_id" = incident."currentIncidentStateId"
+                           WHERE incident."projectId" = $1 ORDER BY 1"#;
+        let every_region = ["RegionOne", "RegionTwo"];
+        let phases = [
+            // Nobody knows a region yet: the incident is the cloud's.
+            (false, 1, vec![("", "Identified")]),
+            (true, 2, vec![("", "Resolved")]),
+            (
+                false,
+                2,
+                vec![
+                    ("", "Resolved"),
+                    ("RegionOne", "Identified"),
+                    ("RegionTwo", "Identified"),
+                ],
+            ),
+            (
+                true,
+                2,
+                vec![
+                    ("", "Resolved"),
+                    ("RegionOne", "Resolved"),
+                    ("RegionTwo", "Resolved"),
+                ],
+            ),
+        ];
+        for (is_issued, readings, expected) in phases {
+            let since = Utc::now();
+            let token = OpenStackApiTokenResult {
+                status: if is_issued { "Passed" } else { "Failed" }.to_string(),
+                duration_in_ms: 300,
+                error_code: None,
+                message: (!is_issued).then(|| "The database is gone".to_string()),
+            };
+            let regions = every_region.iter().filter(|_| is_issued);
+            let report = OpenStackCheckReport {
+                open_stack_cloud_check_id: check.to_string(),
+                settings_version: SETTINGS,
+                kind: "api".to_string(),
+                api: Some(OpenStackApiCheckResult {
+                    started_at: now(),
+                    duration_in_ms: 300,
+                    region_names: regions.map(ToString::to_string).collect(),
+                    token,
+                    services: Vec::new(),
+                    certificates: Vec::new(),
+                    warnings: Vec::new(),
+                }),
+                lifecycle: None,
+            };
+            let report = serde_json::to_value(report)?;
+            site.probe.ingest_openstack_checks_report(report).await?;
+            site.hold_for_five_minutes("openstack_check_token_success", readings, since)
+                .await?;
+            site.alerts_of(monitor).await?;
+            let expected = expected.into_iter().map(
+                |(region, state)| json!({ "region": region, "state": state, "saysWhy": true }),
+            );
+            site.holds(incidents, expected.collect()).await?;
         }
         Ok(())
     })

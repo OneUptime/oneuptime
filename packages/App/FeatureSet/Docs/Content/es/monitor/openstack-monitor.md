@@ -740,6 +740,8 @@ Una ejecución del ciclo de vida informa una vez cada 30 minutos, y una plantill
 
 El silencio no es recuperación. Un veredicto más antiguo que dos intervalos y medio ya no se repite, ni tampoco nada una vez que la sonda se detiene, así que un incidente abierto sigue abierto en lugar de aparecer como resuelto.
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### Construir sobre estas series
 
 Estos nombres y etiquetas son estables, y los SLO y las páginas de estado pueden apoyarse en ellos.

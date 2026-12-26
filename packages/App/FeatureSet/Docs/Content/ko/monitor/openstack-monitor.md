@@ -740,6 +740,8 @@ Ironic을 실행하는 클라우드만 이 메트릭을 보내며, 실행하지 
 
 침묵은 복구가 아닙니다. 간격의 2.5배보다 오래된 판정은 더 이상 보고되지 않으며, 프로브가 중지된 뒤에도 마찬가지이므로 열린 인시던트는 해결된 것으로 읽히지 않고 열린 채로 남습니다.
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### 이 시계열 기반으로 구축하기
 
 이 이름과 레이블은 안정적이며 SLO와 상태 페이지의 근거로 삼을 수 있습니다.
