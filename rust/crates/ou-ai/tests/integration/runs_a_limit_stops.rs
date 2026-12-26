@@ -571,19 +571,22 @@ async fn a_run_with_no_cap_makes_every_call_it_needs() -> TestResult {
 
 #[tokio::test]
 async fn a_batch_stops_at_the_projects_cap_of_tool_calls_and_the_run_answers() -> TestResult {
+    // The run's time is enough for its reads, also on a busy machine, and not for its answer.
+    let time = Duration::from_secs(4);
+    let max_wall_clock_ms = u64::try_from(time.as_millis())?;
     let page = |page: u32| ("search_logs", json!({ "page": page }));
     let model = Arc::new(Scripted::new(vec![
         (Duration::ZERO, Reply::Tools((1..=5).map(page).collect())),
         // Cut off at the output length limit, its answer is finished: neither the cap of tool
         // calls nor the time keeps it from that.
-        (LONGER, Reply::SaysFirst("Checkout fails since")),
+        (time, Reply::SaysFirst("Checkout fails since")),
         (Duration::ZERO, Reply::Says(" its pool is exhausted.")),
     ]));
     let reads = Reads::quick();
     let result = run_with(&model, &reads, RunEnd::WithAnswer, |request| {
         request.run_limits = Some(AIAgentRunLimits {
             max_tool_calls: Some(3),
-            max_wall_clock_ms: 900,
+            max_wall_clock_ms,
             ..AIAgentRunLimits::default()
         });
     })
