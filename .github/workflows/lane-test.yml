@@ -1,0 +1,50 @@
+name: Lane test
+on:
+  push:
+    branches: ["lane-test/w2-windows-ad"]
+permissions:
+  contents: read
+concurrency:
+  group: lane-test-w2-windows-ad
+  cancel-in-progress: true
+jobs:
+  services:
+    name: services ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: lane
+      - name: Services
+        shell: powershell
+        run: .\lane\services.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: services-${{ matrix.os }}
+          path: C:\evidence
+  roles:
+    name: roles ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: lane
+      - name: Roles
+        shell: powershell
+        run: .\lane\roles.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: roles-${{ matrix.os }}
+          path: C:\evidence
