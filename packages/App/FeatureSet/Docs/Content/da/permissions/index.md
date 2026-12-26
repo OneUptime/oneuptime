@@ -187,7 +187,7 @@ Hvert team har to lister:
 Begge ligger på teamets side **Tilladelser**. Få teams har brug for en blokering, så blokerede tilladelser er klappet sammen under **Yderligere indstillinger** nederst på siden.
 
 > [!WARNING]
-> **Blokering vinder altid.** En blokeringspost uden labels fjerner evnen helt for teamet. En blokeringspost med labels fjerner den kun for ressourcer med de labels — nyttigt til "dette team må redigere monitorer, undtagen dem med label Production".
+> **Blokering vinder altid.** En blokeringspost uden labels fjerner evnen helt for teamet. En blokeringspost med labels fjerner den kun for ressourcer med de labels — nyttigt til "dette team må redigere monitorer, undtagen dem med label Production". En kørsel af et runbook har ingen labels, så når det gælder at starte kørsler og føre dem videre, tæller runbookets labels.
 
 En tilladelse kan ikke bære begrænsningslabels i begge lister på én gang; OneUptime afviser den anden med en forklaring.
 

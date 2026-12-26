@@ -187,7 +187,7 @@ Cada equipo tiene dos listas:
 Ambas están en la página **Permisos** del equipo. Pocos equipos necesitan un bloqueo, así que los permisos bloqueados están plegados en **Más ajustes**, al final de la página.
 
 > [!WARNING]
-> **El bloqueo siempre gana.** Una entrada de bloqueo sin etiquetas retira esa capacidad por completo al equipo. Una entrada de bloqueo con etiquetas la retira solo para los recursos que lleven esas etiquetas: útil para «este equipo puede editar monitores, salvo los etiquetados como Production».
+> **El bloqueo siempre gana.** Una entrada de bloqueo sin etiquetas retira esa capacidad por completo al equipo. Una entrada de bloqueo con etiquetas la retira solo para los recursos que lleven esas etiquetas: útil para «este equipo puede editar monitores, salvo los etiquetados como Production». Una ejecución de un runbook no lleva etiquetas, así que para iniciar ejecuciones y hacerlas avanzar cuentan las etiquetas del runbook.
 
 Un permiso no puede llevar etiquetas de restricción en ambas listas a la vez; OneUptime rechaza la segunda con una explicación.
 

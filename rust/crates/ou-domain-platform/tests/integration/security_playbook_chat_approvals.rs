@@ -37,6 +37,7 @@ use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
 use ou_domain_platform::PlatformError;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::runbook_access::RUNBOOK_RUN_REFUSED_MESSAGE;
 use ou_notifications::playbook_approval::{
     encode_value, targets_digest, ApprovalRound, ApprovalSigningKey, APPROVE, REJECT,
     SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
@@ -883,6 +884,57 @@ impl AuditEmitter for RecordingAuditEmitter {
     async fn emit_audit(&self, event: AuditEvent) {
         self.events.lock().push(event);
     }
+}
+
+/// Approving a step that runs a runbook starts it, so whoever a block keeps from running that
+/// runbook does not approve it. They may still reject it.
+#[tokio::test]
+async fn whoever_is_blocked_from_running_a_steps_runbook_does_not_approve_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool.clone()).await?;
+    let (project, run) = (world.project, world.run);
+    let [payments, search, runbook] = [(); 3].map(|()| Uuid::new_v4());
+    exec(
+        &pool,
+        &format!(
+            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color") VALUES
+                    ('{payments}', 1, '{project}', 'payments', 'payments', '#000000'),
+                    ('{search}', 1, '{project}', 'search', 'search', '#000000');
+                INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+                VALUES ('{runbook}', 1, '{project}', 'Retry the refunds', 'retry-the-refunds', TRUE, '[]');
+                INSERT INTO "RunbookLabel" ("runbookId", "labelId") VALUES ('{runbook}', '{payments}');"##
+        ),
+    )
+    .await?;
+    let waits = format!(
+        r#"UPDATE "SecurityPlaybookRun"
+           SET "status" = 'Waiting for Approval', "currentStepIndex" = 0, "completedAt" = NULL,
+               "steps" = '[{{ "id": "run", "action": "Run Runbook", "requiresApproval": true, "config": {{ "runbookId": "{runbook}" }} }}]',
+               "stepResults" = '[{{ "stepId": "run", "action": "Run Runbook", "status": "Waiting for Approval" }}]'
+           WHERE "_id" = '{run}'"#
+    );
+    let blocked_from = |label: Uuid| {
+        [
+            UserPermission::allow("SecurityMember"),
+            UserPermission::block("CreateRunbookExecution").with_labels([label.to_string()]),
+        ]
+    };
+
+    exec(&pool, &waits).await?;
+    let refused = world.decide_holding(&blocked_from(payments), true).await;
+    assert!(
+        matches!(&refused, Err(PlatformError::NotAuthorized(why)) if why == RUNBOOK_RUN_REFUSED_MESSAGE),
+        "{refused:?}"
+    );
+    assert_eq!(world.run().await?.0, "Waiting for Approval");
+    let rejected = world.decide_holding(&blocked_from(payments), false).await;
+    assert_eq!(rejected?, "Cancelled");
+
+    // A block for another label leaves the runbook to them.
+    exec(&pool, &waits).await?;
+    let approved = world.decide_holding(&blocked_from(search), true).await;
+    assert_eq!(approved?, "Queued");
+    Ok(())
 }
 
 /// #15277: approving/rejecting records an Update audit log entry on `SecurityPlaybookRun`, nudges

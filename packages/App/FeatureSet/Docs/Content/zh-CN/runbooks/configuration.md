@@ -75,7 +75,9 @@ Runbook 权限位于 `Runbook` 权限组中：
 - `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理在你自己基础设施中运行步骤的 Runner。（在更名为 Runner 之前它们叫 `*RunbookAgent`；现有授权已迁移，无需重新分配。）
 - `RunbookAdmin`、`RunbookMember`、`RunbookViewer`（角色）—— `RunbookAdmin` 构建 Runbook、其规则以及运行它们的 Runner，并运行 Runbook。`RunbookMember` 打开 Runbook 及其执行并运行它们（启动执行、完成或跳过其步骤、取消执行），但不创建、更改或删除任何 Runbook 或 Runner。`RunbookViewer` 只读取 Runbook 及其执行，什么也不运行。`RunbookAdmin` 包含上述所有细粒度权限。
 
-角色运行其范围所及的 Runbook。限定于某些标签的 `RunbookMember`、`RunbookAdmin` 或 `ProjectMember` 授权，可以启动并推进带有这些标签的 Runbook 的执行；限定于 **Owned** 的授权，可以启动并推进其团队拥有的 Runbook 的执行；团队对某个标签的屏蔽会把这些 Runbook 排除在外。`CreateRunbookExecution` 和 `EditRunbookExecution` 针对的是不带标签的执行，因此能触及项目中的每个 Runbook；限定于 **Owned** 时，能触及其团队拥有的 Runbook。批准一个会启动 Runbook 的修复建议，也按同样方式检查。
+角色运行其范围所及的 Runbook。限定于某些标签的 `RunbookMember`、`RunbookAdmin` 或 `ProjectMember` 授权，可以启动并推进带有这些标签的 Runbook 的执行；限定于 **Owned** 的授权，可以启动并推进其团队拥有的 Runbook 的执行。`CreateRunbookExecution` 和 `EditRunbookExecution` 针对的是不带标签的执行，因此能触及项目中的每个 Runbook；限定于 **Owned** 时，能触及其团队拥有的 Runbook。批准一个会启动 Runbook 的修复建议，也按同样方式检查。
+
+在上述任一权限上设置带标签的屏蔽，都会排除带有这些标签的 Runbook，无论由哪个权限来运行它们；`EditRunbookExecution` 上的屏蔽只阻止推进其执行，不阻止启动。因屏蔽而无法运行某个 Runbook 的人，也不能让 Runbook 规则、AI 规则、工作流或剧本来启动它，也不能批准剧本中运行它的步骤。已经启动它的规则、工作流或剧本，在修改其余部分时会保留它。
 
 Runbook 的计划和 Webhook 会在无人在场时启动运行，因此设置其中任何一个都需要编辑和运行该 Runbook 的权限，查看其 Webhook URL 也是如此。关闭它们只需要编辑权限。参见 [Runbook 触发器](/docs/runbooks/triggers#谁可以设置触发器)。
 

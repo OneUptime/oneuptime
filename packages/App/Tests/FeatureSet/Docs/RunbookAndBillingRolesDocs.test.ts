@@ -208,6 +208,24 @@ describe.each(LANGUAGES)("the %s docs", (lang: string) => {
     expect([lang, mentions]).toEqual([lang, 2]);
   });
 
+  test("the runbook Configuration page says next what a block on those permissions takes away", () => {
+    const paragraphs: Array<string> = readDoc(
+      lang,
+      "runbooks/configuration.md",
+    ).split("\n\n");
+    const grants: number = paragraphs.findIndex((paragraph: string) => {
+      return (
+        paragraph.includes("`RunbookMember`") && paragraph.includes("**Owned**")
+      );
+    });
+
+    // One on moving runs along is the only one told apart.
+    expect([lang, keysIn(paragraphs[grants + 1]!)]).toEqual([
+      lang,
+      [Permission.EditRunbookExecution],
+    ]);
+  });
+
   test("the Agents page names exactly who may start a run, and who else may move one along", () => {
     const paragraphs: Array<string> = paragraphsWith(
       readDoc(lang, "runbooks/agents.md"),

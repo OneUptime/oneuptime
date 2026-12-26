@@ -29,7 +29,7 @@ use ou_model_hooks::notification_logs::NOTIFICATION_LOG_TABLES;
 use ou_model_hooks::probe_pending_work::{self, feature as probe_feature, ProbePendingWork};
 use ou_model_hooks::runbook_access::{
     check_may_start, reaches_runbook, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
-    RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+    RUNBOOK_BLOCKED_IN_SET_UP_MESSAGE, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
 };
 use ou_model_hooks::runner::BUNDLED_GLOBAL_RUNNER_ID;
 use ou_model_hooks::telemetry_exception::GROUP_FINGERPRINTS_GENERATION_NAMESPACE;
@@ -3467,7 +3467,7 @@ async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestR
 
     // Who, the grants that reach every runbook, and whether the payments one, the search one, the
     // one with no label and one that does not exist are reached.
-    let cases: [(Vec<UserPermission>, &[&str], [bool; 4]); 18] = [
+    let cases: [(Vec<UserPermission>, &[&str], [bool; 4]); 23] = [
         (vec![allow("ProjectOwner")], run, [true, true, true, false]),
         (vec![allow("ProjectAdmin")], run, [true, true, true, false]),
         (vec![allow("ProjectMember")], run, [true, true, true, false]),
@@ -3496,15 +3496,54 @@ async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestR
             run,
             [false; 4],
         ),
-        // These are about runs, which carry no labels.
+        // These are about runs, which carry no labels: an allowance reaches every runbook.
         (vec![allow("CreateRunbookExecution")], run, [true; 4]),
         (
+            vec![limited_to(payments, allow("CreateRunbookExecution"))],
+            run,
+            [true; 4],
+        ),
+        // A block takes the runbooks with its labels away, whichever permission runs them.
+        (
             vec![
-                limited_to(payments, allow("CreateRunbookExecution")),
+                allow("CreateRunbookExecution"),
                 limited_to(payments, block("CreateRunbookExecution")),
             ],
             run,
-            [true; 4],
+            [false, true, true, true],
+        ),
+        (
+            vec![
+                allow("CreateRunbookExecution"),
+                limited_to(payments, block("RunbookMember")),
+            ],
+            advance,
+            [false, true, true, true],
+        ),
+        (
+            vec![
+                allow("ProjectOwner"),
+                limited_to(payments, block("CreateRunbookExecution")),
+            ],
+            advance,
+            [false, true, true, false],
+        ),
+        // One on moving runs along leaves them to be started.
+        (
+            vec![
+                allow("ProjectOwner"),
+                limited_to(payments, block("EditRunbookExecution")),
+            ],
+            run,
+            [true, true, true, false],
+        ),
+        (
+            vec![
+                allow("ProjectOwner"),
+                limited_to(payments, block("EditRunbookExecution")),
+            ],
+            advance,
+            [false, true, true, false],
         ),
         // Scoped to Owned they reach the runs of what their holder owns.
         (
@@ -3589,6 +3628,201 @@ async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestR
         matches!(&failed, Err(error) if !matches!(error, DbError::NotAuthorized(_))),
         "{failed:?}"
     );
+    Ok(())
+}
+
+/// What starts runbooks with nobody there.
+const STARTERS: [&str; 4] = [
+    "RunbookRule",
+    "AutoRemediationRule",
+    "Workflow",
+    "SecurityPlaybook",
+];
+
+/// The columns in which a `kind` names the `runbooks` it starts.
+fn starting(kind: &str, runbooks: &[String]) -> Value {
+    let each = |names: &dyn Fn(&String) -> Value| runbooks.iter().map(names).collect::<Vec<_>>();
+    match kind {
+        "Workflow" => {
+            let step = |id: &str, kind: &str, component: &str, arguments: Value| {
+                json!({ "id": id, "data": {
+                    "id": id, "nodeType": "Node", "componentType": kind,
+                    "metadataId": component, "arguments": arguments,
+                } })
+            };
+            let mut nodes = vec![step("start", "Trigger", "manual", json!({}))];
+            nodes.extend(each(&|runbook| {
+                let arguments = json!({ "runbookId": runbook });
+                step(runbook, "Component", "runbook-run", arguments)
+            }));
+            json!({ "graph": { "nodes": nodes, "edges": [] } })
+        }
+        "SecurityPlaybook" => {
+            let steps = each(
+                &|runbook| json!({ "id": runbook, "action": "Run Runbook", "config": { "runbookId": runbook } }),
+            );
+            json!({ "steps": steps })
+        }
+        _ => json!({ "runbooks": each(&|runbook| json!({ "_id": runbook })) }),
+    }
+}
+
+/// A new `kind` of the harness's project that starts `runbooks`.
+fn new_starter(h: &TestHarness, kind: &str, runbooks: &[String]) -> PgRow {
+    let mut says = row(starting(kind, runbooks));
+    says.insert("projectId".to_string(), json!(h.project_id));
+    says.insert("name".to_string(), json!(Uuid::new_v4()));
+    if kind.ends_with("Rule") {
+        says.insert("triggerEntityType".to_string(), json!("Incident"));
+    }
+    says
+}
+
+/// Which of `runbooks` the `kind` `id` starts.
+async fn started_by(
+    h: &TestHarness,
+    kind: &str,
+    id: Uuid,
+    runbooks: &[String],
+) -> Result<Vec<bool>, Box<dyn std::error::Error>> {
+    let select = match kind {
+        "Workflow" => json!({ "graph": true }),
+        "SecurityPlaybook" => json!({ "steps": true }),
+        _ => json!({ "runbooks": { "_id": true } }),
+    };
+    let root = InteractionProps::root();
+    let stored = h
+        .service
+        .find_one_by_id(table(kind)?, id, Some(&row(select)), &root)
+        .await?
+        .ok_or("nothing is stored")?;
+    let stored = Value::Object(stored).to_string();
+    Ok(runbooks.iter().map(|id| stored.contains(id)).collect())
+}
+
+/// A block on running runbooks holds for what starts them with nobody there too: whoever a block
+/// keeps from running a runbook has no rule, AI rule, workflow or playbook start it. One that
+/// starts it already they may still change.
+#[tokio::test]
+async fn whoever_is_blocked_from_running_a_runbook_sets_up_nothing_that_starts_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let (ids, payments) = labelled_runbooks(&h, &pool).await?;
+    let all = ids.map(|id| id.to_string());
+    let [refund, reindex, hello] = all.clone();
+    let admin = |blocks: Vec<UserPermission>| {
+        let rows = [vec![UserPermission::allow("ProjectAdmin")], blocks].concat();
+        user_props_with_perms(h.user_id, h.project_id, rows)
+    };
+    let block = UserPermission::block("CreateRunbookExecution");
+    let of_payments = limited_to(payments, block.clone());
+    let (anybody, blocked, runs_none) =
+        (admin(vec![]), admin(vec![of_payments]), admin(vec![block]));
+    let is_refused = |answer: Result<(), DbError>| match answer {
+        Err(DbError::NotAuthorized(why)) => why == RUNBOOK_BLOCKED_IN_SET_UP_MESSAGE,
+        _ => false,
+    };
+    for kind in STARTERS {
+        let of_kind = table(kind)?;
+        let create = async |who: &InteractionProps, runbooks: &[String]| {
+            let says = new_starter(&h, kind, runbooks);
+            let made = h.service.create(of_kind, says, who, vec![]).await?;
+            let id = made.record.get("_id").and_then(Value::as_str);
+            Ok::<Uuid, DbError>(id.and_then(|id| id.parse().ok()).unwrap_or_default())
+        };
+        let change = async |who: &InteractionProps, of: Value, runbooks: &[String]| {
+            let query = row(json!({ "projectId": h.project_id, "_id": of }));
+            let says = row(starting(kind, runbooks));
+            let update = UpdateBy::new(query, says, who.clone());
+            h.service.update_by(of_kind, update).await.map(|_| ())
+        };
+
+        // A new one starts what the block leaves them, and nothing else.
+        let free = [reindex.clone(), hello.clone()];
+        let theirs = create(&blocked, &free).await?;
+        for (who, named) in [(&blocked, &refund), (&runs_none, &hello)] {
+            let made = create(who, std::slice::from_ref(named)).await;
+            assert!(is_refused(made.map(|_| ())), "{kind}: a new one");
+        }
+        let added = change(&blocked, json!(theirs), &all).await;
+        assert!(is_refused(added), "{kind}: one more runbook");
+        assert_eq!(
+            started_by(&h, kind, theirs, &all).await?,
+            [false, true, true],
+            "{kind}"
+        );
+
+        // One that starts it already keeps it while they change the rest.
+        let paid = [refund.clone(), hello.clone()];
+        let of_others = create(&anybody, &paid[..1]).await?;
+        change(&blocked, json!(of_others), &paid).await?;
+        assert_eq!(
+            started_by(&h, kind, of_others, &all).await?,
+            [true, false, true],
+            "{kind}"
+        );
+        // Each one a change writes is asked about by itself.
+        let both = json!({ "_type": "Includes", "value": [theirs, of_others] });
+        let given = change(&blocked, both, &paid[..1]).await;
+        assert!(is_refused(given), "{kind}: two at once");
+        // Taken out, it is not put back.
+        change(&blocked, json!(of_others), &paid[1..]).await?;
+        let put_back = change(&blocked, json!(of_others), &paid).await;
+        assert!(is_refused(put_back), "{kind}: put back");
+        assert_eq!(
+            started_by(&h, kind, of_others, &all).await?,
+            [false, false, true],
+            "{kind}"
+        );
+    }
+
+    // What a variable holds is known only as the workflow runs.
+    let workflows = table("Workflow")?;
+    let by_variable = ["{{local.variables.runbook}}".to_string()];
+    let says = || new_starter(&h, "Workflow", &by_variable);
+    let refused = h.service.create(workflows, says(), &blocked, vec![]).await;
+    assert!(
+        matches!(&refused, Err(DbError::NotAuthorized(why)) if why.contains("not a variable")),
+        "{refused:?}"
+    );
+    let made = h
+        .service
+        .create(workflows, says(), &anybody, vec![])
+        .await?;
+    let id = made.record["_id"].as_str().unwrap_or_default().parse()?;
+    let same = row(starting("Workflow", &by_variable));
+    let kept = UpdateBy::by_id(id, same, blocked.clone());
+    assert_eq!(h.service.update_by(workflows, kept).await?, 1);
+
+    // Nor a schedule of a runbook that carries, or is given, a label they are blocked from.
+    let runbooks = table("Runbook")?;
+    let search: Uuid =
+        sqlx::query_scalar(r#"SELECT "labelId" FROM "RunbookLabel" WHERE "runbookId" = $1"#)
+            .bind(ids[1])
+            .fetch_one(&pool)
+            .await?;
+    let scheduled = |label: Uuid| json!({ "isScheduleEnabled": true, "scheduleCron": "0 9 * * *", "labels": [{ "_id": label }] });
+    for (label, runs) in [(payments, false), (search, true)] {
+        let mut says = row(scheduled(label));
+        says.insert("projectId".to_string(), json!(h.project_id));
+        says.insert("name".to_string(), json!(Uuid::new_v4()));
+        let made = h.service.create(runbooks, says, &blocked, vec![]).await;
+        let given = UpdateBy::by_id(ids[2], row(scheduled(label)), blocked.clone());
+        let given = h.service.update_by(runbooks, given).await;
+        for answer in [made.map(|_| ()), given.map(|_| ())] {
+            match answer {
+                Ok(()) => assert!(runs, "{label}"),
+                Err(DbError::NotAuthorized(why)) => assert_eq!(
+                    (runs, why.as_str()),
+                    (
+                        false,
+                        ou_model_hooks::runbook::RUNBOOK_TRIGGER_REFUSED_MESSAGE
+                    )
+                ),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
     Ok(())
 }
 
